@@ -117,6 +117,7 @@ function createSignals(): RepositorySignals {
     frameworks: {
       usesNextjs: false,
       usesStorybook: false,
+      usesPlaywright: false,
       usesVite: false,
       usesAstro: false,
       usesSvelteKit: false,

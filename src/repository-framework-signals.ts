@@ -39,6 +39,12 @@ const svelteConfigFileNames = [
   "svelte.config.mjs",
   "svelte.config.ts",
 ] as const;
+const playwrightConfigFileNames = [
+  "playwright.config.js",
+  "playwright.config.ts",
+  "playwright.config.mjs",
+  "playwright.config.mts",
+] as const;
 const angularWorkspaceFileNames = ["angular.json", ".angular.json"] as const;
 const gradleSettingsFileNames = ["settings.gradle", "settings.gradle.kts"] as const;
 const gradleBuildFileNames = ["build.gradle", "build.gradle.kts"] as const;
@@ -173,6 +179,7 @@ export async function collectFrameworkSignals(
   let nextjsVersionSpec: string | undefined;
   let usesStorybook = false;
   let storybookVersionSpec: string | undefined;
+  let usesPlaywright = false;
   let usesVite = false;
   let usesAstro = false;
   let usesSvelteKit = false;
@@ -202,6 +209,10 @@ export async function collectFrameworkSignals(
     storybookVersionSpec = await storybookDependencyVersionSpec(context, packageJson);
     usesNextjs ||= packageJsonHasDependency(packageJson, "next");
     usesStorybook ||= Boolean(storybookVersionSpec);
+    usesPlaywright ||=
+      packageJsonHasDependency(packageJson, "@playwright/test") ||
+      packageJsonHasDependency(packageJson, "playwright") ||
+      packageJsonHasDependency(packageJson, "playwright-core");
     usesVite ||= packageJsonHasDependency(packageJson, "vite");
     usesAstro ||= packageJsonHasDependency(packageJson, "astro");
     usesSvelteKit ||= packageJsonHasDependency(packageJson, "@sveltejs/kit");
@@ -215,6 +226,7 @@ export async function collectFrameworkSignals(
       /@storybook\/|["'`][^"'`]*["'`]\s*:\s*["'`][^"'`]*\b(?:build-)?storybook\b/i.test(
         packageJsonText,
       );
+    usesPlaywright ||= /@playwright\/test|\bplaywright(?:-core)?\b/i.test(packageJsonText);
     usesVite ||= /["'`][^"'`]*["'`]\s*:\s*["'`][^"'`]*\bvite\b/i.test(packageJsonText);
     usesAstro ||= /["'`][^"'`]*["'`]\s*:\s*["'`][^"'`]*\bastro\b/i.test(packageJsonText);
     usesSvelteKit ||= /@sveltejs\/kit|["'`][^"'`]*["'`]\s*:\s*["'`][^"'`]*\bsvelte-kit\b/i.test(
@@ -238,6 +250,18 @@ export async function collectFrameworkSignals(
     if (rootHasEntry(fileName)) {
       usesVite = true;
       break;
+    }
+  }
+
+  if (!usesPlaywright) {
+    if (playwrightConfigFileNames.some(rootHasEntry)) {
+      usesPlaywright = true;
+    } else {
+      const nestedConfigs = await context.walkFiles(".", {
+        cacheKey: "playwright-config-files",
+        include: (relativePath) => /(?:^|\/)playwright\.config\.[cm]?[jt]s$/i.test(relativePath),
+      });
+      usesPlaywright = nestedConfigs.length > 0;
     }
   }
 
@@ -362,6 +386,7 @@ export async function collectFrameworkSignals(
     nextjsPatch: parsedNextjsVersion.patch,
     usesStorybook,
     storybookVersionSpec,
+    usesPlaywright,
     storybookMajor: parsedStorybookVersion.major,
     storybookMinor: parsedStorybookVersion.minor,
     storybookPatch: parsedStorybookVersion.patch,

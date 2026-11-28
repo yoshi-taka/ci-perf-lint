@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { analyzeRepositoryForRule, createTempDirTracker, writeRepositoryFiles } from "./helpers.ts";
+import { analyzeRepository } from "../src/repo.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
 import { buildRepositoryFileIndex } from "../src/rules/shared/repository-file-index.ts";
 import { collectPlaywrightRouteDisablesHttpCacheDiagnostics } from "../src/repository-diagnostics/playwright-route-disables-http-cache.ts";
@@ -20,6 +21,41 @@ async function scan(files: Record<string, string>) {
   const report = await analyzeRepositoryForRule({ cwd, targetPath: ".", topCount: 100 }, rule);
   return report.findings.filter((finding) => finding.ruleId === rule.id);
 }
+
+const routedSpec = `import { test } from 'playwright/test';
+test('api', async ({ page }) => {
+  await page.route('**/api', r => r.fulfill({ body: '{}' }));
+});`;
+
+async function scanWithFiles(files: Record<string, string>) {
+  const cwd = await tempDirs.create("apl-playwright-route-gate-");
+  await writeRepositoryFiles(cwd, {
+    ".github/workflows/ci.yml":
+      "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    ...files,
+  });
+  const report = await analyzeRepository({ cwd, targetPath: ".", topCount: 100 });
+  return report.findings.filter((finding) => finding.ruleId === rule.id);
+}
+
+describe("Playwright routing gate", () => {
+  test("skips JavaScript repositories without Playwright evidence", async () => {
+    const findings = await scanWithFiles({
+      "package.json": JSON.stringify({ devDependencies: { typescript: "^5.0.0" } }),
+      "e2e/api.spec.ts": routedSpec,
+    });
+    expect(findings).toHaveLength(0);
+  });
+
+  test("scans when Playwright appears only as a nested config", async () => {
+    const findings = await scanWithFiles({
+      "package.json": JSON.stringify({ devDependencies: { typescript: "^5.0.0" } }),
+      "apps/web/playwright.config.ts": "export default {};",
+      "e2e/api.spec.ts": routedSpec,
+    });
+    expect(findings).toHaveLength(1);
+  });
+});
 
 describe("Playwright routing HTTP cache diagnostic", () => {
   test("reports narrow API mocks and catch-all routing in strict mode at exact locations", async () => {

@@ -6,6 +6,7 @@ function makeResults(overrides?: Partial<GateResultRecord>): GateResultRecord {
   const r: GateResultRecord = {
     hasJavaScriptHeavyWorkflow: { status: "skipped", reason: "not evaluated" },
     hasJavaScriptTooling: { status: "skipped", reason: "not evaluated" },
+    hasPlaywright: { status: "skipped", reason: "not evaluated" },
     hasJavaScriptLinting: { status: "skipped", reason: "not evaluated" },
     hasJavaScriptBuildConfig: { status: "skipped", reason: "not evaluated" },
     hasJavaScriptPackageScripts: { status: "skipped", reason: "not evaluated" },

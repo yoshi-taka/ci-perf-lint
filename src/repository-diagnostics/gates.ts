@@ -84,6 +84,7 @@ const dag = buildDag(gatePrerequisites);
 const emptyGateState: RepositoryDiagnosticGateState = {
   hasJavaScriptHeavyWorkflow: false,
   hasJavaScriptTooling: false,
+  hasPlaywright: false,
   hasJavaScriptLinting: false,
   hasJavaScriptBuildConfig: false,
   hasJavaScriptPackageScripts: false,
@@ -110,6 +111,7 @@ function skippedGateResult(reason: string) {
 const emptyGateResultRecord: GateResultRecord = {
   hasJavaScriptHeavyWorkflow: skippedGateResult("not evaluated"),
   hasJavaScriptTooling: skippedGateResult("not evaluated"),
+  hasPlaywright: skippedGateResult("not evaluated"),
   hasJavaScriptLinting: skippedGateResult("not evaluated"),
   hasJavaScriptBuildConfig: skippedGateResult("not evaluated"),
   hasJavaScriptPackageScripts: skippedGateResult("not evaluated"),
@@ -147,6 +149,7 @@ async function timedGate<T>(label: string, collect: () => Promise<T>): Promise<T
 const gates = {
   javascriptHeavy: (s: RepositoryDiagnosticGateState) => s.hasJavaScriptHeavyWorkflow,
   javascriptTooling: (s: RepositoryDiagnosticGateState) => s.hasJavaScriptTooling,
+  playwright: (s: RepositoryDiagnosticGateState) => s.hasPlaywright,
   javascriptLinting: (s: RepositoryDiagnosticGateState) => s.hasJavaScriptLinting,
   javascriptBuildConfig: (s: RepositoryDiagnosticGateState) => s.hasJavaScriptBuildConfig,
   javascriptPackageScripts: (s: RepositoryDiagnosticGateState) => s.hasJavaScriptPackageScripts,
@@ -169,6 +172,7 @@ const gates = {
 export const gateKeys = {
   javascriptHeavy: "hasJavaScriptHeavyWorkflow",
   javascriptTooling: "hasJavaScriptTooling",
+  playwright: "hasPlaywright",
   javascriptLinting: "hasJavaScriptLinting",
   javascriptBuildConfig: "hasJavaScriptBuildConfig",
   javascriptPackageScripts: "hasJavaScriptPackageScripts",
@@ -508,11 +512,13 @@ export async function collectRepositoryDiagnosticGateState(
 
   state.hasHusky = context.repository.husky.hookFileCount > 0;
   markResolved(results, "hasHusky", state.hasHusky);
+  state.hasPlaywright = context.repository.frameworks.usesPlaywright;
+  markResolved(results, "hasPlaywright", state.hasPlaywright);
   state.hasGradle = context.repository.frameworks.usesGradle;
   markResolved(results, "hasGradle", state.hasGradle);
   state.hasJvm = context.repository.jvm.usesJvm;
   markResolved(results, "hasJvm", state.hasJvm);
-  observability.observed.push("hasJvm");
+  observability.observed.push("hasPlaywright", "hasJvm");
 
   const jsObservations = buildJavaScriptGateObservations(context);
 

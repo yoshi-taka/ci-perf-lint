@@ -252,7 +252,7 @@ async function hasFrameworkSignalEvidence(
   if (
     packageJsonTextMentions(
       packageJsonText,
-      /\b(?:next|storybook|vite|astro|sveltekit|solid-start|turbo|nx|lerna|gradle|angular)\b/i,
+      /\b(?:next|storybook|playwright|vite|astro|sveltekit|solid-start|turbo|nx|lerna|gradle|angular)\b/i,
     )
   ) {
     return true;
@@ -589,6 +589,7 @@ export async function collectRepositorySignals(
     collectSignalIf(hasFrameworkEvidence, "frameworks", context, collectFrameworkSignals, {
       usesNextjs: false,
       usesStorybook: false,
+      usesPlaywright: false,
       usesVite: false,
       usesAstro: false,
       usesSvelteKit: false,

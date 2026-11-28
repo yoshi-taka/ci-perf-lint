@@ -179,6 +179,7 @@ export interface RepositorySignals {
     nextjsPatch?: number;
     usesStorybook: boolean;
     storybookVersionSpec?: string;
+    usesPlaywright: boolean;
     storybookMajor?: number;
     storybookMinor?: number;
     storybookPatch?: number;

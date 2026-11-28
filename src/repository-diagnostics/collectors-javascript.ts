@@ -127,7 +127,7 @@ export const javascriptDiagnosticCollectors = [
   },
   {
     id: "playwright-route-disables-http-cache",
-    gate: gateKeys.javascriptTooling,
+    gate: gateKeys.playwright,
     collect: (context) => collectPlaywrightRouteDisablesHttpCacheDiagnostics(context),
   },
   {

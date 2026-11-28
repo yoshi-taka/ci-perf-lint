@@ -14,6 +14,7 @@ import type { ResourceGetter } from "./semantic-resource.ts";
 const GATE_DEFINITIONS = {
   hasJavaScriptHeavyWorkflow: {},
   hasJavaScriptTooling: {},
+  hasPlaywright: {},
   hasJavaScriptLinting: {},
   hasJavaScriptBuildConfig: {},
   hasJavaScriptPackageScripts: {},
@@ -45,6 +46,7 @@ export type GateResultRecord = Record<GateKey, GateResult>;
 export interface RepositoryDiagnosticGateState {
   hasJavaScriptHeavyWorkflow: boolean;
   hasJavaScriptTooling: boolean;
+  hasPlaywright: boolean;
   hasJavaScriptLinting: boolean;
   hasJavaScriptBuildConfig: boolean;
   hasJavaScriptPackageScripts: boolean;
