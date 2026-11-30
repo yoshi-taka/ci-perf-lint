@@ -1,0 +1,58 @@
+name: namespace artifact actions exclusions
+
+on: push
+
+jobs:
+  github-hosted-consumer:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: dist
+
+  hosted:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+          path: dist
+
+  release:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/app
+
+  already-namespace:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespace-actions/upload-artifact@v1
+        with:
+          name: app
+          path: dist
+
+  container:
+    runs-on: namespace-profile-builds
+    container:
+      image: node:22
+    steps:
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: dist
+
+  cross-run:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+          run-id: 12345
+          github-token: ${{ secrets.GITHUB_TOKEN }}

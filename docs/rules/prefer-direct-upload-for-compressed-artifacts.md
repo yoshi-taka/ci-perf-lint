@@ -1,8 +1,12 @@
 # Use direct upload for already-compressed artifacts
 
+Detects `actions/upload-artifact` steps that upload a single already-compressed or binary file without direct-upload settings.
+
 ## What it detects
 
 `actions/upload-artifact` steps that upload a single already-compressed or binary file without using `archive: false`, or that use a version older than v7 which does not support direct uploads.
+
+Jobs on Namespace runners are skipped because they have a separate artifact action; see `namespace-artifact-actions`.
 
 ## Why it matters
 

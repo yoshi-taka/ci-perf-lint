@@ -80,6 +80,7 @@ import { missingTurboCacheRule } from "./missing-turbo-cache.ts";
 import { matrixTestJobWithoutTestShardingRule } from "./matrix-test-job-without-test-sharding.ts";
 import { npmAuditInCiRule } from "./npm-audit-in-ci.ts";
 import { missingTestWorkerTuningForStandardRunnerRule } from "./missing-test-worker-tuning-for-standard-runner.ts";
+import { namespaceArtifactActionsRule } from "./namespace-artifact-actions.ts";
 import { namespaceBuildGhaCacheExportRule } from "./namespace-build-gha-cache-export.ts";
 import { namespaceCacheAfterInstallRule } from "./namespace-cache-after-install.ts";
 import { namespaceCacheBeforeCheckoutRule } from "./namespace-cache-before-checkout.ts";
@@ -236,6 +237,7 @@ export const allRules = [
   missingReleaseDownstreamSuccessGuardRule,
   missingTestWorkerTuningForStandardRunnerRule,
   missingTurboCacheRule,
+  namespaceArtifactActionsRule,
   namespaceBuildGhaCacheExportRule,
   namespaceCacheAfterInstallRule,
   namespaceCacheBeforeCheckoutRule,

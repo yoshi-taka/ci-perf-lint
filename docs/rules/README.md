@@ -146,6 +146,7 @@ Current rule registry:
 - `missing-timeout-in-minutes-gitlab-ci`
 - `missing-timeout-minutes`
 - `missing-turbo-cache`
+- `namespace-artifact-actions`
 - `namespace-build-gha-cache-export`
 - `namespace-cache-after-install`
 - `namespace-cache-before-checkout`

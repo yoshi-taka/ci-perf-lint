@@ -79,6 +79,7 @@ export const RULE_REGISTRY = {
   "missing-timeout-minutes": { kind: "workflow" },
   "missing-turbo-cache": { kind: "workflow" },
   "matrix-test-job-without-test-sharding": { kind: "workflow" },
+  "namespace-artifact-actions": { kind: "workflow" },
   "namespace-build-gha-cache-export": { kind: "workflow" },
   "namespace-cache-after-install": { kind: "workflow" },
   "namespace-cache-before-checkout": { kind: "workflow" },

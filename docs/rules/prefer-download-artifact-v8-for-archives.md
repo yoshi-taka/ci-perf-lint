@@ -1,6 +1,11 @@
 # prefer-download-artifact-v8-for-archives
 
+Flags ZIP archive downloads that can use `skip-decompress` in `actions/download-artifact@v8` to avoid extraction overhead.
+
 ## Why it matters
+
+Jobs on Namespace runners are skipped because they have a separate artifact action; see `namespace-artifact-actions`.
+
 
 download-artifact v8 introduced `skip-decompress: true`. Retaining a ZIP instead of
 extracting it avoids CPU and disk I/O when the next step publishes the archive itself.

@@ -1,0 +1,35 @@
+name: namespace artifact actions
+
+on: push
+
+jobs:
+  upload:
+    runs-on: namespace-profile-builds
+    steps:
+      - run: mkdir -p dist && echo hi > dist/app.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: dist
+
+  download:
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-8x16
+      - nscloud-cache-tag-example
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+          path: dist
+
+  both:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+          path: dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-built
+          path: dist
