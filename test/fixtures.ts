@@ -509,6 +509,8 @@ const fixtureNames = {
   preferUv012Ok: "prefer-uv-0-12-ok",
   preferUv012RepoLike: "prefer-uv-0-12-repo-like",
   preferUv012RepoOk: "prefer-uv-0-12-repo-ok",
+  namespaceGhaCacheExportLike: "namespace-gha-cache-export-like",
+  namespaceGhaCacheExportOk: "namespace-gha-cache-export-ok",
   namespaceSetupBuildxLike: "namespace-setup-buildx-like",
   namespaceSetupBuildxOk: "namespace-setup-buildx-ok",
   noxWithoutUvBackendLike: "nox-without-uv-backend-like",

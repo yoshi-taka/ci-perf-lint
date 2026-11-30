@@ -80,6 +80,7 @@ import { missingTurboCacheRule } from "./missing-turbo-cache.ts";
 import { matrixTestJobWithoutTestShardingRule } from "./matrix-test-job-without-test-sharding.ts";
 import { npmAuditInCiRule } from "./npm-audit-in-ci.ts";
 import { missingTestWorkerTuningForStandardRunnerRule } from "./missing-test-worker-tuning-for-standard-runner.ts";
+import { namespaceBuildGhaCacheExportRule } from "./namespace-build-gha-cache-export.ts";
 import { namespaceSetupBuildxOverridesRemoteBuilderRule } from "./namespace-setup-buildx-overrides-remote-builder.ts";
 import { nativeDependencyMayFallBackToSourceBuildRule } from "./native-dependency-may-fall-back-to-source-build.ts";
 import { outdatedDatadogLambdaExtensionRule } from "./outdated-datadog-lambda-extension.ts";
@@ -229,6 +230,7 @@ export const allRules = [
   missingReleaseDownstreamSuccessGuardRule,
   missingTestWorkerTuningForStandardRunnerRule,
   missingTurboCacheRule,
+  namespaceBuildGhaCacheExportRule,
   namespaceSetupBuildxOverridesRemoteBuilderRule,
   nativeDependencyMayFallBackToSourceBuildRule,
   npmAuditInCiRule,
