@@ -79,6 +79,7 @@ export const RULE_REGISTRY = {
   "missing-timeout-minutes": { kind: "workflow" },
   "missing-turbo-cache": { kind: "workflow" },
   "matrix-test-job-without-test-sharding": { kind: "workflow" },
+  "namespace-setup-buildx-overrides-remote-builder": { kind: "workflow" },
   "native-dependency-may-fall-back-to-source-build": { kind: "workflow" },
   "npm-audit-in-ci": { kind: "workflow" },
   "push-and-pull-request-double-run": { kind: "workflow" },

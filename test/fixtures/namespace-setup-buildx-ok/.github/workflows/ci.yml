@@ -1,0 +1,55 @@
+name: namespace setup-buildx exclusions
+
+on: push
+
+jobs:
+  remote-builders-disabled:
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-8x16-with-builders
+      - nscloud-no-remote-builders
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+
+  local-builder-intentional:
+    runs-on: namespace-profile-builds
+    steps:
+      - run: docker buildx use default
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+
+  namespace-replacement-action:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-setup-buildx-action@v0
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+
+  no-build:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - run: echo "no image build here"
+
+  standard-hosted:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+
+  expression-runner:
+    runs-on:
+      - ${{ matrix.runner }}
+      - nscloud-cache-tag-example
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .

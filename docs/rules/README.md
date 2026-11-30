@@ -146,6 +146,7 @@ Current rule registry:
 - `missing-timeout-in-minutes-gitlab-ci`
 - `missing-timeout-minutes`
 - `missing-turbo-cache`
+- `namespace-setup-buildx-overrides-remote-builder`
 - `native-dependency-may-fall-back-to-source-build`
 - `nox-without-uv-backend`
 - `npm-audit-in-ci`

@@ -509,6 +509,8 @@ const fixtureNames = {
   preferUv012Ok: "prefer-uv-0-12-ok",
   preferUv012RepoLike: "prefer-uv-0-12-repo-like",
   preferUv012RepoOk: "prefer-uv-0-12-repo-ok",
+  namespaceSetupBuildxLike: "namespace-setup-buildx-like",
+  namespaceSetupBuildxOk: "namespace-setup-buildx-ok",
   noxWithoutUvBackendLike: "nox-without-uv-backend-like",
   noxWithoutUvBackendOk: "nox-without-uv-backend-ok",
   noxWithoutUvBackendRepoLike: "nox-without-uv-backend-repo-like",
