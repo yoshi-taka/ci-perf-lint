@@ -11,6 +11,9 @@ export interface MarkdownHeading {
   text: string;
 }
 
+/** Mode/severity notes are metadata, not a rule description for index cards. */
+const modeNote = /^Reported as a\b/;
+
 export function markdownMetadata(markdown: string) {
   const headings: MarkdownHeading[] = [];
   let summary = "";
@@ -22,7 +25,8 @@ export function markdownMetadata(markdown: string) {
         return "";
       },
       paragraph(text) {
-        if (!summary) summary = text.trim().replace(/\s+/g, " ");
+        const normalized = text.trim().replace(/\s+/g, " ");
+        if (!summary && normalized && !modeNote.test(normalized)) summary = normalized;
         return "";
       },
     },

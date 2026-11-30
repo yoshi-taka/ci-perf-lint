@@ -1,6 +1,6 @@
 # `ungated-pr-docker-gha-export`
 
-Reported as a suggestion in exploratory mode.
+Flags `type=gha,mode=max` Docker cache exports from pull requests that evict branch-scoped layers while only same-PR runs can reuse them. Reported as a suggestion in exploratory mode.
 
 ## Why it matters
 

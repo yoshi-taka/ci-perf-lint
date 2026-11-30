@@ -1,6 +1,6 @@
 # `ungated-pr-cache-save`
 
-Reported as a warning in default strict mode.
+Flags cache saves from pull requests and merge queues whose entries can only be read by that same pull request, spending upload time and evicting branch-scoped caches. Reported as a warning in default strict mode.
 
 ## Why it matters
 

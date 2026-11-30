@@ -1,6 +1,6 @@
 # `ungated-heavy-job`
 
-Reported as a warning in default strict mode.
+Flags heavy jobs that run on every push or pull request with no trigger filter or job-level execution condition in a large or CI-complex repository. Reported as a warning in default strict mode.
 
 Detects heavy jobs when neither the workflow nor the job's execution path has a
 visible filter. This rule checks for the absence of filtering, not whether an

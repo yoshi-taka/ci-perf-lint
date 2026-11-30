@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { formatRuleMarkdown, createDocLinkResolver } from "../site/src/lib/markdown-links";
 import { listRuleDocs } from "../site/src/lib/rules";
-import { renderMarkdown } from "../site/src/lib/markdown";
+import { markdownMetadata, renderMarkdown } from "../site/src/lib/markdown";
 
 const routes = new Map([
   ["docker-cache-mount-persistence.md", "/guides/docker-cache-mount-persistence/"],
@@ -12,6 +12,12 @@ const routes = new Map([
 const rewriteDocHref = createDocLinkResolver("rules/example.md", routes);
 
 describe("site documentation", () => {
+  test("summary skips mode-only metadata paragraphs", () => {
+    const source =
+      "# Rule\n\nReported as a warning in default strict mode.\n\nFlags real waste in CI.\n";
+    expect(markdownMetadata(source).summary).toBe("Flags real waste in CI.");
+  });
+
   test("turns known standalone section labels into headings without changing body text", () => {
     const source = "# Rule\n\nWhy it matters:\n\n- Evidence\n\nWhat to do:\n\n- Action\n";
     expect(formatRuleMarkdown(source)).toBe(
@@ -106,6 +112,7 @@ describe("site documentation", () => {
     for (const rule of rules) {
       expect(rule.summary.length).toBeLessThanOrEqual(240);
       expect(rule.summary).not.toMatch(/\[[^\]]+\]\([^)]+\)/);
+      expect(rule.summary).not.toMatch(/^Reported as a /);
       expect(rule.title).not.toContain("`");
     }
   });
