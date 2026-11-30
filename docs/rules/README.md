@@ -153,6 +153,7 @@ Current rule registry:
 - `namespace-redundant-buildx-setup`
 - `namespace-redundant-qemu-setup`
 - `namespace-redundant-setup-cache`
+- `namespace-unbalanced-runner-shape`
 - `native-dependency-may-fall-back-to-source-build`
 - `nox-without-uv-backend`
 - `npm-audit-in-ci`

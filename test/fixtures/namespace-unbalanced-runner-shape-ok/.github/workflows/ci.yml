@@ -1,0 +1,51 @@
+name: namespace unbalanced runner shape exclusions
+
+on: push
+
+jobs:
+  already-standard:
+    runs-on: nscloud-ubuntu-24.04-amd64-8x16
+    steps:
+      - run: echo build
+
+  profile:
+    runs-on: namespace-profile-builds
+    steps:
+      - run: echo build
+
+  macos:
+    runs-on: nscloud-macos-tahoe-arm64-6x14
+    steps:
+      - run: echo build
+
+  linux-on-apple-silicon:
+    runs-on: nscloud-ubuntu-24.04-arm64-8x32;linux-on-apple-silicon=true
+    steps:
+      - run: echo build
+
+  companion-apple-silicon:
+    runs-on:
+      - nscloud-ubuntu-24.04-arm64-8x32
+      - namespace-features:linux-on-apple-silicon=true
+    steps:
+      - run: echo build
+
+  special-access-shape:
+    runs-on: nscloud-ubuntu-24.04-amd64-64x128
+    steps:
+      - run: echo build
+
+  odd-memory:
+    runs-on: nscloud-ubuntu-24.04-amd64-4x17
+    steps:
+      - run: echo build
+
+  expression:
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: echo build
+
+  bare-label:
+    runs-on: nscloud-ubuntu-22.04
+    steps:
+      - run: echo build

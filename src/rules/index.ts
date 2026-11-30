@@ -87,6 +87,7 @@ import { namespaceCacheBeforeToolchainRule } from "./namespace-cache-before-tool
 import { namespaceRedundantBuildxSetupRule } from "./namespace-redundant-buildx-setup.ts";
 import { namespaceRedundantQemuSetupRule } from "./namespace-redundant-qemu-setup.ts";
 import { namespaceRedundantSetupCacheRule } from "./namespace-redundant-setup-cache.ts";
+import { namespaceUnbalancedRunnerShapeRule } from "./namespace-unbalanced-runner-shape.ts";
 import { nativeDependencyMayFallBackToSourceBuildRule } from "./native-dependency-may-fall-back-to-source-build.ts";
 import { outdatedDatadogLambdaExtensionRule } from "./outdated-datadog-lambda-extension.ts";
 import { outdatedSetupActionWithoutCacheRule } from "./outdated-setup-action-without-cache.ts";
@@ -240,6 +241,7 @@ export const allRules = [
   namespaceCacheBeforeCheckoutRule,
   namespaceCacheBeforeToolchainRule,
   namespaceRedundantSetupCacheRule,
+  namespaceUnbalancedRunnerShapeRule,
   namespaceRedundantBuildxSetupRule,
   namespaceRedundantQemuSetupRule,
   nativeDependencyMayFallBackToSourceBuildRule,

@@ -519,6 +519,8 @@ const fixtureNames = {
   namespaceCacheBeforeToolchainOk: "namespace-cache-before-toolchain-ok",
   namespaceRedundantSetupCacheLike: "namespace-redundant-setup-cache-like",
   namespaceRedundantSetupCacheOk: "namespace-redundant-setup-cache-ok",
+  namespaceUnbalancedRunnerShapeLike: "namespace-unbalanced-runner-shape-like",
+  namespaceUnbalancedRunnerShapeOk: "namespace-unbalanced-runner-shape-ok",
   namespaceRedundantQemuSetupLike: "namespace-redundant-qemu-setup-like",
   namespaceRedundantQemuSetupOk: "namespace-redundant-qemu-setup-ok",
   namespaceRedundantBuildxSetupLike: "namespace-redundant-buildx-setup-like",

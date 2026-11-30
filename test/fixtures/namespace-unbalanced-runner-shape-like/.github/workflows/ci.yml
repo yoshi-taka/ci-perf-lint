@@ -1,0 +1,24 @@
+name: namespace unbalanced runner shape
+
+on: push
+
+jobs:
+  memory-heavy:
+    runs-on: nscloud-ubuntu-24.04-amd64-4x16
+    steps:
+      - run: echo build
+
+  high-memory:
+    runs-on: nscloud-ubuntu-24.04-arm64-8x32
+    steps:
+      - run: echo build
+
+  windows:
+    runs-on: nscloud-windows-2022-amd64-4x16
+    steps:
+      - run: echo build
+
+  small:
+    runs-on: nscloud-ubuntu-24.04-amd64-2x8
+    steps:
+      - run: echo build

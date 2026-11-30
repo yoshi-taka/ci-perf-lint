@@ -86,6 +86,7 @@ export const RULE_REGISTRY = {
   "namespace-redundant-setup-cache": { kind: "workflow" },
   "namespace-redundant-buildx-setup": { kind: "workflow" },
   "namespace-redundant-qemu-setup": { kind: "workflow" },
+  "namespace-unbalanced-runner-shape": { kind: "workflow" },
   "native-dependency-may-fall-back-to-source-build": { kind: "workflow" },
   "npm-audit-in-ci": { kind: "workflow" },
   "push-and-pull-request-double-run": { kind: "workflow" },
