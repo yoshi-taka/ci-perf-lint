@@ -1,0 +1,106 @@
+name: namespace toolchain cache exclusions
+
+on: push
+
+jobs:
+  provider-gated-expression:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: ${{ env.PROVIDER != 'namespace' && 'yarn' || '' }}
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: npm
+
+  node-disabled:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: npm
+
+  node-legacy-disabled:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: ""
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: npm
+
+  go-disabled:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: go
+
+  ruby-disabled:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.2"
+          bundler-cache: false
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: ruby
+
+  cache-action-after-setup:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: npm
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+  no-cache-action:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+  bun-no-built-in-cache:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4"
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: bun
+
+  standard-hosted:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: npm
+
+  expression-runner:
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: npm
