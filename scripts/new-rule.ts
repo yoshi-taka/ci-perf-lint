@@ -62,13 +62,15 @@ export const ${camelCaseId}Rule = {
 
 const docsTemplate = `# ${title}
 
-## What it detects
+One concrete sentence describing the waste this rule flags. This paragraph becomes the rule index summary.
 
 ## Why it matters
 
+## What it flags
+
 ## Suggested action
 
-## Measurement or verification guidance
+## Verification
 
 ## Compatibility notes
 `;

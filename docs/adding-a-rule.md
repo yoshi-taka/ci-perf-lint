@@ -235,6 +235,13 @@ Preferred section order for public rule docs:
 
 Keep scanner or implementation detail sections after the user-facing guidance.
 
+The first paragraph after the H1 becomes the summary on the public rule index.
+Start with one concrete sentence describing the waste the rule flags, not severity
+or mode metadata. A line such as `Reported as a warning in default strict mode.`
+does not explain the rule; the site skips `Reported as a ...` paragraphs when
+building summaries, but do not rely on that fallback. Put mode information after
+the description or in the body instead.
+
 Update `docs/rules/README.md` when adding a new rule that should appear in the current registry notes.
 
 ## Tests And Fixtures
