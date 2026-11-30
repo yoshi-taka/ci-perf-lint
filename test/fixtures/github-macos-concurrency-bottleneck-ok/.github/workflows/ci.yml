@@ -1,0 +1,37 @@
+name: github macOS concurrency bottleneck exclusions
+
+on: push
+
+jobs:
+  capped:
+    strategy:
+      max-parallel: 5
+      matrix:
+        os: [macos-15, macos-26]
+        python: ['3.11', '3.12', '3.13', '3.14']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: echo test
+
+  linux:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04]
+        node: [20, 22]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: echo test
+
+  single:
+    runs-on: macos-latest
+    steps:
+      - run: echo test
+
+  self-hosted:
+    strategy:
+      matrix:
+        os: [macos-15, macos-26]
+        python: ['3.11', '3.12']
+    runs-on: [self-hosted, macos]
+    steps:
+      - run: echo test

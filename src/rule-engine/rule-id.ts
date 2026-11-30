@@ -78,6 +78,7 @@ export const RULE_REGISTRY = {
   "missing-timeout-in-minutes-gitlab-ci": { kind: "workflow" },
   "missing-timeout-minutes": { kind: "workflow" },
   "missing-turbo-cache": { kind: "workflow" },
+  "github-macos-concurrency-bottleneck": { kind: "workflow" },
   "matrix-test-job-without-test-sharding": { kind: "workflow" },
   "namespace-artifact-actions": { kind: "workflow" },
   "namespace-build-gha-cache-export": { kind: "workflow" },

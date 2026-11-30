@@ -527,6 +527,8 @@ const fixtureNames = {
   namespaceRedundantQemuSetupOk: "namespace-redundant-qemu-setup-ok",
   namespaceRedundantBuildxSetupLike: "namespace-redundant-buildx-setup-like",
   namespaceRedundantBuildxSetupOk: "namespace-redundant-buildx-setup-ok",
+  githubMacosConcurrencyBottleneckLike: "github-macos-concurrency-bottleneck-like",
+  githubMacosConcurrencyBottleneckOk: "github-macos-concurrency-bottleneck-ok",
   noxWithoutUvBackendLike: "nox-without-uv-backend-like",
   noxWithoutUvBackendOk: "nox-without-uv-backend-ok",
   noxWithoutUvBackendRepoLike: "nox-without-uv-backend-repo-like",

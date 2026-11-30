@@ -58,6 +58,7 @@ import {
   goTestRepeatsVetAfterGoVetRule,
 } from "./go-test-efficiency.ts";
 import { missingConcurrencyRule } from "./missing-concurrency.ts";
+import { githubMacosConcurrencyBottleneckRule } from "./github-macos-concurrency-bottleneck.ts";
 import { missingDependencyCacheRule } from "./missing-dependency-cache.ts";
 import { missingDependencyCacheBuildkiteRule } from "./missing-dependency-cache-buildkite.ts";
 import { missingIfChangedRule } from "./missing-if-changed.ts";
@@ -222,6 +223,7 @@ export const allRules = [
   ineffectiveCacheSaveConditionRule,
   pushAndPullRequestDoubleRunRule,
   missingConcurrencyRule,
+  githubMacosConcurrencyBottleneckRule,
   missingIfChangedRule,
   missingPathsFilterRule,
   missingDependencyCacheRule,
