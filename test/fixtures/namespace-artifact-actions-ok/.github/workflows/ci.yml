@@ -48,6 +48,14 @@ jobs:
           name: app
           path: dist
 
+  upload-only:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: logs
+
   cross-run:
     runs-on: namespace-profile-builds
     steps:

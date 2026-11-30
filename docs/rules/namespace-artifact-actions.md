@@ -20,7 +20,12 @@ References:
 ## What it flags
 
 A job on a static Namespace runner with `actions/upload-artifact@` or
-`actions/download-artifact@`, when the whole workflow:
+`actions/download-artifact@` **and** a literal artifact name that is both
+uploaded and downloaded by Namespace jobs in the same workflow. Without that
+pair the consumer may be GitHub's UI or an unobserved workflow, so the rule
+stays silent.
+
+The whole workflow must also:
 
 - has no job on a standard GitHub-hosted runner, and
 - has no release-publishing step (`softprops/action-gh-release`,
@@ -39,6 +44,9 @@ Not flagged:
   which targets another run or repository.
 - A job already using a `namespace-actions` artifact action, a reusable-workflow
   job, expression-based runner labels, and non-Namespace runners.
+- An upload without a matching literal download name, a mismatched pair, or a
+  name containing an expression. Diagnostic artifacts that are only uploaded
+  for inspection are intentionally not covered.
 
 ## Suggested action
 

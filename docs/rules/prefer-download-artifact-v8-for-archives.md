@@ -4,7 +4,7 @@ Flags ZIP archive downloads that can use `skip-decompress` in `actions/download-
 
 ## Why it matters
 
-Jobs on Namespace runners are skipped because they have a separate artifact action; see `namespace-artifact-actions`.
+Jobs whose artifacts actually move to Namespace storage are skipped; see `namespace-artifact-actions`. Keeping GitHub artifacts on a Namespace runner still gets this advice.
 
 
 download-artifact v8 introduced `skip-decompress: true`. Retaining a ZIP instead of

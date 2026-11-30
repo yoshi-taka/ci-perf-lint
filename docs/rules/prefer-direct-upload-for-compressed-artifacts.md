@@ -6,7 +6,7 @@ Detects `actions/upload-artifact` steps that upload a single already-compressed 
 
 `actions/upload-artifact` steps that upload a single already-compressed or binary file without using `archive: false`, or that use a version older than v7 which does not support direct uploads.
 
-Jobs on Namespace runners are skipped because they have a separate artifact action; see `namespace-artifact-actions`.
+Jobs whose artifacts actually move to Namespace storage are skipped; see `namespace-artifact-actions`. Keeping GitHub artifacts on a Namespace runner still gets this advice.
 
 ## Why it matters
 

@@ -4,7 +4,7 @@ import type { WorkflowDocument } from "../workflow.ts";
 import type { Node } from "../yaml.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { isScalar } from "../yaml.ts";
-import { jobRunsOnNamespaceRunner } from "./shared/namespace-runs-on.ts";
+import { isNamespaceArtifactMigrationJob } from "./shared/namespace-artifact-migration.ts";
 
 const meta = {
   id: "prefer-direct-upload-for-compressed-artifacts",
@@ -115,8 +115,8 @@ export const preferDirectUploadForCompressedArtifactsRule = {
     const findings: Diagnostic[] = [];
 
     for (const job of workflow.jobs) {
-      // Namespace runners have their own artifact actions; see namespace-artifact-actions.
-      if (jobRunsOnNamespaceRunner(job)) {
+      // Only skip when the artifact actually moves to Namespace storage; see namespace-artifact-actions.
+      if (isNamespaceArtifactMigrationJob(workflow, job)) {
         continue;
       }
       for (const step of job.steps) {

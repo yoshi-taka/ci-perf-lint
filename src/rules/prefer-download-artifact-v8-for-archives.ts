@@ -4,7 +4,7 @@ import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
-import { jobRunsOnNamespaceRunner } from "./shared/namespace-runs-on.ts";
+import { isNamespaceArtifactMigrationJob } from "./shared/namespace-artifact-migration.ts";
 
 const meta = {
   id: "prefer-download-artifact-v8-for-archives",
@@ -92,8 +92,8 @@ export const preferDownloadArtifactV8ForArchivesRule = {
   check(workflow: WorkflowDocument, _context: RuleContext) {
     const findings: Diagnostic[] = [];
     for (const job of workflow.jobs) {
-      // Namespace runners have their own artifact actions; see namespace-artifact-actions.
-      if (jobRunsOnNamespaceRunner(job)) {
+      // Only skip when the artifact actually moves to Namespace storage; see namespace-artifact-actions.
+      if (isNamespaceArtifactMigrationJob(workflow, job)) {
         continue;
       }
       const affected = job.steps.filter((step, index) => {

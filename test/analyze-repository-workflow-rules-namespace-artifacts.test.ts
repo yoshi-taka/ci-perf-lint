@@ -57,12 +57,30 @@ test("fixture with mixed runners, release and container jobs is clean", async ()
   expect(report.findings.some((finding) => finding.ruleId === ruleId)).toBe(false);
 });
 
-test.each([
-  { name: "upload", step: upload },
-  { name: "download", step: download },
-  { name: "both directions", step: undefined },
-])("$name fires on a Namespace profile", async ({ step }) => {
-  expect(await scan(step ? [step] : [upload, download])).toHaveLength(1);
+test("a matching upload and download pair on a Namespace profile fires", async () => {
+  expect(await scan([upload, download])).toHaveLength(1);
+});
+
+test("upload without a matching Namespace download is not flagged", async () => {
+  expect(await scan([upload])).toHaveLength(0);
+});
+
+test("mismatched artifact names are not flagged", async () => {
+  expect(
+    await scan([
+      upload,
+      { uses: "actions/download-artifact@v4", with: { name: "other", path: "dist" } },
+    ]),
+  ).toHaveLength(0);
+});
+
+test("expression artifact names are not flagged", async () => {
+  expect(
+    await scan([
+      { uses: "actions/upload-artifact@v4", with: { name: "${{ matrix.name }}", path: "dist" } },
+      { uses: "actions/download-artifact@v4", with: { name: "${{ matrix.name }}", path: "dist" } },
+    ]),
+  ).toHaveLength(0);
 });
 
 test("nscloud machine label fires", async () => {
@@ -71,7 +89,7 @@ test("nscloud machine label fires", async () => {
     ".github/workflows/ci.yml": stringify({
       name: "Namespace artifacts",
       on: "push",
-      jobs: { build: { "runs-on": "nscloud-ubuntu-24.04-amd64-8x16", steps: [upload] } },
+      jobs: { build: { "runs-on": "nscloud-ubuntu-24.04-amd64-8x16", steps: [upload, download] } },
     }),
   });
   const report = await analyzeRepositoryForRule(
