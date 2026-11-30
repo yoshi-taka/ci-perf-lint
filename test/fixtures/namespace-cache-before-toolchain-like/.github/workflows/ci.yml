@@ -1,0 +1,27 @@
+name: namespace cache before toolchain
+
+on: push
+
+jobs:
+  gradle:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-checkout-action@v8
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: gradle
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: ""
+      - run: ./gradlew build
+
+  pnpm:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: pnpm
+      - run: corepack enable
+      - run: pnpm install

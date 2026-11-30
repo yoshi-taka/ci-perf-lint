@@ -1,0 +1,23 @@
+name: namespace cache after install
+
+on: push
+
+jobs:
+  pnpm:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/checkout@v6
+      - run: corepack enable
+      - run: pnpm install
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: pnpm
+
+  go:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/checkout@v6
+      - run: go mod download
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: go

@@ -81,6 +81,9 @@ import { matrixTestJobWithoutTestShardingRule } from "./matrix-test-job-without-
 import { npmAuditInCiRule } from "./npm-audit-in-ci.ts";
 import { missingTestWorkerTuningForStandardRunnerRule } from "./missing-test-worker-tuning-for-standard-runner.ts";
 import { namespaceBuildGhaCacheExportRule } from "./namespace-build-gha-cache-export.ts";
+import { namespaceCacheAfterInstallRule } from "./namespace-cache-after-install.ts";
+import { namespaceCacheBeforeCheckoutRule } from "./namespace-cache-before-checkout.ts";
+import { namespaceCacheBeforeToolchainRule } from "./namespace-cache-before-toolchain.ts";
 import { namespaceSetupBuildxOverridesRemoteBuilderRule } from "./namespace-setup-buildx-overrides-remote-builder.ts";
 import { namespaceRedundantSetupCacheRule } from "./namespace-redundant-setup-cache.ts";
 import { nativeDependencyMayFallBackToSourceBuildRule } from "./native-dependency-may-fall-back-to-source-build.ts";
@@ -232,6 +235,9 @@ export const allRules = [
   missingTestWorkerTuningForStandardRunnerRule,
   missingTurboCacheRule,
   namespaceBuildGhaCacheExportRule,
+  namespaceCacheAfterInstallRule,
+  namespaceCacheBeforeCheckoutRule,
+  namespaceCacheBeforeToolchainRule,
   namespaceRedundantSetupCacheRule,
   namespaceSetupBuildxOverridesRemoteBuilderRule,
   nativeDependencyMayFallBackToSourceBuildRule,

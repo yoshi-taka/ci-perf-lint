@@ -1,0 +1,31 @@
+name: namespace cache before checkout
+
+on: push
+
+jobs:
+  workspace-path:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          path: node_modules
+      - uses: actions/checkout@v6
+      - run: npm ci
+
+  checkout-subtree:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          path: source/node_modules
+      - uses: namespacelabs/nscloud-checkout-action@v8
+        with:
+          path: source
+
+  preset-workspace-path:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: swiftpm
+      - uses: actions/checkout@v6

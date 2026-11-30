@@ -147,6 +147,9 @@ Current rule registry:
 - `missing-timeout-minutes`
 - `missing-turbo-cache`
 - `namespace-build-gha-cache-export`
+- `namespace-cache-after-install`
+- `namespace-cache-before-checkout`
+- `namespace-cache-before-toolchain`
 - `namespace-redundant-setup-cache`
 - `namespace-setup-buildx-overrides-remote-builder`
 - `native-dependency-may-fall-back-to-source-build`

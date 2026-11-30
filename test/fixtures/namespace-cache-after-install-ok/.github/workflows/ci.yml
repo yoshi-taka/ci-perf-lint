@@ -1,0 +1,39 @@
+name: namespace cache after install exclusions
+
+on: push
+
+jobs:
+  correct-order:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: pnpm
+      - run: pnpm install
+
+  mismatched-family:
+    runs-on: namespace-profile-builds
+    steps:
+      - run: bun install
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: rust
+
+  path-only:
+    runs-on: namespace-profile-builds
+    steps:
+      - run: pnpm install
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          path: ~/.cache/yarn
+
+  already-cached:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: go
+      - run: go mod download
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: go

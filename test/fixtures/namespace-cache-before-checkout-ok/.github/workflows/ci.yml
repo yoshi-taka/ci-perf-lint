@@ -1,0 +1,48 @@
+name: namespace cache before checkout exclusions
+
+on: push
+
+jobs:
+  home-path:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          path: ~/.cache/yarn
+      - uses: actions/checkout@v6
+
+  unrelated-checkout-path:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          path: node_modules
+      - uses: actions/checkout@v6
+        with:
+          path: ts-ref
+
+  preset-only:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: rust
+      - uses: actions/checkout@v6
+
+  correct-order:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/checkout@v6
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          path: node_modules
+
+  expression-checkout-path:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          path: node_modules
+      - uses: actions/checkout@v6
+        with:
+          path: ${{ matrix.checkout-path }}

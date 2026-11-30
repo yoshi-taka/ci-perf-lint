@@ -1,0 +1,62 @@
+name: namespace cache before toolchain exclusions
+
+on: push
+
+jobs:
+  correct-order:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: ""
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: gradle
+
+  unrelated-setup:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.24"
+
+  rust-toolchain-later:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: rust
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+
+  nix-cache-first:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: nix
+      - uses: cachix/install-nix-action@v31
+
+  path-only-cache:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          path: ~/.cache/yarn
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+  composite-toolchain:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: namespacelabs/nscloud-cache-action@v1
+        with:
+          cache: rust
+      - uses: ./.github/actions/setup-rust
