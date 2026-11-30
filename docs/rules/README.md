@@ -150,8 +150,9 @@ Current rule registry:
 - `namespace-cache-after-install`
 - `namespace-cache-before-checkout`
 - `namespace-cache-before-toolchain`
+- `namespace-redundant-buildx-setup`
+- `namespace-redundant-qemu-setup`
 - `namespace-redundant-setup-cache`
-- `namespace-setup-buildx-overrides-remote-builder`
 - `native-dependency-may-fall-back-to-source-build`
 - `nox-without-uv-backend`
 - `npm-audit-in-ci`

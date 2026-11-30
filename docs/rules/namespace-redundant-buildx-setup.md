@@ -1,4 +1,6 @@
-# namespace-setup-buildx-overrides-remote-builder
+# namespace-redundant-buildx-setup
+
+Flags a local `docker/setup-buildx-action` that overrides the Remote Builder already configured on a Namespace runner. Reported as a warning in default strict mode.
 
 ## Why it matters
 

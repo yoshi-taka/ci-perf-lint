@@ -84,7 +84,8 @@ import { namespaceBuildGhaCacheExportRule } from "./namespace-build-gha-cache-ex
 import { namespaceCacheAfterInstallRule } from "./namespace-cache-after-install.ts";
 import { namespaceCacheBeforeCheckoutRule } from "./namespace-cache-before-checkout.ts";
 import { namespaceCacheBeforeToolchainRule } from "./namespace-cache-before-toolchain.ts";
-import { namespaceSetupBuildxOverridesRemoteBuilderRule } from "./namespace-setup-buildx-overrides-remote-builder.ts";
+import { namespaceRedundantBuildxSetupRule } from "./namespace-redundant-buildx-setup.ts";
+import { namespaceRedundantQemuSetupRule } from "./namespace-redundant-qemu-setup.ts";
 import { namespaceRedundantSetupCacheRule } from "./namespace-redundant-setup-cache.ts";
 import { nativeDependencyMayFallBackToSourceBuildRule } from "./native-dependency-may-fall-back-to-source-build.ts";
 import { outdatedDatadogLambdaExtensionRule } from "./outdated-datadog-lambda-extension.ts";
@@ -239,7 +240,8 @@ export const allRules = [
   namespaceCacheBeforeCheckoutRule,
   namespaceCacheBeforeToolchainRule,
   namespaceRedundantSetupCacheRule,
-  namespaceSetupBuildxOverridesRemoteBuilderRule,
+  namespaceRedundantBuildxSetupRule,
+  namespaceRedundantQemuSetupRule,
   nativeDependencyMayFallBackToSourceBuildRule,
   npmAuditInCiRule,
   outdatedDatadogLambdaExtensionRule,

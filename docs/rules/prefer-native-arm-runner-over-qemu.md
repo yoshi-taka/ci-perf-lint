@@ -23,6 +23,13 @@ the generic advice. See
 [Depot Arm containers](https://depot.dev/docs/container-builds/how-to-guides/arm-containers)
 and [runner types](https://depot.dev/docs/github-actions/runner-types).
 
+Jobs whose builds all use Namespace Remote Builders are skipped. The separate
+`namespace-redundant-qemu-setup` rule handles those jobs and recommends removing
+the QEMU step instead of switching to an arm64 runner, because Namespace builds
+requested platforms natively. Jobs with `nscloud-no-remote-builders`,
+`nscloud-in-runner-builder`, or a `docker buildx use default` step keep this
+rule's generic advice.
+
 Why it matters:
 
 - Docker documents QEMU emulation as the easiest way to get started, but notes that it can be much slower than native builds for compute-heavy work such as compilation and compression.

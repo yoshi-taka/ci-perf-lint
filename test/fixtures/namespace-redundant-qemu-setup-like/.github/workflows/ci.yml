@@ -1,0 +1,24 @@
+name: namespace redundant QEMU setup
+
+on: push
+
+jobs:
+  profile:
+    runs-on: namespace-profile-builds
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: example/app:latest
+
+  labels:
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-8x16
+      - nscloud-cache-tag-example
+    steps:
+      - uses: docker/setup-qemu-action@v3
+      - run: docker buildx bake -f docker-bake.hcl

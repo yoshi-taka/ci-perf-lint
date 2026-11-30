@@ -7,7 +7,7 @@ import { fixtures } from "./fixtures.ts";
 const tempDirs = createTempDirTracker();
 afterEach(() => tempDirs.cleanup());
 
-const ruleId = "namespace-setup-buildx-overrides-remote-builder";
+const ruleId = "namespace-redundant-buildx-setup";
 
 async function reportForFixture(fixture: string): Promise<ReportData> {
   return analyzeRepositoryForRule(
@@ -40,7 +40,7 @@ const setupBuildx = { uses: "docker/setup-buildx-action@v3" };
 const buildPush = { uses: "docker/build-push-action@v6", with: { context: "." } };
 
 test("fixture flags profile and nscloud label jobs once each", async () => {
-  const report = await reportForFixture(fixtures.namespaceSetupBuildxLike);
+  const report = await reportForFixture(fixtures.namespaceRedundantBuildxSetupLike);
   const findings = report.findings.filter((finding) => finding.ruleId === ruleId);
   expect(findings).toHaveLength(2);
   expect(findings[0]).toMatchObject({ severity: "warning", confidence: "high" });
@@ -50,7 +50,7 @@ test("fixture flags profile and nscloud label jobs once each", async () => {
 });
 
 test("fixture with explicit local builders and non-Namespace runners is clean", async () => {
-  const report = await reportForFixture(fixtures.namespaceSetupBuildxOk);
+  const report = await reportForFixture(fixtures.namespaceRedundantBuildxSetupOk);
   expect(report.findings.some((finding) => finding.ruleId === ruleId)).toBe(false);
 });
 

@@ -207,6 +207,43 @@ describe("analyzeRepository workflow and execution rules: docker and runner heur
     expect(pulumiFinding?.suggestion).toContain("ubuntu-22.04-arm");
   });
 
+  test("leaves QEMU-on-Namespace guidance to the Namespace-specific rule", async () => {
+    const fixtureRoot = await tempDirs.create("apl-namespace-qemu-coordination-");
+    const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+
+    await mkdir(workflowDir, { recursive: true });
+    await writeFile(
+      path.join(workflowDir, "ci.yml"),
+      [
+        "name: Namespace QEMU",
+        "on: push",
+        "jobs:",
+        "  build:",
+        "    runs-on: namespace-profile-builds",
+        "    steps:",
+        "      - uses: docker/setup-qemu-action@v3",
+        "      - uses: docker/build-push-action@v6",
+        "        with:",
+        "          platforms: linux/amd64,linux/arm64",
+        "          context: .",
+      ].join("\n"),
+    );
+
+    const report = await getWorkflowFocusedFixtureReport(fixtureRoot, {
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+    expect(
+      report.findings.some(
+        (candidate) => candidate.ruleId === "prefer-native-arm-runner-over-qemu",
+      ),
+    ).toBe(false);
+    expect(
+      report.findings.some((candidate) => candidate.ruleId === "namespace-redundant-qemu-setup"),
+    ).toBe(true);
+  });
+
   test("derives the matching arm64 label for newer Ubuntu versions", async () => {
     const fixtureRoot = await tempDirs.create("apl-arm-newer-ubuntu-");
     const workflowDir = path.join(fixtureRoot, ".github", "workflows");

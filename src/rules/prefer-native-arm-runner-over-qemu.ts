@@ -6,6 +6,10 @@ import { jobRunsOnArmLikeRunner } from "./shared/runs-on-facts.ts";
 import { dockerBuildOptionValues } from "./shared/docker-build-commands.ts";
 import { depotCommandArguments, depotUsesPersistentBuilder } from "./shared/depot-docker.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
+import {
+  jobOptsOutOfNamespaceRemoteBuilders,
+  jobRunsOnNamespaceRunner,
+} from "./shared/namespace-runs-on.ts";
 
 const meta = {
   id: "prefer-native-arm-runner-over-qemu",
@@ -97,6 +101,22 @@ function jobUsesDepotBuild(job: WorkflowJob): boolean {
   );
 }
 
+/** Namespace Remote Builders cover the same QEMU advice; leave it to that rule. */
+function jobUsesNamespaceRemoteBuild(job: WorkflowJob): boolean {
+  return (
+    jobRunsOnNamespaceRunner(job) &&
+    !jobOptsOutOfNamespaceRemoteBuilders(job) &&
+    !jobUsesDepotBuild(job) &&
+    job.steps.some(usesNonDepotBuild) &&
+    !job.steps.some((step) =>
+      shellInvocations(step.run ?? "").some(
+        ([tool, action, subcommand, name]) =>
+          tool === "docker" && action === "buildx" && subcommand === "use" && name === "default",
+      ),
+    )
+  );
+}
+
 function normalizePlatformsText(value: unknown): string {
   if (typeof value === "string") {
     return value;
@@ -174,7 +194,7 @@ export const preferNativeArmRunnerOverQemuRule = {
   check(workflow: WorkflowDocument, _context: RuleContext) {
     return workflow.jobs.flatMap((job) => {
       const qemuStep = job.steps.find((step) => usesQemuSetup(step));
-      if (!qemuStep) {
+      if (!qemuStep || jobUsesNamespaceRemoteBuild(job)) {
         return [];
       }
 

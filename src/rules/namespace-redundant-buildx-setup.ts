@@ -9,10 +9,10 @@ import {
 import { shellInvocations } from "./shared/shell-invocations.ts";
 
 const meta = {
-  id: "namespace-setup-buildx-overrides-remote-builder",
+  id: "namespace-redundant-buildx-setup",
   severity: "warning",
   confidence: "high",
-  docsPath: "docs/rules/namespace-setup-buildx-overrides-remote-builder.md",
+  docsPath: "docs/rules/namespace-redundant-buildx-setup.md",
 } satisfies RuleMeta;
 
 function usesSetupBuildx(step: WorkflowStep): boolean {
@@ -41,7 +41,7 @@ function selectsDefaultBuilder(job: WorkflowJob): boolean {
   );
 }
 
-export const namespaceSetupBuildxOverridesRemoteBuilderRule = {
+export const namespaceRedundantBuildxSetupRule = {
   meta,
   check(workflow: WorkflowDocument, _context: RuleContext): Diagnostic[] {
     return workflow.jobs.flatMap((job) => {
