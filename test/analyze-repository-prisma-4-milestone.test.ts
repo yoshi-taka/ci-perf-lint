@@ -1,0 +1,57 @@
+import { test, expect } from "bun:test";
+import { createTempDirTracker, writeRepositoryFiles } from "./helpers.ts";
+import { analyzeRepository } from "../src/repo.ts";
+
+const tempDirs = createTempDirTracker();
+
+const workflow = `name: CI\non: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - run: npm ci\n      - run: npx prisma generate\n`;
+
+function packageJson(dependencies: Record<string, string>): string {
+  return JSON.stringify({ name: "app", dependencies }, null, 2);
+}
+
+async function analyze(files: Record<string, string>) {
+  const root = await tempDirs.create("prisma-milestone-");
+  await writeRepositoryFiles(root, files);
+  return analyzeRepository({ cwd: root, targetPath: ".", topCount: 20, mode: "strict" });
+}
+
+test("flags Prisma 4 below 4.8", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: "4.7.0", "@prisma/client": "4.7.0" }),
+  });
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-4-minor-performance-milestone"),
+  ).toBe(true);
+});
+
+test("does not flag Prisma 4.8 or later", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: "4.16.2", "@prisma/client": "4.16.2" }),
+  });
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-4-minor-performance-milestone"),
+  ).toBe(false);
+});
+
+test("does not flag Prisma 5", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: "5.22.0", "@prisma/client": "5.22.0" }),
+  });
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-4-minor-performance-milestone"),
+  ).toBe(false);
+});
+
+test("does not flag an open 4.x range without a lockfile", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ "@prisma/client": "^4.0.0" }),
+  });
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-4-minor-performance-milestone"),
+  ).toBe(false);
+});

@@ -23,6 +23,7 @@ Current rule registry:
 - `avoid-mui-barrel-imports`
 - `avoid-mypy-production-bundle`
 - `avoid-prettier-eslint`
+- `avoid-prisma-migrate-dev-in-ci`
 - `avoid-svg-component-imports`
 - `avoid-xcode-install-on-hosted-macos`
 - `blacksmith-docker-builder-missing`
@@ -245,6 +246,7 @@ Current rule registry:
 - `prefer-pnpm-12-10`
 - `prefer-pnpm-setup-for-store-only-cache`
 - `prefer-polars-2-1`
+- `prefer-prisma-4-minor-performance-milestone`
 - `prefer-pulumi-actions-4-2`
 - `prefer-pydantic-v2`
 - `prefer-python-3-11`

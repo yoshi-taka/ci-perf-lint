@@ -12,6 +12,7 @@ import { avoidDockerImageViaUsesRule } from "./avoid-docker-image-via-uses.ts";
 import { avoidDuplicatePrettierCheckRule } from "./avoid-duplicate-prettier-check.ts";
 import { avoidEslintPluginPrettierRule } from "./avoid-eslint-plugin-prettier.ts";
 import { avoidPrettierEslintRule } from "./avoid-prettier-eslint.ts";
+import { avoidPrismaMigrateDevInCiRule } from "./avoid-prisma-migrate-dev-in-ci.ts";
 import { repeatedBootstrapSetupRule } from "./repeated-bootstrap-setup.ts";
 import { avoidXcodeInstallOnHostedMacosRule } from "./avoid-xcode-install-on-hosted-macos.ts";
 import { buildkiteDockerComposeRunWithoutPrebuildRule } from "./buildkite-docker-compose-run-without-prebuild.ts";
@@ -192,6 +193,7 @@ export const allRules = [
   avoidDuplicatePrettierCheckRule,
   avoidEslintPluginPrettierRule,
   avoidPrettierEslintRule,
+  avoidPrismaMigrateDevInCiRule,
   avoidXcodeInstallOnHostedMacosRule,
   blacksmithDockerBuilderMissingRule,
   blacksmithDockerCacheExportRule,

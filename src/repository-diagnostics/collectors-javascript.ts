@@ -26,6 +26,7 @@ import { collectPreferVitestPerformanceMilestoneDiagnostics } from "./prefer-vit
 import { collectPreferNockMemoryFixDiagnostics } from "./prefer-nock-memory-fixes.ts";
 import { collectPreferMsw2MemoryFixDiagnostics } from "./prefer-msw-2-memory-fixes.ts";
 import { collectPreferAzurite336Diagnostics } from "./prefer-azurite-3-36.ts";
+import { collectPreferPrisma4MinorPerformanceMilestoneDiagnostics } from "./prefer-prisma-4-minor-performance-milestone.ts";
 import { collectRecommendModernTestRunnerDiagnostics } from "./recommend-modern-test-runner.ts";
 import { collectPreferCargoShearInCiDiagnostics } from "./prefer-cargo-shear-in-ci.ts";
 import { collectPreferUnusedCodeCheckInCiDiagnostics } from "./prefer-unused-code-check-in-ci.ts";
@@ -83,6 +84,17 @@ export const javascriptDiagnosticCollectors = [
     id: "prefer-azurite-3-36",
     gate: gateKeys.javascriptHeavy,
     collect: collectPreferAzurite336Diagnostics,
+  },
+  {
+    id: "prefer-prisma-4-minor-performance-milestone",
+    gate: gateKeys.javascriptHeavy,
+    collect: ({ repoRoot, repository, warnings, scanContext }) =>
+      collectPreferPrisma4MinorPerformanceMilestoneDiagnostics(
+        repoRoot,
+        repository,
+        warnings,
+        scanContext,
+      ),
   },
   {
     id: "prefer-eslint-concurrency",
