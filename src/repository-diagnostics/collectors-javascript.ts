@@ -29,6 +29,7 @@ import { collectPreferAzurite336Diagnostics } from "./prefer-azurite-3-36.ts";
 import {
   collectPreferPrisma4MinorPerformanceMilestoneDiagnostics,
   collectPreferPrisma5MinorPerformanceMilestoneDiagnostics,
+  collectPreferPrisma6MinorPerformanceMilestoneDiagnostics,
 } from "./prisma-performance-milestones.ts";
 import { collectRecommendModernTestRunnerDiagnostics } from "./recommend-modern-test-runner.ts";
 import { collectPreferCargoShearInCiDiagnostics } from "./prefer-cargo-shear-in-ci.ts";
@@ -104,6 +105,17 @@ export const javascriptDiagnosticCollectors = [
     gate: gateKeys.javascriptHeavy,
     collect: ({ repoRoot, repository, warnings, scanContext }) =>
       collectPreferPrisma5MinorPerformanceMilestoneDiagnostics(
+        repoRoot,
+        repository,
+        warnings,
+        scanContext,
+      ),
+  },
+  {
+    id: "prefer-prisma-6-minor-performance-milestone",
+    gate: gateKeys.javascriptHeavy,
+    collect: ({ repoRoot, repository, warnings, scanContext }) =>
+      collectPreferPrisma6MinorPerformanceMilestoneDiagnostics(
         repoRoot,
         repository,
         warnings,

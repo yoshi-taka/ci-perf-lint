@@ -124,3 +124,20 @@ export const collectPreferPrisma5MinorPerformanceMilestoneDiagnostics =
       `Update package.json so prisma and @prisma/client are at least 5.17.0 (currently ${spec}) only if the repository uses queryRaw on large datasets, then regenerate the existing lockfile. Run prisma validate, prisma generate and the test suite, and confirm raw-query result shapes and types are unchanged. Do not relax assertions.`,
     score: 34,
   });
+
+export const collectPreferPrisma6MinorPerformanceMilestoneDiagnostics =
+  createPrismaMilestoneCollector({
+    id: "prefer-prisma-6-minor-performance-milestone",
+    docsPath: "docs/rules/prefer-prisma-6-minor-performance-milestone.md",
+    milestone: [6, 16, 0],
+    severity: "warning",
+    confidence: "medium",
+    why: "Prisma 6.16.0 makes the Rust-free ORM (query compiler) and driver adapters generally available and promotes the ESM-first prisma-client generator. That removes the Rust query engine binary from the client, lowering install and bundle size, reducing CPU overhead, and improving type-checking performance; upstream benchmarks also show faster queries. The bundling and startup gains require opting into the new generator and engine type, so a version bump alone may not change runtime behavior.",
+    suggestion:
+      'On Prisma 6.x, move prisma and @prisma/client to 6.16.0 or later, then evaluate the Rust-free prisma-client generator with engineType = "client" and a driver adapter for your database. Keep the existing generator until the migration is verified.',
+    measurementHint:
+      "Compare install/generate time, generated client size, type-check time, peak memory and query latency before and after enabling the Rust-free generator, holding cache and runner state constant.",
+    aiHandoff: (spec) =>
+      `Update package.json so prisma and @prisma/client are at least 6.16.0 (currently ${spec}) and regenerate the existing lockfile. Then follow the Prisma 6.16 migration guide to opt into the prisma-client generator, engineType = "client" and a driver adapter for the configured database. Run prisma validate, prisma generate and the test suite, keep the old generator until behavior is verified, and do not relax assertions.`,
+    score: 44,
+  });
