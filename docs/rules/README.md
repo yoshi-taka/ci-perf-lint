@@ -247,6 +247,7 @@ Current rule registry:
 - `prefer-pnpm-setup-for-store-only-cache`
 - `prefer-polars-2-1`
 - `prefer-prisma-4-minor-performance-milestone`
+- `prefer-prisma-5-minor-performance-milestone`
 - `prefer-pulumi-actions-4-2`
 - `prefer-pydantic-v2`
 - `prefer-python-3-11`

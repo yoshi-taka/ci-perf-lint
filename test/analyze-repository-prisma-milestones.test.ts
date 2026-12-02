@@ -55,3 +55,25 @@ test("does not flag an open 4.x range without a lockfile", async () => {
     report.findings.some((f) => f.ruleId === "prefer-prisma-4-minor-performance-milestone"),
   ).toBe(false);
 });
+
+test("flags Prisma 5 below 5.17", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: "5.16.2", "@prisma/client": "5.16.2" }),
+  });
+  const finding = report.findings.find(
+    (f) => f.ruleId === "prefer-prisma-5-minor-performance-milestone",
+  );
+  expect(finding).toBeDefined();
+  expect(finding?.severity).toBe("warning");
+});
+
+test("does not flag Prisma 5.17 or later", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: "5.22.0", "@prisma/client": "5.22.0" }),
+  });
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-5-minor-performance-milestone"),
+  ).toBe(false);
+});
