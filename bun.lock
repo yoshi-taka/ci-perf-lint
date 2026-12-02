@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "actions-performance-lint",
+      "name": "ci-perf-lint",
       "dependencies": {
         "oxc-parser": "^0.155.0",
       },

@@ -74,15 +74,18 @@ jobs:
             npm version patch --no-git-tag-version
           fi
 
-      - name: Sync wrapper dependency version
+      - name: Validate publish package
         run: |
           VERSION="$(node -p "require('./package.json').version")"
+          NAME="$(node -p "require('./package.json').name")"
+          if [ "$NAME" != "ci-perf-lint" ]; then
+            echo "Only ci-perf-lint is published from this repository."
+            exit 1
+          fi
           if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_NAME#v}" != "$VERSION" ]; then
             echo "Tag and package version do not match."
             exit 1
           fi
-          cd packages/ci-perf-lint
-          npm pkg set version="$VERSION" dependencies.@yoshi-taka/ci-perf-lint="$VERSION"
 
       - name: Resolve publish metadata
         id: meta
@@ -102,13 +105,9 @@ jobs:
         id: published
         run: bun run scripts/publish-package-status.ts "${{ steps.meta.outputs.version }}"
 
-      - name: Publish scoped package
-        if: steps.published.outputs.publish_scoped == 'true'
+      - name: Publish package
+        if: steps.published.outputs.publish_package == 'true'
         run: npm publish --access public --tag "${{ steps.meta.outputs.dist_tag }}"
-
-      - name: Publish unscoped package
-        if: steps.published.outputs.publish_wrapper == 'true'
-        run: cd packages/ci-perf-lint && npm publish --tag "${{ steps.meta.outputs.dist_tag }}"
 
       - name: Create GitHub Release
         if: github.event_name == 'push' && !contains(github.ref_name, '-')

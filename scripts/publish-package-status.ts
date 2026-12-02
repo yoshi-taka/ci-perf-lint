@@ -21,7 +21,7 @@ async function queryRegistry(specifier: string): Promise<RegistryResult> {
 export async function getPublishPlan(
   version: string,
   lookup: RegistryLookup = queryRegistry,
-): Promise<{ publishScoped: boolean; publishWrapper: boolean }> {
+): Promise<{ publishPackage: boolean }> {
   if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version)) {
     throw new Error(`Expected exact publish version: ${version}`);
   }
@@ -39,11 +39,7 @@ export async function getPublishPlan(
     }
     throw new Error(`Cannot determine registry status for ${name}@${version}`);
   };
-  const [scoped, wrapper] = await Promise.all([
-    exists("@yoshi-taka/ci-perf-lint"),
-    exists("ci-perf-lint"),
-  ]);
-  return { publishScoped: !scoped, publishWrapper: !wrapper };
+  return { publishPackage: !(await exists("ci-perf-lint")) };
 }
 
 if (import.meta.main) {
@@ -52,9 +48,6 @@ if (import.meta.main) {
   if (!output) {
     throw new Error("GITHUB_OUTPUT is required");
   }
-  await appendFile(
-    output,
-    `publish_scoped=${plan.publishScoped}\npublish_wrapper=${plan.publishWrapper}\n`,
-  );
-  console.log(`Publish scoped=${plan.publishScoped}, wrapper=${plan.publishWrapper}`);
+  await appendFile(output, `publish_package=${plan.publishPackage}\n`);
+  console.log(`Publish ci-perf-lint=${plan.publishPackage}`);
 }

@@ -9,22 +9,19 @@ import { allRules } from "../src/rules/index.ts";
 import { analyzeRepository } from "../src/repo.ts";
 
 describe("publish idempotency", () => {
-  const version = "1.2.0";
-  test.each([
-    [false, false],
-    [true, false],
-    [false, true],
-    [true, true],
-  ])("handles scoped=%s wrapper=%s", async (scoped, wrapper) => {
+  const version = "1.6.0";
+  test.each([false, true])("handles published=%s for the standalone package", async (exists) => {
+    const queried: string[] = [];
     const plan = await getPublishPlan(version, (specifier) => {
-      const exists = specifier.startsWith("@") ? scoped : wrapper;
+      queried.push(specifier);
       return Promise.resolve(
         exists
           ? { exitCode: 0, stdout: JSON.stringify(version) }
           : { exitCode: 1, stdout: '{"error":{"code":"E404"}}' },
       );
     });
-    expect(plan).toEqual({ publishScoped: !scoped, publishWrapper: !wrapper });
+    expect(plan).toEqual({ publishPackage: !exists });
+    expect(queried).toEqual([`ci-perf-lint@${version}`]);
   });
   test("does not interpret registry errors as an unpublished version", async () => {
     const failure = await getPublishPlan(version, () =>
@@ -211,20 +208,23 @@ describe("benchmark and documentation guards", () => {
     }
   });
 
-  test("workflow publication consumes both package status outputs", async () => {
+  test("workflow publishes only the standalone package and never deprecates automatically", async () => {
     const text = await readFile(
       path.join(import.meta.dir, "../.github/workflows/publish.yml"),
       "utf8",
     );
     const doc = parseDocument(text).toJS() as {
-      jobs: { publish: { steps: { name: string; if?: string }[] } };
+      jobs: { publish: { steps: { name: string; if?: string; run?: string }[] } };
     };
     const steps = doc.jobs.publish.steps;
-    expect(steps.find((step) => step.name === "Publish scoped package")?.if).toBe(
-      "steps.published.outputs.publish_scoped == 'true'",
+    expect(steps.find((step) => step.name === "Publish package")?.if).toBe(
+      "steps.published.outputs.publish_package == 'true'",
     );
-    expect(steps.find((step) => step.name === "Publish unscoped package")?.if).toBe(
-      "steps.published.outputs.publish_wrapper == 'true'",
+    expect(steps.filter((step) => /\bnpm publish\b/.test(step.run ?? ""))).toHaveLength(1);
+    expect(text).not.toContain("packages/ci-perf-lint");
+    expect(text).not.toMatch(/\bnpm (?:deprecate|unpublish)\b/);
+    expect(steps.find((step) => step.name === "Validate publish package")?.run).toContain(
+      '"$NAME" != "ci-perf-lint"',
     );
   });
 });

@@ -22,6 +22,10 @@ bunx ci-perf-lint
 npx ci-perf-lint
 ```
 
+From 1.6, `ci-perf-lint` contains the CLI directly. If you previously installed
+`@yoshi-taka/ci-perf-lint`, replace that dependency with `ci-perf-lint`.
+The command name stays the same; existing published scoped versions remain available.
+
 ## Example
 
 An abbreviated, illustrative report:

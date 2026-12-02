@@ -7,14 +7,31 @@
 - npm に同じ version が未存在であること（CI が重複チェックするが事前確認推奨）
 - GitHub への push 権限があること
 
-## npm README
+## 1.6 からのパッケージ構成
 
-- 編集元はルートの `README.md` のみ。`packages/ci-perf-lint/README.md` はコピー。
-- 編集後は `bun run sync:package-readme` で同期し、両方をコミットする。
-- 両パッケージの `prepack` が公開・pack時にも同期する。既存公開版のREADMEは次のpublishまで変わらない。
-- `audit:static` と docs専用CIの `--check` がずれを検出する。
+- ルートの `ci-perf-lint` が CLI 本体。公開するパッケージはこれだけ。
+- 旧 `@yoshi-taka/ci-perf-lint` と短い名前の wrapper は新規公開しない。過去の公開版は削除しない。
+- scoped版の利用者は依存を `ci-perf-lint` に置き換える。実行コマンド名・CLIオプションは変わらない。
+- READMEはルートの `README.md` のみ。コピー・同期は不要。公開済みREADMEは次のpublishまで変わらない。
 - npmとGitHubの両方で読めるよう、画像・ドキュメントへのリンクは絶対URLにする。
 - 長いコード例は手動改行し、npmの狭い本文幅でも横スクロールを抑える。
+
+### 初回 1.6 安定版公開後の scoped版 deprecated 指定
+
+これは一度だけの、公開とは別のregistry操作。実行前にユーザーの承認を得る。
+CIでは自動実行しない。npmのpublish認証（OIDC）をdeprecated操作にも使えるとは仮定しない。
+
+1. `ci-perf-lint@1.6.0` がregistryから取得でき、`latest` が1.6.0以降になったことを確認する。
+2. 一時環境で `bunx ci-perf-lint@1.6.0 --version` が成功することを確認する。配布manifestのbin・依存にscoped版が不要なことも確認する。
+3. scopedパッケージの変更権限を持つnpmアカウントで認証し、次を実行する（必要なら対話OTPをユーザーに依頼）:
+
+   ```sh
+   npm deprecate '@yoshi-taka/ci-perf-lint@*' 'Deprecated: use ci-perf-lint instead. The CLI command is unchanged.'
+   ```
+
+4. `npm view @yoshi-taka/ci-perf-lint@1.5.5 deprecated` で案内文が反映されたことを確認する。
+
+`unpublish` は行わない。旧版・旧lockfileのインストール経路は残す。1.6のprerelease段階ではdeprecatedにしない。
 
 ## Git 操作は非対話で実行する
 
@@ -56,17 +73,12 @@ PR は必須にしない。リリース前にエージェントが前回公開�
 
 #### 2. version を書き換える
 
-2 ファイルの `"version"` フィールドを同じ値に更新:
-
-- `package.json`
-- `packages/ci-perf-lint/package.json`
-
-`packages/ci-perf-lint/package.json` の `dependencies.@yoshi-taka/ci-perf-lint` は `"*"` のままでよい。CI の Sync ステップが publish 直前に自動で固定する。
+ルート `package.json` の `"version"` を更新する。依存を変更した場合は `bun.lock` も更新する。
 
 #### 3. commit
 
 ```sh
-git add package.json packages/ci-perf-lint/package.json
+git add package.json
 GIT_EDITOR=false git commit -m "chore: bump version to <version>"
 ```
 
@@ -103,12 +115,11 @@ git push origin v<version>
 | 3 | Setup Bun | Bun 1.4.4 | |
 | 4 | Install | `bun install --frozen-lockfile` | lockfile 未コミットだと失敗 |
 | 5 | Build | `bun run build` | `dist/cli.js` を生成 |
-| 6 | Sync wrapper | tag と root version の一致を確認し、wrapper の version + dep を同期 | `"*"` → `"<version>"` |
+| 6 | Validate package | パッケージ名が `ci-perf-lint`、tag と root version が一致することを確認 | scoped版は公開しない |
 | 7 | Resolve meta | version / dist-tag を決定 | stable → `latest`, prerelease → `alpha` |
-| 8 | Check versions | scoped / wrapper を個別に `npm view` で確認 | 公開済み package をスキップ。片方だけ公開済みなら残りを公開 |
-| 9 | Publish scoped | `npm publish @yoshi-taka/ci-perf-lint` | 未公開の場合のみ |
-| 10 | Publish unscoped | `npm publish ci-perf-lint` | 未公開の場合のみ、packages/ci-perf-lint/ |
-| 11 | GitHub Release | `softprops/action-gh-release` で Release 作成 | prerelease tag の場合は skip |
+| 8 | Check version | `ci-perf-lint` を `npm view` で確認 | 公開済みならスキップ |
+| 9 | Publish | ルートで `npm publish --access public` | 未公開の場合のみ |
+| 10 | GitHub Release | `softprops/action-gh-release` で Release 作成 | prerelease tag の場合は skip |
 
 ### 注意
 
@@ -139,7 +150,7 @@ tag push との差分:
 
 | 項目 | tag push | workflow_dispatch |
 |------|----------|-------------------|
-| version 重複チェック | あり（2 package 個別） | あり（bump 後の2 package 個別） |
+| version 重複チェック | あり（ci-perf-lint） | あり（bump 後のci-perf-lint） |
 | Verify (lint+test+build+smoke) | なし | **あり** |
 | version bump | 手動（事前に commit） | `bump_version=true` で自動実行 |
 | GitHub Release 作成 | あり（stable のみ） | なし |
@@ -160,7 +171,6 @@ tag push との差分:
 ## 補足
 
 - **`git push --tags` 禁止**: すべてのローカル tag が送信され、古い version の publish workflow が複数同時に発火する。必ず `git push origin v<特定のversion>` で 1 つずつ push する。
-- **workspace 非対応**: `packages/ci-perf-lint` は root の `workspaces` に含まれていない。依存解決は CI の Sync ステップに委ねている。
 - **CI 上の Bun version**: `1.4.4` 固定。ローカルと異なる場合は `publish.yml` の `bun-version` を更新すること。
 - **publish → docs deploy**: publish workflow の完了後、別の CI workflow でドキュメントサイト（Astro）が自動デプロイされる。
-- **publish 失敗時**: tag workflow は同じ version のまま再実行できる。公開済み package をスキップし、未公開の package を公開する。registry の通信・認証エラーは「未公開」とみなさず停止する。dispatch で再実行する場合は意図せず再 bump しないよう入力を確認する。
+- **publish 失敗時**: tag workflow は同じ version のまま再実行できる。公開済みならpublishをスキップする。registry の通信・認証エラーは「未公開」とみなさず停止する。dispatch で再実行する場合は意図せず再 bump しないよう入力を確認する。
