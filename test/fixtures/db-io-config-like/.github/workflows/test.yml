@@ -47,3 +47,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: npm test
+
+  mongo_service:
+    services:
+      mongo:
+        image: mongo:8
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm test
+
+  mongo_docker_run:
+    runs-on: ubuntu-latest
+    steps:
+      - run: docker run -d -p 27017:27017 mongo:8

@@ -11,16 +11,20 @@ Optimise by either:
    - **MySQL**: Set `innodb_flush_log_at_trx_commit=2`.
    - **PostgreSQL**: Set `fsync=off` in `postgresql.conf` or the server command line, not client `PGOPTIONS`.
 
-Use these options only for disposable, reproducible test data. Check memory limits and retain normal durability settings for durability/recovery tests.
+MongoDB offers no supported server flag for this: since 6.1 it always enables journaling and removed `--nojournal` and `storage.journal.enabled`. Use `--tmpfs` at the data directory (`/data/db` by default, or the `--dbpath` value) instead. The in-memory storage engine exists only in MongoDB Enterprise, so it is not a general recommendation.
+
+Use these options only for disposable, reproducible test data. Check memory limits and retain normal durability settings for durability/recovery tests. A tmpfs mount counts toward the container memory limit, so a large mount can trigger OOM kills.
 For the official PostgreSQL image, mount `/var/lib/postgresql/data` through version 17 and `/var/lib/postgresql` for version 18 and later. An explicit `PGDATA` overrides this advice; verify the actual directory for custom images or unpinned tags.
 
 ## Scope
 
 This rule checks three patterns:
 
-- **Service containers**: `jobs.<id>.services.*.image` matching MySQL or PostgreSQL.
-- **Direct `docker run`**: Steps that call `docker run` with a MySQL or PostgreSQL image.
-- **`docker compose`**: Steps that call `docker compose up/start/run` when the step name or command mentions MySQL/PostgreSQL.
+- **Service containers**: `jobs.<id>.services.*.image` matching MySQL, PostgreSQL, or MongoDB server images.
+- **Direct `docker run`**: Steps that call `docker run` with one of those images.
+- **`docker compose`**: Steps that call `docker compose up/start/run` when the step name or command mentions MySQL, PostgreSQL, or MongoDB.
+
+MongoDB images recognised: `mongo`, `bitnami/mongodb`, `mongodb/mongodb-community-server`, and `mongodb/mongodb-enterprise-server`. Client and tool images are not matched.
 
 ## Examples
 
@@ -62,3 +66,19 @@ services:
 ```
 
 For `docker run`, a server configuration alternative is `docker run postgres:18 -c fsync=off` (with credentials and other required options added). GitHub Actions service `options` accepts Docker flags, not PostgreSQL server arguments; use a mounted server configuration or a suitable image for server settings.
+
+### MongoDB service (tmpfs)
+
+```yaml
+services:
+  mongo:
+    image: mongo:8
+    options: --tmpfs /data/db
+```
+
+For a custom data path, mount the directory passed to `--dbpath` instead:
+
+```yaml
+steps:
+  - run: docker run -d --tmpfs /custom/db mongo:8 --dbpath /custom/db
+```

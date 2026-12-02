@@ -13,12 +13,57 @@ const ruleMeta = {
   docsPath: "docs/rules/db-io-reduce.md",
 } satisfies RuleMeta;
 
-type DbType = "mysql" | "postgres";
+type DbType = "mysql" | "postgres" | "mongodb";
 
 const DB_INFO: Record<DbType, { name: string; dataDir: string }> = {
   mysql: { name: "MySQL", dataDir: "/var/lib/mysql" },
   postgres: { name: "PostgreSQL", dataDir: "/var/lib/postgresql/data" },
+  mongodb: { name: "MongoDB", dataDir: "/data/db" },
 };
+
+function configAdvice(dbType: DbType): string {
+  switch (dbType) {
+    case "mysql":
+      return "Alternatively, configure innodb_flush_log_at_trx_commit=2 in the server configuration.";
+    case "postgres":
+      return "Alternatively, configure fsync=off in postgresql.conf or the PostgreSQL server command line, not client PGOPTIONS.";
+    case "mongodb":
+      return "MongoDB 6.1 and later always keep journaling enabled, so there is no supported server flag to disable it.";
+  }
+}
+
+function dockerConfigAdvice(dbType: DbType): string {
+  switch (dbType) {
+    case "mysql":
+      return "Alternatively, pass --innodb_flush_log_at_trx_commit=2 as a MySQL server argument after the image.";
+    case "postgres":
+      return "Alternatively, pass -c fsync=off as a PostgreSQL server argument after the image.";
+    case "mongodb":
+      return "MongoDB 6.1 and later always keep journaling enabled, so there is no supported server flag to disable it.";
+  }
+}
+
+function handoffConfigNote(dbType: DbType): string {
+  switch (dbType) {
+    case "mysql":
+      return "Review innodb_flush_log_at_trx_commit in server configuration.";
+    case "postgres":
+      return "Configure fsync=off only in postgresql.conf or the server command line, never through client PGOPTIONS.";
+    case "mongodb":
+      return "Do not try to disable journaling: MongoDB 6.1 and later removed --nojournal and storage.journal.enabled.";
+  }
+}
+
+function handoffServiceNote(dbType: DbType): string {
+  switch (dbType) {
+    case "mysql":
+      return "GitHub service options are Docker options, not server arguments.";
+    case "postgres":
+      return "GitHub service options are Docker options, not postgres server arguments.";
+    case "mongodb":
+      return "GitHub service options are Docker options, not mongod arguments.";
+  }
+}
 
 function postgresTmpfsAdvice(image: string, env?: Record<string, unknown>): string {
   const pgdata = env?.PGDATA;
@@ -57,7 +102,27 @@ function detectDbType(image: string): DbType | undefined {
   ) {
     return "postgres";
   }
+  if (
+    n === "mongo" ||
+    n.startsWith("mongo:") ||
+    n.startsWith("bitnami/mongodb") ||
+    n.startsWith("mongodb/mongodb-community-server") ||
+    n.startsWith("mongodb/mongodb-enterprise-server")
+  ) {
+    return "mongodb";
+  }
   return undefined;
+}
+
+function mongodbTmpfsAdvice(serverArgs: string): string {
+  const dbPath = /--dbpath(?:=|\s+)(\S+)/.exec(serverArgs)?.[1];
+  if (dbPath && /^\/[\w/.-]+$/.test(dbPath)) {
+    return `--tmpfs ${dbPath}`;
+  }
+  if (dbPath) {
+    return "a tmpfs mount at the resolved --dbpath directory";
+  }
+  return "--tmpfs /data/db";
 }
 
 function hasTmpfs(text: string): boolean {
@@ -97,6 +162,7 @@ function serviceIsOptimized(
   if (dbType === "postgres" && postgresHasConfig(options, env)) {
     return true;
   }
+  // MongoDB has no supported server flag to disable journaling; tmpfs is the lever.
   return false;
 }
 
@@ -130,7 +196,9 @@ function composeCommandsWithDbHint(step: WorkflowStep): string[][] {
     if (!["up", "start", "run"].includes(args[index] ?? "")) {
       return [];
     }
-    return /\b(mysql|postgres)\b/i.test(`${args.join(" ")} ${step.name ?? ""}`) ? [args] : [];
+    return /\b(mysql|postgres|mongo|mongodb)\b(?!-)/i.test(`${args.join(" ")} ${step.name ?? ""}`)
+      ? [args]
+      : [];
   });
 }
 
@@ -171,9 +239,9 @@ function checkServiceContainers(workflow: WorkflowDocument, meta: RuleMeta, job:
       buildDiagnostic(workflow, meta, job.idNode ?? job.node, {
         message: `Job "${job.id}" uses ${info.name} service container "${serviceName}" without disk I/O optimization`,
         why: `${info.name} containers in CI write to disk by default. On GitHub Actions hosted runners this causes unnecessary I/O overhead that can slow down test suites.`,
-        suggestion: `For disposable test data only, add ${tmpfs} to services.${serviceName}.options. Alternatively, configure ${dbType === "mysql" ? "innodb_flush_log_at_trx_commit=2" : "fsync=off in postgresql.conf or the PostgreSQL server command line, not client PGOPTIONS"}. Verify memory limits and preserve durability tests.`,
+        suggestion: `For disposable test data only, add ${tmpfs} to services.${serviceName}.options. ${configAdvice(dbType)} Verify memory limits and preserve durability tests.`,
         measurementHint: `Compare test duration before and after adding tmpfs or DB config to the "${serviceName}" service in ${workflow.relativePath}.`,
-        aiHandoff: `In ${workflow.relativePath}, job "${job.id}", verify the "${serviceName}" service contains only disposable test data. Check image version, data directory overrides and memory limits before adding ${tmpfs}. ${dbType === "postgres" ? "Configure fsync=off only in postgresql.conf or the server command line, never through client PGOPTIONS. GitHub service options are Docker options, not postgres server arguments." : "Review innodb_flush_log_at_trx_commit in server configuration."} Preserve durability tests.`,
+        aiHandoff: `In ${workflow.relativePath}, job "${job.id}", verify the "${serviceName}" service contains only disposable test data. Check image version, data directory overrides and memory limits before adding ${tmpfs}. ${handoffConfigNote(dbType)} ${handoffServiceNote(dbType)} Preserve durability tests.`,
         score: 65,
       }),
     );
@@ -191,7 +259,12 @@ function checkDockerRunSteps(workflow: WorkflowDocument, meta: RuleMeta, job: Wo
       if (!type) {
         return false;
       }
-      const serverNames = type === "postgres" ? ["postgres"] : ["mysqld", "mariadbd"];
+      const serverNames =
+        type === "postgres"
+          ? ["postgres"]
+          : type === "mongodb"
+            ? ["mongod"]
+            : ["mysqld", "mariadbd"];
       const entrypoint = command.options.get("--entrypoint");
       if (entrypoint !== undefined && !serverNames.includes(entrypoint.split("/").at(-1) ?? "")) {
         return false;
@@ -206,7 +279,14 @@ function checkDockerRunSteps(workflow: WorkflowDocument, meta: RuleMeta, job: Wo
       }
       const redirect = command.arguments.findIndex((arg) => arg === ">" || arg === "<");
       const serverArgs = command.arguments.slice(0, redirect < 0 ? undefined : redirect).join(" ");
-      return type === "mysql" ? !mysqlHasConfig(serverArgs) : !postgresHasConfig(serverArgs);
+      if (type === "mysql") {
+        return !mysqlHasConfig(serverArgs);
+      }
+      if (type === "postgres") {
+        return !postgresHasConfig(serverArgs);
+      }
+      // MongoDB 6.1+ always journals; only tmpfs reduces its write cost.
+      return true;
     });
     if (!run) {
       continue;
@@ -214,13 +294,21 @@ function checkDockerRunSteps(workflow: WorkflowDocument, meta: RuleMeta, job: Wo
     const dbType = detectDbType(run.image)!;
 
     const info = DB_INFO[dbType];
+    const redirect = run.arguments.findIndex((arg) => arg === ">" || arg === "<");
+    const serverArgs = run.arguments.slice(0, redirect < 0 ? undefined : redirect).join(" ");
+    const tmpfs =
+      dbType === "postgres"
+        ? postgresTmpfsAdvice("")
+        : dbType === "mongodb"
+          ? mongodbTmpfsAdvice(serverArgs)
+          : `--tmpfs ${info.dataDir}`;
     findings.push(
       buildDiagnostic(workflow, meta, step.runNode ?? step.node, {
         message: `Job "${job.id}" starts ${info.name} via \`docker run\` without disk I/O optimization`,
         why: `${info.name} containers in CI write to disk by default. On GitHub Actions hosted runners this causes unnecessary I/O overhead that can slow down test suites.`,
-        suggestion: `For disposable test data only, add ${dbType === "postgres" ? postgresTmpfsAdvice("") : `--tmpfs ${info.dataDir}`} to the docker run options, or pass ${dbType === "mysql" ? "--innodb_flush_log_at_trx_commit=2" : "-c fsync=off"} as a ${info.name} server argument after the image. Check memory limits and preserve durability tests.`,
+        suggestion: `For disposable test data only, add ${tmpfs} to the docker run options. ${dockerConfigAdvice(dbType)} Check memory limits and preserve durability tests.`,
         measurementHint: `Compare test duration before and after adding tmpfs or DB config to the docker run step in ${workflow.relativePath}.`,
-        aiHandoff: `In ${workflow.relativePath}, job "${job.id}", review the step "${stepDisplayName(step)}". For disposable data only, verify the image version, PGDATA or other data directory overrides and memory limits before adding ${dbType === "postgres" ? postgresTmpfsAdvice("") : `--tmpfs ${info.dataDir}`}. Preserve durability tests.`,
+        aiHandoff: `In ${workflow.relativePath}, job "${job.id}", review the step "${stepDisplayName(step)}". For disposable data only, verify the image version, PGDATA or other data directory overrides and memory limits before adding ${tmpfs}. ${handoffConfigNote(dbType)} Preserve durability tests.`,
         score: 60,
       }),
     );
@@ -248,13 +336,13 @@ function checkDockerComposeSteps(workflow: WorkflowDocument, meta: RuleMeta, job
       buildDiagnostic(workflow, meta, step.runNode ?? step.node, {
         severity: "warning",
         confidence: "medium",
-        message: `Job "${job.id}" starts services via \`docker compose\` (step mentions MySQL/PostgreSQL) without visible disk I/O optimization`,
-        why: "Database containers in CI write to disk by default. Compose files should configure tmpfs or database-specific I/O settings for MySQL/PostgreSQL services.",
+        message: `Job "${job.id}" starts services via \`docker compose\` (step mentions MySQL/PostgreSQL/MongoDB) without visible disk I/O optimization`,
+        why: "Database containers in CI write to disk by default. Compose files should configure tmpfs or database-specific I/O settings for MySQL, PostgreSQL, or MongoDB services.",
         suggestion:
-          "Verify your docker compose file adds tmpfs mounts or DB config flags (innodb_flush_log_at_trx_commit for MySQL, fsync=off for PostgreSQL) to database service definitions.",
+          "Verify your docker compose file adds tmpfs mounts or DB config flags (innodb_flush_log_at_trx_commit for MySQL, fsync=off for PostgreSQL, tmpfs for MongoDB) to database service definitions.",
         measurementHint:
           "Review the compose file referenced in the step and compare test duration before/after adding disk I/O optimization.",
-        aiHandoff: `In ${workflow.relativePath}, job "${job.id}", the step "${stepDisplayName(step)}" runs \`docker compose\` with MySQL/PostgreSQL hints. Check the compose file and add \`--tmpfs\` or appropriate DB config flags to database services.`,
+        aiHandoff: `In ${workflow.relativePath}, job "${job.id}", the step "${stepDisplayName(step)}" runs \`docker compose\` with MySQL/PostgreSQL/MongoDB hints. Check the compose file and add \`--tmpfs\` or appropriate DB config flags to database services.`,
         score: 40,
       }),
     );

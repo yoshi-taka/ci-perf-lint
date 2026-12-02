@@ -96,6 +96,16 @@ test.each([
   ["docker run postgres:17 -c fsync=off", false],
   ["docker run postgres:17\necho '-c fsync=off --tmpfs /data'", true],
   ["docker run mysql:8 --innodb_flush_log_at_trx_commit=2\ndocker run postgres:17", true],
+  ["docker run -d mongo:8", true],
+  ["docker run -d mongo:8 --replSet rs0", true],
+  ["docker run -d --tmpfs /data/db mongo:8", false],
+  ["docker run mongo:8 mongosh", false],
+  ["docker run --entrypoint echo mongo:8", false],
+  ["docker run --name mongo alpine", false],
+  ["docker run -d bitnami/mongodb:8.0", true],
+  ["docker run -d mongodb/mongodb-community-server:8.0-ubi8", true],
+  ["docker run -d mongo:8 --dbpath /data/db", true],
+  ["echo 'docker run -d mongo:8'", false],
 ] as const)(
   "DB evidence and optimization belong to their invocation: %s",
   async (run, expected) => {
@@ -104,12 +114,29 @@ test.each([
   },
 );
 
+test("MongoDB tmpfs advice follows an explicit --dbpath", async () => {
+  const findings = await scan([{ run: "docker run -d mongo:8 --dbpath /custom/db" }]);
+  const finding = findings.find((candidate) => candidate.ruleId === dbRule);
+  expect(finding?.suggestion).toContain("--tmpfs /custom/db");
+  expect(finding?.suggestion).toContain("always keep journaling enabled");
+});
+
+test("MongoDB service has no config-flag exemption", async () => {
+  const findings = await scan([], {
+    services: { mongo: { image: "mongo:8", options: "--nojournal" } },
+  });
+  expect(findings.some((finding) => finding.ruleId === dbRule)).toBe(true);
+});
+
 test.each([
   ["docker compose up -d postgres", true],
   ["docker compose -f compose.yml up -d mysql", true],
   ["echo 'docker compose up postgres'", false],
   ["docker compose up web\necho postgres", false],
   ["docker compose up postgres\necho --tmpfs", true],
+  ["docker compose up -d mongo", true],
+  ["docker compose -f compose.yml up mongodb", true],
+  ["docker compose up mongo-express", false],
 ] as const)("Compose display text cannot create DB/config evidence: %s", async (run, expected) => {
   const findings = await scan([{ run }]);
   expect(findings.some((finding) => finding.ruleId === dbRule)).toBe(expected);

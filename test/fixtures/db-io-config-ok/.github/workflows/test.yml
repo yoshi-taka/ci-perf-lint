@@ -61,3 +61,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=password postgres:14 -c fsync=off
+
+  mongo_service_tmpfs:
+    services:
+      mongo:
+        image: mongo:8
+        options: --tmpfs /data/db
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm test
+
+  mongo_docker_run_tmpfs:
+    runs-on: ubuntu-latest
+    steps:
+      - run: docker run -d --tmpfs /data/db -p 27017:27017 mongo:8

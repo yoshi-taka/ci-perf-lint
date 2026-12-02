@@ -386,6 +386,17 @@ describe("analyzeRepository workflow and execution rules: heavy jobs and release
     const postgresDockerRun = findings.find((f) => f.message.includes("postgres_docker_run"));
     expect(postgresDockerRun).toBeDefined();
     expect(postgresDockerRun?.message).toContain("docker run");
+
+    const mongoService = findings.find((f) => f.message.includes("mongo_service"));
+    expect(mongoService).toBeDefined();
+    expect(mongoService?.message).toContain("MongoDB");
+    expect(mongoService?.suggestion).toContain("--tmpfs /data/db");
+    expect(mongoService?.suggestion).toContain("always keep journaling enabled");
+
+    const mongoDockerRun = findings.find((f) => f.message.includes("mongo_docker_run"));
+    expect(mongoDockerRun).toBeDefined();
+    expect(mongoDockerRun?.message).toContain("MongoDB");
+    expect(mongoDockerRun?.suggestion).toContain("--tmpfs /data/db");
   });
 
   test("does not warn when MySQL/PostgreSQL services have tmpfs or DB config", async () => {
