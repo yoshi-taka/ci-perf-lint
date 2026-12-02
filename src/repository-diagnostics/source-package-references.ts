@@ -1,10 +1,8 @@
 import path from "node:path";
-import { parseDocument } from "../yaml.ts";
 import type { RepositoryScanContext } from "../repository-scan-context.ts";
 import {
   readSourceConfig,
   sourceConfigRecord,
-  sourceGlob,
   sourceMapMatch,
   sourcePath,
 } from "./source-config.ts";
@@ -13,52 +11,6 @@ import { resolveSourceReference } from "./source-barrel-graph.ts";
 interface Manifest {
   directory: string;
   value: Record<string, unknown>;
-}
-
-async function workspacePatterns(
-  context: RepositoryScanContext,
-  root: Manifest | undefined,
-  inventory: ReadonlySet<string>,
-): Promise<string[]> {
-  const workspaces = root?.value.workspaces;
-  const raw = Array.isArray(workspaces) ? workspaces : sourceConfigRecord(workspaces)?.packages;
-  const patterns: unknown[] = Array.isArray(raw) ? [...raw] : [];
-  if (inventory.has("pnpm-workspace.yaml")) {
-    try {
-      const text = await context.readTextFileOrWarn(context.resolve("pnpm-workspace.yaml"));
-      if (text === undefined || Buffer.byteLength(text) > 262_144) {
-        throw new Error("Unreadable workspace file");
-      }
-      const document = parseDocument(text);
-      if (document.errors.length || document.warnings.length) {
-        throw new Error("Unsupported workspace syntax");
-      }
-      const packages = sourceConfigRecord(document.toJS({ maxAliasCount: 20 }))?.packages;
-      if (!Array.isArray(packages)) {
-        throw new Error("Invalid packages list");
-      }
-      patterns.push(...packages);
-    } catch {
-      context.warn(
-        "source-audit",
-        "Source resolution incomplete: unsupported pnpm-workspace.yaml; workspace traversal disabled.",
-      );
-      return [];
-    }
-  }
-  if (
-    patterns.length > 512 ||
-    patterns.some(
-      (pattern) => typeof pattern !== "string" || !sourceGlob(pattern.replace(/^!/, "")),
-    )
-  ) {
-    context.warn(
-      "source-audit",
-      "Source resolution incomplete: unsupported workspace patterns; workspace traversal disabled.",
-    );
-    return [];
-  }
-  return patterns as string[];
 }
 
 /** Declared local workspace packages and literal imports/exports maps only. */
@@ -81,21 +33,14 @@ export async function createPackageReferences(
     const directory = path.posix.dirname(filename);
     manifests.set(directory, { directory, value: value ?? {} });
   }
-  const patterns = await workspacePatterns(context, manifests.get("."), inventory);
-  const positive = patterns
-    .filter((pattern) => !pattern.startsWith("!"))
-    .map((pattern) => sourceGlob(pattern)!);
-  const negative = patterns
-    .filter((pattern) => pattern.startsWith("!"))
-    .map((pattern) => sourceGlob(pattern.slice(1))!);
+  const workspacePaths = new Set(await context.workspacePackageJsonPaths());
   const packages = new Map<string, Manifest[]>();
   for (const manifest of manifests.values()) {
     const name = manifest.value.name;
     if (
       manifest.directory === "." ||
       typeof name !== "string" ||
-      !positive.some((pattern) => pattern.test(manifest.directory)) ||
-      negative.some((pattern) => pattern.test(manifest.directory))
+      !workspacePaths.has(`${manifest.directory}/package.json`)
     ) {
       continue;
     }

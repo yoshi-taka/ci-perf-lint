@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { dependencySectionsOf } from "./repository-package-helpers.ts";
 import { hasBun } from "./bun.ts";
+import { discoverWorkspacePackageJsonPaths } from "./repository-workspaces.ts";
 import type { AnalysisWarning } from "./types.ts";
 import type { ParsedMakefile } from "./rules/shared/makefile-parser.ts";
 
@@ -121,6 +122,7 @@ export class RepositoryScanContext {
   readonly #directoryEntryLoads = new LruMap<string, Promise<Dirent[]>>(4096);
   readonly #walkFileLoads = new LruMap<string, Promise<string[]>>(64);
   readonly #parsedMakefileLoads = new LruMap<string, Promise<ParsedMakefile | null>>(64);
+  #workspacePackageJsonPaths: Promise<readonly string[]> | undefined;
   #rgFileListPromise: Promise<string[] | null> | null = null;
   #rgFileDirectories: readonly string[] | null = null;
   #filePathSet: Set<string> | null | undefined;
@@ -582,6 +584,12 @@ export class RepositoryScanContext {
     }
   }
 
+  /** Root first, then sorted declared workspace manifests; cached for this scan. */
+  workspacePackageJsonPaths(): Promise<readonly string[]> {
+    this.#workspacePackageJsonPaths ??= discoverWorkspacePackageJsonPaths(this);
+    return this.#workspacePackageJsonPaths;
+  }
+
   async loadPackageJson(relativePath = "package.json"): Promise<PackageJsonEntry> {
     const packageJsonPath = path.isAbsolute(relativePath)
       ? relativePath
@@ -672,6 +680,7 @@ export class RepositoryScanContext {
     this.#directoryEntryLoads.clear();
     this.#walkFileLoads.clear();
     this.#parsedMakefileLoads.clear();
+    this.#workspacePackageJsonPaths = undefined;
     this.#rgFileListPromise = null;
     this.#rgFileDirectories = null;
     this.#filePathSet = undefined;
