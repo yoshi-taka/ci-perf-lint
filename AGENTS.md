@@ -75,6 +75,8 @@ Shared output types live in `src/types.ts`.
 
 ## Adding Or Editing Rules
 
+- ルールの重要度は原則として `warning` を提案する。やむを得ない場合のみ、理由を明示して `suggestion` を提案する。
+
 Common registration checklist (most frequent blockers):
 
 - Add the rule module or collector module.

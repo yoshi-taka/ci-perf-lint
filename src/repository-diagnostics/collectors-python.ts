@@ -4,6 +4,7 @@ import { collectPytestDiagnostics } from "./pytest.ts";
 import { collectPytestXdistInstalledButNotUsedDiagnostics } from "./pytest-xdist-installed-but-not-used.ts";
 import { collectAvoidMypyProductionBundleDiagnostics } from "./avoid-mypy-production-bundle.ts";
 import { collectConsiderMypy2UpgradeDiagnostics } from "./mypy-2-upgrade.ts";
+import { collectConsiderFasterPythonTypeCheckerDiagnostics } from "./consider-faster-python-type-checker.ts";
 import { collectOutdatedPydanticV2Diagnostics } from "./outdated-pydantic-v2.ts";
 import { collectMypyMilestoneDiagnostics } from "./mypy-milestone.ts";
 import { collectPyrightMilestoneDiagnostics } from "./pyright-milestone.ts";
@@ -67,6 +68,10 @@ export const pythonDiagnosticCollectors = [
         warnings,
         scanContext,
       ),
+  },
+  {
+    id: "consider-faster-python-type-checker",
+    collect: collectConsiderFasterPythonTypeCheckerDiagnostics,
   },
   {
     id: "consider-mypy-2-upgrade",

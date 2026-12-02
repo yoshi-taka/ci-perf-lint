@@ -48,6 +48,7 @@ Current rule registry:
 - `consider-caching-os-packages-or-using-a-custom-image`
 - `consider-dynamodb-local-in-memory`
 - `consider-eslint-warning-rules-off-in-ci`
+- `consider-faster-python-type-checker`
 - `consider-filter-blob-none-for-release-metadata`
 - `consider-msw-3-upgrade`
 - `consider-mypy-2-upgrade`

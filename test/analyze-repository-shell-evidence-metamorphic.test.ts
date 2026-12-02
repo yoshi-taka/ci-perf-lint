@@ -25,6 +25,24 @@ const files = (source: string, extra: Record<string, string> = {}) => ({
 
 const scenarios: ShellEvidenceScenario[] = [
   {
+    name: "mypy alternatives require executable type checking, not printed examples",
+    command: "uv run --frozen mypy src",
+    build: (run) =>
+      files(workflow([{ run }]), {
+        "pyproject.toml": '[dependency-groups]\ndev = ["mypy==2.4.1"]\n',
+      }),
+    workflowOnly: false,
+    expectations: [
+      {
+        id: "consider-faster-python-type-checker",
+        severity: "warning",
+        scope: "repository",
+        count: 1,
+        literalCount: 0,
+      },
+    ],
+  },
+  {
     name: "Rye sync opens the Python collector gate only for executable commands",
     command: "rye sync --all-features",
     build: (run) =>
