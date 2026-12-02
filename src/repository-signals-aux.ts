@@ -4,6 +4,12 @@ import { detectPackageManager } from "./repository-package-helpers.ts";
 import type { RepositorySignals } from "./repository-signals-types.ts";
 import type { RepositoryScanContext } from "./repository-scan-context.ts";
 import type { WorkflowDocument } from "./workflow.ts";
+import {
+  npmEnvMatcher,
+  collectNpmrcRelevantSettings,
+  collectScriptLifecycleHooks,
+  collectPackageScriptEnvReferences,
+} from "./repository-npm-compatibility.ts";
 
 async function countCompositeActions(context: RepositoryScanContext): Promise<number> {
   const repoRoot = context.repoRoot;
@@ -67,9 +73,6 @@ async function hasDockerBakeFile(context: RepositoryScanContext): Promise<boolea
   return false;
 }
 
-const npmEnvMatcher =
-  /\b(?:npm_(?:package|lifecycle|config)_[A-Za-z0-9_]*|NPM_CONFIG_[A-Za-z0-9_]+|NODE_AUTH_TOKEN)\b/i;
-const npmrcRelevantSettingMatcher = /^(?:node-options|registry|\/\/|@[^:]+:registry)=/;
 const npmrcIgnoredDirs = new Set([
   ".git",
   "node_modules",
@@ -80,49 +83,6 @@ const npmrcIgnoredDirs = new Set([
   ".turbo",
   "coverage",
 ]);
-
-function collectNpmrcRelevantSettings(content: string): string[] {
-  const settings = new Set<string>();
-  for (const line of content.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed && !trimmed.startsWith("#") && npmrcRelevantSettingMatcher.test(trimmed)) {
-      const key = trimmed.split("=")[0];
-      if (key) {
-        settings.add(key);
-      }
-    }
-  }
-  return [...settings].sort((left, right) => left.localeCompare(right));
-}
-
-function collectScriptLifecycleHooks(packageJson: Record<string, unknown> | undefined): string[] {
-  const scripts = packageJson?.scripts;
-  if (!scripts || typeof scripts !== "object" || Array.isArray(scripts)) {
-    return [];
-  }
-
-  const scriptNames = new Set(Object.keys(scripts));
-  return [...scriptNames]
-    .filter((scriptName) => {
-      const match = scriptName.match(/^(pre|post)(.+)$/);
-      return Boolean(match?.[2] && scriptNames.has(match[2]));
-    })
-    .sort((left, right) => left.localeCompare(right));
-}
-
-function collectPackageScriptEnvReferences(
-  packageJson: Record<string, unknown> | undefined,
-): string[] {
-  const scripts = packageJson?.scripts;
-  if (!scripts || typeof scripts !== "object" || Array.isArray(scripts)) {
-    return [];
-  }
-
-  return Object.entries(scripts)
-    .filter(([, command]) => typeof command === "string" && npmEnvMatcher.test(command))
-    .map(([scriptName]) => scriptName)
-    .sort((left, right) => left.localeCompare(right));
-}
 
 async function collectNpmSignals(
   context: RepositoryScanContext,

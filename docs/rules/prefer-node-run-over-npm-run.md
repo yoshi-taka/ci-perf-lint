@@ -22,10 +22,21 @@ The rule reports as a warning because the analyzer also collects visible compati
 - package scripts that reference npm-provided environment such as `npm_package_*`, `npm_lifecycle_*`, or `npm_config_*`
 - workflow files that reference npm-related environment such as `NPM_CONFIG_*` or `NODE_AUTH_TOKEN`
 
+For package-script findings, evidence is scoped to that manifest: lifecycle hooks
+and npm environment references come only from its own scripts. `.npmrc` evidence
+comes from the package directory and its ancestors up to the repository root,
+not siblings. These files are potential compatibility evidence, not a resolution
+of npm's effective configuration; workspace invocation modes, user/global files,
+environment overrides and workflow execution directories still need review.
+Only setting names and file paths are reported, never configuration values.
+Workflow findings retain their existing repository-wide evidence.
+
 Current MVP heuristic:
 
 - for workflow steps, the step is a single-line command and the same job visibly configures `actions/setup-node` with Node.js 22 or newer
-- for `package.json`, scripts are scanned for nested `npm run <script>` or `npm run-script <script>` delegation
+- for `package.json`, the root and declared workspaces (array/object `workspaces` or `pnpm-workspace.yaml`) are scanned for nested `npm run <script>` or `npm run-script <script>` delegation
+- targets must exist as string scripts in that same manifest; directory-changing or sourced-shell scripts are skipped rather than borrowing another package's evidence
+- workspace discovery supports literal paths, `*`, `**` and `!` exclusions; fixtures, generated/vendored directories and repository-external manifest links are excluded; unsupported declarations warn and retain only the root
 - optional script arguments after `--` are allowed
 - commands with npm flags or workspace flags are ignored
 - workflow multiline scripts are ignored

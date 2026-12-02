@@ -2,12 +2,14 @@ import path from "node:path";
 import type { AnalysisWarning, Diagnostic, RuleMeta } from "../types.ts";
 import type { RepositorySignals } from "../repository-signals-types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
+import { collectPackageNpmCompatibility } from "../repository-npm-compatibility.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import { nodeRunRemediation } from "../rules/shared/node-run-diagnostics.ts";
 import {
   detectSimpleNpmRunFromText,
   shellCommandSegments,
 } from "../rules/shared/command-patterns.ts";
+import { shellNonDisplayInvocations } from "../rules/shared/shell-invocations.ts";
 
 const preferNodeRunOverNpmRunMeta = {
   id: "prefer-node-run-over-npm-run",
@@ -37,14 +39,24 @@ function findPackageJsonScriptLocation(
   return lineColumnForIndex(packageJsonText, keyMatch?.index ?? 0);
 }
 
-function collectNpmRunScriptReferences(scriptCommand: string): {
+function collectNpmRunScriptReferences(
+  scriptCommand: string,
+  scripts: Record<string, unknown>,
+): {
   script: string;
   replacement: string;
 }[] {
   const references: { script: string; replacement: string }[] = [];
+  if (
+    shellNonDisplayInvocations(scriptCommand).some(([tool]) =>
+      ["cd", "pushd", "popd", "source", "."].includes(tool ?? ""),
+    )
+  ) {
+    return references;
+  }
   for (const command of shellCommandSegments(scriptCommand)) {
     const reference = detectSimpleNpmRunFromText(command);
-    if (reference) {
+    if (reference && typeof scripts[reference.script] === "string") {
       references.push(reference);
     }
   }
@@ -52,12 +64,15 @@ function collectNpmRunScriptReferences(scriptCommand: string): {
   return references;
 }
 
-function npmCompatibilityEvidence(repository: RepositorySignals, scripts: string[]): string {
+function npmCompatibilityEvidence(
+  npm: Awaited<ReturnType<typeof collectPackageNpmCompatibility>>,
+  scripts: string[],
+): string {
   const evidence: string[] = [];
   const lifecycleHooks: string[] = [];
   for (const script of scripts) {
     for (const hook of [`pre${script}`, `post${script}`]) {
-      if (repository.npm.lifecycleHookScripts.includes(hook)) {
+      if (npm.lifecycleHookScripts.includes(hook)) {
         lifecycleHooks.push(hook);
       }
     }
@@ -67,31 +82,23 @@ function npmCompatibilityEvidence(repository: RepositorySignals, scripts: string
     evidence.push(`lifecycle hooks ${lifecycleHooks.join("/")}`);
   }
 
-  if (repository.npm.npmrcRelevantSettings.length > 0) {
+  if (npm.npmrcRelevantSettings.length > 0) {
     evidence.push(
-      `npmrc settings ${repository.npm.npmrcRelevantSettings.map((setting) => `\`${setting}\``).join(", ")}`,
+      `npmrc settings ${npm.npmrcRelevantSettings.map((setting) => `\`${setting}\``).join(", ")} in ${npm.npmrcFiles.map((file) => `\`${file}\``).join(", ")}`,
     );
-  } else if (repository.npm.npmrcFiles.length > 0) {
-    evidence.push(
-      `npmrc files ${repository.npm.npmrcFiles.map((file) => `\`${file}\``).join(", ")}`,
-    );
+  } else if (npm.npmrcFiles.length > 0) {
+    evidence.push(`npmrc files ${npm.npmrcFiles.map((file) => `\`${file}\``).join(", ")}`);
   }
 
-  if (repository.npm.packageScriptEnvReferences.length > 0) {
+  if (npm.packageScriptEnvReferences.length > 0) {
     evidence.push(
-      `package scripts reference npm-provided env in ${repository.npm.packageScriptEnvReferences.map((name) => `"${name}"`).join(", ")}`,
-    );
-  }
-
-  if (repository.npm.workflowEnvReferences.length > 0) {
-    evidence.push(
-      `workflows reference npm-related env in ${repository.npm.workflowEnvReferences.map((file) => `\`${file}\``).join(", ")}`,
+      `package scripts reference npm-provided env in ${npm.packageScriptEnvReferences.map((name) => `"${name}"`).join(", ")}`,
     );
   }
 
   return evidence.length > 0
     ? `Visible npm-specific compatibility evidence: ${evidence.join("; ")}.`
-    : "Repository scan found no visible .npmrc file, matching pre/post lifecycle script, or npm-specific environment reference.";
+    : "Package scan found no visible ancestor/local .npmrc file, matching pre/post lifecycle script, or npm-specific script environment reference.";
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -111,49 +118,53 @@ export async function collectPackageJsonNodeRunDiagnostics(
   scanContext?: RepositoryScanContext,
 ): Promise<Diagnostic[]> {
   const context = scanContext ?? new RepositoryScanContext(repoRoot, warnings ?? []);
-  const packageJsonEntry = await context.loadPackageJson();
-  const packageJson = packageJsonEntry.value;
-  const packageJsonText = packageJsonEntry.text ?? "";
-  const scripts = asRecord(packageJson?.scripts);
-  if (!scripts || packageJsonText.length === 0) {
-    return [];
-  }
-
   const diagnostics: Diagnostic[] = [];
-  const relativePath = normalizeRelativePath(repoRoot, packageJsonEntry.path);
-
-  for (const [scriptName, scriptCommand] of Object.entries(scripts)) {
-    if (typeof scriptCommand !== "string") {
+  for (const manifestPath of await context.workspacePackageJsonPaths()) {
+    const packageJsonEntry = await context.loadPackageJson(manifestPath);
+    const packageJson = packageJsonEntry.value;
+    const packageJsonText = packageJsonEntry.text ?? "";
+    const scripts = asRecord(packageJson?.scripts);
+    if (!scripts || packageJsonText.length === 0) {
       continue;
     }
 
-    const references = collectNpmRunScriptReferences(scriptCommand);
-    if (references.length === 0) {
-      continue;
-    }
+    const relativePath = normalizeRelativePath(repoRoot, packageJsonEntry.path);
+    let npm: Awaited<ReturnType<typeof collectPackageNpmCompatibility>> | undefined;
 
-    const location = findPackageJsonScriptLocation(packageJsonText, scriptName);
-    const scriptList = references.map((r) => r.script);
-    const quotedScripts = scriptList.map((s) => `"${s}"`);
-    const replacementText = references.map((r) => `\`${r.replacement}\``).join(" and ");
-    const evidence = npmCompatibilityEvidence(repository, scriptList);
-    diagnostics.push(
-      buildRepositoryDiagnostic(repository, preferNodeRunOverNpmRunMeta, {
-        location: {
-          path: relativePath,
-          line: location.line,
-          column: location.column,
-        },
-        message:
-          references.length === 1
-            ? `package.json script "${scriptName}" invokes package script ${quotedScripts[0]} through npm run.`
-            : `package.json script "${scriptName}" invokes package scripts through npm run: ${quotedScripts.join(", ")}.`,
-        why: "For simple package-script delegation on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required.",
-        ...nodeRunRemediation,
-        aiHandoff: `Review package.json script "${scriptName}". Only replace its npm run delegation(s) with ${replacementText} after checking the collected compatibility evidence. ${evidence}`,
-        score: 30,
-      }),
-    );
+    for (const [scriptName, scriptCommand] of Object.entries(scripts)) {
+      if (typeof scriptCommand !== "string") {
+        continue;
+      }
+
+      const references = collectNpmRunScriptReferences(scriptCommand, scripts);
+      if (references.length === 0) {
+        continue;
+      }
+
+      const location = findPackageJsonScriptLocation(packageJsonText, scriptName);
+      const scriptList = references.map((r) => r.script);
+      const quotedScripts = scriptList.map((s) => `"${s}"`);
+      const replacementText = references.map((r) => `\`${r.replacement}\``).join(" and ");
+      npm ??= await collectPackageNpmCompatibility(context, manifestPath, packageJson!);
+      const evidence = npmCompatibilityEvidence(npm, scriptList);
+      diagnostics.push(
+        buildRepositoryDiagnostic(repository, preferNodeRunOverNpmRunMeta, {
+          location: {
+            path: relativePath,
+            line: location.line,
+            column: location.column,
+          },
+          message:
+            references.length === 1
+              ? `package.json script "${scriptName}" invokes package script ${quotedScripts[0]} through npm run.`
+              : `package.json script "${scriptName}" invokes package scripts through npm run: ${quotedScripts.join(", ")}.`,
+          why: "For simple package-script delegation on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required.",
+          ...nodeRunRemediation,
+          aiHandoff: `Review ${relativePath} script "${scriptName}". Only replace its npm run delegation(s) with ${replacementText} after checking the collected compatibility evidence. ${evidence} Ancestor/local npmrc files are potential evidence, not resolved effective configuration. Verify this package's Node.js version, workflow environment and user/global npm configuration separately.`,
+          score: 30,
+        }),
+      );
+    }
   }
 
   return diagnostics;

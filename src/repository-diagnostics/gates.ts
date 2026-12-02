@@ -298,16 +298,21 @@ async function repositoryHasJavaScriptPackageScriptEvidence(
   const matches = await Promise.all(
     candidates.map((fileName) => scanContext.pathExists(scanContext.resolve(fileName))),
   );
-  const packageJson = (await scanContext.loadPackageJson()).value;
-  const scripts = packageJson?.scripts;
-  return (
-    matches.some(Boolean) ||
-    Boolean(
+  if (matches.some(Boolean)) {
+    return true;
+  }
+  for (const manifestPath of await scanContext.workspacePackageJsonPaths()) {
+    const scripts = (await scanContext.loadPackageJson(manifestPath)).value?.scripts;
+    if (
       scripts &&
       typeof scripts === "object" &&
-      Object.values(scripts).some((value) => typeof value === "string"),
-    )
-  );
+      !Array.isArray(scripts) &&
+      Object.values(scripts).some((value) => typeof value === "string")
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function repositoryLikelyUsesJavaScriptLinting(
@@ -523,21 +528,22 @@ export async function collectRepositoryDiagnosticGateState(
   const jsObservations = buildJavaScriptGateObservations(context);
 
   const jsToolingQuick = quickTestJavaScriptTooling(jsObservations);
+  const jsPackageScriptEvidence = await repositoryHasJavaScriptPackageScriptEvidence(
+    context.scanContext,
+  );
 
   state.hasJavaScriptTooling =
     jsToolingQuick ??
-    (
-      await timedGate("javascript-tooling", () =>
-        looksLikeJavaScriptRepository(context.scanContext),
-      )
-    ).value;
+    (jsPackageScriptEvidence ||
+      (
+        await timedGate("javascript-tooling", () =>
+          looksLikeJavaScriptRepository(context.scanContext),
+        )
+      ).value);
   markResolved(results, "hasJavaScriptTooling", state.hasJavaScriptTooling);
   observability.observed.push("hasJavaScriptTooling");
 
   if (state.hasJavaScriptTooling) {
-    const jsPackageScriptEvidence = await repositoryHasJavaScriptPackageScriptEvidence(
-      context.scanContext,
-    );
     state.hasJavaScriptLinting = repositoryLikelyUsesJavaScriptLinting(context, jsObservations);
     markResolved(results, "hasJavaScriptLinting", state.hasJavaScriptLinting);
     state.hasJavaScriptPackageScripts =
