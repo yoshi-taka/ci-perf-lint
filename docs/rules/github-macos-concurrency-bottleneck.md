@@ -42,7 +42,9 @@ versions and platforms.
 ## What the scanner does
 
 The matrix is expanded statically from literal values only. Expression-based
-matrix values, `include` entries that add new keys, and self-hosted runner labels
-are left alone. The plan (Free/Pro/Team/Enterprise) is not visible to the
+matrix values and self-hosted runner labels are left alone. `include` entries are
+expanded with GitHub's rules: an entry is added to every base combination it does
+not overwrite, and an entry that conflicts with all of them becomes a standalone
+combination. The plan (Free/Pro/Team/Enterprise) is not visible to the
 scanner; the advice assumes the documented five-job macOS ceiling for non-Enterprise
 plans.

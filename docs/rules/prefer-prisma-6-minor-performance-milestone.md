@@ -8,7 +8,7 @@ Prisma 6.16.0 makes the Rust-free ORM (query compiler) and driver adapters gener
 
 ## What it flags
 
-A repository whose `prisma` or `@prisma/client` dependency resolves to a Prisma 6.x version below 6.16.0. Exact or lockfile-resolved versions are checked; open ranges that could resolve to 6.16 or later are not flagged.
+A repository whose `prisma` or `@prisma/client` dependency resolves to a Prisma 6.x version below 6.16.0. Exact or lockfile-resolved versions are checked, along with closed ranges that cannot reach 6.16 (for example `~6.12.0` or `>=6.0.0 <6.16.0`); open ranges that could resolve to 6.16 or later are not flagged. When `prisma` and `@prisma/client` are on different majors, only the newest major is reported.
 
 ## Suggested action
 

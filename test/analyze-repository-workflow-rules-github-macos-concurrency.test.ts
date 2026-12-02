@@ -109,6 +109,31 @@ test.each([
   expect(await scan(runsOn, strategy)).toHaveLength(0);
 });
 
+test("include that adds a new key fans out to every matching combination", async () => {
+  const findings = await scan("${{ matrix.os }}", {
+    matrix: {
+      python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"],
+      include: [{ os: "macos-15" }],
+    },
+  });
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.message).toContain("6");
+});
+
+test("a conflicting include becomes a standalone combination without rewriting the base", async () => {
+  // macos-15 base plus the macos-26 standalone entry: two macOS legs, below the ceiling.
+  // If the include overwrote the Linux base instead, the count would still be two, so
+  // keep this as a no-finding lock rather than a count assertion.
+  const findings = await scan("${{ matrix.os }}", {
+    matrix: {
+      os: ["ubuntu-latest", "macos-15"],
+      python: ["3.12"],
+      include: [{ os: "macos-26" }],
+    },
+  });
+  expect(findings).toHaveLength(0);
+});
+
 test("message reports the macOS leg count", async () => {
   const findings = await scan("${{ matrix.os }}", {
     matrix: { os: ["macos-15", "macos-26"], python: ["3.11", "3.12", "3.13", "3.14"] },

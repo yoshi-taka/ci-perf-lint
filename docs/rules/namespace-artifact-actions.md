@@ -27,8 +27,13 @@ stays silent.
 
 The whole workflow must also:
 
-- has no job on a standard GitHub-hosted runner, and
-- has no release-publishing step (`softprops/action-gh-release`,
+- have no job on a standard GitHub-hosted runner. A `${{ matrix.os }}` style
+  expression is expanded from literal matrix axes and `include` entries, so a
+  matrix that can land on `ubuntu-latest`, `macos-*` or `windows-*` blocks the
+  finding,
+- have no non-Namespace job downloading the same artifact name. Expressions
+  that resolve only to Namespace labels are still treated as Namespace jobs, and
+- have no release-publishing step (`softprops/action-gh-release`,
   `ncipollo/release-action`, `actions/upload-release-asset`, `gh release upload|create|edit`).
 
 Findings consolidate to one per job and name the affected steps. Both upload

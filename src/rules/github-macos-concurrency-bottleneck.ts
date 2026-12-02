@@ -36,7 +36,7 @@ function combinations(matrix: Record<string, unknown>): Record<string, unknown>[
     combos = next;
   }
   const excludes = Array.isArray(matrix.exclude) ? matrix.exclude : [];
-  combos = combos.filter(
+  const bases = combos.filter(
     (combo) =>
       !excludes.some(
         (entry) =>
@@ -46,19 +46,28 @@ function combinations(matrix: Record<string, unknown>): Record<string, unknown>[
       ),
   );
   const includes = Array.isArray(matrix.include) ? matrix.include : [];
+  const expanded: Record<string, unknown>[] = [];
+  const matchedBases = new Set<Record<string, unknown>>();
   for (const entry of includes) {
     if (!entry || typeof entry !== "object") {
       continue;
     }
     const inc = entry as Record<string, unknown>;
-    const match = combos.find((combo) => Object.keys(inc).every((key) => combo[key] === inc[key]));
-    if (!match) {
-      combos.push({ ...inc });
-    } else {
-      Object.assign(match, inc);
+    // GitHub adds an include entry to every base combination it does not
+    // overwrite. A conflicting entry becomes its own standalone combination.
+    const matches = bases.filter((base) =>
+      Object.keys(inc).every((key) => !(key in base) || base[key] === inc[key]),
+    );
+    if (matches.length === 0) {
+      expanded.push({ ...inc });
+      continue;
+    }
+    for (const base of matches) {
+      matchedBases.add(base);
+      expanded.push({ ...base, ...inc });
     }
   }
-  return combos;
+  return [...bases.filter((base) => !matchedBases.has(base)), ...expanded];
 }
 
 function stringifyValue(value: unknown): string {

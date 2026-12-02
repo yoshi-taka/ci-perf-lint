@@ -21,6 +21,28 @@ const DB_INFO: Record<DbType, { name: string; dataDir: string }> = {
   mongodb: { name: "MongoDB", dataDir: "/data/db" },
 };
 
+// Bitnami images keep their data under /bitnami instead of the upstream defaults.
+const BITNAMI_DATA_DIR: Record<DbType, string> = {
+  mysql: "/bitnami/mysql",
+  postgres: "/bitnami/postgresql",
+  mongodb: "/bitnami/mongodb",
+};
+
+function normalizedImageName(image: string): string {
+  return image
+    .toLowerCase()
+    .replace(/^(?:docker\.io\/)?(?:library\/)?/, "")
+    .split("@", 1)[0]!;
+}
+
+function isBitnamiImage(image: string): boolean {
+  return /^bitnami\/(?:mysql|postgresql|mongodb)(?:[:/]|$)/.test(normalizedImageName(image));
+}
+
+function defaultDataDir(dbType: DbType, image: string): string {
+  return isBitnamiImage(image) ? BITNAMI_DATA_DIR[dbType] : DB_INFO[dbType].dataDir;
+}
+
 function configAdvice(dbType: DbType): string {
   switch (dbType) {
     case "mysql":
@@ -73,6 +95,9 @@ function postgresTmpfsAdvice(image: string, env?: Record<string, unknown>): stri
   if (pgdata !== undefined) {
     return "a tmpfs mount at the resolved PGDATA directory";
   }
+  if (isBitnamiImage(image)) {
+    return `--tmpfs ${BITNAMI_DATA_DIR.postgres}`;
+  }
   const major = /^(?:docker\.io\/)?(?:library\/)?postgres:(\d+)(?:[.-]|$)/i.exec(image)?.[1];
   if (major) {
     return `--tmpfs ${Number(major) >= 18 ? "/var/lib/postgresql" : "/var/lib/postgresql/data"}`;
@@ -114,7 +139,7 @@ function detectDbType(image: string): DbType | undefined {
   return undefined;
 }
 
-function mongodbTmpfsAdvice(serverArgs: string): string {
+function mongodbTmpfsAdvice(serverArgs: string, image: string): string {
   const dbPath = /--dbpath(?:=|\s+)(\S+)/.exec(serverArgs)?.[1];
   if (dbPath && /^\/[\w/.-]+$/.test(dbPath)) {
     return `--tmpfs ${dbPath}`;
@@ -122,7 +147,7 @@ function mongodbTmpfsAdvice(serverArgs: string): string {
   if (dbPath) {
     return "a tmpfs mount at the resolved --dbpath directory";
   }
-  return "--tmpfs /data/db";
+  return `--tmpfs ${defaultDataDir("mongodb", image)}`;
 }
 
 function hasTmpfs(text: string): boolean {
@@ -234,7 +259,11 @@ function checkServiceContainers(workflow: WorkflowDocument, meta: RuleMeta, job:
 
     const info = DB_INFO[dbType];
     const tmpfs =
-      dbType === "postgres" ? postgresTmpfsAdvice(image, env) : `--tmpfs ${info.dataDir}`;
+      dbType === "postgres"
+        ? postgresTmpfsAdvice(image, env)
+        : dbType === "mongodb"
+          ? mongodbTmpfsAdvice("", image)
+          : `--tmpfs ${defaultDataDir(dbType, image)}`;
     findings.push(
       buildDiagnostic(workflow, meta, job.idNode ?? job.node, {
         message: `Job "${job.id}" uses ${info.name} service container "${serviceName}" without disk I/O optimization`,
@@ -298,10 +327,10 @@ function checkDockerRunSteps(workflow: WorkflowDocument, meta: RuleMeta, job: Wo
     const serverArgs = run.arguments.slice(0, redirect < 0 ? undefined : redirect).join(" ");
     const tmpfs =
       dbType === "postgres"
-        ? postgresTmpfsAdvice("")
+        ? postgresTmpfsAdvice(run.image)
         : dbType === "mongodb"
-          ? mongodbTmpfsAdvice(serverArgs)
-          : `--tmpfs ${info.dataDir}`;
+          ? mongodbTmpfsAdvice(serverArgs, run.image)
+          : `--tmpfs ${defaultDataDir(dbType, run.image)}`;
     findings.push(
       buildDiagnostic(workflow, meta, step.runNode ?? step.node, {
         message: `Job "${job.id}" starts ${info.name} via \`docker run\` without disk I/O optimization`,

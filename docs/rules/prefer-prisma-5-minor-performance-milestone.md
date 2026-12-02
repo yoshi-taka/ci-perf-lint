@@ -8,7 +8,7 @@ Prisma 5.17.0 changed the `queryRaw` response format to reduce its average size,
 
 ## What it flags
 
-A repository whose `prisma` or `@prisma/client` dependency resolves to a Prisma 5.x version below 5.17.0. Exact or lockfile-resolved versions are checked; open ranges that could resolve to 5.17 or later are not flagged.
+A repository whose `prisma` or `@prisma/client` dependency resolves to a Prisma 5.x version below 5.17.0. Exact or lockfile-resolved versions are checked, along with closed ranges that cannot reach 5.17 (for example `~5.10.0` or `>=5.0.0 <5.17.0`); open ranges that could resolve to 5.17 or later are not flagged. When `prisma` and `@prisma/client` are on different majors, only the newest major is reported.
 
 ## Suggested action
 

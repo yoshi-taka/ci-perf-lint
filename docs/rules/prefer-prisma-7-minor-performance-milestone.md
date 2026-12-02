@@ -8,7 +8,7 @@ Prisma 7.10.0 reduces ordinary query setup overhead by lazily building fluent-re
 
 ## What it flags
 
-A repository whose `prisma` or `@prisma/client` dependency resolves to a Prisma 7.x version below 7.10.0. Exact or lockfile-resolved versions are checked; open ranges that could resolve to 7.10 or later are not flagged.
+A repository whose `prisma` or `@prisma/client` dependency resolves to a Prisma 7.x version below 7.10.0. Exact or lockfile-resolved versions are checked, along with closed ranges that cannot reach 7.10 (for example `~7.3.0` or `>=7.0.0 <7.10.0`); open ranges that could resolve to 7.10 or later are not flagged. When `prisma` and `@prisma/client` are on different majors, only the newest major is reported.
 
 ## Suggested action
 

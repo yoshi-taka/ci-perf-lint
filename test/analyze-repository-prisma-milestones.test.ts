@@ -68,6 +68,26 @@ test("flags Prisma 5 below 5.17", async () => {
   expect(finding?.severity).toBe("warning");
 });
 
+test("flags a closed comparator range that cannot reach 5.17", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: ">=5.0.0 <5.17.0", "@prisma/client": "5.17.0" }),
+  });
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-5-minor-performance-milestone"),
+  ).toBe(true);
+});
+
+test("does not flag a comparator range that can reach 5.17", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: ">=5.0.0 <6.0.0", "@prisma/client": "5.17.0" }),
+  });
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-5-minor-performance-milestone"),
+  ).toBe(false);
+});
+
 test("does not flag Prisma 5.17 or later", async () => {
   const report = await analyze({
     ".github/workflows/ci.yml": workflow,
@@ -95,6 +115,33 @@ test("does not flag Prisma 6.16 or later", async () => {
   });
   expect(
     report.findings.some((f) => f.ruleId === "prefer-prisma-6-minor-performance-milestone"),
+  ).toBe(false);
+});
+
+test("mixed Prisma majors report only the newest major", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: "5.16.2", "@prisma/client": "6.12.0" }),
+  });
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-5-minor-performance-milestone"),
+  ).toBe(false);
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-6-minor-performance-milestone"),
+  ).toBe(true);
+});
+
+test("mixed majors stay quiet when the newest major is current", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: "5.16.2", "@prisma/client": "6.19.3" }),
+  });
+  expect(
+    report.findings.some(
+      (f) =>
+        f.ruleId === "prefer-prisma-5-minor-performance-milestone" ||
+        f.ruleId === "prefer-prisma-6-minor-performance-milestone",
+    ),
   ).toBe(false);
 });
 

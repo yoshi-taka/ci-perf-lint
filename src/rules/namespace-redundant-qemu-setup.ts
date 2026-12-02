@@ -19,6 +19,10 @@ function usesQemuSetup(step: { uses?: string }): boolean {
   return /^docker\/setup-qemu-action@/i.test(step.uses ?? "");
 }
 
+function usesSetupBuildx(step: { uses?: string }): boolean {
+  return /^docker\/setup-buildx-action@/i.test(step.uses ?? "");
+}
+
 function selectsDefaultBuilder(step: { run?: string }): boolean {
   return shellInvocations(step.run ?? "").some(
     ([tool, action, subcommand, name]) =>
@@ -62,7 +66,7 @@ export const namespaceRedundantQemuSetupRule = {
         job.usesReusableWorkflow ||
         !jobRunsOnNamespaceRunner(job) ||
         jobOptsOutOfNamespaceRemoteBuilders(job) ||
-        job.steps.some(selectsDefaultBuilder) ||
+        job.steps.some((step) => usesSetupBuildx(step) || selectsDefaultBuilder(step)) ||
         usesQemuOutsideBuild(job) ||
         !buildsImages(job)
       ) {

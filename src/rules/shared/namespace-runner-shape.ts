@@ -8,6 +8,8 @@ export interface NamespaceShape {
   readonly memoryGb: number;
   readonly units: number;
   readonly recommended: string;
+  /** The resource the billed standard shape provides more of. */
+  readonly shortfall: "vcpu" | "memory";
 }
 
 /** Standard Linux/Windows shapes are 1 vCPU : 2 GB, priced in matching units. */
@@ -41,7 +43,15 @@ export function namespaceRunnerShape(job: WorkflowJob): NamespaceShape | undefin
     if (`${vcpu}x${memoryGb}` === recommended) {
       continue;
     }
-    return { label, os: os as "ubuntu" | "windows", vcpu, memoryGb, units, recommended };
+    return {
+      label,
+      os: os as "ubuntu" | "windows",
+      vcpu,
+      memoryGb,
+      units,
+      recommended,
+      shortfall: vcpu < units ? "vcpu" : "memory",
+    };
   }
   return undefined;
 }

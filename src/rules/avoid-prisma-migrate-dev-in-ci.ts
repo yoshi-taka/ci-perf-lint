@@ -27,8 +27,9 @@ function commandUsesPrismaMigrateDev(tokens: readonly string[]): boolean {
     return false;
   }
   for (let index = 0; index < tokens.length - 2; index++) {
+    // `npx prisma@5.20.0 migrate dev` names the CLI with a version suffix.
     if (
-      tokens[index]!.toLowerCase() === "prisma" &&
+      /^prisma(?:@[^@\s]+)?$/i.test(tokens[index]!) &&
       tokens[index + 1]!.toLowerCase() === "migrate" &&
       tokens[index + 2]!.toLowerCase() === "dev"
     ) {

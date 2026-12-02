@@ -52,6 +52,20 @@ function createPrismaMilestoneCollector(config: PrismaMilestoneConfig) {
         spec: await effectiveDependencyVersionSpec(context, name),
       })),
     );
+    // Mixed major lines (for example prisma 5.x with @prisma/client 6.x) describe
+    // one ecosystem. Keep the finding on the newest major instead of reporting
+    // the same repository against several milestones.
+    const resolvedMajors = resolved.flatMap((entry) => {
+      if (!entry.spec) {
+        return [];
+      }
+      const parsedMajor = parseSemverLikeVersionSpec(entry.spec).major;
+      return parsedMajor === undefined ? [] : [parsedMajor];
+    });
+    if (resolvedMajors.length === 0 || Math.max(...resolvedMajors) !== major) {
+      return [];
+    }
+
     const offender = resolved.find((entry) => {
       if (!entry.spec) {
         return false;

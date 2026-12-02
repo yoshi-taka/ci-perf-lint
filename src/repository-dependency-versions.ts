@@ -79,17 +79,23 @@ export async function effectiveDependencyVersionSpec(
   if (locked) {
     const bounds = versionBounds(spec);
     const parts = locked.split("+")[0]!.split(".").map(Number) as [number, number, number];
-    if (
-      bounds &&
-      (compare(parts, bounds.lower) < 0 ||
-        (bounds.upper ? compare(parts, bounds.upper) >= 0 : compare(parts, bounds.lower) !== 0))
-    ) {
-      return undefined;
+    if (bounds) {
+      const belowLower =
+        compare(parts, bounds.lower) < 0 ||
+        (bounds.lowerExclusive && compare(parts, bounds.lower) === 0);
+      const aboveUpper =
+        bounds.upper !== undefined &&
+        (compare(parts, bounds.upper) > 0 ||
+          (bounds.upperExclusive && compare(parts, bounds.upper) === 0));
+      const notExact = bounds.exact && compare(parts, bounds.lower) !== 0;
+      if (belowLower || aboveUpper || notExact) {
+        return undefined;
+      }
     }
     return locked;
   }
   // Unsupported ranges/protocols are unknown, not a version extracted from an arbitrary URL.
-  return /^(?:[~^=v]?\d+(?:\.\d+){0,2})$/.test(spec) ? spec : undefined;
+  return versionBounds(spec) ? spec : undefined;
 }
 
 type Version = readonly [number, number, number];
@@ -102,8 +108,77 @@ function compare(left: Version, right: Version): number {
   return 0;
 }
 
-function versionBounds(spec: string): { lower: Version; upper?: Version } | undefined {
-  const match = /^([~^=v]?)(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(spec.trim());
+interface VersionBounds {
+  lower: Version;
+  upper?: Version;
+  lowerExclusive: boolean;
+  upperExclusive: boolean;
+  exact: boolean;
+}
+
+const comparatorPattern = /^(>=|<=|>|<|=)(\d+)(?:\.(\d+))?(?:\.(\d+))?$/;
+
+function comparatorBounds(spec: string): VersionBounds | undefined {
+  const tokens = spec.trim().split(/\s+/).filter(Boolean);
+  if (
+    tokens.length < 2 ||
+    spec.includes("|") ||
+    /\s-\s/.test(spec) ||
+    tokens.some((token) => !comparatorPattern.test(token))
+  ) {
+    return undefined;
+  }
+  let lower: Version = [0, 0, 0];
+  let upper: Version | undefined;
+  let lowerExclusive = false;
+  let upperExclusive = false;
+  for (const token of tokens) {
+    const match = comparatorPattern.exec(token)!;
+    const operator = match[1]!;
+    const version: Version = [Number(match[2]), Number(match[3] ?? 0), Number(match[4] ?? 0)];
+    if (operator === "=") {
+      return undefined;
+    }
+    if (operator === ">" || operator === ">=") {
+      const order = compare(version, lower);
+      if (order > 0) {
+        lower = version;
+        lowerExclusive = operator === ">";
+      } else if (order === 0 && operator === ">") {
+        lowerExclusive = true;
+      }
+      continue;
+    }
+    if (!upper) {
+      upper = version;
+      upperExclusive = operator === "<";
+      continue;
+    }
+    const order = compare(version, upper);
+    if (order < 0) {
+      upper = version;
+      upperExclusive = operator === "<";
+    } else if (order === 0 && operator === "<") {
+      upperExclusive = true;
+    }
+  }
+  if (
+    upper &&
+    (compare(lower, upper) > 0 ||
+      (compare(lower, upper) === 0 && (lowerExclusive || upperExclusive)))
+  ) {
+    return undefined;
+  }
+  return { lower, upper, lowerExclusive, upperExclusive, exact: false };
+}
+
+function versionBounds(spec: string): VersionBounds | undefined {
+  const trimmed = spec.trim();
+  const compound = comparatorBounds(trimmed);
+  if (compound) {
+    return compound;
+  }
+  const match = /^([~^=v]?)(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(trimmed);
   if (!match) {
     return undefined;
   }
@@ -122,7 +197,13 @@ function versionBounds(spec: string): { lower: Version; upper?: Version } | unde
   } else if (match[1] === "~" || match[4] === undefined) {
     upper = match[3] === undefined ? [major + 1, 0, 0] : [major, minor + 1, 0];
   }
-  return { lower, upper };
+  return {
+    lower,
+    upper,
+    lowerExclusive: false,
+    upperExclusive: upper !== undefined,
+    exact: upper === undefined,
+  };
 }
 
 /** true only when every version allowed by a simple range is below the milestone. */
@@ -131,8 +212,18 @@ export function versionSpecIsBelow(spec: string, milestone: Version): boolean | 
   if (!bounds) {
     return undefined;
   }
+  if (bounds.exact) {
+    return compare(bounds.lower, milestone) < 0;
+  }
   if (compare(bounds.lower, milestone) >= 0) {
     return false;
   }
-  return bounds.upper ? (compare(bounds.upper, milestone) <= 0 ? true : undefined) : true;
+  if (!bounds.upper) {
+    return undefined;
+  }
+  const order = compare(bounds.upper, milestone);
+  if (order < 0) {
+    return true;
+  }
+  return order === 0 && bounds.upperExclusive ? true : undefined;
 }

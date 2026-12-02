@@ -8,7 +8,7 @@ Prisma 4.8.0 cut the query engine binary size by about 50% (for example, the Deb
 
 ## What it flags
 
-A repository whose `prisma` or `@prisma/client` dependency resolves to a Prisma 4.x version below 4.8.0. Exact or lockfile-resolved versions are checked; open ranges that could resolve to 4.8 or later are not flagged.
+A repository whose `prisma` or `@prisma/client` dependency resolves to a Prisma 4.x version below 4.8.0. Exact or lockfile-resolved versions are checked, along with closed ranges that cannot reach 4.8 (for example `~4.7.0` or `>=4.0.0 <4.8.0`); open ranges that could resolve to 4.8 or later are not flagged. When `prisma` and `@prisma/client` are on different majors, only the newest major is reported.
 
 ## Suggested action
 

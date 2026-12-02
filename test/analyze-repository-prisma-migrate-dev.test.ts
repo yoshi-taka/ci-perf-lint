@@ -19,6 +19,21 @@ test("flags prisma migrate dev in CI", async () => {
   await tempDirs.cleanup();
 });
 
+test("flags a versioned prisma CLI invocation", async () => {
+  const root = await tempDirs.create("prisma-versioned-");
+  await writeRepositoryFiles(root, {
+    ".github/workflows/ci.yml": `name: CI\non: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx prisma@5.20.0 migrate dev\n`,
+  });
+  const result = await analyzeRepository({
+    cwd: root,
+    targetPath: ".",
+    topCount: 20,
+    mode: "strict",
+  });
+  expect(result.findings.some((f) => f.ruleId === "avoid-prisma-migrate-dev-in-ci")).toBe(true);
+  await tempDirs.cleanup();
+});
+
 test("does not flag prisma migrate dev --create-only", async () => {
   const root = await tempDirs.create("prisma2-");
   await writeRepositoryFiles(root, {

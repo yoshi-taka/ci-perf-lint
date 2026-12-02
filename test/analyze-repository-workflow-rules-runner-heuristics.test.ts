@@ -244,6 +244,53 @@ describe("analyzeRepository workflow and execution rules: docker and runner heur
     ).toBe(true);
   });
 
+  test.each([
+    {
+      name: "a non-build QEMU consumer",
+      extra: ["      - run: docker run --platform linux/arm64 alpine uname -m"],
+    },
+    {
+      name: "a local buildx builder",
+      extra: ["      - uses: docker/setup-buildx-action@v3"],
+    },
+  ])("QEMU setup stays actionable on a Namespace runner with $name", async ({ extra }) => {
+    const fixtureRoot = await tempDirs.create("apl-namespace-qemu-narrow-");
+    const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+
+    await mkdir(workflowDir, { recursive: true });
+    await writeFile(
+      path.join(workflowDir, "ci.yml"),
+      [
+        "name: Namespace QEMU",
+        "on: push",
+        "jobs:",
+        "  build:",
+        "    runs-on: namespace-profile-builds",
+        "    steps:",
+        "      - uses: docker/setup-qemu-action@v3",
+        "      - uses: docker/build-push-action@v6",
+        "        with:",
+        "          platforms: linux/amd64,linux/arm64",
+        "          context: .",
+        ...extra,
+      ].join("\n"),
+    );
+
+    const report = await getWorkflowFocusedFixtureReport(fixtureRoot, {
+      targetPath: ".",
+      topCount: 20,
+      mode: "exploratory",
+    });
+    expect(
+      report.findings.some(
+        (candidate) => candidate.ruleId === "prefer-native-arm-runner-over-qemu",
+      ),
+    ).toBe(true);
+    expect(
+      report.findings.some((candidate) => candidate.ruleId === "namespace-redundant-qemu-setup"),
+    ).toBe(false);
+  });
+
   test("derives the matching arm64 label for newer Ubuntu versions", async () => {
     const fixtureRoot = await tempDirs.create("apl-arm-newer-ubuntu-");
     const workflowDir = path.join(fixtureRoot, ".github", "workflows");

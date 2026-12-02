@@ -8,7 +8,7 @@ In CI, migrations are already committed. `prisma migrate dev` still creates a sh
 
 ## What it flags
 
-A workflow step whose shell command runs `prisma migrate dev` (including `npx prisma migrate dev`, `bunx prisma migrate dev`, etc.) without `--create-only`. Commands using `--create-only` for migration-generation checks are allowed.
+A workflow step whose shell command runs `prisma migrate dev` (including `npx prisma migrate dev`, `npx prisma@5.20.0 migrate dev`, `bunx prisma migrate dev`, etc.) without `--create-only`. Commands using `--create-only` for migration-generation checks are allowed.
 
 ## Suggested action
 

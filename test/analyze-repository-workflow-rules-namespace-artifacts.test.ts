@@ -119,6 +119,40 @@ test.each([
 
 test.each([
   {
+    name: "a matrix expression that resolves to a GitHub-hosted runner",
+    strategy: { matrix: { os: ["namespace-profile-builds", "ubuntu-latest"] } },
+  },
+  {
+    name: "a matrix include that adds a GitHub-hosted runner",
+    strategy: {
+      matrix: { os: ["namespace-profile-builds"], include: [{ os: "macos-15" }] },
+    },
+  },
+])("$name suppresses the finding", async ({ strategy }) => {
+  const extraJobs = {
+    consumer: { "runs-on": "${{ matrix.os }}", strategy, steps: [download] },
+  };
+  expect(await scan([upload, download], extraJobs)).toHaveLength(0);
+});
+
+test("a non-Namespace consumer of the same artifact suppresses the finding", async () => {
+  const extraJobs = { consumer: { "runs-on": "self-hosted", steps: [download] } };
+  expect(await scan([upload, download], extraJobs)).toHaveLength(0);
+});
+
+test("an expression that resolves only to Namespace runners still fires", async () => {
+  const extraJobs = {
+    consumer: {
+      "runs-on": "${{ matrix.os }}",
+      strategy: { matrix: { os: ["namespace-profile-a", "namespace-profile-b"] } },
+      steps: [download],
+    },
+  };
+  expect(await scan([upload, download], extraJobs)).toHaveLength(1);
+});
+
+test.each([
+  {
     name: "already using Namespace artifact action",
     steps: [{ uses: "namespace-actions/upload-artifact@v1" }, upload],
   },

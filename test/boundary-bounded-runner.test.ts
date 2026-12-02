@@ -13,7 +13,13 @@ test("memory samples aggregate the complete process group, not unrelated process
   expect(treeResidentKiB("", 42)).toBe(0);
   expect(() => treeResidentKiB("42 invalid", 42)).toThrow("Invalid ps memory sample");
 });
-async function run(source: string, memory = 256, deadline = 2000, onExit?: () => Promise<void>) {
+async function run(
+  source: string,
+  memory = 256,
+  deadline = 2000,
+  onExit?: () => Promise<void>,
+  env: Record<string, string> = {},
+) {
   const p = Bun.spawn(
     [
       process.execPath,
@@ -29,7 +35,7 @@ async function run(source: string, memory = 256, deadline = 2000, onExit?: () =>
       "-e",
       source,
     ],
-    { stdout: "pipe", stderr: "pipe" },
+    { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
   );
   const [out, err, code] = await Promise.all([
     new Response(p.stdout).text(),
@@ -65,6 +71,16 @@ test.skipIf(!posix)(
     expect(result.code).toBe(124);
   },
 );
+test.skipIf(!posix)("a non-C locale does not break ps sampling", async () => {
+  const result = await run('console.log("locale-ok")', 256, 2000, undefined, {
+    LC_ALL: "ja_JP.UTF-8",
+    LANG: "ja_JP.UTF-8",
+  });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("locale-ok");
+  expect(result.err).toContain("sampled peak group RSS");
+});
+
 test.skipIf(!posix)("bounded runner preserves a normal command exit code", async () => {
   const result = await run('console.log("bounded-normal"); process.exit(7)');
   expect(result.code).toBe(7);

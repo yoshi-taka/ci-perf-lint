@@ -90,6 +90,10 @@ test.each([
 
 test.each([
   { name: "default builder switch", steps: [{ run: "docker buildx use default" }, qemu, build] },
+  {
+    name: "local buildx setup",
+    steps: [qemu, { uses: "docker/setup-buildx-action@v3" }, build],
+  },
   { name: "no Docker build", steps: [qemu, { run: "echo done" }] },
   {
     name: "qemu-system VM",

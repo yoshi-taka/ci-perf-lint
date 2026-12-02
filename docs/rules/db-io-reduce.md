@@ -11,7 +11,7 @@ Optimise by either:
    - **MySQL**: Set `innodb_flush_log_at_trx_commit=2`.
    - **PostgreSQL**: Set `fsync=off` in `postgresql.conf` or the server command line, not client `PGOPTIONS`.
 
-MongoDB offers no supported server flag for this: since 6.1 it always enables journaling and removed `--nojournal` and `storage.journal.enabled`. Use `--tmpfs` at the data directory (`/data/db` by default, or the `--dbpath` value) instead. The in-memory storage engine exists only in MongoDB Enterprise, so it is not a general recommendation.
+MongoDB offers no supported server flag for this: since 6.1 it always enables journaling and removed `--nojournal` and `storage.journal.enabled`. Use `--tmpfs` at the data directory (`/data/db` by default, or the `--dbpath` value) instead. Bitnami images use `/bitnami/mongodb` (`/bitnami/mysql` and `/bitnami/postgresql` for the other databases), so the advice follows the image rather than the upstream default. The in-memory storage engine exists only in MongoDB Enterprise, so it is not a general recommendation.
 
 Use these options only for disposable, reproducible test data. Check memory limits and retain normal durability settings for durability/recovery tests. A tmpfs mount counts toward the container memory limit, so a large mount can trigger OOM kills.
 For the official PostgreSQL image, mount `/var/lib/postgresql/data` through version 17 and `/var/lib/postgresql` for version 18 and later. An explicit `PGDATA` overrides this advice; verify the actual directory for custom images or unpinned tags.

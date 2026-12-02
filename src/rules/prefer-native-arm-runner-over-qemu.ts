@@ -101,19 +101,45 @@ function jobUsesDepotBuild(job: WorkflowJob): boolean {
   );
 }
 
-/** Namespace Remote Builders cover the same QEMU advice; leave it to that rule. */
+function usesSetupBuildx(step: WorkflowStep): boolean {
+  return /^docker\/setup-buildx-action@/i.test(step.uses ?? "");
+}
+
+function selectsDefaultBuilder(step: WorkflowStep): boolean {
+  return shellInvocations(step.run ?? "").some(
+    ([tool, action, subcommand, name]) =>
+      tool === "docker" && action === "buildx" && subcommand === "use" && name === "default",
+  );
+}
+
+/** QEMU used outside a Docker build means the setup step may be required. */
+function usesQemuOutsideBuild(job: WorkflowJob): boolean {
+  return job.steps.some((step) => {
+    if (usesQemuSetup(step)) {
+      return false;
+    }
+    const run = step.run ?? "";
+    return (
+      /\b(?:qemu-system-[a-z0-9]+|qemu-img|qemu-ga|\.qcow2\b)/i.test(run) ||
+      /\bdocker\s+run\b[^\n]*--platform\b/i.test(run) ||
+      shellInvocations(run).some(([tool]) => /^qemu-/i.test(tool ?? ""))
+    );
+  });
+}
+
+/**
+ * Namespace Remote Builders cover the same QEMU advice, but only while they still
+ * serve every build. A local builder (setup-buildx or `buildx use default`) or a
+ * non-build QEMU consumer keeps the job's emulation, so the ARM advice still applies.
+ */
 function jobUsesNamespaceRemoteBuild(job: WorkflowJob): boolean {
   return (
     jobRunsOnNamespaceRunner(job) &&
     !jobOptsOutOfNamespaceRemoteBuilders(job) &&
     !jobUsesDepotBuild(job) &&
     job.steps.some(usesNonDepotBuild) &&
-    !job.steps.some((step) =>
-      shellInvocations(step.run ?? "").some(
-        ([tool, action, subcommand, name]) =>
-          tool === "docker" && action === "buildx" && subcommand === "use" && name === "default",
-      ),
-    )
+    !job.steps.some((step) => usesSetupBuildx(step) || selectsDefaultBuilder(step)) &&
+    !usesQemuOutsideBuild(job)
   );
 }
 

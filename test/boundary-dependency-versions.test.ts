@@ -110,6 +110,24 @@ describe("root dependency version evidence", () => {
       }),
     ).toBe("9.1.7+local");
   });
+  test("validates a comparator range against the lockfile", async () => {
+    const lockfile = (version: string) =>
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          "": { devDependencies: { husky: ">=9.0.0 <9.2.0" } },
+          "node_modules/husky": { version },
+        },
+      });
+    expect(await resolve(">=9.0.0 <9.2.0", { "package-lock.json": lockfile("9.1.7") })).toBe(
+      "9.1.7",
+    );
+    expect(
+      await resolve(">=9.0.0 <9.2.0", { "package-lock.json": lockfile("9.2.0") }),
+    ).toBeUndefined();
+    expect(await resolve(">=9.0.0 <9.2.0")).toBe(">=9.0.0 <9.2.0");
+  });
+
   test("does not treat an incompatible stale lockfile as the manifest's resolved version", async () => {
     expect(
       await resolve("^9.0.0", {
@@ -135,6 +153,13 @@ describe("range-aware milestone evidence", () => {
     ["9.1.2", false],
     ["^9.1.7", false],
     [">=9.0.0", undefined],
+    [">=9.0.0 <9.1.2", true],
+    [">=9.0.0 <=9.1.1", true],
+    [">=9.0.0 <=9.1.2", undefined],
+    [">=9.0.0 <9.1.3", undefined],
+    [">9.1.1 <9.2.0", undefined],
+    [">=9.1.2 <9.2.0", false],
+    [">9.1.1", undefined],
     ["9.0.0 || 10.0.0", undefined],
   ] as const)("%s compared with 9.1.2", (spec, expected) => {
     expect(versionSpecIsBelow(spec, [9, 1, 2])).toBe(expected);

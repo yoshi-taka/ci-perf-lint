@@ -3,6 +3,8 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const psArgs = ["-axo", "pid=,ppid=,pgid=,rss=,lstart="];
+// lstart is locale-dependent; a localized date splits into extra fields.
+const psEnv = { ...process.env, LC_ALL: "C" };
 interface ProcessSample {
   pid: number;
   parent: number;
@@ -77,7 +79,7 @@ export async function runBounded(
     throw new Error("Bounded test execution currently requires POSIX process groups and ps");
   }
   // Verify the sampler before launching work; never silently run without the guard.
-  await exec("ps", psArgs, { maxBuffer: 2 * 1024 * 1024 });
+  await exec("ps", psArgs, { env: psEnv, maxBuffer: 2 * 1024 * 1024 });
   const child = spawn(command[0]!, command.slice(1), { detached: true, stdio: "inherit" });
   let failure = 0;
   let peakKiB = 0;
@@ -106,7 +108,12 @@ export async function runBounded(
     // their parent; --no-orphans alone cannot interrupt a worker's microtask storm.
     try {
       const rows = processSamples(
-        execFileSync("ps", psArgs, { encoding: "utf8", timeout: 1000, maxBuffer: 2 * 1024 * 1024 }),
+        execFileSync("ps", psArgs, {
+          encoding: "utf8",
+          env: psEnv,
+          timeout: 1000,
+          maxBuffer: 2 * 1024 * 1024,
+        }),
       );
       for (const member of track(rows).reverse()) {
         if (member.pid === child.pid) {
@@ -148,6 +155,7 @@ export async function runBounded(
     sampling = true;
     try {
       const { stdout } = await exec("ps", psArgs, {
+        env: psEnv,
         maxBuffer: 2 * 1024 * 1024,
       });
       if (finished) {

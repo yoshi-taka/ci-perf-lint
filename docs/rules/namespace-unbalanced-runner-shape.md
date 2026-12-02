@@ -1,13 +1,14 @@
 # namespace-unbalanced-runner-shape
 
-Flags a non-standard Linux or Windows Namespace runner shape whose vCPU count is below the compute units already paid for. Reported as a suggestion in exploratory mode.
+Flags a non-standard Linux or Windows Namespace runner shape whose vCPU count or memory is below what the compute units already paid for would provide. Reported as a suggestion in exploratory mode.
 
 ## Why it matters
 
 Namespace bills non-standard shapes at the smallest standard shape that contains
 them. Compute units are `max(vCPU, RAM GB / 2)`, and standard Linux/Windows
 shapes are `1x2`, `2x4`, `4x8`, `8x16`, `16x32` and `32x64`. A `4x32` shape
-therefore costs the same 16 units as `16x32` while providing only 4 vCPU.
+therefore costs the same 16 units as `16x32` while providing only 4 vCPU, and
+an `8x8` shape costs the same 8 units as `8x16` while providing only 8 GB.
 Switching to the matching standard shape gives the compute already covered by
 the current rate, without increasing the per-minute price.
 
@@ -23,9 +24,11 @@ A static `nscloud-ubuntu-*` or `nscloud-windows-*` machine label of the form
 
 - the shape is not already 1 vCPU : 2 GB,
 - `max(vCPU, RAM/2)` is one of the standard unit counts above, and
-- the matching standard shape has at least as much memory as the current shape.
+- the matching standard shape provides more of the short resource (vCPU when
+  `vCPU` is below the unit count, memory otherwise).
 
-Findings consolidate to one per job and name the recommended shape.
+Findings consolidate to one per job, name the recommended shape and state which
+resource the current shape is short of.
 
 Not flagged:
 

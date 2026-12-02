@@ -55,7 +55,7 @@ for (const [image, pgdata, expected] of [
   ["postgres:19", "", "--tmpfs /var/lib/postgresql"],
   ["postgres:18", "/custom/data", "--tmpfs /custom/data"],
   ["postgres:latest", "", "verified data directory"],
-  ["bitnami/postgresql:18", "", "verified data directory"],
+  ["bitnami/postgresql:18", "", "--tmpfs /bitnami/postgresql"],
   ["postgres:18", "${{ vars.PGDATA }}", "resolved PGDATA"],
 ] as const) {
   test(`PostgreSQL advice: ${image}, ${pgdata}`, async () => {

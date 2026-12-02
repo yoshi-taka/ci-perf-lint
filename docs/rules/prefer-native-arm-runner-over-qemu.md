@@ -27,8 +27,11 @@ Jobs whose builds all use Namespace Remote Builders are skipped. The separate
 `namespace-redundant-qemu-setup` rule handles those jobs and recommends removing
 the QEMU step instead of switching to an arm64 runner, because Namespace builds
 requested platforms natively. Jobs with `nscloud-no-remote-builders`,
-`nscloud-in-runner-builder`, or a `docker buildx use default` step keep this
-rule's generic advice.
+`nscloud-in-runner-builder`, a `docker buildx use default` step, a
+`docker/setup-buildx-action` step (which replaces the remote builder), or a
+non-build QEMU consumer such as `docker run --platform` keep this rule's generic
+advice; the Namespace rule stays silent there because the QEMU setup may be
+required.
 
 Why it matters:
 

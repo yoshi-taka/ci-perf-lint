@@ -23,7 +23,7 @@ command-position `docker build` or `docker buildx build|bake`), with all of:
 
 - Remote Builders not disabled by `nscloud-no-remote-builders`,
 - no `nscloud-in-runner-builder` label,
-- no `docker buildx use default` step, and
+- no `docker buildx use default` step and no `docker/setup-buildx-action` step, and
 - no other step needing emulation (`qemu-system-*`, `qemu-img`, `qemu-ga`,
   `.qcow2`, a command-position `qemu-*` invocation, or `docker run --platform`).
 
@@ -34,8 +34,9 @@ Not flagged:
 - A job with no Docker build, a reusable-workflow job, expression-based runner
   labels, companion labels without a machine/profile label, and non-Namespace
   runners.
-- A job with a local or in-runner builder, or one that explicitly switches back
-  to the default buildx builder.
+- A job with a local or in-runner builder, one that sets up a local builder with
+  `docker/setup-buildx-action`, or one that explicitly switches back to the
+  default buildx builder.
 - A job with a non-Docker QEMU consumer or a `docker run --platform` step, which
   may need emulation for tests or virtual machines.
 

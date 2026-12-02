@@ -99,6 +99,11 @@ function isStandardHosted(labels: readonly string[]): boolean {
   );
 }
 
+/** Case-insensitive check for a complete standard GitHub-hosted label set. */
+export function isStandardHostedLabelList(labels: readonly string[]): boolean {
+  return isStandardHosted(labels.map((label) => label.toLowerCase()));
+}
+
 export function getRunsOnSpec(job: WorkflowJob): RunsOnSpec {
   const cached = runsOnSpecCache.get(job);
   if (cached) {

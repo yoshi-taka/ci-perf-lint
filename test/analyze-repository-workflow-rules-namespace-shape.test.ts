@@ -64,6 +64,14 @@ test.each([
   expect(findings[0]?.suggestion).toContain(recommended);
 });
 
+test("memory-heavy shapes report the memory shortfall, not a vCPU one", async () => {
+  const findings = await scan("nscloud-ubuntu-24.04-amd64-8x8");
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.message).toContain("without receiving its memory");
+  expect(findings[0]?.why).toContain("only 8 GB of memory instead of 16 GB");
+  expect(findings[0]?.why).not.toContain("8 vCPU instead of 8");
+});
+
 test.each([
   { name: "standard 2x4", runsOn: "nscloud-ubuntu-24.04-amd64-2x4" },
   { name: "standard 4x8", runsOn: "nscloud-ubuntu-24.04-amd64-4x8" },

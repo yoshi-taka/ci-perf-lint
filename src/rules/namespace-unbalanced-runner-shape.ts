@@ -22,10 +22,15 @@ export const namespaceUnbalancedRunnerShapeRule = {
       if (!shape) {
         return [];
       }
+      const missing =
+        shape.shortfall === "vcpu"
+          ? `only ${shape.vcpu} vCPU instead of ${shape.units}`
+          : `only ${shape.memoryGb} GB of memory instead of ${shape.units * 2} GB`;
+      const missingResource = shape.shortfall === "vcpu" ? "vCPU" : "memory";
       return [
         buildDiagnostic(workflow, meta, job.idNode ?? job.node, {
-          message: `Job "${job.id}" uses a ${shape.vcpu}x${shape.memoryGb} Namespace runner that is billed as ${shape.recommended} compute units without receiving its vCPU.`,
-          why: `Linux and Windows Namespace shapes are billed in units of max(vCPU, RAM/2). A ${shape.vcpu}x${shape.memoryGb} shape consumes ${shape.units} units, the same as the standard ${shape.recommended} shape, but provides only ${shape.vcpu} vCPU instead of ${shape.units}. The current rate already includes the extra compute.`,
+          message: `Job "${job.id}" uses a ${shape.vcpu}x${shape.memoryGb} Namespace runner that is billed as ${shape.recommended} compute units without receiving its ${missingResource}.`,
+          why: `Linux and Windows Namespace shapes are billed in units of max(vCPU, RAM/2). A ${shape.vcpu}x${shape.memoryGb} shape consumes ${shape.units} units, the same as the standard ${shape.recommended} shape, but provides ${missing}. The current rate already includes the extra compute.`,
           suggestion: `Use the standard ${shape.recommended} shape for this job to get the vCPU already covered by the current rate. Keep the operating system, architecture, profile features and all other runner labels unchanged.`,
           measurementHint:
             "Compare job wall-clock time and unit minutes at the same concurrency setting before and after the change. Confirm the job still starts promptly and that platform limits and required checks are unchanged.",

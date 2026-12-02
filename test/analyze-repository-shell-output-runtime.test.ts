@@ -121,6 +121,24 @@ test("MongoDB tmpfs advice follows an explicit --dbpath", async () => {
   expect(finding?.suggestion).toContain("always keep journaling enabled");
 });
 
+test.each([
+  ["bitnami/mongodb:8.0", "/bitnami/mongodb"],
+  ["mongo:8", "/data/db"],
+])("MongoDB service tmpfs advice follows the image data directory: %s", async (image, dir) => {
+  const findings = await scan([], { services: { db: { image } } });
+  const finding = findings.find((candidate) => candidate.ruleId === dbRule);
+  expect(finding?.suggestion).toContain(`--tmpfs ${dir}`);
+});
+
+test.each([
+  ["bitnami/mongodb:8.0", "--tmpfs /bitnami/mongodb"],
+  ["bitnami/mysql:8.4", "--tmpfs /bitnami/mysql"],
+  ["bitnami/postgresql:17", "--tmpfs /bitnami/postgresql"],
+])("Bitnami %s uses its own data directory", async (image, expected) => {
+  const findings = await scan([{ run: `docker run -d ${image}` }]);
+  expect(findings.find((candidate) => candidate.ruleId === dbRule)?.suggestion).toContain(expected);
+});
+
 test("MongoDB service has no config-flag exemption", async () => {
   const findings = await scan([], {
     services: { mongo: { image: "mongo:8", options: "--nojournal" } },
