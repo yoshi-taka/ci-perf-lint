@@ -252,6 +252,7 @@ Current rule registry:
 - `prefer-prisma-7-minor-performance-milestone`
 - `prefer-pulumi-actions-4-2`
 - `prefer-pydantic-v2`
+- `prefer-pyright-performance-milestone`
 - `prefer-python-3-11`
 - `prefer-rails-performance-milestone`
 - `prefer-ruby-3-yjit`

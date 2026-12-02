@@ -25,6 +25,25 @@ const files = (source: string, extra: Record<string, string> = {}) => ({
 
 const scenarios: ShellEvidenceScenario[] = [
   {
+    name: "Rye sync opens the Python collector gate only for executable commands",
+    command: "rye sync --all-features",
+    build: (run) =>
+      files(workflow([{ run }, { run: "./scripts/lint" }]), {
+        "requirements-dev.lock": "pyright==1.1.364\n",
+      }),
+    workflowOnly: false,
+    expectations: [
+      {
+        id: "prefer-pyright-performance-milestone",
+        severity: "warning",
+        scope: "repository",
+        count: 1,
+        literalCount: 0,
+        literalGateSkipped: true,
+      },
+    ],
+  },
+  {
     name: "actual publication retains the tagged cache exemption; printed examples do not",
     command: "npm publish --access public",
     build: (run) =>

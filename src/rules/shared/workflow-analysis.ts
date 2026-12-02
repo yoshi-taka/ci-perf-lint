@@ -333,6 +333,32 @@ export function getJobFacts(job: WorkflowJob): JobFacts {
   return facts;
 }
 
+function workflowToolPresence(
+  workflow: AnyWorkflowDocument,
+  blob: string,
+): ReadonlyMap<string, boolean> {
+  const presence = detectToolPresence(blob).presence;
+  if (presence.get("hasPython") || !blob.includes("rye")) {
+    return presence;
+  }
+  const runsRyeSync = (text: string) =>
+    text.includes("rye") &&
+    shellInvocations(text, false).some(([tool, command]) => tool === "rye" && command === "sync");
+  const hasRyeSync =
+    workflow.kind === "github-actions"
+      ? workflow.jobs.some((job) =>
+          job.steps.some(
+            (step) =>
+              !workflowHasUnmodeledShell(workflow, job, step) && runsRyeSync(step.run ?? ""),
+          ),
+        )
+      : collectCommandEntries(workflow).some((entry) => runsRyeSync(entry.text));
+  if (hasRyeSync) {
+    return new Map(presence).set("hasPython", true);
+  }
+  return presence;
+}
+
 export function getWorkflowFacts(workflow: AnyWorkflowDocument): WorkflowFacts {
   const existing = workflowFactsCache.get(workflow);
   if (existing) {
@@ -346,7 +372,7 @@ export function getWorkflowFacts(workflow: AnyWorkflowDocument): WorkflowFacts {
     const facts = {
       ...emptyWorkflowFacts,
       loweredStepTextBlob: blob,
-      toolPresence: detectToolPresence(blob).presence,
+      toolPresence: workflowToolPresence(workflow, blob),
     };
     workflowFactsCache.set(workflow, facts);
     return facts;
@@ -469,7 +495,7 @@ export function getWorkflowFacts(workflow: AnyWorkflowDocument): WorkflowFacts {
     setupActionsByJob,
     installFamiliesByJob,
     triggerFacts,
-    toolPresence: detectToolPresence(blob).presence,
+    toolPresence: workflowToolPresence(wf, blob),
   };
   workflowFactsCache.set(wf, facts);
   return facts;

@@ -39,6 +39,8 @@ export interface ShellEvidenceExpectation extends Pick<RuleMeta, "id" | "severit
   count: number;
   /** Omit when this scenario only checks harmless-log invariance. */
   literalCount?: number;
+  /** Gate tests may deliberately skip the collector for printed-only evidence. */
+  literalGateSkipped?: boolean;
 }
 
 export interface ShellEvidenceScenario {
@@ -71,7 +73,25 @@ export function assertShellEvidenceReport(
     ),
   ).toEqual([]);
   for (const expected of expectations) {
-    assertRuleTestReport(report, expected, "exploratory");
+    if (literal && expected.literalGateSkipped) {
+      expect(expected.literalCount).toBe(0);
+      expect(
+        report.analysisWarnings.some(
+          (warning) => warning.source === expected.id && warning.kind === "gate-skipped",
+        ),
+      ).toBe(true);
+      assertRuleTestReport(
+        {
+          analysisWarnings: report.analysisWarnings.filter(
+            (warning) => warning.source !== expected.id || warning.kind !== "gate-skipped",
+          ),
+        },
+        expected,
+        "exploratory",
+      );
+    } else {
+      assertRuleTestReport(report, expected, "exploratory");
+    }
     expect(report.findings.filter((finding) => matches(finding, expected))).toHaveLength(
       literal ? (expected.literalCount ?? expected.count) : expected.count,
     );
