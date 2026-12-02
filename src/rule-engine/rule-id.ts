@@ -145,6 +145,7 @@ export const RULE_REGISTRY = {
   "prefer-prisma-4-minor-performance-milestone": { kind: "repository" },
   "prefer-prisma-5-minor-performance-milestone": { kind: "repository" },
   "prefer-prisma-6-minor-performance-milestone": { kind: "repository" },
+  "prefer-prisma-7-minor-performance-milestone": { kind: "repository" },
   "prefer-python-3-11": { kind: "workflow" },
   "prefer-pnpm-12-10": { kind: "workflow" },
   "prefer-pnpm-setup-for-store-only-cache": { kind: "workflow" },

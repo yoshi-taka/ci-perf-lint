@@ -97,3 +97,23 @@ test("does not flag Prisma 6.16 or later", async () => {
     report.findings.some((f) => f.ruleId === "prefer-prisma-6-minor-performance-milestone"),
   ).toBe(false);
 });
+
+test("flags Prisma 7 below 7.4", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: "7.3.0", "@prisma/client": "7.3.0" }),
+  });
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-7-minor-performance-milestone"),
+  ).toBe(true);
+});
+
+test("does not flag Prisma 7.4 or later", async () => {
+  const report = await analyze({
+    ".github/workflows/ci.yml": workflow,
+    "package.json": packageJson({ prisma: "7.10.1", "@prisma/client": "7.10.1" }),
+  });
+  expect(
+    report.findings.some((f) => f.ruleId === "prefer-prisma-7-minor-performance-milestone"),
+  ).toBe(false);
+});

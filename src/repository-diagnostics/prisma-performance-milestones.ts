@@ -141,3 +141,20 @@ export const collectPreferPrisma6MinorPerformanceMilestoneDiagnostics =
       `Update package.json so prisma and @prisma/client are at least 6.16.0 (currently ${spec}) and regenerate the existing lockfile. Then follow the Prisma 6.16 migration guide to opt into the prisma-client generator, engineType = "client" and a driver adapter for the configured database. Run prisma validate, prisma generate and the test suite, keep the old generator until behavior is verified, and do not relax assertions.`,
     score: 44,
   });
+
+export const collectPreferPrisma7MinorPerformanceMilestoneDiagnostics =
+  createPrismaMilestoneCollector({
+    id: "prefer-prisma-7-minor-performance-milestone",
+    docsPath: "docs/rules/prefer-prisma-7-minor-performance-milestone.md",
+    milestone: [7, 4, 0],
+    severity: "warning",
+    confidence: "medium",
+    why: "Prisma 7.4.0 added a query caching layer that cuts per-query compilation cost from roughly 0.1-1ms to 1-10µs at high cache-hit rates, plus partial indexes, on top of Prisma 7's Rust-free query compiler. Query-heavy CI suites can get faster, and install no longer needs the Rust engine binary. Be careful: Rust-free Prisma 7 connects more slowly per process in independent measurements, so suites that start many short-lived processes may see less gain or a regression. Measure total CI time, not just query time.",
+    suggestion:
+      "On Prisma 7.x below 7.4.0, move prisma and @prisma/client to 7.4.0 or later and refresh the lockfile. Target the latest 7.x stable if you also want the later query-plan execution reductions. Keep the prisma.config.ts, driver adapter and generator setup unchanged.",
+    measurementHint:
+      "Compare total CI wall-clock time, per-process startup/connect time, query latency, memory and install time before and after, holding cache and runner state constant and including process-per-test-file workers.",
+    aiHandoff: (spec) =>
+      `Update package.json so prisma and @prisma/client are at least 7.4.0 (currently ${spec}) and regenerate the existing lockfile. Keep prisma.config.ts, the driver adapter and generator settings unchanged, run prisma validate, prisma generate and the full test suite, and compare total CI time including per-process startup. Do not relax assertions.`,
+    score: 42,
+  });
