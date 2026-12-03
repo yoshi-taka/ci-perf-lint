@@ -1,6 +1,6 @@
 # prefer-oxlint-type-check-over-tsc
 
-Workflow and package-script evidence requires an executed tsc invocation with its own explicit `--noEmit`. The last explicit true/false setting wins. Names, comments, displayed commands, project-option values and operands after `--` do not establish a no-emit check. Version/prerequisite advice is unchanged.
+Workflow and package-script evidence requires an executed tsc invocation with its own explicit `--noEmit`. The last explicit true/false setting wins. Names, comments, displayed commands, project-option values and operands after `--` do not establish a no-emit check.
 
 ## Why it matters
 
@@ -18,6 +18,33 @@ The rule reports a separate tsc type-check path when the repository already uses
 - `package.json` scripts (for example `typecheck`, `type-check`, `check:types`) that run the same commands.
 
 It only fires when oxlint is a repository dependency. `tsc -b` / `tsc --build` can emit JavaScript and declarations, so they are not flagged without explicit `--noEmit`. `--noEmit false` is also excluded. `vue-tsc` / `svelte-check` are intentionally out of scope because their coverage over `.vue` / `.svelte` files is not equivalent.
+
+Package diagnostics cover the root and declared workspace manifests and require
+that manifest's own `oxlint` dependency (not an alias to another package).
+Root/sibling oxlint, TypeScript and backends are not borrowed. Child-only oxlint
+or backend declarations can open the linting/tooling gates without root scripts.
+Fixtures/generated output and workspace exclusions remain excluded.
+
+Package prerequisites use the selected manifest's shared-lockfile importer or
+selector and range-wide minimum-version evidence. A recognized v7 tsgolint or a
+canonical tsrs declaration establishes backend presence. Explicit canonical tsrs
+prerelease declarations also count as presence; this is not proof of their
+runtime compatibility. Unknown versions produce verification/upgrade advice, not
+an assertion that the package is ready. Different-package aliases do not establish
+the required tool/backend. Hoisting, independent installs/overrides and arbitrary
+config resolution still need review.
+
+With tsrs as the only recognized backend, package readiness additionally requires
+oxlint >=1.92 for automatic detection. A recognized tsgolint v7 fallback can still
+use the existing >=1.51 prerequisite. Older or unresolved oxlint versions must be
+verified/upgraded rather than described as ready.
+
+Directory/source-changing scripts, package-manager cwd/workspace selectors,
+explicit `tsc@...` commands and external/dynamic `--project` paths are skipped.
+Local explicit project files are retained. A mixed no-emit/build script can be
+reported, but any independent build/declaration invocation must be preserved.
+Workflow diagnostics retain their existing repository-wide signals; workspace
+workflow cwd resolution is not implemented here.
 
 ## Prerequisites
 

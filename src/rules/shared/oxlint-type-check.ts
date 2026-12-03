@@ -57,25 +57,58 @@ export const oxlintTypeCheckWhy =
 export const oxlintTypeCheckMeasurementHint =
   "Compare CI type-check wall-clock time and reported type errors before and after folding tsc --noEmit into oxlint --type-aware --type-check.";
 
-function oxlintTypeCheckPrerequisite(repository: RepositorySignals): string {
+function renderSuggestion(
+  prerequisites: {
+    oxlintCurrent: boolean;
+    backendPresent: boolean;
+    typescript7: boolean;
+    minimumOxlint?: "1.51.0" | "1.92.0";
+  },
+  scope: "repository" | "package",
+): string {
   const needs: string[] = [];
-  if (!meetsMinimumOxlint(repository.eslint)) {
-    needs.push("upgrade oxlint to a current release (>=1.51.0; latest recommended)");
-  }
-  if (!repository.eslint.hasOxlintTypeAwareBackend) {
-    needs.push("add `oxlint-tsgolint@7` or `tsrs` as a dev dependency");
-  }
-  if (!meetsTypeScript7(repository.typescript)) {
+  if (!prerequisites.oxlintCurrent) {
     needs.push(
-      "move to TypeScript 7.0+ and migrate tsconfig options removed in TS7 (for example `baseUrl`)",
+      `${scope === "package" ? "verify/upgrade" : "upgrade"} oxlint to a current release (>=${prerequisites.minimumOxlint ?? "1.51.0"}; latest recommended)`,
     );
   }
-  if (needs.length === 0) {
-    return "The repository's oxlint and TypeScript already meet the type-check prerequisites.";
+  if (!prerequisites.backendPresent) {
+    needs.push(
+      `${scope === "package" ? "verify/install a current backend:" : "add"} \`oxlint-tsgolint@7\` or \`tsrs\` as a dev dependency`,
+    );
   }
-  return `Prerequisites: ${needs.join(", and ")}.`;
+  if (!prerequisites.typescript7) {
+    needs.push(
+      `${scope === "package" ? "verify/move" : "move"} to TypeScript 7.0+ and migrate tsconfig options removed in TS7 (for example \`baseUrl\`)`,
+    );
+  }
+  const evidence =
+    needs.length === 0
+      ? `${scope === "package" ? "This package" : "The repository"}'s oxlint and TypeScript already meet the type-check prerequisites.`
+      : `Prerequisites: ${needs.join(", and ")}.`;
+  const instruction =
+    scope === "package"
+      ? "After verifying this package's prerequisites, identical projects/options and compiler diagnostics, fold type checking into the lint pass with `oxlint --type-aware --type-check`; only then remove the separate tsc type-check invocation."
+      : "Fold type checking into the lint pass with `oxlint --type-aware --type-check` and drop the separate tsc type-check invocation.";
+  return `${instruction} ${evidence}`;
 }
 
 export function oxlintTypeCheckSuggestion(repository: RepositorySignals): string {
-  return `Fold type checking into the lint pass with \`oxlint --type-aware --type-check\` and drop the separate tsc type-check invocation. ${oxlintTypeCheckPrerequisite(repository)}`;
+  return renderSuggestion(
+    {
+      oxlintCurrent: meetsMinimumOxlint(repository.eslint),
+      backendPresent: repository.eslint.hasOxlintTypeAwareBackend,
+      typescript7: meetsTypeScript7(repository.typescript),
+    },
+    "repository",
+  );
+}
+
+export function oxlintTypeCheckSuggestionForPackage(prerequisites: {
+  oxlintCurrent: boolean;
+  backendPresent: boolean;
+  typescript7: boolean;
+  minimumOxlint?: "1.51.0" | "1.92.0";
+}): string {
+  return renderSuggestion(prerequisites, "package");
 }

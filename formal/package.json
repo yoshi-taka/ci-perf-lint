@@ -19,7 +19,8 @@
     "verify:circleci-syntax": "bun circleci-syntax-models.ts",
     "verify:node-run-workspaces": "bun node-run-workspaces.ts",
     "verify:eslint-workspaces": "bun eslint-workspaces.ts",
-    "verify:workspace-milestones": "bun workspace-milestones.ts"
+    "verify:workspace-milestones": "bun workspace-milestones.ts",
+    "verify:oxlint-workspaces": "bun oxlint-workspaces.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

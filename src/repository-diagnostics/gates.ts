@@ -335,22 +335,26 @@ function repositoryLikelyUsesJavaScriptLinting(
 }
 
 async function collectWorkspaceToolingEvidence(scanContext: RepositoryScanContext) {
-  let eslint = false;
+  let linting = false;
   let milestones = false;
   for (const manifestPath of await scanContext.workspacePackageJsonPaths()) {
     const manifest = (await scanContext.loadPackageJson(manifestPath)).value;
     if (!manifest) {
       continue;
     }
-    eslint ||= packageJsonHasDependency(manifest, "eslint");
+    linting ||=
+      packageJsonHasDependency(manifest, "eslint") ||
+      packageJsonHasDependency(manifest, "oxlint") ||
+      packageJsonHasDependency(manifest, "oxlint-tsgolint") ||
+      packageJsonHasDependency(manifest, "tsrs");
     milestones ||=
       packageJsonHasDependency(manifest, "typescript") ||
       packageJsonHasDependency(manifest, "vitest");
-    if (eslint && milestones) {
+    if (linting && milestones) {
       break;
     }
   }
-  return { eslint, milestones };
+  return { linting, milestones };
 }
 
 interface JavaScriptGateObservations {
@@ -557,7 +561,7 @@ export async function collectRepositoryDiagnosticGateState(
 
   state.hasJavaScriptTooling =
     jsToolingQuick ??
-    (workspaceTooling.eslint ||
+    (workspaceTooling.linting ||
       workspaceTooling.milestones ||
       jsPackageScriptEvidence ||
       (
@@ -570,7 +574,7 @@ export async function collectRepositoryDiagnosticGateState(
 
   if (state.hasJavaScriptTooling) {
     state.hasJavaScriptLinting =
-      workspaceTooling.eslint || repositoryLikelyUsesJavaScriptLinting(context, jsObservations);
+      workspaceTooling.linting || repositoryLikelyUsesJavaScriptLinting(context, jsObservations);
     markResolved(results, "hasJavaScriptLinting", state.hasJavaScriptLinting);
     state.hasJavaScriptPackageScripts =
       repositoryLikelyUsesJavaScriptPackageScripts(jsObservations) || jsPackageScriptEvidence;
