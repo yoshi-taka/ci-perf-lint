@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { readRootLockfileVersions } from "../src/root-lockfile-versions.ts";
+import { readRootLockfileVersions } from "./lockfile-versions.ts";
 
 const manifest = { devDependencies: { husky: "^9.0.0" } };
 const options = { numRuns: 500, interruptAfterTimeLimit: 10000 };

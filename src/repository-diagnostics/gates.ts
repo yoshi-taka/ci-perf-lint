@@ -17,7 +17,10 @@ import {
 } from "./imports-shared.ts";
 import { meetsMinimum } from "../rules/shared/evidence.ts";
 import { circleCiHasElixirOrbEvidence } from "../circleci-elixir-evidence.ts";
-import { packageJsonHasCraDependency } from "../repository-package-helpers.ts";
+import {
+  packageJsonHasCraDependency,
+  packageJsonHasDependency,
+} from "../repository-package-helpers.ts";
 import { repositoryHasRenovateConfig } from "./renovate-rebase-when.ts";
 import type { RepositoryFeatureIndex } from "./repository-feature-index.ts";
 import {
@@ -331,6 +334,16 @@ function repositoryLikelyUsesJavaScriptLinting(
   );
 }
 
+async function workspaceHasEslintDependency(scanContext: RepositoryScanContext): Promise<boolean> {
+  for (const manifestPath of await scanContext.workspacePackageJsonPaths()) {
+    const manifest = (await scanContext.loadPackageJson(manifestPath)).value;
+    if (manifest && packageJsonHasDependency(manifest, "eslint")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface JavaScriptGateObservations {
   tooling: boolean;
   linting: boolean;
@@ -528,13 +541,15 @@ export async function collectRepositoryDiagnosticGateState(
   const jsObservations = buildJavaScriptGateObservations(context);
 
   const jsToolingQuick = quickTestJavaScriptTooling(jsObservations);
+  const hasWorkspaceEslint = await workspaceHasEslintDependency(context.scanContext);
   const jsPackageScriptEvidence = await repositoryHasJavaScriptPackageScriptEvidence(
     context.scanContext,
   );
 
   state.hasJavaScriptTooling =
     jsToolingQuick ??
-    (jsPackageScriptEvidence ||
+    (hasWorkspaceEslint ||
+      jsPackageScriptEvidence ||
       (
         await timedGate("javascript-tooling", () =>
           looksLikeJavaScriptRepository(context.scanContext),
@@ -544,7 +559,8 @@ export async function collectRepositoryDiagnosticGateState(
   observability.observed.push("hasJavaScriptTooling");
 
   if (state.hasJavaScriptTooling) {
-    state.hasJavaScriptLinting = repositoryLikelyUsesJavaScriptLinting(context, jsObservations);
+    state.hasJavaScriptLinting =
+      hasWorkspaceEslint || repositoryLikelyUsesJavaScriptLinting(context, jsObservations);
     markResolved(results, "hasJavaScriptLinting", state.hasJavaScriptLinting);
     state.hasJavaScriptPackageScripts =
       repositoryLikelyUsesJavaScriptPackageScripts(jsObservations) || jsPackageScriptEvidence;

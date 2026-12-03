@@ -198,13 +198,11 @@ function pnpmVersion(value: unknown): string | undefined {
   return depth === 0 ? match[1] : undefined;
 }
 
-/** Only root manifest dependencies; no graph traversal or package execution. */
-export function readRootLockfileVersions(
+/** Parse once, then read only the selected manifest/importer; never execute packages. */
+export function createLockfileVersionReader(
   text: string,
   fileName: string,
-  manifest: RecordValue,
-): Map<string, string> {
-  const result = new Map<string, string>();
+): (manifest: RecordValue, directory?: string, dependency?: string) => Map<string, string> {
   try {
     const classic =
       fileName === "yarn.lock" &&
@@ -226,7 +224,7 @@ export function readRootLockfileVersions(
       formatVersion !== 2 &&
       formatVersion !== 3
     ) {
-      return result;
+      return () => new Map();
     }
     if (
       fileName === "bun.lock" &&
@@ -235,74 +233,112 @@ export function readRootLockfileVersions(
       formatVersion !== 1 &&
       formatVersion !== 2
     ) {
-      return result;
+      return () => new Map();
     }
     const yarn = classic ? classicYarnVersions(text) : undefined;
-    const names = new Set(
-      dependencySectionsOf(manifest).flatMap((section) => Object.keys(record(section))),
-    );
-    for (const name of names) {
-      const spec = packageJsonDependencyVersionSpec(manifest, name)?.trim();
-      if (!spec || !registrySpec(spec, name)) {
-        continue;
-      }
-      let value: unknown;
-      if (fileName === "package-lock.json") {
-        if (data.lockfileVersion === 1) {
-          value = own(own(data.dependencies, name), "version");
-        } else if (registrySpec(declaration(own(data.packages, ""), name), name)) {
-          const entry = own(data.packages, `node_modules/${name}`);
-          if (
-            own(entry, "link") !== true &&
-            (own(entry, "name") === undefined || own(entry, "name") === name)
-          ) {
-            value = own(entry, "version");
-          }
-        }
-      } else if (fileName === "bun.lock") {
-        if (registrySpec(declaration(own(data.workspaces, ""), name), name)) {
-          const entry = own(data.packages, name);
-          if (
-            Array.isArray(entry) &&
-            typeof entry[0] === "string" &&
-            entry[0].startsWith(`${name}@`)
-          ) {
-            value = entry[0].slice(name.length + 1);
-          }
-        }
-      } else if (fileName === "pnpm-lock.yaml") {
-        // Before importers, the lockfile itself represented the root project.
-        const root = data.importers === undefined ? data : own(data.importers, ".");
-        const entry = declaration(root, name);
-        const specifier = own(entry, "specifier");
-        if (specifier !== undefined && !registrySpec(specifier, name)) {
+    return (manifest, directory = "", dependency) => {
+      const result = new Map<string, string>();
+      const names = new Set(
+        dependency
+          ? [dependency]
+          : dependencySectionsOf(manifest).flatMap((section) => Object.keys(record(section))),
+      );
+      for (const name of names) {
+        const spec = packageJsonDependencyVersionSpec(manifest, name)?.trim();
+        if (!spec || !registrySpec(spec, name)) {
           continue;
         }
-        value = pnpmVersion(typeof entry === "string" ? entry : own(entry, "version"));
-      } else if (fileName === "yarn.lock") {
-        const selector = `${name}@${spec.startsWith("npm:") ? spec : `npm:${spec}`}`;
-        if (yarn) {
-          value = yarn.get(`${name}@${spec}`);
-        } else {
-          const entries = Object.entries(data).filter(([key]) =>
-            key.split(/,\s*/).includes(selector),
-          );
-          if (entries.length === 1) {
-            const entry = entries[0]![1];
-            const version = exactVersion(own(entry, "version"));
-            if (version && own(entry, "resolution") === `${name}@npm:${version}`) {
-              value = version;
+        let value: unknown;
+        if (fileName === "package-lock.json") {
+          if (data.lockfileVersion === 1) {
+            if (directory === "") {
+              value = own(own(data.dependencies, name), "version");
+            }
+          } else if (registrySpec(declaration(own(data.packages, directory), name), name)) {
+            let current = directory;
+            let entry: unknown;
+            for (;;) {
+              entry = own(data.packages, `${current ? `${current}/` : ""}node_modules/${name}`);
+              if (entry !== undefined || current === "") {
+                break;
+              }
+              current = current.includes("/") ? current.slice(0, current.lastIndexOf("/")) : "";
+            }
+            if (
+              own(entry, "link") !== true &&
+              (own(entry, "name") === undefined || own(entry, "name") === name)
+            ) {
+              value = own(entry, "version");
+            }
+          }
+        } else if (fileName === "bun.lock") {
+          if (registrySpec(declaration(own(data.workspaces, directory), name), name)) {
+            // Bun may encode nested overrides by package name rather than directory.
+            // Until that resolution is modeled, child importers require one version.
+            const candidates =
+              directory === ""
+                ? []
+                : Object.values(record(data.packages)).filter(
+                    (entry) =>
+                      Array.isArray(entry) &&
+                      typeof entry[0] === "string" &&
+                      entry[0].startsWith(`${name}@`),
+                  );
+            const versions = new Set(candidates.map((entry) => (entry as string[])[0]));
+            const entry =
+              directory === ""
+                ? own(data.packages, name)
+                : versions.size === 1
+                  ? candidates[0]
+                  : undefined;
+            if (
+              Array.isArray(entry) &&
+              typeof entry[0] === "string" &&
+              entry[0].startsWith(`${name}@`)
+            ) {
+              value = entry[0].slice(name.length + 1);
+            }
+          }
+        } else if (fileName === "pnpm-lock.yaml") {
+          // Before importers, the lockfile itself represented the root project.
+          const root =
+            data.importers === undefined
+              ? directory === ""
+                ? data
+                : undefined
+              : own(data.importers, directory || ".");
+          const entry = declaration(root, name);
+          const specifier = own(entry, "specifier");
+          if (specifier !== undefined && !registrySpec(specifier, name)) {
+            continue;
+          }
+          value = pnpmVersion(typeof entry === "string" ? entry : own(entry, "version"));
+        } else if (fileName === "yarn.lock") {
+          const selector = `${name}@${spec.startsWith("npm:") ? spec : `npm:${spec}`}`;
+          if (yarn) {
+            value = yarn.get(`${name}@${spec}`);
+          } else {
+            const entries = Object.entries(data).filter(([key]) =>
+              key.split(/,\s*/).includes(selector),
+            );
+            if (entries.length === 1) {
+              const entry = entries[0]![1];
+              const version = exactVersion(own(entry, "version"));
+              if (version && own(entry, "resolution") === `${name}@npm:${version}`) {
+                value = version;
+              }
             }
           }
         }
+        const version = exactVersion(value);
+        if (version) {
+          result.set(name, version);
+        }
       }
-      const version = exactVersion(value);
-      if (version) {
-        result.set(name, version);
-      }
-    }
+      return result;
+    };
   } catch {
     // Malformed or unsupported input is not evidence of an installed version.
   }
-  return result;
+  return () => new Map();
 }

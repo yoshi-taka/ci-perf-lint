@@ -36,7 +36,7 @@ test("modern locked Husky and ESLint suppress obsolete upgrade findings", async 
   expect(report.findings.some((f) => f.ruleId === "outdated-husky-version")).toBe(false);
   const findings = report.findings.filter((f) => f.ruleId === "prefer-eslint-concurrency");
   expect(findings.length).toBeGreaterThan(0);
-  expect(findings.every((f) => f.severity === "suggestion" && !f.message.includes("below"))).toBe(
+  expect(findings.every((f) => f.severity === "warning" && !f.message.includes("below"))).toBe(
     true,
   );
 });

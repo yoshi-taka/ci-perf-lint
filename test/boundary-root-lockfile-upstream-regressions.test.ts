@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { stringify } from "yaml";
-import { readRootLockfileVersions } from "../src/root-lockfile-versions.ts";
+import { readRootLockfileVersions } from "./lockfile-versions.ts";
 
 const manifest = { dependencies: { widget: "^1.0.0" } };
 const read = (file: string, text: string) => readRootLockfileVersions(text, file, manifest);

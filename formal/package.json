@@ -17,7 +17,8 @@
     "verify:npm-scripts": "bun npm-script-models.ts",
     "verify:circleci-filters": "bun circleci-filter-models.ts",
     "verify:circleci-syntax": "bun circleci-syntax-models.ts",
-    "verify:node-run-workspaces": "bun node-run-workspaces.ts"
+    "verify:node-run-workspaces": "bun node-run-workspaces.ts",
+    "verify:eslint-workspaces": "bun eslint-workspaces.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

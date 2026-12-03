@@ -13,16 +13,6 @@ export function eslintVersionSupportsConcurrency(major?: number, minor?: number)
   return (minor ?? 0) >= ESLINT_CONCURRENCY_MINOR;
 }
 
-export function eslintVersionIsPromotableToConcurrency(major?: number, minor?: number): boolean {
-  if (major === undefined) {
-    return false;
-  }
-  if (major !== ESLINT_CONCURRENCY_MAJOR) {
-    return false;
-  }
-  return (minor ?? 0) < ESLINT_CONCURRENCY_MINOR;
-}
-
 export function textRunsEslintWithoutConcurrency(text: string): boolean {
   return toolInvocations(text).some((words) => {
     if (!/^eslint(?:@[^/]+)?$/.test(words[0] ?? "")) {

@@ -38,7 +38,7 @@ describe("prefer-eslint-concurrency", () => {
       (candidate) => candidate.ruleId === "prefer-eslint-concurrency",
     );
 
-    expect(finding?.severity).toBe("suggestion");
+    expect(finding?.severity).toBe("warning");
     expect(finding?.message).toContain('"lint"');
     expect(finding?.message).toContain("without multithread linting");
   });

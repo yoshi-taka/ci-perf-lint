@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { stringify } from "yaml";
-import { readRootLockfileVersions } from "../src/root-lockfile-versions.ts";
+import { readRootLockfileVersions } from "./lockfile-versions.ts";
 
 // Structural models from the official npm package-lock docs, pnpm spec v9,
 // Yarn SYML PEG (Classic)/YAML (Berry), and Bun JSONC workspace/package layout.

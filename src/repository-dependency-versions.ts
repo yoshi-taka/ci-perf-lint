@@ -1,11 +1,12 @@
-import { readRootLockfileVersions } from "./root-lockfile-versions.ts";
+import path from "node:path";
+import { createLockfileVersionReader } from "./root-lockfile-versions.ts";
 import type { RepositoryScanContext } from "./repository-scan-context.ts";
 import { packageJsonDependencyVersionSpec } from "./repository-package-helpers.ts";
 
 const lockfileNames = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"] as const;
 const cache = new WeakMap<
   RepositoryScanContext,
-  Map<string, Promise<Map<string, string> | undefined>>
+  Map<string, Promise<ReturnType<typeof createLockfileVersionReader> | undefined>>
 >();
 
 async function loadLockfile(context: RepositoryScanContext, fileName: string) {
@@ -27,8 +28,7 @@ async function loadLockfile(context: RepositoryScanContext, fileName: string) {
     if (!text) {
       return undefined;
     }
-    const packageJson = (await context.loadPackageJson()).value;
-    return packageJson ? readRootLockfileVersions(text, fileName, packageJson) : undefined;
+    return createLockfileVersionReader(text, fileName);
   })();
   loads.set(fileName, load);
   return load;
@@ -37,13 +37,19 @@ async function loadLockfile(context: RepositoryScanContext, fileName: string) {
 export async function readLockedDependencyVersion(
   context: RepositoryScanContext,
   packageName: string,
+  manifestPath = "package.json",
 ): Promise<string | undefined> {
+  const entry = await context.loadPackageJson(manifestPath);
+  if (!entry.value) {
+    return undefined;
+  }
+  const directory = path.relative(context.repoRoot, path.dirname(entry.path)).replace(/\\/g, "/");
   for (const fileName of lockfileNames) {
     const lockfile = await loadLockfile(context, fileName);
     if (!lockfile) {
       continue;
     }
-    const version = lockfile.get(packageName);
+    const version = lockfile(entry.value, directory, packageName).get(packageName);
     if (version) {
       return version;
     }
@@ -51,12 +57,13 @@ export async function readLockedDependencyVersion(
   return undefined;
 }
 
-/** Resolve the root dependency, never a similarly named transitive package or an unrelated alias. */
+/** Resolve the selected manifest's dependency, never a sibling's or unrelated alias. */
 export async function effectiveDependencyVersionSpec(
   context: RepositoryScanContext,
   packageName: string,
+  manifestPath = "package.json",
 ): Promise<string | undefined> {
-  const packageJson = (await context.loadPackageJson()).value;
+  const packageJson = (await context.loadPackageJson(manifestPath)).value;
   if (!packageJson) {
     return undefined;
   }
@@ -75,7 +82,7 @@ export async function effectiveDependencyVersionSpec(
   if (/^(?:file:|link:|workspace:|https?:|git|github:)/.test(spec)) {
     return undefined;
   }
-  const locked = await readLockedDependencyVersion(context, packageName);
+  const locked = await readLockedDependencyVersion(context, packageName, manifestPath);
   if (locked) {
     const bounds = versionBounds(spec);
     const parts = locked.split("+")[0]!.split(".").map(Number) as [number, number, number];

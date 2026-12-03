@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readRootLockfileVersions } from "../src/root-lockfile-versions.ts";
+import { readRootLockfileVersions } from "./lockfile-versions.ts";
 
 // Independently minimized specification examples; no upstream implementation copied.
 // Yarn PEG (Classic path): yarnpkg/berry@f9583d59f60f8d3f5c51922cbf908c1125e2b633

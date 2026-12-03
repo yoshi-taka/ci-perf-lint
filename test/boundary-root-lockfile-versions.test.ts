@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readRootLockfileVersions } from "../src/root-lockfile-versions.ts";
+import { readRootLockfileVersions } from "./lockfile-versions.ts";
 
 // Scenarios informed by lockparse's parser tests (not its full graph snapshots):
 // https://github.com/43081j/lockparse/tree/f715381d6c43bea618dbf8a1f53103ea72c9f684/test/parsers
