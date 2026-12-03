@@ -329,6 +329,12 @@ async function lintRepo(scanned: ScannedRepo): Promise<ReportData> {
     topCount,
     inputPath,
   } = scanned;
+  if (!workflowOnly) {
+    // Explicitly finish discovery before copying its dedicated warning snapshot.
+    // Do not forward unrelated warnings from background/prewarm work.
+    await scanContext.workspacePackageJsonPaths();
+    analysisWarnings.push(...scanContext.workspaceDiscoveryWarnings);
+  }
   const allFindings: Diagnostic[] = [];
   const ruleFindingCounts = new Map<string, number>();
   const repositoryScopeWorkflowRuleIds = new Set([

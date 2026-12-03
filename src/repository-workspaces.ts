@@ -1,28 +1,28 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import type { RepositoryScanContext } from "./repository-scan-context.ts";
+import type { AnalysisWarning } from "./types.ts";
 import { parseDocument } from "./yaml.ts";
-import { sourceConfigRecord, sourceGlob } from "./repository-diagnostics/source-config.ts";
-
-const ignoredDirectories = new Set([
-  "fixtures",
-  "__fixtures__",
-  "generated",
-  "__generated__",
-  "out",
-  ".output",
-  ".cache",
-  ".yarn",
-  ".pnpm",
-]);
+import { sourceConfigRecord } from "./repository-diagnostics/source-config.ts";
+import { workspacePatterns, type WorkspacePattern } from "./repository-workspace-patterns.ts";
+import { workspaceManifestFiles } from "./repository-workspace-files.ts";
 
 /** Root plus declared workspaces only; never infer packages from nested manifests.
- * Supports literal paths, * and **, with exclusions taking precedence.
- * Invalid/unsupported declarations retain only the root and emit a warning.
+ * Supports literal paths, *, ** and brace alternatives, with exclusions first.
+ * Unsupported positives warn but retain supported patterns; unknown exclusions
+ * retain only root rather than risk recommending changes to excluded packages.
  */
 export async function discoverWorkspacePackageJsonPaths(
   context: RepositoryScanContext,
+  warnings: AnalysisWarning[] = context.warnings,
 ): Promise<readonly string[]> {
+  const warn = (source: string, message: string) => {
+    const warning = { kind: "scan-warning" as const, source, message };
+    warnings.push(warning);
+    if (warnings !== context.warnings) {
+      context.warnings.push(warning);
+    }
+  };
   const root = await context.loadPackageJson();
   const result = (await context.pathExists(root.path)) ? ["package.json"] : [];
   const patterns: unknown[] = [];
@@ -32,10 +32,7 @@ export async function discoverWorkspacePackageJsonPaths(
       ? workspaces
       : sourceConfigRecord(workspaces)?.packages;
     if (!Array.isArray(packages)) {
-      context.warn(
-        "package.json",
-        "Workspace discovery incomplete: invalid workspaces declaration.",
-      );
+      warn("package.json", "Workspace discovery incomplete: invalid workspaces declaration.");
       return result;
     }
     patterns.push(...packages);
@@ -62,7 +59,7 @@ export async function discoverWorkspacePackageJsonPaths(
         patterns.push(...packages);
       }
     } catch {
-      context.warn(
+      warn(
         "pnpm-workspace.yaml",
         "Workspace discovery incomplete: invalid, unreadable or unsupported workspace file.",
       );
@@ -70,53 +67,36 @@ export async function discoverWorkspacePackageJsonPaths(
     }
   }
 
-  if (
-    patterns.length > 512 ||
-    patterns.some((pattern) => {
-      if (typeof pattern !== "string") {
-        return true;
-      }
-      const value = pattern.replace(/^!/, "");
-      return (
-        value.length === 0 ||
-        value.startsWith("/") ||
-        /^[A-Za-z]:/.test(value) ||
-        value.includes("!") ||
-        !sourceGlob(value)
-      );
-    })
-  ) {
-    context.warn(
+  if (patterns.length > 512 || patterns.some((pattern) => typeof pattern !== "string")) {
+    warn(
       "package.json",
-      "Workspace discovery incomplete: unsupported workspace patterns (expected literal paths, * or **; at most 512 patterns).",
+      "Workspace discovery incomplete: unsupported workspace patterns (expected strings; at most 512 patterns).",
     );
     return result;
   }
-  const positive = (patterns as string[])
-    .filter((pattern) => !pattern.startsWith("!"))
-    .map((pattern) => sourceGlob(pattern)!);
+  const positive: WorkspacePattern[] = [];
+  const negative: WorkspacePattern[] = [];
+  for (const pattern of patterns as string[]) {
+    const excluded = pattern.startsWith("!");
+    const compiled = workspacePatterns(excluded ? pattern.slice(1) : pattern, excluded);
+    if (!compiled || positive.length + negative.length + compiled.length > 512) {
+      warn(
+        "package.json",
+        "Workspace discovery incomplete: unsupported workspace pattern or expansion limit (expected literal paths, *, ** or brace alternatives).",
+      );
+      if (excluded) {
+        return result;
+      }
+      continue;
+    }
+    (excluded ? negative : positive).push(...compiled);
+  }
   if (positive.length === 0) {
     return result;
   }
-  const negative = (patterns as string[])
-    .filter((pattern) => pattern.startsWith("!"))
-    .map((pattern) => sourceGlob(pattern.slice(1))!);
-  const candidates = await context.walkFiles(".", {
-    cacheKey: "declared-workspace-package-json",
-    ignoredDirectories,
-    include: (file) => {
-      if (path.posix.basename(file) !== "package.json" || file === "package.json") {
-        return false;
-      }
-      const directory = path.posix.dirname(file);
-      return (
-        positive.some((pattern) => pattern.test(directory)) &&
-        !negative.some((pattern) => pattern.test(directory))
-      );
-    },
-  });
+  const candidates = await workspaceManifestFiles(context, positive, negative, warn);
   if (candidates.length > 2048) {
-    context.warn(
+    warn(
       "package.json",
       "Workspace discovery incomplete: more than 2048 workspace manifests; child packages skipped.",
     );
@@ -126,12 +106,12 @@ export async function discoverWorkspacePackageJsonPaths(
   for (const file of candidates.sort()) {
     const resolved = await realpath(context.resolve(file)).catch(() => undefined);
     if (resolved === undefined) {
-      context.warn(file, "Workspace discovery incomplete: could not resolve package manifest.");
+      warn(file, "Workspace discovery incomplete: could not resolve package manifest.");
       continue;
     }
     const relative = path.relative(realRoot, resolved);
     if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`)) {
-      context.warn(file, "Workspace manifest outside the repository was skipped.");
+      warn(file, "Workspace manifest outside the repository was skipped.");
       continue;
     }
     result.push(file);

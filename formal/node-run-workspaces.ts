@@ -23,25 +23,30 @@ try {
   const visibleChildCall = And(declared, childCall);
   const toolingGate = Or(rootScripts, visibleChildCall);
   const scriptGate = Or(rootScripts, visibleChildCall);
-  const emitted = And(toolingGate, scriptGate, visibleChildCall);
-  const hookEvidence = And(emitted, localHook);
+  const eligibleChildCall = And(visibleChildCall, Not(localHook));
+  const emitted = And(toolingGate, scriptGate, eligibleChildCall);
   const solver = new Solver();
   solver.set("timeout", 10000);
-  solver.add(And(visibleChildCall, Not(rootScripts)));
+  solver.add(And(eligibleChildCall, Not(rootScripts)));
   assert.equal(await solver.check(), "sat", "non-vacuous child-only positive");
   solver.reset();
-  solver.add(And(visibleChildCall, Not(emitted)));
+  solver.add(And(eligibleChildCall, Not(emitted)));
   assert.equal(await solver.check(), "unsat", "eligible child call must pass both gates");
   solver.reset();
-  solver.add(And(emitted, hookEvidence.neq(localHook)));
-  assert.equal(await solver.check(), "unsat", "reported hook evidence must be local");
+  solver.add(And(emitted, localHook));
+  assert.equal(await solver.check(), "unsat", "a hooked target must not be replaced");
   solver.reset();
-  solver.add(And(visibleChildCall, Not(And(rootScripts, visibleChildCall))));
+  solver.add(And(eligibleChildCall, Not(And(rootScripts, eligibleChildCall))));
   assert.equal(await solver.check(), "sat", "root-only gate mutant must be detected");
   solver.reset();
-  const brokenHookEvidence = And(emitted, Or(localHook, rootHook, siblingHook));
-  solver.add(And(emitted, Not(localHook), brokenHookEvidence));
-  assert.equal(await solver.check(), "sat", "merged hook evidence mutant must be detected");
+  const brokenEmission = And(
+    toolingGate,
+    scriptGate,
+    visibleChildCall,
+    Not(Or(localHook, rootHook, siblingHook)),
+  );
+  solver.add(And(emitted, Not(brokenEmission)));
+  assert.equal(await solver.check(), "sat", "merged hook suppression mutant must be detected");
   console.log("Z3: positive SAT; gate/ownership violations UNSAT; both mutants SAT.");
 } finally {
   await killThreads(api.em);
@@ -94,12 +99,12 @@ try {
     const findings = report.findings.filter(
       (finding) => finding.ruleId === "prefer-node-run-over-npm-run",
     );
-    assert.equal(findings.length, Number(declared), `emission mask ${mask}`);
-    if (declared) {
+    assert.equal(findings.length, Number(declared && !childHook), `emission mask ${mask}`);
+    if (declared && !childHook) {
       assert.equal(findings[0]!.location.path, "packages/app/package.json");
       assert.equal(
         findings[0]!.aiHandoff.includes("lifecycle hooks prelint"),
-        childHook,
+        false,
         `hook scope mask ${mask}`,
       );
     }

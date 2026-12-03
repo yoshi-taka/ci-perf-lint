@@ -7,6 +7,16 @@ export const npmEnvMatcher =
 const npmrcRelevantSettingMatcher =
   /^(?:node-options|registry|script-shell|ignore-scripts|\/\/|@[^:]+:registry)=/;
 
+export function hasScriptLifecycleHooks(scripts: unknown, script: string): boolean {
+  if (!scripts || typeof scripts !== "object" || Array.isArray(scripts)) {
+    return false;
+  }
+  const entries = scripts as Record<string, unknown>;
+  return (
+    typeof entries[`pre${script}`] === "string" || typeof entries[`post${script}`] === "string"
+  );
+}
+
 export function collectNpmrcRelevantSettings(content: string): string[] {
   const settings = new Set<string>();
   for (const line of content.split("\n")) {

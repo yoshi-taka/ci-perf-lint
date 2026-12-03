@@ -110,7 +110,6 @@ test.each(
     "packages/*",
     { packages: "packages/*" },
     ["packages/*", 42],
-    ["packages/{a,b}"],
     ["../outside/*"],
     ["/absolute/*"],
     ["C:/outside/*"],
@@ -207,5 +206,63 @@ test("caches discovery per scan and resets it with clearCaches", async () => {
     "package.json",
     "packages/a/package.json",
     "packages/b/package.json",
+  ]);
+});
+
+test.each(["!**/test/**", "!/test/"])(
+  "pnpm exclusion %s covers the directory itself",
+  async (exclude) => {
+    const context = await setup();
+    await write(
+      context.repoRoot,
+      "pnpm-workspace.yaml",
+      `packages:\n  - packages/**\n  - '${exclude}'\n`,
+    );
+    for (const directory of ["packages/app", "packages/test", "packages/test/nested"]) {
+      await write(context.repoRoot, `${directory}/package.json`, "{}");
+    }
+    expect(await context.workspacePackageJsonPaths()).toEqual([
+      "package.json",
+      "packages/app/package.json",
+    ]);
+  },
+);
+
+test("brace alternatives do not discard independent workspace declarations", async () => {
+  const context = await setup(["packages/{a,b}", "apps/*"]);
+  for (const directory of ["packages/a", "packages/b", "packages/c", "apps/web"]) {
+    await write(context.repoRoot, `${directory}/package.json`, "{}");
+  }
+  expect(await context.workspacePackageJsonPaths()).toEqual([
+    "package.json",
+    "apps/web/package.json",
+    "packages/a/package.json",
+    "packages/b/package.json",
+  ]);
+  expect(context.warnings).toEqual([]);
+});
+
+test("explicit workspace prefixes do not discard packages solely by their directory names", async () => {
+  const context = await setup(["packages/**"]);
+  for (const directory of ["packages/out", "packages/generated", "packages/fixtures"]) {
+    await write(context.repoRoot, `${directory}/package.json`, "{}");
+  }
+  expect(await context.workspacePackageJsonPaths()).toEqual([
+    "package.json",
+    "packages/fixtures/package.json",
+    "packages/generated/package.json",
+    "packages/out/package.json",
+  ]);
+});
+
+test("follows internal workspace links without walking cycles", async () => {
+  const context = await setup(["packages/**"]);
+  await write(context.repoRoot, "actual/app/package.json", "{}");
+  await mkdir(path.join(context.repoRoot, "packages"));
+  await symlink("../actual/app", path.join(context.repoRoot, "packages/app"));
+  await symlink(".", path.join(context.repoRoot, "actual/app/loop"));
+  expect(await context.workspacePackageJsonPaths()).toEqual([
+    "package.json",
+    "packages/app/package.json",
   ]);
 });

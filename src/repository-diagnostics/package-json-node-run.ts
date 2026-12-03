@@ -2,12 +2,22 @@ import path from "node:path";
 import type { AnalysisWarning, Diagnostic, RuleMeta } from "../types.ts";
 import type { RepositorySignals } from "../repository-signals-types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
-import { collectPackageNpmCompatibility } from "../repository-npm-compatibility.ts";
+import {
+  collectPackageNpmCompatibility,
+  hasScriptLifecycleHooks,
+} from "../repository-npm-compatibility.ts";
+import {
+  packageAllowsNodeRun,
+  workflowsAllowNodeRun,
+} from "../repository-node-run-compatibility.ts";
+import type { WorkflowDocument } from "../workflow.ts";
+import { isMap, isScalar, parseDocument } from "../yaml.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import { nodeRunRemediation } from "../rules/shared/node-run-diagnostics.ts";
 import {
   detectSimpleNpmRunFromText,
   shellCommandSegments,
+  lineColumnForIndex,
 } from "../rules/shared/command-patterns.ts";
 import { shellNonDisplayInvocations } from "../rules/shared/shell-invocations.ts";
 
@@ -18,25 +28,27 @@ const preferNodeRunOverNpmRunMeta = {
   docsPath: "docs/rules/prefer-node-run-over-npm-run.md",
 } satisfies RuleMeta;
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function lineColumnForIndex(text: string, index: number): { line: number; column: number } {
-  const before = text.slice(0, Math.max(0, index));
-  const lines = before.split("\n");
-  return {
-    line: lines.length,
-    column: lines.at(-1)?.length ? lines.at(-1)!.length + 1 : 1,
-  };
-}
-
-function findPackageJsonScriptLocation(
+function packageJsonScriptLocations(
   packageJsonText: string,
-  scriptName: string,
-): { line: number; column: number } {
-  const keyMatch = new RegExp(`"${escapeRegex(scriptName)}"\\s*:`).exec(packageJsonText);
-  return lineColumnForIndex(packageJsonText, keyMatch?.index ?? 0);
+): Map<string, { line: number; column: number }> {
+  const locations = new Map<string, { line: number; column: number }>();
+  // JSON was already validated by loadPackageJson. Match JSON's last-key-wins
+  // behavior while retaining decoded keys and precise source offsets.
+  const document = parseDocument(packageJsonText, { uniqueKeys: false });
+  if (!isMap(document.contents)) {
+    return locations;
+  }
+  const scripts = document.contents.items.findLast(
+    (pair) => isScalar(pair.key) && pair.key.value === "scripts",
+  )?.value;
+  if (isMap(scripts)) {
+    for (const pair of scripts.items) {
+      if (isScalar(pair.key) && typeof pair.key.value === "string") {
+        locations.set(pair.key.value, lineColumnForIndex(packageJsonText, pair.key.range[0]));
+      }
+    }
+  }
+  return locations;
 }
 
 function collectNpmRunScriptReferences(
@@ -56,7 +68,11 @@ function collectNpmRunScriptReferences(
   }
   for (const command of shellCommandSegments(scriptCommand)) {
     const reference = detectSimpleNpmRunFromText(command);
-    if (reference && typeof scripts[reference.script] === "string") {
+    if (
+      reference &&
+      typeof scripts[reference.script] === "string" &&
+      !hasScriptLifecycleHooks(scripts, reference.script)
+    ) {
       references.push(reference);
     }
   }
@@ -66,21 +82,8 @@ function collectNpmRunScriptReferences(
 
 function npmCompatibilityEvidence(
   npm: Awaited<ReturnType<typeof collectPackageNpmCompatibility>>,
-  scripts: string[],
 ): string {
   const evidence: string[] = [];
-  const lifecycleHooks: string[] = [];
-  for (const script of scripts) {
-    for (const hook of [`pre${script}`, `post${script}`]) {
-      if (npm.lifecycleHookScripts.includes(hook)) {
-        lifecycleHooks.push(hook);
-      }
-    }
-  }
-
-  if (lifecycleHooks.length > 0) {
-    evidence.push(`lifecycle hooks ${lifecycleHooks.join("/")}`);
-  }
 
   if (npm.npmrcRelevantSettings.length > 0) {
     evidence.push(
@@ -116,7 +119,11 @@ export async function collectPackageJsonNodeRunDiagnostics(
   repository: RepositorySignals,
   warnings?: AnalysisWarning[],
   scanContext?: RepositoryScanContext,
+  workflows: WorkflowDocument[] = [],
 ): Promise<Diagnostic[]> {
+  if (!workflowsAllowNodeRun(workflows)) {
+    return [];
+  }
   const context = scanContext ?? new RepositoryScanContext(repoRoot, warnings ?? []);
   const diagnostics: Diagnostic[] = [];
   for (const manifestPath of await context.workspacePackageJsonPaths()) {
@@ -127,8 +134,9 @@ export async function collectPackageJsonNodeRunDiagnostics(
     if (!scripts || packageJsonText.length === 0) {
       continue;
     }
-
     const relativePath = normalizeRelativePath(repoRoot, packageJsonEntry.path);
+    let locations: ReturnType<typeof packageJsonScriptLocations> | undefined;
+    let allowsNodeRun: boolean | undefined;
     let npm: Awaited<ReturnType<typeof collectPackageNpmCompatibility>> | undefined;
 
     for (const [scriptName, scriptCommand] of Object.entries(scripts)) {
@@ -140,13 +148,20 @@ export async function collectPackageJsonNodeRunDiagnostics(
       if (references.length === 0) {
         continue;
       }
-
-      const location = findPackageJsonScriptLocation(packageJsonText, scriptName);
+      allowsNodeRun ??= await packageAllowsNodeRun(context, manifestPath, packageJson!);
+      if (!allowsNodeRun) {
+        break;
+      }
+      locations ??= packageJsonScriptLocations(packageJsonText);
+      const location = locations.get(scriptName);
+      if (!location) {
+        continue;
+      }
       const scriptList = references.map((r) => r.script);
       const quotedScripts = scriptList.map((s) => `"${s}"`);
       const replacementText = references.map((r) => `\`${r.replacement}\``).join(" and ");
       npm ??= await collectPackageNpmCompatibility(context, manifestPath, packageJson!);
-      const evidence = npmCompatibilityEvidence(npm, scriptList);
+      const evidence = npmCompatibilityEvidence(npm);
       diagnostics.push(
         buildRepositoryDiagnostic(repository, preferNodeRunOverNpmRunMeta, {
           location: {

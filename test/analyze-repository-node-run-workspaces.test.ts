@@ -51,7 +51,7 @@ test("pnpm child-only scripts pass both gates without a root manifest", async ()
   expect(findings.map((finding) => finding.location.path)).toEqual(["packages/app/package.json"]);
 });
 
-test("lifecycle hooks and npm environment evidence stay with their owning package", async () => {
+test("lifecycle hooks veto only their target and npm environment evidence stays package-local", async () => {
   const findings = await analyze({
     "package.json": manifest(
       {
@@ -59,6 +59,8 @@ test("lifecycle hooks and npm environment evidence stay with their owning packag
         lint: "eslint .",
         prelint: "echo root-only-hook",
         rootEnv: "echo $npm_package_version",
+        safe: "npm run test",
+        test: "echo test",
       },
       { workspaces: ["packages/*"] },
     ),
@@ -67,6 +69,8 @@ test("lifecycle hooks and npm environment evidence stay with their owning packag
       lint: "eslint .",
       postlint: "echo child-only-hook",
       childEnv: "echo $npm_lifecycle_event",
+      safe: "npm run test",
+      test: "echo test",
     }),
     "packages/b/package.json": manifest({ check: "npm run lint", lint: "eslint ." }),
   });
@@ -74,11 +78,13 @@ test("lifecycle hooks and npm environment evidence stay with their owning packag
   const a = findings.find((finding) => finding.location.path === "packages/a/package.json")!;
   const b = findings.find((finding) => finding.location.path === "packages/b/package.json")!;
   expect(findings).toHaveLength(3);
-  expect(root.aiHandoff).toContain("lifecycle hooks prelint");
+  expect(root.message).toContain('script "safe"');
+  expect(root.aiHandoff).not.toContain("lifecycle hooks");
   expect(root.aiHandoff).toContain('"rootEnv"');
   expect(root.aiHandoff).not.toContain('"childEnv"');
   expect(root.aiHandoff).not.toContain("lifecycle hooks postlint");
-  expect(a.aiHandoff).toContain("lifecycle hooks postlint");
+  expect(a.message).toContain('script "safe"');
+  expect(a.aiHandoff).not.toContain("lifecycle hooks");
   expect(a.aiHandoff).toContain('"childEnv"');
   expect(a.aiHandoff).not.toContain('"rootEnv"');
   expect(a.aiHandoff).not.toContain("lifecycle hooks prelint");
@@ -163,7 +169,7 @@ test("malformed siblings do not suppress valid workspace diagnostics", async () 
   expect(findings.map((finding) => finding.location.path)).toEqual(["packages/app/package.json"]);
 });
 
-test("real npm-cli and turbo-vsc script shapes retain hooks and ignore pnpm commands", async () => {
+test("real npm-cli and turbo-vsc shapes preserve hooked targets and ignore pnpm commands", async () => {
   const findings = await analyze({
     "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
     "packages/npm-like/package.json": manifest({
@@ -179,9 +185,8 @@ test("real npm-cli and turbo-vsc script shapes retain hooks and ignore pnpm comm
       copy: "pnpm run copy-darwin-arm64 && pnpm run copy-linux-x64",
     }),
   });
-  expect(findings).toHaveLength(4);
-  const posttest = findings.find((finding) => finding.message.includes('script "posttest"'))!;
-  expect(posttest.aiHandoff).toContain("lifecycle hooks postlint");
+  expect(findings).toHaveLength(3);
+  expect(findings.some((finding) => finding.message.includes('script "posttest"'))).toBe(false);
   const prepublish = findings.find((finding) =>
     finding.message.includes('script "vscode:prepublish"'),
   )!;

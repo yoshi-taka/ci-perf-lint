@@ -216,8 +216,8 @@ export const javascriptDiagnosticCollectors = [
   {
     id: "prefer-node-run-over-npm-run",
     gate: gateKeys.javascriptPackageScripts,
-    collect: ({ repoRoot, repository, warnings, scanContext }) =>
-      collectPackageJsonNodeRunDiagnostics(repoRoot, repository, warnings, scanContext),
+    collect: ({ repoRoot, repository, warnings, scanContext, workflows }) =>
+      collectPackageJsonNodeRunDiagnostics(repoRoot, repository, warnings, scanContext, workflows),
   },
   {
     id: "prefer-oxlint-type-check-over-tsc",

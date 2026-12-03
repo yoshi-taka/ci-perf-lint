@@ -123,6 +123,7 @@ export class RepositoryScanContext {
   readonly #walkFileLoads = new LruMap<string, Promise<string[]>>(64);
   readonly #parsedMakefileLoads = new LruMap<string, Promise<ParsedMakefile | null>>(64);
   #workspacePackageJsonPaths: Promise<readonly string[]> | undefined;
+  #workspaceDiscoveryWarnings: readonly AnalysisWarning[] = [];
   #rgFileListPromise: Promise<string[] | null> | null = null;
   #rgFileDirectories: readonly string[] | null = null;
   #filePathSet: Set<string> | null | undefined;
@@ -586,8 +587,17 @@ export class RepositoryScanContext {
 
   /** Root first, then sorted declared workspace manifests; cached for this scan. */
   workspacePackageJsonPaths(): Promise<readonly string[]> {
-    this.#workspacePackageJsonPaths ??= discoverWorkspacePackageJsonPaths(this);
+    this.#workspacePackageJsonPaths ??= (async () => {
+      const warnings: AnalysisWarning[] = [];
+      const paths = await discoverWorkspacePackageJsonPaths(this, warnings);
+      this.#workspaceDiscoveryWarnings = warnings;
+      return paths;
+    })();
     return this.#workspacePackageJsonPaths;
+  }
+
+  get workspaceDiscoveryWarnings(): readonly AnalysisWarning[] {
+    return this.#workspaceDiscoveryWarnings;
   }
 
   async loadPackageJson(relativePath = "package.json"): Promise<PackageJsonEntry> {
@@ -681,6 +691,7 @@ export class RepositoryScanContext {
     this.#walkFileLoads.clear();
     this.#parsedMakefileLoads.clear();
     this.#workspacePackageJsonPaths = undefined;
+    this.#workspaceDiscoveryWarnings = [];
     this.#rgFileListPromise = null;
     this.#rgFileDirectories = null;
     this.#filePathSet = undefined;

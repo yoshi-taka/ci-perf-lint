@@ -26,7 +26,9 @@ Shared lock evidence uses the common workspace-aware dependency resolver: npm's
 nearest entry, pnpm's exact importer, Yarn's selector, or unambiguous Bun evidence.
 Unknown protocols, different-package aliases and unresolved catalogs remain
 unknown. Independent nested installs and package-manager overrides are not fully
-resolved. Fixtures/generated output and workspace exclusions remain excluded.
+resolved. Root-wide workspace scans keep fixture/generated noise exclusions;
+explicit prefixes honor matching package directories regardless of those names.
+Workspace exclusions and repository-external symlink targets remain excluded.
 
 ## Why it matters
 

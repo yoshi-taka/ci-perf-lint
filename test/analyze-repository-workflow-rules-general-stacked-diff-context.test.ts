@@ -64,7 +64,8 @@ describe("analyzeRepository workflow and execution rules: stacked diff context",
         scripts: {
           prelint: "node setup.js",
           lint: "eslint .",
-          check: "npm run lint -- --max-warnings=0",
+          format: "prettier --check .",
+          check: "npm run format -- --check",
           envcheck: "echo $npm_package_version",
           postlint: "node cleanup.js",
         },
@@ -88,7 +89,7 @@ describe("analyzeRepository workflow and execution rules: stacked diff context",
         "        with:",
         "          node-version: 22",
         "      - run: npm ci",
-        "      - run: npm run lint -- --max-warnings=0",
+        "      - run: npm run format -- --check",
         "        env:",
         "          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}",
       ].join("\n"),
@@ -113,7 +114,7 @@ describe("analyzeRepository workflow and execution rules: stacked diff context",
     ).toBe(true);
 
     const workflowFinding = findings.find((finding) => finding.location.path.endsWith("lint.yml"));
-    expect(workflowFinding?.message).toContain('"lint"');
+    expect(workflowFinding?.message).toContain('"format"');
     expect(workflowFinding?.suggestion).toBe(
       "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed.",
     );
@@ -124,8 +125,8 @@ describe("analyzeRepository workflow and execution rules: stacked diff context",
     expect(packageFinding?.message).toContain('script "check"');
     expect(packageFinding?.suggestion).toBe(workflowFinding?.suggestion);
     expect(packageFinding?.measurementHint).toBe(workflowFinding?.measurementHint);
-    expect(packageFinding?.aiHandoff).toContain("node --run lint -- --max-warnings=0");
-    expect(packageFinding?.aiHandoff).toContain("prelint/postlint");
+    expect(packageFinding?.aiHandoff).toContain("node --run format -- --check");
+    expect(packageFinding?.aiHandoff).not.toContain("prelint/postlint");
     expect(packageFinding?.aiHandoff).toContain("`node-options`");
     expect(packageFinding?.aiHandoff).toContain("`registry`");
     expect(packageFinding?.aiHandoff).toContain('"envcheck"');

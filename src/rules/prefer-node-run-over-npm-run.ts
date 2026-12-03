@@ -14,6 +14,9 @@ import { setIntersection } from "../set-algebra.ts";
 import { sourceContains } from "./shared/predicate.ts";
 import { predicateToPrecheck } from "./shared/predicate-score.ts";
 import { nodeRunRemediation } from "./shared/node-run-diagnostics.ts";
+import { hasScriptLifecycleHooks } from "../repository-npm-compatibility.ts";
+import { workflowWorkingDirectory } from "./shared/workflow-command-context.ts";
+import path from "node:path";
 
 const precheckPredicates = [{ pred: sourceContains("npm run"), weight: 1, label: "has-npm-run" }];
 
@@ -153,7 +156,34 @@ function npmCompatibilityEvidence(repository: RepositorySignals, script: string)
     : "Repository scan found no visible .npmrc file, matching pre/post lifecycle script, or npm-specific environment reference.";
 }
 
-function checkGithubActions(workflow: WorkflowDocument, context: RuleContext): Diagnostic[] {
+async function hasKnownHooks(
+  context: RuleContext,
+  script: string,
+  directory = ".",
+): Promise<boolean> {
+  if (path.posix.isAbsolute(directory) || /[$`\\]/.test(directory)) {
+    return false;
+  }
+  const manifest = path.posix.join(directory, "package.json");
+  if (manifest.startsWith("../")) {
+    return false;
+  }
+  if (context.scanContext) {
+    const pkg = await context.scanContext.loadPackageJson(manifest);
+    return hasScriptLifecycleHooks(pkg.value?.scripts, script);
+  }
+  return (
+    directory === "." &&
+    [`pre${script}`, `post${script}`].some((hook) =>
+      context.repository.npm.lifecycleHookScripts.includes(hook),
+    )
+  );
+}
+
+async function checkGithubActions(
+  workflow: WorkflowDocument,
+  context: RuleContext,
+): Promise<Diagnostic[]> {
   const findings: Diagnostic[] = [];
 
   for (const job of workflow.jobs) {
@@ -163,7 +193,10 @@ function checkGithubActions(workflow: WorkflowDocument, context: RuleContext): D
 
     for (const step of job.steps) {
       const npmRun = detectSimpleNpmRunFromText(step.run ?? "");
-      if (!npmRun) {
+      if (
+        !npmRun ||
+        (await hasKnownHooks(context, npmRun.script, workflowWorkingDirectory(workflow, job, step)))
+      ) {
         continue;
       }
 
@@ -207,7 +240,7 @@ async function checkBuildkite(
 
     for (const cmd of commandTexts) {
       const npmRun = detectSimpleNpmRunFromText(cmd);
-      if (!npmRun) {
+      if (!npmRun || (await hasKnownHooks(context, npmRun.script))) {
         continue;
       }
 
@@ -238,7 +271,7 @@ async function checkCircleCi(doc: CircleCiDocument, context: RuleContext): Promi
 
     for (const step of job.steps) {
       const npmRun = detectSimpleNpmRunFromText(step.command ?? "");
-      if (!npmRun) {
+      if (!npmRun || (await hasKnownHooks(context, npmRun.script, step.workingDirectory ?? "."))) {
         continue;
       }
 
@@ -270,7 +303,7 @@ async function checkGitlabCi(doc: GitlabCiDocument, context: RuleContext): Promi
 
     for (const cmd of job.script ?? []) {
       const npmRun = detectSimpleNpmRunFromText(cmd);
-      if (!npmRun) {
+      if (!npmRun || (await hasKnownHooks(context, npmRun.script))) {
         continue;
       }
 

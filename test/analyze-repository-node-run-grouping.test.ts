@@ -58,7 +58,7 @@ test("node-run advice groups actual workflow, package and deployment diagnostics
     mode: "strict",
   });
   const findings = report.findings.filter((finding) => finding.ruleId === ruleId);
-  expect(findings).toHaveLength(8);
+  expect(findings).toHaveLength(7);
   expect(new Set(findings.map((finding) => finding.location.path))).toEqual(
     new Set([
       ".github/workflows/ci.yml",
@@ -72,17 +72,17 @@ test("node-run advice groups actual workflow, package and deployment diagnostics
   const { aggregatedFindings, memberFindings } = aggregateFindingsWithMembers(findings);
   expect(aggregatedFindings).toHaveLength(1);
   expect(memberFindings[0]).toHaveLength(findings.length);
-  expect(aggregatedFindings[0]?.locations).toHaveLength(8);
-  expect(aggregatedFindings[0]?.messages).toHaveLength(8);
-  expect(aggregatedFindings[0]?.aiHandoffs).toHaveLength(8);
+  expect(aggregatedFindings[0]?.locations).toHaveLength(7);
+  expect(aggregatedFindings[0]?.messages).toHaveLength(7);
+  expect(aggregatedFindings[0]?.aiHandoffs).toHaveLength(7);
   expect(report.topAggregatedFindings.filter((finding) => finding.ruleId === ruleId)).toHaveLength(
     1,
   );
 
   const check = findings.find((finding) => finding.message.includes('script "check"'));
-  expect(check?.aiHandoff).toContain("node --run lint -- --fix src");
+  expect(check?.aiHandoff).not.toContain("node --run lint");
   expect(check?.aiHandoff).toContain("node --run test");
-  expect(check?.aiHandoff).toContain("prelint");
+  expect(check?.aiHandoff).not.toContain("prelint");
   expect(check?.aiHandoff).toContain("`registry`");
   expect(aggregatedFindings[0]?.aiHandoffs).toContain(check!.aiHandoff);
   const ci = findings.find((finding) => finding.message.includes('script "ci"'));

@@ -23,7 +23,9 @@ Without a resolved version, the whole range must establish one upgrade stage:
 below 3, within 3.x, or within 4.x. Comparator order is not used to guess a major.
 Ranges spanning those stages remain silent. A TypeScript `types`/`typings`
 exclusion does not suppress this separate Vitest diagnostic.
-Fixture/generated directories and workspace exclusions remain excluded.
+Root-wide workspace scans keep fixture/generated noise exclusions; explicit
+prefixes honor matching package directories regardless of those names.
+Workspace exclusions and repository-external symlink targets remain excluded.
 Child-only dependency evidence can open the tooling gate without a root manifest,
 scripts, or heavy CI workflow. Findings remain `warning` and do not prove a
 compatible migration or measured speedup.
