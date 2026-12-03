@@ -1,6 +1,9 @@
 # prefer-typescript-5-performance-milestone
 
-Root lockfile versions take precedence over declared lower bounds. A range that crosses the next minor milestone does not prove an older installed version.
+The selected package's compatible shared-lockfile version takes precedence over
+declared lower bounds. Without it, a milestone is recommended only if all allowed
+versions are TypeScript 5.x and below that milestone. Ranges crossing milestones
+can only justify a later milestone above their whole range; otherwise stay silent.
 
 ## What it flags
 
@@ -12,7 +15,18 @@ Current milestone sequence:
 - `5.2` to `5.4` -> recommend `5.5`
 - `5.5` to `5.8` -> recommend `5.9`
 
-This rule is repo-aware. It reads the repository TypeScript version from `package.json`.
+This rule reads the root and declared workspace manifests (npm/Yarn/Bun workspaces
+or pnpm workspace declarations). Dependencies and `types`/`typings` exclusions are
+local to each manifest: a publishing root/sibling does not suppress an app, and a
+child does not inherit a root TypeScript version for this rule.
+Both `types` and `typings` string fields suppress the TypeScript finding.
+This is the existing manifest-field heuristic, not a complete declaration/export audit.
+
+Shared lock evidence uses the common workspace-aware dependency resolver: npm's
+nearest entry, pnpm's exact importer, Yarn's selector, or unambiguous Bun evidence.
+Unknown protocols, different-package aliases and unresolved catalogs remain
+unknown. Independent nested installs and package-manager overrides are not fully
+resolved. Fixtures/generated output and workspace exclusions remain excluded.
 
 ## Why it matters
 
@@ -31,7 +45,12 @@ TypeScript 5.x has a few especially relevant performance milestones.
 The rule requires:
 
 - a detectable `typescript` dependency in `package.json`
-- the repository also appears JavaScript-heavy (used as a gate so the diagnostic only surfaces when relevant CI work is present)
+- JavaScript tooling evidence (including a TypeScript/Vitest declaration in a
+  selected workspace); a heavy workflow is no longer required
+
+The diagnostic is a `warning`, including for repository-only package evidence.
+It does not establish that the compiler runs in CI or that an upgrade is safe.
+Other TypeScript rules and workflow version evidence are unchanged.
 
 ## When to ignore it
 

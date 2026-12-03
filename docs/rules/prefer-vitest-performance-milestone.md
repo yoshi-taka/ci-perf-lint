@@ -11,7 +11,22 @@ Suggests moving a Vitest project to the next notable speed milestone, one step a
 
 Projects already on 5.x are not flagged.
 
-The root lockfile dependency takes precedence over a manifest lower bound. Aliases to other packages (including Vite Plus Test) are not interpreted as Vitest versions.
+The rule audits root and declared workspace manifests independently. Each must
+declare its own Vitest dependency; root/sibling versions are never inherited.
+Selected-package shared lockfile evidence takes precedence over a manifest lower
+bound (npm nearest entry, pnpm exact importer, Yarn selector, unambiguous Bun).
+Unknown protocols and unresolved catalogs remain unknown. Aliases to other
+packages (including Vite Plus Test) are not interpreted as Vitest versions.
+Independent nested installs and arbitrary overrides are not fully resolved.
+
+Without a resolved version, the whole range must establish one upgrade stage:
+below 3, within 3.x, or within 4.x. Comparator order is not used to guess a major.
+Ranges spanning those stages remain silent. A TypeScript `types`/`typings`
+exclusion does not suppress this separate Vitest diagnostic.
+Fixture/generated directories and workspace exclusions remain excluded.
+Child-only dependency evidence can open the tooling gate without a root manifest,
+scripts, or heavy CI workflow. Findings remain `warning` and do not prove a
+compatible migration or measured speedup.
 
 ## Version performance notes
 

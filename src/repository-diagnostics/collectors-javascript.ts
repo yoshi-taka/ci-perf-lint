@@ -297,7 +297,7 @@ export const javascriptDiagnosticCollectors = [
   },
   {
     id: "prefer-typescript-5-performance-milestone",
-    gate: gateKeys.javascriptHeavy,
+    gate: gateKeys.javascriptTooling,
     collect: ({ repoRoot, repository, warnings, scanContext }) =>
       collectTypeScriptMilestoneDiagnostics(repoRoot, repository, warnings, scanContext),
   },

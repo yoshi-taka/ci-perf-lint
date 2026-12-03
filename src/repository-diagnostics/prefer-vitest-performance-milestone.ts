@@ -6,7 +6,6 @@ import {
   effectiveDependencyVersionSpec,
   versionSpecIsBelow,
 } from "../repository-dependency-versions.ts";
-import { parseSemverLikeVersionSpec } from "../repository-package-helpers.ts";
 import { lineColumnForIndex } from "../rules/shared/command-patterns.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 
@@ -68,44 +67,57 @@ export async function collectPreferVitestPerformanceMilestoneDiagnostics(
   scanContext?: RepositoryScanContext,
 ): Promise<Diagnostic[]> {
   const context = scanContext ?? new RepositoryScanContext(repoRoot, warnings ?? []);
-  const packageJsonEntry = await context.loadPackageJson();
-  const packageJson = packageJsonEntry.value;
-  if (!packageJson) {
-    return [];
+  const diagnostics: Diagnostic[] = [];
+  for (const manifestPath of await context.workspacePackageJsonPaths()) {
+    const packageJsonEntry = await context.loadPackageJson(manifestPath);
+    const packageJson = packageJsonEntry.value;
+    if (!packageJson) {
+      continue;
+    }
+
+    const versionSpec = await effectiveDependencyVersionSpec(context, "vitest", manifestPath);
+    if (!versionSpec) {
+      continue;
+    }
+
+    const major =
+      versionSpecIsBelow(versionSpec, [3, 0, 0]) === true
+        ? 2
+        : ([3, 4] as const).find(
+            (value) =>
+              versionSpecIsBelow(versionSpec, [value, 0, 0]) === false &&
+              versionSpecIsBelow(versionSpec, [value + 1, 0, 0]) === true,
+          );
+    if (major === undefined) {
+      continue;
+    }
+
+    const milestone = getNextVitestPerformanceMilestone(major);
+    if (!milestone || versionSpecIsBelow(versionSpec, [Number(milestone.target), 0, 0]) !== true) {
+      continue;
+    }
+
+    const packageJsonText = packageJsonEntry.text ?? "";
+    const keyMatch = /"vitest"\s*:/.exec(packageJsonText);
+    const location = lineColumnForIndex(packageJsonText, keyMatch?.index ?? 0);
+    const relativePath =
+      path.relative(repoRoot, packageJsonEntry.path).replace(/\\/g, "/") || "package.json";
+
+    diagnostics.push(
+      buildRepositoryDiagnostic(repository, meta, {
+        location: {
+          path: relativePath,
+          line: location.line,
+          column: location.column,
+        },
+        message: `${relativePath === "package.json" ? "Repository" : relativePath} is on Vitest ${versionSpec}, below the Vitest ${milestone.target} speed milestone.`,
+        why: milestone.why,
+        suggestion: milestone.suggestion,
+        measurementHint: milestone.measurementHint,
+        aiHandoff: `Review ${relativePath}'s Vitest dependency, not another workspace's. Upgrade Vitest from ${versionSpec} to ${milestone.target}.x as the next speed milestone, review that major's migration guide for breaking changes, then run the suite and confirm behavior and coverage are unchanged. ${milestone.suggestion}`,
+        score: 45,
+      }),
+    );
   }
-
-  const versionSpec = await effectiveDependencyVersionSpec(context, "vitest");
-  if (!versionSpec) {
-    return [];
-  }
-
-  const { major } = parseSemverLikeVersionSpec(versionSpec);
-  if (major === undefined) {
-    return [];
-  }
-
-  const milestone = getNextVitestPerformanceMilestone(major);
-  if (!milestone || versionSpecIsBelow(versionSpec, [Number(milestone.target), 0, 0]) !== true) {
-    return [];
-  }
-
-  const packageJsonText = packageJsonEntry.text ?? "";
-  const keyMatch = /"vitest"\s*:/.exec(packageJsonText);
-  const location = lineColumnForIndex(packageJsonText, keyMatch?.index ?? 0);
-
-  return [
-    buildRepositoryDiagnostic(repository, meta, {
-      location: {
-        path: path.relative(repoRoot, packageJsonEntry.path).replace(/\\/g, "/") || "package.json",
-        line: location.line,
-        column: location.column,
-      },
-      message: `Repository is on Vitest ${versionSpec}, below the Vitest ${milestone.target} speed milestone.`,
-      why: milestone.why,
-      suggestion: milestone.suggestion,
-      measurementHint: milestone.measurementHint,
-      aiHandoff: `Upgrade Vitest from ${versionSpec} to ${milestone.target}.x as the next speed milestone, review that major's migration guide for breaking changes, then run the suite and confirm behavior and coverage are unchanged. ${milestone.suggestion}`,
-      score: 45,
-    }),
-  ];
+  return diagnostics;
 }

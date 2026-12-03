@@ -2,7 +2,10 @@ import path from "node:path";
 import type { AnalysisWarning, Diagnostic, RuleMeta } from "../types.ts";
 import type { RepositorySignals } from "../repository-signals-types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
-import { versionSpecIsBelow } from "../repository-dependency-versions.ts";
+import {
+  effectiveDependencyVersionSpec,
+  versionSpecIsBelow,
+} from "../repository-dependency-versions.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 
 const meta = {
@@ -12,32 +15,16 @@ const meta = {
   docsPath: "docs/rules/prefer-typescript-5-performance-milestone.md",
 } satisfies RuleMeta;
 
-function getNextPerformanceMilestone(minor: number): 2 | 5 | 9 | undefined {
-  if (minor < 2) {
-    return 2;
-  }
-
-  if (minor < 5) {
-    return 5;
-  }
-
-  if (minor < 9) {
-    return 9;
-  }
-
-  return undefined;
-}
-
-function milestoneWhy(currentMinor: number, nextMinor: number): string {
+function milestoneWhy(versionSpec: string, nextMinor: number): string {
   if (nextMinor === 2) {
-    return `TypeScript 5.${currentMinor} is below the 5.2 performance milestone, where the compiler improved some heavy type relation checks. The TypeScript team reported over 33% speed-up on a drizzle case.`;
+    return `TypeScript ${versionSpec} is below the 5.2 performance milestone, where the compiler improved some heavy type relation checks. The TypeScript team reported over 33% speed-up on a drizzle case.`;
   }
 
   if (nextMinor === 5) {
-    return `TypeScript 5.${currentMinor} is below the 5.5 performance milestone, where the language service and public TypeScript API got notable allocator and monomorphization improvements. The TypeScript team reported 5-8% build speed-ups through the public API and 10-20% faster language service operations.`;
+    return `TypeScript ${versionSpec} is below the 5.5 performance milestone, where the language service and public TypeScript API got notable allocator and monomorphization improvements. The TypeScript team reported 5-8% build speed-ups through the public API and 10-20% faster language service operations.`;
   }
 
-  return `TypeScript 5.${currentMinor} is below the 5.9 performance milestone. The TypeScript 5.9 release notes describe caching for repeated intermediate type instantiations in complex libraries such as Zod or tRPC-style code, and also mention file existence check improvements of around 11%. TypeScript 5.7 adds extra startup wins on Node 22 through compile caching.`;
+  return `TypeScript ${versionSpec} is below the 5.9 performance milestone. The TypeScript 5.9 release notes describe caching for repeated intermediate type instantiations in complex libraries such as Zod or tRPC-style code, and also mention file existence check improvements of around 11%. TypeScript 5.7 adds extra startup wins on Node 22 through compile caching.`;
 }
 
 function milestoneSuggestion(versionSpec: string, nextMinor: number): string {
@@ -70,35 +57,53 @@ export async function collectTypeScriptMilestoneDiagnostics(
   scanContext?: RepositoryScanContext,
 ): Promise<Diagnostic[]> {
   const context = scanContext ?? new RepositoryScanContext(repoRoot, warnings ?? []);
-  const packageJsonEntry = await context.loadPackageJson();
-  const packageJsonText = packageJsonEntry.text ?? "";
+  const diagnostics: Diagnostic[] = [];
+  for (const manifestPath of await context.workspacePackageJsonPaths()) {
+    const packageJsonEntry = await context.loadPackageJson(manifestPath);
+    const packageJsonText = packageJsonEntry.text ?? "";
+    const packageJson = packageJsonEntry.value;
+    if (
+      !packageJson ||
+      typeof packageJson.types === "string" ||
+      typeof packageJson.typings === "string"
+    ) {
+      continue;
+    }
+    const versionSpec = await effectiveDependencyVersionSpec(context, "typescript", manifestPath);
+    if (
+      !versionSpec ||
+      versionSpecIsBelow(versionSpec, [5, 0, 0]) !== false ||
+      versionSpecIsBelow(versionSpec, [6, 0, 0]) !== true
+    ) {
+      continue;
+    }
+    const nextMinor = ([2, 5, 9] as const).find(
+      (minor) => versionSpecIsBelow(versionSpec, [5, minor, 0]) === true,
+    );
+    if (!nextMinor) {
+      continue;
+    }
+    const relativePath =
+      path.relative(repoRoot, packageJsonEntry.path).replace(/\\/g, "/") || "package.json";
 
-  const { versionSpec, major, minor, isPublishingTypeDefinitions } = repository.typescript;
-  if (!versionSpec || major !== 5 || minor === undefined || isPublishingTypeDefinitions) {
-    return [];
+    const location = findTypeScriptDependencyLocation(packageJsonText);
+
+    diagnostics.push(
+      buildRepositoryDiagnostic(repository, meta, {
+        location: {
+          path: relativePath,
+          line: location.line,
+          column: location.column,
+        },
+        message: `${relativePath === "package.json" ? "Repository" : relativePath} is on TypeScript ${versionSpec}, below the 5.${nextMinor} speed milestone.`,
+        why: milestoneWhy(versionSpec, nextMinor),
+        suggestion: milestoneSuggestion(versionSpec, nextMinor),
+        measurementHint:
+          "Compare type-check, transpile, and editor-facing build times before and after upgrading TypeScript to the next milestone release.",
+        aiHandoff: `Review ${relativePath}'s TypeScript dependency, not another workspace's. If compatibility allows, upgrade TypeScript from ${versionSpec} to at least 5.${nextMinor}.x${nextMinor === 9 ? "" : " as the next speed milestone, while keeping 5.9.x as the longer-term target"}. Preserve compiler options and published declaration compatibility; verify the same files and diagnostics with the repository's approved checker.`,
+        score: nextMinor === 9 ? 50 : 47,
+      }),
+    );
   }
-
-  const nextMinor = getNextPerformanceMilestone(minor);
-  if (!nextMinor || versionSpecIsBelow(versionSpec, [5, nextMinor, 0]) !== true) {
-    return [];
-  }
-
-  const location = findTypeScriptDependencyLocation(packageJsonText);
-
-  return [
-    buildRepositoryDiagnostic(repository, meta, {
-      location: {
-        path: path.relative(repoRoot, packageJsonEntry.path),
-        line: location.line,
-        column: location.column,
-      },
-      message: `Repository is on TypeScript ${versionSpec}, below the 5.${nextMinor} speed milestone.`,
-      why: milestoneWhy(minor, nextMinor),
-      suggestion: milestoneSuggestion(versionSpec, nextMinor),
-      measurementHint:
-        "Compare type-check, transpile, and editor-facing build times before and after upgrading TypeScript to the next milestone release.",
-      aiHandoff: `Review the repository TypeScript version. If compatibility allows, upgrade TypeScript from ${versionSpec} to at least 5.${nextMinor === 9 ? "9" : nextMinor}.x${nextMinor === 9 ? "" : " as the next speed milestone, while keeping 5.9.x as the longer-term target"}.`,
-      score: nextMinor === 9 ? 50 : 47,
-    }),
-  ];
+  return diagnostics;
 }
