@@ -12,9 +12,13 @@ Why this rule exists:
 
 Current MVP heuristic:
 
-- the workflow is classified as "heavy"
+- the workflow passes the shared "heavy" heuristic (workflow/job names or step signals), unless it runs only known lightweight checks
 - no `paths-ignore` entry looks like docs or markdown exclusions
 - workflows or jobs explicitly named for docs/documentation are excluded: documentation is their input, not an unrelated change. Generic `missing-paths-filter` advice remains independent.
+
+The gate uses the [shared lightweight-check exclusions](missing-paths-filter.md#shared-lightweight-check-exclusions).
+Unknown work preserves the existing heavy classification; a lightweight check
+does not exempt a workflow that also runs tests or other non-check-only work.
 
 Typical remediation:
 

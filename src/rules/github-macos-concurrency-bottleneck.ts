@@ -36,7 +36,7 @@ function combinations(matrix: Record<string, unknown>): Record<string, unknown>[
     combos = next;
   }
   const excludes = Array.isArray(matrix.exclude) ? matrix.exclude : [];
-  const bases = combos.filter(
+  const bases = (keys.length === 0 ? [] : combos).filter(
     (combo) =>
       !excludes.some(
         (entry) =>
@@ -46,8 +46,8 @@ function combinations(matrix: Record<string, unknown>): Record<string, unknown>[
       ),
   );
   const includes = Array.isArray(matrix.include) ? matrix.include : [];
-  const expanded: Record<string, unknown>[] = [];
-  const matchedBases = new Set<Record<string, unknown>>();
+  const expanded = bases.map((base) => ({ ...base }));
+  const standalone: Record<string, unknown>[] = [];
   for (const entry of includes) {
     if (!entry || typeof entry !== "object") {
       continue;
@@ -55,19 +55,21 @@ function combinations(matrix: Record<string, unknown>): Record<string, unknown>[
     const inc = entry as Record<string, unknown>;
     // GitHub adds an include entry to every base combination it does not
     // overwrite. A conflicting entry becomes its own standalone combination.
-    const matches = bases.filter((base) =>
-      Object.keys(inc).every((key) => !(key in base) || base[key] === inc[key]),
-    );
-    if (matches.length === 0) {
-      expanded.push({ ...inc });
-      continue;
+    let matched = false;
+    for (let index = 0; index < bases.length; index++) {
+      const base = bases[index]!;
+      if (Object.keys(inc).every((key) => !(key in base) || base[key] === inc[key])) {
+        // Match against original axis values, but retain earlier additions.
+        // Include-only values may be overwritten by later include entries.
+        Object.assign(expanded[index]!, inc);
+        matched = true;
+      }
     }
-    for (const base of matches) {
-      matchedBases.add(base);
-      expanded.push({ ...base, ...inc });
+    if (!matched) {
+      standalone.push({ ...inc });
     }
   }
-  return [...bases.filter((base) => !matchedBases.has(base)), ...expanded];
+  return [...expanded, ...standalone];
 }
 
 function stringifyValue(value: unknown): string {

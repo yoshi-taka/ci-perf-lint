@@ -14,8 +14,37 @@ Why this rule exists:
 
 Current MVP heuristic:
 
-- the workflow is classified as "heavy"
+- the workflow passes the shared "heavy" heuristic (workflow/job names or step signals), unless it runs only known lightweight checks
 - no `paths` or `paths-ignore` is present for `push` or `pull_request`
+
+### Shared lightweight-check exclusions
+
+The shared heavy heuristic keeps its existing name and step signals, then excludes
+jobs consisting only of known format/spelling/license checks and recognized
+checkout, language-setup and cache actions. Workflow names such as `CI`, `build`
+or `test` cannot override the exemption when every active job is check-only.
+At least one actual check is required: a name, comment, printed example or setup
+action alone does not establish the exemption.
+
+Recognized direct commands include `shfmt`, `gofmt`, `goimports`, `typos`,
+`codespell`, `prettier`, `oxfmt`, `black`, `cargo fmt`, `ruff format` and
+`addlicense -check`. Known check actions include `luizm/action-sh-checker`,
+`crate-ci/typos` and `reviewdog/action-shfmt`; custom shell-checker hooks prevent
+exemption. Unknown commands/actions and repository task scripts such as
+`make test-iam` or `pnpm run fmt` retain the existing heavy result. Tests, builds,
+publication or opaque work mixed with a formatter prevent exemption.
+
+One bounded preparation-build pattern is recognized:
+`go build [-v] [-trimpath] -o NAME ./cmd/NAME`, followed by `./NAME fmt --check`
+(optionally `--all`) or `./NAME debug update-license --check`. The build must be
+unconditional, its output must be consumed by a recognized check, and the working
+directory must match. Intervening actions that could replace the binary, shell
+conditional/background builds, other builds or other uses of the binary prevent exemption.
+
+Containers, services, matrices, unsupported shells and unmodeled shell constructs
+do not establish lightweight status. These are static exclusions, not runtime
+guarantees. The change does not introduce new positive heavy signals: previously
+unrecognized work such as a standalone `go vet` may still be missed.
 
 Tag-only push handling:
 

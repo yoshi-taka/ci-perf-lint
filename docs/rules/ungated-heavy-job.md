@@ -8,6 +8,10 @@ existing filter is optimal.
 
 Shared heavy-work evidence ignores command data printed by `echo`/`printf`, search patterns, comments and assignment-only regexes. A PR-title validator does not become a build/test job merely because its error message lists `build` and `test`. Actual package-manager build/test commands remain evidence.
 
+The same heavy heuristic also excludes
+[known lightweight check-only jobs](missing-paths-filter.md#shared-lightweight-check-exclusions).
+A formatter mixed with test, build or unknown work does not establish this exemption.
+
 Why this rule exists:
 
 - expensive jobs often do not need to run for every branch, event, or change type

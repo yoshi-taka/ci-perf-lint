@@ -408,12 +408,17 @@ describe("composeRefiners (legacy)", () => {
     const evaluated = new Set(["rule-a", "rule-b"]);
     const warnings: AnalysisWarning[] = [];
 
-    driftDetectionRefiner(fired, evaluated, graph).refine([], { warnings });
+    driftDetectionRefiner(fired, evaluated, graph).refine([], {
+      warnings,
+      workflowPath: ".github/workflows/format.yml",
+    });
 
     expect(warnings).toHaveLength(1);
     expect(warnings[0]?.kind).toBe("remediation-drift");
     expect(warnings[0]?.message).toContain("rule-b");
     expect(warnings[0]?.message).toContain("no findings");
+    expect(warnings[0]?.message).toContain('In workflow ".github/workflows/format.yml"');
+    expect(warnings[0]?.source).toBe(".github/workflows/format.yml");
   });
 
   test("drift detection does not warn when implied rule also fired", () => {

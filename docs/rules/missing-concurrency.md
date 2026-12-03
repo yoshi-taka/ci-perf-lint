@@ -17,6 +17,10 @@ Current MVP heuristic:
 - no top-level `concurrency` exists
 - no job-level `concurrency` exists
 
+The shared heavy heuristic excludes
+[known lightweight check-only jobs/workflows](missing-paths-filter.md#shared-lightweight-check-exclusions).
+Unknown scripts and mixed build/test workflows retain the existing classification.
+
 Typical remediation:
 
 - use `cancel-in-progress: true` only for superseded **read-only** PR/branch validation

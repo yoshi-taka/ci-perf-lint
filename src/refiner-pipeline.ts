@@ -351,7 +351,17 @@ export function driftDetectionRefiner(
         return diagnostics;
       }
       const drift = detectImplicationDrift(firedRuleIds, evaluatedRuleIds, inferenceGraph);
-      ctx.warnings.push(...drift);
+      ctx.warnings.push(
+        ...drift.map((warning) =>
+          ctx.workflowPath
+            ? {
+                ...warning,
+                source: ctx.workflowPath,
+                message: `In workflow ${JSON.stringify(ctx.workflowPath)}: ${warning.message}`,
+              }
+            : warning,
+        ),
+      );
       return diagnostics;
     },
   };

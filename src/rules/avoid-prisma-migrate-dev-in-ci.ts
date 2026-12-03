@@ -71,10 +71,10 @@ export const avoidPrismaMigrateDevInCiRule = {
           message: `Job "${jobName}" uses \`prisma migrate dev\` in CI.`,
           why: "`prisma migrate dev` is a development command: it creates a shadow database, runs drift detection, and can prompt for input. In CI it is slower and less predictable than applying already-reviewed migrations.",
           suggestion:
-            "Use `prisma migrate deploy` to apply committed migrations in CI, or `prisma migrate diff` / `prisma validate` for verification. Reserve `prisma migrate dev` for local development.",
+            "If migrations are committed, use `prisma migrate deploy` to apply them in CI. If no migrations are committed and CI creates a disposable test database from the schema, use `prisma db push` instead; `migrate deploy` alone will not create that schema. For verification only, consider `prisma migrate diff` / `prisma validate`. Reserve `prisma migrate dev` for local development.",
           measurementHint:
-            "Compare CI database setup time before and after switching from `prisma migrate dev` to `prisma migrate deploy`.",
-          aiHandoff: `Review ${doc.relativePath} job "${jobName}" and replace \`prisma migrate dev\` with \`prisma migrate deploy\` (or a verification-only command) where appropriate. Keep \`--create-only\` only for migration-generation checks.`,
+            "Compare CI database setup time before and after the change, and confirm the expected schema exists and database tests still pass.",
+          aiHandoff: `Review ${doc.relativePath} job "${jobName}" and check whether migrations are committed for the selected Prisma schema. Use \`prisma migrate deploy\` only with committed migrations; otherwise use \`prisma db push\` for a disposable CI test database, not as a production migration substitute. Use a verification-only command only when no database setup is needed. Keep \`--create-only\` only for migration-generation checks.`,
           score: 60,
         }),
       );

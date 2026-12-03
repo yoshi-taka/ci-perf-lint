@@ -141,3 +141,63 @@ test("message reports the macOS leg count", async () => {
   expect(findings).toHaveLength(1);
   expect(findings[0]?.message).toContain("8");
 });
+
+test("six includes enriching one macOS combination still produce one job", async () => {
+  expect(
+    await scan("${{ matrix.os }}", {
+      matrix: {
+        os: ["macos-15"],
+        include: Array.from({ length: 6 }, (_, index) => ({ [`extra${index}`]: index })),
+      },
+    }),
+  ).toHaveLength(0);
+});
+
+test("overlapping includes count each base only once and retain earlier additions", async () => {
+  const findings = await scan("${{ matrix.runner }}", {
+    matrix: {
+      version: [1, 2, 3, 4, 5, 6],
+      include: [{ runner: "macos-15" }, { extra: true }, { version: 1, extra: false }],
+    },
+  });
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.message).toContain("6 macOS jobs");
+});
+
+test.each([
+  ["macos-15", "ubuntu-latest", 0],
+  ["ubuntu-latest", "macos-15", 1],
+] as const)(
+  "include-only runner value %s can be overwritten with %s",
+  async (first, last, count) => {
+    const findings = await scan("${{ matrix.runner }}", {
+      matrix: {
+        version: [1, 2, 3, 4, 5, 6],
+        include: [{ runner: first }, { runner: last }],
+      },
+    });
+    expect(findings).toHaveLength(count);
+    if (count) {
+      expect(findings[0]?.message).toContain("6 macOS jobs");
+    }
+  },
+);
+
+test("include-only matrices keep each entry as a separate job", async () => {
+  const findings = await scan("${{ matrix.os }}", {
+    matrix: { include: Array.from({ length: 6 }, () => ({ os: "macos-15" })) },
+  });
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.message).toContain("6 macOS jobs");
+});
+
+test("standalone includes are not merged into each other", async () => {
+  const findings = await scan("${{ matrix.os }}", {
+    matrix: {
+      os: ["ubuntu-latest"],
+      include: Array.from({ length: 6 }, () => ({ os: "macos-15" })),
+    },
+  });
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.message).toContain("6 macOS jobs");
+});

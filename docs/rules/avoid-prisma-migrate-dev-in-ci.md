@@ -4,7 +4,7 @@
 
 ## Why it matters
 
-In CI, migrations are already committed. `prisma migrate dev` still creates a shadow database and checks for drift, adding avoidable overhead and risking interactive prompts on non-interactive runners. `prisma migrate deploy` applies committed migrations directly. For verification-only needs, `prisma migrate diff` or `prisma validate` are cheaper.
+When migrations are committed, `prisma migrate deploy` applies them directly. `prisma migrate dev` still creates a shadow database and checks for drift, adding avoidable overhead and risking interactive prompts on non-interactive runners. Some example/test repositories do not commit migrations: `migrate deploy` alone will not create their schema. For a disposable CI test database in that case, use `prisma db push`. For verification-only needs, consider `prisma migrate diff` or `prisma validate`.
 
 ## What it flags
 
@@ -12,11 +12,11 @@ A workflow step whose shell command runs `prisma migrate dev` (including `npx pr
 
 ## Suggested action
 
-Replace `prisma migrate dev` with `prisma migrate deploy` in CI steps, or with a verification-only command such as `prisma migrate diff` / `prisma validate`. Keep `prisma migrate dev` for local development and migration authoring.
+Check committed migrations for the selected schema first. Use `prisma migrate deploy` with committed migrations, or `prisma db push` when CI creates a disposable test database without migrations. Do not use `db push` as a production migration substitute. Use `prisma migrate diff` / `prisma validate` only for verification, not database setup. Keep `prisma migrate dev` for local development and migration authoring.
 
 ## Verification
 
-Compare CI database setup time before and after switching from `prisma migrate dev` to `prisma migrate deploy`.
+Compare CI database setup time before and after the change. Confirm the expected schema exists and database tests still pass.
 
 ## What the scanner does
 

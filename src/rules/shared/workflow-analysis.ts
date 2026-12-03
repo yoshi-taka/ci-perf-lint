@@ -19,6 +19,7 @@ import {
 } from "./repository-command-evidence.ts";
 import { workflowHasUnmodeledShell } from "./workflow-command-context.ts";
 import { workflowCommandWorkText } from "./workflow-step-text.ts";
+import { jobIsKnownLightweightCheckOnly } from "./lightweight-checks.ts";
 
 const heavyStepSignalPattern =
   /\b(?:(?:npm(?!\s+(?:view|info|search|ping)\b))|pnpm|yarn|bun|(?:pip(?!\s+(?:index|show|list|freeze|search)\b))|pipenv|poetry|bundle|bundler|uv|go test|cargo test|pytest|vitest|jest|eslint|biome|oxlint|claude|codex|gemini|build)\b/;
@@ -47,6 +48,8 @@ export interface JobFacts {
   hasInstall: boolean;
   installManager?: string;
   isHeavyJob: boolean;
+  isHeavyCandidate: boolean;
+  isLightweightCheckOnly: boolean;
   heavyEvidence: HeavyEvidence;
   hasDirectHeavySignals: boolean;
   hasHistoryDependentCommand: boolean;
@@ -87,6 +90,7 @@ export interface WorkflowFacts {
 }
 
 const jobFactsCache = new WeakMap<WorkflowJob, JobFacts>();
+const jobWorkflowContext = new WeakMap<WorkflowJob, WorkflowDocument>();
 const workflowFactsCache = new WeakMap<AnyWorkflowDocument, WorkflowFacts>();
 
 const emptyTriggerFacts: TriggerFacts = {
@@ -281,7 +285,9 @@ export function getJobFacts(job: WorkflowJob): JobFacts {
 
   const loweredId = job.id.toLowerCase();
   const jobNameMatch = heavyJobIdPattern.test(loweredId);
-  const isHeavy = jobNameMatch || hasHeavyStepSignal;
+  const isHeavyCandidate = jobNameMatch || hasHeavyStepSignal;
+  const isLightweightCheckOnly = jobIsKnownLightweightCheckOnly(job, jobWorkflowContext.get(job));
+  const isHeavy = isHeavyCandidate && !isLightweightCheckOnly;
   const heavyReasons: string[] = [];
   const heavySignals: string[] = [];
   const strengths: string[] = [];
@@ -294,6 +300,9 @@ export function getJobFacts(job: WorkflowJob): JobFacts {
     heavyReasons.push(`job name matches heavy pattern`);
     heavySignals.push(`jobId:${job.id}`);
     strengths.push("weak");
+  }
+  if (isLightweightCheckOnly) {
+    heavyReasons.push("known lightweight checks only");
   }
   const heavyEvidence: HeavyEvidence = {
     isHeavy,
@@ -311,6 +320,8 @@ export function getJobFacts(job: WorkflowJob): JobFacts {
     hasInstall: jobHasInstall,
     installManager: jobInstallManager,
     isHeavyJob: isHeavy,
+    isHeavyCandidate,
+    isLightweightCheckOnly,
     heavyEvidence,
     hasDirectHeavySignals,
     hasHistoryDependentCommand,
@@ -379,6 +390,14 @@ export function getWorkflowFacts(workflow: AnyWorkflowDocument): WorkflowFacts {
   }
 
   const wf: WorkflowDocument = workflow;
+  // Job-only callers may have populated facts before workflow-level shell
+  // defaults were known. Recompute once with the complete execution context.
+  for (const job of wf.jobs) {
+    if (!jobWorkflowContext.has(job)) {
+      jobWorkflowContext.set(job, wf);
+      jobFactsCache.delete(job);
+    }
+  }
   const cached = workflowFactsCache.get(wf);
   if (cached) {
     return cached;
@@ -386,7 +405,7 @@ export function getWorkflowFacts(workflow: AnyWorkflowDocument): WorkflowFacts {
 
   const loweredName = wf.name?.toLowerCase() ?? "";
   let hasJobConcurrency = false;
-  let hasHeavyJob = false;
+  let hasHeavyCandidate = false;
   let hasMetaCheckJob = false;
   let hasAgenticJob = false;
   const lintTools = new Set<string>();
@@ -401,7 +420,7 @@ export function getWorkflowFacts(workflow: AnyWorkflowDocument): WorkflowFacts {
   for (const job of wf.jobs) {
     const jf = getJobFacts(job);
     hasJobConcurrency ||= Boolean(job.concurrencyNode);
-    hasHeavyJob ||= jf.isHeavyJob;
+    hasHeavyCandidate ||= jf.isHeavyCandidate;
     hasMetaCheckJob ||= jf.looksMetaCheckLike;
     hasAgenticJob ||= jf.looksAgenticLike;
     for (const lintTool of jf.lintTools) {
@@ -471,11 +490,21 @@ export function getWorkflowFacts(workflow: AnyWorkflowDocument): WorkflowFacts {
   }
 
   const blob = loweredStepTexts.join("\n");
+  const activeJobs = wf.jobs.filter((job) => job.raw.if !== false && job.raw.if !== "false");
+  const isLightweightCheckOnly =
+    activeJobs.length > 0 && activeJobs.every((job) => getJobFacts(job).isLightweightCheckOnly);
+  const isHeavyWorkflow = (wfNameHeavy || hasHeavyCandidate) && !isLightweightCheckOnly;
+  if (isLightweightCheckOnly) {
+    wfHeavyReasons.push("known lightweight checks only");
+  } else if (hasHeavyCandidate && heavyJobCount === 0) {
+    wfHeavyReasons.push("heavy job signal retained because other workflow work is unclassified");
+    wfHeavyStrengths.push("weak");
+  }
 
   const facts: WorkflowFacts = {
-    isHeavyWorkflow: wfNameHeavy || hasHeavyJob,
+    isHeavyWorkflow,
     heavyWorkflowEvidence: {
-      isHeavy: wfNameHeavy || hasHeavyJob,
+      isHeavy: isHeavyWorkflow,
       strength: combineStrength(wfHeavyStrengths as EvidenceStrength[]),
       reasons: wfHeavyReasons,
       heavyJobCount,

@@ -202,6 +202,7 @@ export async function evaluateRules(
 
   driftDetectionRefiner(firedRuleIds, evaluatedRuleIds, inferenceGraph).refine(ruleResults, {
     warnings,
+    workflowPath,
   });
 
   if (!findingCounts && idMaxFindings.size === 0) {

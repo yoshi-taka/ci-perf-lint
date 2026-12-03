@@ -15,7 +15,13 @@ test("flags prisma migrate dev in CI", async () => {
     topCount: 20,
     mode: "strict",
   });
-  expect(result.findings.some((f) => f.ruleId === "avoid-prisma-migrate-dev-in-ci")).toBe(true);
+  const finding = result.findings.find((f) => f.ruleId === "avoid-prisma-migrate-dev-in-ci");
+  expect(finding).toBeDefined();
+  expect(finding?.suggestion).toContain("If no migrations are committed");
+  expect(finding?.suggestion).toContain("prisma db push");
+  expect(finding?.aiHandoff).toContain("check whether migrations are committed");
+  expect(finding?.aiHandoff).toContain("not as a production migration substitute");
+  expect(finding?.measurementHint).toContain("expected schema exists");
   await tempDirs.cleanup();
 });
 

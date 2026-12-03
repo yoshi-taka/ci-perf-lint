@@ -44,7 +44,10 @@ versions and platforms.
 The matrix is expanded statically from literal values only. Expression-based
 matrix values and self-hosted runner labels are left alone. `include` entries are
 expanded with GitHub's rules: an entry is added to every base combination it does
-not overwrite, and an entry that conflicts with all of them becomes a standalone
-combination. The plan (Free/Pro/Team/Enterprise) is not visible to the
+not overwrite. Entries matching the same base accumulate into one job; later
+entries may overwrite values added only by earlier includes, but not original
+axis values. An entry that conflicts with all bases becomes a standalone
+combination and is not merged with later includes. An include-only matrix creates
+one job per entry. The plan (Free/Pro/Team/Enterprise) is not visible to the
 scanner; the advice assumes the documented five-job macOS ceiling for non-Enterprise
 plans.
