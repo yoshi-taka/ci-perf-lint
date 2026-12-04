@@ -29,6 +29,26 @@ The rule intentionally skips:
 
 Install uv, then run `pdm config --local use_uv true`. This writes `use_uv = true` to the root of `pdm.toml`; putting that key in `[tool.pdm]` in `pyproject.toml` does not configure the PDM resolver. Visible CI commands enabling `use_uv` are also recognized.
 
+Repository advice also inspects root plus declared uv workspace members,
+respecting exclusions and managed status. A member needs its own `pdm.lock` or
+`pdm.toml`: `pdm-backend` / `[tool.pdm]` metadata alone is not package-manager
+evidence. Its own `pdm.toml` root controls the local exemption; parent/sibling
+files and repository-wide workflow commands do not exempt that member.
+Empty local `pdm.toml` still establishes configuration presence. External member
+config/lockfile links are skipped; an external `pdm.toml` leaves that project
+unclassified rather than advising a write through the link.
+
+Run the local config command from the affected project's directory, not the
+workspace root. Verify PDM >=2.19 and uv availability. Before enabling the
+experimental backend, check PEP 582, editable VCS dependencies, source filters,
+resolution exclusions and lock/update strategies. Compare equivalent
+lock/install/test results and preserve intentional backend choices.
+
+The existing text heuristic is retained, not a full TOML/config inheritance
+model. Root/workflow behavior is unchanged; workflow cwd, flags and global/user
+config resolution are outside this member extension. A checked-in lock/config
+file may be unused; local evidence alone does not establish slow CI work.
+
 ## When to ignore it
 
 Ignore this finding when:

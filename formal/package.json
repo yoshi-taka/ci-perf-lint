@@ -21,7 +21,8 @@
     "verify:eslint-workspaces": "bun eslint-workspaces.ts",
     "verify:workspace-milestones": "bun workspace-milestones.ts",
     "verify:oxlint-workspaces": "bun oxlint-workspaces.ts",
-    "verify:python-workspaces": "bun python-workspaces.ts"
+    "verify:python-workspaces": "bun python-workspaces.ts",
+    "verify:python-installer-workspaces": "bun python-installer-workspaces.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

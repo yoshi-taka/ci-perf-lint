@@ -74,7 +74,7 @@ async function loadExistingTextFiles(
   );
 }
 
-async function pythonConfigInsideRepository(
+export async function pythonConfigInsideRepository(
   context: RepositoryScanContext,
   filePath: string,
   relativeDir: string,
@@ -261,13 +261,19 @@ export async function collectPythonVersionSignals(
 
 export async function collectHatchSignals(
   context: RepositoryScanContext,
+  relativeDir = ".",
+  environmentsOnly = relativeDir !== ".",
 ): Promise<RepositorySignals["hatch"]> {
   let usesHatch = false;
   let usesUvInstaller = false;
 
-  const signalFiles = await loadExistingTextFiles(context, hatchConfigFileNames);
+  const signalFiles = await loadExistingTextFiles(context, hatchConfigFileNames, relativeDir);
   for (const { text: signalText } of signalFiles) {
-    usesHatch ||= /\[tool\.hatch(?:\.[^\]]+)?\]|^\[env\]|^\[hatch\./im.test(signalText);
+    // Workflow callers retain legacy evidence. Repository advice needs actual
+    // environment configuration, not just Hatchling build/version metadata.
+    usesHatch ||= !environmentsOnly
+      ? /\[tool\.hatch(?:\.[^\]]+)?\]|^\[envs?(?:\.[^\]]+)?\]|^\[hatch\./im.test(signalText)
+      : /\[tool\.hatch\.envs?(?:\.[^\]]+)?\]|^\[envs?(?:\.[^\]]+)?\]/im.test(signalText);
     if (usesHatch) {
       usesUvInstaller ||= /installer\s*=\s*["']uv["']/i.test(signalText);
     }
@@ -279,24 +285,30 @@ export async function collectHatchSignals(
 export async function collectPdmSignals(
   context: RepositoryScanContext,
   workflows: readonly AnyWorkflowDocument[] = [],
+  relativeDir = ".",
 ): Promise<RepositorySignals["pdm"]> {
+  const signalFiles = await loadExistingTextFiles(context, pdmConfigFileNames, relativeDir);
+  const lockPath = context.resolve(relativeDir, "pdm.lock");
+  const configPath = context.resolve(relativeDir, "pdm.toml");
+  const evidenceWorkflows = relativeDir === "." ? workflows : [];
   let usesPdm =
-    (await context.pathExists(context.resolve("pdm.lock"))) ||
-    (await context.pathExists(context.resolve("pdm.toml"))) ||
-    workflows.some((workflow) =>
+    ((await context.pathExists(lockPath)) &&
+      (await pythonConfigInsideRepository(context, lockPath, relativeDir))) ||
+    ((await context.pathExists(configPath)) &&
+      (await pythonConfigInsideRepository(context, configPath, relativeDir))) ||
+    evidenceWorkflows.some((workflow) =>
       collectCommandEntries(workflow).some((entry) =>
         textRunsTool(entry.text, "pdm", ["install", "sync", "lock", "add", "run", "update"]),
       ),
     );
   let usesUv = false;
 
-  const signalFiles = await loadExistingTextFiles(context, pdmConfigFileNames);
   for (const { fileName, text: signalText } of signalFiles) {
     if (fileName === "pdm.toml") {
       usesUv ||= /^\s*use_uv\s*=\s*true\s*(?:#.*)?$/im.test(signalText.split(/^\s*\[/m)[0] ?? "");
     }
   }
-  usesUv ||= workflows.some((workflow) =>
+  usesUv ||= evidenceWorkflows.some((workflow) =>
     collectCommandEntries(workflow).some((entry) =>
       toolInvocations(entry.text).some((words) =>
         /^pdm config (?:--local )?use_uv true$/.test(words.join(" ")),

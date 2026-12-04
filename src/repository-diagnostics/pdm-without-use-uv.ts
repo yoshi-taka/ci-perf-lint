@@ -2,6 +2,11 @@ import type { AnalysisWarning, Diagnostic, RuleMeta, SourceLocation } from "../t
 import type { RepositorySignals } from "../repository-signals-types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
+import path from "node:path";
+import {
+  collectPdmSignals,
+  pythonConfigInsideRepository,
+} from "../repository-tooling-signals-python.ts";
 
 const meta = {
   id: "pdm-without-use-uv",
@@ -28,46 +33,74 @@ function pdmConfigLocation(text: string): { line: number; column: number } | und
 export async function collectPdmWithoutUseUvDiagnostics(
   repoRoot: string,
   repository: RepositorySignals,
-  _warnings?: AnalysisWarning[],
+  warnings?: AnalysisWarning[],
   scanContext?: RepositoryScanContext,
 ): Promise<Diagnostic[]> {
-  if (!repository.pdm.usesPdm || repository.pdm.usesUv) {
-    return [];
-  }
-
-  const context = scanContext ?? new RepositoryScanContext(repoRoot, _warnings ?? []);
-  let location: SourceLocation | undefined;
-
-  for (const fileName of pdmConfigFileNames) {
-    const configPath = context.resolve(fileName);
-    if (!(await context.pathExists(configPath))) {
+  const context = scanContext ?? new RepositoryScanContext(repoRoot, warnings ?? []);
+  const diagnostics: Diagnostic[] = [];
+  for (const directory of await context.pythonProjectDirectories()) {
+    const localConfigPath = context.resolve(directory, "pdm.toml");
+    if (
+      (await context.pathExists(localConfigPath)) &&
+      !(await pythonConfigInsideRepository(context, localConfigPath, directory))
+    ) {
+      continue; // Unknown effective config; local writes would follow this link.
+    }
+    // Workflow cwd/config resolution remains unchanged for root, not inherited.
+    const signals =
+      directory === "." ? repository.pdm : await collectPdmSignals(context, [], directory);
+    if (!signals.usesPdm || signals.usesUv) {
       continue;
     }
-    const configText = await context.readTextFileOrWarn(configPath);
-    if (!configText) {
-      continue;
+    let location: SourceLocation | undefined;
+
+    for (const fileName of pdmConfigFileNames) {
+      const relativePath = path.posix.join(directory, fileName);
+      const configPath = context.resolve(relativePath);
+      if (!(await context.pathExists(configPath))) {
+        continue;
+      }
+      if (!(await pythonConfigInsideRepository(context, configPath, directory))) {
+        continue;
+      }
+      const configText = await context.readTextFileOrWarn(configPath);
+      if (!configText) {
+        continue;
+      }
+
+      const found = pdmConfigLocation(configText);
+      if (found) {
+        location = { path: relativePath, line: found.line, column: found.column };
+        break;
+      }
     }
 
-    const found = pdmConfigLocation(configText);
-    if (found) {
-      location = { path: fileName, line: found.line, column: found.column };
-      break;
-    }
+    location ??= {
+      path: path.posix.join(
+        directory,
+        (await context.pathExists(context.resolve(directory, "pdm.toml")))
+          ? "pdm.toml"
+          : (await context.pathExists(context.resolve(directory, "pdm.lock")))
+            ? "pdm.lock"
+            : "pyproject.toml",
+      ),
+      line: 1,
+      column: 1,
+    };
+
+    diagnostics.push(
+      buildRepositoryDiagnostic(repository, meta, {
+        location,
+        message: `${directory === "." ? "Repository" : `Project "${directory}"`} uses PDM without "use_uv = true" configured.`,
+        why: "PDM can use uv for dependency resolution and installation through its use_uv configuration. This speeds up lock operations and package installation. PDM's build backend alone does not imply use of the PDM package manager.",
+        suggestion:
+          'Install uv and run "pdm config --local use_uv true", which writes use_uv = true to pdm.toml.',
+        measurementHint: "Compare pdm lock and install times before and after enabling use_uv.",
+        aiHandoff: `Review project "${directory}" at ${location.path}. Confirm this project actually uses PDM for lock/install work, not only pdm-backend builds. Check PDM >=2.19 and uv availability, PEP 582 layout, editable VCS requirements, source filters, resolution exclusions and lock/update strategies before changing the experimental backend. If compatible, run "pdm config --local use_uv true" from this project's own directory to update its pdm.toml, not pyproject.toml or global/root/sibling config. Check shared/symlinked config ownership before writing. Preserve intentional backend choices and compare equivalent lock/install/test results. Verify workflow cwd separately; local evidence alone does not prove CI waste.`,
+        score: 46,
+      }),
+    );
   }
-
-  location ??= { path: "pyproject.toml", line: 1, column: 1 };
-
-  return [
-    buildRepositoryDiagnostic(repository, meta, {
-      location,
-      message: 'Repository uses PDM without "use_uv = true" configured.',
-      why: "PDM can use uv for dependency resolution and installation through its use_uv configuration. This speeds up lock operations and package installation. PDM's build backend alone does not imply use of the PDM package manager.",
-      suggestion:
-        'Install uv and run "pdm config --local use_uv true", which writes use_uv = true to pdm.toml.',
-      measurementHint: "Compare pdm lock and install times before and after enabling use_uv.",
-      aiHandoff:
-        'Review PDM uv-backend compatibility, install uv, and run "pdm config --local use_uv true" to enable the backend in pdm.toml.',
-      score: 46,
-    }),
-  ];
+  (warnings ?? context.warnings).push(...context.pythonWorkspaceWarnings);
+  return diagnostics;
 }

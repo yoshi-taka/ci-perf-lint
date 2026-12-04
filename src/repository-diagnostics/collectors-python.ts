@@ -183,7 +183,6 @@ export const pythonDiagnosticCollectors = [
   },
   {
     id: "hatch-without-uv-installer",
-    gate: gateKeys.pythonHeavy,
     collect: ({ repoRoot, repository, warnings, scanContext }) =>
       collectHatchWithoutUvInstallerDiagnostics(repoRoot, repository, warnings, scanContext),
   },
@@ -195,7 +194,6 @@ export const pythonDiagnosticCollectors = [
   },
   {
     id: "pdm-without-use-uv",
-    gate: gateKeys.pythonHeavy,
     collect: ({ repoRoot, repository, warnings, scanContext }) =>
       collectPdmWithoutUseUvDiagnostics(repoRoot, repository, warnings, scanContext),
   },
