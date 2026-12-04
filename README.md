@@ -110,6 +110,12 @@ bunx ci-perf-lint --mode exploratory
 
 By default, the report shows the top five rule groups. Use `--top N` to change the limit, or `--findings-only` for the full, ungrouped list. With `--findings-only`, an explicit `--top N` limits individual findings instead.
 
+Repeated package findings with the same rule and suggested action share one
+summary, showing the affected package count and up to five representative
+locations. Different fixes remain separate groups. Use `--show-all-locations`
+to expand the paths, or `--findings-only` for every individual diagnostic.
+JSON retains the full finding list.
+
 Strict mode is the default; exploratory mode includes broader suggestions.
 
 Static analysis identifies opportunities, not guaranteed savings. Review changes and measure their effect.

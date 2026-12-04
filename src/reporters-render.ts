@@ -179,7 +179,25 @@ function renderDocsLink(docsPath: string, options?: RenderOptions): string {
   return maybeColor(ansi.link, raw, options ?? {});
 }
 
+function affectedPackageCount(finding: AggregatedFinding): number {
+  if (finding.scope !== "repository") {
+    return 0;
+  }
+  const paths = finding.locations.map((location) => locationPattern.exec(location)?.[1]);
+  if (!paths.every((filePath) => filePath && /(?:^|\/)package\.json$/.test(filePath))) {
+    return 0;
+  }
+  return new Set(paths).size;
+}
+
+const packageDetailsHint =
+  "Use --findings-only for individual findings or --show-all-locations for every affected path.";
+
 function renderAggregatedContext(finding: AggregatedFinding): string {
+  const packageCount = affectedPackageCount(finding);
+  if (packageCount >= 2) {
+    return `${finding.ruleId} affects ${packageCount} packages; apply one consistent fix pattern where appropriate.`;
+  }
   if (
     finding.ruleId === "prefer-explicit-import-extensions" &&
     finding.scope === "repository" &&
@@ -270,6 +288,12 @@ function renderText(report: ReportData, options: RenderOptions = {}): string {
         `   ${maybeColor(ansi.dim, "Rule docs:", options)} ${renderDocsLink(finding.docsPath, options)}`,
       ].join("\n"),
     );
+    if (affectedPackageCount(finding) >= 2) {
+      lines.push(
+        `   ${maybeColor(ansi.dim, "Affected locations:", options)} ${renderBacktickedListWithRemainder(finding.locations, affectedLocationLimit(options), options)}`,
+      );
+      lines.push(`   ${maybeColor(ansi.dim, packageDetailsHint, options)}`);
+    }
   });
   const availabilityNote = renderTopAvailabilityNote(report, options);
   if (availabilityNote) {
@@ -379,6 +403,9 @@ function renderMarkdown(report: ReportData, options: RenderOptions = {}): string
     lines.push(`- Context: ${renderAggregatedContext(finding)}`);
     lines.push(`- Suggested action: ${finding.suggestion}`);
     lines.push(`- Measurement hint: ${finding.measurementHint}`);
+    if (affectedPackageCount(finding) >= 2) {
+      lines.push(`- ${packageDetailsHint}`);
+    }
     lines.push("");
   });
 
@@ -552,6 +579,9 @@ function renderHandoff(report: ReportData, options: RenderOptions): string {
       lines.push(
         `   ${maybeColor(ansi.dim, "Verify:", options)} ${highlightMessage(finding.measurementHint, options)}`,
       );
+      if (affectedPackageCount(finding) >= 2) {
+        lines.push(`   ${maybeColor(ansi.dim, packageDetailsHint, options)}`);
+      }
     });
   }
 
