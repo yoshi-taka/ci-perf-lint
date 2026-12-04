@@ -7,10 +7,13 @@ import {
   versionSpecIsBelow,
 } from "../repository-dependency-versions.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
-import { lineColumnForIndex } from "../rules/shared/command-patterns.ts";
+import { packageJsonMemberLocation } from "../package-json-locations.ts";
 import { shellNonDisplayInvocations } from "../rules/shared/shell-invocations.ts";
 import { toolInvocations } from "../rules/shared/tool-command-evidence.ts";
-import { textRunsEslintWithoutConcurrency } from "../rules/shared/eslint-concurrency.ts";
+import {
+  textRunsEslintWithoutConcurrency,
+  textSelectsLegacyEslintConfig,
+} from "../rules/shared/eslint-concurrency.ts";
 
 const meta = {
   id: "prefer-eslint-concurrency",
@@ -19,19 +22,10 @@ const meta = {
   docsPath: "docs/rules/prefer-eslint-concurrency.md",
 } satisfies RuleMeta;
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-}
-
-function findKeyLocation(text: string, key: string): { line: number; column: number } {
-  const match = new RegExp(`"${escapeRegex(key)}"\\s*:`).exec(text);
-  return lineColumnForIndex(text, match?.index ?? 0);
 }
 
 function normalizeRelativePath(repoRoot: string, filePath: string): string {
@@ -55,11 +49,27 @@ export async function collectPreferEslintConcurrencyDiagnostics(
     const belowConcurrency = versionSpecIsBelow(eslintVersionSpec, [9, 34, 0]);
     const packageJsonText = packageJsonEntry.text ?? "";
     const relativePath = normalizeRelativePath(repoRoot, packageJsonEntry.path);
+    const scripts = asRecord(packageJsonEntry.value?.scripts);
+    // Upgrading within ESLint 9 does not make concurrency available in legacy mode.
+    if (
+      Object.values(scripts ?? {}).some(
+        (command) => typeof command === "string" && textSelectsLegacyEslintConfig(command),
+      )
+    ) {
+      continue;
+    }
 
     if (versionSpecIsBelow(eslintVersionSpec, [9, 0, 0]) === false && belowConcurrency === true) {
       diagnostics.push(
         buildRepositoryDiagnostic(repository, meta, {
-          location: { path: relativePath, ...findKeyLocation(packageJsonText, "eslint") },
+          location: {
+            path: relativePath,
+            ...packageJsonMemberLocation(
+              packageJsonText,
+              ["devDependencies", "dependencies", "optionalDependencies"],
+              "eslint",
+            ),
+          },
           severity: "warning",
           message: `${relativePath} pins eslint ${eslintVersionSpec}, below the release that added multithread linting.`,
           why: "ESLint v9.34.0 added multithread linting and the --concurrency CLI flag. On large projects with multiple CPU cores, ESLint reports a speedup of roughly 1.30x to 3.01x once files are linted across worker threads, and the driver also spent years fixing config-loader caching regressions. Staying on an older ESLint leaves CI lint jobs single-threaded and slower.",
@@ -78,7 +88,6 @@ export async function collectPreferEslintConcurrencyDiagnostics(
       continue;
     }
 
-    const scripts = asRecord(packageJsonEntry.value?.scripts);
     if (!scripts) {
       continue;
     }
@@ -109,7 +118,7 @@ export async function collectPreferEslintConcurrencyDiagnostics(
     const quotedScripts = offendingScripts.map((scriptName) => `"${scriptName}"`);
     const location: SourceLocation = {
       path: relativePath,
-      ...findKeyLocation(packageJsonText, offendingScripts[0]!),
+      ...packageJsonMemberLocation(packageJsonText, ["scripts"], offendingScripts[0]!),
     };
 
     diagnostics.push(
@@ -118,8 +127,8 @@ export async function collectPreferEslintConcurrencyDiagnostics(
         severity: "warning",
         message:
           offendingScripts.length === 1
-            ? `package.json script ${quotedScripts[0]} runs ESLint without multithread linting.`
-            : `package.json scripts run ESLint without multithread linting: ${quotedScripts.join(", ")}.`,
+            ? `${relativePath} script ${quotedScripts[0]} runs ESLint without multithread linting.`
+            : `${relativePath} scripts run ESLint without multithread linting: ${quotedScripts.join(", ")}.`,
         why: "ESLint 9.34 and later can lint files across worker threads with --concurrency. The flag is opt-in and defaults to off, so lint scripts that do not pass it stay single-threaded and take longer on multi-core CI runners.",
         suggestion:
           "Pass --concurrency=auto to the ESLint invocation in the affected package scripts, or set a fixed thread count that matches the CI runner cores.",

@@ -4,6 +4,7 @@ import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { WorkflowDocument } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { workflowUsesLintTool } from "./shared/workflow-analysis.ts";
+import { effectiveStepEnvironment } from "./shared/workflow-env.ts";
 import {
   eslintVersionSupportsConcurrency,
   textRunsEslintWithoutConcurrency,
@@ -34,6 +35,11 @@ export const preferEslintConcurrencyRule = {
     const offendingSteps: { node: Node | undefined }[] = [];
     for (const job of workflow.jobs) {
       for (const step of job.steps) {
+        if (
+          String(effectiveStepEnvironment(workflow, job, step).ESLINT_USE_FLAT_CONFIG) === "false"
+        ) {
+          continue;
+        }
         const text = step.run ?? "";
         if (textRunsEslintWithoutConcurrency(text)) {
           offendingSteps.push({ node: step.runNode ?? step.node });

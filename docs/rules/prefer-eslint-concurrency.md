@@ -22,6 +22,8 @@ Package diagnostics cover the root and declared npm/Yarn/Bun/pnpm workspaces,
 excluding fixtures, generated output and excluded packages. Each manifest must
 declare its own ESLint dependency: root-hoisted tooling is not inferred for a
 child without a declaration. Version information is never merged across siblings.
+Peer-only declarations describe consumer compatibility and are not treated as
+the package's installed ESLint version.
 
 The shared root lockfile is parsed once per scan. npm uses the selected workspace
 declaration and nearest matching `node_modules` entry; pnpm uses its exact importer;
@@ -43,6 +45,11 @@ explicitly select `eslint@...` are skipped rather than borrowing the manifest's
 version. Explicit `--concurrency` settings, including `off`, remain unchanged.
 Workflow diagnostics retain the existing root-only version evidence and
 `suggestion` severity; workspace-aware workflow cwd resolution is not implemented.
+
+Packages whose scripts explicitly select `ESLINT_USE_FLAT_CONFIG=false` are
+skipped, including upgrade advice: `--concurrency` is not registered in legacy
+eslintrc mode. Direct workflow commands with that assignment, or effective
+workflow/job/step environment values selecting it, are also skipped.
 
 ## Suggested action
 

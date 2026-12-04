@@ -67,7 +67,11 @@ export async function effectiveDependencyVersionSpec(
   if (!packageJson) {
     return undefined;
   }
-  const declared = packageJsonDependencyVersionSpec(packageJson, packageName);
+  // Peer ranges describe consumer compatibility, not this package's tooling.
+  const declared = packageJsonDependencyVersionSpec(
+    { ...packageJson, peerDependencies: undefined },
+    packageName,
+  );
   if (!declared) {
     return undefined;
   }

@@ -62,6 +62,101 @@ test("child-only ESLint dependency without scripts passes the linting gate", asy
   expect(findings[0]?.message).toContain("9.20.0");
 });
 
+test.each(["9.20.0", "9.40.0"])(
+  "peer-only packages do not inherit root ESLint %s",
+  async (version) => {
+    const findings = await analyze({
+      "package.json": manifest(version, "eslint . --concurrency=auto", {
+        workspaces: ["packages/*"],
+      }),
+      "packages/plugin/package.json": JSON.stringify({
+        peerDependencies: { eslint: ">=9" },
+        scripts: { lint: "eslint ." },
+      }),
+      "package-lock.json": JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          "": { devDependencies: { eslint: version } },
+          "packages/plugin": { peerDependencies: { eslint: ">=9" } },
+          "node_modules/eslint": { version },
+        },
+      }),
+    });
+    expect(findings.every((finding) => finding.location.path === "package.json")).toBe(true);
+  },
+);
+
+test.each([
+  "ESLINT_USE_FLAT_CONFIG=false eslint .",
+  'env ESLINT_USE_FLAT_CONFIG="false" eslint .',
+  "cross-env ESLINT_USE_FLAT_CONFIG=false eslint .",
+  "export ESLINT_USE_FLAT_CONFIG=false; eslint .",
+])("legacy config script is not a concurrency candidate: %s", async (command) => {
+  for (const version of ["9.20.0", "9.40.0"]) {
+    expect(await analyze({ "package.json": manifest(version, command) })).toHaveLength(0);
+  }
+});
+
+test.each(["scripts", "overrides", "resolutions"])(
+  "dependency locations ignore earlier %s keys",
+  async (section) => {
+    const text = JSON.stringify(
+      {
+        [section]: { eslint: "earlier" },
+        devDependencies: { eslint: "9.20.0" },
+      },
+      null,
+      2,
+    );
+    const findings = await analyze({ "package.json": text });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.location.line).toBe(
+      text.split("\n").findIndex((line) => line.includes('"eslint": "9.20.0"')) + 1,
+    );
+  },
+);
+
+test("script locations ignore earlier dependency keys and include the manifest path", async () => {
+  const text = JSON.stringify(
+    {
+      devDependencies: { eslint: "9.40.0" },
+      scripts: { eslint: "eslint ." },
+    },
+    null,
+    2,
+  );
+  const findings = await analyze({
+    "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+    "packages/app/package.json": text,
+  });
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.message).toContain("packages/app/package.json");
+  expect(findings[0]?.location.line).toBe(
+    text.split("\n").findIndex((line) => line.includes('"eslint": "eslint ."')) + 1,
+  );
+});
+
+test.each(["workflow", "job", "step", "command"])(
+  "workflow legacy configuration at %s scope suppresses concurrency advice",
+  async (scope) => {
+    const findings = await analyze({
+      "package.json": manifest("9.40.0", "eslint . --concurrency=auto"),
+      ".github/workflows/lint.yml": `name: lint
+on: push
+${scope === "workflow" ? "env:\n  ESLINT_USE_FLAT_CONFIG: 'false'" : ""}
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+${scope === "job" ? "    env:\n      ESLINT_USE_FLAT_CONFIG: 'false'" : ""}
+    steps:
+      - run: ${scope === "command" ? "ESLINT_USE_FLAT_CONFIG=false " : ""}npx eslint .
+${scope === "step" ? "        env:\n          ESLINT_USE_FLAT_CONFIG: 'false'" : ""}
+`,
+    });
+    expect(findings).toHaveLength(0);
+  },
+);
+
 test.each([
   { spec: "<9.34.0 >=9.0.0", finding: true },
   { spec: "<9.34.0 >=8.0.0", finding: false },
