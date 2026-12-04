@@ -239,7 +239,17 @@ function renderNoFindingsSummary(report: ReportData, options?: RenderOptions): s
     options?.colors
       ? `If you want advisory suggestions too, rerun with ${withColor(ansi.code, "--mode exploratory")}.`
       : "If you want advisory suggestions too, rerun with --mode exploratory.",
+    ...compatibilityNote(report),
   ];
+}
+
+function compatibilityNote(report: ReportData): string[] {
+  const count = report.compatibilityFindings?.length ?? 0;
+  return count
+    ? [
+        `Recognized ${count} compatibility-test target(s), excluded from upgrade warnings. Use --findings-only or --format json for details.`,
+      ]
+    : [];
 }
 
 function renderFindingText(finding: Diagnostic, index?: number, options?: RenderOptions): string {
@@ -314,14 +324,16 @@ function renderText(report: ReportData, options: RenderOptions = {}): string {
     lines.push("");
     lines.push(...abstentionLines);
   }
+  lines.push(...compatibilityNote(report));
 
   return lines.join("\n");
 }
 
 function findingsOnlyList(report: ReportData, options: RenderOptions): Diagnostic[] {
+  const findings = [...report.findings, ...(report.compatibilityFindings ?? [])];
   return options.topCountExplicit && typeof options.topCount === "number"
-    ? report.findings.slice(0, options.topCount)
-    : report.findings;
+    ? findings.slice(0, options.topCount)
+    : findings;
 }
 
 function renderFindingsOnlyText(report: ReportData, options?: RenderOptions): string {
@@ -429,6 +441,7 @@ function renderMarkdown(report: ReportData, options: RenderOptions = {}): string
   } else {
     report.aiHandoff.forEach((item) => lines.push(`- ${item}`));
   }
+  lines.push(...compatibilityNote(report));
 
   return lines.join("\n");
 }
@@ -494,6 +507,7 @@ function renderHandoff(report: ReportData, options: RenderOptions): string {
   if (availabilityNote) {
     lines.push(maybeColor(ansi.dim, availabilityNote, options));
   }
+  lines.push(...compatibilityNote(report));
   lines.push("");
   lines.push(maybeColor(ansi.bold, "Before editing:", options));
 
@@ -658,6 +672,11 @@ function sanitizeReportForJson(report: ReportData): ReportData {
     ...report,
     topFindings: report.topFindings.map(stripDiagnosticSource),
     findings: report.findings.map(stripDiagnosticSource),
+    ...(report.compatibilityFindings
+      ? {
+          compatibilityFindings: report.compatibilityFindings.map(stripDiagnosticSource),
+        }
+      : {}),
     workflows: report.workflows.map(stripWorkflowSummarySources),
   };
 }

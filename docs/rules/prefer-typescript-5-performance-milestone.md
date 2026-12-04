@@ -50,7 +50,7 @@ The rule requires:
 - JavaScript tooling evidence (including a TypeScript/Vitest declaration in a
   selected workspace); a heavy workflow is no longer required
 
-The diagnostic is a `warning`, including for repository-only package evidence.
+The ordinary upgrade diagnostic is a `warning`, including for repository-only package evidence.
 It does not establish that the compiler runs in CI or that an upgrade is safe.
 Other TypeScript rules and workflow version evidence are unchanged.
 
@@ -68,9 +68,59 @@ compatibility test. Root/sibling declarations, the package's own peer-only
 declarations, unresolved dependencies, unsupported ranges and missing metadata
 cannot establish that constraint. Unions are supported only when every branch
 is understood; admitting even one target patch prevents the blocking conclusion.
-Yarn/Bun peer metadata, transitive consumers, nested lockfiles and CI version
-matrix intent are not analyzed. Ordinary conditional advice remains when
-evidence is unavailable.
+Yarn/Bun peer metadata, transitive consumers and nested lockfiles are not
+analyzed. Ordinary conditional advice remains when evidence is unavailable.
+
+### Explicit compatibility matrices
+
+A narrow GitHub Actions pattern identifies an older TypeScript version as a
+compatibility-test target rather than an ordinary upgrade opportunity:
+
+```yaml
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/app
+    strategy:
+      matrix:
+        typescript: ['5.8.3', '5.9.3']
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install --no-save --ignore-scripts typescript@${{ matrix.typescript }}
+      - run: npm run typecheck
+```
+
+Here, `packages/app/package.json` must declare its own TypeScript version
+matching one tested version, and its `typecheck` script must visibly invoke
+`tsc` for compilation, for example `tsc --noEmit`, without lifecycle hooks.
+This describes audited command text; the linter never executes the compiler.
+
+The same job must install and check at least two distinct exact versions in the
+**same** manifest's directory. A sibling's tests, an unused version axis, a
+printed command or a directory called `compat` is not enough. The installation
+must consume the matrix value, precede the compiler script, and use npm
+`--no-save --ignore-scripts`. Unknown intervening commands/actions invalidate
+the tracked installation. Step, job and workflow working-directory defaults are
+honored.
+
+Supported matrices are literal scalar axes or include-only literal rows, capped
+at 64 rows, on known hosted Ubuntu/macOS runners using default POSIX, bash or sh
+shells. Conditional jobs/steps, mixed include/axes, exclusions, dynamic matrices,
+containers, reusable workflows, custom checkout paths/refs/repositories, local
+`.npmrc` files and environment overrides other than `CI` remain unknown.
+Other package managers and indirect/chained scripts are not traced.
+
+Recognized targets do not produce an upgrade warning or affect the CLI's finding
+exit status. They are retained separately in JSON `compatibilityFindings`, with
+the workflow, job and tested versions. `--findings-only` includes those details
+after actionable findings, even in strict mode; normal output shows their count
+without adding them to the fix list. Explicit reasoned suppressions also apply
+to these retained details.
+
+This is evidence of compatibility-test intent, not proof that CI ran or passed.
+No broader compatibility intent is inferred when the command flow is unknown.
 
 ## When to ignore it
 

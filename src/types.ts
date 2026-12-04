@@ -39,6 +39,14 @@ export interface Diagnostic {
   aiHandoff: string;
   score: number;
   repair?: RepairOp;
+  compatibilityTest?: CompatibilityTestEvidence;
+}
+
+export interface CompatibilityTestEvidence {
+  tool: "typescript";
+  workflow: string;
+  job: string;
+  versions: string[];
 }
 
 export interface AggregatedFinding {
@@ -172,6 +180,7 @@ export interface ReportData {
   topAggregatedFindings: AggregatedFinding[];
   findings: Diagnostic[];
   workflows: WorkflowSummary[];
+  compatibilityFindings?: Diagnostic[];
   fixFirst: string[];
   aiHandoff: string[];
   analysisWarnings: AnalysisWarning[];

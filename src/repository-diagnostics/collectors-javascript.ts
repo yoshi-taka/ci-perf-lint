@@ -298,8 +298,8 @@ export const javascriptDiagnosticCollectors = [
   {
     id: "prefer-typescript-5-performance-milestone",
     gate: gateKeys.javascriptTooling,
-    collect: ({ repoRoot, repository, warnings, scanContext }) =>
-      collectTypeScriptMilestoneDiagnostics(repoRoot, repository, warnings, scanContext),
+    collect: ({ repoRoot, repository, warnings, scanContext, workflows }) =>
+      collectTypeScriptMilestoneDiagnostics(repoRoot, repository, warnings, scanContext, workflows),
   },
   {
     id: "prefer-typescript-7-native-compiler",

@@ -116,6 +116,10 @@ locations. Different fixes remain separate groups. Use `--show-all-locations`
 to expand the paths, or `--findings-only` for every individual diagnostic.
 JSON retains the full finding list.
 
+Recognized TypeScript compatibility-test targets are not upgrade warnings.
+JSON retains them in `compatibilityFindings`; `--findings-only` includes them
+after actionable findings. Those targets alone do not fail the CLI.
+
 ### Reasoned suppressions
 
 For intentional compatibility pins or other accepted exceptions, the root

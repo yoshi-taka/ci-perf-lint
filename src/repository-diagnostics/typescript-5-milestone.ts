@@ -8,6 +8,8 @@ import {
 } from "../repository-dependency-versions.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import { collectPeerUpgradeBlockers } from "../repository-peer-constraints.ts";
+import { collectTypeScriptCompatibilityTests } from "../typescript-compatibility-matrix.ts";
+import type { WorkflowDocument } from "../workflow.ts";
 
 const meta = {
   id: "prefer-typescript-5-performance-milestone",
@@ -56,9 +58,11 @@ export async function collectTypeScriptMilestoneDiagnostics(
   repository: RepositorySignals,
   warnings?: AnalysisWarning[],
   scanContext?: RepositoryScanContext,
+  workflows: readonly WorkflowDocument[] = [],
 ): Promise<Diagnostic[]> {
   const context = scanContext ?? new RepositoryScanContext(repoRoot, warnings ?? []);
   const diagnostics: Diagnostic[] = [];
+  const compatibilityTests = await collectTypeScriptCompatibilityTests(workflows, context);
   for (const manifestPath of await context.workspacePackageJsonPaths()) {
     const packageJsonEntry = await context.loadPackageJson(manifestPath);
     const packageJsonText = packageJsonEntry.text ?? "";
@@ -84,6 +88,28 @@ export async function collectTypeScriptMilestoneDiagnostics(
     if (!nextMinor) {
       continue;
     }
+    const relativePath =
+      path.relative(repoRoot, packageJsonEntry.path).replace(/\\/g, "/") || "package.json";
+    const compatibilityTest = compatibilityTests
+      .get(relativePath)
+      ?.find((evidence) => evidence.versions.includes(versionSpec));
+    if (compatibilityTest) {
+      const diagnostic = buildRepositoryDiagnostic(repository, meta, {
+        location: { path: relativePath, ...findTypeScriptDependencyLocation(packageJsonText) },
+        severity: "suggestion",
+        message: `${relativePath} retains TypeScript ${versionSpec} as a compatibility-test target in ${compatibilityTest.workflow} job "${compatibilityTest.job}" (tested versions: ${compatibilityTest.versions.join(", ")}).`,
+        why: "This job explicitly installs multiple TypeScript versions in this package and then runs its compiler script. Updating the older test target would change the compatibility coverage, not merely improve tooling speed.",
+        suggestion:
+          "Preserve the existing compatibility-test targets. Change the version matrix only when the project's supported TypeScript versions change.",
+        measurementHint:
+          "Confirm every declared version still reaches the package's compiler check; benchmark production tooling separately from compatibility targets.",
+        aiHandoff: `Review ${relativePath} and ${compatibilityTest.workflow} job "${compatibilityTest.job}". Preserve TypeScript compatibility coverage for ${compatibilityTest.versions.join(", ")}; do not replace an older test target solely for performance.`,
+        score: 0,
+      });
+      diagnostic.compatibilityTest = compatibilityTest;
+      diagnostics.push(diagnostic);
+      continue;
+    }
     const blockers = await collectPeerUpgradeBlockers(
       context,
       manifestPath,
@@ -96,9 +122,6 @@ export async function collectTypeScriptMilestoneDiagnostics(
         ({ dependency, version, range }) => `${dependency}@${version} (peer typescript ${range})`,
       )
       .join(", ");
-    const relativePath =
-      path.relative(repoRoot, packageJsonEntry.path).replace(/\\/g, "/") || "package.json";
-
     const location = findTypeScriptDependencyLocation(packageJsonText);
 
     diagnostics.push(

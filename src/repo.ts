@@ -449,11 +449,15 @@ async function lintRepo(scanned: ScannedRepo): Promise<ReportData> {
         ),
   ]);
 
-  const allFindings = await applyReasonedSuppressions(
+  const retainedFindings = await applyReasonedSuppressions(
     scanContext,
     [...wfFindings, ...repoDiagnostics],
     analysisWarnings,
   );
+  const compatibilityFindings = retainedFindings
+    .filter((finding) => finding.compatibilityTest !== undefined)
+    .sort((left, right) => findingSorter().compare(left, right));
+  const allFindings = retainedFindings.filter((finding) => finding.compatibilityTest === undefined);
   timer.mark("evaluate-rules-and-diagnostics");
 
   registerAllRuleMetaForRemediation(allRules);
@@ -659,6 +663,7 @@ async function lintRepo(scanned: ScannedRepo): Promise<ReportData> {
     topAggregatedFindings,
     findings,
     workflows,
+    ...(compatibilityFindings.length ? { compatibilityFindings } : {}),
     fixFirst,
     aiHandoff,
     analysisWarnings: uniqueAnalysisWarnings,
@@ -712,6 +717,14 @@ function prefixWorkspaceDiagnostic(
       path: prefixedPath(finding.location.path, repoRoot, prefix),
     },
     source: finding.source ? prefixedSource(finding.source, repoRoot, prefix) : undefined,
+    ...(finding.compatibilityTest
+      ? {
+          compatibilityTest: {
+            ...finding.compatibilityTest,
+            workflow: prefixedPath(finding.compatibilityTest.workflow, repoRoot, prefix),
+          },
+        }
+      : {}),
   };
 }
 
@@ -758,6 +771,13 @@ function mergeWorkspaceReports(
   const findings = prefixedReports
     .flatMap(({ report, repoRoot, prefix }) =>
       report.findings.map((finding) => prefixWorkspaceDiagnostic(finding, repoRoot, prefix)),
+    )
+    .sort(compareFindings);
+  const compatibilityFindings = prefixedReports
+    .flatMap(({ report, repoRoot, prefix }) =>
+      (report.compatibilityFindings ?? []).map((finding) =>
+        prefixWorkspaceDiagnostic(finding, repoRoot, prefix),
+      ),
     )
     .sort(compareFindings);
 
@@ -830,6 +850,7 @@ function mergeWorkspaceReports(
     topAggregatedFindings,
     findings,
     workflows,
+    ...(compatibilityFindings.length ? { compatibilityFindings } : {}),
     fixFirst: uniqueStrings(topAggregatedFindings.map((finding) => finding.suggestion)).slice(
       0,
       topCount,
