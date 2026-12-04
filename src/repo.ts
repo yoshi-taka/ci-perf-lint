@@ -71,6 +71,7 @@ import {
 } from "./refiner-pipeline.ts";
 import { applySeverityPromotion } from "./severity-promotion.ts";
 import { findingIncludedInScope } from "./repo-finding-utils.ts";
+import { applyReasonedSuppressions } from "./repository-suppressions.ts";
 
 type ParsedWorkflowDocument = AnyWorkflowDocument;
 
@@ -335,7 +336,6 @@ async function lintRepo(scanned: ScannedRepo): Promise<ReportData> {
     await scanContext.workspacePackageJsonPaths();
     analysisWarnings.push(...scanContext.workspaceDiscoveryWarnings);
   }
-  const allFindings: Diagnostic[] = [];
   const ruleFindingCounts = new Map<string, number>();
   const repositoryScopeWorkflowRuleIds = new Set([
     "prefer-oxlint-over-eslint",
@@ -449,7 +449,11 @@ async function lintRepo(scanned: ScannedRepo): Promise<ReportData> {
         ),
   ]);
 
-  allFindings.push(...wfFindings, ...repoDiagnostics);
+  const allFindings = await applyReasonedSuppressions(
+    scanContext,
+    [...wfFindings, ...repoDiagnostics],
+    analysisWarnings,
+  );
   timer.mark("evaluate-rules-and-diagnostics");
 
   registerAllRuleMetaForRemediation(allRules);

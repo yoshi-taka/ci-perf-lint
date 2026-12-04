@@ -7,6 +7,7 @@ import {
   versionSpecIsBelow,
 } from "../repository-dependency-versions.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
+import { collectPeerUpgradeBlockers } from "../repository-peer-constraints.ts";
 
 const meta = {
   id: "prefer-typescript-5-performance-milestone",
@@ -83,6 +84,18 @@ export async function collectTypeScriptMilestoneDiagnostics(
     if (!nextMinor) {
       continue;
     }
+    const blockers = await collectPeerUpgradeBlockers(
+      context,
+      manifestPath,
+      "typescript",
+      versionSpec,
+      [5, nextMinor],
+    );
+    const blockedBy = blockers
+      .map(
+        ({ dependency, version, range }) => `${dependency}@${version} (peer typescript ${range})`,
+      )
+      .join(", ");
     const relativePath =
       path.relative(repoRoot, packageJsonEntry.path).replace(/\\/g, "/") || "package.json";
 
@@ -95,12 +108,16 @@ export async function collectTypeScriptMilestoneDiagnostics(
           line: location.line,
           column: location.column,
         },
-        message: `${relativePath === "package.json" ? "Repository" : relativePath} is on TypeScript ${versionSpec}, below the 5.${nextMinor} speed milestone.`,
-        why: milestoneWhy(versionSpec, nextMinor),
-        suggestion: milestoneSuggestion(versionSpec, nextMinor),
+        message: `${relativePath === "package.json" ? "Repository" : relativePath} is on TypeScript ${versionSpec}, below the 5.${nextMinor} speed milestone.${blockers.length ? " Updating TypeScript alone conflicts with resolved dependency peers." : ""}`,
+        why: `${milestoneWhy(versionSpec, nextMinor)}${blockers.length ? ` The selected package's resolved dependencies exclude the entire 5.${nextMinor}.x line: ${blockedBy}.` : ""}`,
+        suggestion: blockers.length
+          ? `Do not upgrade TypeScript alone. Review a coordinated update of ${blockedBy} before moving to TypeScript 5.${nextMinor}.x; retain the current pin if it is required for compatibility testing.`
+          : milestoneSuggestion(versionSpec, nextMinor),
         measurementHint:
           "Compare type-check, transpile, and editor-facing build times before and after upgrading TypeScript to the next milestone release.",
-        aiHandoff: `Review ${relativePath}'s TypeScript dependency, not another workspace's. If compatibility allows, upgrade TypeScript from ${versionSpec} to at least 5.${nextMinor}.x${nextMinor === 9 ? "" : " as the next speed milestone, while keeping 5.9.x as the longer-term target"}. Preserve compiler options and published declaration compatibility; verify the same files and diagnostics with the repository's approved checker.`,
+        aiHandoff: blockers.length
+          ? `Review ${relativePath}: ${blockedBy} excludes TypeScript 5.${nextMinor}.x. Do not upgrade TypeScript alone or widen peer ranges without evidence. Check whether this is an intentional compatibility test; preserve its target if so. Otherwise coordinate dependency upgrades and verify with the repository's approved checker.`
+          : `Review ${relativePath}'s TypeScript dependency, not another workspace's. If compatibility allows, upgrade TypeScript from ${versionSpec} to at least 5.${nextMinor}.x${nextMinor === 9 ? "" : " as the next speed milestone, while keeping 5.9.x as the longer-term target"}. Preserve compiler options and published declaration compatibility; verify the same files and diagnostics with the repository's approved checker.`,
         score: nextMinor === 9 ? 50 : 47,
       }),
     );

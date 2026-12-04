@@ -54,6 +54,24 @@ The diagnostic is a `warning`, including for repository-only package evidence.
 It does not establish that the compiler runs in CI or that an upgrade is safe.
 Other TypeScript rules and workflow version evidence are unchanged.
 
+### Dependency peer constraints
+
+For npm lockfile v2/v3 and pnpm lockfile v9, the rule checks TypeScript peer
+ranges on the selected package's direct, lock-resolved dependencies. If a
+supported range admits the current exact TypeScript version but excludes the
+**entire** recommended minor line, the warning recommends a coordinated
+dependency update instead of upgrading TypeScript alone. The diagnostic names
+the dependency, resolved version and peer range.
+
+This establishes a compatibility constraint, not that the package is a
+compatibility test. Root/sibling declarations, the package's own peer-only
+declarations, unresolved dependencies, unsupported ranges and missing metadata
+cannot establish that constraint. Unions are supported only when every branch
+is understood; admitting even one target patch prevents the blocking conclusion.
+Yarn/Bun peer metadata, transitive consumers, nested lockfiles and CI version
+matrix intent are not analyzed. Ordinary conditional advice remains when
+evidence is unavailable.
+
 ## When to ignore it
 
 Ignore this finding when:
@@ -61,6 +79,9 @@ Ignore this finding when:
 - the repo is pinned to an older TypeScript for compatibility reasons
 - upgrade validation cost is currently higher than the expected runtime gain
 - the visible workflow job is not meaningfully affected by TypeScript compiler or API performance
+
+For an intentional compatibility pin, add a reasoned exact-path suppression to
+the root `package.json`; see [reasoned suppressions](../../README.md#reasoned-suppressions).
 
 ## Suggested verification
 

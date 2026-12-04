@@ -238,3 +238,79 @@ export function versionSpecIsBelow(spec: string, milestone: Version): boolean | 
   }
   return order === 0 && bounds.upperExclusive ? true : undefined;
 }
+
+function peerRangeBounds(spec: string): VersionBounds[] | undefined {
+  const ranges = spec.split("||").map((part) => {
+    const range = part.trim();
+    if (range === "*") {
+      return {
+        lower: [0, 0, 0] as Version,
+        lowerExclusive: false,
+        upperExclusive: false,
+        exact: false,
+      };
+    }
+    // Semver's partial > / <= comparators advance to the next minor/major.
+    // Normalize here without changing the older milestone resolver's policy.
+    const normalized = range
+      .split(/\s+/)
+      .map((token) => {
+        const match = comparatorPattern.exec(token);
+        if (!match || match[4] !== undefined || ![">", "<="].includes(match[1]!)) {
+          return token;
+        }
+        const major = Number(match[2]);
+        const minor = match[3] === undefined ? undefined : Number(match[3]);
+        const next = minor === undefined ? `${major + 1}.0.0` : `${major}.${minor + 1}.0`;
+        return `${match[1] === ">" ? ">=" : "<"}${next}`;
+      })
+      .join(" ");
+    return versionBounds(normalized) ?? comparatorBounds(`${normalized} >=0.0.0`);
+  });
+  return ranges.every((range): range is VersionBounds => range !== undefined) ? ranges : undefined;
+}
+
+function boundsContain(bounds: VersionBounds, version: Version): boolean {
+  const lowerOrder = compare(version, bounds.lower);
+  const upperOrder = bounds.upper ? compare(version, bounds.upper) : undefined;
+  return (
+    (bounds.exact
+      ? lowerOrder === 0
+      : lowerOrder > 0 || (lowerOrder === 0 && !bounds.lowerExclusive)) &&
+    (upperOrder === undefined || upperOrder < 0 || (upperOrder === 0 && !bounds.upperExclusive))
+  );
+}
+
+export function versionRangeAllowsVersion(spec: string, version: string): boolean | undefined {
+  if (!/^\d+\.\d+\.\d+(?:\+[\w.-]+)?$/.test(version)) {
+    return undefined;
+  }
+  const ranges = peerRangeBounds(spec);
+  const parts = version.split("+")[0]!.split(".").map(Number) as [number, number, number];
+  return ranges?.some((range) => boundsContain(range, parts));
+}
+
+/** A peer range must admit the current release and exclude the entire target minor. */
+export function peerRangeBlocksMinor(
+  spec: string,
+  current: string,
+  target: readonly [number, number],
+): boolean | undefined {
+  const ranges = peerRangeBounds(spec);
+  if (!ranges || versionRangeAllowsVersion(spec, current) !== true) {
+    return undefined;
+  }
+  const lower: Version = [target[0], target[1], 0];
+  const upper: Version = [target[0], target[1] + 1, 0];
+  return ranges.every((range) => {
+    if (range.exact) {
+      return compare(range.lower, lower) < 0 || compare(range.lower, upper) >= 0;
+    }
+    return (
+      compare(range.lower, upper) >= 0 ||
+      (range.upper !== undefined &&
+        (compare(range.upper, lower) < 0 ||
+          (compare(range.upper, lower) === 0 && range.upperExclusive)))
+    );
+  });
+}
