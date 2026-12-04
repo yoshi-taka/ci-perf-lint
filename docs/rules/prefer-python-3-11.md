@@ -35,7 +35,30 @@ Compare Python job wall-clock time, import/startup time, and test duration befor
 
 Workflow steps and job matrices are read from the GitHub Actions document. Repository version declarations are collected into a `python.versionOccurrences` signal from `.python-version`, `runtime.txt`, `tox.ini`, `pyproject.toml`, and `setup.cfg`. Version specifiers are parsed as lower/upper bounds; a declaration is flagged when it forces an effective version below 3.11.
 
+Repository diagnostics inspect root plus explicitly declared uv workspace members
+(`tool.uv.workspace.members`, respecting `exclude`). Each project is evaluated
+independently, with at most one finding per project. Root/parent/sibling pins are
+not inherited. A root-only or child-only pin needs no Python-heavy workflow.
+This is local configuration evidence, not proof of the runtime used by CI.
+Workflow working-directory resolution and uv's workspace-wide Python constraint
+intersection are not inferred.
+
+Discovery uses a bounded static TOML subset: literal member/exclusion arrays and
+`project.requires-python`. Multiline descriptions and comments cannot supply
+declarations. Unsupported inline uv tables, malformed targeted metadata and
+unsupported exclusions retain only root and emit analysis warnings. Unsupported
+positive patterns are skipped. Members require a static project name and must
+not set `tool.uv.managed = false`. External member/member-config links, virtualenvs and
+broad-scan fixture/generated/vendor noise are excluded. Explicit path prefixes
+retain the existing workspace discovery policy.
+
+Version files accept one literal Python/CPython version request; multiple requests,
+PyPy and unknown formats remain unclassified. Modern minimum support floors such
+as `>=3.9` remain unflagged. Do not change supported versions merely to remove a
+finding.
+
 ## Sources
 
 - https://docs.python.org/3/whatsnew/3.11.html
 - https://devguide.python.org/versions/
+- https://docs.astral.sh/uv/concepts/projects/workspaces/

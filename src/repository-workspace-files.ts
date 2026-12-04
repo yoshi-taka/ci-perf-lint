@@ -39,14 +39,20 @@ export async function workspaceManifestFiles(
   positive: WorkspacePattern[],
   negative: WorkspacePattern[],
   warn: (source: string, message: string) => void,
+  options: {
+    manifestName?: "package.json" | "pyproject.toml";
+    ignoredDirectories?: ReadonlySet<string>;
+  } = {},
 ): Promise<string[]> {
+  const manifestName = options.manifestName ?? "package.json";
+  const ignored = new Set([...alwaysIgnoredDirectories, ...(options.ignoredDirectories ?? [])]);
   const realRoot = await realpath(context.repoRoot);
   const candidates = new Set<string>();
   let directories = 0;
   const roots = [...new Set(positive.map((pattern) => pattern.root))].sort();
   for (const root of roots) {
     // Reject dependency/metadata roots even when explicitly named.
-    if (root.split("/").some((part) => alwaysIgnoredDirectories.has(part))) {
+    if (root.split("/").some((part) => ignored.has(part))) {
       continue;
     }
     const stack = [{ directory: root, ancestors: new Set<string>() }];
@@ -68,7 +74,7 @@ export async function workspaceManifestFiles(
         continue;
       }
       if (++directories > MAX_DIRECTORIES) {
-        warn("package.json", "Workspace discovery incomplete: directory traversal limit reached.");
+        warn(manifestName, "Workspace discovery incomplete: directory traversal limit reached.");
         return [...candidates];
       }
       const nextAncestors = new Set([...ancestors, resolved]);
@@ -84,9 +90,9 @@ export async function workspaceManifestFiles(
       const entries = await context.readDirectoryEntries(context.resolve(directory));
       for (const entry of entries) {
         const file = path.posix.join(directory, entry.name);
-        if (entry.name === "package.json" && (entry.isFile() || entry.isSymbolicLink())) {
+        if (entry.name === manifestName && (entry.isFile() || entry.isSymbolicLink())) {
           if (
-            file !== "package.json" &&
+            file !== manifestName &&
             positive.some((pattern) => workspacePatternMatches(pattern, directory))
           ) {
             candidates.add(file);
@@ -95,7 +101,7 @@ export async function workspaceManifestFiles(
         }
         if (
           !descend ||
-          alwaysIgnoredDirectories.has(entry.name) ||
+          ignored.has(entry.name) ||
           (root === "." && broadIgnoredDirectories.has(entry.name))
         ) {
           continue;

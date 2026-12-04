@@ -8,6 +8,7 @@ import path from "node:path";
 import { dependencySectionsOf } from "./repository-package-helpers.ts";
 import { hasBun } from "./bun.ts";
 import { discoverWorkspacePackageJsonPaths } from "./repository-workspaces.ts";
+import { discoverPythonProjectDirectories } from "./repository-python-workspaces.ts";
 import type { AnalysisWarning } from "./types.ts";
 import type { ParsedMakefile } from "./rules/shared/makefile-parser.ts";
 
@@ -112,6 +113,8 @@ export class LruMap<K, V> extends Map<K, V> {
 }
 
 export class RepositoryScanContext {
+  #pythonProjectDirectories: Promise<readonly string[]> | undefined;
+  readonly pythonWorkspaceWarnings: AnalysisWarning[] = [];
   readonly repoRoot: string;
   readonly warnings: AnalysisWarning[];
   readonly #packageJsonLoads = new LruMap<string, Promise<PackageJsonEntry>>(64);
@@ -600,6 +603,14 @@ export class RepositoryScanContext {
     return this.#workspaceDiscoveryWarnings;
   }
 
+  pythonProjectDirectories(): Promise<readonly string[]> {
+    this.#pythonProjectDirectories ??= discoverPythonProjectDirectories(
+      this,
+      this.pythonWorkspaceWarnings,
+    );
+    return this.#pythonProjectDirectories;
+  }
+
   async loadPackageJson(relativePath = "package.json"): Promise<PackageJsonEntry> {
     const packageJsonPath = path.isAbsolute(relativePath)
       ? relativePath
@@ -681,6 +692,8 @@ export class RepositoryScanContext {
   }
 
   clearCaches(): void {
+    this.#pythonProjectDirectories = undefined;
+    this.pythonWorkspaceWarnings.length = 0;
     clearShared(this);
     this.#packageJsonLoads.clear();
     this.#dependencyIndexLoads.clear();

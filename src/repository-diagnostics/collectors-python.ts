@@ -207,7 +207,6 @@ export const pythonDiagnosticCollectors = [
   },
   {
     id: "prefer-python-3-11",
-    gate: gateKeys.pythonHeavy,
     collect: ({ repoRoot, repository, warnings, scanContext }) =>
       collectPythonVersion311Diagnostics(repoRoot, repository, warnings, scanContext),
   },
