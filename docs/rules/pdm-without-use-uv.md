@@ -1,69 +1,79 @@
 # pdm-without-use-uv
 
-PDM workflow and backend-configuration signals use executed invocations rather than labels, comments or printed examples. A displayed `pdm config --local use_uv true` cannot exempt actual PDM work. Structured configuration and independent repository advice are retained.
+PDM can delegate resolution and installation to uv. This rule identifies local
+PDM configuration or supported CI commands without an enabled uv backend, for
+compatibility review—not automatic replacement of an intentional backend choice.
 
 ## What it flags
 
-Flags repositories and CI jobs that use PDM without `use_uv = true` configured.
+- Repository advice requires checked-in `pdm.lock` or `pdm.toml` in root or a
+  declared uv workspace member. `[tool.pdm]` / `pdm-backend` alone is build
+  metadata, not manager usage. Workflow-only child usage no longer invents a
+  root configuration finding.
+- GitHub Actions advice examines literal `pdm install`, `sync`, `lock`, `update`,
+  `add` and `run` commands. Configuration-only, build/publish-only, help, version
+  and dry-run commands do not by themselves trigger a workflow warning.
+- A disabled `PDM_USE_UV` environment is reported as an explicit disable, not a
+  missing `use_uv` setting.
 
-PDM can delegate dependency resolution and installation to uv by setting one config flag. This speeds up `pdm lock`, `pdm install`, and `pdm sync` operations with no workflow changes.
+## Suggested action
 
-## Why it matters
+First confirm that the identified command actually performs relevant dependency
+work. If compatible, install uv and run `pdm config --local use_uv true` from the
+owning project's directory. This writes the root key in its **pdm.toml**, not
+`[tool.pdm]` in pyproject.toml. An overriding `PDM_USE_UV=false` must be reviewed
+separately; adding the file setting cannot override that environment.
 
-PDM's default backend uses pip's resolver and installer, which can be slower than uv equivalents. Setting `use_uv = true` transparently swaps in uv for both resolution and installation, accelerating the most expensive parts of PDM's workflow.
+Preserve intentional disables, compatibility tests and shared/symlinked config
+ownership. Check PDM >=2.19, uv availability, PEP 582, editable VCS dependencies,
+source filters, resolution exclusions and lock/update strategies before changing
+the experimental backend. Do not edit root/sibling projects just to clear a
+child's warning.
 
-## Current heuristic
+## Verification
 
-The rule looks for:
+Compare equivalent lock/install/test results and total job time before and after
+the change. A checked-in file or backend setting alone does not establish wasted
+CI work or measured savings.
 
-- actual PDM package-manager evidence: `pdm.lock`, `pdm.toml`, or PDM install/lock/run commands in CI
-- absence of `use_uv = true` in the PDM config
-- (workflow rule only) a CI job that runs `pdm` commands
+## What the scanner does
 
-The rule intentionally skips:
+For supported GitHub Actions commands:
 
-- repositories that already have `use_uv = true` configured
-- jobs that do not run pdm commands
-- repositories without visible PDM usage
-- projects that only use `pdm-backend` / `[tool.pdm]` build metadata while uv manages dependencies
+1. Resolve literal cwd: step `working-directory`, then job defaults, then workflow
+   defaults. Map a single same-repository checkout path back into the analyzed tree.
+2. Find the nearest owning `pyproject.toml` inside that repository. A child
+   manifest stops ancestor project-config lookup. If no ancestor manifest exists,
+   require local PDM config/lock evidence for the cwd fallback.
+3. Read that owner's `pdm.toml` root `use_uv` using a bounded static TOML subset.
+   Absent local settings use the visible same-job global setting or the normal
+   clean-CI default, not another project's config.
+4. Apply workflow/job/step env precedence and supported literal command-local
+   assignments/exports. Explicit `PDM_USE_UV` wins over local/global file state.
+5. Track exact `pdm config [--local] use_uv true|false` commands in order within
+   one job. Local writes affect only that owner; global writes are shadowed by
+   explicit local config. Conditional writes remain unknown. Nothing propagates
+   from other jobs/workflows or from later commands to earlier work.
 
-Install uv, then run `pdm config --local use_uv true`. This writes `use_uv = true` to the root of `pdm.toml`; putting that key in `[tool.pdm]` in `pyproject.toml` does not configure the PDM resolver. Visible CI commands enabling `use_uv` are also recognized.
+The rule emits at most one workflow warning per job, at its first supported
+disabled-backend work step. It retains direct commands, simple Python module/uv
+wrappers and visible substitutions without cross-subshell mutations. Printed
+examples and labels do not establish execution or configuration.
 
-Repository advice also inspects root plus declared uv workspace members,
-respecting exclusions and managed status. A member needs its own `pdm.lock` or
-`pdm.toml`: `pdm-backend` / `[tool.pdm]` metadata alone is not package-manager
-evidence. Its own `pdm.toml` root controls the local exemption; parent/sibling
-files and repository-wide workflow commands do not exempt that member.
-Empty local `pdm.toml` still establishes configuration presence. External member
-config/lockfile links are skipped; an external `pdm.toml` leaves that project
-unclassified rather than advising a write through the link.
+Dynamic cwd/env/project selectors, shell `cd`/control flow, unsupported shells,
+foreign/multiple checkouts, custom/global project/config selectors, legacy
+`.pdm.toml`, linked paths and detected invalid/unsupported static config stay unclassified;
+they do not fall back to root flags. Persisted `GITHUB_ENV` writes to PDM settings
+make later job state unknown. Arbitrary scripts, actions, matrix rows and user
+configuration are not executed or generally interpreted. The analyzed tree is
+assumed to represent the same-repository checkout; different checkout refs are
+not fetched to resolve configuration.
 
-Run the local config command from the affected project's directory, not the
-workspace root. Verify PDM >=2.19 and uv availability. Before enabling the
-experimental backend, check PEP 582, editable VCS dependencies, source filters,
-resolution exclusions and lock/update strategies. Compare equivalent
-lock/install/test results and preserve intentional backend choices.
-
-The existing text heuristic is retained, not a full TOML/config inheritance
-model. Root/workflow behavior is unchanged; workflow cwd, flags and global/user
-config resolution are outside this member extension. A checked-in lock/config
-file may be unused; local evidence alone does not establish slow CI work.
-
-## When to ignore it
-
-Ignore this finding when:
-
-- the project relies on pip-specific behavior that uv's resolver does not support
-- the team has intentionally kept the pip backend for consistency
-- the `use_uv` experimental flag causes issues with specific workflows
-
-## Suggested verification
-
-- Run `pdm lock` and `pdm install` with and without `use_uv = true`
-- Compare lock-resolution and installation wall-clock time
-- Verify that the resulting lockfile and installed packages are equivalent
+Repository advice remains a separate checked-in configuration heuristic,
+respecting existing uv workspace exclusions/managed status and external-link
+policy. Runtime-only enablement does not rewrite that configuration advice.
 
 ## Sources
 
 - https://pdm-project.org/en/latest/usage/uv/
-- https://docs.astral.sh/uv/guides/integration/
+- https://pdm-project.org/en/latest/reference/configuration/

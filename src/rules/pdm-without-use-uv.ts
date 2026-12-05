@@ -2,7 +2,7 @@ import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
-import { textRunsTool } from "./shared/tool-command-evidence.ts";
+import { collectPdmWorkflowCandidates } from "./shared/pdm-workflow-context.ts";
 
 const meta = {
   id: "pdm-without-use-uv",
@@ -11,40 +11,25 @@ const meta = {
   docsPath: "docs/rules/pdm-without-use-uv.md",
 } satisfies RuleMeta;
 
-function stepRunsPdm(stepText: string): boolean {
-  return textRunsTool(stepText, "pdm");
-}
-
-function jobRunsPdm(steps: { run?: string; name?: string }[]): boolean {
-  return steps.some((step) => stepRunsPdm(step.run ?? ""));
-}
-
 export const pdmWithoutUseUvRule = {
   meta,
-  check(workflow: WorkflowDocument, context: RuleContext) {
-    if (!context.repository.pdm.usesPdm || context.repository.pdm.usesUv) {
+  async check(workflow: WorkflowDocument, context: RuleContext) {
+    if (!context.scanContext) {
       return [];
     }
-
     const findings: Diagnostic[] = [];
-    for (const job of workflow.jobs) {
-      if (!jobRunsPdm(job.steps)) {
-        continue;
-      }
-
-      const pdmStep = job.steps.find((step) => stepRunsPdm(step.run ?? ""));
-      if (!pdmStep) {
-        continue;
-      }
-
+    for (const { job, step, directory, explicitlyDisabled } of await collectPdmWorkflowCandidates(
+      workflow,
+      context.scanContext,
+    )) {
       findings.push(
-        buildDiagnostic(workflow, meta, pdmStep.runNode ?? pdmStep.node, {
-          message: `Job "${job.id}" runs pdm commands without "use_uv = true" configured.`,
+        buildDiagnostic(workflow, meta, step.runNode ?? step.node, {
+          message: `Job "${job.id}" runs PDM in project "${directory}" ${explicitlyDisabled ? "with PDM_USE_UV explicitly disabling uv" : "without an enabled local uv backend"}.`,
           why: "PDM can use uv for dependency resolution and installation through its use_uv configuration, speeding up lock operations and package installation.",
           suggestion:
-            'Install uv and run "pdm config --local use_uv true", which writes use_uv = true to pdm.toml.',
+            "Review the effective PDM backend. If compatible, install uv and enable it in the owning project's pdm.toml or CI environment; preserve intentional disables.",
           measurementHint: "Compare pdm lock and install times before and after enabling use_uv.",
-          aiHandoff: `Review ${workflow.relativePath} job "${job.id}" and PDM uv-backend compatibility, then install uv and run "pdm config --local use_uv true" to enable the backend in pdm.toml.`,
+          aiHandoff: `Review ${workflow.relativePath} job "${job.id}", project "${directory}" and its effective PDM_USE_UV environment before changing the backend. Preserve intentional disables and compatibility tests. Check PDM >=2.19, uv availability, PEP 582 layout, editable VCS requirements, source filters, resolution exclusions and lock/update strategies. If compatible, run "pdm config --local use_uv true" from the owning project or adjust the actual overriding environment; do not edit root/sibling config or remove an intentional environment override just to clear this warning. Compare equivalent lock/install/test results; local configuration alone does not prove CI waste.`,
           score: 46,
         }),
       );

@@ -115,13 +115,17 @@ function strings(parts: Token[]): string[] | undefined {
   return result.length <= 512 ? result : undefined;
 }
 
-export function readPythonProjectMetadata(text: string):
+export function readPythonProjectMetadata(
+  text: string,
+  readPdmConfig = false,
+):
   | {
       members: string[];
       exclude: string[];
       managed: boolean;
       projectName?: string;
       requiresPython?: { value: string; line: number };
+      pdmUseUv?: boolean;
     }
   | undefined {
   if (Buffer.byteLength(text) > 262_144) {
@@ -160,6 +164,9 @@ export function readPythonProjectMetadata(text: string):
         return undefined;
       }
       if (input[i] && input[i]!.text !== "\n") {
+        return undefined;
+      }
+      if (readPdmConfig && (name === "use_uv" || name.startsWith("use_uv\0"))) {
         return undefined;
       }
       if (array && (name === "tool\0uv\0workspace" || name.startsWith("tool\0uv\0workspace\0"))) {
@@ -228,6 +235,14 @@ export function readPythonProjectMetadata(text: string):
       }
       seen.add(full);
       result.managed = value[0]!.text === "true";
+    } else if (readPdmConfig && full.startsWith("use_uv\0")) {
+      return undefined;
+    } else if (readPdmConfig && full === "use_uv") {
+      if (seen.has(full) || value.length !== 1 || !["true", "false"].includes(value[0]!.text)) {
+        return undefined;
+      }
+      seen.add(full);
+      result.pdmUseUv = value[0]!.text === "true";
     } else if (full === "project\0name") {
       if (seen.has(full) || value.length !== 1 || !value[0]!.value) {
         return undefined;

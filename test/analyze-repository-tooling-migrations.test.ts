@@ -305,7 +305,13 @@ describe("migrations: python and platform tooling", () => {
 
     expect(report.workflowCount).toBe(1);
     expect(hits.some((message) => message.includes('Job "test"'))).toBe(true);
-    expect(hits).toHaveLength(2);
+    expect(hits).toHaveLength(1);
+    expect(
+      report.findings.some(
+        (candidate) =>
+          candidate.ruleId === "pdm-without-use-uv" && candidate.scope === "repository",
+      ),
+    ).toBe(false);
   });
 
   test("skips when pdm has use_uv configured", async () => {

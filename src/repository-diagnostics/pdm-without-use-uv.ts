@@ -46,9 +46,9 @@ export async function collectPdmWithoutUseUvDiagnostics(
     ) {
       continue; // Unknown effective config; local writes would follow this link.
     }
-    // Workflow cwd/config resolution remains unchanged for root, not inherited.
-    const signals =
-      directory === "." ? repository.pdm : await collectPdmSignals(context, [], directory);
+    // Repository advice needs checked-in manager evidence, not workflow-only
+    // usage that may belong to an undeclared child or a foreign checkout.
+    const signals = await collectPdmSignals(context, [], directory);
     if (!signals.usesPdm || signals.usesUv) {
       continue;
     }
