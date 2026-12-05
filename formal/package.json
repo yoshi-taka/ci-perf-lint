@@ -22,7 +22,8 @@
     "verify:workspace-milestones": "bun workspace-milestones.ts",
     "verify:oxlint-workspaces": "bun oxlint-workspaces.ts",
     "verify:python-workspaces": "bun python-workspaces.ts",
-    "verify:python-installer-workspaces": "bun python-installer-workspaces.ts"
+    "verify:python-installer-workspaces": "bun python-installer-workspaces.ts",
+    "verify:ruff-workspaces": "bun ruff-workspaces.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

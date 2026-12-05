@@ -149,13 +149,11 @@ export const pythonDiagnosticCollectors = [
   },
   {
     id: "prefer-ruff-format-over-black",
-    gate: gateKeys.pythonHeavy,
     collect: ({ repoRoot, repository, warnings, scanContext }) =>
       collectPreferRuffFormatOverBlackDiagnostics(repoRoot, repository, warnings, scanContext),
   },
   {
     id: "prefer-ruff-import-sorting-over-isort",
-    gate: gateKeys.pythonHeavy,
     collect: ({ repoRoot, repository, warnings, scanContext }) =>
       collectPreferRuffImportSortingOverIsortDiagnostics(
         repoRoot,
