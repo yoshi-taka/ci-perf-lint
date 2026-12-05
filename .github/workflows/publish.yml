@@ -116,3 +116,25 @@ jobs:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
           prerelease: false
+
+  docs:
+    name: Advance docs-main
+    needs: publish
+    if: github.event_name == 'push' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: docs-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Advance docs branch to the released commit
+        env:
+          DOCS_COMMIT: ${{ github.sha }}
+        # Never force: stale reruns must not roll the docs branch back.
+        run: git push origin "${DOCS_COMMIT}:refs/heads/docs-main"

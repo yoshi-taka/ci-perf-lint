@@ -120,6 +120,7 @@ git push origin v<version>
 | 8 | Check version | `ci-perf-lint` を `npm view` で確認 | 公開済みならスキップ |
 | 9 | Publish | ルートで `npm publish --access public` | 未公開の場合のみ |
 | 10 | GitHub Release | `softprops/action-gh-release` で Release 作成 | prerelease tag の場合は skip |
+| 11 | Docs branch | publish job 成功後、同じ tag commit へ `docs-main` を進める | stable tag のみ。Cloudflare Workers Builds がビルド・配信 |
 
 ### 注意
 
@@ -127,6 +128,8 @@ git push origin v<version>
 - CI が作成する GitHub Release の初期本文は自動生成（commit 履歴ベース）。公開許可後、上記の確認済みリリースノートで置き換える。
 - 同梱物は `dist/`, `README.md`, `LICENSE`（`package.json` の `files` フィールドによる）。
 - 依存を変更したら必ず `bun install` で `bun.lock` を更新し、`package.json` と同じ commit に含めること。片方だけ push すると CI / publish の frozen install が失敗する（pre-push の `lockfile-sync` で検出）。
+- `docs-main` は force-push しない。古い tag の再実行は巻き戻しではなく失敗させる。
+- docs job の成功はブランチ更新まで。Cloudflare Workers Builds の配信成功と対象 commit を別途確認する。
 
 ---
 
@@ -154,6 +157,7 @@ tag push との差分:
 | Verify (lint+test+build+smoke) | なし | **あり** |
 | version bump | 手動（事前に commit） | `bump_version=true` で自動実行 |
 | GitHub Release 作成 | あり（stable のみ） | なし |
+| 本番 docs 更新 | stable tag のみ | なし |
 
 ### version bump の挙動
 
@@ -172,5 +176,5 @@ tag push との差分:
 
 - **`git push --tags` 禁止**: すべてのローカル tag が送信され、古い version の publish workflow が複数同時に発火する。必ず `git push origin v<特定のversion>` で 1 つずつ push する。
 - **CI 上の Bun version**: `1.4.4` 固定。ローカルと異なる場合は `publish.yml` の `bun-version` を更新すること。
-- **publish → docs deploy**: publish workflow の完了後、別の CI workflow でドキュメントサイト（Astro）が自動デプロイされる。
+- **publish → docs deploy**: stable tag の publish job 成功後、`docs` job がその commit を `docs-main` に非 force push。Cloudflare Workers Builds が静的サイトをビルド・配信する。`main` push・prerelease・手動publishでは更新しない。初期設定・Pages移行は [Docs Site Publishing](docs-site-publishing.md) を参照。
 - **publish 失敗時**: tag workflow は同じ version のまま再実行できる。公開済みならpublishをスキップする。registry の通信・認証エラーは「未公開」とみなさず停止する。dispatch で再実行する場合は意図せず再 bump しないよう入力を確認する。

@@ -66,8 +66,14 @@ home page with HTTP 200.
 
 ## Deploy rules
 
-- Source branch: `main`
-- Deploy only from a green `main`
+- Source branch: `docs-main` (not `main`)
+- After a stable tag release succeeds, the publish workflow advances `docs-main`
+  to that exact released commit. Workers Builds builds and deploys it only when
+  a watched path changed. Releases without site changes keep the existing deployment.
+- Ordinary `main` pushes, prereleases, and `workflow_dispatch` package publishes
+  do not update the production docs.
+- Never force-push `docs-main`: an older release rerun must fail rather than
+  roll the site back. A rerun for the same commit is harmless.
 - Do not deploy from generated output branches
 - Keep package publish and docs deploy logically separate
 
@@ -91,12 +97,61 @@ Recommended order for a release:
 
 ## Current deploy settings
 
-For Cloudflare Pages:
+For Cloudflare Workers Builds (configured in Cloudflare, not `wrangler.toml`):
 
+- Repository: `yoshi-taka/ci-perf-lint`
+- Production branch: `docs-main`
+- Preview builds: disabled
+- Root directory: repository root
 - Build command: `bun run docs:build`
-- Output directory: `site/dist`
-- Bun version: 1.4.4 or newer
-- Dependency installation is unnecessary (`SKIP_DEPENDENCY_INSTALL=1` is retained)
+- Deploy command: `bunx wrangler deploy`
+- Build watch paths (include):
+  - `site/**`
+  - `docs/rules/**`
+  - `docs/docker-cache-mount-persistence.md`
+  - `docs/source-import-audit.md`
+  - `wrangler.toml`
+- Do not watch all files: product-only and internal-docs changes do not require
+  a site build. Do not watch root `package.json` or `bun.lock`, so a version bump
+  alone does not rebuild the site. If the root docs scripts or build environment
+  change without a watched-file change, explicitly trigger a manual build.
+- Build environment: `BUN_VERSION=1.4.4`, `SKIP_DEPENDENCY_INSTALL=1`
+- `SKIP_DEPENDENCY_INSTALL=1` skips automatic project dependency installation;
+  the site builder has no package dependencies. `bunx wrangler deploy` still
+  obtains the deployment CLI separately.
+- Output directory: `site/dist`, declared as static assets in `wrangler.toml`
+- No Worker script, runtime variables, framework adapter, or Cloudflare
+  credentials in GitHub Actions are needed. Actions only advances the Git branch
+  using its checkout credentials (`contents: write`).
+
+The `docs` job succeeding means the branch was advanced, not that Cloudflare
+finished deployment. When watched files changed, check Workers Builds for the
+resulting build and deployed commit. Otherwise, a skipped build is expected.
+Verify the GitHub integration receives the workflow's push during setup;
+if no build appears, investigate delivery before treating the release as deployed.
+
+### One-time Pages migration
+
+These are remote operations; obtain approval before branch pushes or cutover.
+
+1. Choose a stable release commit containing the Workers configuration. Do not
+   bootstrap from an old tag containing `pages_build_output_dir`.
+2. Create `docs-main` at that commit with a non-force push:
+   `git push origin <release-commit>:refs/heads/docs-main`.
+3. Create the `ci-perf-lint-site` Worker, connect Workers Builds, and apply the settings
+   above. Ensure repository rules allow the publish workflow to advance `docs-main`.
+4. Verify the build on `workers.dev`: home, rule pages, CSS/JS, trailing-slash
+   redirects, missing paths returning HTTP 404, robots.txt, and sitemaps. Compare
+   production response headers and preserve any required zone-level settings.
+5. Record the Pages custom-domain and DNS settings. Move
+   `ci-perf-lint.veritycost.com` to the Worker only after verification, then verify
+   the same URLs again. `SITE_URL` stays unchanged.
+6. Disable the old Pages automatic deployments. Keep the Pages project for
+   rollback; do not delete it during cutover.
+
+For urgent docs fixes outside a release, explicitly approve a reviewed descendant
+commit and advance `docs-main` to it without force. This is an exception: the
+site will no longer describe exactly the last stable release.
 
 Run `bun run docs:test` for site-only regression tests. It runs from the site
 workspace with `site/bunfig.toml`, skipping the product test preload, so no `fast-check` or other
