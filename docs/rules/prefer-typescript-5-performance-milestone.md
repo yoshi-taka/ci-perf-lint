@@ -130,9 +130,6 @@ Ignore this finding when:
 - upgrade validation cost is currently higher than the expected runtime gain
 - the visible workflow job is not meaningfully affected by TypeScript compiler or API performance
 
-For an intentional compatibility pin, add a reasoned exact-path suppression to
-the root `package.json`; see [reasoned suppressions](../../README.md#reasoned-suppressions).
-
 ## Suggested verification
 
 - Compare type-check time before and after the upgrade
