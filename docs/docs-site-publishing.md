@@ -120,6 +120,11 @@ For Cloudflare Workers Builds (configured in Cloudflare, not `wrangler.toml`):
   the site builder has no package dependencies. `bunx wrangler deploy` still
   obtains the deployment CLI separately.
 - Output directory: `site/dist`, declared as static assets in `wrangler.toml`
+- `site/public/_headers` is copied into the output. Workers applies
+  `X-Content-Type-Options: nosniff` and
+  `Referrer-Policy: strict-origin-when-cross-origin` to static asset responses,
+  preserving these headers from Pages. The local preview server does not
+  interpret `_headers`; verify response headers on the deployed Worker.
 - No Worker script, runtime variables, framework adapter, or Cloudflare
   credentials in GitHub Actions are needed. Actions only advances the Git branch
   using its checkout credentials (`contents: write`).

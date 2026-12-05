@@ -29,6 +29,16 @@ async function fixture() {
   return { root, rule, output, page, build: () => buildSite({ rootDir: root }) };
 }
 
+test("builds retain Pages-equivalent security headers for Workers static assets", async () => {
+  const f = await fixture();
+  const expected =
+    "/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n";
+  await f.build();
+  expect(await f.page("_headers")).toBe(expected);
+  await f.build();
+  expect(await f.page("_headers")).toBe(expected);
+});
+
 test("fresh builds reflect added, edited, renamed, and deleted rule docs everywhere", async () => {
   const f = await fixture();
   expect((await f.build()).rules).toBe(1);
