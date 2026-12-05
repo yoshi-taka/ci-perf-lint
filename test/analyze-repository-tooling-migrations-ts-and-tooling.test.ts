@@ -345,6 +345,14 @@ describe("migrations: typescript and developer tooling", () => {
       path.join(fixtureRoot, "Cargo.toml"),
       cargoToml ?? ["[workspace]", 'members = ["a", "b"]'].join("\n"),
     );
+    for (const name of ["a", "b"]) {
+      await mkdir(path.join(fixtureRoot, name, "src"), { recursive: true });
+      await writeFile(
+        path.join(fixtureRoot, name, "Cargo.toml"),
+        `[package]\nname="${name}"\nversion="0.1.0"\n[dependencies]\nserde="1"\n`,
+      );
+      await writeFile(path.join(fixtureRoot, name, "src/lib.rs"), "");
+    }
     await writeFile(
       path.join(fixtureRoot, ".github", "workflows", "ci.yml"),
       [

@@ -40,8 +40,10 @@ export async function workspaceManifestFiles(
   negative: WorkspacePattern[],
   warn: (source: string, message: string) => void,
   options: {
-    manifestName?: "package.json" | "pyproject.toml";
+    manifestName?: "package.json" | "pyproject.toml" | "Cargo.toml";
     ignoredDirectories?: ReadonlySet<string>;
+    broadIgnore?: boolean;
+    requireManifest?: boolean;
   } = {},
 ): Promise<string[]> {
   const manifestName = options.manifestName ?? "package.json";
@@ -88,6 +90,15 @@ export async function workspaceManifestFiles(
             pattern.root.startsWith(`${directory}/`)),
       );
       const entries = await context.readDirectoryEntries(context.resolve(directory));
+      if (
+        options.requireManifest &&
+        positive.some((pattern) => workspacePatternMatches(pattern, directory)) &&
+        !entries.some(
+          (entry) => entry.name === manifestName && (entry.isFile() || entry.isSymbolicLink()),
+        )
+      ) {
+        warn(directory, `Workspace discovery incomplete: declared member has no ${manifestName}.`);
+      }
       for (const entry of entries) {
         const file = path.posix.join(directory, entry.name);
         if (entry.name === manifestName && (entry.isFile() || entry.isSymbolicLink())) {
@@ -102,7 +113,7 @@ export async function workspaceManifestFiles(
         if (
           !descend ||
           ignored.has(entry.name) ||
-          (root === "." && broadIgnoredDirectories.has(entry.name))
+          (options.broadIgnore !== false && root === "." && broadIgnoredDirectories.has(entry.name))
         ) {
           continue;
         }

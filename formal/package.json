@@ -26,7 +26,8 @@
     "verify:ruff-workspaces": "bun ruff-workspaces.ts",
     "verify:pdm-workflow-context": "bun pdm-workflow-context.ts",
     "verify:hatch-workflow-context": "bun hatch-workflow-context.ts",
-    "verify:rust-test-projects": "bun rust-test-projects.ts"
+    "verify:rust-test-projects": "bun rust-test-projects.ts",
+    "verify:cargo-workspaces": "bun cargo-workspaces.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

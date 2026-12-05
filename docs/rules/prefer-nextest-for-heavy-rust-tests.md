@@ -36,17 +36,25 @@ Heavy Rust test signals include:
 - a matrix job
 - service containers
 - job names such as `integration`, `e2e`, `slow`, or `full`
-- a Cargo workspace with more than one visible member, or an uncounted workspace
+- a resolved Cargo workspace with more than one member
 
-The workflow rule reads root and explicitly CI-referenced standalone child
-projects, not arbitrary nested crates. Root/sibling file configuration cannot
-exempt an independent child workspace. Later eligible steps are checked even if
+The workflow rule reads root and explicitly CI-referenced Cargo projects, not
+arbitrary nested crates. Declared members and in-workspace local path
+dependencies resolve to their actual workspace root. Literal `package.workspace`
+pointers are checked against membership; excluded packages and nested independent
+workspaces do not inherit unrelated ancestor adoption. Root/sibling file
+configuration cannot exempt an independent child workspace. A member-local
+nextest file does not configure the workspace. Later eligible steps are checked even if
 an earlier test path is small or already adopted; at most one finding per job.
 Literal same-repository checkout paths are mapped into the analyzed tree.
 
 Unknown cwd/manifest selectors, shell directory changes, external config/directory
 links, custom shells, foreign/multiple checkouts, missing explicit manifests,
-and unresolved member-to-workspace relationships remain unclassified.
+and unresolved member-to-workspace relationships remain unclassified. Membership
+supports bounded `*`/`**` globs, literal exclusions, root packages, inherited
+workspace dependency paths and transitive local paths within the workspace.
+Unsupported patterns, missing declared manifests, external links and exceeded
+limits do not produce a partial owner guess.
 Explicit target or runner selection (`--target`, `CARGO_BUILD_TARGET`,
 `CARGO_TARGET_*_RUNNER`) also abstains: this rule does not establish runner
 compatibility. Arbitrary scripts/actions, user/global Cargo config and checkout
@@ -55,11 +63,14 @@ are assumed.
 Visible target/runner writes to `GITHUB_ENV` also leave later steps in that job
 unclassified, without affecting earlier steps or other jobs.
 
-Manifest and adoption signals retain their existing text heuristic, not full
-TOML/Cargo metadata interpretation. Workspace member counts are still literal
-array-entry counts, not glob expansion. Unresolved member ownership is not
-treated as a new independent project. Repository-level advice remains root-only
-and separate from this workflow expansion; cargo-shear collection is unchanged.
+Membership uses a bounded static TOML subset, not full Cargo metadata resolution.
+Adoption retains the existing config-presence/manifest-text heuristic. Workspace
+counts include the root package and discovered members, not just array entries.
+Default package/feature selection and actual test cost are not resolved.
+Unresolved ownership is not treated as a new independent project.
+Repository-level nextest advice remains root-only, requires a resolved root
+workspace, and uses the same member count. Unused-dependency check coverage is
+handled separately by [prefer-cargo-shear-in-ci](prefer-cargo-shear-in-ci.md).
 
 ## When to ignore it
 

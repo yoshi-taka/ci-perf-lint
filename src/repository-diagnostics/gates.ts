@@ -476,7 +476,10 @@ function quickTestJavaScriptFrameworks(
 }
 
 function quickTestRust(context: RepositoryDiagnosticContext): boolean | undefined {
-  if (context.repository.rust.hasCargoToml) {
+  if (
+    context.repository.rust.hasCargoToml ||
+    context.featureIndex.toolPresence.get("hasRustSignal")
+  ) {
     return true;
   }
   return undefined;

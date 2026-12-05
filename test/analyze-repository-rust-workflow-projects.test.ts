@@ -187,7 +187,7 @@ test("runtime target writes stay job-local and cannot exempt an earlier test", a
   expect(hits.some((f) => f.message.includes('Job "later"'))).toBe(false);
 });
 
-test("member workspace ownership remains unclassified rather than borrowing ancestor flags", async () => {
+test("declared member resolves to its actual workspace instead of staying unclassified", async () => {
   const { hits } = await scan(
     { child: job([{ ...testStep, "working-directory": "member" }]) },
     {
@@ -195,7 +195,8 @@ test("member workspace ownership remains unclassified rather than borrowing ance
       "member/Cargo.toml": '[package]\nname="member"\nversion="0.1.0"\n',
     },
   );
-  expect(hits).toEqual([]);
+  expect(hits).toHaveLength(1);
+  expect(hits[0]?.message).toContain('project "."');
 });
 
 test("job nextest installation remains the existing explicit exemption, without leaking jobs", async () => {

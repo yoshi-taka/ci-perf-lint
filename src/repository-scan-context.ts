@@ -2,6 +2,7 @@ import type { Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { readTextFile } from "./read-text-file.ts";
 import { clearShared } from "./repository-diagnostics/source-shared-records.ts";
+import { clearCargoProjectIndex } from "./cargo-projects.ts";
 import { createRgRelativePath } from "./repository-relative-path.ts";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -692,6 +693,7 @@ export class RepositoryScanContext {
   }
 
   clearCaches(): void {
+    clearCargoProjectIndex(this);
     this.#pythonProjectDirectories = undefined;
     this.pythonWorkspaceWarnings.length = 0;
     clearShared(this);

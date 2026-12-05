@@ -461,8 +461,7 @@ export const javascriptDiagnosticCollectors = [
   {
     id: "prefer-nextest-for-heavy-rust-tests",
     gate: gateKeys.rust,
-    collect: ({ repoRoot, repository, warnings }) =>
-      collectPreferNextestForHeavyRustTestsDiagnostics(repoRoot, repository, warnings),
+    collect: (context) => collectPreferNextestForHeavyRustTestsDiagnostics(context),
   },
   {
     id: "prefer-cargo-shear-in-ci",

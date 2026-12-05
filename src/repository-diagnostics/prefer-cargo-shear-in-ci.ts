@@ -1,5 +1,8 @@
+import path from "node:path";
 import type { Diagnostic, RuleMeta } from "../types.ts";
+import { cargoProjectIndex } from "../cargo-projects.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
+import { collectCargoAuditCoverage } from "./cargo-audit-coverage.ts";
 import type { RepositoryDiagnosticContext } from "./collector-types.ts";
 
 const meta = {
@@ -9,96 +12,83 @@ const meta = {
   docsPath: "docs/rules/prefer-cargo-shear-in-ci.md",
 } satisfies RuleMeta;
 
-const CI_COMMAND = /\b(cargo-shear|cargo-machete|cargo\s+shear|cargo\s+machete|cargo\s+udeps)\b/i;
+const CONFIG_FILE_NAMES = [".cargo-shear.toml", ".shear.toml", "shear.toml", ".machete.toml"];
 
-const CARGO_TOML_CONFIG =
-  /\b(?:metadata\s*\.\s*(?:shear|machete)|\[[^\]]*\b(?:shear|machete)\b[^\]]*\])\b/i;
-
-const CONFIG_FILE_NAMES = [
-  ".cargo-shear.toml",
-  ".shear.toml",
-  "shear.toml",
-  ".machete.toml",
-] as const;
-
-function declaresDependencies(cargoToml: string): boolean {
-  let inDependenciesSection = false;
-  for (const rawLine of cargoToml.split("\n")) {
-    const trimmed = rawLine.trim();
-    const header = trimmed.match(/^\[([^\]]+)\]$/);
-    if (header) {
-      const section = header[1]!.toLowerCase();
-      if (/^dependencies\./.test(section)) {
-        return true;
-      }
-      inDependenciesSection = section.includes("dependencies");
-      continue;
-    }
-    if (
-      inDependenciesSection &&
-      trimmed.length > 0 &&
-      !trimmed.startsWith("#") &&
-      trimmed.includes("=")
-    ) {
-      return true;
+async function hasConfigFile(context: RepositoryDiagnosticContext, directory: string) {
+  const index = cargoProjectIndex(context.scanContext);
+  for (const name of CONFIG_FILE_NAMES) {
+    const relative = path.posix.join(directory, name);
+    if (await context.scanContext.pathExists(context.scanContext.resolve(relative))) {
+      return (await index.owned(relative)) ? true : undefined;
     }
   }
   return false;
 }
 
-async function hasConfigFile(context: RepositoryDiagnosticContext): Promise<boolean> {
-  const checks = await Promise.all(
-    CONFIG_FILE_NAMES.map((fileName) =>
-      context.scanContext.pathExists(context.scanContext.resolve(fileName)),
-    ),
-  );
-  return checks.some(Boolean);
-}
-
 export async function collectPreferCargoShearInCiDiagnostics(
   context: RepositoryDiagnosticContext,
 ): Promise<Diagnostic[]> {
-  const { repository, workflows } = context;
-  if (!repository.rust.hasCargoToml) {
-    return [];
+  const coverage = await collectCargoAuditCoverage(context);
+  const findings: Diagnostic[] = [];
+  for (const workspace of coverage.workspaces) {
+    const directory = workspace.directory;
+    const configured = await hasConfigFile(context, directory);
+    if (
+      coverage.uncertain(directory) ||
+      configured !== false ||
+      workspace.metadata.workspaceAuditConfig
+    ) {
+      continue;
+    }
+    const uncovered = new Set<string>();
+    if (
+      Object.keys(workspace.metadata.workspaceDependencies).length &&
+      !coverage.covered(directory, directory)
+    ) {
+      uncovered.add(directory);
+    }
+    let unknown = false;
+    for (const member of workspace.packages) {
+      if (
+        !member.metadata.hasDependencies ||
+        member.metadata.packageAuditConfig ||
+        coverage.covered(directory, member.directory)
+      ) {
+        continue;
+      }
+      const configuredMember =
+        member.directory === directory ? false : await hasConfigFile(context, member.directory);
+      if (configuredMember === undefined) {
+        unknown = true;
+        break;
+      }
+      if (!configuredMember) {
+        uncovered.add(member.directory);
+      }
+    }
+    if (unknown || !uncovered.size) {
+      continue;
+    }
+    findings.push(
+      buildRepositoryDiagnostic(context.repository, meta, {
+        location: { path: path.posix.join(directory, "Cargo.toml"), line: 1, column: 1 },
+        message: `Rust project "${directory}" has dependency declarations without a visible covering unused-dependency check (cargo-shear or cargo-machete) in CI.`,
+        why: "Unused dependencies can add compilation work and build-graph synchronization. A static dependency audit can identify candidates, but declared dependencies alone do not prove waste; generated imports, features and platforms need review.",
+        suggestion: `If compatible, run cargo shear --deny-warnings (or an equivalent cargo-machete check) from project "${directory}". Review false positives and intentional exclusions before removing dependencies.`,
+        measurementHint:
+          "Compare equivalent cargo build/check time, dependency counts and target size after reviewing and removing confirmed-unused dependencies.",
+        aiHandoff: `Review project "${directory}" and uncovered dependency declarations at ${[
+          ...uncovered,
+        ]
+          .sort()
+          .slice(0, 8)
+          .map((dir) => path.posix.join(dir, "Cargo.toml"))
+          .join(
+            ", ",
+          )}${uncovered.size > 8 ? ", ..." : ""}. Check actual CI cwd and checker scope. Workspace metadata applies to members; a member's package ignore does not configure siblings. Preserve macro-generated imports, feature-only dependencies, intentional exclusions and workspace-hack crates. Trial a covering audit with the same workspace/features, review each finding, then build and test. Do not edit unrelated root/sibling projects merely to clear this warning.`,
+        score: 45,
+      }),
+    );
   }
-
-  const workflowSource = workflows.map((workflow) => workflow.source ?? "").join("\n");
-  if (CI_COMMAND.test(workflowSource)) {
-    return [];
-  }
-
-  const cargoToml = await context.scanContext.readTextFileOrWarn(
-    context.scanContext.resolve("Cargo.toml"),
-  );
-  if (cargoToml && CARGO_TOML_CONFIG.test(cargoToml)) {
-    return [];
-  }
-
-  const hasDependencies =
-    declaresDependencies(cargoToml ?? "") ||
-    (repository.rust.hasWorkspace && (repository.rust.workspaceMemberCount ?? 0) > 0);
-  if (!hasDependencies) {
-    return [];
-  }
-
-  if (await hasConfigFile(context)) {
-    return [];
-  }
-
-  return [
-    buildRepositoryDiagnostic(repository, meta, {
-      location: { path: "Cargo.toml", line: 1, column: 1 },
-      message:
-        "Rust project has no visible unused-dependency check (cargo-shear or cargo-machete) in CI.",
-      why: "Cargo compiles every dependency declared in Cargo.toml even when the crate never imports it, and an unused dependency can also create a spurious build-graph synchronization point that blocks later crates. Removing unused dependencies typically cuts a few percent of build time and shrinks the target and cache, and cargo-shear finds them statically with rust-analyzer's parser (no compile needed) including misplaced and unlinked entries. The win is larger in big workspaces or when a heavy dependency is declared but unused.",
-      suggestion:
-        "Add a CI step that runs cargo-shear (or cargo-machete) on the workspace and fails on findings, for example `cargo install cargo-shear && cargo shear --deny-warnings`. Add ignore configuration for the few false positives (macro-generated imports, feature-only dependencies, cargo-hakari workspace-hack crates).",
-      measurementHint:
-        "Compare `cargo build`/`cargo check --workspace` wall-clock time, dependency count, and target directory size before and after removing unused dependencies.",
-      aiHandoff:
-        "Run cargo-shear (or cargo-machete) on the workspace, review the unused/misplaced dependency findings, add ignore configuration for false positives, remove the confirmed-unused dependencies, then compare `cargo check --workspace` time and confirm the workspace still builds and tests.",
-      score: 45,
-    }),
-  ];
+  return findings;
 }

@@ -1,21 +1,7 @@
 import type { RepositorySignals } from "./repository-signals-types.ts";
 import type { RepositoryScanContext } from "./repository-scan-context.ts";
-
-function countCargoWorkspaceMembers(cargoTomlText: string): number | undefined {
-  const workspaceMembersMatch = cargoTomlText.match(
-    /\[workspace\][\s\S]*?\bmembers\s*=\s*\[([\s\S]*?)\]/,
-  );
-  if (!workspaceMembersMatch?.[1]) {
-    return undefined;
-  }
-
-  const members = workspaceMembersMatch[1]
-    .split(",")
-    .map((entry) => entry.trim().replace(/^["']|["']$/g, ""))
-    .filter((entry) => entry.length > 0 && !entry.startsWith("#"));
-
-  return members.length;
-}
+import { cargoProjectIndex } from "./cargo-projects.ts";
+import { readCargoProjectMetadata } from "./cargo-project-metadata.ts";
 
 export async function collectElixirSignals(
   context: RepositoryScanContext,
@@ -58,14 +44,19 @@ export async function collectRustSignals(
   const cargoTomlPath = context.resolve(relativeDir, "Cargo.toml");
   const hasCargoToml = await context.pathExists(cargoTomlPath);
   const cargoTomlText = hasCargoToml ? await context.readTextFileOrWarn(cargoTomlPath) : undefined;
+  const metadata =
+    cargoTomlText === undefined ? undefined : readCargoProjectMetadata(cargoTomlText);
+  const workspace = metadata?.hasWorkspace
+    ? await cargoProjectIndex(context).workspace(relativeDir)
+    : undefined;
   const nextestConfigPresent =
     (await context.pathExists(context.resolve(relativeDir, ".config", "nextest.toml"))) ||
     (await context.pathExists(context.resolve(relativeDir, "nextest.toml")));
 
   return {
     hasCargoToml,
-    hasWorkspace: (cargoTomlText ?? "").includes("[workspace]"),
-    workspaceMemberCount: cargoTomlText ? countCargoWorkspaceMembers(cargoTomlText) : undefined,
+    hasWorkspace: metadata?.hasWorkspace ?? false,
+    workspaceMemberCount: workspace?.packages.length,
     usesNextest: nextestConfigPresent || /\bnextest\b/i.test(cargoTomlText ?? ""),
   };
 }

@@ -1,5 +1,6 @@
-import type { AnalysisWarning, Diagnostic, RuleMeta } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { Diagnostic, RuleMeta } from "../types.ts";
+import type { RepositoryDiagnosticContext } from "./collector-types.ts";
+import { cargoProjectIndex } from "../cargo-projects.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 
 const meta = {
@@ -9,16 +10,18 @@ const meta = {
   docsPath: "docs/rules/prefer-nextest-for-heavy-rust-tests.md",
 } satisfies RuleMeta;
 
-export function collectPreferNextestForHeavyRustTestsDiagnostics(
-  _repoRoot: string,
-  repository: RepositorySignals,
-  _warnings?: AnalysisWarning[],
-): Diagnostic[] {
+export async function collectPreferNextestForHeavyRustTestsDiagnostics({
+  repository,
+  scanContext,
+}: RepositoryDiagnosticContext): Promise<Diagnostic[]> {
   const { hasCargoToml, usesNextest, hasWorkspace, workspaceMemberCount } = repository.rust;
   if (!hasCargoToml || usesNextest) {
     return [];
   }
 
+  if (!(await cargoProjectIndex(scanContext).resolve(".", true))) {
+    return [];
+  }
   const memberCount = workspaceMemberCount ?? 0;
   const looksHeavy = (hasWorkspace && memberCount !== 1) || memberCount >= 3;
 
