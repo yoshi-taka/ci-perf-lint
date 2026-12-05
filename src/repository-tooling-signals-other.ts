@@ -53,13 +53,14 @@ export async function collectElixirSignals(
 
 export async function collectRustSignals(
   context: RepositoryScanContext,
+  relativeDir = ".",
 ): Promise<RepositorySignals["rust"]> {
-  const cargoTomlPath = context.resolve("Cargo.toml");
+  const cargoTomlPath = context.resolve(relativeDir, "Cargo.toml");
   const hasCargoToml = await context.pathExists(cargoTomlPath);
   const cargoTomlText = hasCargoToml ? await context.readTextFileOrWarn(cargoTomlPath) : undefined;
   const nextestConfigPresent =
-    (await context.pathExists(context.resolve(".config", "nextest.toml"))) ||
-    (await context.pathExists(context.resolve("nextest.toml")));
+    (await context.pathExists(context.resolve(relativeDir, ".config", "nextest.toml"))) ||
+    (await context.pathExists(context.resolve(relativeDir, "nextest.toml")));
 
   return {
     hasCargoToml,

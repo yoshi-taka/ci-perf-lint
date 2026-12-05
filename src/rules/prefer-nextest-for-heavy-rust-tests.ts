@@ -4,6 +4,8 @@ import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { jobHasMatrix } from "./shared/workflow-jobs.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
+import { createRustTestProjectReader } from "./shared/rust-test-project.ts";
+import type { RepositorySignals } from "../repository-signals-types.ts";
 
 const meta = {
   id: "prefer-nextest-for-heavy-rust-tests",
@@ -71,21 +73,17 @@ function stepUsesNextest(step: WorkflowStep): boolean {
   );
 }
 
-function cargoTestCommandLooksHeavy(step: WorkflowStep): boolean {
-  return cargoTestArguments(step).some((args) =>
-    args.some((arg) =>
-      ["--workspace", "--all", "--all-features", "--tests", "--benches"].includes(arg),
-    ),
+function cargoTestCommandLooksHeavy(args: string[]): boolean {
+  return args.some((arg) =>
+    ["--workspace", "--all", "--all-features", "--tests", "--benches"].includes(arg),
   );
 }
 
-function cargoTestCommandLooksPackageScoped(step: WorkflowStep): boolean {
-  return cargoTestArguments(step).some((args) =>
-    args.some(
-      (arg, index) =>
-        /^(?:--package|--manifest-path)=.+/.test(arg) ||
-        (["-p", "--package", "--manifest-path"].includes(arg) && Boolean(args[index + 1])),
-    ),
+function cargoTestCommandLooksPackageScoped(args: string[]): boolean {
+  return args.some(
+    (arg, index) =>
+      /^(?:--package|--manifest-path)=.+/.test(arg) ||
+      (["-p", "--package", "--manifest-path"].includes(arg) && Boolean(args[index + 1])),
   );
 }
 
@@ -98,55 +96,69 @@ function jobNameLooksIntegrationHeavy(job: WorkflowJob): boolean {
   return /\b(?:integration|e2e|end-to-end|slow|full)\b/i.test(job.id);
 }
 
-function getCargoTestStep(job: WorkflowJob): WorkflowStep | undefined {
-  return job.steps.find((step) => cargoTestArguments(step).length > 0);
-}
-
 function jobLooksHeavyRustTest(
   job: WorkflowJob,
-  cargoTestStep: WorkflowStep,
-  context: RuleContext,
+  args: string[],
+  rust: RepositorySignals["rust"],
 ): boolean {
-  const workspaceMemberCount = context.repository.rust.workspaceMemberCount ?? 0;
+  const workspaceMemberCount = rust.workspaceMemberCount ?? 0;
 
   return (
-    cargoTestCommandLooksHeavy(cargoTestStep) ||
+    cargoTestCommandLooksHeavy(args) ||
     jobHasMatrix(job) ||
     jobHasServices(job) ||
     jobNameLooksIntegrationHeavy(job) ||
-    (context.repository.rust.hasWorkspace &&
-      workspaceMemberCount !== 1 &&
-      !cargoTestCommandLooksPackageScoped(cargoTestStep))
+    (rust.hasWorkspace && workspaceMemberCount !== 1 && !cargoTestCommandLooksPackageScoped(args))
   );
 }
 
 export const preferNextestForHeavyRustTestsRule = {
   meta,
-  check(workflow: WorkflowDocument, context: RuleContext) {
-    if (!context.repository.rust.hasCargoToml || context.repository.rust.usesNextest) {
+  async check(workflow: WorkflowDocument, context: RuleContext) {
+    if (!context.scanContext) {
+      return [];
+    }
+    if (!workflow.jobs.some((job) => job.steps.some((step) => cargoTestArguments(step).length))) {
       return [];
     }
 
     const findings: Diagnostic[] = [];
+    const readProject = createRustTestProjectReader(context.scanContext);
     for (const job of workflow.jobs) {
       if (job.usesReusableWorkflow || job.steps.some((step) => stepUsesNextest(step))) {
         continue;
       }
 
-      const cargoTestStep = getCargoTestStep(job);
-      if (!cargoTestStep || !jobLooksHeavyRustTest(job, cargoTestStep, context)) {
+      let candidate: { step: WorkflowStep; directory: string } | undefined;
+      for (const step of job.steps) {
+        for (const args of cargoTestArguments(step)) {
+          const project = await readProject(workflow, job, step, args);
+          if (
+            project &&
+            !project.signals.usesNextest &&
+            jobLooksHeavyRustTest(job, args, project.signals)
+          ) {
+            candidate = { step, directory: project.directory };
+            break;
+          }
+        }
+        if (candidate) {
+          break;
+        }
+      }
+      if (!candidate) {
         continue;
       }
-
+      const cargoTestStep = candidate.step;
       findings.push(
         buildDiagnostic(workflow, meta, cargoTestStep.runNode ?? cargoTestStep.node, {
-          message: `Job "${job.id}" runs a heavy-looking Rust test path with cargo test instead of cargo-nextest.`,
+          message: `Job "${job.id}" runs a heavy-looking Rust test path in project "${candidate.directory}" with cargo test instead of cargo-nextest.`,
           why: "cargo-nextest can reduce Rust test wall-clock time on larger workspaces and multi-binary test suites by running tests with a CI-oriented execution model. It does not replace doctests, so doctest coverage may need a separate cargo test --doc step.",
           suggestion:
             "Trial cargo-nextest for this Rust test path, for example by installing cargo-nextest and replacing the heavy cargo test command with cargo nextest run while keeping cargo test --doc if doctests matter.",
           measurementHint:
             "Compare cargo test versus cargo nextest run wall-clock time on the same runner, target set, and feature set before changing the default CI path.",
-          aiHandoff: `Review ${workflow.relativePath} job "${job.id}", confirm whether this Rust test path is slow enough to justify nextest, trial cargo nextest run with equivalent feature/workspace flags, and keep a separate cargo test --doc step if doctests are required.`,
+          aiHandoff: `Review ${workflow.relativePath} job "${job.id}", project "${candidate.directory}". Confirm whether this Rust test path is slow enough to justify nextest, preserve intentional cargo test usage, trial cargo nextest run with equivalent feature/workspace flags, and keep a separate cargo test --doc step if doctests are required. Do not change root/sibling configuration to clear this warning.`,
           score: 43,
         }),
       );
