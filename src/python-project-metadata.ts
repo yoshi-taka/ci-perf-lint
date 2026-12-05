@@ -5,6 +5,11 @@ interface Token {
   offset: number;
 }
 
+export interface HatchEnvironmentMetadata {
+  values: Record<string, string | boolean | undefined>;
+  unknown: boolean;
+}
+
 /** Static TOML subset only. Strings/comments are tokens, never declarations.
  * General values are skipped; only literal uv workspace arrays and the PEP 621
  * requires-python string are interpreted. No Python/config code is executed.
@@ -118,6 +123,7 @@ function strings(parts: Token[]): string[] | undefined {
 export function readPythonProjectMetadata(
   text: string,
   readPdmConfig = false,
+  hatchFormat?: "pyproject" | "standalone",
 ):
   | {
       members: string[];
@@ -126,6 +132,9 @@ export function readPythonProjectMetadata(
       projectName?: string;
       requiresPython?: { value: string; line: number };
       pdmUseUv?: boolean;
+      hatchEnvironments?: Record<string, HatchEnvironmentMetadata>;
+      hatchHasEnvironments?: boolean;
+      hatchUnknown?: boolean;
     }
   | undefined {
   if (Buffer.byteLength(text) > 262_144) {
@@ -142,6 +151,13 @@ export function readPythonProjectMetadata(
   };
   const seen = new Set<string>();
   const tables = new Set<string>();
+  const hatchPrefix = hatchFormat === "standalone" ? "envs" : "tool\0hatch\0envs";
+  const hatchEnvironments: Record<string, HatchEnvironmentMetadata> = Object.create(null);
+  if (hatchFormat) {
+    result.hatchEnvironments = hatchEnvironments;
+  }
+  const hatchEnvironment = (name: string) =>
+    (hatchEnvironments[name] ??= { values: Object.create(null), unknown: false });
   let table = "";
   let i = 0;
   while (i < input.length) {
@@ -179,6 +195,27 @@ export function readPythonProjectMetadata(
         tables.add(name);
       }
       table = array ? `array\0${name}` : name;
+      if (hatchFormat && (name === hatchPrefix || name.startsWith(`${hatchPrefix}\0`))) {
+        result.hatchHasEnvironments = true;
+      }
+      if (hatchFormat && name.startsWith(`${hatchPrefix}\0`)) {
+        const parts = name.slice(hatchPrefix.length + 1).split("\0");
+        const environment = hatchEnvironment(parts[0]!);
+        if (
+          array ||
+          ["matrix", "overrides", "installer", "uv-path", "type", "template", "detached"].includes(
+            parts[1] ?? "",
+          )
+        ) {
+          environment.unknown = true;
+        }
+        if (!array) {
+          if (tables.has(name)) {
+            return undefined;
+          }
+          tables.add(name);
+        }
+      }
       continue;
     }
     const start = i;
@@ -213,6 +250,43 @@ export function readPythonProjectMetadata(
       return undefined;
     }
     const value = input.slice(valueStart, i);
+    if (hatchFormat) {
+      // Inline/parent tables are not expanded. Never read strings/comments as settings.
+      const parents =
+        hatchFormat === "standalone" ? [hatchPrefix] : ["tool", "tool\0hatch", hatchPrefix];
+      if (parents.includes(full)) {
+        result.hatchUnknown = true;
+        if (full === hatchPrefix) {
+          result.hatchHasEnvironments = true;
+        }
+      } else if (full.startsWith(`${hatchPrefix}\0`)) {
+        result.hatchHasEnvironments = true;
+        const parts = full.slice(hatchPrefix.length + 1).split("\0");
+        const environment = hatchEnvironment(parts[0]!);
+        if (
+          parts.length === 1 ||
+          ["matrix", "overrides"].includes(parts[1] ?? "") ||
+          (parts.length > 2 &&
+            ["installer", "uv-path", "type", "template", "detached"].includes(parts[1] ?? ""))
+        ) {
+          environment.unknown = true;
+        } else if (
+          parts.length === 2 &&
+          ["installer", "uv-path", "type", "template", "detached"].includes(parts[1]!)
+        ) {
+          if (seen.has(full)) {
+            return undefined;
+          }
+          seen.add(full);
+          const scalar = value.length === 1 ? value[0] : undefined;
+          environment.values[parts[1]!] =
+            scalar?.value ??
+            (scalar && ["true", "false"].includes(scalar.text)
+              ? scalar.text === "true"
+              : undefined);
+        }
+      }
+    }
     if (
       full === "tool\0uv\0workspace" ||
       (["tool", "tool\0uv"].includes(full) && value[0]?.text === "{")

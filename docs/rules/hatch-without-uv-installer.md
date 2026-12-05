@@ -4,27 +4,53 @@ Workflow evidence uses executed Hatch invocations, including supported Python/to
 
 ## What it flags
 
-Flags repositories and CI jobs that use Hatch without `installer = "uv"` configured.
+Flags repository configuration and supported CI virtual-environment work without
+an enabled uv installer.
 
-Hatch can delegate package installation to uv by adding one line to its config. This speeds up environment creation with no changes to Hatch commands or workflows.
+Hatch can delegate package installation to uv through environment configuration
+or `HATCH_ENV_TYPE_VIRTUAL_UV_PATH`. Check compatibility and measure the selected
+environment; merely using Hatch does not establish CI waste.
 
 ## Why it matters
 
-Hatch's default installer uses pip + virtualenv, which is slower than uv for creating environments and installing dependencies. Setting `installer = "uv"` transparently swaps in uv's resolver and installer, speeding up all `hatch run`, `hatch shell`, and `hatch env create` operations.
+Hatch's default virtual installer uses pip + virtualenv. A compatible environment
+can use uv instead; savings depend on dependencies and environment reuse.
 
 ## Current heuristic
 
-The rule looks for:
+The workflow rule resolves:
 
-- a repository with Hatch configuration (`[tool.hatch.*]` in `pyproject.toml` or `[env]` in `hatch.toml`)
-- absence of `installer = "uv"` in the Hatch config
-- (workflow rule only) a CI job that runs `hatch` commands
+- Literal step > job > workflow working directories and the nearest owning
+  `pyproject.toml`/`setup.py`, within the analyzed repository.
+- A single same-repository checkout path. Child projects are resolved even when
+  root has no Hatch configuration; root/sibling settings cannot exempt them.
+- Standalone `envs` taking precedence over the owner's `tool.hatch.envs` as a
+  whole table; a build-only `hatch.toml` leaves pyproject environments intact.
+- Literal selected environments: `hatch run [ENV:]command`, `-e`/`--env`,
+  `HATCH_ENV`, `hatch shell`, `hatch env create [ENV]`, and configured
+  `hatch-test` for `hatch test`. The `ENV:` prefix overrides the root selector.
+- Default/template inheritance, `detached = true`, self-templates, explicit
+  installer overrides and literal `uv-path` for standard virtual environments.
+- Effective workflow/job/step env, command-local assignments and step-local
+  exports. Nonempty `HATCH_ENV_TYPE_VIRTUAL_UV_PATH` enables uv; an empty value
+  falls back to file configuration. Dynamic values remain unclassified.
 
-The rule intentionally skips:
+At most one workflow finding per job, at the first supported pip-backed work.
+Build/publish, help/list/show commands and installing Hatch alone do not count.
 
-- repositories that already have `installer = "uv"` configured
-- jobs that do not run hatch commands
-- repositories without visible Hatch usage
+Unknown cwd/selectors, matrix/override configuration, custom plugins, cyclic or
+missing templates, unsupported TOML shapes, external config/directory links,
+foreign/multiple checkouts, custom shells and shell `cd`/control flow are
+unclassified, not silently replaced by root defaults. Visible relevant
+`GITHUB_ENV` writes make later job state unknown, even when conditional; a
+literal step env can override that uncertainty. Writes are not interpreted as
+executed shell and do not affect earlier steps or other jobs.
+
+The bounded TOML reader is not a full validator. Arbitrary scripts/actions,
+user/global config, implicit test matrices and checkout-ref content are not
+evaluated. Analysis assumes the checked tree represents the checkout and normal
+clean-CI defaults. Dynamic arguments after a literal `hatch run` command do not
+change its selected environment; dynamic selectors are not resolved.
 
 Repository advice also inspects root plus declared uv workspace members,
 respecting exclusions and managed status. Each project needs its own Hatch
@@ -35,15 +61,13 @@ cannot exempt another member. External member configuration links are skipped;
 an external `hatch.toml` override leaves the project unclassified rather than
 advising an edit through the link.
 
-This extends the existing project-level text heuristic, not full TOML or Hatch
-environment inheritance/override resolution. Any recognized uv installer in
-the same project currently exempts that project's advice; it does not prove all
-environments use uv. Legacy singular `[tool.hatch.env]` / `[env]` input remains
-recognized for compatibility, but is not the recommended configuration.
-Workflow evidence remains unchanged apart from recognizing canonical
-`[envs.*]` in standalone `hatch.toml`; workflow cwd/environment selection is not
-resolved by this extension. Repository advice now excludes build/version-only
-root configuration too. Local config does not establish CI waste.
+Repository advice remains a separate project-level text heuristic, not the
+workflow resolver. Any recognized uv installer in the same project currently
+exempts that project's repository advice; it does not prove all environments
+use uv. Legacy singular `[tool.hatch.env]` / `[env]` input remains recognized
+there for compatibility, but is not a valid workflow installer setting.
+Repository advice excludes build/version-only root configuration. Runtime-only
+enablement does not rewrite checked-in repository configuration.
 
 ## Suggested action
 
