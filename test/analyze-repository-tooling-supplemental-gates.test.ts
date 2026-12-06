@@ -1,8 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fixtures } from "./fixtures.ts";
-import { getFixtureReport, tempDirs } from "./repository-diagnostics-test-helpers.ts";
+import { getFixtureReport } from "./repository-diagnostics-test-helpers.ts";
+import { createTempDirTracker } from "./helpers.ts";
+
+const tempDirs = createTempDirTracker();
+afterAll(() => tempDirs.cleanup());
 
 describe("analyzeRepository repo-aware and tooling rules: supplemental gates", () => {
   test("filters supplemental repository diagnostics by requested finding scope", async () => {

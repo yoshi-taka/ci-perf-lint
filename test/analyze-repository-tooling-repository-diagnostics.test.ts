@@ -1,9 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { analyzeRepository } from "../src/repo.ts";
 import { fixtures } from "./fixtures.ts";
-import { getFixtureReport, tempDirs } from "./repository-diagnostics-test-helpers.ts";
+import { getFixtureReport } from "./repository-diagnostics-test-helpers.ts";
+import { createTempDirTracker } from "./helpers.ts";
+
+const tempDirs = createTempDirTracker();
+afterAll(() => tempDirs.cleanup());
 
 describe("analyzeRepository repo-aware and tooling rules: repository diagnostics", () => {
   test("detects large barrels with the native source audit", async () => {

@@ -1,13 +1,4 @@
-import { afterEach } from "bun:test";
-import { createTempDirTracker, getFullRepositoryFixtureReport } from "./helpers.ts";
-
-const tempDirs = createTempDirTracker();
-
-afterEach(async () => {
-  await tempDirs.cleanup();
-});
-
-export { tempDirs };
+import { getFullRepositoryFixtureReport } from "./helpers.ts";
 
 export function getFixtureReport(
   cwd: string,

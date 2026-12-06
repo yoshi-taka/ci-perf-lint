@@ -1,7 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { getFixtureReport, tempDirs } from "./repository-diagnostics-test-helpers.ts";
+import { getFixtureReport } from "./repository-diagnostics-test-helpers.ts";
+import { createTempDirTracker } from "./helpers.ts";
+
+const tempDirs = createTempDirTracker();
+afterAll(() => tempDirs.cleanup());
 
 const jvmCdsRuleId = "jvm-cds-opportunity-for-repeated-startup";
 

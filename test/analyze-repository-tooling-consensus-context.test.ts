@@ -1,8 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { analyzeRepository } from "../src/repo.ts";
-import { getFixtureReport, tempDirs } from "./repository-diagnostics-test-helpers.ts";
+import { getFixtureReport } from "./repository-diagnostics-test-helpers.ts";
+import { createTempDirTracker } from "./helpers.ts";
+
+const tempDirs = createTempDirTracker();
+afterAll(() => tempDirs.cleanup());
 
 describe("analyzeRepository repo-aware and tooling rules: consensus context", () => {
   test("deduplicates identical analysis warnings across concurrent repository analyses", async () => {
