@@ -1,6 +1,7 @@
 import type { WorkflowJob } from "../../workflow.ts";
 import type { YAMLMap } from "../../yaml.ts";
 import { getNode, getStringOrArrayValue } from "../../workflow.ts";
+import { matchesRunnerProvider } from "./runner-provider-registry.ts";
 
 export type RunsOnOs = "ubuntu" | "windows" | "macos" | "unknown";
 export type RunsOnArch = "x64" | "arm" | "unknown";
@@ -148,13 +149,13 @@ export function jobRunsOnArmLikeRunner(job: WorkflowJob): boolean {
 /** Static provider evidence only; an expression mentioning Blacksmith is not a resolved label. */
 export function jobRunsOnBlacksmithRunner(job: WorkflowJob): boolean {
   return getRunsOnSpec(job).labels.some(
-    (label) => !label.includes("${{") && /^blacksmith(?:-|$|;)/.test(label),
+    (label) => !label.includes("${{") && matchesRunnerProvider(label, "blacksmith"),
   );
 }
 
 /** Static provider evidence only; an expression mentioning Depot is not a resolved label. */
 export function jobRunsOnDepotRunner(job: WorkflowJob): boolean {
   return getRunsOnSpec(job).labels.some(
-    (label) => !label.includes("${{") && /^depot-(?:ubuntu|windows|macos)-/.test(label),
+    (label) => !label.includes("${{") && matchesRunnerProvider(label, "depot"),
   );
 }

@@ -28,7 +28,8 @@
     "verify:hatch-workflow-context": "bun hatch-workflow-context.ts",
     "verify:rust-test-projects": "bun rust-test-projects.ts",
     "verify:cargo-workspaces": "bun cargo-workspaces.ts",
-    "verify:avrea-rules": "bun avrea-rules.ts"
+    "verify:avrea-rules": "bun avrea-rules.ts",
+    "verify:runner-provider-rule": "bun runner-provider-rule.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

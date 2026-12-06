@@ -6,6 +6,7 @@ import {
   SharedGenerationCancelled,
 } from "./source-shared-records.ts";
 import { collectBundlerExternalSubpathLeakDiagnostics } from "./bundler-external-subpath-leak.ts";
+import { collectConsiderFasterCiProviderDiagnostics } from "./consider-faster-ci-provider.ts";
 import { collectGradleBuildCacheNotConfiguredDiagnostics } from "./gradle-build-cache-not-configured.ts";
 import { collectGradleFormatterApplyInCompileDiagnostics } from "./gradle-formatter-apply-in-compile.ts";
 import { collectGradleParallelNotEnabledDiagnostics } from "./gradle-parallel-not-enabled.ts";
@@ -107,6 +108,10 @@ export const repositoryDiagnosticCollectors = [
     gate: gateKeys.jvm,
     collect: (context: GatedContext<"hasJvm">) =>
       collectMavenParallelNotEnabledDiagnostics(context),
+  } as const,
+  {
+    id: "consider-faster-ci-provider",
+    collect: collectConsiderFasterCiProviderDiagnostics,
   } as const,
   {
     id: "prefer-inner-loop-checks",

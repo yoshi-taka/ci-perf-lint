@@ -1,8 +1,6 @@
 import type { WorkflowJob } from "../../workflow.ts";
 import { getRunsOnSpec } from "./runs-on-facts.ts";
-
-const namespaceMachineLabel = /^nscloud-(?:ubuntu|windows|macos)-/;
-const namespaceProfileLabel = /^namespace-profile-[a-z0-9_.-]+/;
+import { matchesRunnerProvider } from "./runner-provider-registry.ts";
 
 /** Labels are lowercased by getRunsOnSpec; expressions are not resolved labels. */
 function staticLabels(job: WorkflowJob): readonly string[] {
@@ -10,8 +8,7 @@ function staticLabels(job: WorkflowJob): readonly string[] {
 }
 
 export function isNamespaceRunnerLabel(label: string): boolean {
-  const lowered = label.toLowerCase();
-  return namespaceMachineLabel.test(lowered) || namespaceProfileLabel.test(lowered);
+  return matchesRunnerProvider(label, "namespace");
 }
 
 /** Static provider evidence only; a companion label alone does not identify the runner. */

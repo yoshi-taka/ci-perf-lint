@@ -8,6 +8,7 @@
     "buildkite-if-changed-gates.ts",
     "buildkite-depcache-gates.ts",
     "new-changes-models.ts",
-    "avrea-rules.ts"
+    "avrea-rules.ts",
+    "runner-provider-rule.ts"
   ]
 }
