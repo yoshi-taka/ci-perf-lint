@@ -241,6 +241,23 @@ describe("RepositoryScanContext", () => {
     }
   });
 
+  test("estimatedFileCount excludes ignored directories such as .git", async () => {
+    if (!hasRipgrep()) {
+      return;
+    }
+    const repoRoot = await tempDirs.create("actions-perf-context-count-git-internals-");
+    await mkdir(path.join(repoRoot, ".git", "objects"), { recursive: true });
+    await writeFile(path.join(repoRoot, ".git", "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(path.join(repoRoot, ".git", "objects", "pack"), "x\n");
+    await writeFile(path.join(repoRoot, "a.txt"), "a\n");
+    await writeFile(path.join(repoRoot, "b.txt"), "b\n");
+
+    const context = new RepositoryScanContext(repoRoot, []);
+
+    // The raw rg list also contains the .git internals; the scan never visits them.
+    expect(await context.estimatedFileCount()).toBe(2);
+  });
+
   test("estimatedFileCount reuses the warmed file list instead of git ls-files", async () => {
     const repoRoot = await tempDirs.create("actions-perf-context-count-git-");
     // An empty .git marks the tree as a git repo without real git internals,
