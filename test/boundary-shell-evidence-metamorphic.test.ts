@@ -87,9 +87,46 @@ test("uv tool run is not confused with a direct uv subcommand", () => {
 
 test("uv wrappers skip their own known options before the tool", () => {
   expect(shellInvocations("uv run --only-dev cargo shear")).toEqual([["cargo", "shear"]]);
+  expect(shellInvocations("uv run --only-group check cargo-shear")).toEqual([["cargo-shear"]]);
+  expect(shellInvocations("uv run -U cargo shear")).toEqual([["cargo", "shear"]]);
   expect(shellInvocations("uv run --frozen --python 3.12 mypy src")).toEqual([["mypy", "src"]]);
   expect(shellInvocations("uvx --from cargo-shear cargo-shear")).toEqual([["cargo-shear"]]);
   expect(shellInvocations("uv tool run --frozen ruff check .")).toEqual([["ruff", "check", "."]]);
+});
+
+function uvHelpOptions(command: string[]): Map<string, boolean> {
+  const result = Bun.spawnSync(command);
+  if (result.exitCode !== 0) {
+    throw new Error(result.stderr.toString());
+  }
+  const options = new Map<string, boolean>();
+  for (const line of result.stdout.toString().split("\n")) {
+    const match = /^ {2,6}(-{1,2}\w.*)$/.exec(line);
+    if (!match) {
+      continue;
+    }
+    const optionPart = match[1]!.split(/\s{2,}/)[0]!;
+    const takesValue = /<[^>]+>/.test(optionPart);
+    for (const token of optionPart.split(",")) {
+      const name = token.trim().match(/^-{1,2}[\w-]+/)?.[0];
+      if (name) {
+        options.set(name, takesValue);
+      }
+    }
+  }
+  return options;
+}
+
+test.skipIf(!Bun.which("uv"))("uv option tables match uv help", () => {
+  for (const { prefix, command } of [
+    { prefix: "uv run", command: ["uv", "run", "--help"] },
+    { prefix: "uvx", command: ["uvx", "--help"] },
+  ]) {
+    for (const [name, takesValue] of uvHelpOptions(command)) {
+      const text = [prefix, name, ...(takesValue ? ["VALUE"] : []), "cargo", "shear"].join(" ");
+      expect([name, shellInvocations(text)]).toEqual([name, [["cargo", "shear"]]]);
+    }
+  }
 });
 
 test.each(["if", "then", "elif", "else", "while", "until", "do", "!", "{"])(

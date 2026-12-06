@@ -401,23 +401,25 @@ describe("migrations: typescript and developer tooling", () => {
     expect(report.findings.some((c) => c.ruleId === "prefer-cargo-shear-in-ci")).toBe(false);
   });
 
-  test.each(["uvx cargo-shear", "uv run --only-dev cargo shear"])(
-    "skips cargo-shear suggestion when CI runs it through %s",
-    async (command) => {
-      const fixtureRoot = await rustWorkspaceRepo([
-        "      - run: cargo build --workspace",
-        `      - run: ${command}`,
-      ]);
+  test.each([
+    "uvx cargo-shear",
+    "uv run --only-dev cargo shear",
+    "uv run --only-group check cargo-shear",
+    "uv run -U cargo shear",
+  ])("skips cargo-shear suggestion when CI runs it through %s", async (command) => {
+    const fixtureRoot = await rustWorkspaceRepo([
+      "      - run: cargo build --workspace",
+      `      - run: ${command}`,
+    ]);
 
-      const report = await memoizedAnalyzeRepository({
-        cwd: fixtureRoot,
-        targetPath: ".",
-        topCount: 20,
-      });
+    const report = await memoizedAnalyzeRepository({
+      cwd: fixtureRoot,
+      targetPath: ".",
+      topCount: 20,
+    });
 
-      expect(report.findings.some((c) => c.ruleId === "prefer-cargo-shear-in-ci")).toBe(false);
-    },
-  );
+    expect(report.findings.some((c) => c.ruleId === "prefer-cargo-shear-in-ci")).toBe(false);
+  });
 
   test("skips cargo-shear suggestion when the manifest carries machete metadata", async () => {
     const fixtureRoot = await rustWorkspaceRepo(
