@@ -279,14 +279,18 @@ async function resolveComposeTargets(
         if (!composeCommand) {
           continue;
         }
+        const directory = workflowWorkingDirectory(workflow, job, step);
+        if (/[$`]/.test(directory)) {
+          continue;
+        }
 
         const composeFileCandidates = composeCommand.composeFile
-          ? [path.resolve(repoRoot, composeCommand.composeFile)]
+          ? [path.resolve(repoRoot, directory, composeCommand.composeFile)]
           : [
-              path.resolve(repoRoot, "compose.yaml"),
-              path.resolve(repoRoot, "compose.yml"),
-              path.resolve(repoRoot, "docker-compose.yml"),
-              path.resolve(repoRoot, "docker-compose.yaml"),
+              path.resolve(repoRoot, directory, "compose.yaml"),
+              path.resolve(repoRoot, directory, "compose.yml"),
+              path.resolve(repoRoot, directory, "docker-compose.yml"),
+              path.resolve(repoRoot, directory, "docker-compose.yaml"),
             ];
         const fallbackComposeFilePath = composeFileCandidates[0];
         if (!fallbackComposeFilePath) {

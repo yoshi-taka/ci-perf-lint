@@ -88,6 +88,27 @@ test.each([
   expect(targets[0]?.dockerfilePath).toEndWith("/Dockerfile");
 });
 
+test("compose build resolves the compose file from the step working-directory", async () => {
+  const { targets } = await scan([{ run: "docker compose build", "working-directory": "infra" }], {
+    "infra/compose.yaml":
+      "services:\n  app:\n    build:\n      context: .\n      dockerfile: Dockerfile\n",
+    "infra/Dockerfile": "FROM alpine:3.22\n",
+  });
+  expect(targets).toHaveLength(1);
+  expect(targets[0]?.dockerfilePath).toEndWith("/infra/Dockerfile");
+});
+
+test("compose build skips an unresolvable working-directory expression", async () => {
+  const { targets } = await scan(
+    [{ run: "docker compose build", "working-directory": "${{ matrix.app }}" }],
+    {
+      "compose.yaml": "services:\n  app:\n    build: .\n",
+      Dockerfile: "FROM alpine:3.22\n",
+    },
+  );
+  expect(targets).toHaveLength(0);
+});
+
 test.each([
   "echo audit",
   "echo 'DOCKER_HOST=tcp://other'",
