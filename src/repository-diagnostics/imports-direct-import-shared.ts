@@ -50,9 +50,18 @@ export function buildRestrictedImportDiagnostic(
   });
 }
 
+// Patterns come from static rule definitions, so the cache stays bounded. No
+// flags are accepted, which keeps the shared RegExp free of lastIndex state.
+const compiledPatterns = new Map<string, RegExp>();
+
 export function regexMatcher(pattern: string): (source: string | undefined) => boolean {
-  const regex = new RegExp(pattern);
-  return (source) => typeof source === "string" && regex.test(source);
+  let regex = compiledPatterns.get(pattern);
+  if (!regex) {
+    regex = new RegExp(pattern);
+    compiledPatterns.set(pattern, regex);
+  }
+  const compiled = regex;
+  return (source) => typeof source === "string" && compiled.test(source);
 }
 
 export function suffixMatcher(...suffixes: string[]): (source: string | undefined) => boolean {

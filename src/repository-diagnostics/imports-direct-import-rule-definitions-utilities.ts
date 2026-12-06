@@ -109,6 +109,8 @@ const utilityDefs: UtilityEntryData[] = [
   },
 ];
 
+const effectEntrypointMatcher = regexMatcher("^@effect/[^/]+$");
+
 function toUtilityDef(
   dependencyIndex: ReadonlySet<string>,
   data: UtilityEntryData,
@@ -130,7 +132,7 @@ export function createUtilityImportRuleDefinitions(
       enabled: dependencyIndexHasEffectDependency(dependencyIndex),
       meta: effectDirectImportMeta,
       exactSources: ["effect"],
-      matches: (source) => regexMatcher("^@effect/[^/]+$")(source),
+      matches: effectEntrypointMatcher,
       content: makeContent({
         flaggedDescription: "a top-level Effect import",
         why: "Next.js optimizes `effect` and `@effect/*` by default because these entries can expose many modules. CI tooling such as Jest, TypeScript, lint, and build steps may pay module graph and transform cost when importing from top-level package entries.",

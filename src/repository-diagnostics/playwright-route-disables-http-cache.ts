@@ -60,7 +60,7 @@ export async function collectPlaywrightRouteDisablesHttpCacheDiagnostics(
   context: RepositoryDiagnosticContext,
 ): Promise<Diagnostic[]> {
   const diagnostics: Diagnostic[] = [];
-  const files = (await context.scanContext.walkFiles(".")).sort();
+  const files = await context.scanContext.sortedFiles();
   const fileSet = new Set(files);
 
   function shared(path: string) {

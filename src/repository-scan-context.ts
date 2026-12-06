@@ -130,6 +130,7 @@ export class RepositoryScanContext {
   #workspaceDiscoveryWarnings: readonly AnalysisWarning[] = [];
   #rgFileListPromise: Promise<string[] | null> | null = null;
   #rgFileDirectories: readonly string[] | null = null;
+  #sortedFiles: Promise<readonly string[]> | undefined;
   #filePathSet: Set<string> | null | undefined;
   #hasGitDir: boolean | undefined;
 
@@ -454,6 +455,12 @@ export class RepositoryScanContext {
     return walkFileLoad;
   }
 
+  /** Full inventory in stable order, sorted once for collectors that need it. */
+  sortedFiles(): Promise<readonly string[]> {
+    this.#sortedFiles ??= this.walkFiles(".").then((files) => [...files].sort());
+    return this.#sortedFiles;
+  }
+
   async pythonFiles(): Promise<string[]> {
     return this.walkFiles(".", {
       cacheKey: "python-files",
@@ -709,6 +716,7 @@ export class RepositoryScanContext {
     this.#workspaceDiscoveryWarnings = [];
     this.#rgFileListPromise = null;
     this.#rgFileDirectories = null;
+    this.#sortedFiles = undefined;
     this.#filePathSet = undefined;
     this.#hasGitDir = undefined;
   }

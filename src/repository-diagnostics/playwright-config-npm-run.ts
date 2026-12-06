@@ -22,7 +22,7 @@ const playwrightConfigFileNames = new Set([
 ]);
 
 async function findPlaywrightConfigs(context: RepositoryDiagnosticContext): Promise<string[]> {
-  const files = await context.scanContext.walkFiles(".");
+  const files = await context.scanContext.sortedFiles();
   return files
     .filter((file) => {
       const base = file.slice(file.lastIndexOf("/") + 1);
