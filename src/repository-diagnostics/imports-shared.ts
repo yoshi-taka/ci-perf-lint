@@ -141,8 +141,18 @@ export async function repositoryLooksPytestHeavy(
   workflows: WorkflowDocument[],
 ): Promise<GradedEvidence<boolean>> {
   for (const fileName of pytestConfigFileNames) {
-    if (await scanContext.pathExists(scanContext.resolve(fileName))) {
-      return strong(true, `${fileName} at root`);
+    const filePath = scanContext.resolve(fileName);
+    if (!(await scanContext.pathExists(filePath))) {
+      continue;
+    }
+    if (fileName === "pytest.ini") {
+      return strong(true, "pytest.ini at root");
+    }
+    // A pyproject/tox/setup file exists in almost every Python project. Only
+    // treat it as pytest evidence when it actually mentions pytest.
+    const text = await scanContext.readTextFileOrWarn(filePath);
+    if (text && /\bpytest\b/i.test(text)) {
+      return strong(true, `${fileName} mentions pytest`);
     }
   }
 
