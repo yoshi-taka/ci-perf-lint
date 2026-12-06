@@ -1,6 +1,6 @@
 import type { Comment } from "oxc-parser";
 
-interface StaticReference {
+export interface StaticReference {
   start: number;
   source: string;
   runtime: boolean;
@@ -10,7 +10,7 @@ interface StaticReference {
 }
 
 /** Detached final reference fields, without declaration/specifier AST-shaped objects. */
-export interface StaticSourceTransfer {
+interface StaticSourceTransfer {
   staticOnly: true;
   references: StaticReference[];
   comments: Comment[];

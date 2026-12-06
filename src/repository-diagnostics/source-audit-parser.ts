@@ -4,11 +4,12 @@ import type { PlaywrightModuleFacts } from "./playwright-route-detector.ts";
 import { importAuditDecisions, importSourceShape } from "./source-import-policy.ts";
 import { sourceSuppressions } from "./source-suppressions.ts";
 import { findInlineSnapshots } from "./jest-inline-snapshots.ts";
+import { readStaticSourceTransfer, type StaticReference } from "./source-audit-static-transfer.ts";
 import {
-  readStaticSourceTransfer,
-  type StaticSourceTransfer,
-} from "./source-audit-static-transfer.ts";
-import type { Node, Program } from "oxc-parser";
+  moduleFactsFromModuleMetadata,
+  referencesFromModuleMetadata,
+} from "./source-audit-module-metadata.ts";
+import type { Comment, Node, ParseResult, Program } from "oxc-parser";
 
 export interface SourceProgramCapture {
   program: Program;
@@ -171,7 +172,7 @@ export async function parseSourceAudit(
             }
             moduleObserver(facts);
           }
-          return collect(transferred);
+          return collectStatic(transferred.references, transferred.comments);
         }
       }
     } finally {
@@ -189,13 +190,96 @@ export async function parseSourceAudit(
   if (eagerParsed.errors.length) {
     return undefined;
   }
-  if (moduleObserver) {
-    moduleObserver(projectModuleFacts(eagerParsed.program, false));
+  // `.module` and `.comments` deserialize compact metadata; `.program` would
+  // deserialize the whole tree, so prefer the metadata when it is exact.
+  const module = eagerParsed.module;
+  if (
+    capture === undefined &&
+    !source.includes("InlineSnapshot") &&
+    module.dynamicImports.length === 0
+  ) {
+    const references = referencesFromModuleMetadata(module, source);
+    if (references) {
+      if (!moduleObserver) {
+        return collectStatic(references, eagerParsed.comments);
+      }
+      const projected = moduleFactsFromModuleMetadata(module, source, parserFilename);
+      if (projected) {
+        moduleObserver(projected.facts);
+        return collectStatic(references, eagerParsed.comments);
+      }
+    }
   }
-  return collect(eagerParsed);
+  moduleObserver?.(projectModuleFacts(eagerParsed.program, false));
+  return collectProgram(eagerParsed);
 
-  function collect(parsed: ReturnType<typeof parseSync> | StaticSourceTransfer): SourceFileAudit {
-    const eager = "staticOnly" in parsed ? undefined : parsed;
+  function collectStatic(
+    references: readonly StaticReference[],
+    comments: readonly Comment[],
+  ): SourceFileAudit {
+    const collector = createCollector(comments);
+    for (const reference of references) {
+      collector.addReference(reference);
+    }
+    return { imports: collector.facts, wildcardExports: collector.wildcardExports, snapshots: [] };
+  }
+
+  function collectProgram(parsed: ParseResult): SourceFileAudit {
+    const collector = createCollector(parsed.comments);
+    capture?.({
+      program: parsed.program,
+      visitorKeys,
+      position: collector.position,
+      suppressed: (offset) => collector.suppressed("jest/no-large-snapshots", offset),
+    });
+    for (const reference of referencesFromProgram(parsed.program)) {
+      collector.addReference(reference);
+    }
+    function visit(node: Node) {
+      if (node.type === "ImportExpression") {
+        const request =
+          node.source.type === "Literal" && typeof node.source.value === "string"
+            ? node.source.value
+            : node.source.type === "TemplateLiteral" && node.source.expressions.length === 0
+              ? node.source.quasis[0]?.value.cooked
+              : undefined;
+        if (request !== undefined && request !== null) {
+          // The namespace is loaded regardless of how the promise result is consumed.
+          collector.add(node.start, request, true, [], { namespace: true, dynamic: true });
+        }
+      }
+      const record = node as unknown as Record<string, unknown>;
+      for (const key of visitorKeys[node.type] ?? []) {
+        const value = record[key];
+        for (const child of Array.isArray(value) ? value : [value]) {
+          if (child && typeof child === "object" && "type" in child) {
+            visit(child as Node);
+          }
+        }
+      }
+    }
+    // Native module metadata also recognizes comments/whitespace and templates.
+    // Avoid walking every expression in repositories with no dynamic imports.
+    if (parsed.module.dynamicImports.length) {
+      visit(parsed.program);
+      collector.facts.sort((left, right) => left.line - right.line || left.column - right.column);
+    }
+    return {
+      imports: collector.facts,
+      wildcardExports: collector.wildcardExports,
+      snapshots: source.includes("InlineSnapshot")
+        ? findInlineSnapshots(parsed.program, visitorKeys, (offset) =>
+            collector.suppressed("jest/no-large-snapshots", offset),
+          ).map(({ offset, lineCount }) => ({
+            relativePath: filename,
+            ...collector.position(offset),
+            lineCount,
+          }))
+        : [],
+    };
+  }
+
+  function createCollector(comments: readonly Comment[]) {
     // Compact component units use parser-local offsets, mapped into the original file.
     const originalPosition = sourcePositions(
       typeof syntaxFilename === "string" ? source : syntaxFilename.positionSource,
@@ -205,16 +289,9 @@ export async function parseSourceAudit(
     const position = positionOffset
       ? (offset: number) => originalPosition(offset + positionOffset)
       : originalPosition;
-    const suppressed = sourceSuppressions(parsed.comments, (offset) => position(offset).line);
-    if (eager) {
-      capture?.({
-        program: eager.program,
-        visitorKeys,
-        position,
-        suppressed: (offset) => suppressed("jest/no-large-snapshots", offset),
-      });
-    }
+    const suppressed = sourceSuppressions(comments, (offset) => position(offset).line);
     const facts: SourceImport[] = [];
+    const wildcardExports: SourceWildcardExport[] = [];
     function add(
       start: number,
       request: string,
@@ -247,117 +324,74 @@ export async function parseSourceAudit(
         }),
       });
     }
-    const wildcardExports: SourceWildcardExport[] = [];
-    if ("staticOnly" in parsed) {
-      for (const reference of parsed.references) {
-        if (reference.wildcard && !suppressed("oxc/no-barrel-file", reference.start)) {
-          wildcardExports.push({
-            relativePath: filename,
-            ...position(reference.start),
-            source: reference.source,
-          });
-        }
-        add(reference.start, reference.source, reference.runtime, reference.names, {
-          namespace: reference.namespace,
+    function addReference(reference: StaticReference) {
+      if (reference.wildcard && !suppressed("oxc/no-barrel-file", reference.start)) {
+        wildcardExports.push({
+          relativePath: filename,
+          ...position(reference.start),
+          source: reference.source,
         });
       }
-      return { imports: facts, wildcardExports, snapshots: [] };
+      add(reference.start, reference.source, reference.runtime, reference.names, {
+        namespace: reference.namespace,
+      });
     }
-    for (const declaration of parsed.program.body) {
-      if (declaration.type === "ImportDeclaration") {
-        const values =
-          declaration.importKind === "type"
-            ? []
-            : declaration.specifiers.filter(
-                (entry) => entry.type !== "ImportSpecifier" || entry.importKind !== "type",
-              );
-        add(
-          declaration.start,
-          declaration.source.value,
-          declaration.importKind !== "type" &&
-            (declaration.specifiers.length === 0 || values.length > 0),
-          values.flatMap((entry) =>
-            entry.type === "ImportDefaultSpecifier"
-              ? ["default"]
-              : entry.type === "ImportSpecifier"
-                ? [
-                    entry.imported.type === "Identifier"
-                      ? entry.imported.name
-                      : entry.imported.value,
-                  ]
-                : [],
-          ),
-          { namespace: values.some((entry) => entry.type === "ImportNamespaceSpecifier") },
-        );
-      } else if (declaration.type === "ExportNamedDeclaration" && declaration.source) {
-        const values =
-          declaration.exportKind === "type"
-            ? []
-            : declaration.specifiers.filter((entry) => entry.exportKind !== "type");
-        add(
-          declaration.start,
-          declaration.source.value,
-          values.length > 0,
-          values.map((entry) =>
-            entry.local.type === "Identifier" ? entry.local.name : entry.local.value,
-          ),
-          { namespace: false },
-        );
-      } else if (declaration.type === "ExportAllDeclaration") {
-        if (!suppressed("oxc/no-barrel-file", declaration.start)) {
-          wildcardExports.push({
-            relativePath: filename,
-            ...position(declaration.start),
-            source: declaration.source.value,
-          });
-        }
-        add(declaration.start, declaration.source.value, declaration.exportKind !== "type", [], {
-          namespace: declaration.exportKind !== "type",
-        });
-      }
-    }
-    function visit(node: Node) {
-      if (node.type === "ImportExpression") {
-        const request =
-          node.source.type === "Literal" && typeof node.source.value === "string"
-            ? node.source.value
-            : node.source.type === "TemplateLiteral" && node.source.expressions.length === 0
-              ? node.source.quasis[0]?.value.cooked
-              : undefined;
-        if (request !== undefined && request !== null) {
-          // The namespace is loaded regardless of how the promise result is consumed.
-          add(node.start, request, true, [], { namespace: true, dynamic: true });
-        }
-      }
-      const record = node as unknown as Record<string, unknown>;
-      for (const key of visitorKeys[node.type] ?? []) {
-        const value = record[key];
-        for (const child of Array.isArray(value) ? value : [value]) {
-          if (child && typeof child === "object" && "type" in child) {
-            visit(child as Node);
-          }
-        }
-      }
-    }
-    // Native module metadata also recognizes comments/whitespace and templates.
-    // Avoid walking every expression in repositories with no dynamic imports.
-    if (eager?.module.dynamicImports.length) {
-      visit(eager.program);
-      facts.sort((left, right) => left.line - right.line || left.column - right.column);
-    }
-    return {
-      imports: facts,
-      wildcardExports,
-      snapshots:
-        eager && source.includes("InlineSnapshot")
-          ? findInlineSnapshots(eager.program, visitorKeys, (offset) =>
-              suppressed("jest/no-large-snapshots", offset),
-            ).map(({ offset, lineCount }) => ({
-              relativePath: filename,
-              ...position(offset),
-              lineCount,
-            }))
-          : [],
-    };
+    return { position, suppressed, facts, wildcardExports, add, addReference };
   }
+}
+
+/** Eager ESTree declarations in body order, normalized for the audit. */
+function referencesFromProgram(program: Program): StaticReference[] {
+  const references: StaticReference[] = [];
+  for (const declaration of program.body) {
+    if (declaration.type === "ImportDeclaration") {
+      const values =
+        declaration.importKind === "type"
+          ? []
+          : declaration.specifiers.filter(
+              (entry) => entry.type !== "ImportSpecifier" || entry.importKind !== "type",
+            );
+      references.push({
+        start: declaration.start,
+        source: declaration.source.value,
+        runtime:
+          declaration.importKind !== "type" &&
+          (declaration.specifiers.length === 0 || values.length > 0),
+        names: values.flatMap((entry) =>
+          entry.type === "ImportDefaultSpecifier"
+            ? ["default"]
+            : entry.type === "ImportSpecifier"
+              ? [entry.imported.type === "Identifier" ? entry.imported.name : entry.imported.value]
+              : [],
+        ),
+        namespace: values.some((entry) => entry.type === "ImportNamespaceSpecifier"),
+        wildcard: false,
+      });
+    } else if (declaration.type === "ExportNamedDeclaration" && declaration.source) {
+      const values =
+        declaration.exportKind === "type"
+          ? []
+          : declaration.specifiers.filter((entry) => entry.exportKind !== "type");
+      references.push({
+        start: declaration.start,
+        source: declaration.source.value,
+        runtime: values.length > 0,
+        names: values.map((entry) =>
+          entry.local.type === "Identifier" ? entry.local.name : entry.local.value,
+        ),
+        namespace: false,
+        wildcard: false,
+      });
+    } else if (declaration.type === "ExportAllDeclaration") {
+      references.push({
+        start: declaration.start,
+        source: declaration.source.value,
+        runtime: declaration.exportKind !== "type",
+        names: [],
+        namespace: declaration.exportKind !== "type",
+        wildcard: true,
+      });
+    }
+  }
+  return references;
 }

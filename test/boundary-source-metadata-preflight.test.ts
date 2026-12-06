@@ -78,10 +78,16 @@ function isolatedScenario(body: string): void {
     const events = [];
     let supported = true;
     let mode = "empty";
+    let programReads = 0;
+    let forbidProgram = false;
     const eager = {
       errors: [], comments: [],
-      program: {type: "Program", body: []},
-      module: {dynamicImports: []},
+      get program() {
+        programReads++;
+        if (forbidProgram) throw new Error("eager program must not be read");
+        return {type: "Program", body: []};
+      },
+      module: {dynamicImports: [], staticImports: [], staticExports: []},
     };
     mock.module("oxc-parser", () => ({
       visitorKeys: {},
@@ -191,6 +197,41 @@ test("small sources and TS use static transfer; snapshots, captures and unsuppor
     supported = false;
     expect(await parseSourceAudit("a.js", large)).toBeDefined();
     expect(events).toEqual(["eager"]);
+  `);
+});
+
+test("eager metadata projection leaves the program untouched and falls back when ambiguous", () => {
+  isolatedScenario(`
+    supported = false;
+    forbidProgram = true;
+    eager.module.staticImports = [{
+      start: 0, end: 32, moduleRequest: { value: "./fixture", start: 25, end: 36 },
+      entries: [{
+        importName: { kind: "Name", name: "test", start: null, end: null },
+        localName: { value: "test", start: null, end: null },
+        isType: false,
+      }],
+    }];
+    let facts;
+    const audit = await parseSourceAudit("a.ts", 'import {test} from "./fixture";', undefined, "a.ts", {
+      moduleObserver: (value) => { facts = value; },
+    });
+    expect(audit.imports).toHaveLength(1);
+    expect(facts).toEqual({
+      importsPlaywrightTest: false,
+      localImports: ["./fixture"],
+      localTestImports: ["./fixture"],
+      exportsTest: false,
+    });
+    expect(programReads).toBe(0);
+    forbidProgram = false;
+    eager.module.staticImports = [{
+      start: 0, end: 23, moduleRequest: { value: "x", start: 20, end: 23 }, entries: [],
+    }];
+    expect(await parseSourceAudit("a.ts", 'import type {} from "x";')).toEqual({
+      imports: [], wildcardExports: [], snapshots: [],
+    });
+    expect(programReads).toBe(1);
   `);
 });
 
