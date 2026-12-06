@@ -26,6 +26,7 @@ Findings: full finding list from strict mode.
    Measurement hint: For read-only checks, confirm superseded runs stop without canceling unrelated checks. For publication, verify in-progress completion, queued-release retention and required ordering under bursts.
    Rule docs: https://ci-perf-lint.veritycost.com/rules/missing-concurrency
 5. prefer-oxlint-over-eslint at .github/workflows/ci.yml:1:1
+   Scope: repository-wide source/tooling.
    Message: Repository appears to use ESLint without visible Oxlint adoption.
    Why: Oxlint is often a drop-in or front-of-line speedup for JavaScript and TypeScript lint paths in CI. The official ESLint migration guide also documents incremental adoption, config migration, JS plugin fallback, and staged Oxlint-plus-ESLint rollouts. No visible unsupported ESLint plugin dependencies were detected at the repository root.
    Suggested action: Read OXC's 'Migrate from ESLint' guide first, then consider migrating the current ESLint entrypoint with @oxlint/migrate or running Oxlint before ESLint for a staged rollout.

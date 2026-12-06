@@ -292,6 +292,7 @@ export function reifyDiagnosticFromSource(
     ruleId: meta.id,
     severity,
     confidence,
+    scope: details.scope,
     docsPath: meta.docsPath,
     workflow: source.workflowPath,
     location: docLocation,

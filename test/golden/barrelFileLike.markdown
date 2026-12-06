@@ -50,10 +50,10 @@
 
 ## prefer-oxlint-over-eslint
 
-- Workflow: `.github/workflows/ci.yml`
 - Location: `.github/workflows/ci.yml:1:1`
 - Severity: `warning`
 - Confidence: `medium`
+- Scope: `repository-wide source/tooling`
 - Rule docs: `https://ci-perf-lint.veritycost.com/rules/prefer-oxlint-over-eslint`
 - Message: Repository appears to use ESLint without visible Oxlint adoption.
 - Why it matters: Oxlint is often a drop-in or front-of-line speedup for JavaScript and TypeScript lint paths in CI. The official ESLint migration guide also documents incremental adoption, config migration, JS plugin fallback, and staged Oxlint-plus-ESLint rollouts. No visible unsupported ESLint plugin dependencies were detected at the repository root.

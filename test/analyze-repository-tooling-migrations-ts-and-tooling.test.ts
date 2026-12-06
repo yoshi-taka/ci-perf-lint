@@ -35,6 +35,22 @@ describe("migrations: typescript and developer tooling", () => {
     expect(oxlintFinding?.suggestion).toContain("Migrate from ESLint");
   });
 
+  test("keeps repository scope on workflow-source oxlint migration findings", async () => {
+    const report = await getFixtureReport(fixtures.tsToolingLike, {
+      targetPath: ".",
+      topCount: 20,
+      repositoryOnly: true,
+    });
+
+    const oxlintFinding = report.findings.find(
+      (finding) =>
+        finding.ruleId === "prefer-oxlint-over-eslint" &&
+        finding.location.path === ".github/workflows/ci.yml",
+    );
+
+    expect(oxlintFinding?.scope).toBe("repository");
+  });
+
   test("treats oxlint migration as suggestion when unsupported eslint plugins are visible", async () => {
     const strictReport = await getFixtureReport(fixtures.tsToolingCustomLike, {
       targetPath: ".",
