@@ -287,16 +287,15 @@ export function parseGitlabCi(
 
   const jobs: GitlabCiJob[] = [];
   for (const item of root.items) {
-    if (jobs.length >= MAX_GITLAB_JOBS) {
-      throw new Error(`GitLab CI job limit exceeded in ${relativePath}`);
-    }
-
     const key = getScalarString(item.key);
     if (!key || RESERVED_GLOBAL_KEYS.has(key)) {
       continue;
     }
     if (!item.value || !isMap(item.value)) {
       continue;
+    }
+    if (jobs.length >= MAX_GITLAB_JOBS) {
+      throw new Error(`GitLab CI job limit exceeded in ${relativePath}`);
     }
 
     const job = parseJob(item.value, key);
