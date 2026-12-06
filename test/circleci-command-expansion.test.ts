@@ -307,6 +307,13 @@ test("workflow job parameters are expanded in orb dockerfile arguments", () => {
   expect(evidence.some((entry) => entry.dockerfile === "./Dockerfile")).toBe(true);
 });
 
+test("non-map workflow values do not crash Docker evidence collection", () => {
+  const source = ["version: 2.1", "workflows:", "  ci:", "  empty: 0"].join("\n");
+  const doc = parseCircleCi("/tmp/repo/.circleci/config.yml", "/tmp/repo", source);
+  expect(() => collectCircleCiDockerEvidence(doc)).not.toThrow();
+  expect(collectCircleCiDockerEvidence(doc)).toEqual([]);
+});
+
 test("setup_remote_docker falls back to repository Dockerfiles without context guesses", async () => {
   blockNetwork();
   const cwd = await tempDirs.create("apl-circleci-remote-docker-");

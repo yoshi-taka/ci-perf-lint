@@ -65,7 +65,8 @@ function workflowJobEntries(
     if (workflowPair.key && scalarValue(workflowPair.key) === "version") {
       continue;
     }
-    const jobs = nodeAt(workflowPair.value as YAMLMap<unknown, unknown> | undefined, "jobs");
+    const workflow = isMap(workflowPair.value) ? workflowPair.value : undefined;
+    const jobs = nodeAt(workflow, "jobs");
     if (!jobs || !isSeq(jobs)) {
       continue;
     }
@@ -108,7 +109,8 @@ function workflowJobArguments(
     if (workflowPair.key && scalarValue(workflowPair.key) === "version") {
       continue;
     }
-    const jobs = nodeAt(workflowPair.value as YAMLMap<unknown, unknown> | undefined, "jobs");
+    const workflow = isMap(workflowPair.value) ? workflowPair.value : undefined;
+    const jobs = nodeAt(workflow, "jobs");
     if (!jobs || !isSeq(jobs)) {
       continue;
     }
