@@ -126,41 +126,46 @@ test("preview serves assets, canonical directories, HEAD, and actual 404 respons
 test("watch mode rebuilds after rule add, edit, and deletion", async () => {
   const f = await fixture();
   await f.build();
-  let next: (() => void) | undefined;
   const errors: unknown[] = [];
   const watcher = watchSiteSources(f.root, {
     rebuild: async () => {
       await f.build();
-      next?.();
     },
     onError: (error) => {
       errors.push(error);
-      next?.();
     },
   });
-  async function change(action: () => Promise<unknown>) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const built = new Promise<void>((resolve, reject) => {
-      next = resolve;
-      timer = setTimeout(() => reject(new Error("Watch rebuild timed out")), 4000);
-    });
-    try {
-      await action();
-      await built;
-    } finally {
-      clearTimeout(timer);
-      next = undefined;
+  const deadline = Date.now() + 10_000;
+  async function change(action: () => Promise<unknown>, settled: () => Promise<boolean>) {
+    await action();
+    while (Date.now() < deadline) {
+      if (errors.length > 0) {
+        throw new Error(`Watch rebuild failed: ${String(errors[0])}`);
+      }
+      try {
+        if (await settled()) {
+          return;
+        }
+      } catch {
+        // A rebuild may be rewriting the output; retry until the deadline.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    throw new Error("Watch rebuild timed out");
   }
   try {
-    await change(() => writeFile(f.rule, "# Watched edit\n\nUpdated.\n"));
-    expect(await f.page("rules/index.html")).toContain("Watched edit");
+    await change(
+      () => writeFile(f.rule, "# Watched edit\n\nUpdated.\n"),
+      async () => (await f.page("rules/index.html")).includes("Watched edit"),
+    );
     const added = path.join(f.root, "docs/rules/watched-add.md");
-    await change(() => writeFile(added, "# Watched add\n\nNew.\n"));
-    expect(await f.page("rules/index.html")).toContain("Watched add");
-    await change(() => rm(added));
-    expect(await Bun.file(path.join(f.output, "rules/watched-add/index.html")).exists()).toBe(
-      false,
+    await change(
+      () => writeFile(added, "# Watched add\n\nNew.\n"),
+      async () => (await f.page("rules/index.html")).includes("Watched add"),
+    );
+    await change(
+      () => rm(added),
+      async () => !(await Bun.file(path.join(f.output, "rules/watched-add/index.html")).exists()),
     );
     expect(errors).toEqual([]);
   } finally {
