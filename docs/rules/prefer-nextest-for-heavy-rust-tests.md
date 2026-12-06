@@ -38,6 +38,11 @@ Heavy Rust test signals include:
 - job names such as `integration`, `e2e`, `slow`, or `full`
 - a resolved Cargo workspace with more than one member
 
+A single target (`--lib`, `--bin`, `--test`) combined with a test-name filter is
+treated as focused: matrix and workspace-size signals alone do not make it heavy.
+Workspace-wide flags still do. This avoids recommending nextest for serialized
+loom-style runs that execute one narrowed test group at a time.
+
 The workflow rule reads root and explicitly CI-referenced Cargo projects, not
 arbitrary nested crates. Declared members and in-workspace local path
 dependencies resolve to their actual workspace root. Literal `package.workspace`
@@ -69,8 +74,10 @@ counts include the root package and discovered members, not just array entries.
 Default package/feature selection and actual test cost are not resolved.
 Unresolved ownership is not treated as a new independent project.
 Repository-level nextest advice remains root-only, requires a resolved root
-workspace, and uses the same member count. Unused-dependency check coverage is
-handled separately by [prefer-cargo-shear-in-ci](prefer-cargo-shear-in-ci.md).
+workspace, and uses the same member count. Visible `cargo nextest run` or
+nextest installation in a workflow suppresses that repository advice.
+Unused-dependency check coverage is handled separately by
+[prefer-cargo-shear-in-ci](prefer-cargo-shear-in-ci.md).
 
 ## When to ignore it
 

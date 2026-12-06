@@ -6,7 +6,7 @@ Tests and CI data-processing scripts use the repository's dataframe library too.
 
 The rule does not infer that a dataset is large or a test is slow. It identifies an old resolved version or a dependency policy that still permits pandas below 2, including 0.x. It recommends choosing pandas >=3.1 or Polars >=2.1, not stopping at pandas 2. Both targets require Python >=3.11. Arrow-backed pandas strings require PyArrow; eager Polars operations remain in-memory. No uniform speedup is promised.
 
-The historical rule ID remains `prefer-pandas-v2-or-polars` for existing suppressions. pandas 2.x/3.0 baselines are handled by [prefer-pandas-3-1](prefer-pandas-3-1.md); existing Polars dependencies by [prefer-polars-2-1](prefer-polars-2-1.md).
+The historical rule ID remains `prefer-pandas-v2-or-polars` for existing report consumers. pandas 2.x/3.0 baselines are handled by [prefer-pandas-3-1](prefer-pandas-3-1.md); existing Polars dependencies by [prefer-polars-2-1](prefer-polars-2-1.md).
 
 ## What it flags
 

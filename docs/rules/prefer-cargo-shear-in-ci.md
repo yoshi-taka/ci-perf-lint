@@ -24,8 +24,9 @@ Local declarations do not prove unused dependencies or CI waste.
 - No arbitrary recursive project discovery. Root is inspected without CI;
   child workspaces need direct supported Cargo command evidence.
 - Executed `cargo shear`/`cargo-shear` covers its resolved workspace, including
-  when invoked from a member. Supported workspace-wide `cargo udeps` is also
-  recognized; ambiguous package/option scope is unclassified.
+  when invoked from a member or through `uv run`/`uvx` wrappers. Supported
+  workspace-wide `cargo udeps` is also recognized; ambiguous package/option
+  scope is unclassified.
 - `cargo machete`/`cargo-machete` recursively covers its literal cwd or supplied
   literal paths, not merely its Cargo workspace. A root recursive scan can
   legitimately cover multiple independent child workspaces. A member-local

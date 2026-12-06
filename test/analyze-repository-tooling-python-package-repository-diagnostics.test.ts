@@ -1011,6 +1011,66 @@ describe("analyzeRepository repo-aware and tooling rules: python package diagnos
   });
 
   describe("prefer-python-3-11", () => {
+    async function analyzePythonFiles(files: Record<string, string>) {
+      const root = await tempDirs.create("apl-python-311-");
+      for (const [name, content] of Object.entries(files)) {
+        const full = path.join(root, name);
+        await mkdir(path.dirname(full), { recursive: true });
+        await writeFile(full, content);
+      }
+      return analyzeRepository({ cwd: root, targetPath: ".", topCount: 20, mode: "strict" });
+    }
+
+    test("treats OR alternatives that admit 3.11 as compatibility coverage", async () => {
+      const report = await analyzePythonFiles({
+        "pyproject.toml": [
+          "[project]",
+          'name = "example"',
+          'requires-python = ">=3.9,<3.10 || >=3.10,<3.11 || >=3.11"',
+        ].join("\n"),
+      });
+      expect(report.findings.some((c) => c.ruleId === "prefer-python-3-11")).toBe(false);
+    });
+
+    test("normalizes a multi-line requires-python list in the message", async () => {
+      const report = await analyzePythonFiles({
+        "pyproject.toml": [
+          "[project]",
+          'name = "example"',
+          'requires-python = ">=3.9,<3.10 ||\\n>=3.10,<3.11"',
+        ].join("\n"),
+      });
+      const finding = report.findings.find(
+        (c) => c.ruleId === "prefer-python-3-11" && c.scope === "repository",
+      );
+      expect(finding).toBeDefined();
+      expect(finding?.message).not.toContain("\n");
+      expect(finding?.message).toContain(">=3.9,<3.10 || >=3.10,<3.11");
+    });
+
+    test("skips tox compatibility environments that include 3.11+", async () => {
+      const report = await analyzePythonFiles({
+        "tox.ini": [
+          "[tox]",
+          "envlist = py39,py311",
+          "[testenv:py39]",
+          "basepython = python3.9",
+          "[testenv:py311]",
+          "basepython = python3.11",
+        ].join("\n"),
+      });
+      expect(report.findings.some((c) => c.ruleId === "prefer-python-3-11")).toBe(false);
+    });
+
+    test("flags a tox environment that only targets old Python", async () => {
+      const report = await analyzePythonFiles({
+        "tox.ini": ["[testenv]", "basepython = python3.9"].join("\n"),
+      });
+      expect(
+        report.findings.some((c) => c.ruleId === "prefer-python-3-11" && c.scope === "repository"),
+      ).toBe(true);
+    });
+
     test("warns on tooling and requires-python pins but preserves compatibility matrices", async () => {
       const report = await getFixtureReport(fixtures.preferPython311Like, {
         targetPath: ".",

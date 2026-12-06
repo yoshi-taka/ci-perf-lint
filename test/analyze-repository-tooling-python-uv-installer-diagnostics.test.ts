@@ -244,6 +244,51 @@ describe("analyzeRepository repo-aware and tooling rules: python uv installer di
 
       expect(report.findings.some((c) => c.ruleId === "pdm-without-use-uv")).toBe(false);
     });
+
+    async function pdmRepoWithCi(stepLines: string[]) {
+      const root = await tempDirs.create("apl-pdm-ci-uv-");
+      await mkdir(path.join(root, ".github", "workflows"), { recursive: true });
+      await writeFile(path.join(root, "pdm.lock"), "");
+      await writeFile(
+        path.join(root, "pyproject.toml"),
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n',
+      );
+      await writeFile(
+        path.join(root, ".github", "workflows", "ci.yml"),
+        [
+          "name: CI",
+          "on: push",
+          "jobs:",
+          "  test:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - uses: actions/checkout@v4",
+          ...stepLines,
+        ].join("\n"),
+      );
+      const report = await analyzeRepository({
+        cwd: root,
+        targetPath: ".",
+        mode: "strict",
+        topCount: 100,
+      });
+      return report.findings.filter(
+        (finding) => finding.ruleId === "pdm-without-use-uv" && finding.scope === "repository",
+      );
+    }
+
+    test.each([
+      ["      - run: pdm install", "    env:\n      PDM_USE_UV: true"],
+      ["      - run: pdm config --local use_uv true\n      - run: pdm install", ""],
+    ])("skips warning when CI enables uv: %s", async (steps, jobEnv) => {
+      expect(await pdmRepoWithCi([steps, jobEnv].filter(Boolean))).toEqual([]);
+    });
+
+    test("keeps the warning when CI explicitly disables uv", async () => {
+      expect(
+        await pdmRepoWithCi(["    env:\n      PDM_USE_UV: false", "      - run: pdm install"]),
+      ).toHaveLength(1);
+    });
   });
 
   describe("prefer-uv-0-12 repository diagnostics", () => {

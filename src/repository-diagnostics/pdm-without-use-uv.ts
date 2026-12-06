@@ -1,5 +1,6 @@
 import type { AnalysisWarning, Diagnostic, RuleMeta, SourceLocation } from "../types.ts";
 import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { AnyWorkflowDocument } from "../ci-types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import path from "node:path";
@@ -35,6 +36,7 @@ export async function collectPdmWithoutUseUvDiagnostics(
   repository: RepositorySignals,
   warnings?: AnalysisWarning[],
   scanContext?: RepositoryScanContext,
+  documents: readonly AnyWorkflowDocument[] = [],
 ): Promise<Diagnostic[]> {
   const context = scanContext ?? new RepositoryScanContext(repoRoot, warnings ?? []);
   const diagnostics: Diagnostic[] = [];
@@ -48,8 +50,15 @@ export async function collectPdmWithoutUseUvDiagnostics(
     }
     // Repository advice needs checked-in manager evidence, not workflow-only
     // usage that may belong to an undeclared child or a foreign checkout.
-    const signals = await collectPdmSignals(context, [], directory);
-    if (!signals.usesPdm || signals.usesUv) {
+    const lockPath = context.resolve(directory, "pdm.lock");
+    const hasLocalPdmEvidence =
+      ((await context.pathExists(lockPath)) &&
+        (await pythonConfigInsideRepository(context, lockPath, directory))) ||
+      ((await context.pathExists(localConfigPath)) &&
+        (await pythonConfigInsideRepository(context, localConfigPath, directory)));
+    const evidenceWorkflows = directory === "." ? documents : [];
+    const signals = await collectPdmSignals(context, evidenceWorkflows, directory);
+    if (!hasLocalPdmEvidence || !signals.usesPdm || signals.usesUv) {
       continue;
     }
     let location: SourceLocation | undefined;

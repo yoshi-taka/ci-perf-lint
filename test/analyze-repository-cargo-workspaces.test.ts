@@ -154,6 +154,19 @@ test("a member-local nextest file does not exempt the whole workspace", async ()
   expect(hits[0]?.message).toContain('project "."');
 });
 
+test("workflow nextest execution suppresses repository-level nextest advice", async () => {
+  const root = await setup(
+    {
+      "Cargo.toml": workspace(["a", "b"]),
+      "a/Cargo.toml": pkg("a"),
+      "b/Cargo.toml": pkg("b"),
+    },
+    { test: job([{ run: "cargo nextest run --workspace" }]) },
+  );
+  const hits = await findings(root, "prefer-nextest-for-heavy-rust-tests");
+  expect(hits.some((f) => f.scope === "repository")).toBe(false);
+});
+
 test("single glob expands before the root repository heavy-workspace decision", async () => {
   const root = await setup({
     "Cargo.toml": workspace(["crates/*"]),

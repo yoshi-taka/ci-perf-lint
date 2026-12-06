@@ -59,6 +59,40 @@ test("tokenizers regression: matrix workspace tests under a child are no longer 
   expect(hits[0]?.suggestion).toContain("cargo test --doc");
 });
 
+test("a filtered single-target matrix test is not treated as heavy", async () => {
+  const { hits } = await scan(
+    {
+      loom: job(
+        [
+          {
+            run: "cargo test --lib --release --features full -- --nocapture loom_blocking",
+            "working-directory": "tokio",
+          },
+        ],
+        { strategy: { matrix: { sharded_blocking_queue: ["0", "1"] } } },
+      ),
+    },
+    {
+      "Cargo.toml": '[workspace]\nmembers=["tokio","tokio-util"]\n',
+      "tokio/Cargo.toml": '[package]\nname="tokio"\nversion="0.1.0"\n',
+      "tokio-util/Cargo.toml": '[package]\nname="tokio-util"\nversion="0.1.0"\n',
+    },
+  );
+  expect(hits).toEqual([]);
+});
+
+test("an unfiltered matrix test remains heavy", async () => {
+  const { hits } = await scan(
+    {
+      matrix: job([{ run: "cargo test --lib --release --features full" }], {
+        strategy: { matrix: { os: ["ubuntu-latest", "windows-latest"] } },
+      }),
+    },
+    { "Cargo.toml": manifest },
+  );
+  expect(hits).toHaveLength(1);
+});
+
 test("root/sibling nextest config cannot exempt another independent workspace", async () => {
   const { hits } = await scan(
     {

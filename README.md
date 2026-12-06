@@ -120,33 +120,6 @@ Recognized TypeScript compatibility-test targets are not upgrade warnings.
 JSON retains them in `compatibilityFindings`; `--findings-only` includes them
 after actionable findings. Those targets alone do not fail the CLI.
 
-### Reasoned suppressions
-
-For intentional compatibility pins or other accepted exceptions, the root
-`package.json` can suppress one rule at one exact repository-relative file path:
-
-```json
-{
-  "ci-perf-lint": {
-    "suppressions": [
-      {
-        "path": "examples/angular/package.json",
-        "ruleId": "prefer-typescript-5-performance-milestone",
-        "reason": "Angular 20 compatibility test."
-      }
-    ]
-  }
-}
-```
-
-Reasons must be nonempty. Paths use `/`, without globs, `./` or `..`.
-Entries do not inherit into child packages or suppress other rules. Invalid
-entries are ignored with an analysis warning. Applied suppression counts and
-reasons are retained in JSON `analysisWarnings`; suppressed findings are excluded
-from all finding lists, including `--findings-only`. Child package configuration
-is not read. A fixed version or a `compat`/`legacy` directory name alone does not
-suppress a finding.
-
 Strict mode is the default; exploratory mode includes broader suggestions.
 
 Static analysis identifies opportunities, not guaranteed savings. Review changes and measure their effect.

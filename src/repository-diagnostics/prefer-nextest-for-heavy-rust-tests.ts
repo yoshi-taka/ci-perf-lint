@@ -1,6 +1,7 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RepositoryDiagnosticContext } from "./collector-types.ts";
 import { cargoProjectIndex } from "../cargo-projects.ts";
+import { stepUsesNextest } from "../rules/shared/rust-test-project.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 
 const meta = {
@@ -13,9 +14,13 @@ const meta = {
 export async function collectPreferNextestForHeavyRustTestsDiagnostics({
   repository,
   scanContext,
+  workflows,
 }: RepositoryDiagnosticContext): Promise<Diagnostic[]> {
   const { hasCargoToml, usesNextest, hasWorkspace, workspaceMemberCount } = repository.rust;
-  if (!hasCargoToml || usesNextest) {
+  const workflowUsesNextest = workflows.some((workflow) =>
+    workflow.jobs.some((job) => job.steps.some((step) => stepUsesNextest(step))),
+  );
+  if (!hasCargoToml || usesNextest || workflowUsesNextest) {
     return [];
   }
 

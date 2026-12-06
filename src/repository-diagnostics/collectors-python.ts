@@ -192,8 +192,14 @@ export const pythonDiagnosticCollectors = [
   },
   {
     id: "pdm-without-use-uv",
-    collect: ({ repoRoot, repository, warnings, scanContext }) =>
-      collectPdmWithoutUseUvDiagnostics(repoRoot, repository, warnings, scanContext),
+    collect: ({ repoRoot, repository, documents, workflows, warnings, scanContext }) =>
+      collectPdmWithoutUseUvDiagnostics(
+        repoRoot,
+        repository,
+        warnings,
+        scanContext,
+        documents ?? workflows,
+      ),
   },
   {
     id: "python-top-level-heavy-client-init",

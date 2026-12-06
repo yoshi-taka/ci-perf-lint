@@ -10,6 +10,9 @@ compatibility review—not automatic replacement of an intentional backend choic
   declared uv workspace member. `[tool.pdm]` / `pdm-backend` alone is build
   metadata, not manager usage. Workflow-only child usage no longer invents a
   root configuration finding.
+- A repository finding is suppressed when CI visibly enables uv for PDM work,
+  through a truthy `PDM_USE_UV` step environment or `pdm config use_uv true`.
+  Explicitly disabled settings still report.
 - GitHub Actions advice examines literal `pdm install`, `sync`, `lock`, `update`,
   `add` and `run` commands. Configuration-only, build/publish-only, help, version
   and dry-run commands do not by themselves trigger a workflow warning.
@@ -71,7 +74,8 @@ not fetched to resolve configuration.
 
 Repository advice remains a separate checked-in configuration heuristic,
 respecting existing uv workspace exclusions/managed status and external-link
-policy. Runtime-only enablement does not rewrite that configuration advice.
+policy. CI evidence that enables uv for PDM work suppresses that advice; an
+explicit disable does not.
 
 ## Sources
 

@@ -4,7 +4,7 @@ import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { jobHasMatrix } from "./shared/workflow-jobs.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
-import { createRustTestProjectReader } from "./shared/rust-test-project.ts";
+import { createRustTestProjectReader, stepUsesNextest } from "./shared/rust-test-project.ts";
 import type { RepositorySignals } from "../repository-signals-types.ts";
 
 const meta = {
@@ -14,8 +14,13 @@ const meta = {
   docsPath: "docs/rules/prefer-nextest-for-heavy-rust-tests.md",
 } satisfies RuleMeta;
 
-function cargoTestArguments(step: WorkflowStep): string[][] {
-  return shellInvocations(step.run ?? "", false).flatMap(([tool, ...words]) => {
+interface CargoTestInvocation {
+  args: string[];
+  testArgs: string[];
+}
+
+function cargoTestInvocations(step: WorkflowStep): CargoTestInvocation[] {
+  return shellInvocations(step.run ?? "").flatMap(([tool, ...words]) => {
     if (tool !== "cargo") {
       return [];
     }
@@ -27,50 +32,11 @@ function cargoTestArguments(step: WorkflowStep): string[][] {
     }
     const end = words.indexOf("--");
     const args = words.slice(1, end < 0 ? undefined : end);
-    return args.some((arg) => ["--doc", "--help", "-h", "--no-run"].includes(arg)) ? [] : [args];
+    const testArgs = end < 0 ? [] : words.slice(end + 1);
+    return args.some((arg) => ["--doc", "--help", "-h", "--no-run"].includes(arg))
+      ? []
+      : [{ args, testArgs }];
   });
-}
-
-function stepUsesNextest(step: WorkflowStep): boolean {
-  return (
-    shellInvocations(step.run ?? "", false).some(([tool, ...words]) => {
-      if (tool === "cargo" && words[0]?.startsWith("+")) {
-        words = words.slice(1);
-      }
-      if (tool === "cargo" && words[0] === "install") {
-        for (let index = 1; index < words.length; index++) {
-          const word = words[index]!;
-          if (
-            [
-              "--version",
-              "--root",
-              "--path",
-              "--git",
-              "--branch",
-              "--tag",
-              "--rev",
-              "--index",
-              "--registry",
-              "--target",
-              "--target-dir",
-              "--features",
-              "--jobs",
-              "-j",
-            ].includes(word)
-          ) {
-            index++;
-          } else if (/^cargo-nextest(?:@.+)?$/.test(word)) {
-            return true;
-          }
-        }
-      }
-      return (
-        (tool === "cargo" && words[0] === "nextest") ||
-        (tool === "nextest" && words[0] === "run") ||
-        tool === "cargo-nextest"
-      );
-    }) || /^taiki-e\/install-action@(?:cargo-)?nextest$/.test(step.uses ?? "")
-  );
 }
 
 function cargoTestCommandLooksHeavy(args: string[]): boolean {
@@ -87,6 +53,17 @@ function cargoTestCommandLooksPackageScoped(args: string[]): boolean {
   );
 }
 
+/** A single target plus a test-name filter runs a narrow subset, not a suite. */
+function cargoTestCommandLooksFocused(args: string[], testArgs: string[]): boolean {
+  const targetScoped = args.some(
+    (arg, index) =>
+      ["--lib", "--bins"].includes(arg) ||
+      /^--(?:bin|test)=.+/.test(arg) ||
+      (["--bin", "--test"].includes(arg) && Boolean(args[index + 1])),
+  );
+  return targetScoped && testArgs.some((arg) => !arg.startsWith("-"));
+}
+
 function jobHasServices(job: WorkflowJob): boolean {
   const services = job.raw.services;
   return Boolean(services && typeof services === "object" && !Array.isArray(services));
@@ -99,16 +76,21 @@ function jobNameLooksIntegrationHeavy(job: WorkflowJob): boolean {
 function jobLooksHeavyRustTest(
   job: WorkflowJob,
   args: string[],
+  testArgs: string[],
   rust: RepositorySignals["rust"],
 ): boolean {
   const workspaceMemberCount = rust.workspaceMemberCount ?? 0;
+  const focused = cargoTestCommandLooksFocused(args, testArgs);
 
   return (
     cargoTestCommandLooksHeavy(args) ||
-    jobHasMatrix(job) ||
     jobHasServices(job) ||
     jobNameLooksIntegrationHeavy(job) ||
-    (rust.hasWorkspace && workspaceMemberCount !== 1 && !cargoTestCommandLooksPackageScoped(args))
+    (!focused &&
+      (jobHasMatrix(job) ||
+        (rust.hasWorkspace &&
+          workspaceMemberCount !== 1 &&
+          !cargoTestCommandLooksPackageScoped(args))))
   );
 }
 
@@ -118,7 +100,7 @@ export const preferNextestForHeavyRustTestsRule = {
     if (!context.scanContext) {
       return [];
     }
-    if (!workflow.jobs.some((job) => job.steps.some((step) => cargoTestArguments(step).length))) {
+    if (!workflow.jobs.some((job) => job.steps.some((step) => cargoTestInvocations(step).length))) {
       return [];
     }
 
@@ -131,12 +113,12 @@ export const preferNextestForHeavyRustTestsRule = {
 
       let candidate: { step: WorkflowStep; directory: string } | undefined;
       for (const step of job.steps) {
-        for (const args of cargoTestArguments(step)) {
+        for (const { args, testArgs } of cargoTestInvocations(step)) {
           const project = await readProject(workflow, job, step, args);
           if (
             project &&
             !project.signals.usesNextest &&
-            jobLooksHeavyRustTest(job, args, project.signals)
+            jobLooksHeavyRustTest(job, args, testArgs, project.signals)
           ) {
             candidate = { step, directory: project.directory };
             break;

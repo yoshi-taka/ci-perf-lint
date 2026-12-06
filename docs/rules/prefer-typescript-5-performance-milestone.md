@@ -116,8 +116,7 @@ Recognized targets do not produce an upgrade warning or affect the CLI's finding
 exit status. They are retained separately in JSON `compatibilityFindings`, with
 the workflow, job and tested versions. `--findings-only` includes those details
 after actionable findings, even in strict mode; normal output shows their count
-without adding them to the fix list. Explicit reasoned suppressions also apply
-to these retained details.
+without adding them to the fix list.
 
 This is evidence of compatibility-test intent, not proof that CI ran or passed.
 No broader compatibility intent is inferred when the command flow is unknown.

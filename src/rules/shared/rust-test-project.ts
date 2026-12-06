@@ -61,6 +61,49 @@ export function rustWorkflowDirectory(
         : undefined;
 }
 
+/** Job-local nextest adoption from executable commands or install-action evidence. */
+export function stepUsesNextest(step: WorkflowStep): boolean {
+  return (
+    shellInvocations(step.run ?? "").some(([tool, ...words]) => {
+      if (tool === "cargo" && words[0]?.startsWith("+")) {
+        words = words.slice(1);
+      }
+      if (tool === "cargo" && words[0] === "install") {
+        for (let index = 1; index < words.length; index++) {
+          const word = words[index]!;
+          if (
+            [
+              "--version",
+              "--root",
+              "--path",
+              "--git",
+              "--branch",
+              "--tag",
+              "--rev",
+              "--index",
+              "--registry",
+              "--target",
+              "--target-dir",
+              "--features",
+              "--jobs",
+              "-j",
+            ].includes(word)
+          ) {
+            index++;
+          } else if (/^cargo-nextest(?:@.+)?$/.test(word)) {
+            return true;
+          }
+        }
+      }
+      return (
+        (tool === "cargo" && words[0] === "nextest") ||
+        (tool === "nextest" && words[0] === "run") ||
+        tool === "cargo-nextest"
+      );
+    }) || /^taiki-e\/install-action@(?:cargo-)?nextest$/.test(step.uses ?? "")
+  );
+}
+
 /** Shared CI owner reader. Test mode additionally abstains on custom targets/runners. */
 export function createRustTestProjectReader(scan: RepositoryScanContext, allowTargeted = false) {
   const index = cargoProjectIndex(scan);

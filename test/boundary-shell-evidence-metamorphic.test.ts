@@ -85,6 +85,13 @@ test("uv tool run is not confused with a direct uv subcommand", () => {
   expect(shellInvocations("uv sync")).toEqual([["uv", "sync"]]);
 });
 
+test("uv wrappers skip their own known options before the tool", () => {
+  expect(shellInvocations("uv run --only-dev cargo shear")).toEqual([["cargo", "shear"]]);
+  expect(shellInvocations("uv run --frozen --python 3.12 mypy src")).toEqual([["mypy", "src"]]);
+  expect(shellInvocations("uvx --from cargo-shear cargo-shear")).toEqual([["cargo-shear"]]);
+  expect(shellInvocations("uv tool run --frozen ruff check .")).toEqual([["ruff", "check", "."]]);
+});
+
 test.each(["if", "then", "elif", "else", "while", "until", "do", "!", "{"])(
   "control-segment prefix %s is not the executable",
   (prefix) => {

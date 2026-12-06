@@ -14,7 +14,11 @@ The rule reports CI and repository configuration that pins Python below 3.11:
 - `strategy.matrix.python-version` values (including `include` entries) below 3.11. A setup-python step referencing `${{ matrix.python-version }}` with both older and 3.11+ versions is treated as compatibility coverage and excluded; literal old-runtime setup steps in the same job remain visible.
 - Repository declarations: `.python-version`, `runtime.txt`, `tox.ini` `basepython`, and `requires-python` / `python_requires` that cannot resolve to 3.11+ (exact pins or upper bounds below 3.11).
 
-It does not flag a floor-only `requires-python` such as `>=3.9`, because that can already install on 3.11 or newer.
+Compatibility coverage is not a pin: a `requires-python` OR alternative that
+admits 3.11, or a tox configuration with both old and 3.11+ `basepython`
+environments, is excluded. Multi-line version lists are normalized to one line in
+the message. It does not flag a floor-only `requires-python` such as `>=3.9`,
+because that can already install on 3.11 or newer.
 
 ## Suggested action
 
@@ -33,7 +37,7 @@ Compare Python job wall-clock time, import/startup time, and test duration befor
 
 ## What the scanner does
 
-Workflow steps and job matrices are read from the GitHub Actions document. Repository version declarations are collected into a `python.versionOccurrences` signal from `.python-version`, `runtime.txt`, `tox.ini`, `pyproject.toml`, and `setup.cfg`. Version specifiers are parsed as lower/upper bounds; a declaration is flagged when it forces an effective version below 3.11.
+Workflow steps and job matrices are read from the GitHub Actions document. Repository version declarations are collected into a `python.versionOccurrences` signal from `.python-version`, `runtime.txt`, `tox.ini`, `pyproject.toml`, and `setup.cfg`. Version specifiers are parsed as lower/upper bounds; `||` alternatives are evaluated separately, and a declaration is flagged only when no alternative can select 3.11+. Displayed specs collapse line breaks and repeated whitespace.
 
 Repository diagnostics inspect root plus explicitly declared uv workspace members
 (`tool.uv.workspace.members`, respecting `exclude`). Each project is evaluated

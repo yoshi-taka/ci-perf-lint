@@ -71,7 +71,6 @@ import {
 } from "./refiner-pipeline.ts";
 import { applySeverityPromotion } from "./severity-promotion.ts";
 import { findingIncludedInScope } from "./repo-finding-utils.ts";
-import { applyReasonedSuppressions } from "./repository-suppressions.ts";
 
 type ParsedWorkflowDocument = AnyWorkflowDocument;
 
@@ -449,15 +448,13 @@ async function lintRepo(scanned: ScannedRepo): Promise<ReportData> {
         ),
   ]);
 
-  const retainedFindings = await applyReasonedSuppressions(
-    scanContext,
-    [...wfFindings, ...repoDiagnostics],
-    analysisWarnings,
-  );
-  const compatibilityFindings = retainedFindings
+  const evaluatedFindings = [...wfFindings, ...repoDiagnostics];
+  const compatibilityFindings = evaluatedFindings
     .filter((finding) => finding.compatibilityTest !== undefined)
     .sort((left, right) => findingSorter().compare(left, right));
-  const allFindings = retainedFindings.filter((finding) => finding.compatibilityTest === undefined);
+  const allFindings = evaluatedFindings.filter(
+    (finding) => finding.compatibilityTest === undefined,
+  );
   timer.mark("evaluate-rules-and-diagnostics");
 
   registerAllRuleMetaForRemediation(allRules);

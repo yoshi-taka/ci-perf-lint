@@ -3,7 +3,7 @@ import type { RepositoryDiagnosticContext } from "./collector-types.ts";
 import { findScientificPythonDependencyBelow } from "./python-scientific-dependencies.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 
-// Retain the published ID for existing suppressions and report consumers.
+// Retain the published ID for existing report consumers.
 const meta = {
   id: "prefer-pandas-v2-or-polars",
   severity: "warning",

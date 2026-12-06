@@ -31,10 +31,84 @@ export function extractPythonVersionLiteral(
   return { major: Number(match[1]), minor: Number(match[2]) };
 }
 
+interface ParsedPythonVersion {
+  major: number;
+  minor?: number;
+  patch?: number;
+}
+
+function parsePythonVersion(text: string): ParsedPythonVersion | undefined {
+  const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(text);
+  if (!match) {
+    return undefined;
+  }
+  return {
+    major: Number(match[1]),
+    minor: match[2] === undefined ? undefined : Number(match[2]),
+    patch: match[3] === undefined ? undefined : Number(match[3]),
+  };
+}
+
+/** Compare a bound version with 3.11.0: negative means lower. */
+function compareWith311(version: ParsedPythonVersion): number {
+  if (version.major !== milestoneMajor) {
+    return version.major - milestoneMajor;
+  }
+  if (version.minor === undefined) {
+    return -milestoneMinor;
+  }
+  if (version.minor !== milestoneMinor) {
+    return version.minor - milestoneMinor;
+  }
+  return version.patch ?? 0;
+}
+
+function comparatorAllows311(
+  operator: string,
+  version: ParsedPythonVersion,
+  wildcard: boolean,
+): boolean {
+  if (wildcard) {
+    const matches311 = version.major === milestoneMajor && version.minor === milestoneMinor;
+    return operator === "!=" ? !matches311 : matches311;
+  }
+  const comparison = compareWith311(version);
+  switch (operator) {
+    case "==":
+      return comparison === 0;
+    case "!=":
+      return comparison !== 0;
+    case ">=":
+      return comparison <= 0;
+    case ">":
+      return comparison < 0;
+    case "<=":
+      return comparison >= 0;
+    case "<":
+      return comparison > 0;
+    case "~=":
+      return comparison <= 0 && version.major === milestoneMajor;
+    default:
+      return true;
+  }
+}
+
+/** A single AND clause (or one OR alternative) that can select 3.11. */
+function python311Satisfies(alternative: string): boolean {
+  for (const match of alternative.matchAll(/(<=|>=|==|!=|~=|<|>)?(\d+(?:\.\d+){0,2})(\.\*)?/g)) {
+    const version = parsePythonVersion(match[2]!);
+    if (version && !comparatorAllows311(match[1] ?? "==", version, match[3] !== undefined)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Detects a `requires-python` / `python_requires` constraint that cannot
  * resolve to 3.11+. A floor-only constraint such as `>=3.9` is not flagged
- * because it can already install on 3.11+.
+ * because it can already install on 3.11+. OR alternatives that admit 3.11
+ * are compatibility coverage, not a pin.
  */
 export function requiresPythonConstrainsBelow311(spec: string): boolean {
   const cleaned = spec
@@ -43,6 +117,10 @@ export function requiresPythonConstrainsBelow311(spec: string): boolean {
     .split(";")[0]!
     .replace(/\s+/g, "");
   if (!cleaned) {
+    return false;
+  }
+
+  if (cleaned.split("||").some(python311Satisfies)) {
     return false;
   }
 

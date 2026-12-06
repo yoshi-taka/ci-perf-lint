@@ -213,23 +213,6 @@ test("an unrelated later job cannot overwrite matching earlier evidence", async 
   expect(report.compatibilityFindings?.[0]?.compatibilityTest?.job).toBe("compatibility");
 });
 
-test("reasoned suppression also applies to retained compatibility details", async () => {
-  const report = await analyze(workflow(), {
-    "package.json": JSON.stringify({
-      workspaces: ["packages/*"],
-      "ci-perf-lint": {
-        suppressions: [
-          { path: packagePath, ruleId, reason: "Tracked in a separate compatibility audit." },
-        ],
-      },
-    }),
-  });
-  expect(report.compatibilityFindings ?? []).toHaveLength(0);
-  expect(
-    report.analysisWarnings.some((w) => w.kind === "refiner-effect" && w.source === packagePath),
-  ).toBe(true);
-});
-
 test("normal summaries separate compatibility targets; detailed and JSON output retain evidence", async () => {
   const report = await analyze();
   const target = report.compatibilityFindings![0]!;
@@ -291,32 +274,22 @@ test("compatibility details survive nested-repository merging with prefixed evid
 
 test("retained compatibility targets alone do not fail the CLI, even with detailed output", async () => {
   const root = await dirs.create("apl-ts-compat-cli-");
-  const manifest = {
-    devDependencies: { typescript: "5.8.3" },
-    scripts: { typecheck: "tsc --noEmit" },
-  };
   await writeRepositoryFiles(root, {
-    "package.json": JSON.stringify(manifest),
-    [workflowPath]: workflow({
-      compatibility: job({ defaults: { run: { "working-directory": "." } } }),
+    "package.json": JSON.stringify({ workspaces: ["packages/*"] }),
+    [packagePath]: JSON.stringify({
+      devDependencies: { typescript: "5.8.3" },
+      scripts: { typecheck: "tsc --noEmit" },
+    }),
+    [workflowPath]: JSON.stringify({
+      name: "compatibility",
+      on: { push: { paths: ["packages/app/**"] } },
+      concurrency: "compatibility",
+      jobs: { compatibility: job() },
     }),
   });
   const report = await analyzeRepository({ cwd: root, targetPath: ".", topCount: 1000 });
   expect(report.compatibilityFindings).toHaveLength(1);
-  expect(report.findings.some((finding) => finding.ruleId === ruleId)).toBe(false);
-  // Isolate exit status from unrelated workflow/performance rules.
-  await writeRepositoryFiles(root, {
-    "package.json": JSON.stringify({
-      ...manifest,
-      "ci-perf-lint": {
-        suppressions: report.findings.map((finding) => ({
-          path: finding.location.path,
-          ruleId: finding.ruleId,
-          reason: "Isolate compatibility exit status.",
-        })),
-      },
-    }),
-  });
+  expect(report.findings).toEqual([]);
   for (const args of [[], ["--findings-only"]]) {
     const { logger, lines } = createLogger();
     expect(await runCli(args, root, logger)).toBe(0);

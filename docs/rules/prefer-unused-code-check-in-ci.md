@@ -13,7 +13,7 @@ Suggests running knip or fallow in CI to find unused JavaScript/TypeScript code 
 
 Existing adoption of either tool suppresses the suggestion; this does not verify that CI actually runs it. Projects with fewer than five direct dependencies are skipped.
 
-This replaces `prefer-knip-in-ci`. Update rule-ID filters and suppressions to the new ID.
+This replaces `prefer-knip-in-ci`. Update rule-ID filters and configuration to the new ID.
 
 The priority score is 20: missing tooling alone does not prove unused code or measurable CI savings.
 

@@ -7,6 +7,8 @@ import type { RepositoryScanContext } from "./repository-scan-context.ts";
 import type { AnyWorkflowDocument } from "./ci-types.ts";
 import { collectCommandEntries } from "./rules/shared/any-step.ts";
 import { textRunsTool, toolInvocations } from "./rules/shared/tool-command-evidence.ts";
+import { pdmBoolean } from "./rules/shared/pdm-command-context.ts";
+import { workflowStepEnv } from "./rules/shared/workflow-command-context.ts";
 import {
   extractPythonVersionLiteral,
   pythonVersionIsBelow311,
@@ -136,7 +138,7 @@ async function collectPythonVersionOccurrences(
       const requirement = metadata.requiresPython;
       if (requirement && requiresPythonConstrainsBelow311(requirement.value)) {
         occurrences.push({
-          versionSpec: requirement.value,
+          versionSpec: requirement.value.replace(/\s+/g, " ").trim(),
           path: relativePath,
           line: requirement.line,
         });
@@ -151,18 +153,31 @@ async function collectPythonVersionOccurrences(
         });
       }
     } else if (fileName === "tox.ini") {
-      const match = /^[ \t]*basepython\s*=\s*(?:python)?v?([0-9.]+)/im.exec(text);
-      if (match?.[1]) {
-        const parsed = extractPythonVersionLiteral(match[1]);
-        if (parsed && pythonVersionIsBelow311(parsed.major, parsed.minor)) {
-          occurrences.push({
-            versionSpec: `${parsed.major}.${parsed.minor}`,
-            major: parsed.major,
-            minor: parsed.minor,
-            path: relativePath,
-            line: lineOfIndex(text, match.index),
-          });
-        }
+      const basePythonMatches = [
+        ...text.matchAll(/^[ \t]*basepython\s*=\s*(?:python)?v?([0-9.]+)/gim),
+      ].map((match) => ({
+        match,
+        version: extractPythonVersionLiteral(match[1] ?? ""),
+      }));
+      // Mixed old/new environments are compatibility coverage, not a tooling pin.
+      if (
+        basePythonMatches.some(
+          ({ version }) => version && !pythonVersionIsBelow311(version.major, version.minor),
+        )
+      ) {
+        continue;
+      }
+      const old = basePythonMatches.find(
+        ({ version }) => version && pythonVersionIsBelow311(version.major, version.minor),
+      );
+      if (old?.version) {
+        occurrences.push({
+          versionSpec: `${old.version.major}.${old.version.minor}`,
+          major: old.version.major,
+          minor: old.version.minor,
+          path: relativePath,
+          line: lineOfIndex(text, old.match.index),
+        });
       }
     }
   }
@@ -282,6 +297,24 @@ export async function collectHatchSignals(
   return { usesHatch, usesUvInstaller };
 }
 
+const pdmWorkActions = ["install", "sync", "lock", "add", "run", "update"];
+
+/** Effective step environment, not a printed assignment or label. */
+function workflowEnablesPdmUv(workflow: AnyWorkflowDocument): boolean {
+  if (workflow.kind !== "github-actions") {
+    return false;
+  }
+  return workflow.jobs.some((job) =>
+    job.steps.some((step) => {
+      if (!textRunsTool(step.run ?? "", "pdm", pdmWorkActions)) {
+        return false;
+      }
+      const env = workflowStepEnv(workflow, job, step);
+      return Object.hasOwn(env, "PDM_USE_UV") && pdmBoolean(env.PDM_USE_UV);
+    }),
+  );
+}
+
 export async function collectPdmSignals(
   context: RepositoryScanContext,
   workflows: readonly AnyWorkflowDocument[] = [],
@@ -298,7 +331,7 @@ export async function collectPdmSignals(
       (await pythonConfigInsideRepository(context, configPath, relativeDir))) ||
     evidenceWorkflows.some((workflow) =>
       collectCommandEntries(workflow).some((entry) =>
-        textRunsTool(entry.text, "pdm", ["install", "sync", "lock", "add", "run", "update"]),
+        textRunsTool(entry.text, "pdm", pdmWorkActions),
       ),
     );
   let usesUv = false;
@@ -308,12 +341,14 @@ export async function collectPdmSignals(
       usesUv ||= /^\s*use_uv\s*=\s*true\s*(?:#.*)?$/im.test(signalText.split(/^\s*\[/m)[0] ?? "");
     }
   }
-  usesUv ||= evidenceWorkflows.some((workflow) =>
-    collectCommandEntries(workflow).some((entry) =>
-      toolInvocations(entry.text).some((words) =>
-        /^pdm config (?:--local )?use_uv true$/.test(words.join(" ")),
+  usesUv ||= evidenceWorkflows.some(
+    (workflow) =>
+      workflowEnablesPdmUv(workflow) ||
+      collectCommandEntries(workflow).some((entry) =>
+        toolInvocations(entry.text).some((words) =>
+          /^pdm config (?:--local )?use_uv true$/.test(words.join(" ")),
+        ),
       ),
-    ),
   );
 
   return { usesPdm, usesUv };

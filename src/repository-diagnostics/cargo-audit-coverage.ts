@@ -34,7 +34,7 @@ export async function collectCargoAuditCoverage(context: RepositoryDiagnosticCon
             recursiveRoots.push(".");
           }
         }
-        for (const [tool, ...input] of shellInvocations(step.run ?? "", false)) {
+        for (const [tool, ...input] of shellInvocations(step.run ?? "")) {
           let args = input,
             action: string | undefined;
           if (tool === "cargo") {
