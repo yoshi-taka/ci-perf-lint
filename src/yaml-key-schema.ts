@@ -102,6 +102,10 @@ export function schemaFlowKeyText(
     if (n.mergeKey || typeof value === "symbol") {
       return (value as symbol).description ?? "";
     }
+    // YAML 1.1 stringifies `<<` as a merge key even when it was quoted.
+    if (legacy && !n.tag && value === "<<") {
+      return "<<";
+    }
     if (value instanceof Date) {
       return timestampText(value);
     }

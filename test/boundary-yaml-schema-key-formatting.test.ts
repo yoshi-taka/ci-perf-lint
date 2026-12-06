@@ -18,6 +18,8 @@ const cases = [
   "[!custom value, !<tag:example.org,2026:item> value, !e!item yes]",
   "[!e!punct%2Citem [one, two], !e!space%20item value]",
   "[!!set {one, two}, !!omap [{first: one}, {second: two}], !!pairs [{first: one}, {first: two}]]",
+  '["<<"]',
+  '[["<<"], "second"]',
   "!!set {one, two}",
   "!!omap [{first: one}, {second: two}]",
   "!!pairs [{first: one}, {first: two}]",

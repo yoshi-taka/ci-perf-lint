@@ -94,6 +94,16 @@ test("uv wrappers skip their own known options before the tool", () => {
   expect(shellInvocations("uv tool run --frozen ruff check .")).toEqual([["ruff", "check", "."]]);
 });
 
+test("uv wrappers keep the command after consecutive value options", () => {
+  expect(shellInvocations("uv run --with a pytest")).toEqual([["pytest"]]);
+  expect(shellInvocations("uv run --with a --with b pytest")).toEqual([["pytest"]]);
+  expect(shellInvocations("uv run --python 3.12 --group test pytest")).toEqual([["pytest"]]);
+  expect(shellInvocations("uvx --from ruff==0.9 --python 3.12 ruff check")).toEqual([
+    ["ruff", "check"],
+  ]);
+  expect(shellInvocations("uv run --with=a --with=b pytest")).toEqual([["pytest"]]);
+});
+
 function uvHelpOptions(command: string[]): Map<string, boolean> {
   const result = Bun.spawnSync(command);
   if (result.exitCode !== 0) {

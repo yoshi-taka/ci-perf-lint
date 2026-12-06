@@ -127,7 +127,8 @@ const uvValueOptions = new Set([
 /** Unknown options stay unresolved instead of being guessed as flags. */
 function skipUvOptions(words: string[], start: number): number {
   let index = start;
-  for (const word of words.slice(start)) {
+  while (index < words.length) {
+    const word = words[index]!;
     if (!word.startsWith("-")) {
       return index;
     }
