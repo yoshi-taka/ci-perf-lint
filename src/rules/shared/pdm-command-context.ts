@@ -6,7 +6,7 @@ import {
 } from "./command-patterns.ts";
 import { shellExecutionTexts } from "./shell-execution-text.ts";
 
-export interface PdmCommandContext {
+interface PdmCommandContext {
   action: string;
   args: string[];
   environment: Record<string, unknown>;

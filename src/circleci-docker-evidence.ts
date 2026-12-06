@@ -3,7 +3,7 @@ import type { CircleCiDocument } from "./circleci-workflow.ts";
 
 const SPECIAL_ORBS = new Set(["circleci/continuation", "circleci/path-filtering"]);
 
-export interface CircleCiDockerEvidence {
+interface CircleCiDockerEvidence {
   readonly reason: "setup_remote_docker" | "orb-dockerfile-parameter";
   readonly dockerfile?: string;
   readonly context?: string;

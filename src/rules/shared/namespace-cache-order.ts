@@ -193,7 +193,7 @@ export function setupToolchains(step: WorkflowStep): Toolchain[] {
   return [...tools];
 }
 
-export type DependencyFamily =
+type DependencyFamily =
   "npm" | "pnpm" | "yarn" | "bun" | "go" | "rust" | "python" | "java" | "ruby" | "php";
 
 const presetFamilies: Partial<Record<string, DependencyFamily>> = {

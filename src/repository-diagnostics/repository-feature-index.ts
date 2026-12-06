@@ -6,8 +6,7 @@ import { getWorkflowFacts } from "../rules/shared/workflow-analysis.ts";
 import type { RepositoryScanContext } from "../repository-scan-context.ts";
 import type { DockerBuildTarget, CollectedDockerfileData } from "./docker-build-targets.ts";
 
-export type EcosystemFeature =
-  "javascript" | "docker" | "terraform" | "python" | "datadog" | "elixir";
+type EcosystemFeature = "javascript" | "docker" | "terraform" | "python" | "datadog" | "elixir";
 
 const ECOSYSTEM_FEATURES: Record<EcosystemFeature, string> = {
   javascript: "hasNpmEcosystem",
@@ -18,14 +17,14 @@ const ECOSYSTEM_FEATURES: Record<EcosystemFeature, string> = {
   elixir: "hasElixir",
 };
 
-export interface DockerBuildPresenceFeature {
+interface DockerBuildPresenceFeature {
   readonly hasActionBasedBuild: boolean;
   readonly hasCliDockerBuild: boolean;
   readonly hasComposeBuild: boolean;
   readonly hasAny: boolean;
 }
 
-export interface WorkflowFeatureMap {
+interface WorkflowFeatureMap {
   readonly loweredStepTextBlob: string;
   readonly sourceText: string | undefined;
   readonly dockerBuild: DockerBuildPresenceFeature;

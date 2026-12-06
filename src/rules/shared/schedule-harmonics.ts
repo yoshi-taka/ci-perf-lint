@@ -11,14 +11,14 @@
 //   - proximity overlaps (crons firing within tolerance)
 //   - day-of-week mutual exclusivity
 
-export interface CronComponent {
+interface CronComponent {
   interval: number;
   phase: number;
   dayMask: number;
   raw: string;
 }
 
-export interface ResonancePair {
+interface ResonancePair {
   intervalA: number;
   intervalB: number;
   phaseA: number;
@@ -31,13 +31,13 @@ export interface ResonancePair {
   harmonicRatio: HarmonicRatio | null;
 }
 
-export interface HarmonicRatio {
+interface HarmonicRatio {
   nearestInteger: number;
   deviation: number;
   beatPeriodMinutes: number;
 }
 
-export interface ScheduleSpectrum {
+interface ScheduleSpectrum {
   components: CronComponent[];
   minInterval: number;
   fundamentalPeriod: number;

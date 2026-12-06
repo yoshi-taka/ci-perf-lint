@@ -35,7 +35,7 @@ export function elixirHasParallelDepsCompile(value: string): boolean {
   return major > 1 || (major === 1 && minor >= 19);
 }
 
-export interface SetupBeamDetected {
+interface SetupBeamDetected {
   step: WorkflowStep;
   otpVersion?: string;
   elixirVersion?: string;
@@ -68,7 +68,7 @@ export function detectSetupBeam(job: WorkflowJob): SetupBeamDetected | undefined
   return undefined;
 }
 
-export interface ElixirContainerDetected {
+interface ElixirContainerDetected {
   image: string;
   node?: Node;
 }

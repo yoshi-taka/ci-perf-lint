@@ -12,7 +12,7 @@ export interface RepositoryDiagnosticSource {
   readonly location: SourceLocation;
 }
 
-export interface CompositeDiagnosticSource<
+interface CompositeDiagnosticSource<
   Sources extends readonly DiagnosticSource[] = readonly DiagnosticSource[],
 > {
   readonly kind: "composite";

@@ -26,7 +26,7 @@ export interface ParseScalarNode {
   spaceBefore: boolean | undefined;
 }
 
-export interface ParseAliasNode {
+interface ParseAliasNode {
   kind: "alias";
   source: string;
   tag: string | undefined;
@@ -37,14 +37,14 @@ export interface ParseAliasNode {
   spaceBefore: boolean | undefined;
 }
 
-export interface ParsePairNode {
+interface ParsePairNode {
   kind: "pair";
   key: ParseNode | null;
   value: ParseNode | null;
   explicit?: boolean;
 }
 
-export interface ParseMapNode {
+interface ParseMapNode {
   kind: "map";
   items: ParsePairNode[];
   collectionType: "set" | "omap" | undefined;
@@ -56,7 +56,7 @@ export interface ParseMapNode {
   spaceBefore: boolean | undefined;
 }
 
-export interface ParseSeqNode {
+interface ParseSeqNode {
   kind: "seq";
   items: ParseNode[];
   collectionType: "set" | "omap" | undefined;

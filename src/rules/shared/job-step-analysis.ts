@@ -31,7 +31,7 @@ function goBuildOccurrenceCountInRun(run: string): number {
   return collectGoBuildCommands(run).length;
 }
 
-export interface JobStepAnalysis {
+interface JobStepAnalysis {
   readonly stepCount: number;
   readonly goVetStepIndex: number;
   readonly firstGoTestAfterVetIndex: number;

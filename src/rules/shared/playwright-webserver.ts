@@ -1,6 +1,6 @@
 import { lineColumnForIndex } from "./command-patterns.ts";
 
-export interface WebServerCommand {
+interface WebServerCommand {
   readonly command: string;
   readonly line: number;
   readonly column: number;

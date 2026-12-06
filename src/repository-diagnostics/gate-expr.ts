@@ -20,7 +20,7 @@ export function notExpr<G extends string>(inner: GateExpr<G>): GateExpr<G> {
   return { kind: "not", inner };
 }
 
-export type GateState<G extends string> = Partial<Record<G, boolean>>;
+type GateState<G extends string> = Partial<Record<G, boolean>>;
 
 export function evaluateGateExpr<G extends string>(
   expr: GateExpr<G>,
@@ -169,13 +169,13 @@ export function gateExprFromLegacy<G extends string>(
   return undefined;
 }
 
-export interface GateEvaluationStep {
+interface GateEvaluationStep {
   path: string[];
   gate: string;
   result: boolean;
 }
 
-export interface GateEvaluationTrace {
+interface GateEvaluationTrace {
   steps: GateEvaluationStep[];
   finalResult: boolean;
 }

@@ -71,7 +71,7 @@ describe("fuzz: YAML replacement compatibility contract", () => {
     '[{"key":"]"},{": ":null}]',
     '[{"key":"}"},{": ":null}]',
     '{"nested":[{"key":"]"},{": ":null}]}',
-    '[{"key":"\\\"]"},{": ":null}]',
+    '[{"key":"\\"]"},{": ":null}]',
     "[{'key':']'},{': ':null}]",
     '[{"key" : "]"},{": ":null}]',
     '[{"key": {"nested": "]"}},{": ":null}]',

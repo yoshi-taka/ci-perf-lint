@@ -1,4 +1,4 @@
-export interface KeyFoldOptions {
+interface KeyFoldOptions {
   indentAtStart?: number;
   lineWidth?: number;
   minContentWidth?: number;

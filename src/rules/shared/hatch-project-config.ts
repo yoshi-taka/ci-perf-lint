@@ -6,7 +6,7 @@ import {
   type HatchEnvironmentMetadata,
 } from "../../python-project-metadata.ts";
 
-export interface HatchProjectConfig {
+interface HatchProjectConfig {
   directory: string;
   environments: Record<string, HatchEnvironmentMetadata>;
 }

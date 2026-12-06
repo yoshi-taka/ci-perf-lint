@@ -2,7 +2,7 @@ import type { WorkflowDocument } from "../../workflow.ts";
 import { getTriggerFacts } from "./trigger-facts.ts";
 import type { ActivationSurface } from "./trigger-facts.ts";
 
-export interface TriggerSemantics {
+interface TriggerSemantics {
   readonly activationSurface: ActivationSurface;
   readonly hasPush: boolean;
   readonly hasPullRequest: boolean;

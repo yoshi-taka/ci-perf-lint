@@ -1,6 +1,6 @@
 import { sfcExpressionEnd, type SfcJsxEnd } from "./source-sfc-expression.ts";
 
-export interface SfcAttribute {
+interface SfcAttribute {
   name: string;
   start: number;
   end: number;

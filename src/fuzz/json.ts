@@ -4,7 +4,7 @@
  * read fields from the result must narrow it first; these helpers are the
  * single place that does so.
  */
-export type JsonObject = Record<string, unknown>;
+type JsonObject = Record<string, unknown>;
 
 export function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);

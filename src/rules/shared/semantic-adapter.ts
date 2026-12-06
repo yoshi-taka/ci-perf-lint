@@ -9,7 +9,7 @@ import {
 
 type Provider = "github-actions" | "buildkite" | "gitlab-ci" | "circleci" | "universal";
 
-export type CommandType = "install" | "lint" | "test" | "build" | "setup" | "other";
+type CommandType = "install" | "lint" | "test" | "build" | "setup" | "other";
 
 export interface SemanticStep {
   text: string;

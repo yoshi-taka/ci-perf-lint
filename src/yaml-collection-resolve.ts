@@ -1,4 +1,4 @@
-export interface CollectionNode {
+interface CollectionNode {
   items: unknown[];
   comment?: string | null;
   commentBefore?: string | null;
@@ -9,12 +9,12 @@ export interface CollectionNode {
   collectionType?: "set" | "omap";
 }
 
-export interface CollectionPair {
+interface CollectionPair {
   key: unknown;
   value: unknown;
 }
 
-export interface CollectionScalar {
+interface CollectionScalar {
   value: unknown;
   comment?: string | null;
   commentBefore?: string | null;
@@ -22,7 +22,7 @@ export interface CollectionScalar {
   tag?: string;
 }
 
-export interface CollectionTagApi {
+interface CollectionTagApi {
   isMap(value: unknown): value is CollectionNode;
   isSeq(value: unknown): value is CollectionNode;
   isPair(value: unknown): value is CollectionPair;

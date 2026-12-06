@@ -17,7 +17,7 @@ import { detectImplicationDrift } from "./rules/shared/remediation-checks.ts";
 // Context (shared across all phase types)
 // ============================================================
 
-export interface RefinerContext {
+interface RefinerContext {
   mode?: AuditMode;
   warnings?: AnalysisWarning[];
   measureCompleteness?: MeasureCompletenessTracker;
@@ -29,7 +29,7 @@ export interface RefinerContext {
 // Refiner classification metadata
 // ============================================================
 
-export type RefinerKind =
+type RefinerKind =
   | "map" // element-wise, 1-to-1, stable count/order
   | "filter" // element-wise selection, stable order
   | "list-op" // full-list access, may change count/content/order
@@ -54,14 +54,14 @@ export interface DiagnosticFilter {
   keep(diagnostic: Diagnostic, ctx: RefinerContext): boolean;
 }
 
-export interface DiagnosticListOp {
+interface DiagnosticListOp {
   readonly name: string;
   readonly kind: "list-op";
   readonly description?: string;
   apply(diagnostics: Diagnostic[], ctx: RefinerContext): Diagnostic[];
 }
 
-export interface DiagnosticSorter {
+interface DiagnosticSorter {
   readonly name: string;
   readonly kind: "sorter";
   readonly description?: string;
@@ -371,7 +371,7 @@ export function driftDetectionRefiner(
 // Observability: Refiner effect tracking
 // ============================================================
 
-export interface RefinerEffect {
+interface RefinerEffect {
   refinerName: string;
   refinerKind: RefinerKind;
   beforeCount: number;
@@ -379,7 +379,7 @@ export interface RefinerEffect {
   removedByRuleId?: Map<RuleId, number>;
 }
 
-export interface RefinerPipelineState {
+interface RefinerPipelineState {
   refiners: RefinerEffect[];
   totalBefore: number;
   totalAfter: number;

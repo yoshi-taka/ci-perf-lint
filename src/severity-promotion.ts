@@ -1,7 +1,7 @@
 import type { AuditMode, Diagnostic, Severity } from "./types.ts";
 import { severityRank, joinSeverity } from "./severity.ts";
 
-export interface SeverityPromotionRule {
+interface SeverityPromotionRule {
   trigger: (findings: Diagnostic[]) => boolean;
   predicate: (d: Diagnostic) => boolean;
   targetSeverity: Severity;

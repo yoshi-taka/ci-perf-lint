@@ -1,4 +1,4 @@
-export interface ExpectedFacts {
+interface ExpectedFacts {
   imports: number;
   snapshots: number;
   barrels: number;

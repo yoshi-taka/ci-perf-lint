@@ -4,7 +4,7 @@ import { getWorkflowFacts, getJobFacts } from "./workflow-analysis.ts";
 import { workflowHasConcurrency, isHeavyWorkflow } from "./workflows.ts";
 import { jobHasMatrix } from "./workflow-jobs.ts";
 
-export interface JobMetadata {
+interface JobMetadata {
   id: string;
   hasMatrix: boolean;
   hasCheckout: boolean;

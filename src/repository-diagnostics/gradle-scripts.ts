@@ -4,7 +4,7 @@ const MAX_GRADLE_SCRIPTS = 500;
 const NON_PRODUCTION_PATH =
   /(^|\/)(?:examples?|samples?|fixtures?|tests?|testing)(?:\/|$)|(?:^|-)(?:tests?|testing)(?:\/|$)/i;
 
-export interface GradleScript {
+interface GradleScript {
   readonly path: string;
   readonly text: string;
 }

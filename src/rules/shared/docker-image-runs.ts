@@ -6,7 +6,7 @@ import { getScalarValue } from "../../workflow.ts";
 import { jobIsStaticallyDisabled } from "./workflow-jobs.ts";
 import { shellInvocations } from "./shell-invocations.ts";
 
-export interface DockerImageRun {
+interface DockerImageRun {
   image: string;
   node: Node | undefined;
   jobName: string;

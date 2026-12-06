@@ -53,7 +53,7 @@ async function packages(files: Record<string, string>) {
 test("JSONC strips only comments/trailing commas outside strings and never evaluates expressions", () => {
   expect(
     parseSourceConfig(
-      '\uFEFF{/* comment */ "compilerOptions": {"baseUrl":".",}, "strings":["http://a/*b*/", "\\\"\\\\,}",], // tail\n}',
+      '\uFEFF{/* comment */ "compilerOptions": {"baseUrl":".",}, "strings":["http://a/*b*/", "\\"\\\\,}",], // tail\n}',
     ),
   ).toEqual({ compilerOptions: { baseUrl: "." }, strings: ["http://a/*b*/", '"\\,}'] });
   for (const source of [

@@ -336,7 +336,7 @@ export function collectDockerfileStageAliases(
   return aliases;
 }
 
-export interface DockerfileStage {
+interface DockerfileStage {
   readonly index: number;
   readonly alias?: string;
   readonly fromInstructionIndex: number;

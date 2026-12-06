@@ -1,33 +1,33 @@
-export interface CollectorSupportCount {
+interface CollectorSupportCount {
   collector: string;
   support: number;
 }
 
-export interface CollectorPairSupportCount {
+interface CollectorPairSupportCount {
   left: string;
   right: string;
   support: number;
 }
 
-export interface CollectorCooccurrenceDebug {
+interface CollectorCooccurrenceDebug {
   firedCollectors: string[];
   collectorSupport: CollectorSupportCount[];
   pairSupport: CollectorPairSupportCount[];
 }
 
-export interface CollectorSchedulingPair {
+interface CollectorSchedulingPair {
   left: string;
   right: string;
   weight: number;
 }
 
-export interface CollectorScheduleEntry {
+interface CollectorScheduleEntry {
   collector: string;
   score: number;
   matchedPairs: number;
 }
 
-export interface CollectorScheduleDebug {
+interface CollectorScheduleDebug {
   schedule: CollectorScheduleEntry[];
   pairs: CollectorSchedulingPair[];
 }

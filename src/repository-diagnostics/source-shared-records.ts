@@ -10,7 +10,7 @@ interface Payload {
   mode: "negative" | "oversized" | "read-failed" | "legacy";
   module: PlaywrightModuleFacts | undefined;
 }
-export interface SharedRecord extends Payload {
+interface SharedRecord extends Payload {
   readonly path: string;
 }
 interface Slot {

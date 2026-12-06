@@ -39,7 +39,7 @@ function isLightBuildkitePlugin(base: string): boolean {
   return base === "test-summary" || base === "junit-annotate";
 }
 
-export type BuildkitePluginWeight = "heavy" | "light" | "unknown";
+type BuildkitePluginWeight = "heavy" | "light" | "unknown";
 
 /** Heavy wins over light when both appear on one step. */
 export function buildkitePluginWeight(step: Pick<PipelineStep, "plugins">): BuildkitePluginWeight {

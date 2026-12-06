@@ -17,7 +17,7 @@ export interface RuleScheduling {
   readonly mutualExclusion?: readonly [BrandedRuleId, BrandedRuleId][];
 }
 
-export interface ImplicationValidation {
+interface ImplicationValidation {
   missingTargets: { sourceId: string; targetId: string }[];
   cycles: string[][];
   valid: boolean;
@@ -131,7 +131,7 @@ export function validateImplications(
   };
 }
 
-export interface SchedulingResult {
+interface SchedulingResult {
   orderedRanks: BrandedRuleId[][];
   skipped: { ruleId: BrandedRuleId; reason: string }[];
 }
@@ -200,7 +200,7 @@ export function computeScheduling(
   return { orderedRanks, skipped: [] };
 }
 
-export interface ImplicationObservability {
+interface ImplicationObservability {
   activeImplications: { source: BrandedRuleId; target: BrandedRuleId; type: ImplicationType }[];
   skippedRules: { ruleId: BrandedRuleId; reason: string }[];
   evaluationOrder: BrandedRuleId[];

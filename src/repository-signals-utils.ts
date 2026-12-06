@@ -1,7 +1,7 @@
 import type { RepositorySignals } from "./repository-signals-types.ts";
 export { setDifference } from "./set-algebra.ts";
 
-export interface RepositorySignalSets {
+interface RepositorySignalSets {
   eslint: {
     pluginNames: Set<string>;
     unsupportedPluginNames: Set<string>;

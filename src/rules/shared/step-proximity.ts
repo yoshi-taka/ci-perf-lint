@@ -6,7 +6,7 @@ export interface StepPosition {
   jobStepIndex: number;
 }
 
-export interface JobBoundary {
+interface JobBoundary {
   beforeGlobalIndex: number;
   leftJobId: string;
   rightJobId: string;

@@ -4,7 +4,7 @@ import type { RepositoryScanContext } from "../../repository-scan-context.ts";
 import { readPythonProjectMetadata } from "../../python-project-metadata.ts";
 
 export type PdmUvSetting = boolean | "unset" | "unknown";
-export interface PdmProjectConfig {
+interface PdmProjectConfig {
   directory: string;
   useUv: PdmUvSetting;
 }

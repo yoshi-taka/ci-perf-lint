@@ -49,6 +49,17 @@
     { "file": "src/repository-diagnostics/resource-evaluator.ts", "exports": ["ResourceEvaluationError", "ResourceEvaluator", "ResourceEvaluationOptions"] },
     { "file": "src/repository-diagnostics/resources/dockerfiles.ts", "exports": ["dockerBuildTargetsResourceId", "dockerfileDataResourceId", "dockerBuildTargetsResource", "dockerfileDataResource"] },
     { "file": "src/repository-diagnostics/resources/index.ts", "exports": ["registerDefaultResources"] },
-    { "file": "src/rules/shared/topo-sort.ts", "exports": ["topologicalSort"] }
+    { "file": "src/rules/shared/topo-sort.ts", "exports": ["topologicalSort"] },
+    // Imported only by tests, which the production pass excludes.
+    { "file": "bench/shards.ts", "exports": ["BenchmarkShard"] },
+    { "file": "src/circleci-workflow-graph.ts", "exports": ["CircleCiInvocationFilters"] },
+    { "file": "src/refiner-pipeline.ts", "exports": ["DiagnosticMap", "DiagnosticFilter", "Refiner"] },
+    { "file": "src/reification.ts", "exports": ["DiagnosticBlueprint"] },
+    { "file": "src/repository-diagnostics/collector-types.ts", "exports": ["GateResult"] },
+    { "file": "src/repository-diagnostics/repository-feature-index.ts", "exports": ["ResourceAccessRecord"] },
+    { "file": "src/rule-engine/implication.ts", "exports": ["ImplicationType"] },
+    { "file": "src/rule-engine/types.ts", "exports": ["RuleModule"] },
+    { "file": "src/rules/shared/predicate-score.ts", "exports": ["WeightedPredicate"] },
+    { "file": "src/types.ts", "exports": ["AbstentionReason"] }
   ]
 }

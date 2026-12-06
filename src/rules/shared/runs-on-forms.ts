@@ -1,6 +1,6 @@
 import type { WorkflowJob } from "../../workflow.ts";
 
-export interface RunsOnForm {
+interface RunsOnForm {
   readonly labels: readonly string[];
   readonly group?: string;
 }

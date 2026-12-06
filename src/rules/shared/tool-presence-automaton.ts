@@ -240,7 +240,7 @@ function ensureAutomaton(): BuiltAutomaton {
   return cachedAutomaton;
 }
 
-export interface ToolPresenceResult {
+interface ToolPresenceResult {
   presence: ReadonlyMap<string, boolean>;
   matches: ReadonlySet<string>;
 }

@@ -76,7 +76,7 @@ async function getGitTrackedFiles(repoRoot: string): Promise<string[] | null> {
   }
 }
 
-export interface LargeFileCandidateIndex {
+interface LargeFileCandidateIndex {
   gate(): Promise<string[]>;
   collector(): Promise<string[]>;
 }

@@ -1,7 +1,7 @@
 import { isMap, isScalar, isSeq, type YAMLMap } from "./yaml.ts";
 import { shellCommands } from "./rules/shared/command-patterns.ts";
 
-export interface CircleciConfigReferences {
+interface CircleciConfigReferences {
   paths: { value: string; scope: string }[];
   packs: { directory: string; output: string; scope: string; append?: boolean }[];
   generated: { value: string; scope: string }[];

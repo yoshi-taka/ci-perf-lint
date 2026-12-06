@@ -8,7 +8,7 @@ const MAX_DEPTH = 4;
 const MAX_FILES = 16;
 const MAX_FILE_BYTES = 128 * 1024;
 
-export interface CommandReferenceTrace {
+interface CommandReferenceTrace {
   /** Expanded command text plus traced script/Makefile bodies. */
   text: string;
   /** A referenced script or Makefile target could not be read. */

@@ -1,7 +1,7 @@
 import { mergeEntries, type ConvertedMap } from "./yaml-merge.ts";
 
 /** Repository-owned AST surface consumed by CI rules and repository collectors. */
-export type Range = [number, number, number];
+type Range = [number, number, number];
 
 type Kind = "scalar" | "alias" | "map" | "seq";
 abstract class AstNode<K extends Kind = Kind> {

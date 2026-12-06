@@ -6,7 +6,7 @@ import {
   workflowWorkingDirectory,
 } from "../rules/shared/workflow-command-context.ts";
 
-export interface TerraformCommand {
+interface TerraformCommand {
   workflow: WorkflowDocument;
   job: WorkflowJob;
   step: WorkflowStep;

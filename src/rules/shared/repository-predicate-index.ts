@@ -14,7 +14,7 @@ export interface ResolvedStep {
   readonly step: WorkflowStep;
 }
 
-export interface DockerBuildStep extends ResolvedStep {
+interface DockerBuildStep extends ResolvedStep {
   readonly dockerfile: string;
   readonly context: string;
   readonly target?: string;

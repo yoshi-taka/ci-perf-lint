@@ -6,7 +6,7 @@ import {
   repositoryWorkflowPrecedents,
 } from "./similar-workflow-consensus-shared.ts";
 
-export interface PrecedentCtx {
+interface PrecedentCtx {
   entries: readonly { workflowPath: string }[];
   lookups: ReadonlyMap<string, readonly string[]>;
   workflowPath: string;
@@ -29,7 +29,7 @@ export const precedentEnricher: DiagnosticEnricher<PrecedentCtx> = {
   },
 };
 
-export interface ConsensusCtx {
+interface ConsensusCtx {
   signal:
     | {
         peerCount: number;
@@ -61,7 +61,7 @@ export const consensusEnricher: DiagnosticEnricher<ConsensusCtx> = {
   },
 };
 
-export interface StackedDiffCtx {
+interface StackedDiffCtx {
   likelyUsed: boolean;
   evidenceText: string;
   adjustment: { scoreBonus: number; why: string; aiHandoff: string };

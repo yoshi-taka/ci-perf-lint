@@ -1,7 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export interface MutateTarget {
+interface MutateTarget {
   file: string;
   lineRange?: { start: number; end: number };
 }

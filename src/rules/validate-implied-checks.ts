@@ -1,7 +1,7 @@
 import type { RuleMeta } from "../types.ts";
 import { validateImplications, type ImplicationValidationEx } from "../rule-engine/implication.ts";
 
-export type ImpliedChecksValidationEx = ImplicationValidationEx;
+type ImpliedChecksValidationEx = ImplicationValidationEx;
 
 export function validateImpliedChecks(
   rules: readonly { meta: RuleMeta }[],

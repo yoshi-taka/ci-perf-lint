@@ -30,7 +30,7 @@ export interface TriggerFacts {
   readonly activationSurface: ActivationSurface;
 }
 
-export interface PushTriggerFacts {
+interface PushTriggerFacts {
   readonly hasBranches: boolean;
   readonly hasBranchesIgnore: boolean;
   readonly hasTags: boolean;
@@ -41,7 +41,7 @@ export interface PushTriggerFacts {
   readonly hasPathsIgnore: boolean;
 }
 
-export interface PullRequestTriggerFacts {
+interface PullRequestTriggerFacts {
   readonly hasBranches: boolean;
   readonly hasBranchesIgnore: boolean;
   readonly hasPaths: boolean;

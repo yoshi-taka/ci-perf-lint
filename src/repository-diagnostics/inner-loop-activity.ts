@@ -16,7 +16,7 @@ interface ActivityJob {
   job: WorkflowJob;
 }
 
-export interface InnerLoopActivity {
+interface InnerLoopActivity {
   runsPerWeekday: number;
   activeDays: number;
   setupSeconds: number;

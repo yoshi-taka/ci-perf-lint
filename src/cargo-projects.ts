@@ -6,7 +6,7 @@ import { workspaceManifestFiles } from "./repository-workspace-files.ts";
 import { workspacePatterns, type WorkspacePattern } from "./repository-workspace-patterns.ts";
 import { sourceGlob } from "./repository-diagnostics/source-config.ts";
 
-export interface CargoProject {
+interface CargoProject {
   directory: string;
   metadata: CargoProjectMetadata;
 }

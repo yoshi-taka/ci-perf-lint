@@ -1,4 +1,4 @@
-export interface Retention {
+interface Retention {
   seen: Set<string>;
   fresh: boolean;
 }

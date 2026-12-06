@@ -35,7 +35,7 @@ import {
 import { estimateScheduleMinutes } from "./rules/scheduled-heavy-workflow-without-throttling.ts";
 import type { JobSummary } from "./repository-similar-workflows-job-summaries.ts";
 
-export interface RepositoryPrecedentLookups {
+interface RepositoryPrecedentLookups {
   concurrency: ReadonlyMap<string, readonly string[]>;
   timeoutMinutes: ReadonlyMap<string, readonly string[]>;
   dependencyCache: ReadonlyMap<string, readonly string[]>;

@@ -3,7 +3,7 @@ import type { CircleCiDocument } from "./circleci-workflow.ts";
 
 const SPECIAL_ORBS = new Set(["circleci/continuation", "circleci/path-filtering"]);
 
-export interface CircleCiGradleOrbInvocation {
+interface CircleCiGradleOrbInvocation {
   readonly jobName: string;
   readonly node: Node | undefined;
   readonly alias: string;

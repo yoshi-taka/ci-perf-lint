@@ -3,8 +3,8 @@ import type { YAMLMap } from "../../yaml.ts";
 import { getNode, getStringOrArrayValue } from "../../workflow.ts";
 import { matchesRunnerProvider } from "./runner-provider-registry.ts";
 
-export type RunsOnOs = "ubuntu" | "windows" | "macos" | "unknown";
-export type RunsOnArch = "x64" | "arm" | "unknown";
+type RunsOnOs = "ubuntu" | "windows" | "macos" | "unknown";
+type RunsOnArch = "x64" | "arm" | "unknown";
 
 export interface RunsOnSpec {
   readonly labels: readonly string[];

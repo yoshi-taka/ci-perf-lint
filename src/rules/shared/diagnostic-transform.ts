@@ -2,7 +2,7 @@ import type { Diagnostic } from "../../types.ts";
 
 export type DiagnosticTransform = (diagnostic: Diagnostic) => Diagnostic;
 
-export interface ComposedDiagnosticTransform extends DiagnosticTransform {
+interface ComposedDiagnosticTransform extends DiagnosticTransform {
   readonly transforms: readonly DiagnosticTransform[];
   readonly isIdentity: boolean;
 }
@@ -15,14 +15,14 @@ export interface TaggedTransform {
   label: string;
 }
 
-export interface TaggedDiagnosticTransform extends DiagnosticTransform {
+interface TaggedDiagnosticTransform extends DiagnosticTransform {
   readonly transforms: readonly DiagnosticTransform[];
   readonly isIdentity: boolean;
   readonly axes: readonly TransformAxis[];
   readonly labels: readonly string[];
 }
 
-export interface DiagnosticTransformMetadata {
+interface DiagnosticTransformMetadata {
   readonly axes: readonly TransformAxis[];
   readonly labels: readonly string[];
 }

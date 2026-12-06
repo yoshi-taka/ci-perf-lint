@@ -7,7 +7,7 @@ import { circleciConfigReferences } from "./circleci-config-references.ts";
 import type { CircleCiDocument } from "./circleci-workflow.ts";
 import type { AnalysisWarning } from "./types.ts";
 
-export interface CircleciConfigInput {
+interface CircleciConfigInput {
   path: string;
   circleciJobName?: string;
   circleciDiscovered?: boolean;

@@ -17,7 +17,7 @@ export interface PackageCacheState {
   modernYarn: boolean;
   settings?: PackageCacheSettings;
 }
-export interface PackageCacheCommand {
+interface PackageCacheCommand {
   tool: CacheTool;
   cache: string;
 }

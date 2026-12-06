@@ -72,9 +72,9 @@ type _GateStateExhaustiveCheck = keyof RepositoryDiagnosticGateState extends Gat
     : never
   : never;
 
-export type ProofForGate<G extends GateKey> = { readonly __gate: G };
+type ProofForGate<G extends GateKey> = { readonly __gate: G };
 
-export type GateTrue<G extends GateKey> = {
+type GateTrue<G extends GateKey> = {
   readonly __gate: G;
   readonly __proof: ProofForGate<G>;
 };
@@ -85,12 +85,12 @@ export type GatedContext<G extends GateKey> = RepositoryDiagnosticContext & {
   readonly __typedGate: GateTrue<G>;
 };
 
-export type MultiGatedContext<Gs extends readonly GateKey[]> = RepositoryDiagnosticContext & {
+type MultiGatedContext<Gs extends readonly GateKey[]> = RepositoryDiagnosticContext & {
   readonly __gatesProven: true;
   readonly __gateKeys: Gs;
 };
 
-export interface RepositoryDiagnosticGateObservability {
+interface RepositoryDiagnosticGateObservability {
   observed: string[];
   derivedFalse: { gate: string; dueTo: string[] }[];
 }
@@ -125,7 +125,7 @@ export interface RepositoryDiagnosticContext {
   getResource?: ResourceGetter;
 }
 
-export type CollectorContext<G extends GateKey, Gs extends readonly GateKey[]> = Gs extends never[]
+type CollectorContext<G extends GateKey, Gs extends readonly GateKey[]> = Gs extends never[]
   ? GatedContext<G>
   : MultiGatedContext<Gs>;
 

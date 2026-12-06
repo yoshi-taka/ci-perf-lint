@@ -12,7 +12,7 @@ const mypyDependencyFileNames = [
   "Pipfile.lock",
 ] as const;
 
-export interface DetectedMypyVersion {
+interface DetectedMypyVersion {
   fileName: string;
   line: number;
   version: string;

@@ -2,7 +2,7 @@ import { expect, mock, onTestFinished, setSystemTime, spyOn } from "bun:test";
 
 export { expect, mock, onTestFinished, setSystemTime, spyOn };
 
-export interface HarnessCase {
+interface HarnessCase {
   name: string;
   fn: () => unknown;
   before: (() => unknown)[];

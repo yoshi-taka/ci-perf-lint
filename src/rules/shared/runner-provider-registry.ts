@@ -1,6 +1,6 @@
-export type RunnerProviderKind = "runner-provider" | "managed" | "ci-vendor";
+type RunnerProviderKind = "runner-provider" | "managed" | "ci-vendor";
 
-export type RunnerLabelMatcher =
+type RunnerLabelMatcher =
   | { readonly kind: "exact"; readonly value: string }
   | { readonly kind: "prefix"; readonly value: string }
   | { readonly kind: "pattern"; readonly value: RegExp };

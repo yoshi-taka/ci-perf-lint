@@ -144,7 +144,7 @@ test.each([
 test("Astro JSON scripts and external sources are not reinterpreted as JavaScript", async () => {
   const { result, warnings } = await audit(
     "Component.astro",
-    '<script type="application/ld+json">{"fake":"import {x} from \\\"date-fns\\\";"}</script><script src="https://example.com/script.js"></script><script>import("ramda");</script>',
+    '<script type="application/ld+json">{"fake":"import {x} from \\"date-fns\\";"}</script><script src="https://example.com/script.js"></script><script>import("ramda");</script>',
   );
   expect(result.imports.map((entry) => entry.source)).toEqual([
     "https://example.com/script.js",

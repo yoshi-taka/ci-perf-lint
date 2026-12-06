@@ -1,6 +1,6 @@
 import type { RepositorySignals } from "../../repository-signals-types.ts";
 
-export interface SignalSelector<A> {
+interface SignalSelector<A> {
   select(signals: RepositorySignals): A;
 }
 

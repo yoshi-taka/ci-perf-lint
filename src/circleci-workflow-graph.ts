@@ -2,7 +2,7 @@ import type { Node } from "./yaml.ts";
 import { isMap, isScalar, isSeq } from "./yaml.ts";
 import type { CircleCiDocument } from "./circleci-workflow.ts";
 
-export interface CircleCiFilterSet {
+interface CircleCiFilterSet {
   only?: string[];
   ignore?: string[];
 }

@@ -78,7 +78,7 @@ export interface CollectedMutant extends Mutant {
   endColumn: number;
 }
 
-export interface Collection {
+interface Collection {
   mutants: CollectedMutant[];
   sources: Map<string, string>;
   unsupportedSites: string[];

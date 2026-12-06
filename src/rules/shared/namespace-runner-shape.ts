@@ -1,7 +1,7 @@
 import type { WorkflowJob } from "../../workflow.ts";
 import { getRunsOnSpec } from "./runs-on-facts.ts";
 
-export interface NamespaceShape {
+interface NamespaceShape {
   readonly label: string;
   readonly os: "ubuntu" | "windows";
   readonly vcpu: number;

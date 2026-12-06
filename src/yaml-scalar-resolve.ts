@@ -1,4 +1,4 @@
-export interface ScalarTagInput {
+interface ScalarTagInput {
   schema: "core" | "yaml-1.1";
   tag: string;
   format?: string;

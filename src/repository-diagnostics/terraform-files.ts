@@ -1,11 +1,11 @@
 import type { RepositoryScanContext } from "../repository-scan-context.ts";
 
-export interface TerraformFile {
+interface TerraformFile {
   readonly relativePath: string;
   readonly content: string;
 }
 
-export interface TerraformFileIndex {
+interface TerraformFileIndex {
   readonly files: readonly TerraformFile[];
   readonly lockFiles: readonly string[];
 }

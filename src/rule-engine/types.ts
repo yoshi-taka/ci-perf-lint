@@ -43,22 +43,22 @@ export interface RuleModule extends RuleBase {
   check: (workflow: WorkflowDocument, context: RuleContext) => Diagnostic[] | Promise<Diagnostic[]>;
 }
 
-export interface BuildkiteRuleModule extends RuleBase {
+interface BuildkiteRuleModule extends RuleBase {
   meta: RuleMeta & { scope: "buildkite" };
   check: (pipeline: PipelineDocument, context: RuleContext) => Diagnostic[] | Promise<Diagnostic[]>;
 }
 
-export interface GitlabCiRuleModule extends RuleBase {
+interface GitlabCiRuleModule extends RuleBase {
   meta: RuleMeta & { scope: "gitlab-ci" };
   check: (doc: GitlabCiDocument, context: RuleContext) => Diagnostic[] | Promise<Diagnostic[]>;
 }
 
-export interface CircleCiRuleModule extends RuleBase {
+interface CircleCiRuleModule extends RuleBase {
   meta: RuleMeta & { scope: "circleci" };
   check: (doc: CircleCiDocument, context: RuleContext) => Diagnostic[] | Promise<Diagnostic[]>;
 }
 
-export interface BothRuleModule extends RuleBase {
+interface BothRuleModule extends RuleBase {
   meta: RuleMeta & { scope: "all" };
   check: (
     workflow: AnyWorkflowDocument,

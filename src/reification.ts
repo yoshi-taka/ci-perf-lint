@@ -45,8 +45,8 @@ function formatSourceRef(ref: SourceRef): string {
 // 2. REPAIR INSTRUCTION — structured ops
 // ──────────────────────────────────────────────
 
-export type RepairAction = "add" | "remove" | "modify" | "replace" | "review";
-export type RepairScope = "workflow" | "job" | "step" | "configuration";
+type RepairAction = "add" | "remove" | "modify" | "replace" | "review";
+type RepairScope = "workflow" | "job" | "step" | "configuration";
 
 export interface RepairOp {
   action: RepairAction;

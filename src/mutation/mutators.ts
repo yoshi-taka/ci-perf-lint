@@ -141,7 +141,7 @@ for (const [key, value] of [...methodReplacements]) {
   }
 }
 
-export interface GenerateResult {
+interface GenerateResult {
   mutants: Mutant[];
   regexSites: number;
   unsupportedSites: string[];

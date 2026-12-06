@@ -1,4 +1,4 @@
-export interface ScalarTagDescriptor {
+interface ScalarTagDescriptor {
   schema: "core" | "yaml-1.1";
   tag: string;
   format?: string;
