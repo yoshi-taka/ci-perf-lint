@@ -5,6 +5,7 @@ import { collectGradleCommands } from "./shared/gradle-commands.ts";
 import { shellExecutionTexts } from "./shared/shell-execution-text.ts";
 import { collectCommandEntries, type CIDocument } from "./shared/any-step.ts";
 import { collectCircleCiGradleOrbInvocations } from "../circleci-gradle-evidence.ts";
+import { jobRunsOnAvreaRunner } from "./shared/avrea.ts";
 
 const meta = {
   id: "missing-gradle-build-cache",
@@ -57,18 +58,31 @@ export const missingGradleBuildCacheRule = {
     }
 
     if (jobs.size > 0) {
-      return [...jobs].map(([jobName, node]) =>
-        buildDiagnostic(doc, meta, node, {
-          message: `Job "${jobName}" runs Gradle tasks without visible build cache configuration in the repository.`,
-          why: "Gradle build cache can reuse task outputs across builds, but no visible `buildCache` configuration was found in `settings.gradle`/`settings.gradle.kts`, and `org.gradle.caching=true` was not found in `gradle.properties`.",
-          suggestion:
-            "If this repository repeats the same Gradle tasks in CI, configure Gradle build cache in the repository and keep it only if total job time improves.",
+      return [...jobs].map(([jobName, node]) => {
+        const job =
+          doc.kind === "github-actions"
+            ? doc.jobs.find((candidate) => candidate.id === jobName)
+            : undefined;
+        const onAvrea = job ? jobRunsOnAvreaRunner(job) : false;
+        return buildDiagnostic(doc, meta, node, {
+          message: onAvrea
+            ? `Job "${jobName}" runs Gradle tasks on an Avrea runner; Avrea preconfigures a Gradle build cache.`
+            : `Job "${jobName}" runs Gradle tasks without visible build cache configuration in the repository.`,
+          why: onAvrea
+            ? "Avrea injects Gradle HttpBuildCache configuration for supported builds, but repository settings control cache access and Linux job containers may need explicit setup. The workflow cannot resolve that setting or actual cache hits."
+            : "Gradle build cache can reuse task outputs across builds, but no visible `buildCache` configuration was found in `settings.gradle`/`settings.gradle.kts`, and `org.gradle.caching=true` was not found in `gradle.properties`.",
+          suggestion: onAvrea
+            ? "Check Avrea's cache settings and the job log for Gradle build-cache hits before adding repository-level build cache configuration. For Linux job containers, verify the cache setup explicitly."
+            : "If this repository repeats the same Gradle tasks in CI, configure Gradle build cache in the repository and keep it only if total job time improves.",
           measurementHint:
             "Compare Gradle task duration, reported build-cache hits, and total job time before and after enabling Gradle build cache.",
-          aiHandoff: `Review ${doc.relativePath} job "${jobName}" together with the repository's Gradle settings. If this CI path repeats the same Gradle tasks, test repository-level build cache configuration and keep it only when total time improves.`,
-          score: 51,
-        }),
-      );
+          aiHandoff: onAvrea
+            ? `Review ${doc.relativePath} job "${jobName}". Check Avrea's cache settings and same-job logs for Gradle build-cache hits before changing repository build cache configuration. Preserve container-specific setup and other cache providers.`
+            : `Review ${doc.relativePath} job "${jobName}" together with the repository's Gradle settings. If this CI path repeats the same Gradle tasks, test repository-level build cache configuration and keep it only when total time improves.`,
+          score: onAvrea ? 32 : 51,
+          ...(onAvrea ? { severity: "suggestion" as const } : {}),
+        });
+      });
     }
 
     if (doc.kind !== "circleci" || !(await hasGradleBuildFile(context))) {

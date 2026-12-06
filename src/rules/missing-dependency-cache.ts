@@ -24,6 +24,7 @@ import { dependencyCacheJobIsReleaseLike } from "./shared/dependency-cache-relea
 import { collectCommandEntries, type CIDocument } from "./shared/any-step.ts";
 import { detectInstallCommandFromText } from "./shared/tools-text.ts";
 import { isMap } from "../yaml.ts";
+import { jobRunsOnAvreaRunner } from "./shared/avrea.ts";
 import {
   collectCircleCiWorkflowInvocations,
   type CircleCiWorkflowInvocation,
@@ -201,6 +202,7 @@ export const missingDependencyCacheRule = {
 
     for (const job of workflow.jobs) {
       if (
+        jobRunsOnAvreaRunner(job) ||
         !jobAllowsActionsCacheRestore(workflow, job) ||
         dependencyCacheJobIsReleaseLike(workflow, job)
       ) {

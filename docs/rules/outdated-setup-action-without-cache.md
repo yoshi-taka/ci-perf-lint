@@ -15,6 +15,8 @@ Current MVP heuristic:
 
 `v1`/`v2` predate the built-in dependency cache in these actions (npm/pip/go modules, Maven/Gradle/sbt, and NuGet respectively). `shivammathur/setup-php` is intentionally not covered because it has no built-in dependency cache.
 
+On Avrea runners this rule does not fire: the colocated package cache already serves dependency downloads, so enabling a setup-action archive cache would duplicate it. Upgrade the setup action separately if its version matters.
+
 Typical remediation:
 
 - move to a current setup action major

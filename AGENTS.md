@@ -115,7 +115,7 @@ For repository-wide diagnostics:
 ## Cross-Platform Rules (Multiple CI Types)
 
 The tool supports 4 CI platforms: **GitHub Actions**, **Buildkite**, **CircleCI**, **GitLab CI**.
-Depot CI uses GitHub Actions syntax and is handled as a GitHub Actions document.
+Depot CI and Avrea CI use GitHub Actions syntax and are handled as GitHub Actions documents.
 
 When adding a rule whose evidence is purely shell command text (`npm install`, `docker build`, `make -j`),
 consider making it cross-platform. See `docs/adding-a-rule.md` → "Cross-Platform Rules" for the pattern.

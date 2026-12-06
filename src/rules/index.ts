@@ -5,6 +5,13 @@ import type { RegisteredRuleId } from "../rule-engine/rule-id.ts";
 import { RULE_REGISTRY } from "../rule-engine/rule-id.ts";
 import { validateImpliedChecks } from "./validate-implied-checks.ts";
 import { repositoryDiagnosticCollectors } from "../repository-diagnostics/index.ts";
+import { avreaDockerCacheUrlV2Rule } from "./avrea-docker-cache-url-v2.ts";
+import { avreaDuplicateDeployWorkflowRule } from "./avrea-duplicate-deploy-workflow.ts";
+import { avreaMissingGithubTokenRule } from "./avrea-missing-github-token.ts";
+import { avreaNonAvreaRunnerLabelRule } from "./avrea-non-avrea-runner-label.ts";
+import { avreaRunIdAsGithubIdRule } from "./avrea-run-id-as-github-id.ts";
+import { avreaUnsupportedTriggerRule } from "./avrea-unsupported-trigger.ts";
+import { avreaWorkflowRunUnmatchedRule } from "./avrea-workflow-run-unmatched.ts";
 import { avoidBroadUploadArtifactRule } from "./avoid-broad-upload-artifact.ts";
 import { avoidBrewUpdateOnHostedMacosRule } from "./avoid-brew-update-on-hosted-macos.ts";
 import { avoidCDriveOnWindowsRunnerRule } from "./avoid-c-drive-on-windows-runner.ts";
@@ -186,6 +193,13 @@ import { wastefulNpmGlobalInstallRule } from "./wasteful-npm-global-install.ts";
 import { wastefulPackageInstallInContainerRule } from "./wasteful-package-install-in-container.ts";
 
 export const allRules = [
+  avreaDockerCacheUrlV2Rule,
+  avreaDuplicateDeployWorkflowRule,
+  avreaMissingGithubTokenRule,
+  avreaNonAvreaRunnerLabelRule,
+  avreaRunIdAsGithubIdRule,
+  avreaUnsupportedTriggerRule,
+  avreaWorkflowRunUnmatchedRule,
   avoidBroadUploadArtifactRule,
   avoidBrewUpdateOnHostedMacosRule,
   avoidCDriveOnWindowsRunnerRule,

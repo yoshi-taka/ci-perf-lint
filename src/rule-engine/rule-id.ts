@@ -9,6 +9,13 @@ interface RegisteredRuleEntry {
 }
 
 export const RULE_REGISTRY = {
+  "avrea-docker-cache-url-v2": { kind: "workflow" },
+  "avrea-duplicate-deploy-workflow": { kind: "workflow" },
+  "avrea-missing-github-token": { kind: "workflow" },
+  "avrea-non-avrea-runner-label": { kind: "workflow" },
+  "avrea-run-id-as-github-id": { kind: "workflow" },
+  "avrea-unsupported-trigger": { kind: "workflow" },
+  "avrea-workflow-run-unmatched": { kind: "workflow" },
   "avoid-broad-upload-artifact": { kind: "workflow" },
   "avoid-brew-update-on-hosted-macos": { kind: "workflow" },
   "avoid-c-drive-on-windows-runner": { kind: "workflow" },

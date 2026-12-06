@@ -26,6 +26,13 @@ Current rule registry:
 - `avoid-prisma-migrate-dev-in-ci`
 - `avoid-svg-component-imports`
 - `avoid-xcode-install-on-hosted-macos`
+- `avrea-docker-cache-url-v2`
+- `avrea-duplicate-deploy-workflow`
+- `avrea-missing-github-token`
+- `avrea-non-avrea-runner-label`
+- `avrea-run-id-as-github-id`
+- `avrea-unsupported-trigger`
+- `avrea-workflow-run-unmatched`
 - `blacksmith-docker-builder-missing`
 - `blacksmith-docker-cache-export`
 - `blacksmith-sticky-disk-cache-overlap`

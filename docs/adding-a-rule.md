@@ -269,7 +269,8 @@ For CLI behavior, add CLI tests in `test/cli.test.ts`.
 ## Cross-Platform Rules (Multiple CI Types)
 
 This tool supports 4 CI platforms: **GitHub Actions**, **Buildkite**, **CircleCI**, **GitLab CI**.
-Depot CI workflows use GitHub Actions syntax and are handled as GitHub Actions documents.
+Depot CI and Avrea CI workflows use GitHub Actions syntax and are handled as GitHub Actions documents.
+Their workflow files live in `.depot/workflows/` and `.avrea/workflows/` respectively.
 
 A rule that only inspects shell command text (`step.run`, `step.command`, script lines) can often
 apply to all 4 CI types. Before making a rule cross-platform, check whether it uses any GHA-specific

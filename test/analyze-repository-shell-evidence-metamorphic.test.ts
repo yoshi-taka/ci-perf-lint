@@ -22,6 +22,16 @@ const files = (source: string, extra: Record<string, string> = {}) => ({
   ".github/workflows/ci.yml": source,
   ...extra,
 });
+const avreaWorkflow = (
+  steps: Record<string, unknown>[],
+  extra: Record<string, unknown> = {},
+  name = "Checks",
+) =>
+  stringify({
+    name,
+    on: "push",
+    jobs: { verify: { "runs-on": "avrea-ubuntu-latest-2-vcpu", ...extra, steps } },
+  });
 
 const scenarios: ShellEvidenceScenario[] = [
   {
@@ -522,6 +532,36 @@ const scenarios: ShellEvidenceScenario[] = [
       },
     ],
     executableSubstitution: true,
+  },
+  {
+    name: "Avrea duplicate deploy is execution, not printed command text",
+    command: "npm publish",
+    workflowOnly: false,
+    build: (run) => ({
+      ".avrea/workflows/release.yml": avreaWorkflow([{ run }], {}, "Release"),
+      ".github/workflows/release.yml": workflow([{ run }], {}, "Release"),
+    }),
+    expectations: [
+      {
+        id: "avrea-duplicate-deploy-workflow",
+        severity: "warning",
+        count: 1,
+        literalCount: 0,
+      },
+    ],
+  },
+  {
+    name: "Avrea GitHub write command is execution, not printed command text",
+    command: "gh pr comment 123 --body ok",
+    build: (run) => ({ ".avrea/workflows/ci.yml": avreaWorkflow([{ run }]) }),
+    expectations: [
+      {
+        id: "avrea-missing-github-token",
+        severity: "warning",
+        count: 1,
+        literalCount: 0,
+      },
+    ],
   },
 ];
 

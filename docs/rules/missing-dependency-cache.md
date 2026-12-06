@@ -6,6 +6,8 @@ Container mounts require visible privileged mounting and the documented forwarde
 environment. This is visible persistence wiring, not proof of a cache hit.
 Run-scoped disks may intentionally transfer state between jobs. In `.depot/workflows/` only, a literal `depot/cache-mount@v1` (or a SHA-pinned ref) with `name` and `path` before the install also counts; the same YAML under `.github/workflows/` does not. Public fork PRs skip the mount. See [Depot cache disks](https://depot.dev/docs/ci/how-to-guides/cache-disks).
 
+On an Avrea runner, dependency downloads are served by the colocated package cache, so this rule does not ask for a setup-action or `actions/cache` archive for package-manager downloads. Adding one is an explicit Avrea antipattern; keep caching only for compiled outputs or generated data that Avrea's package cache does not cover. See [Avrea package cache](https://docs.avrea.com/cache/packages/npm/).
+
 Actions cache policy is respected: job-level `cache-mode` overrides workflow-level policy. `read` permits restore; `none`, `write-only`, and dynamic/unknown modes suppress cache-enablement advice. Disabled restore is not counted as working cache coverage. Existing event defaults remain unchanged; this rule does not recommend loosening cache access.
 
 Detects setup steps that prepare a language runtime but do not visibly enable dependency caching.

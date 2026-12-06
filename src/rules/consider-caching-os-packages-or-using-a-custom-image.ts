@@ -4,6 +4,7 @@ import type { WorkflowJob } from "../workflow.ts";
 import { collectCommandEntries, type CIDocument } from "./shared/any-step.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { isHeavyJob, jobRunsOnHostedUbuntu, jobUsesContainer } from "./shared/workflow-jobs.ts";
+import { jobRunsOnAvreaRunner } from "./shared/avrea.ts";
 import { jobAllowsActionsCacheRestore } from "./shared/workflow-caches.ts";
 import { collectAptInstallCommands } from "./shared/os-package-commands.ts";
 
@@ -150,6 +151,7 @@ export const considerCachingOsPackagesOrUsingACustomImageRule = {
 
       if (
         !jobAllowsActionsCacheRestore(workflow, job) ||
+        jobRunsOnAvreaRunner(job) ||
         !jobRunsOnHostedUbuntu(job) ||
         jobUsesContainer(job) ||
         hasVisibleOsPackageCache(job)

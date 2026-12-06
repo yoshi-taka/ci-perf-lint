@@ -6,6 +6,7 @@ const fixtureNames = {
   blacksmithCacheOverlapLike: "blacksmith-cache-overlap-like",
   blacksmithCacheOverlapOk: "blacksmith-cache-overlap-ok",
   agenticWorkflowLike: "agentic-workflow-like",
+  avreaCiLike: "avrea-ci-like",
   alpineCiLike: "alpine-ci-like",
   angularCacheLike: "angular-cache-like",
   angularCacheOk: "angular-cache-ok",

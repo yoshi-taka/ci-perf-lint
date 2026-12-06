@@ -7,6 +7,7 @@
     "ci-yaml-gate-parity.ts",
     "buildkite-if-changed-gates.ts",
     "buildkite-depcache-gates.ts",
-    "new-changes-models.ts"
+    "new-changes-models.ts",
+    "avrea-rules.ts"
   ]
 }

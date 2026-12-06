@@ -11,6 +11,10 @@ valid Sticky Disk mounts before the Turbo command are respected. See
 [Depot Cache overview](https://depot.dev/docs/cache/overview) and
 [Depot runner types](https://depot.dev/docs/github-actions/runner-types).
 
+Avrea runners also preconfigure a Turbo remote cache, so the finding is
+downgraded to the same kind of exploratory suggestion. Repository cache
+settings and same-job logs decide whether a cache hit actually occurred.
+
 Turbo dry-run/hash-inspection commands do not establish executed task work.
 Visible `rharkor/caching-for-turbo` setup before the first task is remote wiring
 when unconditional or guarded by the same condition as that task. A later setup

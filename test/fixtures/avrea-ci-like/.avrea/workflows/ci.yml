@@ -1,0 +1,10 @@
+name: Avrea CI
+on:
+  push:
+    branches: [main]
+jobs:
+  test:
+    runs-on: avrea-ubuntu-latest-2-vcpu
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "hello from Avrea CI"

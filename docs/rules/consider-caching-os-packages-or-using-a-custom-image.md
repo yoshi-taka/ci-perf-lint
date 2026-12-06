@@ -4,6 +4,8 @@ APT installs use shared shell command extraction. Heavy-package evidence comes o
 
 Flags jobs that repeatedly install OS packages at runtime without visible package caching or a prebuilt image strategy.
 
+Avrea runners serve apt, apk, and dnf downloads through the colocated package cache, so this rule does not fire on Avrea runner labels. Adding a package-archive cache there duplicates the provider cache.
+
 ## Why it matters
 
 Repeated `apt` or `apt-get install` work can become a noticeable CI tax, especially on heavier build, test, release, or packaging jobs. For some jobs, caching package archives helps. For others, a custom or prebuilt image is the cleaner long-term fix.

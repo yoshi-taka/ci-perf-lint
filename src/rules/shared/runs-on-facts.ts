@@ -68,20 +68,20 @@ function extractLabels(job: WorkflowJob): string[] {
 }
 
 function detectOs(labels: readonly string[]): RunsOnOs {
-  if (labels.some((l) => /^(?:depot-|blacksmith-\d+vcpu-)?ubuntu-/i.test(l))) {
+  if (labels.some((l) => /^(?:depot-|blacksmith-\d+vcpu-|avrea-)?ubuntu-/i.test(l))) {
     return "ubuntu";
   }
-  if (labels.some((l) => /^(?:depot-|blacksmith-\d+vcpu-)?windows-/i.test(l))) {
+  if (labels.some((l) => /^(?:depot-|blacksmith-\d+vcpu-|avrea-)?windows-/i.test(l))) {
     return "windows";
   }
-  if (labels.some((l) => /^(?:depot-|blacksmith-\d+vcpu-)?macos-/i.test(l))) {
+  if (labels.some((l) => /^(?:depot-|blacksmith-\d+vcpu-|avrea-)?macos-/i.test(l))) {
     return "macos";
   }
   return "unknown";
 }
 
 function detectArch(labels: readonly string[]): RunsOnArch {
-  if (labels.some((label) => /^(?:depot-|blacksmith-\d+vcpu-)macos-/.test(label))) {
+  if (labels.some((label) => /^(?:depot-|blacksmith-\d+vcpu-|avrea-)macos-/.test(label))) {
     return "arm";
   }
   if (labels.some((l) => /\b(arm|arm64|aarch64)\b/i.test(l))) {

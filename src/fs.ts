@@ -43,12 +43,14 @@ async function findCiDirs(baseDir: string): Promise<string[]> {
   const buildkiteDir = path.join(baseDir, ".buildkite");
   const buildkiteDirAlt = path.join(baseDir, "buildkite");
   const depotWorkflows = path.join(baseDir, ".depot", "workflows");
+  const avreaWorkflows = path.join(baseDir, ".avrea", "workflows");
 
-  const [isGh, isBk, isBkAlt, isDepot] = await Promise.all([
+  const [isGh, isBk, isBkAlt, isDepot, isAvrea] = await Promise.all([
     isDirectory(githubWorkflows),
     isDirectory(buildkiteDir),
     isDirectory(buildkiteDirAlt),
     isDirectory(depotWorkflows),
+    isDirectory(avreaWorkflows),
   ]);
 
   if (isGh) {
@@ -62,6 +64,9 @@ async function findCiDirs(baseDir: string): Promise<string[]> {
   }
   if (isDepot) {
     dirs.push(depotWorkflows);
+  }
+  if (isAvrea) {
+    dirs.push(avreaWorkflows);
   }
 
   return dirs;
@@ -195,6 +200,36 @@ export async function resolveWorkflowTarget(inputPath: string): Promise<Workflow
     };
   }
 
+  // Avrea CI: .avrea/workflows directory
+  if (baseName === "workflows" && parentName === ".avrea" && targetIsDir) {
+    return {
+      repoRoot: path.dirname(path.dirname(normalizedPath)),
+      workflowDirs: [normalizedPath],
+    };
+  }
+
+  // Avrea CI: .avrea directory
+  if (baseName === ".avrea" && targetIsDir) {
+    return {
+      repoRoot: path.dirname(normalizedPath),
+      workflowDirs: [path.join(normalizedPath, "workflows")],
+    };
+  }
+
+  // Avrea CI: specific workflow file
+  if (
+    parentName === "workflows" &&
+    grandparentName === ".avrea" &&
+    /\.(ya?ml)$/i.test(baseName) &&
+    targetIsFile
+  ) {
+    return {
+      repoRoot: path.dirname(path.dirname(path.dirname(normalizedPath))),
+      workflowDirs: [path.dirname(normalizedPath)],
+      selectedWorkflowFile: normalizedPath,
+    };
+  }
+
   // CircleCI: specific .circleci/config.yml file
   if (
     (baseName === "config.yml" || baseName === "config.yaml") &&
@@ -279,7 +314,7 @@ export async function resolveWorkflowTarget(inputPath: string): Promise<Workflow
 
 async function listWorkflowFiles(workflowDir: string): Promise<string[]> {
   if (
-    ![".github", ".depot"].includes(path.basename(path.dirname(workflowDir))) &&
+    ![".github", ".depot", ".avrea"].includes(path.basename(path.dirname(workflowDir))) &&
     buildkiteDirectoryForPath(workflowDir)
   ) {
     return collectBuildkiteWorkflowFiles(workflowDir);

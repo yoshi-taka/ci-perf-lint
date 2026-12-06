@@ -8,6 +8,8 @@ Inferred findings from one orb reference are grouped into a single diagnostic. T
 
 A repository-wide fallback also covers Gradle invoked inside a referenced shell script. It requires a CI command that references an existing script containing `gradle`/`gradlew`, no visible Gradle lifecycle command or Gradle orb, and no `org.gradle.caching=true`.
 
+On Avrea runners, Gradle's HTTP build cache is injected automatically, so the finding is downgraded to an exploratory suggestion to check Avrea cache settings and job logs. Linux job containers may still need explicit cache setup. See [Avrea Gradle build cache](https://docs.avrea.com/cache/build-cache/gradle/).
+
 
 ## Why it matters
 

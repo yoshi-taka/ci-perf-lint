@@ -9,6 +9,7 @@ import {
 } from "./shared/workflow-caches.ts";
 import { isOutdatedSetupAction } from "./shared/workflow-setup-actions.ts";
 import { withRepositorySetupCachePrecedent } from "./shared/similar-workflow-consensus.ts";
+import { jobRunsOnAvreaRunner } from "./shared/avrea.ts";
 
 const meta = {
   id: "outdated-setup-action-without-cache",
@@ -23,7 +24,7 @@ export const outdatedSetupActionWithoutCacheRule = {
     const findings: Diagnostic[] = [];
 
     for (const job of workflow.jobs) {
-      if (!jobAllowsActionsCacheRestore(workflow, job)) {
+      if (!jobAllowsActionsCacheRestore(workflow, job) || jobRunsOnAvreaRunner(job)) {
         continue;
       }
       for (const step of job.steps) {

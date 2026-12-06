@@ -90,6 +90,7 @@ describe("CI representation consistency", () => {
     ["C:\\repo\\.gitlab-ci.yml", "gitlab-ci"],
     ["C:\\repo\\.github\\workflows\\pipeline.yml", "github-actions"],
     ["/repo/.depot/workflows/pipeline.yml", "github-actions"],
+    ["/repo/.avrea/workflows/pipeline.yml", "github-actions"],
   ] as const)("classifies CI paths portably: %s", (file, kind) => {
     expect(ciKindForPath(file)).toBe(kind);
   });

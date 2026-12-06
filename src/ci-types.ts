@@ -10,7 +10,7 @@ export type CiKind = AnyWorkflowDocument["kind"];
 
 export function ciKindForPath(filePath: string): CiKind {
   const normalized = filePath.replace(/\\/g, "/");
-  if (/(?:^|\/)\.(?:github|depot)\/workflows\//i.test(normalized)) {
+  if (/(?:^|\/)\.(?:github|depot|avrea)\/workflows\//i.test(normalized)) {
     return "github-actions";
   }
   if (
