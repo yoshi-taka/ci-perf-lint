@@ -15,6 +15,7 @@ const meta = {
 } satisfies RuleMeta;
 
 const COPY_PATTERN = /^copy\s+(?:--from=\S+\s+)?(?:--chown=\S+\s+)?(?:--chmod=\S+\s+)?\s*(\S+)\s+/i;
+const COPY_FROM_PATTERN = /(?:^|\s)--from(?:=|\s)/i;
 
 const GRADLE_MAVEN_FILES = new Map<string, string[]>([
   ["build.gradle", ["build.gradle.kts"]],
@@ -24,12 +25,16 @@ const GRADLE_MAVEN_FILES = new Map<string, string[]>([
 ]);
 
 function parseCopySource(line: string): string | undefined {
+  // --from copies come from an earlier stage or image, not the build context.
+  if (COPY_FROM_PATTERN.test(line)) {
+    return undefined;
+  }
   const m = line.match(COPY_PATTERN);
   if (!m) {
     return undefined;
   }
   const source = m[1]!;
-  if (source.includes("$") || source.includes("{") || source.startsWith("--from=")) {
+  if (source.includes("$") || source.includes("{")) {
     return undefined;
   }
   return source;

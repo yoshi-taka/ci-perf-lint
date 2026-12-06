@@ -663,6 +663,49 @@ jobs:
     expect(finding?.message).toContain("build.gradle.kts");
   });
 
+  test("skips COPY --from stage sources", async () => {
+    const fixtureRoot = await tempDirs.create("apl-docker-copy-from-stage-");
+    const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+
+    await mkdir(workflowDir, { recursive: true });
+    await writeFile(path.join(fixtureRoot, "build.gradle.kts"), 'plugins { id("java") }');
+    await writeFile(
+      path.join(fixtureRoot, "Dockerfile"),
+      [
+        "FROM gradle:jdk21 AS builder",
+        "RUN echo x > build.gradle",
+        "FROM gradle:jdk21",
+        "COPY --from=builder build.gradle .",
+        "RUN gradle build -x bootJar",
+      ].join("\n"),
+    );
+    await writeFile(
+      path.join(workflowDir, "ci.yml"),
+      [
+        "name: CI",
+        "on: push",
+        "jobs:",
+        "  build:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - uses: actions/checkout@v4",
+        "      - uses: docker/build-push-action@v6",
+        "        with:",
+        "          context: .",
+        "          push: false",
+      ].join("\n"),
+    );
+
+    const report = await analyzeRepository({
+      cwd: fixtureRoot,
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+
+    expect(report.findings.some((c) => c.ruleId === "docker-cache-copy-path-mismatch")).toBe(false);
+  });
+
   test("skips when copied Gradle file actually exists", async () => {
     const fixtureRoot = await tempDirs.create("apl-docker-copy-gradle-ok-");
     const workflowDir = path.join(fixtureRoot, ".github", "workflows");
