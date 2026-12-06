@@ -123,12 +123,12 @@ describe("migrations: framework milestones and bundler migration", () => {
       why: ["lower build memory usage", "CSS optimizations"],
     },
     {
-      name: "Next.js 16.3 from older 16.x builds",
+      name: "Next.js 16.5 from older 16.x builds",
       fixture: fixtures.nextjs16MinorLike,
       ruleId: "prefer-nextjs-16-minor-performance-milestone",
-      message: "below the 16.3 build-performance milestone",
-      suggestion: "at least 16.3.x",
-      why: ["filesystem cache for `next build`"],
+      message: "below the 16.5 build-performance milestone",
+      suggestion: "at least 16.5.x",
+      why: ["4.2x faster", "filesystem cache for `next build`"],
     },
     {
       name: "Storybook 6.5 from older 6.x builds",
@@ -196,7 +196,7 @@ describe("migrations: framework milestones and bundler migration", () => {
       ruleId: "prefer-nextjs-14-minor-performance-milestone",
     },
     {
-      name: "Next.js 16 once already on 16.3",
+      name: "Next.js 16 once already on 16.5",
       fixture: fixtures.nextjs16MinorOk,
       ruleId: "prefer-nextjs-16-minor-performance-milestone",
     },

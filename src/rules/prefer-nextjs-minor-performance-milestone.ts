@@ -121,14 +121,14 @@ const configs: NextjsMilestoneConfig[] = [
     id: "prefer-nextjs-16-minor-performance-milestone",
     docsPath: "docs/rules/prefer-nextjs-16-minor-performance-milestone.md",
     major: 16,
-    targetMinor: 3,
+    targetMinor: 5,
     message: "",
     suggestion: "",
     measurementHint:
-      "Compare `next build` wall-clock time across repeated runs with and without a restored `.next/cache` before and after upgrading to Next.js 16.3.x.",
+      "Compare `next build` wall-clock time for cold and warm runs with and without a restored `.next/cache`, plus peak memory and disk cache size, before and after upgrading to Next.js 16.5.x.",
     aiHandoff: "",
     score: 52,
-    why: "Next.js 16.3 enables Turbopack's persistent filesystem cache for `next build` by default, so repeat CI builds can reuse prior work (Vercel reports up to 5.5x faster repeat builds when `.next/cache` is restored between runs). It also cuts `next dev` memory use by up to 90% and adds TypeScript 7 type checking. The 16.1 and 16.2 releases mostly improved the dev server rather than production builds.",
+    why: "Next.js 16.5 is the main 16.x build-performance milestone: Turbopack cold compilation is about 4.2x faster with 38% less peak memory, full cold production builds are about 2x faster, and the on-disk cache is 14% smaller. Next.js 16.3 already enabled Turbopack's persistent filesystem cache for `next build` by default, and 16.4 further shrank the disk cache and production bundles. The 16.1 and 16.2 releases mostly improved the dev server rather than production builds.",
   },
 ];
 
