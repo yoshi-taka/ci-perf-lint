@@ -27,6 +27,8 @@ describe("YAML spec examples for consumed constructs", () => {
       { key: "folded\n  indented\nnext\n" },
     ],
     ["literal blank lines", "key: |\n  first\n\n  second\n", { key: "first\n\nsecond\n" }],
+    ["literal whitespace-only line", "key: |\n  x\n   \n", { key: "x\n \n" }],
+    ["folded whitespace-only line", "key: >-\n  a\n   \n  b\n", { key: "a\n \nb" }],
   ])("block scalar %s", (_name, source, expected) => {
     expect(valueOf(source)).toEqual(expected);
     expect(parseDocument(source).toJS()).toEqual(expected);

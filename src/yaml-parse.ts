@@ -4526,7 +4526,13 @@ class Parser {
         });
         lastNonEmptyEnd = after;
       } else {
-        lines.push({ text: "", more: false, hasNewline });
+        // Whitespace-only lines still carry content beyond the content indent,
+        // and their extra indentation marks them as "more indented" for folding.
+        lines.push({
+          text: contentIndent === undefined ? "" : lineText.slice(contentIndent),
+          more: contentIndent !== undefined && indent > contentIndent,
+          hasNewline,
+        });
       }
       cursor = after;
       consumedEnd = after;
