@@ -159,6 +159,19 @@ describe("plain pip invocation boundaries", () => {
       ).map((install) => install.command),
     ).toEqual(["pip install requests", "pip install flask"]);
   });
+  test("process substitution is not a heredoc", () => {
+    expect(
+      collectPlainPipInstalls("diff < <(sort a) < <(sort b)\npip install requests\n").map(
+        (install) => install.command,
+      ),
+    ).toEqual(["pip install requests"]);
+  });
+  test("subshell closers do not leak into the pip command", () => {
+    expect(detectPlainPipInstall("(cd sub && pip install requests)")).toEqual({
+      command: "pip install requests",
+      replacement: "uv pip install requests",
+    });
+  });
   test("pip-only global options receive migration guidance", () => {
     const install = detectPlainPipInstall("pip --disable-pip-version-check install requests");
     expect(install).toBeDefined();

@@ -297,11 +297,7 @@ interface PlainPipInstall {
 }
 
 export function collectPlainPipInstalls(text: string): PlainPipInstall[] {
-  if (
-    shellCommands(text).some((tokens) =>
-      tokens.some((token, index) => token === "<" && tokens[index + 1] === "<"),
-    )
-  ) {
+  if (hasShellInputDocument(text)) {
     return [];
   }
   const installs: PlainPipInstall[] = [];
@@ -417,6 +413,21 @@ export function shellCommandSegments(text: string): string[] {
 
 function splitShellCommandSegments(text: string): string[] {
   const commands: string[] = [];
+  const push = (command: string) => {
+    let trimmed = command.trim();
+    // A segment can start inside a subshell and inherit its closing paren.
+    while (trimmed.endsWith(")")) {
+      const opens = (trimmed.match(/\(/g) ?? []).length;
+      const closes = (trimmed.match(/\)/g) ?? []).length;
+      if (closes <= opens) {
+        break;
+      }
+      trimmed = trimmed.slice(0, -1).trimEnd();
+    }
+    if (trimmed) {
+      commands.push(trimmed);
+    }
+  };
   let command = "";
   let quote = "";
   for (let index = 0; index < text.length; index++) {
@@ -443,16 +454,12 @@ function splitShellCommandSegments(text: string): string[] {
         index++;
       }
     } else if (char === "\n" || char === ";" || char === "&" || char === "|") {
-      if (command.trim()) {
-        commands.push(command.trim());
-      }
+      push(command);
       command = "";
     } else {
       command += char;
     }
   }
-  if (command.trim()) {
-    commands.push(command.trim());
-  }
+  push(command);
   return commands;
 }

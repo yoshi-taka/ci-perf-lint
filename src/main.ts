@@ -123,6 +123,8 @@ export function parseArgs(args: string[]): CliOptions | null {
     resolvedOptionAliases: [],
   };
 
+  let targetPathSpecified = false;
+
   for (let index = 0; index < args.length; index += 1) {
     const rawArg = args[index];
 
@@ -219,10 +221,11 @@ export function parseArgs(args: string[]): CliOptions | null {
       throw new Error(`Unknown flag: ${arg}`);
     }
 
-    if (options.targetPath !== ".") {
+    if (targetPathSpecified) {
       throw new Error(`Unexpected extra positional argument: ${arg}`);
     }
 
+    targetPathSpecified = true;
     options.targetPath = arg;
   }
 

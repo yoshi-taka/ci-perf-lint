@@ -142,3 +142,20 @@ test("reads documented bool and int scalars on GitLab CI jobs", () => {
   expect(doc.jobs[1]?.interruptible).toBe(false);
   expect(doc.jobs[1]?.allowFailure).toBe(false);
 });
+
+test("treats inherit and hooks as global keywords, not jobs", () => {
+  const doc = parseGitlabCi(
+    "/repo/.gitlab-ci.yml",
+    "/repo",
+    [
+      "inherit:",
+      "  default: false",
+      "hooks:",
+      "  pre_get_sources_script:",
+      "    - echo setup",
+      "build:",
+      "  script: echo hi",
+    ].join("\n"),
+  );
+  expect(doc.jobs.map((job) => job.name)).toEqual(["build"]);
+});

@@ -220,6 +220,33 @@ describe("makefile-parser", () => {
       expect(result.targets.get("release")).toBe("\tMIX_ENV=deploy mix release --overwrite");
       expect(result.targets.get("clean")).toBe("\trm -rf _build");
     });
+
+    test("joins backslash-continued prerequisite lines", () => {
+      const source = ["test: dep1 \\", "      dep2", "\tgo test ./..."].join("\n");
+
+      const result = parseMakefile(source);
+      expect(result.prereqs.get("test")).toEqual(["dep1", "dep2"]);
+      expect(collectRecipeChain("test", result)).toEqual(["\tgo test ./..."]);
+    });
+
+    test("keeps backslash-continued recipe lines", () => {
+      const source = ["build:", "\tgo build \\", "\t  -race ./..."].join("\n");
+
+      const result = parseMakefile(source);
+      const recipe = result.targets.get("build") ?? "";
+      expect(recipe).toContain("go build");
+      expect(recipe).toContain("-race");
+      expect(recipe).not.toContain("\\\n");
+    });
+
+    test("treats a tab-indented include as recipe text", () => {
+      const source = ["all:", "\tinclude foo", "\techo done"].join("\n");
+
+      const result = parseMakefile(source);
+      expect(result.includes).toEqual([]);
+      expect(result.targets.get("all")).toContain("include foo");
+      expect(result.targets.get("all")).toContain("echo done");
+    });
   });
 
   describe("collectRecipeChain and detectInternalParallelTool", () => {

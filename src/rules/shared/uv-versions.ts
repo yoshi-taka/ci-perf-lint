@@ -15,7 +15,7 @@ export const preferModernUvVersionSuggestion =
 export const preferModernUvVersionMeasurementHint =
   "Compare Python dependency resolution and install wall-clock time before and after moving uv to 0.12.x or newer.";
 
-type VersionPair = readonly [major: number, minor: number];
+type VersionPair = readonly [major: number, minor: number, patch: number | undefined];
 
 function isBelowModern([major, minor]: VersionPair): boolean {
   return major === 0 && minor < modernUvMinorFloor;
@@ -49,7 +49,11 @@ export function uvVersionSpecIsBelowModern(spec: string | undefined): boolean {
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text))) {
     const operator = match[1] ?? "";
-    const pair: VersionPair = [Number(match[2]), Number(match[3])];
+    const pair: VersionPair = [
+      Number(match[2]),
+      Number(match[3]),
+      match[4] === undefined ? undefined : Number(match[4]),
+    ];
     if (operator === "!=") {
       continue;
     } else if (operator === "<") {
@@ -70,14 +74,21 @@ export function uvVersionSpecIsBelowModern(spec: string | undefined): boolean {
   if (lowerBounds.some(isBelowModern)) {
     return true;
   }
-  if (upperExclusive.some(([major, minor]) => major === 0 && minor <= modernUvMinorFloor)) {
+  if (
+    upperExclusive.some(
+      ([major, minor, patch]) =>
+        major === 0 &&
+        (minor < modernUvMinorFloor ||
+          (minor === modernUvMinorFloor && (patch === undefined || patch === 0))),
+    )
+  ) {
     return true;
   }
   return upperInclusive.some(isBelowModern);
 }
 
 const uvInstallPattern =
-  /\b(?:pip3?|python\s+-m\s+pip|pipx)\s+install\b[^\n;&|]*?\buv\b([^\s;&|"']*)/i;
+  /\b(?:pip3?|python\s+-m\s+pip|pipx)\s+install\b[^\n;&|]*?\buv(?![-\w])([^\s;&|"']*)/i;
 
 /** Extracts the version specifier pinned to a shell uv install, if any. */
 export function extractPinnedUvInstallSpec(run: string): string | undefined {

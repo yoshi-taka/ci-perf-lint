@@ -247,6 +247,16 @@ describe("runCli", () => {
     expect(errors).toEqual([`Unexpected extra positional argument: ${fixtures.cleanNoFindings}`]);
   });
 
+  test("rejects a second positional target path after a dot path", async () => {
+    const { logger, lines, errors } = createLogger();
+
+    const exitCode = await runCli([".", "extra", "--show-workflows"], process.cwd(), logger);
+
+    expect(exitCode).toBe(2);
+    expect(lines).toHaveLength(0);
+    expect(errors).toEqual(["Unexpected extra positional argument: extra"]);
+  });
+
   test("warns when a workflow file cannot be parsed without failing a clean valid workflow", async () => {
     const fixtureRoot = await tempDirs.create("apl-invalid-workflow-");
     const workflowDir = path.join(fixtureRoot, ".github", "workflows");

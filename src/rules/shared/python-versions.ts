@@ -87,7 +87,10 @@ function comparatorAllows311(
     case "<":
       return comparison > 0;
     case "~=":
-      return comparison <= 0 && version.major === milestoneMajor;
+      // ~=X.Y.Z is ==X.Y.*; ~=X.Y is ==X.*
+      return version.patch === undefined
+        ? version.major === milestoneMajor && comparison <= 0
+        : version.major === milestoneMajor && version.minor === milestoneMinor;
     default:
       return true;
   }
@@ -147,6 +150,15 @@ export function requiresPythonConstrainsBelow311(spec: string): boolean {
       return true;
     }
     if (major === milestoneMajor && minor === milestoneMinor && match[1] === "") {
+      return true;
+    }
+  }
+
+  for (const match of cleaned.matchAll(/~=(\d+)\.(\d+)\.(\d+)/g)) {
+    const major = Number(match[1]);
+    const minor = Number(match[2]);
+    // ~=X.Y.Z means >=X.Y.Z, ==X.Y.*: it cannot resolve to X.(Y+1).
+    if (major < milestoneMajor || (major === milestoneMajor && minor < milestoneMinor)) {
       return true;
     }
   }

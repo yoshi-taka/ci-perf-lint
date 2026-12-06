@@ -91,12 +91,28 @@ const TARGET_CHAR = /^[-a-zA-Z0-9_./]+$/;
 // aliased to their expanded form after parsing.
 const TARGET_DEF = /^([^:=#\s][^:=#]*?)\s*:/;
 
+/** True when the line ends with an odd number of backslashes (a continuation). */
+function hasLineContinuation(line: string): boolean {
+  const trailing = /\\+$/.exec(line);
+  return trailing !== null && trailing[0].length % 2 === 1;
+}
+
 export function parseMakefile(source: string): ParsedMakefile {
   const targets = new Map<string, string>();
   const variables = new Map<string, string>();
   const includes: string[] = [];
   const prereqs = new Map<string, string[]>();
-  const lines = source.split("\n");
+  const physicalLines = source.split("\n");
+  const lines: string[] = [];
+  for (let index = 0; index < physicalLines.length; index++) {
+    let line = physicalLines[index]!;
+    // GNU make treats backslash-newline as a continuation of one logical line.
+    while (hasLineContinuation(line) && index + 1 < physicalLines.length) {
+      index += 1;
+      line = `${line.slice(0, -1)} ${physicalLines[index]!.trimStart()}`;
+    }
+    lines.push(line);
+  }
 
   let currentTarget: string | null = null;
   let currentPrereqs: string[] = [];
@@ -125,7 +141,7 @@ export function parseMakefile(source: string): ParsedMakefile {
       continue;
     }
 
-    const includeMatch = trimmed.match(/^include\s+(\S+)/);
+    const includeMatch = rawLine.startsWith("\t") ? null : trimmed.match(/^include\s+(\S+)/);
     if (includeMatch) {
       includes.push(includeMatch[1]!);
       flushRecipe();

@@ -43,6 +43,8 @@ const RESERVED_GLOBAL_KEYS = new Set([
   "spec",
   "integration",
   "review",
+  "inherit",
+  "hooks",
 ]);
 
 export interface GitlabCiJob {
