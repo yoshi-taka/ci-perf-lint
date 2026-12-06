@@ -29,6 +29,7 @@ import {
   collectTypeScriptSignals,
 } from "./repository-tooling-signals.ts";
 import { collectJvmSignals } from "./repository-jvm-signals.ts";
+import { pythonSignalFileNames } from "./repository-tooling-signals-python.ts";
 
 const repositorySignalsCache = new WeakMap<
   RepositoryScanContext,
@@ -115,7 +116,7 @@ async function hasPythonSignalEvidence(
     return true;
   }
 
-  const candidates = ["pyproject.toml", "tox.ini", "tox.toml", "noxfile.py", "hatch.toml"];
+  const candidates = pythonSignalFileNames;
 
   const matches = await Promise.all(
     candidates.map((file) => context.pathExists(context.resolve(file))),

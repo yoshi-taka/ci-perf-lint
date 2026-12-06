@@ -326,6 +326,42 @@ describe("analyzeRepository repo-aware and tooling rules: python repository diag
       ).toBe(false);
     });
 
+    test("skips pytest diagnostics when tox.ini has no pytest configuration", async () => {
+      const fixtureRoot = await tempDirs.create("apl-pytest-empty-tox-");
+      const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+
+      await mkdir(workflowDir, { recursive: true });
+      await writeFile(path.join(fixtureRoot, "tox.ini"), "");
+      await writeFile(
+        path.join(workflowDir, "ci.yml"),
+        [
+          "name: CI",
+          "on: push",
+          "jobs:",
+          "  test:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - uses: actions/checkout@v4",
+          "      - run: echo ready",
+        ].join("\n"),
+      );
+
+      const report = await analyzeRepository({
+        cwd: fixtureRoot,
+        targetPath: ".",
+        topCount: 20,
+        mode: "exploratory",
+      });
+
+      expect(
+        report.findings.some(
+          (c) =>
+            c.ruleId === "pytest-testpaths-unconfigured" ||
+            c.ruleId === "pytest-norecursedirs-override",
+        ),
+      ).toBe(false);
+    });
+
     test("reports when pytest-xdist is installed but not used in CI", async () => {
       const fixtureRoot = await tempDirs.create("apl-pytest-xdist-notused-");
       const workflowDir = path.join(fixtureRoot, ".github", "workflows");
@@ -450,6 +486,39 @@ describe("analyzeRepository repo-aware and tooling rules: python repository diag
       expect(report.findings.some((c) => c.ruleId === "pytest-xdist-installed-but-not-used")).toBe(
         false,
       );
+    });
+  });
+
+  describe("python signal gating", () => {
+    test("collects tooling signals from requirements files alone", async () => {
+      const fixtureRoot = await tempDirs.create("apl-python-requirements-gate-");
+      const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+      await mkdir(workflowDir, { recursive: true });
+      await writeFile(
+        path.join(workflowDir, "ci.yml"),
+        [
+          "name: CI",
+          "on: push",
+          "jobs:",
+          "  test:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - uses: actions/checkout@v4",
+          "      - run: echo ready",
+        ].join("\n"),
+      );
+      await writeFile(path.join(fixtureRoot, "requirements.txt"), "black==24.1.0\nisort==5.13.0\n");
+
+      const report = await analyzeRepository({
+        cwd: fixtureRoot,
+        targetPath: ".",
+        topCount: 20,
+        mode: "strict",
+      });
+
+      const ruleIds = new Set(report.findings.map((finding) => finding.ruleId));
+      expect(ruleIds.has("prefer-ruff-format-over-black")).toBe(true);
+      expect(ruleIds.has("prefer-ruff-import-sorting-over-isort")).toBe(true);
     });
   });
 });

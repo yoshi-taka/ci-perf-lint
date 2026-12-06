@@ -36,6 +36,22 @@ const hatchConfigFileNames = ["pyproject.toml", "hatch.toml"] as const;
 
 const pdmConfigFileNames = ["pyproject.toml", "pdm.toml"] as const;
 
+/**
+ * Files whose presence can produce Python signals. Derived from the collectors'
+ * own inputs so the repository-signal gate cannot drift from what they read.
+ */
+export const pythonSignalFileNames: readonly string[] = [
+  ...new Set([
+    ...pythonToolSignalFileNames,
+    ...pythonVersionFileNames,
+    ...hatchConfigFileNames,
+    ...pdmConfigFileNames,
+    "noxfile.py",
+    "pdm.lock",
+    "tox.toml",
+  ]),
+];
+
 const nativeHeavyNodePackages = [
   "sharp",
   "canvas",
