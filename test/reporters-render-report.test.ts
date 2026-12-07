@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { buildAiHandoff } from "../src/ai-handoff.ts";
 import { aggregateFindingsWithMembers, renderReport } from "../src/reporters.ts";
+import { renderSarif } from "../src/reporters-sarif.ts";
 import type { Diagnostic, ReportData } from "../src/types.ts";
 import { fixtures } from "./fixtures.ts";
 import { createTempDirTracker, memoizedAnalyzeRepository } from "./helpers.ts";
@@ -842,5 +843,66 @@ describe("renderReport", () => {
       const text = renderReport(report, "text", { ...ttyOpts, topCount: 3, mode: "strict" });
       expect(text).toContain("\x1b[32m--mode exploratory\x1b[0m");
     });
+  });
+});
+
+describe("SARIF output", () => {
+  test("renders one result per finding with linked rules and relative locations", async () => {
+    const report = await sampleRepoExploratoryReport;
+    const sarif = JSON.parse(renderReport(report, "sarif"));
+    const run = sarif.runs[0];
+
+    expect(sarif.version).toBe("2.1.0");
+    expect(run.tool.driver.name).toBe("ci-perf-lint");
+    expect(run.results).toHaveLength(
+      report.findings.length + (report.compatibilityFindings?.length ?? 0),
+    );
+
+    for (const result of run.results) {
+      expect(run.tool.driver.rules[result.ruleIndex].id).toBe(result.ruleId);
+      const physicalLocation = result.locations[0].physicalLocation;
+      expect(physicalLocation.artifactLocation.uri.startsWith("/")).toBe(false);
+      expect(physicalLocation.artifactLocation.uri).not.toContain("\\");
+      expect(physicalLocation.region.startLine).toBeGreaterThanOrEqual(1);
+      expect(result.partialFingerprints.primaryLocationLineHash).toMatch(/^[0-9a-f]{16}:1$/);
+    }
+  });
+
+  test("maps severity to SARIF levels and docs paths to help URIs", async () => {
+    const report = await sampleRepoExploratoryReport;
+    const finding = report.findings[0]!;
+
+    const cases = [
+      ["error", "error"],
+      ["warning", "warning"],
+      ["suggestion", "note"],
+    ] as const;
+    for (const [severity, level] of cases) {
+      const sarif = JSON.parse(renderSarif([{ ...finding, severity }]));
+      expect(sarif.runs[0].results[0].level).toBe(level);
+    }
+
+    const sarif = JSON.parse(renderSarif([finding]));
+    const rule = sarif.runs[0].tool.driver.rules[0];
+    expect(rule.helpUri).toStartWith("https://ci-perf-lint.veritycost.com/rules/");
+    expect(rule.shortDescription.text).toBe(finding.message);
+    expect(rule.fullDescription.text).toBe(finding.why);
+  });
+
+  test("is deterministic and honors an explicit --top limit", async () => {
+    const report = await sampleRepoExploratoryReport;
+
+    expect(renderReport(report, "sarif")).toBe(renderReport(report, "sarif"));
+
+    const limited = JSON.parse(
+      renderReport(report, "sarif", { topCount: 1, topCountExplicit: true }),
+    );
+    expect(limited.runs[0].results).toHaveLength(1);
+  });
+
+  test("renders valid empty SARIF when there are no findings", () => {
+    const sarif = JSON.parse(renderSarif([]));
+    expect(sarif.runs[0].results).toEqual([]);
+    expect(sarif.runs[0].tool.driver.rules).toEqual([]);
   });
 });

@@ -100,6 +100,9 @@ bunx ci-perf-lint --format markdown
 # Export all findings as JSON
 bunx ci-perf-lint --findings-only --format json
 
+# Export SARIF for GitHub code scanning
+bunx ci-perf-lint --format sarif > ci-perf-lint.sarif
+
 # Focus on workflows or repository source/tooling
 bunx ci-perf-lint --workflow-only
 bunx ci-perf-lint --repository-only

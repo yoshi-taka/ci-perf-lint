@@ -11,7 +11,7 @@
 | **Cross-platform invariance** | `test/cross-platform-invariance.test.ts` | Same rule fires identically across CI types |
 | **Property-based** | `test/fuzz-*.test.ts` | Random input invariant testing (fast-check) |
 | **Pairwise / combinatorial** | `test/pairwise-cluster-*.test.ts` | All-pairs interaction coverage across rule clusters |
-| **Reporter rendering** | `test/reporters-render-report.test.ts` | Text / JSON / markdown / handoff output format |
+| **Reporter rendering** | `test/reporters-render-report.test.ts` | Text / JSON / markdown / handoff / SARIF output format |
 | **Reporter aggregation** | `test/reporters-aggregation*.test.ts` | Grouped findings, deduplication, preservation of distinct fixes |
 | **Metamorphic / differential** | `test/boundary-metamorphic.test.ts` | Oracle-less invariant verification |
 | **Mutation** | `stryker/stryker.*.config.mjs` | Local mutation runner (opt-in, slow) |
@@ -121,7 +121,7 @@ multi-repository TP/TN/FP/FN checks, remediation safety and record contents.
 ## When adding a new test
 
 - If the assertion is about findings, rule IDs, severity, or false positives, add it to an `analyze-repository-*` file.
-- If the assertion is about handoff, text, JSON, or markdown output, add it to `test/reporters-render-report.test.ts`.
+- If the assertion is about handoff, text, JSON, markdown, or SARIF output, add it to `test/reporters-render-report.test.ts`.
 - If the assertion is about grouped findings or deduplication, add it to `test/reporters-aggregation.test.ts`.
 - If the assertion is about argument parsing, exit codes, or `--show-workflows`, add it to `test/cli.test.ts`.
 

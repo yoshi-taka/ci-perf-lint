@@ -54,7 +54,7 @@ describe("CLI --mode boundary", () => {
 });
 
 describe("CLI --format boundary", () => {
-  test.each(["handoff", "text", "json", "markdown"] as const)(
+  test.each(["handoff", "text", "json", "markdown", "sarif"] as const)(
     "--format %s accepted",
     async (format) => {
       const { logger } = createLogger();

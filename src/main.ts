@@ -47,6 +47,7 @@ const supportedOutputFormats = [
   "text",
   "json",
   "markdown",
+  "sarif",
 ] as const satisfies readonly OutputFormat[];
 
 const supportedOptionFlags = [
@@ -75,10 +76,11 @@ function printHelp(logger: LoggerLike) {
   logger.log(`ci-perf-lint
 
 Usage:
-  bunx ci-perf-lint [path] [--format handoff|text|json|markdown] [--mode strict|exploratory] [--top N] [--workflow-only|--repository-only] [--findings-only] [--show-workflows] [--show-all-locations]
+  bunx ci-perf-lint [path] [--format handoff|text|json|markdown|sarif] [--mode strict|exploratory] [--top N] [--workflow-only|--repository-only] [--findings-only] [--show-workflows] [--show-all-locations]
 
 Options:
-  --format              Output format: handoff (default), text, json, markdown.
+  --format              Output format: handoff (default), text, json, markdown, sarif.
+                        sarif emits one result per finding for GitHub code scanning.
   --top N               Limit output to the top N findings. N counts rule groups
                         (aggregated findings); with --findings-only it counts flat findings.
   --mode                strict (default) or exploratory (includes suggestions).
@@ -104,6 +106,7 @@ Examples:
   bunx ci-perf-lint . --show-workflows
   bunx ci-perf-lint . --show-all-locations
   bunx ci-perf-lint /path/to/repo --format markdown
+  bunx ci-perf-lint . --format sarif > ci-perf-lint.sarif
   bunx ci-perf-lint . --format json --top 5`);
 }
 

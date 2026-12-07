@@ -261,7 +261,7 @@ Test both:
 
 For output behavior, add assertions directly to the focused reporter test file that matches the behavior:
 
-- `test/reporters-render-report.test.ts` for text, markdown, JSON, and handoff rendering
+- `test/reporters-render-report.test.ts` for text, markdown, JSON, handoff, and SARIF rendering
 - `test/reporters-aggregation.test.ts` for grouped findings and aggregation behavior
 
 For CLI behavior, add CLI tests in `test/cli.test.ts`.

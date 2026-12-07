@@ -1,4 +1,5 @@
 import path from "node:path";
+import { renderSarif } from "./reporters-sarif.ts";
 import type {
   AggregatedFinding,
   Diagnostic,
@@ -686,6 +687,10 @@ export function renderReport(
   format: OutputFormat,
   options: RenderOptions = {},
 ): string {
+  if (format === "sarif") {
+    return renderSarif(findingsOnlyList(report, options));
+  }
+
   if (format === "markdown" || format === "json") {
     const plainOptions: RenderOptions = {
       findingsOnly: options.findingsOnly,
