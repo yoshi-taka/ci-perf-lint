@@ -51,9 +51,12 @@ test.each([
   "ubuntu-24.04-arm",
   "ubuntu-slim",
   "windows-2025",
+  "windows-2025-vs2026",
   "windows-11-arm",
+  "windows-11-vs2026-arm",
   "macos-15",
   "macos-26-intel",
+  "xcode-27",
 ])("excludes standard GitHub-hosted runner %s", async (runsOn) => {
   expect(await scan(filesFor(runsOn))).toHaveLength(0);
 });

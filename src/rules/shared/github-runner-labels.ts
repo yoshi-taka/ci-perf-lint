@@ -1,7 +1,13 @@
 import { isStandardHostedLabelList } from "./runs-on-facts.ts";
 
 /** Labels added after the original standard set; keep larger runners out. */
-const additionalStandardLabels = new Set(["ubuntu-slim", "windows-11-arm"]);
+const additionalStandardLabels = new Set([
+  "ubuntu-slim",
+  "windows-11-arm",
+  "windows-11-vs2026-arm",
+  "windows-2025-vs2026",
+  "xcode-27",
+]);
 
 export function isStandardGitHubRunnerLabel(label: string): boolean {
   const lowered = label.toLowerCase();
