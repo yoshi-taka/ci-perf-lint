@@ -15,7 +15,14 @@ function processIsAlive(pid: number): boolean {
 
 function removeStaleRoots(parent: string): void {
   const cutoff = Date.now() - 60 * 60 * 1000;
-  for (const entry of readdirSync(parent, { withFileTypes: true })) {
+  let entries;
+  try {
+    entries = readdirSync(parent, { withFileTypes: true });
+  } catch {
+    // The parent may not exist yet or may disappear between calls.
+    return;
+  }
+  for (const entry of entries) {
     if (!entry.isDirectory()) {
       continue;
     }
@@ -49,6 +56,8 @@ export function testTempRoot(): string {
     return cached;
   }
   const parent = os.tmpdir();
+  // TMPDIR may point at a directory that does not exist on the first run.
+  mkdirSync(parent, { recursive: true });
   removeStaleRoots(parent);
   cached = path.join(parent, `apl-tmp-${process.pid}-${Math.random().toString(36).slice(2)}`);
   mkdirSync(cached, { recursive: true });
