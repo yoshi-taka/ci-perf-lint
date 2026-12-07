@@ -9,15 +9,79 @@ import type { PlaywrightModuleFacts } from "./playwright-route-detector.ts";
  * means the metadata is ambiguous and the caller must fall back to the program.
  */
 
+const lineBreak = /[\r\n\u2028\u2029]/;
+
+/** Skips whitespace and JavaScript comments, returning the next code offset. */
+function skipTrivia(source: string, start: number): number {
+  let index = start;
+  while (index < source.length) {
+    const char = source[index]!;
+    if (char === "/" && source[index + 1] === "/") {
+      index += 2;
+      while (index < source.length && !lineBreak.test(source[index]!)) {
+        index++;
+      }
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "*") {
+      const close = source.indexOf("*/", index + 2);
+      if (close < 0) {
+        return index;
+      }
+      index = close + 2;
+      continue;
+    }
+    if (!/\s/.test(char)) {
+      return index;
+    }
+    index++;
+  }
+  return index;
+}
+
+/** Whether `tokens` appear at `start` in order, with only trivia between them. */
+function matchesTokens(source: string, start: number, tokens: readonly string[]): boolean {
+  let index = start;
+  for (const token of tokens) {
+    index = skipTrivia(source, index);
+    if (!source.startsWith(token, index)) {
+      return false;
+    }
+    if (
+      /^\w/.test(token) &&
+      ((index > 0 && /\w/.test(source[index - 1]!)) ||
+        /\w/.test(source[index + token.length] ?? ""))
+    ) {
+      return false;
+    }
+    index += token.length;
+  }
+  return true;
+}
+
 // `export {} from "x"` produces no metadata entries at all. A false positive
 // here only costs the program fallback, so a textual check is conservative.
-const emptyReExport = /\bexport\s+(?:type\s+)?\{\s*\}\s*from\b/;
+function hasEmptyReExport(source: string): boolean {
+  for (
+    let index = source.indexOf("export");
+    index >= 0;
+    index = source.indexOf("export", index + "export".length)
+  ) {
+    if (
+      matchesTokens(source, index, ["export", "{", "}", "from"]) ||
+      matchesTokens(source, index, ["export", "type", "{", "}", "from"])
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function referencesFromModuleMetadata(
   module: EcmaScriptModule,
   source: string,
 ): StaticReference[] | undefined {
-  if (emptyReExport.test(source)) {
+  if (hasEmptyReExport(source)) {
     return undefined;
   }
 
@@ -27,7 +91,7 @@ export function referencesFromModuleMetadata(
   for (const statement of module.staticImports) {
     if (
       statement.entries.length === 0 &&
-      /^import\s+type\b/.test(source.slice(statement.start, statement.end))
+      matchesTokens(source.slice(statement.start, statement.end), 0, ["import", "type"])
     ) {
       // `import type {} from "x"` and `import "x"` both have no entries; only
       // the declaration text tells their runtime flag apart.
@@ -170,7 +234,10 @@ export function moduleFactsFromModuleMetadata(
   const localTestImports = new Set<string>();
   for (const statement of module.staticImports) {
     const request = statement.moduleRequest.value;
-    const declarationIsType = /^import\s+type\b/.test(source.slice(statement.start, statement.end));
+    const declarationIsType = matchesTokens(source.slice(statement.start, statement.end), 0, [
+      "import",
+      "type",
+    ]);
     if (request.startsWith(".")) {
       localImports.add(request);
     }
@@ -205,7 +272,7 @@ export function moduleFactsFromModuleMetadata(
       if (entry.importName.kind === "All" || entry.importName.kind === "AllButDefault") {
         continue;
       }
-      if (entry.exportName.kind === "Default" && /^export\s+default\b/.test(text)) {
+      if (entry.exportName.kind === "Default" && matchesTokens(text, 0, ["export", "default"])) {
         const classified = classifyDefaultExport(text);
         if (classified === undefined) {
           return undefined;
@@ -237,7 +304,11 @@ export function moduleFactsFromModuleMetadata(
 
 /** Mirrors the detector: any identifier default export counts, not only `test`. */
 function classifyDefaultExport(text: string): boolean | undefined {
-  const declaration = text.replace(/^export\s+default\s*/, "").trim();
+  let start = 0;
+  for (const token of ["export", "default"]) {
+    start = skipTrivia(text, start) + token.length;
+  }
+  const declaration = text.slice(skipTrivia(text, start)).trim();
   if (/^\(*\s*[A-Za-z_$][\w$]*\s*\)*\s*;?$/.test(declaration)) {
     return true;
   }

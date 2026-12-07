@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { testTempRoot } from "./temp-root.ts";
 import {
   auditSourceFile,
   createOmittedExtensionResolver,
   createSourceAuditWorkerPool,
   sourceAuditWorkerCount,
+  sourceAuditWorkerEntry,
 } from "../src/repository-diagnostics/source-audit-workers.ts";
 
 const cliEntry = path.join(import.meta.dir, "../src/cli.ts");
@@ -19,6 +22,22 @@ test("worker count is capped by the machine and the workload", () => {
 
 test("small inventories stay inline", () => {
   expect(createSourceAuditWorkerPool({ files: ["a.ts"], entry: cliEntry })).toBeUndefined();
+});
+
+test("worker entry resolves package-manager bin symlinks", () => {
+  const directory = mkdtempSync(path.join(testTempRoot(), "apl-worker-entry-"));
+  try {
+    const target = path.join(directory, "dist", "cli.js");
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, "");
+    const link = path.join(directory, ".bin", "ci-perf-lint");
+    mkdirSync(path.dirname(link), { recursive: true });
+    symlinkSync(target, link);
+    expect(sourceAuditWorkerEntry(link)).toBe(realpathSync(target));
+    expect(sourceAuditWorkerEntry(path.join(directory, "not-the-cli"))).toBeUndefined();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("workers reproduce inline audit facts and stop after disposal", async () => {

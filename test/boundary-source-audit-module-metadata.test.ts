@@ -18,6 +18,10 @@ const fragments = [
   "export {};",
   'export {} from "empty-reexport";',
   'export type {} from "type-empty-reexport";',
+  'export /* comment */ {} /* comment */ from "./commented-empty";',
+  'export {} // comment\nfrom "./line-commented-empty";',
+  "export /* comment */ default test;",
+  'import /* comment */ type {} from "commented-type";',
   'export * from "./star";',
   'export type * from "./type-star";',
   'export * as ns3 from "./star-ns";',
@@ -79,4 +83,20 @@ test("module metadata reproduces the Playwright projection", () => {
     { numRuns: 300, seed: 20261124 },
   );
   expect(projected).toBeGreaterThan(0);
+});
+
+test("comments between metadata tokens keep the projection exact or fall back", async () => {
+  const barrel = 'export /* comment */ {} /* comment */ from "./side";';
+  expect(await parseSourceAudit("root.ts", barrel)).toEqual(
+    await parseSourceAudit("root.ts", barrel, undefined, "root.ts", () => {}),
+  );
+
+  let facts: unknown;
+  const fixture = 'import { test } from "@playwright/test";\nexport /* comment */ default test;';
+  await parseSourceAudit("fixtures.ts", fixture, undefined, "fixtures.ts", {
+    moduleObserver: (value) => {
+      facts = value;
+    },
+  });
+  expect(facts).toMatchObject({ importsPlaywrightTest: true, exportsTest: true });
 });

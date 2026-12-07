@@ -1,4 +1,5 @@
 import { Worker, type MessagePort } from "node:worker_threads";
+import { realpathSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -142,14 +143,23 @@ export function sourceAuditWorkerCount(
   return Math.max(1, Math.min(SOURCE_AUDIT_WORKER_CAP, parallelism - 1, files));
 }
 
-function sourceAuditWorkerEntry(): string | undefined {
-  if (process.env.CI_PERF_LINT_WORKERS === "0") {
+// fallow-ignore-next-line unused-export
+export function sourceAuditWorkerEntry(entry = process.argv[1]): string | undefined {
+  if (process.env.CI_PERF_LINT_WORKERS === "0" || !entry) {
     return undefined;
   }
-  const entry = process.argv[1];
+  // Package managers run the bin through a symlink named `ci-perf-lint`, so
+  // match the resolved file rather than the link name.
+  let resolved = entry;
+  try {
+    resolved = realpathSync(entry);
+  } catch {
+    // An unresolvable entry cannot be re-run as a worker anyway.
+    return undefined;
+  }
   // Only a real CLI invocation can re-run itself as a worker; `bun test` and
   // embedded API calls keep the inline path.
-  return entry && /(?:^|[\\/])cli\.[cm]?[jt]s$/.test(entry) ? entry : undefined;
+  return /(?:^|[\\/])cli\.[cm]?[jt]s$/.test(resolved) ? resolved : undefined;
 }
 
 export function createSourceAuditWorkerPool(options: {
