@@ -89,6 +89,7 @@ Current rule registry:
 - `dockerfile-apt-install-without-cleanup-or-cache-mount`
 - `dockerfile-apt-install-without-no-install-recommends`
 - `dockerfile-apt-install-without-version-pin`
+- `dockerfile-apt-upgrade`
 - `dockerfile-base-image-uses-floating-tag`
 - `dockerfile-bun-install-without-cleanup-or-cache-mount`
 - `dockerfile-bun-install-without-frozen-lockfile`

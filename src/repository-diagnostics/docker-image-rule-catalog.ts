@@ -38,6 +38,7 @@ export const dockerfileBundleInstallWithoutCacheMountDocsPath =
   "docs/rules/dockerfile-bundle-install-without-cache-mount.md";
 export const dockerfileAptInstallWithoutNoInstallRecommendsDocsPath =
   "docs/rules/dockerfile-apt-install-without-no-install-recommends.md";
+export const dockerfileAptUpgradeDocsPath = "docs/rules/dockerfile-apt-upgrade.md";
 export const dockerfileApkAddWithoutNoCacheOrCacheMountDocsPath =
   "docs/rules/dockerfile-apk-add-without-no-cache-or-cache-mount.md";
 export const dockerfileAddWithoutClearNeedDocsPath =

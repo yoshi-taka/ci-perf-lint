@@ -185,6 +185,14 @@ control that ignores the inequality, and compares all 36 presence x value
 combinations with `shardDenominatorMismatches`. Command parsing and matrix
 expansion are outside the model.
 
+### Dockerfile apt upgrade (local, optional)
+
+`bun run --cwd formal verify:apt-upgrade` runs `formal/apt-upgrade.ts` with Z3.
+It checks that a finding is an upgrade action that is not simulated, includes a
+positive witness and a broken-model control that ignores simulation, and
+compares all 12 action x simulation combinations with `aptUpgradeIsWasteful`.
+Shell parsing and Dockerfile instruction collection are outside the model.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

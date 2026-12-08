@@ -12,9 +12,11 @@ import {
   dockerfileAddWithoutClearNeedDocsPath,
   dockerfileApkAddWithoutNoCacheOrCacheMountDocsPath,
   dockerfileAptInstallWithoutNoInstallRecommendsDocsPath,
+  dockerfileAptUpgradeDocsPath,
   dockerfileBaseImageUsesFloatingTagDocsPath,
 } from "./docker-image-rule-catalog.ts";
 import { instructionInstallsAptWithRecommends } from "./docker-apt-recommends-helpers.ts";
+import { instructionUpgradesApt } from "./docker-apt-upgrade-helpers.ts";
 import { instructionInstallsApkWithoutCacheControl } from "./docker-apk-cache-helpers.ts";
 
 export function collectSingleInstructionImageSizeDiagnostics(
@@ -85,6 +87,31 @@ export function collectSingleInstructionImageSizeDiagnostics(
         "Compare final image size and package install time before and after adding --no-install-recommends.",
       aiHandoff: `Review ${dockerfileRelativePath} and add \`--no-install-recommends\` to apt install commands unless the recommended dependencies are explicitly needed.`,
       score: 72,
+    });
+  }
+
+  const aptUpgradeInstruction = instructions.find(instructionUpgradesApt);
+  if (aptUpgradeInstruction) {
+    diagnostics.push({
+      ruleId: "dockerfile-apt-upgrade",
+      severity: "warning",
+      confidence: "medium",
+      scope: "repository",
+      docsPath: dockerfileAptUpgradeDocsPath,
+      workflow: repository.primaryWorkflowPath ?? workflowPath,
+      location: {
+        path: dockerfileRelativePath,
+        line: aptUpgradeInstruction.startLine,
+        column: 1,
+      },
+      message: `Dockerfile ${dockerfileRelativePath} runs an apt upgrade during the image build.`,
+      why: "Upgrading packages inside the build re-downloads and rewrites layers on top of the base image, defeats the base image's tested package set, and makes the build non-reproducible. It also invalidates the cache for every later layer.",
+      suggestion:
+        "Remove apt upgrade, dist-upgrade or full-upgrade from the Dockerfile and rebuild from an updated base image instead. Install only the packages the image needs.",
+      measurementHint:
+        "Compare image build time, layer size and cache hit rate before and after removing the upgrade, and confirm the updated base image carries the needed fixes.",
+      aiHandoff: `Review ${dockerfileRelativePath}. Remove apt upgrade, dist-upgrade or full-upgrade from RUN instructions and rely on an updated base image. Do not remove apt-get update or required package installs.`,
+      score: 74,
     });
   }
 

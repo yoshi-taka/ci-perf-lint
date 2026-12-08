@@ -629,6 +629,88 @@ describe("analyzeRepository workflow and execution rules: docker build and docke
     expect(finding?.suggestion).toContain("--no-install-recommends");
   });
 
+  test("warns when a Dockerfile upgrades apt packages", async () => {
+    const fixtureRoot = await tempDirs.create("apl-apt-upgrade-");
+    const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+
+    await mkdir(workflowDir, { recursive: true });
+    await writeFile(
+      path.join(workflowDir, "docker.yml"),
+      [
+        "name: docker",
+        "on: push",
+        "jobs:",
+        "  docker:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - uses: actions/checkout@v4",
+        "      - uses: docker/build-push-action@v6",
+        "        with:",
+        "          context: .",
+      ].join("\n"),
+    );
+    await writeFile(path.join(fixtureRoot, ".dockerignore"), "node_modules\n.git\ndist\n");
+    await writeFile(
+      path.join(fixtureRoot, "Dockerfile"),
+      ["FROM debian:bookworm-slim", "RUN apt-get update && apt-get dist-upgrade -y"].join("\n"),
+    );
+
+    const report = await analyzeRepository({
+      cwd: fixtureRoot,
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+
+    const finding = report.findings.find(
+      (candidate) => candidate.ruleId === "dockerfile-apt-upgrade",
+    );
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.location.line).toBe(2);
+  });
+
+  test("does not flag apt update or a simulated apt upgrade", async () => {
+    const fixtureRoot = await tempDirs.create("apl-apt-upgrade-ok-");
+    const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+
+    await mkdir(workflowDir, { recursive: true });
+    await writeFile(
+      path.join(workflowDir, "docker.yml"),
+      [
+        "name: docker",
+        "on: push",
+        "jobs:",
+        "  docker:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - uses: actions/checkout@v4",
+        "      - uses: docker/build-push-action@v6",
+        "        with:",
+        "          context: .",
+      ].join("\n"),
+    );
+    await writeFile(path.join(fixtureRoot, ".dockerignore"), "node_modules\n.git\ndist\n");
+    await writeFile(
+      path.join(fixtureRoot, "Dockerfile"),
+      [
+        "FROM debian:bookworm-slim",
+        "RUN apt-get update && apt-get install -y curl",
+        "RUN apt-get -s upgrade",
+      ].join("\n"),
+    );
+
+    const report = await analyzeRepository({
+      cwd: fixtureRoot,
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+
+    expect(report.findings.some((candidate) => candidate.ruleId === "dockerfile-apt-upgrade")).toBe(
+      false,
+    );
+  });
+
   test("does not crash on COPY with flags but no source/destination", async () => {
     const fixtureRoot = await tempDirs.create("apl-copy-flag-no-args-");
     const workflowDir = path.join(fixtureRoot, ".github", "workflows");

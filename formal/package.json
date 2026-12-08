@@ -37,7 +37,8 @@
     "verify:condition-comparisons": "bun ci-condition-comparisons.ts",
     "verify:matrix-artifact-name": "bun matrix-artifact-name.ts",
     "verify:docker-gha-cache": "bun docker-gha-cache.ts",
-    "verify:shard-matrix": "bun shard-matrix.ts"
+    "verify:shard-matrix": "bun shard-matrix.ts",
+    "verify:apt-upgrade": "bun apt-upgrade.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"
