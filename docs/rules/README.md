@@ -128,6 +128,7 @@ Current rule registry:
 - `duplicate-checkout-in-same-workflow`
 - `duplicate-install-or-lint`
 - `elixir-otp-version-performance`
+- `fixed-sleep-with-service-containers`
 - `github-macos-concurrency-bottleneck`
 - `go-build-before-race-test`
 - `go-test-broad-package-serial-p-one`

@@ -420,6 +420,8 @@ const fixtureNames = {
   sparseCheckoutOk: "sparse-checkout-ok",
   sparseCheckoutOpaqueScriptWithLocalAction: "sparse-checkout-opaque-script-with-local-action",
   sparseCheckoutPreflightFalsePositive: "sparse-checkout-preflight-false-positive",
+  fixedSleepWithServiceContainersLike: "fixed-sleep-with-service-containers-like",
+  fixedSleepWithServiceContainersOk: "fixed-sleep-with-service-containers-ok",
   stepOutputComparedToBooleanLike: "step-output-compared-to-boolean-like",
   stepOutputComparedToBooleanOk: "step-output-compared-to-boolean-ok",
   stepTimeoutOnlyLike: "step-timeout-only-like",

@@ -193,6 +193,14 @@ positive witness and a broken-model control that ignores simulation, and
 compares all 12 action x simulation combinations with `aptUpgradeIsWasteful`.
 Shell parsing and Dockerfile instruction collection are outside the model.
 
+### Service-container fixed sleep (local, optional)
+
+`bun run --cwd formal verify:service-sleep` runs `formal/service-sleep.ts` with
+Z3. It checks that warnings require a finding and a long sleep, that a
+long-sleep finding is always a warning, includes witnesses for both severities
+and two broken-model controls, and compares all 8 Boolean inputs with
+`serviceSleepSeverity`. Shell parsing and the thresholds are outside the model.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

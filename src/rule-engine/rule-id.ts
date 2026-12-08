@@ -67,6 +67,7 @@ export const RULE_REGISTRY = {
   "duplicate-checkout-in-same-workflow": { kind: "workflow" },
   "duplicate-install-or-lint": { kind: "workflow" },
   "elixir-otp-version-performance": { kind: "workflow" },
+  "fixed-sleep-with-service-containers": { kind: "workflow" },
   "go-build-before-race-test": { kind: "workflow" },
   "go-test-broad-package-serial-p-one": { kind: "workflow" },
   "go-test-repeats-vet-after-go-vet": { kind: "workflow" },

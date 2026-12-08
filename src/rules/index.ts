@@ -60,6 +60,7 @@ import { depotBuildGhaCacheExportRule } from "./depot-build-gha-cache-export.ts"
 import { depotXcodeDeriveddataRestoreRule } from "./depot-xcode-deriveddata-restore.ts";
 import { depotXcodeXcconfigOverrideRule } from "./depot-xcode-xcconfig-override.ts";
 import { elixirOtpVersionPerformanceRule } from "./elixir-otp-version-performance.ts";
+import { fixedSleepWithServiceContainersRule } from "./fixed-sleep-with-service-containers.ts";
 import { hatchWithoutUvInstallerRule } from "./hatch-without-uv-installer.ts";
 import { ineffectiveConcurrencyGroupRule } from "./ineffective-concurrency-group.ts";
 import { ineffectiveCacheSaveConditionRule } from "./ineffective-cache-save-condition.ts";
@@ -383,6 +384,7 @@ export const allRules = [
   duplicateCheckoutInSameWorkflowRule,
   duplicateInstallOrLintRule,
   elixirOtpVersionPerformanceRule,
+  fixedSleepWithServiceContainersRule,
   goBuildBeforeRaceTestRule,
   hatchWithoutUvInstallerRule,
   toxWithoutToxUvRule,
