@@ -1,0 +1,79 @@
+import type { Diagnostic, RuleMeta } from "../types.ts";
+import type { RuleContext } from "../rule-engine.ts";
+import type { WorkflowDocument, WorkflowStep } from "../workflow.ts";
+import { buildDiagnostic } from "./shared/diagnostics.ts";
+import { ghaCacheEntries, shouldFlagUnmatchedCacheExport } from "./shared/docker-gha-cache.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+
+const meta = {
+  id: "docker-cache-export-without-import",
+  severity: "warning",
+  confidence: "medium",
+  docsPath: "docs/rules/docker-cache-export-without-import.md",
+} satisfies RuleMeta;
+
+function isBuildAction(step: WorkflowStep): boolean {
+  return /^(?:docker|useblacksmith)\/build-push-action@/i.test(step.uses ?? "");
+}
+
+interface ExportEntry {
+  step: WorkflowStep;
+  jobId: string;
+  scope: string;
+  key: string;
+}
+
+export const dockerCacheExportWithoutImportRule = {
+  meta,
+  check(workflow: WorkflowDocument, _context: RuleContext) {
+    const exports: ExportEntry[] = [];
+    const imports = new Set<string>();
+
+    for (const job of workflow.jobs) {
+      if (jobIsStaticallyDisabled(job)) {
+        continue;
+      }
+      for (const step of job.steps) {
+        if (!isBuildAction(step) || stepIsStaticallyDisabled(step)) {
+          continue;
+        }
+        for (const entry of ghaCacheEntries(step.with?.["cache-from"])) {
+          imports.add(entry.key);
+        }
+        for (const entry of ghaCacheEntries(step.with?.["cache-to"])) {
+          exports.push({ step, jobId: job.id, scope: entry.scope, key: entry.key });
+        }
+      }
+    }
+
+    const unmatched = exports.filter((entry) =>
+      shouldFlagUnmatchedCacheExport({ exported: true, imported: imports.has(entry.key) }),
+    );
+    const first = unmatched[0];
+    if (!first) {
+      return [];
+    }
+
+    const scopes = [...new Set(unmatched.map((entry) => entry.scope))];
+    const jobs = [...new Set(unmatched.map((entry) => entry.jobId))];
+
+    const findings: Diagnostic[] = [
+      buildDiagnostic(
+        workflow,
+        meta,
+        first.step.withNode ?? first.step.usesNode ?? first.step.node,
+        {
+          message: `Docker cache is exported to GHA scope ${scopes.map((scope) => `"${scope}"`).join(", ")} but never imported in this workflow (${jobs.join(", ")}).`,
+          why: "A cache-to export uploads layers that this workflow never reads back, because no cache-from entry matches the same backend namespace and scope. Every run pays the upload cost without a cache hit.",
+          suggestion:
+            "Add a matching `cache-from: type=gha,scope=<name>` to the build, or remove `cache-to` when the cache is not shared with another workflow.",
+          measurementHint:
+            "Compare build time and cache upload volume with and without the export; an unmatched export shows upload cost and no restored layers.",
+          aiHandoff: `Review ${workflow.relativePath}. Match every cache-to GHA scope with a cache-from entry using the same scope and backend namespace, or drop the export. Do not change Dockerfile layers while fixing the cache wiring.`,
+          score: 55,
+        },
+      ),
+    ];
+    return findings;
+  },
+};

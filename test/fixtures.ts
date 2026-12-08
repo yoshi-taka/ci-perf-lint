@@ -169,6 +169,8 @@ const fixtureNames = {
   dispatchRunDiscoveryOk: "dispatch-run-discovery-ok",
   cargoBuildBeforeTestLike: "cargo-build-before-test-like",
   cargoBuildBeforeTestOk: "cargo-build-before-test-ok",
+  dockerCacheExportWithoutImportLike: "docker-cache-export-without-import-like",
+  dockerCacheExportWithoutImportOk: "docker-cache-export-without-import-ok",
   dockerGhaCacheScopeLike: "docker-gha-cache-scope-like",
   dockerGhaCacheScopeOk: "docker-gha-cache-scope-ok",
   rustNightlyFrontendLike: "rust-nightly-frontend-like",

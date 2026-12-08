@@ -5,6 +5,7 @@ import type { WorkflowDocument, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { jobAllowsActionsCacheSave } from "./shared/workflow-caches.ts";
 import { workflowStepEnv } from "./shared/workflow-command-context.ts";
+import { ghaCacheEntries } from "./shared/docker-gha-cache.ts";
 
 const meta = {
   id: "docker-gha-cache-scope-collision",
@@ -19,39 +20,6 @@ function literal(value: unknown): value is string {
 
 function normalizedPath(value: string): string {
   return path.posix.normalize(value.trim()).replace(/\/+$/, "") || "/";
-}
-
-function ghaExports(value: unknown): { key: string; scope: string }[] {
-  if (!literal(value)) {
-    return [];
-  }
-  const exports: { key: string; scope: string }[] = [];
-  for (const line of value.split(/\r?\n/)) {
-    const parameters = new Map<string, string>();
-    let valid = true;
-    for (const item of line.split(",")) {
-      const equal = item.indexOf("=");
-      const key = item.slice(0, equal).trim();
-      const text = item.slice(equal + 1).trim();
-      if (equal < 1 || !text || parameters.has(key)) {
-        valid = false;
-        break;
-      }
-      parameters.set(key, text);
-    }
-    if (!valid || parameters.get("type") !== "gha") {
-      continue;
-    }
-    const scope = parameters.get("scope") ?? "buildkit";
-    exports.push({
-      scope,
-      key: JSON.stringify([
-        scope,
-        ...["repository", "url", "url_v2", "version"].map((key) => parameters.get(key) ?? ""),
-      ]),
-    });
-  }
-  return exports;
 }
 
 interface CacheBuild {
@@ -93,7 +61,7 @@ export const dockerGhaCacheScopeCollisionRule = {
           continue;
         }
         const definition = JSON.stringify([normalizedPath(context), normalizedPath(file)]);
-        for (const cache of ghaExports(step.with?.["cache-to"])) {
+        for (const cache of ghaCacheEntries(step.with?.["cache-to"])) {
           const builds = groups.get(cache.key) ?? [];
           builds.push({ step, jobId: job.id, definition, scope: cache.scope });
           groups.set(cache.key, builds);

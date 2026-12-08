@@ -167,6 +167,15 @@ positive witness and two broken-model controls, and compares all 32 Boolean
 inputs with `shouldFlagMatrixArtifactName`. Matrix expansion, condition
 evaluation and name parsing are outside the model.
 
+### Docker GHA cache export/import (local, optional)
+
+`bun run --cwd formal verify:docker-gha-cache` runs `formal/docker-gha-cache.ts`
+with Z3. It checks that a finding is always an exported scope that is not
+imported, that an unmatched export is always reported, includes a positive
+witness and a broken-model control that ignores the import, and compares all 4
+Boolean inputs with `shouldFlagUnmatchedCacheExport`. Cache value parsing and
+cross-workflow use are outside the model.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

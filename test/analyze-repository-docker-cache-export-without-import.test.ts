@@ -1,0 +1,106 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { stringify } from "yaml";
+import { analyzeRepository } from "../src/repo.ts";
+import { fixtures } from "./fixtures.ts";
+import {
+  createTempDirTracker,
+  getWorkflowFocusedFixtureReport,
+  writeRepositoryFiles,
+} from "./helpers.ts";
+
+const tempDirs = createTempDirTracker();
+afterEach(() => tempDirs.cleanup());
+
+const options = { targetPath: ".", topCount: 100, mode: "strict" as const };
+const ruleId = "docker-cache-export-without-import";
+
+async function findings(workflow: Record<string, unknown>) {
+  const root = await tempDirs.create("apl-docker-cache-wiring-");
+  await writeRepositoryFiles(root, {
+    ".github/workflows/ci.yml": stringify(workflow),
+  });
+  const report = await analyzeRepository({ cwd: root, ...options });
+  return report.findings.filter((finding) => finding.ruleId === ruleId);
+}
+
+function buildStep(withValues: Record<string, unknown>) {
+  return { uses: "docker/build-push-action@v6", with: withValues };
+}
+
+function workflowWithSteps(steps: Record<string, unknown>[]) {
+  return {
+    name: "CI",
+    on: { push: null, pull_request: null },
+    jobs: {
+      build: {
+        "runs-on": "ubuntu-latest",
+        steps: [{ uses: "actions/checkout@v4" }, ...steps],
+      },
+    },
+  };
+}
+
+describe(ruleId, () => {
+  test("fixture baseline fires once and the wired fixture stays silent", async () => {
+    const like = await getWorkflowFocusedFixtureReport(
+      fixtures.dockerCacheExportWithoutImportLike,
+      options,
+    );
+    expect(like.findings.filter((finding) => finding.ruleId === ruleId)).toHaveLength(1);
+
+    const ok = await getWorkflowFocusedFixtureReport(
+      fixtures.dockerCacheExportWithoutImportOk,
+      options,
+    );
+    expect(ok.findings.filter((finding) => finding.ruleId === ruleId)).toHaveLength(0);
+  });
+
+  test("flags a default-scope export without an import", async () => {
+    const matches = await findings(
+      workflowWithSteps([buildStep({ "cache-to": "type=gha,mode=max" })]),
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.severity).toBe("warning");
+    expect(matches[0]?.message).toContain('"buildkit"');
+  });
+
+  test("does not flag a matching default-scope import", async () => {
+    expect(
+      await findings(
+        workflowWithSteps([
+          buildStep({ "cache-from": "type=gha", "cache-to": "type=gha,mode=max" }),
+        ]),
+      ),
+    ).toHaveLength(0);
+  });
+
+  test("flags a scope mismatch", async () => {
+    expect(
+      await findings(
+        workflowWithSteps([
+          buildStep({ "cache-from": "type=gha,scope=worker", "cache-to": "type=gha,scope=app" }),
+        ]),
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("ignores non-GHA cache backends", async () => {
+    expect(
+      await findings(
+        workflowWithSteps([buildStep({ "cache-to": "type=registry,ref=example/app:cache" })]),
+      ),
+    ).toHaveLength(0);
+  });
+
+  test("summarizes multiple unmatched scopes in one finding", async () => {
+    const matches = await findings(
+      workflowWithSteps([
+        buildStep({ "cache-to": "type=gha,scope=app" }),
+        buildStep({ "cache-to": "type=gha,scope=worker" }),
+      ]),
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.message).toContain('"app"');
+    expect(matches[0]?.message).toContain('"worker"');
+  });
+});
