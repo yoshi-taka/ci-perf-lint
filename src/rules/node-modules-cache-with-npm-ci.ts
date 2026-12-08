@@ -49,7 +49,7 @@ function hasNpmCi(run: string): boolean {
 
 function npmCiStepIsGuarded(step: WorkflowStep, cachedPaths: readonly string[]): boolean {
   // A cache-hit condition is the supported way to skip the install on a hit.
-  if (/\bcache-hit\b/.test(step.if ?? "")) {
+  if (/\bcache-hit\b/i.test(step.if ?? "")) {
     return true;
   }
   return npmCiIsGuarded(step.run ?? "", cachedPaths);

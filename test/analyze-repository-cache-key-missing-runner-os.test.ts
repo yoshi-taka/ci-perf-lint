@@ -73,18 +73,16 @@ describe(ruleId, () => {
     expect(matches[0]?.message).toContain("macos, ubuntu");
   });
 
-  test("calls out the case-sensitive runner.OS typo with high confidence", async () => {
-    const matches = await findings(
-      multiOsWorkflow([
-        cacheStep({
-          path: "node_modules",
-          key: "${{ runner.OS }}-npm-${{ hashFiles('package-lock.json') }}",
-        }),
-      ]),
-    );
-    expect(matches).toHaveLength(1);
-    expect(matches[0]?.confidence).toBe("high");
-    expect(matches[0]?.message).toContain("runner.OS");
+  test("accepts case variants of runner.os", async () => {
+    // Context property lookup is case-insensitive in the Actions runner.
+    for (const key of [
+      "${{ runner.OS }}-npm-${{ hashFiles('package-lock.json') }}",
+      "${{ Runner.os }}-npm-${{ hashFiles('package-lock.json') }}",
+    ]) {
+      expect(
+        await findings(multiOsWorkflow([cacheStep({ path: "node_modules", key })])),
+      ).toHaveLength(0);
+    }
   });
 
   test.each([

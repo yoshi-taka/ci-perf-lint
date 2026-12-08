@@ -51,6 +51,7 @@ describe(ruleId, () => {
 
   test.each([
     ["github.sha", "npm-${{ github.sha }}"],
+    ["github.SHA (case-insensitive context)", "npm-${{ github.SHA }}"],
     ["github.run_id", "ccache-${{ github.run_id }}"],
     ["pull request head SHA", "pip-${{ github.event.pull_request.head.sha }}"],
   ])("warns for a dependency cache keyed by %s", async (_name, key) => {

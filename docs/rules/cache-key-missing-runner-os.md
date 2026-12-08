@@ -12,7 +12,7 @@ GitHub Actions cache entries are scoped to the runner OS, and the archive format
 
 A key that includes `${{ runner.os }}` (or `${{ matrix.os }}`) gives each OS its own entry. `enableCrossOsArchive: true` is the only supported way to share one entry across OSes, and it still requires the cached files to be portable.
 
-The classic form is a typo: `${{ runner.OS }}` is not a GitHub Actions context property, so it expands to an empty string. Context property names are case-sensitive; the correct spelling is `runner.os`.
+Context property lookup is case-insensitive in the Actions runner, so `${{ runner.OS }}` and `${{ Runner.os }}` are treated as `runner.os` and are accepted.
 
 ## What it flags
 

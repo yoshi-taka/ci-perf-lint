@@ -37,8 +37,9 @@ const dependencyFamilies: readonly DependencyFamily[] = [
 const extraDependencyCachePattern =
   /(?:^|\/)(?:node_modules|ccache|sccache|\.ccache|vcpkg|bazel|bazel-disk-cache|\.turbo|\.nx\/cache|ms-playwright|\.cache\/(?:pre-commit|prek|hatch)|\.m2|\.gitlibs|\.cargo|\.gradle|\.ivy2)(?:\/|$)/i;
 
+// Context property lookup is case-insensitive in the Actions runner.
 const perRunValuePattern =
-  /\bgithub\.(?:sha|run_id|run_number|run_attempt)\b|\bgithub\.event\.pull_request\.head\.sha\b|\bgithub\.event\.merge_group\.head_sha\b/;
+  /\bgithub\.(?:sha|run_id|run_number|run_attempt)\b|\bgithub\.event\.pull_request\.head\.sha\b|\bgithub\.event\.merge_group\.head_sha\b/i;
 
 function cachePathEntries(step: WorkflowStep): string[] {
   const value = step.with?.path;

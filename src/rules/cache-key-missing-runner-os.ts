@@ -28,8 +28,7 @@ type RunnerOs = "ubuntu" | "windows" | "macos";
 const osLabelPattern = /(?:^|[-_])(ubuntu|macos|windows)(?:[-_]|$)/i;
 const matrixReferencePattern = /\bmatrix\.([A-Za-z_][\w-]*)/g;
 const osAxisNamePattern = /(?:^|[-_])(?:os|platform|image|runner|target|triple)(?:$|[-_])/i;
-const runnerOsTypoPattern = /\brunner\.OS\b/;
-const runnerOsPattern = /\brunner\.os\b/;
+const runnerOsPattern = /\brunner\.os\b/i;
 const jobIndexPattern = /\bstrategy\.job-index\b/;
 const stepOutputPattern = /\bsteps\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z_][\w-]*)/g;
 const hasStepOutputReference = /\bsteps\.[A-Za-z_][\w-]*\.outputs\./;
@@ -109,9 +108,10 @@ function hasCrossOsArchive(step: WorkflowStep): boolean {
 
 interface KeyFacts {
   osDiscriminating: boolean;
-  runnerOsTypo: boolean;
 }
 
+// Context property lookup is case-insensitive in the Actions runner, so
+// `runner.OS` and `Runner.Os` are the same property as `runner.os`.
 function keyFacts(key: string, axesThatSelectRunner: ReadonlySet<string>): KeyFacts {
   const referencedAxes = matrixAxesInText(key);
   const referencesRunnerAxis = [...referencedAxes].some(
@@ -123,7 +123,6 @@ function keyFacts(key: string, axesThatSelectRunner: ReadonlySet<string>): KeyFa
       jobIndexPattern.test(key) ||
       referencedAxes.has("os") ||
       referencesRunnerAxis,
-    runnerOsTypo: runnerOsTypoPattern.test(key),
   };
 }
 
@@ -188,7 +187,6 @@ interface Offender {
   step: WorkflowStep;
   key: string;
   path: string;
-  runnerOsTypo: boolean;
 }
 
 export const cacheKeyMissingRunnerOsRule = {
@@ -250,7 +248,6 @@ export const cacheKeyMissingRunnerOsRule = {
           step,
           key,
           path: cachePaths(step),
-          runnerOsTypo: facts.runnerOsTypo,
         });
       }
 
@@ -262,17 +259,13 @@ export const cacheKeyMissingRunnerOsRule = {
       const osList = [...osVariants].sort().join(", ");
       const actions = [...new Set(offenders.map((offender) => offender.step.uses))].join(", ");
       const paths = [...new Set(offenders.map((offender) => offender.path))].join("; ");
-      const typoNote = offenders.some((offender) => offender.runnerOsTypo)
-        ? " The key uses `runner.OS`, which is not a valid context property; use `runner.os`."
-        : "";
-
       findings.push(
         buildDiagnostic(
           workflow,
           meta,
           anchor.step.withNode ?? anchor.step.usesNode ?? anchor.step.node,
           {
-            message: `Job "${job.id}" caches ${paths} on ${osList} runners without an OS-specific cache key (${actions}).${typoNote}`,
+            message: `Job "${job.id}" caches ${paths} on ${osList} runners without an OS-specific cache key (${actions}).`,
             why: "GitHub Actions caches are OS-scoped and use OS-specific archive formats, so a key shared by Linux, macOS and Windows only restores on the OS that saved it. Every other leg re-downloads dependencies, uploads a duplicate entry, and can evict useful branch caches.",
             suggestion:
               "Prefix cache keys with `${{ runner.os }}` (or the matrix OS axis) and scope restore-keys the same way, unless the cache is intentionally shared with `enableCrossOsArchive: true`.",
@@ -280,7 +273,6 @@ export const cacheKeyMissingRunnerOsRule = {
               "Compare cache hit rate and upload volume per OS leg before and after; a shared key shows hits on at most one OS.",
             aiHandoff: `Review ${workflow.relativePath} job "${job.id}" cache steps (${actions}). Add runner.os or matrix.os to key and restore-keys, or gate the cache to one OS. Do not change cache paths while fixing the key.`,
             score: 50,
-            confidence: offenders.some((offender) => offender.runnerOsTypo) ? "high" : "medium",
           },
         ),
       );
