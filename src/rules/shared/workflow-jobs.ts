@@ -1,7 +1,8 @@
-import type { WorkflowDocument, WorkflowJob } from "../../workflow.ts";
+import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../../workflow.ts";
 import type { YAMLMap } from "../../yaml.ts";
 import { getScalarValue, getMapValue, getNode } from "../../workflow.ts";
 import { getJobFacts, getWorkflowFacts } from "./workflow-analysis.ts";
+import { stepConditionIsStaticallyDisabled } from "./step-disabled-decision.ts";
 
 export function isHeavyWorkflow(workflow: WorkflowDocument): boolean {
   return getWorkflowFacts(workflow).isHeavyWorkflow;
@@ -58,6 +59,13 @@ export function jobIsStaticallyDisabled(job: WorkflowJob): boolean {
   }
   const ifValue = getScalarValue(job.node, "if");
   return ifValue === false || (typeof ifValue === "string" && ifValue.trim() === "false");
+}
+
+export function stepIsStaticallyDisabled(step: WorkflowStep): boolean {
+  return stepConditionIsStaticallyDisabled({
+    scalarIfFalse: getScalarValue(step.node, "if") === false,
+    condition: step.if,
+  });
 }
 
 function isYamlMap(node: unknown): node is YAMLMap<unknown, unknown> {

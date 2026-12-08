@@ -1,10 +1,10 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import { getScalarValue, type WorkflowDocument, type WorkflowJob } from "../workflow.ts";
+import type { WorkflowDocument, WorkflowJob } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { cacheActionVersionIsBelow } from "./shared/cache-action-versions.ts";
 import { getRunsOnSpec } from "./shared/runs-on-facts.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 import { jobAllowsActionsCacheRestore } from "./shared/workflow-caches.ts";
 import { workflowStepEnv } from "./shared/workflow-command-context.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
@@ -81,8 +81,7 @@ export const preferCcacheAction1220OnWindowsRule = {
         return (
           cacheActionVersionIsBelow(step, "hendrikmuhs/ccache-action", [1, 2, 20]) &&
           (variant === undefined || variant === "ccache") &&
-          getScalarValue(step.node, "if") !== false &&
-          step.if?.trim() !== "false" &&
+          !stepIsStaticallyDisabled(step) &&
           !/runner\.os\s*(?:!=\s*['"]Windows['"]|==\s*['"](?:Linux|macOS)['"])/i.test(
             step.if ?? "",
           ) &&

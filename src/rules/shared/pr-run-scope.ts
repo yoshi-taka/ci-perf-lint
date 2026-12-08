@@ -1,4 +1,5 @@
-import { getScalarValue, type WorkflowJob, type WorkflowStep } from "../../workflow.ts";
+import type { WorkflowJob, WorkflowStep } from "../../workflow.ts";
+import { stepIsStaticallyDisabled } from "./workflow-jobs.ts";
 
 /**
  * Conditions that keep a step or job from ever executing on pull_request
@@ -13,7 +14,7 @@ export function excludesPullRequestRuns(text: string | undefined): boolean {
 }
 
 export function stepEnabledOnPullRequests(step: WorkflowStep): boolean {
-  if (getScalarValue(step.node, "if") === false || step.if?.trim() === "false") {
+  if (stepIsStaticallyDisabled(step)) {
     return false;
   }
   return step.if === undefined || !excludesPullRequestRuns(step.if);

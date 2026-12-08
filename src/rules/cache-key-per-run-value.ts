@@ -7,7 +7,7 @@ import {
   type PerRunCacheSeverity,
 } from "./shared/per-run-cache-key-decision.ts";
 import { manualCacheStepMatchesDependencyFamily } from "./shared/workflow-caches.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 import type { DependencyFamily } from "./shared/tools.ts";
 
 const meta = {
@@ -98,6 +98,9 @@ export const cacheKeyPerRunValueRule = {
 
       const offenders: Offender[] = [];
       for (const step of job.steps) {
+        if (stepIsStaticallyDisabled(step)) {
+          continue;
+        }
         const key = cacheKey(step);
         if (!key || !perRunValuePattern.test(key) || !isDependencyCache(step)) {
           continue;

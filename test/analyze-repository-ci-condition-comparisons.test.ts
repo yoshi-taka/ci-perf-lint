@@ -92,6 +92,39 @@ describe("cache-hit-compared-to-false", () => {
   });
 });
 
+describe("dead step conditions", () => {
+  test.each([
+    ["if: false", "false"],
+    ["cache-hit == 'false'", "steps.cache.outputs.cache-hit == 'false'"],
+  ])("cache rules skip a step with %s", async (_name, condition) => {
+    const workflow = workflowWithSteps([
+      {
+        if: condition,
+        uses: "actions/cache@v4",
+        with: { path: "~/.npm", key: "npm-${{ github.sha }}" },
+      },
+    ]);
+    expect(await findings(workflow, "cache-key-per-run-value")).toHaveLength(0);
+    expect(await findings(workflow, "cache-hit-compared-to-false")).toHaveLength(
+      condition.includes("cache-hit") ? 1 : 0,
+    );
+  });
+
+  test("prefer-setup-java-v6 skips a disabled setup step", async () => {
+    const setupStep = {
+      if: "false",
+      uses: "actions/setup-java@v4",
+      with: { distribution: "temurin", "java-version": "17", cache: "sbt" },
+    };
+    expect(await findings(workflowWithSteps([setupStep]), "prefer-setup-java-v6")).toHaveLength(0);
+
+    const { if: _if, ...enabledStep } = setupStep;
+    expect(await findings(workflowWithSteps([enabledStep]), "prefer-setup-java-v6")).toHaveLength(
+      1,
+    );
+  });
+});
+
 describe("step-output-compared-to-boolean", () => {
   const ruleId = "step-output-compared-to-boolean";
 

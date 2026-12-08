@@ -2,8 +2,7 @@ import type { Node } from "../../yaml.ts";
 import type { CIDocument } from "./any-step.ts";
 import { collectCommandEntries } from "./any-step.ts";
 import { hasShellInputDocument, shellCommands } from "./command-patterns.ts";
-import { getScalarValue } from "../../workflow.ts";
-import { jobIsStaticallyDisabled } from "./workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./workflow-jobs.ts";
 import { shellInvocations } from "./shell-invocations.ts";
 
 interface DockerImageRun {
@@ -86,14 +85,7 @@ function activeCommandEntries(doc: CIDocument) {
     doc.jobs.flatMap((job) =>
       jobIsStaticallyDisabled(job)
         ? []
-        : job.steps
-            .filter(
-              (step) =>
-                getScalarValue(step.node, "if") !== false &&
-                step.if?.trim() !== "false" &&
-                step.if?.trim() !== "${{ false }}",
-            )
-            .map((step) => step.runNode),
+        : job.steps.filter((step) => !stepIsStaticallyDisabled(step)).map((step) => step.runNode),
     ),
   );
   return entries.filter((entry) => entry.node !== undefined && activeNodes.has(entry.node));

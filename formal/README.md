@@ -152,7 +152,11 @@ comparison and checks that the cache-hit rule flags exactly the impossible
 false values, the output rule flags exactly Boolean literals, quoted true is
 never flagged, both rules have witnesses, and two broken-model controls are
 detected. All 5 literal kinds are compared with the TypeScript classifiers.
-Regex parsing and workflow structure are outside the model.
+The same file models `stepConditionIsStaticallyDisabled`: an explicit false, or
+a provably false `cache-hit` equality that is not inside an `||` and not
+negated. It includes a broken control that ignores those exceptions and compares
+16 Boolean inputs with the TypeScript function. Regex parsing and workflow
+structure are outside the model.
 
 ### Mutation runner models (local, optional)
 

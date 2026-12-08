@@ -1,9 +1,9 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import { getScalarValue, type WorkflowDocument } from "../workflow.ts";
+import type { WorkflowDocument } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { cacheActionVersionIsBelow } from "./shared/cache-action-versions.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "prefer-install-action-2-38-for-nextest",
@@ -24,8 +24,7 @@ export const preferInstallAction238ForNextestRule = {
         const tools = step.with?.tool;
         return (
           cacheActionVersionIsBelow(step, "taiki-e/install-action", [2, 38, 0]) &&
-          getScalarValue(step.node, "if") !== false &&
-          step.if?.trim() !== "false" &&
+          !stepIsStaticallyDisabled(step) &&
           typeof tools === "string" &&
           !tools.includes("${{") &&
           tools.split(",").some((tool) => /^(?:cargo-)?nextest(?:@[^\s,]+)?$/.test(tool.trim()))

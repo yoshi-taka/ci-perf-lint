@@ -1,9 +1,9 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import { getScalarValue, type WorkflowDocument } from "../workflow.ts";
+import type { WorkflowDocument } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { cacheActionVersionIsBelow } from "./shared/cache-action-versions.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 import {
   jobAllowsActionsCacheRestore,
   jobAllowsActionsCacheSave,
@@ -31,8 +31,7 @@ export const preferRustCache292Rule = {
       const offenders = job.steps.filter(
         (step) =>
           cacheActionVersionIsBelow(step, "Swatinem/rust-cache", [2, 9, 2]) &&
-          getScalarValue(step.node, "if") !== false &&
-          step.if?.trim() !== "false" &&
+          !stepIsStaticallyDisabled(step) &&
           step.with?.["cache-targets"] !== false &&
           step.with?.["cache-targets"] !== "false" &&
           step.with?.["save-if"] !== false &&

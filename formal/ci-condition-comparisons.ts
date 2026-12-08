@@ -10,11 +10,12 @@ import {
   stepOutputBooleanComparisonIsBroken,
   type ComparisonLiteral,
 } from "../src/rules/shared/ci-condition-literals.ts";
+import { stepConditionIsStaticallyDisabled } from "../src/rules/shared/step-disabled-decision.ts";
 
 const api = await init();
 try {
   const context = new api.Context("conditionComparisons");
-  const { Int, Solver } = context;
+  const { Bool, Int, Solver } = context;
   const And = context.And.bind(context),
     Or = context.Or.bind(context),
     Not = context.Not.bind(context);
@@ -83,8 +84,56 @@ try {
     compared += 1;
   }
 
+  // Dead-step guard: explicit false, or a provably false cache-hit equality
+  // that is not inside an OR and not negated.
+  const s = {
+    scalarFalse: Bool.const("scalarFalse"),
+    brokenCacheHit: Bool.const("brokenCacheHit"),
+    hasOr: Bool.const("hasOr"),
+    negated: Bool.const("negated"),
+  };
+  const disabled = Or(
+    s.scalarFalse,
+    And(s.brokenCacheHit, Not(s.hasOr), Not(s.negated)),
+  );
+
+  await check(And(s.scalarFalse, disabled), "sat");
+  await check(And(s.brokenCacheHit, Not(s.hasOr), Not(s.negated), disabled), "sat");
+  await check(And(disabled, Not(Or(s.scalarFalse, s.brokenCacheHit))), "unsat");
+  await check(And(s.scalarFalse, Not(disabled)), "unsat");
+  await check(And(disabled, Not(s.scalarFalse), Or(s.hasOr, s.negated)), "unsat");
+
+  // Broken control: ignoring the OR/negation exceptions must be detectable.
+  const ignoresExceptions = Or(s.scalarFalse, s.brokenCacheHit);
+  await check(And(ignoresExceptions, s.brokenCacheHit, s.hasOr, Not(s.scalarFalse)), "sat");
+
+  let disabledCompared = 0;
+  for (let bits = 0; bits < 16; bits += 1) {
+    const scalarFalse = Boolean(bits & 1);
+    const brokenCacheHit = Boolean(bits & 2);
+    const hasOr = Boolean(bits & 4);
+    const negated = Boolean(bits & 8);
+    const base = brokenCacheHit
+      ? "steps.cache.outputs.cache-hit == 'false'"
+      : "steps.other.outputs.x == 'true'";
+    const condition = `${negated ? "!" : ""}${base}${hasOr ? " || steps.x.outputs.y == 'true'" : ""}`;
+    const expected = stepConditionIsStaticallyDisabled({
+      scalarIfFalse: scalarFalse,
+      condition,
+    });
+
+    solver.reset();
+    solver.add(s.scalarFalse.eq(scalarFalse));
+    solver.add(s.brokenCacheHit.eq(brokenCacheHit));
+    solver.add(s.hasOr.eq(hasOr));
+    solver.add(s.negated.eq(negated));
+    solver.add(disabled.eq(expected));
+    assert.equal(await solver.check(), "sat", `Z3 and TS disagree on ${condition}`);
+    disabledCompared += 1;
+  }
+
   console.log(
-    `Z3 condition literal properties + 2 broken-model controls passed; TS matches all ${compared} literal kinds.`,
+    `Z3 condition literal + dead-step properties and 3 broken-model controls passed; TS matches all ${compared} literal kinds and ${disabledCompared} disabled-step inputs.`,
   );
 } finally {
   await killThreads(api.em);

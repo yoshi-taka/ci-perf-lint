@@ -1,16 +1,11 @@
 import path from "node:path";
 import type { RuleContext } from "../rule-engine.ts";
 import type { Diagnostic, RuleMeta } from "../types.ts";
-import {
-  getScalarValue,
-  type WorkflowDocument,
-  type WorkflowJob,
-  type WorkflowStep,
-} from "../workflow.ts";
+import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { cacheActionVersionIsBelow } from "./shared/cache-action-versions.ts";
 import { workflowStepEnv } from "./shared/workflow-command-context.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "prefer-setup-uv-v9-for-version-resolution",
@@ -124,8 +119,7 @@ export const preferSetupUvV9ForVersionResolutionRule = {
       for (const step of job.steps) {
         if (
           !cacheActionVersionIsBelow(step, "astral-sh/setup-uv", [9, 0, 0]) ||
-          getScalarValue(step.node, "if") === false ||
-          step.if?.trim() === "false"
+          stepIsStaticallyDisabled(step)
         ) {
           continue;
         }

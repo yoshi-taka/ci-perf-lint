@@ -1,9 +1,9 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import { getScalarValue, type WorkflowDocument } from "../workflow.ts";
+import type { WorkflowDocument } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { cacheActionVersionIsBelow } from "./shared/cache-action-versions.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "prefer-test-reporter-2-3-for-xml",
@@ -32,8 +32,7 @@ export const preferTestReporter23ForXmlRule = {
       const offenders = job.steps.filter(
         (step) =>
           cacheActionVersionIsBelow(step, "dorny/test-reporter", [2, 3, 0]) &&
-          getScalarValue(step.node, "if") !== false &&
-          step.if?.trim() !== "false" &&
+          !stepIsStaticallyDisabled(step) &&
           typeof step.with?.reporter === "string" &&
           xmlReporters.has(step.with.reporter.trim()),
       );

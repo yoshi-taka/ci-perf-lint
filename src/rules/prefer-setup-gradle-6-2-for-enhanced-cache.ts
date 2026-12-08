@@ -1,14 +1,9 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import {
-  getScalarValue,
-  type WorkflowDocument,
-  type WorkflowJob,
-  type WorkflowStep,
-} from "../workflow.ts";
+import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { cacheActionVersionIsBelow } from "./shared/cache-action-versions.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 import { jobAllowsActionsCacheSave } from "./shared/workflow-caches.ts";
 import { shellCommandSegments, staticShellWords } from "./shared/command-patterns.ts";
 
@@ -21,7 +16,7 @@ const meta = {
 } satisfies RuleMeta;
 
 function enabled(step: WorkflowStep): boolean {
-  return getScalarValue(step.node, "if") !== false && step.if?.trim() !== "false";
+  return !stepIsStaticallyDisabled(step);
 }
 
 function falseOrDefault(value: unknown): boolean {

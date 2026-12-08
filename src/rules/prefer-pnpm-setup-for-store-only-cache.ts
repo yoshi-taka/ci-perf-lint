@@ -13,7 +13,7 @@ import {
   isManualCacheStep,
   manualCacheStepMatchesDependencyFamily,
 } from "./shared/workflow-caches.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "prefer-pnpm-setup-for-store-only-cache",
@@ -31,7 +31,7 @@ function isTrue(value: unknown): boolean {
 }
 
 function isEnabled(step: WorkflowStep): boolean {
-  return getScalarValue(step.node, "if") !== false && step.if?.trim() !== "false";
+  return !stepIsStaticallyDisabled(step);
 }
 
 function runsPnpmInstall(step: WorkflowStep): boolean {

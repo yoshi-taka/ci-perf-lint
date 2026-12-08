@@ -1,9 +1,9 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import { getScalarValue, type WorkflowDocument } from "../workflow.ts";
+import type { WorkflowDocument } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { cacheActionVersionIsBelow } from "./shared/cache-action-versions.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "prefer-cache-apt-pkgs-action-1-3-1",
@@ -24,8 +24,7 @@ export const preferCacheAptPkgsAction131Rule = {
         const packages = step.with?.packages;
         return (
           cacheActionVersionIsBelow(step, "awalsh128/cache-apt-pkgs-action", [1, 3, 1]) &&
-          getScalarValue(step.node, "if") !== false &&
-          step.if?.trim() !== "false" &&
+          !stepIsStaticallyDisabled(step) &&
           typeof packages === "string" &&
           packages.trim() !== "" &&
           !packages.includes("${{")

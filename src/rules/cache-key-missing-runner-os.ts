@@ -13,7 +13,7 @@ import {
   jobAllowsActionsCacheRestore,
   jobAllowsActionsCacheSave,
 } from "./shared/workflow-caches.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 import { shouldFlagCacheKey, type OutputKeyResolution } from "./shared/cache-key-decision.ts";
 
 const meta = {
@@ -219,7 +219,7 @@ export const cacheKeyMissingRunnerOsRule = {
 
       const offenders: Offender[] = [];
       for (const step of job.steps) {
-        if (!isManualCacheStep(step)) {
+        if (!isManualCacheStep(step) || stepIsStaticallyDisabled(step)) {
           continue;
         }
 

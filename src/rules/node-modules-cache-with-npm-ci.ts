@@ -6,7 +6,7 @@ import { shouldFlagNodeModulesCache } from "./shared/node-modules-cache-decision
 import { npmCiIsGuarded } from "./shared/npm-ci-guards.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
 import { isManualCacheStep } from "./shared/workflow-caches.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "node-modules-cache-with-npm-ci",
@@ -67,6 +67,7 @@ export const nodeModulesCacheWithNpmCiRule = {
 
       const cacheSteps = job.steps.flatMap((step, index) =>
         isManualCacheStep(step) &&
+        !stepIsStaticallyDisabled(step) &&
         restoresCache(step) &&
         cachePathEntries(step).some(isNodeModulesPath)
           ? [{ step, index }]
@@ -80,7 +81,9 @@ export const nodeModulesCacheWithNpmCiRule = {
         .flatMap(({ step }) => cachePathEntries(step))
         .filter(isNodeModulesPath);
       const npmCiSteps = job.steps.flatMap((step, index) =>
-        typeof step.run === "string" && hasNpmCi(step.run) ? [{ step, index }] : [],
+        typeof step.run === "string" && !stepIsStaticallyDisabled(step) && hasNpmCi(step.run)
+          ? [{ step, index }]
+          : [],
       );
       const unguardedNpmCiIndex = npmCiSteps.find(
         ({ step }) => !npmCiStepIsGuarded(step, cachedPaths),

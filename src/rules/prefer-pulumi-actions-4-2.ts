@@ -4,7 +4,7 @@ import { getScalarValue, type WorkflowDocument, type WorkflowStep } from "../wor
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { cacheActionVersionIsBelow } from "./shared/cache-action-versions.ts";
 import { getRunsOnSpec } from "./shared/runs-on-facts.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "prefer-pulumi-actions-4-2",
@@ -40,8 +40,7 @@ export const preferPulumiActions42Rule = {
       for (const step of job.steps) {
         if (
           !step.uses?.toLowerCase().startsWith("pulumi/actions@") ||
-          getScalarValue(step.node, "if") === false ||
-          step.if?.trim() === "false"
+          stepIsStaticallyDisabled(step)
         ) {
           continue;
         }
