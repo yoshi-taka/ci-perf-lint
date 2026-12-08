@@ -60,3 +60,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: docker run -d -p 27017:27017 mongo:8
+
+  compose_db:
+    runs-on: ubuntu-latest
+    steps:
+      - run: docker compose up -d

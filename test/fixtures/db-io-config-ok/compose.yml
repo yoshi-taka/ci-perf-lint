@@ -1,0 +1,13 @@
+services:
+  mysql:
+    image: mysql:8
+    command: --innodb_flush_log_at_trx_commit=2
+  postgres:
+    image: postgres:17
+    tmpfs:
+      - /var/lib/postgresql/data
+  mongo:
+    image: mongo:8
+    volumes:
+      - type: tmpfs
+        target: /data/db

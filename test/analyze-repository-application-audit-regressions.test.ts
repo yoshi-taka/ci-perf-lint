@@ -101,3 +101,183 @@ for (const [build, source, history] of [
     expect(ignore?.message.includes("`.git`")).toBe(!history);
   });
 }
+
+const composeUp = "      - run: docker compose up -d";
+
+for (const [name, compose, expected] of [
+  [
+    "tmpfs key",
+    "services:\n  db:\n    image: postgres:17\n    tmpfs:\n      - /var/lib/postgresql/data\n",
+    false,
+  ],
+  [
+    "tmpfs long volume syntax",
+    "services:\n  db:\n    image: mongo:8\n    volumes:\n      - type: tmpfs\n        target: /data/db\n",
+    false,
+  ],
+  [
+    "mysql command flag",
+    "services:\n  db:\n    image: mysql:8\n    command: --innodb_flush_log_at_trx_commit=2\n",
+    false,
+  ],
+  [
+    "postgres command flag",
+    "services:\n  db:\n    image: postgres:17\n    command: ['postgres', '-c', 'fsync=off']\n",
+    false,
+  ],
+  ["postgres without optimization", "services:\n  db:\n    image: postgres:17\n", true],
+  ["mongodb without optimization", "services:\n  db:\n    image: mongo:8\n", true],
+  ["non-database service only", "services:\n  web:\n    image: node:22\n", false],
+] as const) {
+  test(`compose file inspection: ${name}`, async () => {
+    const report = await reportFor(composeUp, { "compose.yml": compose });
+    const findings = report.findings.filter((finding) => finding.ruleId === "db-io-reduce");
+    expect(findings.length > 0).toBe(expected);
+  });
+}
+
+for (const [name, compose] of [
+  ["unresolved image", "services:\n  db:\n    image: ${DB_IMAGE}\n"],
+  ["extends", "services:\n  db:\n    image: postgres:17\n  app:\n    extends: base\n"],
+  ["include", "include:\n  - other.yml\nservices:\n  db:\n    image: mongo:8\n"],
+] as const) {
+  test(`compose ${name} keeps the hint fallback`, async () => {
+    const report = await reportFor("      - run: docker compose up -d postgres", {
+      "compose.yml": compose,
+    });
+    expect(report.findings.some((candidate) => candidate.ruleId === "db-io-reduce")).toBe(true);
+  });
+}
+
+test("compose file findings name the service and the resolved file", async () => {
+  const report = await reportFor(composeUp, {
+    "compose.yml": "services:\n  database:\n    image: postgres:17\n",
+  });
+  const finding = report.findings.find((candidate) => candidate.ruleId === "db-io-reduce");
+  expect(finding?.message).toContain('"database"');
+  expect(finding?.suggestion).toContain("tmpfs: /var/lib/postgresql/data");
+  expect(finding?.suggestion).toContain("compose.yml");
+});
+
+test("compose file is resolved through -f and working-directory", async () => {
+  const report = await reportFor(
+    "      - run: docker compose -f db.yml up -d\n        working-directory: infra",
+    { "infra/db.yml": "services:\n  mongo:\n    image: mongo:8\n" },
+  );
+  const finding = report.findings.find((candidate) => candidate.ruleId === "db-io-reduce");
+  expect(finding?.suggestion).toContain("infra/db.yml");
+  expect(finding?.suggestion).toContain("tmpfs: /data/db");
+});
+
+test("compose tmpfs suppresses the command-text hint", async () => {
+  const report = await reportFor("      - run: docker compose up -d postgres", {
+    "compose.yml":
+      "services:\n  postgres:\n    image: postgres:17\n    tmpfs:\n      - /var/lib/postgresql/data\n",
+  });
+  expect(report.findings.some((candidate) => candidate.ruleId === "db-io-reduce")).toBe(false);
+});
+
+test("compose profiles only count when the invocation enables them", async () => {
+  const compose = "services:\n  db:\n    image: postgres:17\n    profiles: [db]\n";
+  const inactive = await reportFor("      - run: docker compose up -d postgres", {
+    "compose.yml": compose,
+  });
+  expect(inactive.findings.some((candidate) => candidate.ruleId === "db-io-reduce")).toBe(false);
+
+  const active = await reportFor("      - run: docker compose --profile db up -d postgres", {
+    "compose.yml": compose,
+  });
+  expect(active.findings.some((candidate) => candidate.ruleId === "db-io-reduce")).toBe(true);
+});
+
+const composeFinding = (report: Awaited<ReturnType<typeof reportFor>>) =>
+  report.findings.filter((finding) => finding.ruleId === "db-io-reduce");
+
+test("compose false positive: a service named postgres that is not a database", async () => {
+  const report = await reportFor("      - run: docker compose up -d postgres", {
+    "compose.yml": "services:\n  postgres:\n    image: node:22\n",
+  });
+  expect(composeFinding(report)).toHaveLength(0);
+});
+
+test("compose false positive: extends on an unrelated service", async () => {
+  const report = await reportFor("      - run: docker compose up -d postgres", {
+    "compose.yml":
+      "services:\n  db:\n    image: postgres:17\n    tmpfs:\n      - /var/lib/postgresql/data\n  app:\n    extends: base\n",
+  });
+  expect(composeFinding(report)).toHaveLength(0);
+});
+
+test("compose false positive: a database service that is not started", async () => {
+  const report = await reportFor("      - run: docker compose up -d web", {
+    "compose.yml": "services:\n  web:\n    image: node:22\n  db:\n    image: postgres:17\n",
+  });
+  expect(composeFinding(report)).toHaveLength(0);
+});
+
+test("compose false positive: --no-deps keeps dependencies out", async () => {
+  const report = await reportFor("      - run: docker compose up --no-deps -d web", {
+    "compose.yml":
+      "services:\n  web:\n    image: node:22\n    depends_on:\n      - db\n  db:\n    image: postgres:17\n",
+  });
+  expect(composeFinding(report)).toHaveLength(0);
+});
+
+test("compose false negative: default docker-compose.yml is discovered", async () => {
+  const report = await reportFor("      - run: docker compose up -d", {
+    "docker-compose.yml": "services:\n  db:\n    image: mongo:8\n",
+  });
+  expect(composeFinding(report)).toHaveLength(1);
+});
+
+test("compose false negative: scalar tmpfs form", async () => {
+  const report = await reportFor("      - run: docker compose up -d", {
+    "compose.yml":
+      "services:\n  db:\n    image: postgres:17\n    tmpfs: /var/lib/postgresql/data\n",
+  });
+  expect(composeFinding(report)).toHaveLength(0);
+});
+
+test("compose false negative: mysql command as a list", async () => {
+  const report = await reportFor("      - run: docker compose up -d", {
+    "compose.yml":
+      'services:\n  db:\n    image: mysql:8\n    command: ["mysqld", "--innodb_flush_log_at_trx_commit=2"]\n',
+  });
+  expect(composeFinding(report)).toHaveLength(0);
+});
+
+test("compose false negative: an override file can add tmpfs", async () => {
+  const report = await reportFor(
+    "      - run: docker compose -f compose.yml -f override.yml up -d",
+    {
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n",
+      "override.yml": "services:\n  db:\n    tmpfs:\n      - /var/lib/postgresql/data\n",
+    },
+  );
+  expect(composeFinding(report)).toHaveLength(0);
+});
+
+test("compose false negative: a started dependency is inspected", async () => {
+  const report = await reportFor("      - run: docker compose up -d web", {
+    "compose.yml":
+      "services:\n  web:\n    image: node:22\n    depends_on:\n      - db\n  db:\n    image: postgres:17\n",
+  });
+  const findings = composeFinding(report);
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.message).toContain('"db"');
+});
+
+test("compose false negative: an anonymous volume is not tmpfs", async () => {
+  const report = await reportFor("      - run: docker compose up -d", {
+    "compose.yml": "services:\n  db:\n    image: mysql:8\n    volumes:\n      - /var/lib/mysql\n",
+  });
+  expect(composeFinding(report)).toHaveLength(1);
+});
+
+test("compose false negative: tmpfs on another service does not exempt the database", async () => {
+  const report = await reportFor("      - run: docker compose up -d", {
+    "compose.yml":
+      "services:\n  web:\n    image: node:22\n    tmpfs:\n      - /tmp\n  db:\n    image: postgres:17\n",
+  });
+  expect(composeFinding(report)).toHaveLength(1);
+});

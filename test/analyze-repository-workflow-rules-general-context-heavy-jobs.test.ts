@@ -397,6 +397,11 @@ describe("analyzeRepository workflow and execution rules: heavy jobs and release
     expect(mongoDockerRun).toBeDefined();
     expect(mongoDockerRun?.message).toContain("MongoDB");
     expect(mongoDockerRun?.suggestion).toContain("--tmpfs /data/db");
+
+    const composeDb = findings.find((f) => f.message.includes("docker compose"));
+    expect(composeDb).toBeDefined();
+    expect(composeDb?.message).toContain('"db"');
+    expect(composeDb?.suggestion).toContain("compose.yml");
   });
 
   test("does not warn when MySQL/PostgreSQL services have tmpfs or DB config", async () => {

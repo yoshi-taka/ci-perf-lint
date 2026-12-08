@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
@@ -5,6 +6,7 @@ import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { stepDisplayName } from "./shared/any-step.ts";
 import { dockerRunCommands } from "./shared/docker-image-runs.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
+import { parseDocument } from "../yaml.ts";
 
 const ruleMeta = {
   id: "db-io-reduce",
@@ -87,20 +89,31 @@ function handoffServiceNote(dbType: DbType): string {
   }
 }
 
-function postgresTmpfsAdvice(image: string, env?: Record<string, unknown>): string {
+function postgresTmpfsPath(image: string, env?: Record<string, unknown>): string | undefined {
   const pgdata = env?.PGDATA;
   if (typeof pgdata === "string" && /^\/[\w/.-]+$/.test(pgdata)) {
-    return `--tmpfs ${pgdata}`;
+    return pgdata;
   }
   if (pgdata !== undefined) {
-    return "a tmpfs mount at the resolved PGDATA directory";
+    return undefined;
   }
   if (isBitnamiImage(image)) {
-    return `--tmpfs ${BITNAMI_DATA_DIR.postgres}`;
+    return BITNAMI_DATA_DIR.postgres;
   }
   const major = /^(?:docker\.io\/)?(?:library\/)?postgres:(\d+)(?:[.-]|$)/i.exec(image)?.[1];
   if (major) {
-    return `--tmpfs ${Number(major) >= 18 ? "/var/lib/postgresql" : "/var/lib/postgresql/data"}`;
+    return Number(major) >= 18 ? "/var/lib/postgresql" : "/var/lib/postgresql/data";
+  }
+  return undefined;
+}
+
+function postgresTmpfsAdvice(image: string, env?: Record<string, unknown>): string {
+  const tmpfsPath = postgresTmpfsPath(image, env);
+  if (tmpfsPath) {
+    return `--tmpfs ${tmpfsPath}`;
+  }
+  if (env?.PGDATA !== undefined) {
+    return "a tmpfs mount at the resolved PGDATA directory";
   }
   return "a tmpfs mount at the image's verified data directory (official PostgreSQL 18+: /var/lib/postgresql; 17 and earlier: /var/lib/postgresql/data); check PGDATA overrides";
 }
@@ -139,12 +152,17 @@ function detectDbType(image: string): DbType | undefined {
   return undefined;
 }
 
-function mongodbTmpfsAdvice(serverArgs: string, image: string): string {
+function mongodbDataPath(serverArgs: string): string | undefined {
   const dbPath = /--dbpath(?:=|\s+)(\S+)/.exec(serverArgs)?.[1];
-  if (dbPath && /^\/[\w/.-]+$/.test(dbPath)) {
+  return dbPath && /^\/[\w/.-]+$/.test(dbPath) ? dbPath : undefined;
+}
+
+function mongodbTmpfsAdvice(serverArgs: string, image: string): string {
+  const dbPath = mongodbDataPath(serverArgs);
+  if (dbPath) {
     return `--tmpfs ${dbPath}`;
   }
-  if (dbPath) {
+  if (serverArgs.includes("--dbpath")) {
     return "a tmpfs mount at the resolved --dbpath directory";
   }
   return `--tmpfs ${defaultDataDir("mongodb", image)}`;
@@ -191,29 +209,91 @@ function serviceIsOptimized(
   return false;
 }
 
-function composeCommandsWithDbHint(step: WorkflowStep): string[][] {
+interface ComposeInvocation {
+  args: string[];
+  files: string[];
+  command: "up" | "start" | "run";
+  requested: string[];
+  noDeps: boolean;
+}
+
+interface ComposeServiceState {
+  image?: string;
+  file: string;
+  tmpfs: boolean;
+  command: string;
+  profiles: boolean;
+  dependsOn: string[];
+  unresolved: boolean;
+  unresolvedImage: boolean;
+}
+
+const DEFAULT_COMPOSE_FILES = [
+  "compose.yml",
+  "compose.yaml",
+  "docker-compose.yml",
+  "docker-compose.yaml",
+] as const;
+const MAX_COMPOSE_FILES = 8;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const COMPOSE_VALUE_FLAGS = new Set([
+  "--exit-code-from",
+  "--attach",
+  "--no-attach",
+  "--scale",
+  "--pull",
+  "--wait-timeout",
+  "--timeout",
+  "-e",
+  "--env",
+  "-l",
+  "--label",
+  "-p",
+  "--publish",
+  "-v",
+  "--volume",
+  "-w",
+  "--workdir",
+  "-u",
+  "--user",
+  "--name",
+  "--entrypoint",
+]);
+
+function parseComposeInvocations(step: WorkflowStep): ComposeInvocation[] {
   return shellInvocations(step.run ?? "", false).flatMap(([tool, action, ...args]) => {
     if (tool !== "docker" || action !== "compose") {
       return [];
     }
+    const files: string[] = [];
     let index = 0;
     while (args[index]?.startsWith("-")) {
       const arg = args[index++]!;
+      if (arg === "-f" || arg === "--file") {
+        const value = args[index++];
+        if (value === undefined) {
+          return [];
+        }
+        files.push(value);
+        continue;
+      }
+      if (arg.startsWith("--file=")) {
+        files.push(arg.slice("--file=".length));
+        continue;
+      }
       if (
-        [
-          "-f",
-          "--file",
-          "-p",
-          "--project-name",
-          "--project-directory",
-          "--env-file",
-          "--profile",
-        ].includes(arg)
+        ["-p", "--project-name", "--project-directory", "--env-file", "--profile"].includes(arg)
       ) {
         index++;
-      } else if (
+        continue;
+      }
+      if (
         arg !== "--compatibility" &&
-        !/^--(?:file|project-name|project-directory|env-file|profile)=/.test(arg)
+        !/^--(?:project-name|project-directory|env-file|profile)=/.test(arg)
       ) {
         return [];
       }
@@ -221,10 +301,257 @@ function composeCommandsWithDbHint(step: WorkflowStep): string[][] {
     if (!["up", "start", "run"].includes(args[index] ?? "")) {
       return [];
     }
-    return /\b(mysql|postgres|mongo|mongodb)\b(?!-)/i.test(`${args.join(" ")} ${step.name ?? ""}`)
-      ? [args]
-      : [];
+    const command = args[index] as ComposeInvocation["command"];
+    const rest = args.slice(index + 1);
+    const requested: string[] = [];
+    for (let position = 0; position < rest.length; position++) {
+      const arg = rest[position]!;
+      if (COMPOSE_VALUE_FLAGS.has(arg)) {
+        position++;
+        continue;
+      }
+      if (!arg.startsWith("-")) {
+        requested.push(arg);
+      }
+    }
+    return [
+      {
+        args,
+        files,
+        command,
+        requested,
+        noDeps: args.includes("--no-deps"),
+      },
+    ];
   });
+}
+
+function composeHasDbHint(step: WorkflowStep, invocation: ComposeInvocation): boolean {
+  return /\b(mysql|postgres|mongo|mongodb)\b(?!-)/i.test(
+    `${invocation.args.join(" ")} ${step.name ?? ""}`,
+  );
+}
+
+function composeFilesFromEnv(value: unknown): string[] {
+  if (typeof value === "string") {
+    return value
+      .split(/[:\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+  }
+  return [];
+}
+
+function stepWorkingDirectory(job: WorkflowJob, step: WorkflowStep): string {
+  if (step.workingDirectory) {
+    return step.workingDirectory;
+  }
+  const defaults = job.raw.defaults;
+  if (isRecord(defaults) && isRecord(defaults.run)) {
+    const directory = defaults.run["working-directory"];
+    if (typeof directory === "string") {
+      return directory;
+    }
+  }
+  return "";
+}
+
+function composeFileCandidates(
+  workflow: WorkflowDocument,
+  job: WorkflowJob,
+  step: WorkflowStep,
+  invocation: ComposeInvocation,
+): string[] | undefined {
+  const configured =
+    invocation.files.length > 0
+      ? invocation.files
+      : [
+          ...composeFilesFromEnv(isRecord(job.raw.env) ? job.raw.env.COMPOSE_FILE : undefined),
+          ...composeFilesFromEnv(
+            isRecord(workflow.parsed?.env) ? workflow.parsed.env.COMPOSE_FILE : undefined,
+          ),
+        ];
+  const names = configured.length > 0 ? configured : [...DEFAULT_COMPOSE_FILES];
+  // Absolute paths are outside the repository scan context; fall back to the hint.
+  if (names.some((name) => path.isAbsolute(name))) {
+    return undefined;
+  }
+  const base = stepWorkingDirectory(job, step);
+  const resolved = [
+    ...new Set(names.map((name) => path.posix.normalize(path.posix.join(base, name)))),
+  ];
+  // Paths that escape the repository are outside the scan context.
+  if (resolved.some((name) => name === ".." || name.startsWith("../"))) {
+    return undefined;
+  }
+  return resolved.slice(0, MAX_COMPOSE_FILES);
+}
+
+async function readComposeFile(
+  relativePath: string,
+  context: RuleContext,
+): Promise<string | undefined> {
+  const scan = context.scanContext;
+  if (scan) {
+    const fullPath = scan.resolve(relativePath);
+    if (!(await scan.pathExists(fullPath))) {
+      return undefined;
+    }
+    return scan.readTextFileOrWarn(fullPath);
+  }
+  const index = context.fileIndex;
+  if (!index || !(await index.fileExists(relativePath))) {
+    return undefined;
+  }
+  return index.readTextFile(relativePath);
+}
+
+async function inspectComposeServices(
+  files: string[],
+  context: RuleContext,
+): Promise<Map<string, ComposeServiceState> | undefined> {
+  const services = new Map<string, ComposeServiceState>();
+  let readable = 0;
+
+  for (const file of files) {
+    const text = await readComposeFile(file, context);
+    if (text === undefined) {
+      continue;
+    }
+    readable++;
+    const document = parseDocument(text);
+    if (document.errors.length > 0) {
+      return undefined;
+    }
+    const value = document.toJS();
+    if (!isRecord(value)) {
+      return undefined;
+    }
+    // `include` pulls in services we cannot see from this file.
+    if (value.include !== undefined) {
+      return undefined;
+    }
+    if (!isRecord(value.services)) {
+      continue;
+    }
+
+    for (const [name, definition] of Object.entries(value.services)) {
+      if (!isRecord(definition)) {
+        continue;
+      }
+      const state = services.get(name) ?? {
+        file,
+        tmpfs: false,
+        command: "",
+        profiles: false,
+        dependsOn: [],
+        unresolved: false,
+        unresolvedImage: false,
+      };
+      state.file = file;
+      if (typeof definition.image === "string") {
+        state.image = definition.image;
+        if (definition.image.includes("$")) {
+          state.unresolvedImage = true;
+        }
+      }
+      if (definition.tmpfs !== undefined) {
+        state.tmpfs = true;
+      }
+      if (Array.isArray(definition.volumes)) {
+        for (const volume of definition.volumes) {
+          if (isRecord(volume) && volume.type === "tmpfs") {
+            state.tmpfs = true;
+          }
+        }
+      }
+      const command = definition.command;
+      if (typeof command === "string") {
+        state.command += ` ${command}`;
+      } else if (Array.isArray(command)) {
+        state.command += ` ${command
+          .filter((item): item is string => typeof item === "string")
+          .join(" ")}`;
+      }
+      if (definition.extends !== undefined) {
+        state.unresolved = true;
+      }
+      if (definition.profiles !== undefined) {
+        state.profiles = true;
+      }
+      const dependsOn = definition.depends_on;
+      if (Array.isArray(dependsOn)) {
+        for (const item of dependsOn) {
+          if (typeof item === "string") {
+            state.dependsOn.push(item);
+          }
+        }
+      } else if (isRecord(dependsOn)) {
+        state.dependsOn.push(...Object.keys(dependsOn));
+      }
+      services.set(name, state);
+    }
+  }
+
+  return readable > 0 ? services : undefined;
+}
+
+function composeServiceIsOptimized(dbType: DbType, state: ComposeServiceState): boolean {
+  if (state.tmpfs) {
+    return true;
+  }
+  if (dbType === "mysql") {
+    return mysqlHasConfig(state.command);
+  }
+  if (dbType === "postgres") {
+    return postgresHasConfig(state.command);
+  }
+  return false;
+}
+
+function startedComposeServices(
+  invocation: ComposeInvocation,
+  services: Map<string, ComposeServiceState>,
+): Set<string> {
+  const known = new Set(services.keys());
+  const explicit = invocation.requested.filter((name) => known.has(name));
+  const started = new Set(explicit.length > 0 ? explicit : known);
+  if (invocation.noDeps) {
+    return started;
+  }
+  const queue = [...started];
+  while (queue.length > 0) {
+    const name = queue.pop()!;
+    for (const dependency of services.get(name)?.dependsOn ?? []) {
+      if (known.has(dependency) && !started.has(dependency)) {
+        started.add(dependency);
+        queue.push(dependency);
+      }
+    }
+  }
+  return started;
+}
+
+function composeTmpfsAdvice(dbType: DbType, image: string, command: string): string {
+  if (dbType === "postgres") {
+    const tmpfsPath = postgresTmpfsPath(image);
+    return tmpfsPath
+      ? `tmpfs: ${tmpfsPath}`
+      : "a tmpfs mount at the verified PostgreSQL data directory (check PGDATA overrides)";
+  }
+  if (dbType === "mongodb") {
+    const dbPath = mongodbDataPath(command);
+    if (dbPath) {
+      return `tmpfs: ${dbPath}`;
+    }
+    return command.includes("--dbpath")
+      ? "a tmpfs mount at the resolved --dbpath directory"
+      : `tmpfs: ${defaultDataDir("mongodb", image)}`;
+  }
+  return `tmpfs: ${defaultDataDir(dbType, image)}`;
 }
 
 function checkServiceContainers(workflow: WorkflowDocument, meta: RuleMeta, job: WorkflowJob) {
@@ -346,35 +673,93 @@ function checkDockerRunSteps(workflow: WorkflowDocument, meta: RuleMeta, job: Wo
   return findings;
 }
 
-function checkDockerComposeSteps(workflow: WorkflowDocument, meta: RuleMeta, job: WorkflowJob) {
+async function checkDockerComposeSteps(
+  workflow: WorkflowDocument,
+  meta: RuleMeta,
+  job: WorkflowJob,
+  context: RuleContext,
+) {
   const findings: Diagnostic[] = [];
 
   for (const step of job.steps) {
-    const commands = composeCommandsWithDbHint(step);
-    if (commands.length === 0) {
-      continue;
-    }
+    for (const invocation of parseComposeInvocations(step)) {
+      if (invocation.args.some((arg) => arg === "--tmpfs" || arg.startsWith("--tmpfs="))) {
+        continue;
+      }
 
-    if (
-      !commands.some((args) => !args.some((arg) => arg === "--tmpfs" || arg.startsWith("--tmpfs=")))
-    ) {
-      continue;
-    }
+      const candidates = composeFileCandidates(workflow, job, step, invocation);
+      const services = candidates ? await inspectComposeServices(candidates, context) : undefined;
+      const profileActive = invocation.args.some(
+        (arg) => arg === "--profile" || arg.startsWith("--profile="),
+      );
+      const inspected = services
+        ? [...services.entries()].flatMap(([name, state]) => {
+            const dbType = state.image ? detectDbType(state.image) : undefined;
+            return dbType ? [{ name, state, dbType }] : [];
+          })
+        : [];
+      const started = services ? startedComposeServices(invocation, services) : new Set<string>();
+      const startedDb = inspected.filter(({ name }) => started.has(name));
+      // An unresolved database service could still be unoptimised; keep the hint.
+      const unknownDb = inspected.some(
+        ({ name, state }) =>
+          started.has(name) && state.unresolved && (profileActive || !state.profiles),
+      );
 
-    findings.push(
-      buildDiagnostic(workflow, meta, step.runNode ?? step.node, {
-        severity: "warning",
-        confidence: "medium",
-        message: `Job "${job.id}" starts services via \`docker compose\` (step mentions MySQL/PostgreSQL/MongoDB) without visible disk I/O optimization`,
-        why: "Database containers in CI write to disk by default. Compose files should configure tmpfs or database-specific I/O settings for MySQL, PostgreSQL, or MongoDB services.",
-        suggestion:
-          "Verify your docker compose file adds tmpfs mounts or DB config flags (innodb_flush_log_at_trx_commit for MySQL, fsync=off for PostgreSQL, tmpfs for MongoDB) to database service definitions.",
-        measurementHint:
-          "Review the compose file referenced in the step and compare test duration before/after adding disk I/O optimization.",
-        aiHandoff: `In ${workflow.relativePath}, job "${job.id}", the step "${stepDisplayName(step)}" runs \`docker compose\` with MySQL/PostgreSQL/MongoDB hints. Check the compose file and add \`--tmpfs\` or appropriate DB config flags to database services.`,
-        score: 40,
-      }),
-    );
+      if (services && startedDb.length > 0 && !unknownDb) {
+        for (const { name, state, dbType } of startedDb) {
+          if (!profileActive && state.profiles) {
+            continue;
+          }
+          if (composeServiceIsOptimized(dbType, state)) {
+            continue;
+          }
+          const info = DB_INFO[dbType];
+          const advice = composeTmpfsAdvice(dbType, state.image!, state.command);
+          findings.push(
+            buildDiagnostic(workflow, meta, step.runNode ?? step.node, {
+              severity: "warning",
+              confidence: "medium",
+              message: `Job "${job.id}" starts ${info.name} service "${name}" via \`docker compose\` without disk I/O optimization`,
+              why: `${info.name} containers in CI write to disk by default. ${state.file} does not configure tmpfs or database I/O settings for the "${name}" service.`,
+              suggestion: `For disposable test data only, add ${advice} to the "${name}" service in ${state.file}. ${configAdvice(dbType)} Verify memory limits and preserve durability tests.`,
+              measurementHint: `Compare test duration before and after adding tmpfs or DB config to the "${name}" service in ${state.file}.`,
+              aiHandoff: `In ${workflow.relativePath}, job "${job.id}", the step "${stepDisplayName(step)}" runs \`docker compose\` with ${state.file}. Verify the "${name}" service contains only disposable test data, then add ${advice}. ${handoffConfigNote(dbType)} Preserve durability tests.`,
+              score: 45,
+            }),
+          );
+        }
+        continue;
+      }
+
+      // Only uninspectable files, unresolved database services, or variable
+      // images fall back to the text hint.
+      const variableImage = services
+        ? [...started].some((name) => services.get(name)?.unresolvedImage === true)
+        : false;
+      if (services && !variableImage && !unknownDb) {
+        continue;
+      }
+
+      if (!composeHasDbHint(step, invocation)) {
+        continue;
+      }
+
+      findings.push(
+        buildDiagnostic(workflow, meta, step.runNode ?? step.node, {
+          severity: "warning",
+          confidence: "medium",
+          message: `Job "${job.id}" starts services via \`docker compose\` (step mentions MySQL/PostgreSQL/MongoDB) without visible disk I/O optimization`,
+          why: "Database containers in CI write to disk by default. Compose files should configure tmpfs or database-specific I/O settings for MySQL, PostgreSQL, or MongoDB services.",
+          suggestion:
+            "Verify your docker compose file adds tmpfs mounts or DB config flags (innodb_flush_log_at_trx_commit for MySQL, fsync=off for PostgreSQL, tmpfs for MongoDB) to database service definitions.",
+          measurementHint:
+            "Review the compose file referenced in the step and compare test duration before/after adding disk I/O optimization.",
+          aiHandoff: `In ${workflow.relativePath}, job "${job.id}", the step "${stepDisplayName(step)}" runs \`docker compose\` with MySQL/PostgreSQL/MongoDB hints. Check the compose file and add \`--tmpfs\` or appropriate DB config flags to database services.`,
+          score: 40,
+        }),
+      );
+    }
   }
 
   return findings;
@@ -382,7 +767,7 @@ function checkDockerComposeSteps(workflow: WorkflowDocument, meta: RuleMeta, job
 
 export const dbIoReduceRule = {
   meta: ruleMeta,
-  check(workflow: WorkflowDocument, _context: RuleContext) {
+  async check(workflow: WorkflowDocument, context: RuleContext) {
     const findings: Diagnostic[] = [];
 
     for (const job of workflow.jobs) {
@@ -392,7 +777,7 @@ export const dbIoReduceRule = {
       findings.push(
         ...checkServiceContainers(workflow, ruleMeta, job),
         ...checkDockerRunSteps(workflow, ruleMeta, job),
-        ...checkDockerComposeSteps(workflow, ruleMeta, job),
+        ...(await checkDockerComposeSteps(workflow, ruleMeta, job, context)),
       );
     }
 

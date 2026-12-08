@@ -1,6 +1,6 @@
 # `db-io-reduce`
 
-Shell starts use shared command extraction and Docker option/image ownership. A database name in a container label, name or display string is not a database image. Tmpfs options and server configuration must belong to the same run; printed settings or another container's settings do not optimize it. Explicit client/script commands and unknown entrypoints are not assumed to start a DB server. Compose still uses medium-confidence DB hints, but requires an actual Compose invocation; other commands' output is not a hint. Existing structured service-option/environment heuristics remain separate.
+Shell starts use shared command extraction and Docker option/image ownership. A database name in a container label, name or display string is not a database image. Tmpfs options and server configuration must belong to the same run; printed settings or another container's settings do not optimize it. Explicit client/script commands and unknown entrypoints are not assumed to start a DB server. Compose reads the referenced files when it can resolve them; only unresolved files fall back to medium-confidence DB hints. Other commands' output is not a hint. Existing structured service-option/environment heuristics remain separate.
 
 Database service containers and ad-hoc `docker run` commands in CI write to disk by default. On GitHub Actions hosted runners, this causes unnecessary I/O overhead that can significantly slow down test suites.
 
@@ -22,7 +22,9 @@ This rule checks three patterns:
 
 - **Service containers**: `jobs.<id>.services.*.image` matching MySQL, PostgreSQL, or MongoDB server images.
 - **Direct `docker run`**: Steps that call `docker run` with one of those images.
-- **`docker compose`**: Steps that call `docker compose up/start/run` when the step name or command mentions MySQL, PostgreSQL, or MongoDB.
+- **`docker compose`**: Steps that call `docker compose up/start/run`. The referenced files are resolved from `-f`/`--file`, then job or workflow `env.COMPOSE_FILE`, then the default `compose.yml`, `compose.yaml`, `docker-compose.yml`, `docker-compose.yaml` in the step's working directory. Each database service is checked for `tmpfs`, `volumes: type: tmpfs`, or a flush-reducing `command`.
+
+Compose falls back to the older medium-confidence hint when the file is missing, an absolute path is used, the YAML has errors, `include` is present, a service uses `extends`, or a started service's image contains a variable. Step-level `COMPOSE_FILE` is not read. When several files are given, services and their settings are merged; later files override `image`. A mounted `postgresql.conf` or `my.cnf` is not inspected. Only services the invocation starts are checked: explicit `up`/`start`/`run` targets plus their `depends_on` chain, unless `--no-deps` is given; `profiles` services need `--profile`.
 
 MongoDB images recognised: `mongo`, `bitnami/mongodb`, `mongodb/mongodb-community-server`, and `mongodb/mongodb-enterprise-server`. Client and tool images are not matched.
 
@@ -82,3 +84,27 @@ For a custom data path, mount the directory passed to `--dbpath` instead:
 steps:
   - run: docker run -d --tmpfs /custom/db mongo:8 --dbpath /custom/db
 ```
+
+### Compose file (tmpfs)
+
+```yaml
+# compose.yml
+services:
+  db:
+    image: postgres:17
+    tmpfs:
+      - /var/lib/postgresql/data
+```
+
+Long volume syntax works too:
+
+```yaml
+services:
+  mongo:
+    image: mongo:8
+    volumes:
+      - type: tmpfs
+        target: /data/db
+```
+
+An anonymous volume such as `volumes: [/var/lib/mysql]` is disk-backed, not tmpfs, so it does not count as an optimization.
