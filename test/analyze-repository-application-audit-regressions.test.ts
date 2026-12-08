@@ -347,3 +347,39 @@ test("service options with --mount type=tmpfs count as optimized", async () => {
   );
   expect(composeFinding(report)).toHaveLength(0);
 });
+
+for (const [image, expected] of [
+  ["clickhouse/clickhouse-server:24", "--tmpfs /var/lib/clickhouse"],
+  ["cockroachdb/cockroach:latest", "--tmpfs /cockroach/cockroach-data"],
+  ["minio/minio:latest", "--tmpfs /data"],
+  ["apache/kafka:3.9", "--tmpfs /tmp/kraft-combined-logs"],
+  ["confluentinc/cp-kafka:7.9", "--tmpfs /var/lib/kafka/data"],
+  ["wurstmeister/kafka:2.13", "--tmpfs /kafka/kafka-logs"],
+  ["bitnami/kafka:3.9", "--tmpfs /bitnami/kafka"],
+  ["rabbitmq:3-management", "--tmpfs /var/lib/rabbitmq"],
+] as const) {
+  test(`datastore service advice: ${image}`, async () => {
+    const report = await reportFor(
+      "      - run: echo tests",
+      {},
+      `    services:\n      store:\n        image: ${image}\n`,
+    );
+    const finding = report.findings.find((candidate) => candidate.ruleId === "db-io-reduce");
+    expect(finding).toBeDefined();
+    expect(finding?.suggestion).toContain(expected);
+  });
+}
+
+test("compose tmpfs covers Kafka and CockroachDB memory stores", async () => {
+  const kafka = await reportFor("      - run: docker compose up -d", {
+    "compose.yml":
+      "services:\n  broker:\n    image: apache/kafka:3.9\n    tmpfs:\n      - /var/lib/kafka/data\n",
+  });
+  expect(composeFinding(kafka)).toHaveLength(0);
+
+  const cockroach = await reportFor("      - run: docker compose up -d", {
+    "compose.yml":
+      "services:\n  db:\n    image: cockroachdb/cockroach:latest\n    command: start-single-node --store=type=mem,size=1GiB\n",
+  });
+  expect(composeFinding(cockroach)).toHaveLength(0);
+});

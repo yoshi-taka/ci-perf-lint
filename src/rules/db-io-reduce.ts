@@ -15,12 +15,18 @@ const ruleMeta = {
   docsPath: "docs/rules/db-io-reduce.md",
 } satisfies RuleMeta;
 
-type DbType = "mysql" | "postgres" | "mongodb";
+type DbType =
+  "mysql" | "postgres" | "mongodb" | "clickhouse" | "cockroachdb" | "minio" | "kafka" | "rabbitmq";
 
 const DB_INFO: Record<DbType, { name: string; dataDir: string }> = {
   mysql: { name: "MySQL", dataDir: "/var/lib/mysql" },
   postgres: { name: "PostgreSQL", dataDir: "/var/lib/postgresql/data" },
   mongodb: { name: "MongoDB", dataDir: "/data/db" },
+  clickhouse: { name: "ClickHouse", dataDir: "/var/lib/clickhouse" },
+  cockroachdb: { name: "CockroachDB", dataDir: "/cockroach/cockroach-data" },
+  minio: { name: "MinIO", dataDir: "/data" },
+  kafka: { name: "Kafka", dataDir: "/var/lib/kafka/data" },
+  rabbitmq: { name: "RabbitMQ", dataDir: "/var/lib/rabbitmq" },
 };
 
 // Bitnami images keep their data under /bitnami instead of the upstream defaults.
@@ -29,6 +35,20 @@ const BITNAMI_DATA_DIR: Record<string, string> = {
   mariadb: "/bitnami/mariadb",
   postgresql: "/bitnami/postgresql",
   mongodb: "/bitnami/mongodb",
+  kafka: "/bitnami/kafka",
+  rabbitmq: "/bitnami/rabbitmq",
+  minio: "/bitnami/minio/data",
+};
+
+const SERVER_NAMES: Record<DbType, string[]> = {
+  mysql: ["mysqld", "mariadbd"],
+  postgres: ["postgres"],
+  mongodb: ["mongod"],
+  clickhouse: ["clickhouse-server", "clickhouse"],
+  cockroachdb: ["cockroach", "start", "start-single-node"],
+  minio: ["minio", "server"],
+  kafka: ["kafka-server-start.sh", "kafka-server-start", "kafka"],
+  rabbitmq: ["rabbitmq-server", "rabbitmq"],
 };
 
 function normalizedImageName(image: string): string {
@@ -39,14 +59,29 @@ function normalizedImageName(image: string): string {
 }
 
 function bitnamiDataDir(image: string): string | undefined {
-  const match = /^bitnami\/(mysql|mariadb|postgresql|mongodb)(?:[:/]|$)/.exec(
+  const match = /^bitnami\/(mysql|mariadb|postgresql|mongodb|kafka|rabbitmq|minio)(?:[:/]|$)/.exec(
     normalizedImageName(image),
   );
   return match ? BITNAMI_DATA_DIR[match[1]!] : undefined;
 }
 
+const DATA_DIR_OVERRIDES: readonly (readonly [RegExp, string])[] = [
+  [/^apache\/kafka(?:-native)?(?:[:/]|$)/, "/tmp/kraft-combined-logs"],
+  [/^wurstmeister\/kafka(?:[:/]|$)/, "/kafka/kafka-logs"],
+];
+
 function defaultDataDir(dbType: DbType, image: string): string {
-  return bitnamiDataDir(image) ?? DB_INFO[dbType].dataDir;
+  const bitnami = bitnamiDataDir(image);
+  if (bitnami) {
+    return bitnami;
+  }
+  const normalized = normalizedImageName(image);
+  for (const [pattern, directory] of DATA_DIR_OVERRIDES) {
+    if (pattern.test(normalized)) {
+      return directory;
+    }
+  }
+  return DB_INFO[dbType].dataDir;
 }
 
 // PostgreSQL 18 moved the official data directory one level up; derivatives follow it.
@@ -56,48 +91,81 @@ function postgresMajorVersion(image: string): number | undefined {
   return version ? Number(version) : undefined;
 }
 
+const CONFIG_ADVICE: Record<DbType, { service: string; docker: string; handoff: string }> = {
+  mysql: {
+    service:
+      "Alternatively, configure innodb_flush_log_at_trx_commit=2 in the server configuration.",
+    docker:
+      "Alternatively, pass --innodb_flush_log_at_trx_commit=2 as a MySQL server argument after the image.",
+    handoff: "Review innodb_flush_log_at_trx_commit in server configuration.",
+  },
+  postgres: {
+    service:
+      "Alternatively, configure fsync=off in postgresql.conf or the PostgreSQL server command line, not client PGOPTIONS.",
+    docker: "Alternatively, pass -c fsync=off as a PostgreSQL server argument after the image.",
+    handoff:
+      "Configure fsync=off only in postgresql.conf or the server command line, never through client PGOPTIONS.",
+  },
+  mongodb: {
+    service:
+      "MongoDB 6.1 and later always keep journaling enabled, so there is no supported server flag to disable it.",
+    docker:
+      "MongoDB 6.1 and later always keep journaling enabled, so there is no supported server flag to disable it.",
+    handoff:
+      "Do not try to disable journaling: MongoDB 6.1 and later removed --nojournal and storage.journal.enabled.",
+  },
+  clickhouse: {
+    service:
+      "ClickHouse has no single server flag that avoids its disk writes; tmpfs is the lever.",
+    docker: "ClickHouse has no single server flag that avoids its disk writes; tmpfs is the lever.",
+    handoff:
+      "Do not change ClickHouse durability settings; keep the change to the disposable data directory.",
+  },
+  cockroachdb: {
+    service: "Alternatively, run CockroachDB with --store=type=mem for disposable data.",
+    docker: "Alternatively, pass --store=type=mem as a CockroachDB start argument.",
+    handoff: "Prefer --store=type=mem for disposable data and keep durability tests on disk.",
+  },
+  minio: {
+    service: "MinIO has no supported flag that avoids disk writes; tmpfs is the lever.",
+    docker: "MinIO has no supported flag that avoids disk writes; tmpfs is the lever.",
+    handoff:
+      "Do not change MinIO durability settings; keep the change to the disposable data directory.",
+  },
+  kafka: {
+    service: "Kafka has no single CI flag for this; tmpfs is the lever.",
+    docker: "Kafka has no single CI flag for this; tmpfs is the lever.",
+    handoff:
+      "Do not change Kafka durability settings; keep the change to the disposable log directory.",
+  },
+  rabbitmq: {
+    service: "RabbitMQ has no single CI flag for this; tmpfs is the lever.",
+    docker: "RabbitMQ has no single CI flag for this; tmpfs is the lever.",
+    handoff:
+      "Do not change RabbitMQ durability settings; keep the change to the disposable data directory.",
+  },
+};
+
 function configAdvice(dbType: DbType): string {
-  switch (dbType) {
-    case "mysql":
-      return "Alternatively, configure innodb_flush_log_at_trx_commit=2 in the server configuration.";
-    case "postgres":
-      return "Alternatively, configure fsync=off in postgresql.conf or the PostgreSQL server command line, not client PGOPTIONS.";
-    case "mongodb":
-      return "MongoDB 6.1 and later always keep journaling enabled, so there is no supported server flag to disable it.";
-  }
+  return CONFIG_ADVICE[dbType].service;
 }
 
 function dockerConfigAdvice(dbType: DbType): string {
-  switch (dbType) {
-    case "mysql":
-      return "Alternatively, pass --innodb_flush_log_at_trx_commit=2 as a MySQL server argument after the image.";
-    case "postgres":
-      return "Alternatively, pass -c fsync=off as a PostgreSQL server argument after the image.";
-    case "mongodb":
-      return "MongoDB 6.1 and later always keep journaling enabled, so there is no supported server flag to disable it.";
-  }
+  return CONFIG_ADVICE[dbType].docker;
 }
 
 function handoffConfigNote(dbType: DbType): string {
-  switch (dbType) {
-    case "mysql":
-      return "Review innodb_flush_log_at_trx_commit in server configuration.";
-    case "postgres":
-      return "Configure fsync=off only in postgresql.conf or the server command line, never through client PGOPTIONS.";
-    case "mongodb":
-      return "Do not try to disable journaling: MongoDB 6.1 and later removed --nojournal and storage.journal.enabled.";
-  }
+  return CONFIG_ADVICE[dbType].handoff;
 }
 
 function handoffServiceNote(dbType: DbType): string {
-  switch (dbType) {
-    case "mysql":
-      return "GitHub service options are Docker options, not server arguments.";
-    case "postgres":
-      return "GitHub service options are Docker options, not postgres server arguments.";
-    case "mongodb":
-      return "GitHub service options are Docker options, not mongod arguments.";
+  if (dbType === "postgres") {
+    return "GitHub service options are Docker options, not postgres server arguments.";
   }
+  if (dbType === "mongodb") {
+    return "GitHub service options are Docker options, not mongod arguments.";
+  }
+  return "GitHub service options are Docker options, not server arguments.";
 }
 
 function postgresTmpfsPath(image: string, env?: Record<string, unknown>): string | undefined {
@@ -172,6 +240,34 @@ function detectDbType(image: string): DbType | undefined {
   ) {
     return "mongodb";
   }
+  if (
+    n === "clickhouse" ||
+    n.startsWith("clickhouse:") ||
+    n.startsWith("clickhouse/clickhouse-server")
+  ) {
+    return "clickhouse";
+  }
+  if (n === "cockroachdb/cockroach" || n.startsWith("cockroachdb/cockroach:")) {
+    return "cockroachdb";
+  }
+  if (
+    n === "minio" ||
+    n.startsWith("minio:") ||
+    n.startsWith("minio/minio") ||
+    n.startsWith("bitnami/minio")
+  ) {
+    return "minio";
+  }
+  if (
+    n.startsWith("apache/kafka") ||
+    n.startsWith("bitnami/kafka") ||
+    n.startsWith("confluentinc/cp-kafka")
+  ) {
+    return "kafka";
+  }
+  if (n === "rabbitmq" || n.startsWith("rabbitmq:") || n.startsWith("bitnami/rabbitmq")) {
+    return "rabbitmq";
+  }
   // Images from other registries or organisations often keep the upstream name.
   const basename = n.split("/").at(-1)?.split(":")[0];
   if (basename === "postgres" || basename === "postgresql") {
@@ -182,6 +278,21 @@ function detectDbType(image: string): DbType | undefined {
   }
   if (basename === "mongo" || basename === "mongodb") {
     return "mongodb";
+  }
+  if (basename === "clickhouse" || basename === "clickhouse-server") {
+    return "clickhouse";
+  }
+  if (basename === "cockroach") {
+    return "cockroachdb";
+  }
+  if (basename === "minio") {
+    return "minio";
+  }
+  if (basename === "kafka") {
+    return "kafka";
+  }
+  if (basename === "rabbitmq") {
+    return "rabbitmq";
   }
   return undefined;
 }
@@ -233,6 +344,19 @@ function postgresHasConfig(text: string, env?: Record<string, unknown>): boolean
   return false;
 }
 
+function textHasFlushConfig(dbType: DbType, text: string): boolean {
+  if (dbType === "mysql") {
+    return mysqlHasConfig(text);
+  }
+  if (dbType === "postgres") {
+    return postgresHasConfig(text);
+  }
+  if (dbType === "cockroachdb") {
+    return /--store[= ]type=mem\b/.test(text);
+  }
+  return false;
+}
+
 function serviceIsOptimized(
   dbType: DbType,
   options: string,
@@ -241,14 +365,10 @@ function serviceIsOptimized(
   if (hasTmpfs(options)) {
     return true;
   }
-  if (dbType === "mysql" && mysqlHasConfig(options)) {
-    return true;
+  if (dbType === "postgres") {
+    return postgresHasConfig(options, env);
   }
-  if (dbType === "postgres" && postgresHasConfig(options, env)) {
-    return true;
-  }
-  // MongoDB has no supported server flag to disable journaling; tmpfs is the lever.
-  return false;
+  return textHasFlushConfig(dbType, options);
 }
 
 interface ComposeInvocation {
@@ -558,13 +678,7 @@ function composeServiceIsOptimized(dbType: DbType, state: ComposeServiceState): 
   if (state.tmpfs) {
     return true;
   }
-  if (dbType === "mysql") {
-    return mysqlHasConfig(state.command);
-  }
-  if (dbType === "postgres") {
-    return postgresHasConfig(state.command);
-  }
-  return false;
+  return textHasFlushConfig(dbType, state.command);
 }
 
 function startedComposeServices(
@@ -670,12 +784,7 @@ function checkDockerRunSteps(workflow: WorkflowDocument, meta: RuleMeta, job: Wo
       if (!type) {
         return false;
       }
-      const serverNames =
-        type === "postgres"
-          ? ["postgres"]
-          : type === "mongodb"
-            ? ["mongod"]
-            : ["mysqld", "mariadbd"];
+      const serverNames = SERVER_NAMES[type];
       const entrypoint = command.options.get("--entrypoint");
       if (entrypoint !== undefined && !serverNames.includes(entrypoint.split("/").at(-1) ?? "")) {
         return false;
@@ -690,14 +799,7 @@ function checkDockerRunSteps(workflow: WorkflowDocument, meta: RuleMeta, job: Wo
       }
       const redirect = command.arguments.findIndex((arg) => arg === ">" || arg === "<");
       const serverArgs = command.arguments.slice(0, redirect < 0 ? undefined : redirect).join(" ");
-      if (type === "mysql") {
-        return !mysqlHasConfig(serverArgs);
-      }
-      if (type === "postgres") {
-        return !postgresHasConfig(serverArgs);
-      }
-      // MongoDB 6.1+ always journals; only tmpfs reduces its write cost.
-      return true;
+      return !textHasFlushConfig(type, serverArgs);
     });
     if (!run) {
       continue;
