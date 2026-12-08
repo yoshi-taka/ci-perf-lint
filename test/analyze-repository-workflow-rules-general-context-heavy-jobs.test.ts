@@ -402,6 +402,10 @@ describe("analyzeRepository workflow and execution rules: heavy jobs and release
     expect(composeDb).toBeDefined();
     expect(composeDb?.message).toContain('"db"');
     expect(composeDb?.suggestion).toContain("compose.yml");
+
+    const mariadbService = findings.find((f) => f.message.includes("mariadb_service"));
+    expect(mariadbService).toBeDefined();
+    expect(mariadbService?.suggestion).toContain("--tmpfs /var/lib/mysql");
   });
 
   test("does not warn when MySQL/PostgreSQL services have tmpfs or DB config", async () => {

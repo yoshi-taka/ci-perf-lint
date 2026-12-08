@@ -6,7 +6,7 @@ Database service containers and ad-hoc `docker run` commands in CI write to disk
 
 Optimise by either:
 
-1. **Using `--tmpfs`** to mount the database data directory as an in-memory filesystem.
+1. **Using `--tmpfs` or `--mount type=tmpfs`** to mount the database data directory as an in-memory filesystem.
 2. **Configuring the database to reduce disk I/O** (disk flushes are a major source of I/O overhead on CI runners):
    - **MySQL**: Set `innodb_flush_log_at_trx_commit=2`.
    - **PostgreSQL**: Set `fsync=off` in `postgresql.conf` or the server command line, not client `PGOPTIONS`.
@@ -14,7 +14,7 @@ Optimise by either:
 MongoDB offers no supported server flag for this: since 6.1 it always enables journaling and removed `--nojournal` and `storage.journal.enabled`. Use `--tmpfs` at the data directory (`/data/db` by default, or the `--dbpath` value) instead. Bitnami images use `/bitnami/mongodb` (`/bitnami/mysql` and `/bitnami/postgresql` for the other databases), so the advice follows the image rather than the upstream default. The in-memory storage engine exists only in MongoDB Enterprise, so it is not a general recommendation.
 
 Use these options only for disposable, reproducible test data. Check memory limits and retain normal durability settings for durability/recovery tests. A tmpfs mount counts toward the container memory limit, so a large mount can trigger OOM kills.
-For the official PostgreSQL image, mount `/var/lib/postgresql/data` through version 17 and `/var/lib/postgresql` for version 18 and later. An explicit `PGDATA` overrides this advice; verify the actual directory for custom images or unpinned tags.
+For the official PostgreSQL image, mount `/var/lib/postgresql/data` through version 17 and `/var/lib/postgresql` for version 18 and later. An explicit `PGDATA` overrides this advice; verify the actual directory for custom images or unpinned tags. The same version split is applied to derivatives whose tag names the PostgreSQL major version (`pg17`, `pg18`).
 
 ## Scope
 
@@ -24,9 +24,9 @@ This rule checks three patterns:
 - **Direct `docker run`**: Steps that call `docker run` with one of those images.
 - **`docker compose`**: Steps that call `docker compose up/start/run`. The referenced files are resolved from `-f`/`--file`, then job or workflow `env.COMPOSE_FILE`, then the default `compose.yml`, `compose.yaml`, `docker-compose.yml`, `docker-compose.yaml` in the step's working directory. Each database service is checked for `tmpfs`, `volumes: type: tmpfs`, or a flush-reducing `command`.
 
-Compose falls back to the older medium-confidence hint when the file is missing, an absolute path is used, the YAML has errors, `include` is present, a service uses `extends`, or a started service's image contains a variable. Step-level `COMPOSE_FILE` is not read. When several files are given, services and their settings are merged; later files override `image`. A mounted `postgresql.conf` or `my.cnf` is not inspected. Only services the invocation starts are checked: explicit `up`/`start`/`run` targets plus their `depends_on` chain, unless `--no-deps` is given; `profiles` services need `--profile`.
+Compose falls back to the older medium-confidence hint when the file is missing, an absolute path is used, the YAML has errors, `include` is present, a service uses `extends`, or a started service's image contains a variable. Step-level `COMPOSE_FILE` is not read; job and workflow `env.COMPOSE_FILE` are. A `cd` or `pushd` in the step script is tried as the working directory before the step's configured directory. When several files are given, services and their settings are merged; later files override `image`. A mounted `postgresql.conf` or `my.cnf` is not inspected. Only services the invocation starts are checked: explicit `up`/`start`/`run` targets plus their `depends_on` chain, unless `--no-deps` is given; `profiles` services need `--profile`.
 
-MongoDB images recognised: `mongo`, `bitnami/mongodb`, `mongodb/mongodb-community-server`, and `mongodb/mongodb-enterprise-server`. Client and tool images are not matched.
+MongoDB images recognised: `mongo`, `bitnami/mongodb`, `mongodb/mongodb-community-server`, and `mongodb/mongodb-enterprise-server`. MySQL-family images include `mysql`, `mariadb`, `percona`, `percona/percona-server`, and their Bitnami variants. PostgreSQL-family images include `postgres`, `postgis`, `bitnami/postgresql`, `timescale/timescaledb`, `pgvector/pgvector`, and `supabase/postgres`. Images from other registries are recognised when the final path segment is exactly `postgres`, `postgresql`, `mysql`, `mariadb`, `mongo`, or `mongodb` (for example `ghcr.io/org/postgres`). Client and tool images are not matched.
 
 ## Examples
 

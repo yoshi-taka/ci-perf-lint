@@ -281,3 +281,69 @@ test("compose false negative: tmpfs on another service does not exempt the datab
   });
   expect(composeFinding(report)).toHaveLength(1);
 });
+
+for (const [image, expected] of [
+  ["mariadb:11", "--tmpfs /var/lib/mysql"],
+  ["bitnami/mariadb:11", "--tmpfs /bitnami/mariadb"],
+  ["timescale/timescaledb:latest-pg17", "--tmpfs /var/lib/postgresql/data"],
+  ["pgvector/pgvector:pg18", "--tmpfs /var/lib/postgresql"],
+  ["pgvector/pgvector:pg17", "--tmpfs /var/lib/postgresql/data"],
+  ["supabase/postgres:15.8", "--tmpfs /var/lib/postgresql/data"],
+] as const) {
+  test(`RDB family service advice: ${image}`, async () => {
+    const report = await reportFor(
+      "      - run: echo tests",
+      {},
+      `    services:\n      db:\n        image: ${image}\n`,
+    );
+    const finding = report.findings.find((candidate) => candidate.ruleId === "db-io-reduce");
+    expect(finding).toBeDefined();
+    expect(finding?.suggestion).toContain(expected);
+  });
+}
+
+test("compose resolves a cd directory in the step script", async () => {
+  const report = await reportFor(
+    "      - run: |\n          cd docker\n          docker compose up -d",
+    { "docker/docker-compose.yml": "services:\n  db:\n    image: postgres:17\n" },
+  );
+  const findings = composeFinding(report);
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.suggestion).toContain("docker/docker-compose.yml");
+});
+
+test("compose prefers the cd directory over an unrelated root file", async () => {
+  const report = await reportFor(
+    "      - run: |\n          cd docker\n          docker compose up -d",
+    {
+      "docker/docker-compose.yml":
+        "services:\n  db:\n    image: postgres:17\n    tmpfs:\n      - /var/lib/postgresql/data\n",
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n",
+    },
+  );
+  expect(composeFinding(report)).toHaveLength(0);
+});
+
+test("compose findings are deduplicated within a step", async () => {
+  const report = await reportFor(
+    "      - run: |\n          docker compose up -d db\n          docker compose up -d db",
+    { "compose.yml": "services:\n  db:\n    image: postgres:17\n" },
+  );
+  expect(composeFinding(report)).toHaveLength(1);
+});
+
+test("compose detects database images from other registries", async () => {
+  const report = await reportFor("      - run: docker compose up -d", {
+    "compose.yml": "services:\n  db:\n    image: ghcr.io/immich-app/postgres:14\n",
+  });
+  expect(composeFinding(report)).toHaveLength(1);
+});
+
+test("service options with --mount type=tmpfs count as optimized", async () => {
+  const report = await reportFor(
+    "      - run: echo tests",
+    {},
+    "    services:\n      pgsql:\n        image: postgres:15\n        options: --mount type=tmpfs,destination=/var/lib/postgresql/data\n",
+  );
+  expect(composeFinding(report)).toHaveLength(0);
+});

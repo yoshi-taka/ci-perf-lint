@@ -80,3 +80,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: docker compose up -d
+
+  mariadb_service_tmpfs:
+    services:
+      mariadb:
+        image: mariadb:11
+        options: --tmpfs /var/lib/mysql
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm test

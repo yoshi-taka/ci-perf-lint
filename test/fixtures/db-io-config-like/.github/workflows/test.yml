@@ -65,3 +65,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: docker compose up -d
+
+  mariadb_service:
+    services:
+      mariadb:
+        image: mariadb:11
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm test

@@ -24,9 +24,10 @@ const DB_INFO: Record<DbType, { name: string; dataDir: string }> = {
 };
 
 // Bitnami images keep their data under /bitnami instead of the upstream defaults.
-const BITNAMI_DATA_DIR: Record<DbType, string> = {
+const BITNAMI_DATA_DIR: Record<string, string> = {
   mysql: "/bitnami/mysql",
-  postgres: "/bitnami/postgresql",
+  mariadb: "/bitnami/mariadb",
+  postgresql: "/bitnami/postgresql",
   mongodb: "/bitnami/mongodb",
 };
 
@@ -37,12 +38,22 @@ function normalizedImageName(image: string): string {
     .split("@", 1)[0]!;
 }
 
-function isBitnamiImage(image: string): boolean {
-  return /^bitnami\/(?:mysql|postgresql|mongodb)(?:[:/]|$)/.test(normalizedImageName(image));
+function bitnamiDataDir(image: string): string | undefined {
+  const match = /^bitnami\/(mysql|mariadb|postgresql|mongodb)(?:[:/]|$)/.exec(
+    normalizedImageName(image),
+  );
+  return match ? BITNAMI_DATA_DIR[match[1]!] : undefined;
 }
 
 function defaultDataDir(dbType: DbType, image: string): string {
-  return isBitnamiImage(image) ? BITNAMI_DATA_DIR[dbType] : DB_INFO[dbType].dataDir;
+  return bitnamiDataDir(image) ?? DB_INFO[dbType].dataDir;
+}
+
+// PostgreSQL 18 moved the official data directory one level up; derivatives follow it.
+function postgresMajorVersion(image: string): number | undefined {
+  const tag = normalizedImageName(image).split(":").slice(1).join(":");
+  const version = /\bpg(\d{2})\b/i.exec(tag)?.[1] ?? /^(\d{2})(?:\.|-|$)/.exec(tag)?.[1];
+  return version ? Number(version) : undefined;
 }
 
 function configAdvice(dbType: DbType): string {
@@ -97,12 +108,13 @@ function postgresTmpfsPath(image: string, env?: Record<string, unknown>): string
   if (pgdata !== undefined) {
     return undefined;
   }
-  if (isBitnamiImage(image)) {
-    return BITNAMI_DATA_DIR.postgres;
+  const bitnami = bitnamiDataDir(image);
+  if (bitnami) {
+    return bitnami;
   }
-  const major = /^(?:docker\.io\/)?(?:library\/)?postgres:(\d+)(?:[.-]|$)/i.exec(image)?.[1];
+  const major = postgresMajorVersion(image);
   if (major) {
-    return Number(major) >= 18 ? "/var/lib/postgresql" : "/var/lib/postgresql/data";
+    return major >= 18 ? "/var/lib/postgresql" : "/var/lib/postgresql/data";
   }
   return undefined;
 }
@@ -127,7 +139,14 @@ function detectDbType(image: string): DbType | undefined {
     n === "mysql" ||
     n.startsWith("mysql:") ||
     n.startsWith("mysql/") ||
-    n.startsWith("bitnami/mysql")
+    n.startsWith("bitnami/mysql") ||
+    n === "mariadb" ||
+    n.startsWith("mariadb:") ||
+    n.startsWith("bitnami/mariadb") ||
+    n === "percona" ||
+    n.startsWith("percona:") ||
+    n === "percona/percona-server" ||
+    n.startsWith("percona/percona-server:")
   ) {
     return "mysql";
   }
@@ -136,7 +155,11 @@ function detectDbType(image: string): DbType | undefined {
     n.startsWith("postgres:") ||
     n.startsWith("postgres/") ||
     n.startsWith("bitnami/postgresql") ||
-    n.startsWith("postgis/")
+    n.startsWith("postgis/") ||
+    n.startsWith("timescale/timescaledb") ||
+    n.startsWith("pgvector/pgvector") ||
+    n === "supabase/postgres" ||
+    n.startsWith("supabase/postgres:")
   ) {
     return "postgres";
   }
@@ -147,6 +170,17 @@ function detectDbType(image: string): DbType | undefined {
     n.startsWith("mongodb/mongodb-community-server") ||
     n.startsWith("mongodb/mongodb-enterprise-server")
   ) {
+    return "mongodb";
+  }
+  // Images from other registries or organisations often keep the upstream name.
+  const basename = n.split("/").at(-1)?.split(":")[0];
+  if (basename === "postgres" || basename === "postgresql") {
+    return "postgres";
+  }
+  if (basename === "mysql" || basename === "mariadb") {
+    return "mysql";
+  }
+  if (basename === "mongo" || basename === "mongodb") {
     return "mongodb";
   }
   return undefined;
@@ -169,7 +203,15 @@ function mongodbTmpfsAdvice(serverArgs: string, image: string): string {
 }
 
 function hasTmpfs(text: string): boolean {
-  return text.includes("--tmpfs");
+  return text.includes("--tmpfs") || /--mount(?:=|\s+)type=tmpfs\b/.test(text);
+}
+
+function runHasTmpfs(options: Map<string, string>): boolean {
+  if (options.has("--tmpfs")) {
+    return true;
+  }
+  const mount = options.get("--mount");
+  return mount !== undefined && /(?:^|,)type=tmpfs(?:,|$)/.test(mount);
 }
 
 function mysqlHasConfig(text: string): boolean {
@@ -359,12 +401,24 @@ function stepWorkingDirectory(job: WorkflowJob, step: WorkflowStep): string {
   return "";
 }
 
-function composeFileCandidates(
+function composeBaseDirectories(job: WorkflowJob, step: WorkflowStep): string[] {
+  const base = stepWorkingDirectory(job, step);
+  const changed: string[] = [];
+  for (const match of (step.run ?? "").matchAll(
+    /(?:^|[\n;&|(]\s*)(?:cd|pushd)\s+["']?([^\s;&|"']+)/g,
+  )) {
+    changed.unshift(path.posix.join(base, match[1]!));
+  }
+  // A `cd` before the invocation usually sets its working directory.
+  return [...new Set([...changed, base])];
+}
+
+function composeFileGroups(
   workflow: WorkflowDocument,
   job: WorkflowJob,
   step: WorkflowStep,
   invocation: ComposeInvocation,
-): string[] | undefined {
+): string[][] | undefined {
   const configured =
     invocation.files.length > 0
       ? invocation.files
@@ -379,15 +433,16 @@ function composeFileCandidates(
   if (names.some((name) => path.isAbsolute(name))) {
     return undefined;
   }
-  const base = stepWorkingDirectory(job, step);
-  const resolved = [
-    ...new Set(names.map((name) => path.posix.normalize(path.posix.join(base, name)))),
-  ];
-  // Paths that escape the repository are outside the scan context.
-  if (resolved.some((name) => name === ".." || name.startsWith("../"))) {
-    return undefined;
-  }
-  return resolved.slice(0, MAX_COMPOSE_FILES);
+  const groups = composeBaseDirectories(job, step).map((base) => {
+    const resolved = [
+      ...new Set(names.map((name) => path.posix.normalize(path.posix.join(base, name)))),
+    ];
+    // Paths that escape the repository are outside the scan context.
+    return resolved
+      .filter((name) => name !== ".." && !name.startsWith("../"))
+      .slice(0, MAX_COMPOSE_FILES);
+  });
+  return groups.filter((group) => group.length > 0);
 }
 
 async function readComposeFile(
@@ -630,7 +685,7 @@ function checkDockerRunSteps(workflow: WorkflowDocument, meta: RuleMeta, job: Wo
       if (first && !first.startsWith("-") && ![...serverNames, ">", "<"].includes(first)) {
         return false;
       }
-      if (command.options.has("--tmpfs")) {
+      if (runHasTmpfs(command.options)) {
         return false;
       }
       const redirect = command.arguments.findIndex((arg) => arg === ">" || arg === "<");
@@ -682,13 +737,20 @@ async function checkDockerComposeSteps(
   const findings: Diagnostic[] = [];
 
   for (const step of job.steps) {
+    const emitted = new Set<string>();
     for (const invocation of parseComposeInvocations(step)) {
       if (invocation.args.some((arg) => arg === "--tmpfs" || arg.startsWith("--tmpfs="))) {
         continue;
       }
 
-      const candidates = composeFileCandidates(workflow, job, step, invocation);
-      const services = candidates ? await inspectComposeServices(candidates, context) : undefined;
+      const groups = composeFileGroups(workflow, job, step, invocation);
+      let services: Map<string, ComposeServiceState> | undefined;
+      for (const group of groups ?? []) {
+        services = await inspectComposeServices(group, context);
+        if (services) {
+          break;
+        }
+      }
       const profileActive = invocation.args.some(
         (arg) => arg === "--profile" || arg.startsWith("--profile="),
       );
@@ -714,6 +776,11 @@ async function checkDockerComposeSteps(
           if (composeServiceIsOptimized(dbType, state)) {
             continue;
           }
+          const key = `${state.file}\u0000${name}`;
+          if (emitted.has(key)) {
+            continue;
+          }
+          emitted.add(key);
           const info = DB_INFO[dbType];
           const advice = composeTmpfsAdvice(dbType, state.image!, state.command);
           findings.push(
@@ -744,6 +811,10 @@ async function checkDockerComposeSteps(
       if (!composeHasDbHint(step, invocation)) {
         continue;
       }
+      if (emitted.has("hint")) {
+        continue;
+      }
+      emitted.add("hint");
 
       findings.push(
         buildDiagnostic(workflow, meta, step.runNode ?? step.node, {
