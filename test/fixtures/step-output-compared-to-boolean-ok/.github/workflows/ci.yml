@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: filter
+        run: echo 'changed=true' >> "$GITHUB_OUTPUT"
+      - name: Run tests
+        if: steps.filter.outputs.changed == 'true'
+        run: npm test
+      - id: metadata
+        run: echo '{"changed":true}' >> "$GITHUB_OUTPUT"
+      - name: Run parsed check
+        if: fromJSON(steps.metadata.outputs.changed) == true
+        run: npm run check
+      - name: Draft check
+        if: github.event.pull_request.draft == true
+        run: echo draft

@@ -33,7 +33,8 @@
     "verify:cache-key": "bun cache-key-missing-runner-os.ts",
     "verify:prek": "bun prefer-prek-over-pre-commit.ts",
     "verify:node-modules-cache": "bun node-modules-cache.ts",
-    "verify:cache-key-per-run": "bun cache-key-per-run.ts"
+    "verify:cache-key-per-run": "bun cache-key-per-run.ts",
+    "verify:condition-comparisons": "bun ci-condition-comparisons.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

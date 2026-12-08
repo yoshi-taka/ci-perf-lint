@@ -38,6 +38,7 @@ Current rule registry:
 - `blacksmith-sticky-disk-cache-overlap`
 - `buildkite-docker-compose-run-without-prebuild`
 - `bundler-external-subpath-leak`
+- `cache-hit-compared-to-false`
 - `cache-key-missing-runner-os`
 - `cache-key-per-run-value`
 - `cache-terraform-providers`
@@ -326,6 +327,7 @@ Current rule registry:
 - `scheduled-heavy-workflow-without-throttling`
 - `setup-node-cache-dependency-path-unset`
 - `skip-checkout-on-annotation-steps`
+- `step-output-compared-to-boolean`
 - `tailwind-content-config`
 - `terraform-github-app-auth`
 - `terraform-github-parallel-requests`

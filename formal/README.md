@@ -144,6 +144,16 @@ have witnesses. Two broken-model controls and all 8 Boolean inputs are compared
 with `perRunCacheKeySeverity`. Path matching and key parsing are outside the
 model and covered by ordinary tests.
 
+### CI condition literals (local, optional)
+
+`bun run --cwd formal verify:condition-comparisons` runs
+`formal/ci-condition-comparisons.ts` with Z3. It models one literal kind per
+comparison and checks that the cache-hit rule flags exactly the impossible
+false values, the output rule flags exactly Boolean literals, quoted true is
+never flagged, both rules have witnesses, and two broken-model controls are
+detected. All 5 literal kinds are compared with the TypeScript classifiers.
+Regex parsing and workflow structure are outside the model.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

@@ -26,6 +26,7 @@ import { buildkiteDockerComposeRunWithoutPrebuildRule } from "./buildkite-docker
 import { blacksmithDockerBuilderMissingRule } from "./blacksmith-docker-builder-missing.ts";
 import { blacksmithDockerCacheExportRule } from "./blacksmith-docker-cache-export.ts";
 import { blacksmithStickyDiskCacheOverlapRule } from "./blacksmith-sticky-disk-cache-overlap.ts";
+import { cacheHitComparedToFalseRule } from "./cache-hit-compared-to-false.ts";
 import { cacheKeyMissingRunnerOsRule } from "./cache-key-missing-runner-os.ts";
 import { cacheKeyPerRunValueRule } from "./cache-key-per-run-value.ts";
 import { cacheTerraformProvidersRule } from "./cache-terraform-providers.ts";
@@ -186,6 +187,7 @@ import { repeatedInstallInSameJobRule } from "./repeated-install-in-same-job.ts"
 import { repeatedLintInSameWorkflowRule } from "./repeated-lint-in-same-workflow.ts";
 import { scheduledHeavyWorkflowWithoutThrottlingRule } from "./scheduled-heavy-workflow-without-throttling.ts";
 import { skipCheckoutOnAnnotationStepsRule } from "./skip-checkout-on-annotation-steps.ts";
+import { stepOutputComparedToBooleanRule } from "./step-output-compared-to-boolean.ts";
 import { ungatedHeavyJobRule } from "./ungated-heavy-job.ts";
 import { ungatedPrCacheSaveRule } from "./ungated-pr-cache-save.ts";
 import { ungatedPrDockerGhaExportRule } from "./ungated-pr-docker-gha-export.ts";
@@ -217,6 +219,7 @@ export const allRules = [
   blacksmithDockerCacheExportRule,
   blacksmithStickyDiskCacheOverlapRule,
   buildkiteDockerComposeRunWithoutPrebuildRule,
+  cacheHitComparedToFalseRule,
   cacheKeyMissingRunnerOsRule,
   cacheKeyPerRunValueRule,
   cacheTerraformProvidersRule,
@@ -370,6 +373,7 @@ export const allRules = [
   repeatedBuildInSameWorkflowRule,
   scheduledHeavyWorkflowWithoutThrottlingRule,
   skipCheckoutOnAnnotationStepsRule,
+  stepOutputComparedToBooleanRule,
   duplicateCheckoutInSameWorkflowRule,
   duplicateInstallOrLintRule,
   elixirOtpVersionPerformanceRule,

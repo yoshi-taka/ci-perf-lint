@@ -5,6 +5,8 @@ const fixturesDir = path.resolve(import.meta.dir, "fixtures");
 const fixtureNames = {
   blacksmithCacheOverlapLike: "blacksmith-cache-overlap-like",
   blacksmithCacheOverlapOk: "blacksmith-cache-overlap-ok",
+  cacheHitComparedToFalseLike: "cache-hit-compared-to-false-like",
+  cacheHitComparedToFalseOk: "cache-hit-compared-to-false-ok",
   cacheKeyMissingRunnerOsLike: "cache-key-missing-runner-os-like",
   cacheKeyMissingRunnerOsOk: "cache-key-missing-runner-os-ok",
   cacheKeyPerRunValueLike: "cache-key-per-run-value-like",
@@ -412,6 +414,8 @@ const fixtureNames = {
   sparseCheckoutOk: "sparse-checkout-ok",
   sparseCheckoutOpaqueScriptWithLocalAction: "sparse-checkout-opaque-script-with-local-action",
   sparseCheckoutPreflightFalsePositive: "sparse-checkout-preflight-false-positive",
+  stepOutputComparedToBooleanLike: "step-output-compared-to-boolean-like",
+  stepOutputComparedToBooleanOk: "step-output-compared-to-boolean-ok",
   stepTimeoutOnlyLike: "step-timeout-only-like",
   storybook10MinorLike: "storybook-10-minor-like",
   storybook10MinorOk: "storybook-10-minor-ok",

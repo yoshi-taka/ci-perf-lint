@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        id: java
+        with:
+          distribution: temurin
+          java-version: "8"
+          cache: sbt
+      - name: Update dependencies
+        if: steps.java.outputs.cache-hit != 'true'
+        run: sbt +update
+      - name: Reuse cache
+        if: steps.java.outputs.cache-hit == 'true'
+        run: echo "cache reused"

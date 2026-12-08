@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        type: boolean
+        default: false
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: filter
+        run: echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Run tests
+        if: steps.filter.outputs.changed == true
+        run: npm test
+      - name: Run full suite
+        if: inputs.full == true
+        run: npm run test:full
