@@ -29,7 +29,8 @@
     "verify:rust-test-projects": "bun rust-test-projects.ts",
     "verify:cargo-workspaces": "bun cargo-workspaces.ts",
     "verify:avrea-rules": "bun avrea-rules.ts",
-    "verify:runner-provider-rule": "bun runner-provider-rule.ts"
+    "verify:runner-provider-rule": "bun runner-provider-rule.ts",
+    "verify:cache-key": "bun cache-key-missing-runner-os.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

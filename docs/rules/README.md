@@ -38,6 +38,7 @@ Current rule registry:
 - `blacksmith-sticky-disk-cache-overlap`
 - `buildkite-docker-compose-run-without-prebuild`
 - `bundler-external-subpath-leak`
+- `cache-key-missing-runner-os`
 - `cache-terraform-providers`
 - `cargo-build-before-test`
 - `cdk-asset-waste-files`

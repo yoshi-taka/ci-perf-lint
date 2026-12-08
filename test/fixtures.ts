@@ -5,6 +5,8 @@ const fixturesDir = path.resolve(import.meta.dir, "fixtures");
 const fixtureNames = {
   blacksmithCacheOverlapLike: "blacksmith-cache-overlap-like",
   blacksmithCacheOverlapOk: "blacksmith-cache-overlap-ok",
+  cacheKeyMissingRunnerOsLike: "cache-key-missing-runner-os-like",
+  cacheKeyMissingRunnerOsOk: "cache-key-missing-runner-os-ok",
   agenticWorkflowLike: "agentic-workflow-like",
   avreaCiLike: "avrea-ci-like",
   alpineCiLike: "alpine-ci-like",

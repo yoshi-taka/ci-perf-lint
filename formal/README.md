@@ -104,6 +104,17 @@ source-audit models. This is bounded model evidence plus differential tests, not
 a proof of TypeScript or YAML-parser equivalence. See
 `docs/internal/formal-verification-workspace-orb-docker-2026-11-27.md`.
 
+### Cache-key OS decision (local, optional)
+
+`bun run --cwd formal verify:cache-key` runs
+`formal/cache-key-missing-runner-os.ts` with Z3. It checks the Boolean decision
+contract of `shouldFlagCacheKey` (accept only multi-OS, cache-enabled, ungated,
+non-OS-discriminating keys; abstain on unresolved step-output keys), includes a
+positive witness and two broken-model controls, and compares all 96 Boolean x
+resolution inputs with the TypeScript function. This is a post-parse Boolean
+model: matrix expansion, condition evaluation, YAML parsing and key parsing are
+outside it and are covered by ordinary tests instead.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of
