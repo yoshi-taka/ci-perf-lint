@@ -158,6 +158,15 @@ negated. It includes a broken control that ignores those exceptions and compares
 16 Boolean inputs with the TypeScript function. Regex parsing and workflow
 structure are outside the model.
 
+### Matrix artifact name collision (local, optional)
+
+`bun run --cwd formal verify:matrix-artifact-name` runs
+`formal/matrix-artifact-name.ts` with Z3. It checks that every accepted upload
+is a multi-leg matrix upload with a static name and no matrix gate, includes a
+positive witness and two broken-model controls, and compares all 32 Boolean
+inputs with `shouldFlagMatrixArtifactName`. Matrix expansion, condition
+evaluation and name parsing are outside the model.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

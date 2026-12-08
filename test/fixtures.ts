@@ -317,6 +317,8 @@ const fixtureNames = {
   nextjs14MinorOk: "nextjs-14-minor-ok",
   nextjs16MinorLike: "nextjs-16-minor-like",
   nextjs16MinorOk: "nextjs-16-minor-ok",
+  matrixArtifactNameCollisionLike: "matrix-artifact-name-collision-like",
+  matrixArtifactNameCollisionOk: "matrix-artifact-name-collision-ok",
   nodeModulesCacheWithNpmCiLike: "node-modules-cache-with-npm-ci-like",
   nodeModulesCacheWithNpmCiOk: "node-modules-cache-with-npm-ci-ok",
   npmCiOk: "npm-ci-ok",

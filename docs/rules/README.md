@@ -139,6 +139,7 @@ Current rule registry:
 - `jvm-cds-opportunity-for-repeated-startup`
 - `jvm-production-image-uses-jdk-runtime`
 - `large-jest-snapshot`
+- `matrix-artifact-name-collision`
 - `matrix-test-job-without-test-sharding`
 - `maven-parallel-not-enabled`
 - `missing-angular-cli-cache`
