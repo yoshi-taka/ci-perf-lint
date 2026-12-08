@@ -100,6 +100,7 @@ export const RULE_REGISTRY = {
   "namespace-redundant-qemu-setup": { kind: "workflow" },
   "namespace-unbalanced-runner-shape": { kind: "workflow" },
   "native-dependency-may-fall-back-to-source-build": { kind: "workflow" },
+  "node-modules-cache-with-npm-ci": { kind: "workflow" },
   "npm-audit-in-ci": { kind: "workflow" },
   "push-and-pull-request-double-run": { kind: "workflow" },
   "nox-without-uv-backend": { kind: "workflow" },

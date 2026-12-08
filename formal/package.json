@@ -31,7 +31,8 @@
     "verify:avrea-rules": "bun avrea-rules.ts",
     "verify:runner-provider-rule": "bun runner-provider-rule.ts",
     "verify:cache-key": "bun cache-key-missing-runner-os.ts",
-    "verify:prek": "bun prefer-prek-over-pre-commit.ts"
+    "verify:prek": "bun prefer-prek-over-pre-commit.ts",
+    "verify:node-modules-cache": "bun node-modules-cache.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

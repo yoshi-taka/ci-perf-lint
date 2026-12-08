@@ -125,6 +125,15 @@ inputs with `shouldPreferPrek`. This is a post-parse Boolean model: command
 parsing, workflow structure and prek compatibility are outside it and are
 covered by ordinary tests instead.
 
+### node_modules cache with npm ci (local, optional)
+
+`bun run --cwd formal verify:node-modules-cache` runs
+`formal/node-modules-cache.ts` with Z3. It checks that the per-job decision
+requires a node_modules restore and an npm ci run, excludes guarded installs,
+includes a positive witness and two broken-model controls, and compares all 8
+Boolean inputs with `shouldFlagNodeModulesCache`. Command parsing and step
+ordering are outside the model and covered by ordinary tests.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

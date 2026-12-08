@@ -168,6 +168,7 @@ Current rule registry:
 - `namespace-redundant-setup-cache`
 - `namespace-unbalanced-runner-shape`
 - `native-dependency-may-fall-back-to-source-build`
+- `node-modules-cache-with-npm-ci`
 - `nox-without-uv-backend`
 - `npm-audit-in-ci`
 - `npm-ci-over-npm-install`
