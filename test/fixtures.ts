@@ -7,6 +7,8 @@ const fixtureNames = {
   blacksmithCacheOverlapOk: "blacksmith-cache-overlap-ok",
   cacheKeyMissingRunnerOsLike: "cache-key-missing-runner-os-like",
   cacheKeyMissingRunnerOsOk: "cache-key-missing-runner-os-ok",
+  cacheKeyPerRunValueLike: "cache-key-per-run-value-like",
+  cacheKeyPerRunValueOk: "cache-key-per-run-value-ok",
   agenticWorkflowLike: "agentic-workflow-like",
   avreaCiLike: "avrea-ci-like",
   alpineCiLike: "alpine-ci-like",

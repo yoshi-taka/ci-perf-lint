@@ -31,6 +31,7 @@ export const RULE_REGISTRY = {
   "blacksmith-sticky-disk-cache-overlap": { kind: "workflow" },
   "buildkite-docker-compose-run-without-prebuild": { kind: "workflow" },
   "cache-key-missing-runner-os": { kind: "workflow" },
+  "cache-key-per-run-value": { kind: "workflow" },
   "cache-terraform-providers": { kind: "workflow" },
   "cargo-build-before-test": { kind: "workflow" },
   "circleci-checkout-uses-full-clone": { kind: "workflow" },

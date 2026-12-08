@@ -134,6 +134,16 @@ includes a positive witness and two broken-model controls, and compares all 8
 Boolean inputs with `shouldFlagNodeModulesCache`. Command parsing and step
 ordering are outside the model and covered by ordinary tests.
 
+### Per-run cache key severity (local, optional)
+
+`bun run --cwd formal verify:cache-key-per-run` runs
+`formal/cache-key-per-run.ts` with Z3. It checks that warnings require a
+dependency cache, a per-run key and no restore-keys; that findings require the
+first two; that a fallback finding is never a warning; and that both severities
+have witnesses. Two broken-model controls and all 8 Boolean inputs are compared
+with `perRunCacheKeySeverity`. Path matching and key parsing are outside the
+model and covered by ordinary tests.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

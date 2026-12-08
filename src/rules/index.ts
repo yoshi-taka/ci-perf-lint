@@ -27,6 +27,7 @@ import { blacksmithDockerBuilderMissingRule } from "./blacksmith-docker-builder-
 import { blacksmithDockerCacheExportRule } from "./blacksmith-docker-cache-export.ts";
 import { blacksmithStickyDiskCacheOverlapRule } from "./blacksmith-sticky-disk-cache-overlap.ts";
 import { cacheKeyMissingRunnerOsRule } from "./cache-key-missing-runner-os.ts";
+import { cacheKeyPerRunValueRule } from "./cache-key-per-run-value.ts";
 import { cacheTerraformProvidersRule } from "./cache-terraform-providers.ts";
 import { cargoBuildBeforeTestRule } from "./cargo-build-before-test.ts";
 import { circleciCheckoutUsesFullCloneRule } from "./circleci-checkout-uses-full-clone.ts";
@@ -217,6 +218,7 @@ export const allRules = [
   blacksmithStickyDiskCacheOverlapRule,
   buildkiteDockerComposeRunWithoutPrebuildRule,
   cacheKeyMissingRunnerOsRule,
+  cacheKeyPerRunValueRule,
   cacheTerraformProvidersRule,
   cargoBuildBeforeTestRule,
   circleciCheckoutUsesFullCloneRule,

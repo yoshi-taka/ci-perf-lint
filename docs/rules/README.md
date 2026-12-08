@@ -39,6 +39,7 @@ Current rule registry:
 - `buildkite-docker-compose-run-without-prebuild`
 - `bundler-external-subpath-leak`
 - `cache-key-missing-runner-os`
+- `cache-key-per-run-value`
 - `cache-terraform-providers`
 - `cargo-build-before-test`
 - `cdk-asset-waste-files`
