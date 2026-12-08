@@ -93,6 +93,7 @@ export const RULE_REGISTRY = {
   "missing-turbo-cache": { kind: "workflow" },
   "github-macos-concurrency-bottleneck": { kind: "workflow" },
   "matrix-artifact-name-collision": { kind: "workflow" },
+  "matrix-shard-denominator-mismatch": { kind: "workflow" },
   "matrix-test-job-without-test-sharding": { kind: "workflow" },
   "namespace-artifact-actions": { kind: "workflow" },
   "namespace-build-gha-cache-export": { kind: "workflow" },

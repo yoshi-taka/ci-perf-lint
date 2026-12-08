@@ -176,6 +176,15 @@ witness and a broken-model control that ignores the import, and compares all 4
 Boolean inputs with `shouldFlagUnmatchedCacheExport`. Cache value parsing and
 cross-workflow use are outside the model.
 
+### Matrix shard denominator (local, optional)
+
+`bun run --cwd formal verify:shard-matrix` runs `formal/shard-matrix.ts` with
+Z3. It checks that a finding has both values and they differ, that equal known
+values are never reported, includes a positive witness and a broken-model
+control that ignores the inequality, and compares all 36 presence x value
+combinations with `shardDenominatorMismatches`. Command parsing and matrix
+expansion are outside the model.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

@@ -321,6 +321,8 @@ const fixtureNames = {
   nextjs16MinorOk: "nextjs-16-minor-ok",
   matrixArtifactNameCollisionLike: "matrix-artifact-name-collision-like",
   matrixArtifactNameCollisionOk: "matrix-artifact-name-collision-ok",
+  matrixShardDenominatorMismatchLike: "matrix-shard-denominator-mismatch-like",
+  matrixShardDenominatorMismatchOk: "matrix-shard-denominator-mismatch-ok",
   nodeModulesCacheWithNpmCiLike: "node-modules-cache-with-npm-ci-like",
   nodeModulesCacheWithNpmCiOk: "node-modules-cache-with-npm-ci-ok",
   npmCiOk: "npm-ci-ok",

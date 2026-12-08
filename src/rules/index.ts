@@ -92,6 +92,7 @@ import { missingTimeoutInMinutesGitlabCiRule } from "./missing-timeout-in-minute
 import { missingTimeoutMinutesRule } from "./missing-timeout-minutes.ts";
 import { missingTurboCacheRule } from "./missing-turbo-cache.ts";
 import { matrixArtifactNameCollisionRule } from "./matrix-artifact-name-collision.ts";
+import { matrixShardDenominatorMismatchRule } from "./matrix-shard-denominator-mismatch.ts";
 import { matrixTestJobWithoutTestShardingRule } from "./matrix-test-job-without-test-sharding.ts";
 import { npmAuditInCiRule } from "./npm-audit-in-ci.ts";
 import { missingTestWorkerTuningForStandardRunnerRule } from "./missing-test-worker-tuning-for-standard-runner.ts";
@@ -264,6 +265,7 @@ export const allRules = [
   missingNextBuildCacheRule,
   missingPathIgnoreForNonCodeRule,
   matrixArtifactNameCollisionRule,
+  matrixShardDenominatorMismatchRule,
   matrixTestJobWithoutTestShardingRule,
   missingReleaseDownstreamSuccessGuardRule,
   missingTestWorkerTuningForStandardRunnerRule,

@@ -36,7 +36,8 @@
     "verify:cache-key-per-run": "bun cache-key-per-run.ts",
     "verify:condition-comparisons": "bun ci-condition-comparisons.ts",
     "verify:matrix-artifact-name": "bun matrix-artifact-name.ts",
-    "verify:docker-gha-cache": "bun docker-gha-cache.ts"
+    "verify:docker-gha-cache": "bun docker-gha-cache.ts",
+    "verify:shard-matrix": "bun shard-matrix.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

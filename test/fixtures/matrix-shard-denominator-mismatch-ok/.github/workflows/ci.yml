@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  jest:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - run: npx jest --shard=${{ matrix.shard }}/3
+
+  dynamic:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - run: npx playwright test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        group: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - run: pytest --splits 3 --group ${{ matrix.group }}

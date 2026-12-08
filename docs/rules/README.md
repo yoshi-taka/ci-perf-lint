@@ -141,6 +141,7 @@ Current rule registry:
 - `jvm-production-image-uses-jdk-runtime`
 - `large-jest-snapshot`
 - `matrix-artifact-name-collision`
+- `matrix-shard-denominator-mismatch`
 - `matrix-test-job-without-test-sharding`
 - `maven-parallel-not-enabled`
 - `missing-angular-cli-cache`
