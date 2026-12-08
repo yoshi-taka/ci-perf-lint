@@ -70,14 +70,25 @@ try {
     "boolean-false",
     "other",
   ];
-  const rawByKind = ["'true'", "'false'", "true", "false", "unknown"];
+  const literalCases: [string, ComparisonLiteral][] = [
+    ["'true'", "string-true"],
+    ["'True'", "string-true"],
+    ["'false'", "string-false"],
+    ["'False'", "string-false"],
+    ["true", "boolean-true"],
+    ["TRUE", "boolean-true"],
+    ["false", "boolean-false"],
+    ["FALSE", "boolean-false"],
+    ["unknown", "other"],
+  ];
   let compared = 0;
-  for (const [index, raw] of rawByKind.entries()) {
+  for (const [raw, expectedLiteral] of literalCases) {
     const literal = classifyComparisonLiteral(raw);
-    assert.equal(literal, literals[index]!, `literal classification changed for ${raw}`);
+    assert.equal(literal, expectedLiteral, `literal classification changed for ${raw}`);
+    const kindIndex = literals.indexOf(expectedLiteral);
 
     solver.reset();
-    solver.add(kind.eq(index));
+    solver.add(kind.eq(kindIndex));
     solver.add(cacheBroken.eq(cacheHitComparisonIsBroken(literal)));
     solver.add(stepBroken.eq(stepOutputBooleanComparisonIsBroken(literal)));
     assert.equal(await solver.check(), "sat", `Z3 and TS disagree on ${literal}`);

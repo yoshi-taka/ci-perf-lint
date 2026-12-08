@@ -2,7 +2,9 @@ export type ComparisonLiteral =
   "string-true" | "string-false" | "boolean-true" | "boolean-false" | "other";
 
 export function classifyComparisonLiteral(raw: string): ComparisonLiteral {
-  const value = raw.trim();
+  // Expression string comparison is OrdinalIgnoreCase, so 'False' is the
+  // same literal as 'false'.
+  const value = raw.trim().toLowerCase();
   if (value === "'true'" || value === '"true"') {
     return "string-true";
   }

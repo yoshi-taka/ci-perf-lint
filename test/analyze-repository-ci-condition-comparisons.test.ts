@@ -53,6 +53,7 @@ describe("cache-hit-compared-to-false", () => {
     ["== 'false'", "steps.cache.outputs.cache-hit == 'false'"],
     ['!= "false"', 'steps.cache.outputs.cache-hit != "false"'],
     ["== false", "steps.cache.outputs.cache-hit == false"],
+    ["mixed-case 'False'", "steps.cache.outputs.cache-hit == 'False'"],
     ["needs form", "needs.setup.outputs.cache-hit != false"],
   ])("flags %s", async (_name, condition) => {
     const matches = await findings(workflowWithSteps([{ if: condition, run: "echo x" }]), ruleId);
@@ -145,6 +146,7 @@ describe("step-output-compared-to-boolean", () => {
   test.each([
     ["== true", "steps.filter.outputs.changed == true"],
     ["!= false", "steps.filter.outputs.changed != false"],
+    ["mixed-case TRUE", "steps.filter.outputs.changed == TRUE"],
     ["needs form", "needs.changes.outputs.any == true"],
   ])("flags %s", async (_name, condition) => {
     const matches = await findings(workflowWithSteps([{ if: condition, run: "echo x" }]), ruleId);
