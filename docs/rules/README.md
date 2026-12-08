@@ -256,6 +256,7 @@ Current rule registry:
 - `prefer-pnpm-12-10`
 - `prefer-pnpm-setup-for-store-only-cache`
 - `prefer-polars-2-1`
+- `prefer-prek-over-pre-commit`
 - `prefer-prisma-4-minor-performance-milestone`
 - `prefer-prisma-5-minor-performance-milestone`
 - `prefer-prisma-6-minor-performance-milestone`

@@ -158,6 +158,7 @@ export const RULE_REGISTRY = {
   "prefer-python-3-11": { kind: "workflow" },
   "prefer-pnpm-12-10": { kind: "workflow" },
   "prefer-pnpm-setup-for-store-only-cache": { kind: "workflow" },
+  "prefer-prek-over-pre-commit": { kind: "workflow" },
   "prefer-pulumi-actions-4-2": { kind: "workflow" },
   "prefer-rails-performance-milestone": { kind: "workflow" },
   "prefer-ruff-format-over-black": { kind: "workflow" },

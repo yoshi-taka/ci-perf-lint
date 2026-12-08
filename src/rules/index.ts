@@ -138,6 +138,7 @@ import { preferBunFmtOverPrettierRule } from "./prefer-bun-fmt-over-prettier.ts"
 import { preferOxfmtOverPrettierRule } from "./prefer-oxfmt-over-prettier.ts";
 import { preferPnpm1210Rule } from "./prefer-pnpm-12-10.ts";
 import { preferPnpmSetupForStoreOnlyCacheRule } from "./prefer-pnpm-setup-for-store-only-cache.ts";
+import { preferPrekOverPreCommitRule } from "./prefer-prek-over-pre-commit.ts";
 import { preferPulumiActions42Rule } from "./prefer-pulumi-actions-4-2.ts";
 import {
   preferNextjs12MinorPerformanceMilestoneRule,
@@ -320,6 +321,7 @@ export const allRules = [
   preferBunFmtOverPrettierRule,
   preferPnpm1210Rule,
   preferPnpmSetupForStoreOnlyCacheRule,
+  preferPrekOverPreCommitRule,
   preferPulumiActions42Rule,
   preferNextjs12MinorPerformanceMilestoneRule,
   preferNextjs13MinorPerformanceMilestoneRule,

@@ -115,6 +115,16 @@ resolution inputs with the TypeScript function. This is a post-parse Boolean
 model: matrix expansion, condition evaluation, YAML parsing and key parsing are
 outside it and are covered by ordinary tests instead.
 
+### Prek-over-pre-commit decision (local, optional)
+
+`bun run --cwd formal verify:prek` runs `formal/prefer-prek-over-pre-commit.ts`
+with Z3. It checks that the per-job decision requires pre-commit evidence,
+excludes every prek form, always reports pre-commit without prek, includes a
+positive witness and two broken-model controls, and compares all 16 Boolean
+inputs with `shouldPreferPrek`. This is a post-parse Boolean model: command
+parsing, workflow structure and prek compatibility are outside it and are
+covered by ordinary tests instead.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of
