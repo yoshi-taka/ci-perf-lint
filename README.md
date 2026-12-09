@@ -111,6 +111,9 @@ bunx ci-perf-lint --repository-only
 
 # Include broader suggestions
 bunx ci-perf-lint --mode exploratory
+
+# Only fail CI on warnings or errors
+bunx ci-perf-lint --fail-on warning
 ```
 
 By default, the report shows the top five rule groups. Use `--top N` to change the limit, or `--findings-only` for the full, ungrouped list. With `--findings-only`, an explicit `--top N` limits individual findings instead.
@@ -129,7 +132,7 @@ Strict mode is the default; exploratory mode includes broader suggestions.
 
 Static analysis identifies opportunities, not guaranteed savings. Review changes and measure their effect.
 
-Exit codes: `0` no findings · `1` findings · `2` CLI or target error.
+Exit codes: `0` no findings at or above the `--fail-on` threshold · `1` findings at or above it · `2` CLI or target error. The default threshold is `suggestion`; `--fail-on warning` ignores suggestions, and `--exit-zero` always exits `0` for findings.
 
 See `bunx ci-perf-lint --help` for all options.
 

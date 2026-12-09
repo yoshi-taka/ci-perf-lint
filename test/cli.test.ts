@@ -319,6 +319,40 @@ describe("runCli", () => {
     expect(errors[0]).toContain("Unsupported mode: invalid");
   });
 
+  test("rejects invalid --fail-on value", async () => {
+    const { logger, errors } = createLogger();
+
+    const exitCode = await runCli(
+      [fixtures.sampleRepo, "--fail-on", "invalid"],
+      process.cwd(),
+      logger,
+    );
+
+    expect(exitCode).toBe(2);
+    expect(errors[0]).toContain("Unsupported fail-on severity: invalid");
+  });
+
+  test.each([
+    { name: "--fail-on none", args: ["--fail-on", "none"], expected: 0 },
+    { name: "--fail-on error", args: ["--fail-on", "error"], expected: 0 },
+    { name: "--fail-on warning", args: ["--fail-on", "warning"], expected: 1 },
+    { name: "--fail-on suggestion", args: ["--fail-on", "suggestion"], expected: 1 },
+    { name: "--exit-zero", args: ["--exit-zero"], expected: 0 },
+    {
+      name: "--exit-zero takes precedence over --fail-on",
+      args: ["--fail-on", "warning", "--exit-zero"],
+      expected: 0,
+    },
+    {
+      name: "--top does not change the exit code",
+      args: ["--top", "1", "--fail-on", "warning"],
+      expected: 1,
+    },
+  ])("exit code with $name", async ({ args, expected }) => {
+    const { exitCode } = await memoizedRunCliCapture([fixtures.sampleRepo, ...args], process.cwd());
+    expect(exitCode).toBe(expected);
+  });
+
   test("rejects negative --top value", async () => {
     const { logger, lines, errors } = createLogger();
 

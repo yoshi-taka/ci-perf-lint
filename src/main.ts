@@ -3,7 +3,7 @@ import { resolveOptionFlag } from "./cli-option-resolver.ts";
 import { collectWorkflowFiles, resolveWorkflowTarget } from "./fs.ts";
 import { analyzeRepository } from "./repo.ts";
 import { renderReport } from "./reporters.ts";
-import type { AuditMode, OutputFormat } from "./types.ts";
+import type { AuditMode, OutputFormat, Severity } from "./types.ts";
 import pkg from "../package.json" with { type: "json" };
 
 interface LoggerLike {
@@ -11,9 +11,13 @@ interface LoggerLike {
   error: (...args: unknown[]) => void;
 }
 
+type FailOnSeverity = "error" | "warning" | "suggestion" | "none";
+
 interface CliOptions {
   targetPath: string;
   format: OutputFormat;
+  failOn: FailOnSeverity;
+  exitZero: boolean;
   top: number;
   topSpecified: boolean;
   mode: AuditMode;
@@ -54,6 +58,8 @@ const supportedOptionFlags = [
   "--help",
   "--version",
   "--format",
+  "--fail-on",
+  "--exit-zero",
   "--top",
   "--mode",
   "--findings-only",
@@ -72,11 +78,25 @@ function isAuditMode(value: string): value is AuditMode {
   return value === "strict" || value === "exploratory";
 }
 
+function isFailOnSeverity(value: string): value is FailOnSeverity {
+  return value === "error" || value === "warning" || value === "suggestion" || value === "none";
+}
+
+const severityRank: Record<Severity, number> = { suggestion: 1, warning: 2, error: 3 };
+
+function failsOnFindings(findings: readonly Severity[], failOn: FailOnSeverity): boolean {
+  if (failOn === "none") {
+    return false;
+  }
+  const threshold = severityRank[failOn];
+  return findings.some((severity) => severityRank[severity] >= threshold);
+}
+
 function printHelp(logger: LoggerLike) {
   logger.log(`ci-perf-lint
 
 Usage:
-  bunx ci-perf-lint [path] [--format handoff|text|json|markdown|sarif] [--mode strict|exploratory] [--top N] [--workflow-only|--repository-only] [--findings-only] [--show-workflows] [--show-all-locations]
+  bunx ci-perf-lint [path] [--format handoff|text|json|markdown|sarif] [--mode strict|exploratory] [--top N] [--fail-on error|warning|suggestion|none] [--exit-zero] [--workflow-only|--repository-only] [--findings-only] [--show-workflows] [--show-all-locations]
 
 Options:
   --format              Output format: handoff (default), text, json, markdown, sarif.
@@ -84,6 +104,9 @@ Options:
   --top N               Limit output to the top N findings. N counts rule groups
                         (aggregated findings); with --findings-only it counts flat findings.
   --mode                strict (default) or exploratory (includes suggestions).
+  --fail-on             Minimum severity that exits non-zero: suggestion (default),
+                        warning, error or none.
+  --exit-zero           Always exit 0 for findings (same as --fail-on none; takes precedence).
   --workflow-only       Only workflow-scoped findings.
   --repository-only     Only repository-wide source/tooling findings.
   --assume-visibility private|public
@@ -103,6 +126,8 @@ Examples:
   bunx ci-perf-lint . --repository-only
   bunx ci-perf-lint . --findings-only
   bunx ci-perf-lint . --findings-only --format json --top 20
+  bunx ci-perf-lint . --fail-on warning
+  bunx ci-perf-lint . --exit-zero
   bunx ci-perf-lint . --show-workflows
   bunx ci-perf-lint . --show-all-locations
   bunx ci-perf-lint /path/to/repo --format markdown
@@ -114,6 +139,8 @@ export function parseArgs(args: string[]): CliOptions | null {
   const options: CliOptions = {
     targetPath: ".",
     format: "handoff",
+    failOn: "suggestion",
+    exitZero: false,
     top: 5,
     topSpecified: false,
     mode: "strict",
@@ -161,6 +188,21 @@ export function parseArgs(args: string[]): CliOptions | null {
       }
       options.format = value;
       index += 1;
+      continue;
+    }
+
+    if (arg === "--fail-on") {
+      const value = args[index + 1];
+      if (typeof value !== "string" || !isFailOnSeverity(value)) {
+        throw new Error(`Unsupported fail-on severity: ${String(value)}`);
+      }
+      options.failOn = value;
+      index += 1;
+      continue;
+    }
+
+    if (arg === "--exit-zero") {
+      options.exitZero = true;
       continue;
     }
 
@@ -234,6 +276,9 @@ export function parseArgs(args: string[]): CliOptions | null {
 
   if (options.workflowOnly && options.repositoryOnly) {
     throw new Error("--workflow-only and --repository-only cannot be used together");
+  }
+  if (options.exitZero) {
+    options.failOn = "none";
   }
 
   return options;
@@ -323,7 +368,12 @@ export async function runCli(args: string[], cwd: string, logger: LoggerLike): P
       }),
     );
     emitTiming("runCli", cliStartedAt);
-    return report.findings.length > 0 ? 1 : 0;
+    return failsOnFindings(
+      report.findings.map((finding) => finding.severity),
+      options.failOn,
+    )
+      ? 1
+      : 0;
   } catch (error) {
     logger.error(error instanceof Error ? error.message : String(error));
     return 2;
