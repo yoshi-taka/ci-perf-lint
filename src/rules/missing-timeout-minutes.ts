@@ -69,7 +69,8 @@ export const missingTimeoutMinutesRule = {
           !job.usesReusableWorkflow &&
           !jobIsStaticallyDisabled(job) &&
           (hasStandardTrigger || getJobFacts(job).looksAgenticLike) &&
-          ((isHeavyJob(job) && hasDirectHeavySignals(job)) ||
+          ((isHeavyJob(job) &&
+            (hasDirectHeavySignals(job) || workflowLooksReleaseLike(workflow, job))) ||
             workflowLooksAgenticLike(workflow, job)) &&
           !jobHasTimeout(job),
       )

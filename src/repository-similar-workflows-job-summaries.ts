@@ -80,7 +80,8 @@ export function collectJobSummaries(workflows: WorkflowDocument[]): JobSummary[]
           !job.usesReusableWorkflow &&
           !jobIsStaticallyDisabled(job) &&
           !jobHasMatrix(job) &&
-          ((isHeavyJob(job) && hasDirectHeavySignals(job)) ||
+          ((isHeavyJob(job) &&
+            (hasDirectHeavySignals(job) || workflowLooksReleaseLike(workflow, job))) ||
             workflowLooksAgenticLike(workflow, job)),
         hasTimeout: jobHasTimeout(job),
         isCacheCandidate: installFamilies.size > 0,

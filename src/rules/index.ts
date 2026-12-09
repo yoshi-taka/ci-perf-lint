@@ -68,6 +68,7 @@ import { pushAndPullRequestDoubleRunRule } from "./push-and-pull-request-double-
 import {
   goBuildBeforeRaceTestRule,
   goTestBroadPackageSerialPOneRule,
+  goTestInstallFlagRemovedRule,
   goTestRepeatsVetAfterGoVetRule,
 } from "./go-test-efficiency.ts";
 import { missingConcurrencyRule } from "./missing-concurrency.ts";
@@ -391,6 +392,7 @@ export const allRules = [
   wastefulNpmGlobalInstallRule,
   wastefulPackageInstallInContainerRule,
   goTestBroadPackageSerialPOneRule,
+  goTestInstallFlagRemovedRule,
   goTestRepeatsVetAfterGoVetRule,
 ] satisfies readonly (AnyRuleModule & {
   meta: { impliedChecks?: readonly RegisteredRuleId[] };

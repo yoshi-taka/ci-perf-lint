@@ -95,6 +95,21 @@ describe("timeout workload evidence", () => {
     expect(facts.hasDirectHeavySignals).toBe(true);
   });
 
+  test("retains an action-only GoReleaser release job as heavy work", async () => {
+    const { report, facts } = await scan(
+      [
+        { uses: "actions/checkout@v4" },
+        { uses: "goreleaser/goreleaser-action@v6", with: { args: "release --clean" } },
+      ],
+      "Release",
+      "push",
+      "release",
+    );
+    const finding = report.findings.find((f) => f.ruleId === timeoutRule);
+    expect(finding?.severity).toBe("warning");
+    expect(facts.hasDirectHeavySignals).toBe(true);
+  });
+
   test("keeps a meaningful make label as intent alongside real execution", async () => {
     const { report } = await scan([{ name: "Build", run: "make all" }]);
     expect(report.findings.some((f) => f.ruleId === timeoutRule)).toBe(true);

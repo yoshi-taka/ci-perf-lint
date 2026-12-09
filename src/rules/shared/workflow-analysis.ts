@@ -25,6 +25,9 @@ const heavyStepSignalPattern =
   /\b(?:(?:npm(?!\s+(?:view|info|search|ping)\b))|pnpm|yarn|bun|(?:pip(?!\s+(?:index|show|list|freeze|search)\b))|pipenv|poetry|bundle|bundler|uv|go test|cargo test|pytest|vitest|jest|eslint|biome|oxlint|claude|codex|gemini|build)\b/;
 const directHeavySignalPattern =
   /\b(?:(?:npm(?!\s+(?:view|info|search|ping)\b))|pnpm|yarn|bun|(?:pip(?!\s+(?:index|show|list|freeze|search)\b))|pipenv|poetry|bundle|bundler|uv|go test|cargo test|pytest|vitest|jest|eslint|biome|oxlint|claude|codex|gemini|integration|e2e|benchmark|bench|build|test)\b/;
+// Action-only release/build jobs carry no run text, so their `uses:` is the
+// heavy evidence (GoReleaser builds and uploads release binaries).
+const directHeavyActionPrefixes = ["goreleaser/goreleaser-action@"] as const;
 const metaCheckLikePattern =
   /(danger|commitlint|label|triage|stale|no-response|markdown-link-check|issue|pull request|pull-request)/;
 const agenticLikePattern =
@@ -255,7 +258,9 @@ export function getJobFacts(job: WorkflowJob): JobFacts {
       ([tool, action]) => tool === "docker" && action === "build",
     );
     hasHeavyStepSignal ||= heavyStepSignalPattern.test(heavyStepText);
-    hasDirectHeavySignals ||= directHeavySignalPattern.test(loweredRunNameText);
+    hasDirectHeavySignals ||=
+      directHeavySignalPattern.test(loweredRunNameText) ||
+      directHeavyActionPrefixes.some((prefix) => usesSetupAction(step.uses, prefix));
     hasHistoryDependentCommand ||=
       textHasHistoryDependentExecution(run) ||
       /(?:commitlint|semantic-release|release-it|changeset|changelog)/i.test(step.uses ?? "");

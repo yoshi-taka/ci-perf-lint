@@ -70,6 +70,7 @@ export const RULE_REGISTRY = {
   "fixed-sleep-with-service-containers": { kind: "workflow" },
   "go-build-before-race-test": { kind: "workflow" },
   "go-test-broad-package-serial-p-one": { kind: "workflow" },
+  "go-test-install-flag-removed": { kind: "workflow" },
   "go-test-repeats-vet-after-go-vet": { kind: "workflow" },
   "hatch-without-uv-installer": { kind: "workflow" },
   "ineffective-cache-save-condition": { kind: "workflow" },

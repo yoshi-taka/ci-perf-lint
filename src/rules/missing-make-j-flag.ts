@@ -1,4 +1,3 @@
-import path from "node:path";
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { RepositoryScanContext } from "../repository-scan-context.ts";
@@ -6,11 +5,8 @@ import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { collectMakeBuildCommands, type MakeBuildCommand } from "./shared/make-build-commands.ts";
 import { workflowStepEnv, workflowWorkingDirectory } from "./shared/workflow-command-context.ts";
-import {
-  parseMakefile,
-  collectRecipeChain,
-  detectInternalParallelTool,
-} from "./shared/makefile-parser.ts";
+import { collectRecipeChain, detectInternalParallelTool } from "./shared/makefile-parser.ts";
+import { loadMakefileForMakeCommand } from "./shared/makefile-recipes.ts";
 
 const meta = {
   id: "missing-make-j-flag",
@@ -19,66 +15,14 @@ const meta = {
   docsPath: "docs/rules/missing-make-j-flag.md",
 } satisfies RuleMeta;
 
-function getRepoRoot(workflow: WorkflowDocument): string {
-  const relDir = path.dirname(workflow.relativePath);
-  const upCount = relDir === "." ? 0 : relDir.split("/").length;
-  const parts = Array.from({ length: upCount }, () => "..");
-  return path.resolve(path.dirname(workflow.path), ...parts);
-}
-
 async function stepTargetIsInternalParallel(
   workflow: WorkflowDocument,
   command: MakeBuildCommand,
   scanContext?: RepositoryScanContext,
 ): Promise<boolean> {
-  // --eval (customMakefile without a captured filename) can inject arbitrary
-  // make content; treat it as opaque.
-  if (
-    !scanContext ||
-    command.targets.length === 0 ||
-    (command.customMakefile && !command.makefile)
-  ) {
-    return false;
-  }
-
-  const repoRoot = getRepoRoot(workflow);
-  if (path.posix.isAbsolute(command.directory ?? "")) {
-    return false;
-  }
-  if (command.directory === ".." || command.directory?.startsWith("../")) {
-    return false;
-  }
-  const dir =
-    command.directory === undefined ? repoRoot : path.resolve(repoRoot, command.directory);
-
-  const parsed = await scanContext.parseMakefileAtDir(dir, command.makefile);
+  const parsed = await loadMakefileForMakeCommand(workflow, command, scanContext);
   if (!parsed) {
     return false;
-  }
-
-  for (const inc of parsed.includes) {
-    const incPath = path.resolve(dir, inc.trim());
-    const incContent = await scanContext.readTextFileOrWarn(incPath);
-    if (incContent === undefined) {
-      continue;
-    }
-
-    const incParsed = parseMakefile(incContent);
-    for (const [k, v] of incParsed.targets) {
-      if (!parsed.targets.has(k)) {
-        parsed.targets.set(k, v);
-      }
-    }
-    for (const [k, v] of incParsed.variables) {
-      if (!parsed.variables.has(k)) {
-        parsed.variables.set(k, v);
-      }
-    }
-    for (const [k, v] of incParsed.prereqs) {
-      if (!parsed.prereqs.has(k)) {
-        parsed.prereqs.set(k, v);
-      }
-    }
   }
 
   // Every named target must resolve to internally parallel work; a mixed

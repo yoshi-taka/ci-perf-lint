@@ -1,4 +1,21 @@
 import { shellInvocations } from "./shell-invocations.ts";
+import { unwrapBuildkiteCommand } from "./buildkite-command-wrappers.ts";
+
+/**
+ * Command words with execution wrappers (`xargs`, `timeout`, `nice`) resolved
+ * to the command they run, e.g. `echo pkgs | xargs -n4 go test ...` in a
+ * Makefile recipe still executes `go test`.
+ */
+export function shellWordsWithWrapperUnwrap(text: string): string[][] {
+  return shellInvocations(text, false).flatMap((words) => {
+    const tool = words[0]?.split("/").at(-1);
+    if (tool === "xargs" || tool === "timeout" || tool === "nice") {
+      const unwrapped = unwrapBuildkiteCommand(words);
+      return unwrapped ? [unwrapped] : [];
+    }
+    return [words];
+  });
+}
 
 const valueFlags = new Set([
   "-p",
@@ -63,7 +80,7 @@ interface GoTestCommand {
 
 /** Option values and test-binary arguments cannot supply Go flags or package targets. */
 export function collectGoTestCommands(text: string): GoTestCommand[] {
-  return shellInvocations(text, false).flatMap(([tool, action, ...args]) => {
+  return shellWordsWithWrapperUnwrap(text).flatMap(([tool, action, ...args]) => {
     if (tool?.split("/").at(-1) !== "go" || action !== "test") {
       return [];
     }
@@ -103,5 +120,35 @@ export function collectGoTestCommands(text: string): GoTestCommand[] {
       return [];
     }
     return [{ flags, targets }];
+  });
+}
+
+/**
+ * True for `go test -i ...`. The `-i` flag was removed from `go test`;
+ * on current Go it is not a go-test flag, so package arguments after it
+ * are not processed as test targets (only the default package runs).
+ */
+export function textRunsGoTestWithInstallFlag(text: string): boolean {
+  return shellWordsWithWrapperUnwrap(text).some(([tool, action, ...args]) => {
+    if (tool?.split("/").at(-1) !== "go" || action !== "test") {
+      return false;
+    }
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]!;
+      if (arg === "-args" || arg === "--") {
+        return false;
+      }
+      if (arg === "-i" || arg.startsWith("-i=")) {
+        return true;
+      }
+      if (!arg.startsWith("-")) {
+        continue;
+      }
+      const name = arg.split("=", 1)[0]!;
+      if (valueFlags.has(name) && !arg.includes("=")) {
+        index++;
+      }
+    }
+    return false;
   });
 }

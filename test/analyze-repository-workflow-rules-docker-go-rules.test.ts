@@ -226,4 +226,189 @@ describe("analyzeRepository workflow and execution rules: docker go rules", () =
       ),
     ).toBe(false);
   });
+
+  test("warns when go test runs before go vet", async () => {
+    const fixtureRoot = await tempDirs.create("apl-go-test-vet-reverse-");
+    const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+    await mkdir(workflowDir, { recursive: true });
+    await writeFile(
+      path.join(workflowDir, "ci.yml"),
+      [
+        "name: ci",
+        "on: push",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: go test ./...",
+        "      - run: go vet ./...",
+      ].join("\n"),
+    );
+    const report = await analyzeRepository({
+      cwd: fixtureRoot,
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+    expect(
+      report.findings.some((candidate) => candidate.ruleId === "go-test-repeats-vet-after-go-vet"),
+    ).toBe(true);
+  });
+
+  test("warns on go test -i in an invoked Makefile target", async () => {
+    const fixtureRoot = await tempDirs.create("apl-go-test-vet-make-");
+    const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+    await mkdir(workflowDir, { recursive: true });
+    await writeFile(
+      path.join(fixtureRoot, "GNUmakefile"),
+      [
+        "TEST = ./...",
+        ".PHONY: test vet",
+        "test:",
+        "\tgo test -i $(TEST)",
+        "",
+        "vet:",
+        "\tgo vet ./...",
+        "",
+      ].join("\n"),
+    );
+    await writeFile(
+      path.join(workflowDir, "ci.yml"),
+      [
+        "name: ci",
+        "on: push",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: make test",
+        "      - run: make vet",
+      ].join("\n"),
+    );
+    const report = await analyzeRepository({
+      cwd: fixtureRoot,
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+    // `go test -i` is unresolved for the vet-repeat rule, so only the
+    // install-flag finding is expected from this shape.
+    expect(
+      report.findings.some((candidate) => candidate.ruleId === "go-test-install-flag-removed"),
+    ).toBe(true);
+  });
+
+  test("warns when Makefile targets run go vet and go test without -vet=off", async () => {
+    const fixtureRoot = await tempDirs.create("apl-go-test-vet-make2-");
+    const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+    await mkdir(workflowDir, { recursive: true });
+    await writeFile(
+      path.join(fixtureRoot, "GNUmakefile"),
+      [".PHONY: test vet", "test:", "\tgo test ./...", "", "vet:", "\tgo vet ./...", ""].join("\n"),
+    );
+    await writeFile(
+      path.join(workflowDir, "ci.yml"),
+      [
+        "name: ci",
+        "on: push",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: make test",
+        "      - run: make vet",
+      ].join("\n"),
+    );
+    const report = await analyzeRepository({
+      cwd: fixtureRoot,
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+    expect(
+      report.findings.some((candidate) => candidate.ruleId === "go-test-repeats-vet-after-go-vet"),
+    ).toBe(true);
+    expect(
+      report.findings.some((candidate) => candidate.ruleId === "go-test-install-flag-removed"),
+    ).toBe(false);
+  });
+
+  test("warns when a Makefile test target pipes packages through xargs go test", async () => {
+    const fixtureRoot = await tempDirs.create("apl-go-test-vet-xargs-");
+    const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+    await mkdir(workflowDir, { recursive: true });
+    await writeFile(
+      path.join(fixtureRoot, "GNUmakefile"),
+      [
+        "TEST = ./...",
+        ".PHONY: test vet",
+        "test:",
+        "\tgo test -i $(TEST) || exit 1",
+        "\techo $(TEST) | xargs -t -n4 go test -timeout=30s -parallel=4",
+        "",
+        "vet:",
+        "\t@go vet $$(go list ./...)",
+        "",
+      ].join("\n"),
+    );
+    await writeFile(
+      path.join(workflowDir, "ci.yml"),
+      [
+        "name: ci",
+        "on: push",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: |",
+        "          make test",
+        "          make vet",
+      ].join("\n"),
+    );
+    const report = await analyzeRepository({
+      cwd: fixtureRoot,
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+    expect(
+      report.findings.some((candidate) => candidate.ruleId === "go-test-repeats-vet-after-go-vet"),
+    ).toBe(true);
+    expect(
+      report.findings.some((candidate) => candidate.ruleId === "go-test-install-flag-removed"),
+    ).toBe(true);
+    expect(report.findings.some((candidate) => candidate.ruleId === "missing-make-j-flag")).toBe(
+      false,
+    );
+  });
+
+  test("warns when a direct go test uses the removed -i flag", async () => {
+    const fixtureRoot = await tempDirs.create("apl-go-test-i-");
+    const workflowDir = path.join(fixtureRoot, ".github", "workflows");
+    await mkdir(workflowDir, { recursive: true });
+    await writeFile(
+      path.join(workflowDir, "ci.yml"),
+      [
+        "name: ci",
+        "on: push",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: go test -i ./...",
+        "      - run: go test -run -i ./...",
+      ].join("\n"),
+    );
+    const report = await analyzeRepository({
+      cwd: fixtureRoot,
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+    const finding = report.findings.find(
+      (candidate) => candidate.ruleId === "go-test-install-flag-removed",
+    );
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.suggestion).toContain("Remove the `-i` flag");
+  });
 });

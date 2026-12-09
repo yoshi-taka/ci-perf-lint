@@ -304,6 +304,14 @@ describe("makefile-parser", () => {
       expect(match!.tool).toBe("go test");
     });
 
+    test("detects go vet in recipe as internally parallel", () => {
+      const parsed = parseMakefile("vet:\n\tgo vet ./...\n");
+      const recipes = collectRecipeChain("vet", parsed);
+      const match = detectInternalParallelTool(recipes, parsed.variables);
+      expect(match).not.toBeNull();
+      expect(match!.tool).toBe("go vet");
+    });
+
     test("detects cargo test in recipe", () => {
       const parsed = parseMakefile("check:\n\tcargo test --all\n");
       const recipes = collectRecipeChain("check", parsed);

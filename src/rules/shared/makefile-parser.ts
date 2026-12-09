@@ -19,6 +19,7 @@ interface ToolMatch {
 
 const INTERNAL_PARALLEL_PATTERNS: { pattern: RegExp; tool: string; category: string }[] = [
   { pattern: /\bgo\s+test\b/, tool: "go test", category: "Go" },
+  { pattern: /\bgo\s+vet\b/, tool: "go vet", category: "Go" },
   { pattern: /\bgo\s+build\b/, tool: "go build", category: "Go" },
   { pattern: /\bcargo\s+(?:test|build|check|clippy)\b/, tool: "cargo", category: "Rust" },
   { pattern: /\bpytest\s+-n\b/, tool: "pytest -n", category: "Python" },
@@ -69,6 +70,14 @@ function detectToolInText(text: string): ToolMatch | null {
     }
   }
   return null;
+}
+
+export function expandMakefileExpression(
+  expr: string,
+  variables: Map<string, string>,
+  maxPasses = 5,
+): string {
+  return expandExpression(expr, variables, maxPasses);
 }
 
 function expandExpression(expr: string, variables: Map<string, string>, maxPasses = 5): string {

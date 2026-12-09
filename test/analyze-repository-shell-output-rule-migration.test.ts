@@ -56,6 +56,7 @@ const cases = [
   ["go-test-repeats-vet-after-go-vet", ["go vet ./...", "go test ./..."]],
   ["go-build-before-race-test", ["go build ./...", "go test -race ./..."]],
   ["go-test-broad-package-serial-p-one", ["go test -p 1 ./..."]],
+  ["go-test-install-flag-removed", ["go test -i ./..."]],
 ] as const;
 
 test.each(cases)("%s uses command evidence, not printed text", async (ruleId, commands) => {

@@ -132,6 +132,7 @@ Current rule registry:
 - `github-macos-concurrency-bottleneck`
 - `go-build-before-race-test`
 - `go-test-broad-package-serial-p-one`
+- `go-test-install-flag-removed`
 - `go-test-repeats-vet-after-go-vet`
 - `gradle-formatter-apply-in-compile`
 - `gradle-parallel-not-enabled`
