@@ -1,0 +1,7 @@
+name: Release
+on:
+  push:
+    branches: [release]
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml

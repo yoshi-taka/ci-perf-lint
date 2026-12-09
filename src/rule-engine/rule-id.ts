@@ -203,6 +203,7 @@ export const RULE_REGISTRY = {
   "repeated-build-in-same-workflow": { kind: "workflow" },
   "repeated-install-in-same-job": { kind: "workflow" },
   "repeated-lint-in-same-workflow": { kind: "workflow" },
+  "reusable-workflow-duplicate-trigger": { kind: "workflow" },
   "ruby-setup-ruby-missing-bundler-cache": { kind: "workflow" },
   "scheduled-heavy-workflow-without-throttling": { kind: "workflow" },
   "skip-checkout-on-annotation-steps": { kind: "workflow" },

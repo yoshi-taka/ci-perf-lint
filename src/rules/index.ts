@@ -191,6 +191,7 @@ import { redundantManualCacheWithSetupActionRule } from "./redundant-manual-cach
 import { repeatedBuildInSameWorkflowRule } from "./repeated-build-in-same-workflow.ts";
 import { repeatedInstallInSameJobRule } from "./repeated-install-in-same-job.ts";
 import { repeatedLintInSameWorkflowRule } from "./repeated-lint-in-same-workflow.ts";
+import { reusableWorkflowDuplicateTriggerRule } from "./reusable-workflow-duplicate-trigger.ts";
 import { scheduledHeavyWorkflowWithoutThrottlingRule } from "./scheduled-heavy-workflow-without-throttling.ts";
 import { skipCheckoutOnAnnotationStepsRule } from "./skip-checkout-on-annotation-steps.ts";
 import { stepOutputComparedToBooleanRule } from "./step-output-compared-to-boolean.ts";
@@ -381,6 +382,7 @@ export const allRules = [
   repeatedLintInSameWorkflowRule,
   repeatedBootstrapSetupRule,
   repeatedBuildInSameWorkflowRule,
+  reusableWorkflowDuplicateTriggerRule,
   scheduledHeavyWorkflowWithoutThrottlingRule,
   skipCheckoutOnAnnotationStepsRule,
   stepOutputComparedToBooleanRule,

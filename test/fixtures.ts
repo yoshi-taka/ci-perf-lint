@@ -32,6 +32,8 @@ const fixtureNames = {
   pnpmVersionOk: "pnpm-version-ok",
   pushAndPullRequestDoubleRunLike: "push-and-pull-request-double-run-like",
   pushAndPullRequestDoubleRunOk: "push-and-pull-request-double-run-ok",
+  reusableWorkflowDuplicateTriggerLike: "reusable-workflow-duplicate-trigger-like",
+  reusableWorkflowDuplicateTriggerOk: "reusable-workflow-duplicate-trigger-ok",
   ungatedPrCacheSaveLike: "ungated-pr-cache-save-like",
   ungatedPrCacheSaveOk: "ungated-pr-cache-save-ok",
   ungatedPrDockerGhaExportLike: "ungated-pr-docker-gha-export-like",

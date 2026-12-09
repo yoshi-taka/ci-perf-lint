@@ -330,6 +330,7 @@ Current rule registry:
 - `repeated-build-in-same-workflow`
 - `repeated-install-in-same-job`
 - `repeated-lint-in-same-workflow`
+- `reusable-workflow-duplicate-trigger`
 - `ruby-setup-ruby-missing-bundler-cache`
 - `scheduled-heavy-workflow-without-throttling`
 - `setup-node-cache-dependency-path-unset`

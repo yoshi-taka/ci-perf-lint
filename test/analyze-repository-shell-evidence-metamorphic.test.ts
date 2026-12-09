@@ -35,6 +35,23 @@ const avreaWorkflow = (
 
 const scenarios: ShellEvidenceScenario[] = [
   {
+    name: "reusable duplicate triggers require executable work, not printed build examples",
+    command: "npm run build",
+    build: (run) => ({
+      ".github/workflows/release.yml": stringify({
+        on: { push: { branches: ["main"] } },
+        jobs: { build: { uses: "./.github/workflows/build.yml" } },
+      }),
+      ".github/workflows/build.yml": stringify({
+        on: { push: { branches: ["main"] }, workflow_call: null },
+        jobs: { verify: { "runs-on": "ubuntu-latest", steps: [{ run }] } },
+      }),
+    }),
+    expectations: [
+      { id: "reusable-workflow-duplicate-trigger", severity: "warning", count: 1, literalCount: 0 },
+    ],
+  },
+  {
     name: "mypy alternatives require executable type checking, not printed examples",
     command: "uv run --frozen mypy src",
     build: (run) =>
