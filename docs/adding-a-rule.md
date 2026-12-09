@@ -30,18 +30,16 @@ Decide before coding:
 Use this path when a finding can be detected from a single workflow plus already-collected repository signals.
 
 1. Add or edit a module under `src/rules/`.
-2. Define a local `RuleMeta` object.
-3. Export a `RuleModule`-compatible object with `meta` and `check(...)`.
-4. Use `buildDiagnostic(...)` from `src/rules/shared/diagnostics.ts`.
-5. Prefer helpers from `src/rules/shared/` over reparsing workflow YAML.
+2. Use `buildDiagnostic(...)` from `src/rules/shared/diagnostics.ts`.
+3. Prefer helpers from `src/rules/shared/` over reparsing workflow YAML.
    - trigger questions: `workflow-triggers.ts`
    - job and runner heuristics: `workflow-jobs.ts`
    - setup action detection: `workflow-setup-actions.ts`
    - dependency cache helpers: `workflow-caches.ts`
-6. Register new rules in `src/rules/index.ts`.
-7. Add or update the matching explainer under `docs/rules/`.
-8. Add focused fixtures under `test/fixtures/`.
-9. Add or update repository analysis tests under `test/analyze-repository-*.test.ts`.
+4. Register new rules in `src/rules/index.ts`.
+5. Add or update the matching explainer under `docs/rules/`.
+6. Add focused fixtures under `test/fixtures/`.
+7. Add or update repository analysis tests under `test/analyze-repository-*.test.ts`.
 
 For command-driven evidence, exemptions, or skip conditions, also add a scenario to
 `test/analyze-repository-shell-evidence-metamorphic.test.ts`. The shared helper checks
@@ -51,14 +49,9 @@ explicit literal counts; configuration-based findings need not disappear. Run
 `bun run test:shell-evidence`. See [Testing Policy](./testing-policy.md#shell-evidence-commands-are-not-printed-examples)
 for the required controls and the separate Stryker command that tests their strength.
 
-Minimal shape:
+Minimal shape (imports omitted; see a real rule for module wiring):
 
 ```ts
-import type { RuleMeta } from "../types.ts";
-import type { RuleContext } from "../rule-engine.ts";
-import type { WorkflowDocument } from "../workflow.ts";
-import { buildDiagnostic } from "./shared/diagnostics.ts";
-
 const meta = {
   id: "example-rule-id",
   title: "Short finding title",
@@ -114,14 +107,9 @@ cross-workflow precedents when they use command text. Testing only a workflow ru
 does not cover its package-script or repository counterpart. Keep structured config
 and meaningful environment writes as explicit controls.
 
-Minimal shape:
+Minimal shape (imports omitted):
 
 ```ts
-import type { AnalysisWarning, Diagnostic, RuleMeta } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
-import { RepositoryScanContext } from "../repository-scan-context.ts";
-import { buildRepositoryDiagnostic } from "./diagnostics.ts";
-
 const meta = {
   id: "example-repository-diagnostic",
   title: "Short finding title",
@@ -145,11 +133,7 @@ export async function collectExampleRepositoryDiagnostics(
 
   return [
     buildRepositoryDiagnostic(repository, meta, {
-      location: {
-        path: "package.json",
-        line: 1,
-        column: 1,
-      },
+      location: { path: "package.json", line: 1, column: 1 },
       message: "What was found.",
       why: "Why it matters for CI performance or waste.",
       suggestion: "What to change.",
