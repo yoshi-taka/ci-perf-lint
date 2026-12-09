@@ -1,0 +1,19 @@
+name: CI
+
+on:
+  push:
+
+jobs:
+  varied:
+    strategy:
+      matrix:
+        node: [20, 22]
+    uses: ./.github/workflows/test.yml
+    with:
+      node: ${{ matrix.node }}
+
+  single-leg:
+    strategy:
+      matrix:
+        node: [20]
+    uses: ./.github/workflows/test.yml

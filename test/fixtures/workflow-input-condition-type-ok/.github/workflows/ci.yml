@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  workflow_call:
+    inputs:
+      flag:
+        type: boolean
+        default: false
+      name:
+        type: string
+        default: ""
+
+jobs:
+  boolean:
+    runs-on: ubuntu-latest
+    steps:
+      - if: inputs.flag
+        run: echo enabled
+      - if: inputs.flag == true
+        run: echo enabled
+
+  string:
+    runs-on: ubuntu-latest
+    steps:
+      - if: inputs.name == 'true'
+        run: echo named
+      - if: inputs.name
+        run: echo non-empty

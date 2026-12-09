@@ -201,6 +201,24 @@ long-sleep finding is always a warning, includes witnesses for both severities
 and two broken-model controls, and compares all 8 Boolean inputs with
 `serviceSleepSeverity`. Shell parsing and the thresholds are outside the model.
 
+### Reusable matrix duplication (local, optional)
+
+`bun run --cwd formal verify:reusable-matrix` runs
+`formal/reusable-matrix.ts` with Z3. It checks that an accepted reusable call
+has a matrix, multiple legs and no matrix reference, includes a positive
+witness and two broken-model controls, and compares all 8 Boolean inputs with
+`shouldFlagReusableMatrix`. Matrix expansion and expression parsing are outside
+the model.
+
+### Workflow input condition types (local, optional)
+
+`bun run --cwd formal verify:workflow-input-condition` runs
+`formal/workflow-input-condition.ts` with Z3. It models the declared input type,
+usage class and `github.event.inputs` flag, checks each accepted combination,
+proves that a bare string input is not flagged, includes witnesses and a broken
+control that ignores event-input stringification, and compares all 40 inputs
+with `workflowInputConditionIsBroken`. Expression parsing is outside the model.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

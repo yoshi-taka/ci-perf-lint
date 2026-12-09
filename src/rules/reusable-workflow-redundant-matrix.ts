@@ -1,0 +1,108 @@
+import type { Diagnostic, RuleMeta } from "../types.ts";
+import type { RuleContext } from "../rule-engine.ts";
+import type { WorkflowDocument } from "../workflow.ts";
+import { getNode } from "../workflow.ts";
+import { buildDiagnostic } from "./shared/diagnostics.ts";
+import { shouldFlagReusableMatrix } from "./shared/reusable-workflow-matrix-decision.ts";
+
+const meta = {
+  id: "reusable-workflow-redundant-matrix",
+  severity: "warning",
+  confidence: "medium",
+  docsPath: "docs/rules/reusable-workflow-redundant-matrix.md",
+} satisfies RuleMeta;
+
+function normalizePath(value: string): string {
+  return value.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function referencesMatrix(value: unknown): boolean {
+  if (typeof value === "string") {
+    return /\bmatrix\./.test(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some(referencesMatrix);
+  }
+  if (value && typeof value === "object") {
+    return Object.values(value as Record<string, unknown>).some(referencesMatrix);
+  }
+  return false;
+}
+
+export const reusableWorkflowRedundantMatrixRule = {
+  meta,
+  check(workflow: WorkflowDocument, context: RuleContext) {
+    const graph = context.reusableWorkflowGraph;
+    if (!graph) {
+      return [];
+    }
+
+    const diagnostics: Diagnostic[] = [];
+    const emittedCallerJobs = new Set<string>();
+
+    for (const edge of graph.calls) {
+      if (edge.status !== "resolved" || !edge.resolvedDocument) {
+        continue;
+      }
+      if (
+        edge.callerDocument !== workflow &&
+        normalizePath(edge.callerPath) !== normalizePath(workflow.relativePath)
+      ) {
+        continue;
+      }
+      if (emittedCallerJobs.has(edge.callerJobId)) {
+        continue;
+      }
+
+      const job = workflow.jobs.find((candidate) => candidate.id === edge.callerJobId);
+      if (!job || !job.usesReusableWorkflow) {
+        continue;
+      }
+
+      // Axes with an unknown shape (dynamic matrix) are assumed multi-leg; a
+      // fully literal single-value matrix is not.
+      const multiLeg =
+        edge.matrix.axes.length === 0 || edge.matrix.axes.some((axis) => axis.count > 1);
+      const matrixReferenced =
+        referencesMatrix(job.raw.with) ||
+        referencesMatrix(job.raw.secrets) ||
+        referencesMatrix(job.raw.if);
+
+      if (
+        !shouldFlagReusableMatrix({
+          matrixPresent: edge.matrix.present,
+          multiLeg,
+          matrixReferenced,
+        })
+      ) {
+        continue;
+      }
+
+      const legCount =
+        edge.matrix.axes.length > 0
+          ? edge.matrix.axes.reduce((count, axis) => count * axis.count, 1)
+          : undefined;
+      emittedCallerJobs.add(edge.callerJobId);
+
+      diagnostics.push(
+        buildDiagnostic(
+          workflow,
+          meta,
+          getNode(job.node, "strategy") ?? getNode(job.node, "uses") ?? job.node,
+          {
+            message: `Job "${job.id}" fans out into ${legCount ?? "multiple"} matrix legs but none of its inputs, secrets or conditions use matrix values, so every leg calls "${edge.calleePath}" identically.`,
+            why: "Each matrix leg is a separate invocation of the reusable workflow and is billed as its own set of jobs. With identical arguments the legs repeat exactly the same build and test work.",
+            suggestion:
+              "Reference a matrix value in `with:`, `secrets:` or the job condition, or remove the matrix and run the reusable workflow once.",
+            measurementHint:
+              "Compare the number of runs and total runner minutes for the same commit before and after, and confirm every intended matrix variation is still covered.",
+            aiHandoff: `Review ${workflow.relativePath} job "${job.id}". Either pass the matrix value into the called workflow, use it in the job condition, or drop the matrix. Do not change the callee workflow or its inputs.`,
+            score: 58,
+          },
+        ),
+      );
+    }
+
+    return diagnostics;
+  },
+};

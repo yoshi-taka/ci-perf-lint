@@ -1,0 +1,17 @@
+name: Test
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        default: unit
+      node:
+        type: string
+        default: "20"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ inputs.target }} ${{ inputs.node }}"

@@ -331,6 +331,7 @@ Current rule registry:
 - `repeated-install-in-same-job`
 - `repeated-lint-in-same-workflow`
 - `reusable-workflow-duplicate-trigger`
+- `reusable-workflow-redundant-matrix`
 - `ruby-setup-ruby-missing-bundler-cache`
 - `scheduled-heavy-workflow-without-throttling`
 - `setup-node-cache-dependency-path-unset`
@@ -355,6 +356,7 @@ Current rule registry:
 - `unnecessary-npm-global-upgrade-before-npm-install`
 - `wasteful-npm-global-install`
 - `wasteful-package-install-in-container`
+- `workflow-input-condition-type`
 
 Notes:
 

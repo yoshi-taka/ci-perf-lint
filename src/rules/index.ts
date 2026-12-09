@@ -192,6 +192,7 @@ import { repeatedBuildInSameWorkflowRule } from "./repeated-build-in-same-workfl
 import { repeatedInstallInSameJobRule } from "./repeated-install-in-same-job.ts";
 import { repeatedLintInSameWorkflowRule } from "./repeated-lint-in-same-workflow.ts";
 import { reusableWorkflowDuplicateTriggerRule } from "./reusable-workflow-duplicate-trigger.ts";
+import { reusableWorkflowRedundantMatrixRule } from "./reusable-workflow-redundant-matrix.ts";
 import { scheduledHeavyWorkflowWithoutThrottlingRule } from "./scheduled-heavy-workflow-without-throttling.ts";
 import { skipCheckoutOnAnnotationStepsRule } from "./skip-checkout-on-annotation-steps.ts";
 import { stepOutputComparedToBooleanRule } from "./step-output-compared-to-boolean.ts";
@@ -204,6 +205,7 @@ import { unnecessaryCheckoutWhenOnlyUsingArtifactsRule } from "./unnecessary-che
 import { toxWithoutToxUvRule } from "./tox-without-tox-uv.ts";
 import { wastefulNpmGlobalInstallRule } from "./wasteful-npm-global-install.ts";
 import { wastefulPackageInstallInContainerRule } from "./wasteful-package-install-in-container.ts";
+import { workflowInputConditionTypeRule } from "./workflow-input-condition-type.ts";
 
 export const allRules = [
   avreaDockerCacheUrlV2Rule,
@@ -383,6 +385,7 @@ export const allRules = [
   repeatedBootstrapSetupRule,
   repeatedBuildInSameWorkflowRule,
   reusableWorkflowDuplicateTriggerRule,
+  reusableWorkflowRedundantMatrixRule,
   scheduledHeavyWorkflowWithoutThrottlingRule,
   skipCheckoutOnAnnotationStepsRule,
   stepOutputComparedToBooleanRule,
@@ -395,6 +398,7 @@ export const allRules = [
   toxWithoutToxUvRule,
   wastefulNpmGlobalInstallRule,
   wastefulPackageInstallInContainerRule,
+  workflowInputConditionTypeRule,
   goTestBroadPackageSerialPOneRule,
   goTestInstallFlagRemovedRule,
   goTestRepeatsVetAfterGoVetRule,

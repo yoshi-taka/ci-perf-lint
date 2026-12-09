@@ -39,7 +39,9 @@
     "verify:docker-gha-cache": "bun docker-gha-cache.ts",
     "verify:shard-matrix": "bun shard-matrix.ts",
     "verify:apt-upgrade": "bun apt-upgrade.ts",
-    "verify:service-sleep": "bun service-sleep.ts"
+    "verify:service-sleep": "bun service-sleep.ts",
+    "verify:reusable-matrix": "bun reusable-matrix.ts",
+    "verify:workflow-input-condition": "bun workflow-input-condition.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"
