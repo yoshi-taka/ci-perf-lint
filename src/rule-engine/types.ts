@@ -9,6 +9,7 @@ import type {
 import type { RepositorySignals } from "../repository-signals-types.ts";
 import type { RepositoryScanContext } from "../repository-scan-context.ts";
 import type { WorkflowDocument } from "../workflow.ts";
+import type { ReusableWorkflowGraph } from "../reusable-workflows.ts";
 import type { PipelineDocument } from "../buildkite-workflow.ts";
 import type { GitlabCiDocument } from "../gitlab-ci-workflow.ts";
 import type { CircleCiDocument } from "../circleci-workflow.ts";
@@ -30,6 +31,7 @@ export interface RuleContext {
   measureCompleteness?: MeasureCompletenessTracker;
   abstain?: (abstention: Omit<RuleAbstention, "epistemicStatus">, status?: EpistemicStatus) => void;
   allWorkflows?: readonly WorkflowDocument[];
+  reusableWorkflowGraph?: ReusableWorkflowGraph;
 }
 
 interface RuleBase {

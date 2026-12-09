@@ -8,6 +8,7 @@ import { prepareDiscoveredCircleciConfig } from "./circleci-config-discovery.ts"
 import { parseCircleCi } from "./circleci-workflow.ts";
 import { expandCircleCiCommands } from "./circleci-command-expansion.ts";
 import { expandCompositeActionSteps } from "./composite-actions.ts";
+import { buildReusableWorkflowGraph, type ReusableWorkflowGraph } from "./reusable-workflows.ts";
 import { toastifySource } from "./toastify.ts";
 import {
   collectWorkflowInputs,
@@ -104,6 +105,7 @@ interface AnalyzeOptions {
 interface ScannedRepo {
   readonly parsedWorkflows: readonly ParsedWorkflowDocument[];
   readonly githubWorkflows: readonly WorkflowDocument[];
+  readonly reusableWorkflowGraph: ReusableWorkflowGraph;
   readonly jobSummaries: JobSummary[];
   readonly signals: RepositorySignals;
   readonly scanContext: RepositoryScanContext;
@@ -286,6 +288,7 @@ async function scanRepo(options: AnalyzeOptions): Promise<ScannedRepo> {
   const githubWorkflows = compositeExpandedWorkflows.filter(
     (w): w is WorkflowDocument => w.kind === "github-actions",
   );
+  const reusableWorkflowGraph = buildReusableWorkflowGraph(githubWorkflows);
 
   const jobSummaries = collectJobSummaries(githubWorkflows);
   const repositoryAnalysis = await collectRepositorySignals(
@@ -301,6 +304,7 @@ async function scanRepo(options: AnalyzeOptions): Promise<ScannedRepo> {
   return {
     parsedWorkflows: compositeExpandedWorkflows,
     githubWorkflows,
+    reusableWorkflowGraph,
     jobSummaries,
     signals: repositoryAnalysis.signals,
     repositoryVisibility: options.repositoryVisibility,
@@ -360,6 +364,7 @@ async function lintRepo(scanned: ScannedRepo): Promise<ReportData> {
     fileIndex,
     measureCompleteness,
     allWorkflows: githubWorkflows,
+    reusableWorkflowGraph: scanned.reusableWorkflowGraph,
     abstain(
       abstention: Omit<RuleAbstention, "epistemicStatus">,
       status: EpistemicStatus = "unknown",
