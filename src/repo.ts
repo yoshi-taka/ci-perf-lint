@@ -7,6 +7,7 @@ import { prepareGitlabIncludeDocuments } from "./gitlab-ci-include-context.ts";
 import { prepareDiscoveredCircleciConfig } from "./circleci-config-discovery.ts";
 import { parseCircleCi } from "./circleci-workflow.ts";
 import { expandCircleCiCommands } from "./circleci-command-expansion.ts";
+import { expandCompositeActionSteps } from "./composite-actions.ts";
 import { toastifySource } from "./toastify.ts";
 import {
   collectWorkflowInputs,
@@ -278,7 +279,11 @@ async function scanRepo(options: AnalyzeOptions): Promise<ScannedRepo> {
       : expanded;
   });
   const preparedWorkflows = prepareGitlabIncludeDocuments(expandedWorkflows, analysisWarnings);
-  const githubWorkflows = preparedWorkflows.filter(
+  const compositeExpandedWorkflows = await expandCompositeActionSteps(
+    preparedWorkflows,
+    target.repoRoot,
+  );
+  const githubWorkflows = compositeExpandedWorkflows.filter(
     (w): w is WorkflowDocument => w.kind === "github-actions",
   );
 
@@ -294,7 +299,7 @@ async function scanRepo(options: AnalyzeOptions): Promise<ScannedRepo> {
   analysisWarnings.push(...repositoryAnalysis.warnings);
 
   return {
-    parsedWorkflows: preparedWorkflows,
+    parsedWorkflows: compositeExpandedWorkflows,
     githubWorkflows,
     jobSummaries,
     signals: repositoryAnalysis.signals,

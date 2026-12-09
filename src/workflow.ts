@@ -12,6 +12,7 @@ import {
   isSeq,
 } from "./yaml.ts";
 import { lazyNodeRecord, lazyOptionalNodeRecord } from "./lazy-node-record.ts";
+import { getNodeOrigin } from "./node-origin.ts";
 import type { SourceLocation } from "./types.ts";
 
 type YamlNode = Node | Pair<unknown, unknown>;
@@ -225,6 +226,15 @@ function parseSteps(node: Node | undefined): WorkflowStep[] {
   return steps;
 }
 
+/** Steps of a local composite action, or an empty list for other action kinds. */
+export function parseCompositeActionSteps(root: YAMLMap<unknown, unknown>): WorkflowStep[] {
+  const runs = getMap(getNode(root, "runs"));
+  if (!runs || getScalarValue(runs, "using") !== "composite") {
+    return [];
+  }
+  return parseSteps(getNode(runs, "steps"));
+}
+
 export function parseWorkflow(
   fullPath: string,
   repoRoot: string,
@@ -340,25 +350,29 @@ export function getLocation(
   workflow: WorkflowDocument,
   node: YamlNode | undefined,
 ): SourceLocation {
+  // Expanded composite-action steps carry nodes parsed from another file.
+  const origin = getNodeOrigin(node);
+  const relativePath = origin?.path ?? workflow.relativePath;
+  const lineCounter = origin?.lineCounter ?? workflow.lineCounter;
   const start = getNodeStart(node);
   if (start === null) {
     return {
-      path: workflow.relativePath,
+      path: relativePath,
       line: 1,
       column: 1,
     };
   }
 
-  const position = workflow.lineCounter?.linePos(start);
+  const position = lineCounter?.linePos(start);
   if (!position) {
     return {
-      path: workflow.relativePath,
+      path: relativePath,
       line: 1,
       column: 1,
     };
   }
   return {
-    path: workflow.relativePath,
+    path: relativePath,
     line: position.line,
     column: position.col,
   };

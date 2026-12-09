@@ -104,7 +104,7 @@ export function buildDiagnostic(
       meta,
       {
         kind: "workflow",
-        workflowPath: workflow.relativePath,
+        workflowPath: docLocation.path,
         location: docLocation,
       },
       node,
