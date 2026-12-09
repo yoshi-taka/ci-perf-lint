@@ -2,6 +2,7 @@ import path from "node:path";
 import { renderGithubAnnotations } from "./reporters-github.ts";
 import { renderGitlabCodeQuality } from "./reporters-gitlab.ts";
 import { renderSarif } from "./reporters-sarif.ts";
+import { summarizeLocations } from "./location-summary.ts";
 import type {
   AggregatedFinding,
   Diagnostic,
@@ -186,20 +187,18 @@ function affectedPackageCount(finding: AggregatedFinding): number {
   if (finding.scope !== "repository") {
     return 0;
   }
-  const paths = finding.locations.map((location) => locationPattern.exec(location)?.[1]);
-  if (!paths.every((filePath) => filePath && /(?:^|\/)package\.json$/.test(filePath))) {
-    return 0;
-  }
-  return new Set(paths).size;
+  return summarizeLocations(finding.locations).packageCount;
 }
 
 const packageDetailsHint =
   "Use --findings-only for individual findings or --show-all-locations for every affected path.";
 
 function renderAggregatedContext(finding: AggregatedFinding): string {
-  const packageCount = affectedPackageCount(finding);
-  if (packageCount >= 2) {
-    return `${finding.ruleId} affects ${packageCount} packages; apply one consistent fix pattern where appropriate.`;
+  const { packageCount, otherLocationCount } = summarizeLocations(finding.locations);
+  if (finding.scope === "repository" && packageCount >= 2) {
+    return otherLocationCount > 0
+      ? `${finding.ruleId} affects ${packageCount} packages across ${finding.locations.length} locations (${otherLocationCount} workflow/source location${otherLocationCount === 1 ? "" : "s"}); apply one consistent fix pattern where appropriate.`
+      : `${finding.ruleId} affects ${packageCount} packages; apply one consistent fix pattern where appropriate.`;
   }
   if (
     finding.ruleId === "prefer-explicit-import-extensions" &&

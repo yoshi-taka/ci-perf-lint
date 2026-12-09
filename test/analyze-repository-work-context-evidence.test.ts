@@ -110,6 +110,36 @@ describe("timeout workload evidence", () => {
     expect(facts.hasDirectHeavySignals).toBe(true);
   });
 
+  test("retains an action-only deploy job as a release-like timeout candidate", async () => {
+    const { report } = await scan(
+      [
+        { uses: "actions/checkout@v4" },
+        { uses: "example/deploy-action@v1", with: { target: "production" } },
+      ],
+      "CI",
+      "push",
+      "deploy",
+    );
+    const finding = report.findings.find((f) => f.ruleId === timeoutRule);
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.why).toContain("release-like");
+    // The release-like score branch (34 before precedent/consensus bonuses).
+    expect(finding?.score).toBeGreaterThanOrEqual(34);
+  });
+
+  test("does not turn an action-only notify job into a timeout candidate", async () => {
+    const { report } = await scan(
+      [
+        { uses: "actions/checkout@v4" },
+        { uses: "slackapi/slack-github-action@v1", with: { payload: "{}" } },
+      ],
+      "CI",
+      "push",
+      "notify",
+    );
+    expect(report.findings.some((f) => f.ruleId === timeoutRule)).toBe(false);
+  });
+
   test("keeps a meaningful make label as intent alongside real execution", async () => {
     const { report } = await scan([{ name: "Build", run: "make all" }]);
     expect(report.findings.some((f) => f.ruleId === timeoutRule)).toBe(true);

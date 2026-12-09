@@ -17,7 +17,7 @@ Current MVP heuristic:
 - the workflow is not manual-only
 - the workflow is triggered by `push` or `pull_request`; for `issue_comment`, `pull_request_review_comment`, or `pull_request_review`, only jobs with their own agentic/AI-assisted signals are included
 - the workflow has a relatively small number of jobs, so job-level timeout ownership is clear
-- the job looks heavy from its commands or name (subject to the [shared lightweight check-only exclusions](missing-paths-filter.md#shared-lightweight-check-exclusions), which now include `terraform fmt -check`, `psf/black`, and a black-only pip bootstrap for `black --check`), or it is agentic enough to justify a job-level timeout; a heavy release-like job counts even when its work is action-only (for example a GoReleaser step with no `run:` command)
+- the job looks heavy from its commands or name (subject to the [shared lightweight check-only exclusions](missing-paths-filter.md#shared-lightweight-check-exclusions), which now include `terraform fmt -check`, `psf/black`, and a black-only pip bootstrap for `black --check`), or it is agentic enough to justify a job-level timeout; a heavy release-like job counts even when its work is action-only (for example a GoReleaser step with no `run:` command). Within this rule only, `deploy`/`publish` job ids and workflow names also count as release-like, so an action-only deploy job gets the timeout advice; the shared release-like classification deliberately excludes them because widening it would also change deep-checkout and CDK deploy advice.
 - the job is not a matrix job
 - the job does not define job-level `timeout-minutes`
 

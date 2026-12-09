@@ -1,5 +1,6 @@
 import type { AggregatedFinding } from "./types.ts";
 import { renderAiHandoff } from "./reification.ts";
+import { summarizeLocations } from "./location-summary.ts";
 
 function uniqueStrings(values: string[]): string[] {
   return [...new Set(values)];
@@ -23,6 +24,10 @@ function renderRepositoryHandoffSummary(entry: {
   }
 
   const renderedLocations = renderRepresentativeLocations(entry.locations);
+  const { packageCount, otherLocationCount } = summarizeLocations(entry.locations);
+  if (packageCount >= 2 && otherLocationCount > 0) {
+    return `Review repeated ${entry.ruleId} findings across ${packageCount} packages and ${otherLocationCount} workflow/source location${otherLocationCount === 1 ? "" : "s"} (${entry.locations.length} locations total), starting with ${renderedLocations}. Apply one consistent fix pattern where appropriate.`;
+  }
 
   return `Review repeated ${entry.ruleId} findings across ${entry.locations.length} source/tooling locations, starting with ${renderedLocations}. Apply one consistent fix pattern where appropriate.`;
 }

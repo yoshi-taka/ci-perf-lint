@@ -76,4 +76,57 @@ test("135 workspace findings stay grouped, with bounded paths and lossless detai
   expect(flatJson.map((f: { location: unknown }) => f.location)).toEqual(
     findings.map((f) => f.location),
   );
+
+  // Mixed group: one workflow finding with the same remediation key joins
+  // the 135 package.json findings; the summary still counts packages by
+  // manifest while naming the workflow/source location separately.
+  const template = findings.find((f) => f.suggestion === largeGroup.suggestion)!;
+  const workflowFinding = {
+    ...template,
+    scope: "workflow" as const,
+    workflow: ".github/workflows/ci.yml",
+    location: { path: ".github/workflows/ci.yml", line: 3, column: 3 },
+    message: "Workflow runs ESLint without multithread linting in 1 step.",
+  };
+  const mixedFindings = [...findings, workflowFinding];
+  const mixedAggregated = aggregateFindingsWithMembers(mixedFindings);
+  const mixedGroup = mixedAggregated.aggregatedFindings.find((f) => f.locations.length === 136);
+  expect(mixedGroup).toBeDefined();
+  const mixedReport = {
+    ...report,
+    findings: mixedFindings,
+    topFindings: mixedFindings.slice(0, 5),
+    topAggregatedFindings: mixedAggregated.aggregatedFindings,
+    fixFirst: mixedAggregated.aggregatedFindings.map((f) => f.suggestion),
+    aiHandoff: buildAiHandoff(mixedAggregated.aggregatedFindings),
+  };
+  expect(mixedReport.aiHandoff.join("\n")).toContain("135 packages");
+  expect(mixedReport.aiHandoff.join("\n")).toContain("1 workflow/source location");
+
+  for (const format of ["text", "markdown", "handoff"] satisfies OutputFormat[]) {
+    const summary = renderReport(mixedReport, format);
+    expect(summary).toContain("affects 135 packages");
+    expect(summary).toContain("1 workflow/source location");
+    expect(summary).toContain("+131 more");
+    expect(summary).not.toContain(hiddenPath);
+    expect(summary).toContain("Affected locations:");
+    expect(summary).toContain("--findings-only");
+    expect(summary).toContain("--show-all-locations");
+
+    const expanded = renderReport(mixedReport, format, { showAllLocations: true });
+    expect(expanded).toContain(hiddenPath);
+    expect(expanded).toContain(".github/workflows/ci.yml");
+
+    const details = renderReport(mixedReport, format, { findingsOnly: true });
+    expect(details).toContain(workflowFinding.message);
+    for (const finding of findings) {
+      expect(details).toContain(finding.message);
+    }
+  }
+
+  const mixedFlatJson = JSON.parse(renderReport(mixedReport, "json", { findingsOnly: true }));
+  expect(mixedFlatJson).toHaveLength(137);
+  expect(mixedFlatJson.map((f: { location: unknown }) => f.location)).toEqual(
+    mixedFindings.map((f) => f.location),
+  );
 });

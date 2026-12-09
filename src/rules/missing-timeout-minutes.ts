@@ -44,6 +44,24 @@ function jobHasHeavyStepTimeout(job: WorkflowDocument["jobs"][number]): boolean 
   return job.steps.some((step) => step.timeoutNode && stepLooksHeavy(step));
 }
 
+/**
+ * Release-like for timeout purposes only. Deploy/publish jobs are treated as
+ * release-like here, but the shared release-like classification in
+ * workflow-analysis intentionally does not include them: widening it would
+ * also exempt deploy jobs from deep/sparse checkout advice and CDK deploy
+ * rules that key off the shared classification.
+ */
+function jobLooksReleaseLikeForTimeout(
+  workflow: WorkflowDocument,
+  job: WorkflowDocument["jobs"][number],
+): boolean {
+  return (
+    workflowLooksReleaseLike(workflow, job) ||
+    /\bdeploy\b|\bpublish\b/.test(job.id.toLowerCase()) ||
+    /\bdeploy\b|\bpublish\b/.test(workflow.name?.toLowerCase() ?? "")
+  );
+}
+
 export const missingTimeoutMinutesRule = {
   meta,
   check(workflow: WorkflowDocument, _context: RuleContext) {
@@ -70,7 +88,7 @@ export const missingTimeoutMinutesRule = {
           !jobIsStaticallyDisabled(job) &&
           (hasStandardTrigger || getJobFacts(job).looksAgenticLike) &&
           ((isHeavyJob(job) &&
-            (hasDirectHeavySignals(job) || workflowLooksReleaseLike(workflow, job))) ||
+            (hasDirectHeavySignals(job) || jobLooksReleaseLikeForTimeout(workflow, job))) ||
             workflowLooksAgenticLike(workflow, job)) &&
           !jobHasTimeout(job),
       )
@@ -91,7 +109,7 @@ export const missingTimeoutMinutesRule = {
               ? "This job already times out at least one heavy step, but without a job-level timeout the rest of the job still falls back to the platform default timeout."
               : workflowLooksAgenticLike(workflow, job)
                 ? "Without a job-level timeout, a hung agentic or AI-assisted job falls back to the platform default timeout and can keep consuming runner capacity for much longer than intended."
-                : workflowLooksReleaseLike(workflow, job)
+                : jobLooksReleaseLikeForTimeout(workflow, job)
                   ? "Without a job-level timeout, a hung release-like job falls back to the platform default timeout and can keep holding runner capacity and deployment-critical locks much longer than intended."
                   : "Without a job-level timeout, a hung or degraded job falls back to the platform default timeout and can keep consuming runner capacity much longer than intended.",
             suggestion:
@@ -100,7 +118,7 @@ export const missingTimeoutMinutesRule = {
               "Force or simulate a hung run and confirm the job is terminated at the configured timeout.",
             aiHandoff: `Review ${workflow.relativePath} job "${job.id}" and add a sensible timeout-minutes value without breaking legitimate long-running work.`,
             score:
-              (workflowLooksReleaseLike(workflow, job) ||
+              (jobLooksReleaseLikeForTimeout(workflow, job) ||
                 workflowLooksAgenticLike(workflow, job)) &&
               !jobHasHeavyStepTimeout(job)
                 ? 34
