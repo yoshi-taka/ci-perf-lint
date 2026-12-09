@@ -12,12 +12,27 @@ const setupActions = new Set([
   "actions/setup-go",
   "actions/setup-node",
   "actions/setup-python",
+  "hashicorp/setup-terraform",
   "actions/cache",
   "actions/cache/restore",
   "actions/cache/save",
   "namespacelabs/nscloud-cache-action",
 ]);
-const checkActions = new Set(["crate-ci/typos", "reviewdog/action-shfmt"]);
+const checkActions = new Set(["crate-ci/typos", "reviewdog/action-shfmt", "psf/black"]);
+
+// External notification / change-event actions. A job using only these (plus
+// neutral setup/display steps) sends events instead of validating changes, so
+// it is not a read-only validation job. Unknown actions are never classified.
+const sideEffectActions = new Set([
+  "slackapi/slack-github-action",
+  "8398a7/action-slack",
+  "rjstone/discord-webhook-notify",
+  "appleboy/telegram-action",
+  "dawidd6/action-send-mail",
+  "zulip/github-actions-zulip/send-message",
+  "peter-evans/repository-dispatch",
+  "peter-evans/create-or-update-comment",
+]);
 const formatCommands = new Set([
   "shfmt",
   "gofmt",
@@ -60,8 +75,38 @@ function isCheckCommand([tool, action, ...args]: string[]): boolean {
     formatCommands.has(tool ?? "") ||
     (tool === "cargo" && action === "fmt") ||
     (tool === "ruff" && action === "format") ||
-    (tool === "addlicense" && [action, ...args].includes("-check"))
+    (tool === "addlicense" && [action, ...args].includes("-check")) ||
+    // `terraform fmt` without -check rewrites files; only the check form is
+    // a read-only lightweight check.
+    (tool === "terraform" &&
+      action === "fmt" &&
+      args.some((arg) => arg === "-check" || arg === "--check" || arg.startsWith("-check=")))
   );
+}
+
+const blackBootstrapFlags = new Set([
+  "-q",
+  "--quiet",
+  "--disable-pip-version-check",
+  "--no-cache-dir",
+]);
+
+/** `pip install black[==version]` alone, as the bootstrap for a black check. */
+function isBlackBootstrapCommand([tool, action, ...args]: string[]): boolean {
+  if (!["pip", "pip3"].includes(tool ?? "") || action !== "install") {
+    return false;
+  }
+  const packages: string[] = [];
+  for (const arg of args) {
+    if (arg.startsWith("-")) {
+      if (!blackBootstrapFlags.has(arg)) {
+        return false;
+      }
+      continue;
+    }
+    packages.push(arg);
+  }
+  return packages.length === 1 && /^black(?:\[[^\]]+\])?(?:==[^\s]+)?$/.test(packages[0]!);
 }
 
 /** Only a literal, single-package CLI build with a named local output is modeled. */
@@ -125,6 +170,8 @@ export function jobIsKnownLightweightCheckOnly(
     return false;
   }
   let hasCheck = false;
+  let bootstrappedBlack = false;
+  let hasBlackCheck = false;
   const builds = new Map<string, boolean>();
   for (const step of job.steps) {
     const condition = isMap(step.node) ? getScalarValue(step.node, "if") : step.if;
@@ -168,6 +215,13 @@ export function jobIsKnownLightweightCheckOnly(
       }
       if (isCheckCommand(words)) {
         hasCheck = true;
+        if (words[0] === "black") {
+          hasBlackCheck = true;
+        }
+        continue;
+      }
+      if (isBlackBootstrapCommand(words)) {
+        bootstrappedBlack = true;
         continue;
       }
       const key = `${directoryKey(job, step)}:${words[0]?.replace(/^\.\//, "")}`;
@@ -188,5 +242,63 @@ export function jobIsKnownLightweightCheckOnly(
       return false;
     }
   }
-  return hasCheck && [...builds.values()].every(Boolean);
+  return (
+    hasCheck &&
+    [...builds.values()].every(Boolean) &&
+    // A black bootstrap only counts when this job actually runs black.
+    (!bootstrappedBlack || hasBlackCheck)
+  );
+}
+
+function stepConditionIsFalse(step: WorkflowStep): boolean {
+  const condition = isMap(step.node) ? getScalarValue(step.node, "if") : step.if;
+  return condition === false || condition === "false";
+}
+
+/**
+ * True when every active step is a known side-effect action, a neutral setup
+ * action, or display-only output, and at least one side-effect action runs.
+ * Jobs that only send external notifications/change events are neither
+ * read-only validation nor heavy build work.
+ */
+export function jobIsKnownSideEffectOnly(job: WorkflowJob): boolean {
+  if (
+    job.usesReusableWorkflow ||
+    job.raw.container ||
+    job.raw.services ||
+    (job.raw.strategy as { matrix?: unknown } | undefined)?.matrix
+  ) {
+    return false;
+  }
+  let hasSideEffect = false;
+  for (const step of job.steps) {
+    if (stepConditionIsFalse(step)) {
+      continue;
+    }
+    if (step.uses) {
+      const action = step.uses.split("@")[0]?.toLowerCase();
+      if (action && sideEffectActions.has(action)) {
+        hasSideEffect = true;
+        continue;
+      }
+      if (actionKind(step) === "setup") {
+        continue;
+      }
+      return false;
+    }
+    if (step.run === undefined) {
+      continue;
+    }
+    // Display-only run steps are neutral; any modeled execution is not.
+    const commands = shellNonDisplayInvocations(step.run, false);
+    if (
+      commands.length > 0 ||
+      hasShellInputDocument(step.run) ||
+      /\$\{\{|\$\(|`|[<>]|\b(?:if|for|while|until|case|function|trap)\b/.test(step.run) ||
+      step.run.split("\n").some((line) => line.trim() && !/^\s*(?:#|echo\b|printf\b)/.test(line))
+    ) {
+      return false;
+    }
+  }
+  return hasSideEffect;
 }

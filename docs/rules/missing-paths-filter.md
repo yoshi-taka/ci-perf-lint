@@ -27,10 +27,15 @@ At least one actual check is required: a name, comment, printed example or setup
 action alone does not establish the exemption.
 
 Recognized direct commands include `shfmt`, `gofmt`, `goimports`, `typos`,
-`codespell`, `prettier`, `oxfmt`, `black`, `cargo fmt`, `ruff format` and
-`addlicense -check`. Known check actions include `luizm/action-sh-checker`,
-`crate-ci/typos` and `reviewdog/action-shfmt`; custom shell-checker hooks prevent
-exemption. Unknown commands/actions and repository task scripts such as
+`codespell`, `prettier`, `oxfmt`, `black`, `cargo fmt`, `ruff format`,
+`addlicense -check` and `terraform fmt -check` (plain `terraform fmt` rewrites
+files and is not a check). Known check actions include `luizm/action-sh-checker`,
+`crate-ci/typos`, `reviewdog/action-shfmt` and `psf/black`; custom shell-checker
+hooks prevent exemption. `hashicorp/setup-terraform` is a recognized setup
+action. The one install exception is a job that runs `black --check` and
+installs only `black` (optionally pinned, e.g. `pip install black==24.4.0`) via
+pip as its checker bootstrap; any other package in the install keeps the job
+heavy. Unknown commands/actions and repository task scripts such as
 `make test-iam` or `pnpm run fmt` retain the existing heavy result. Tests, builds,
 publication or opaque work mixed with a formatter prevent exemption.
 

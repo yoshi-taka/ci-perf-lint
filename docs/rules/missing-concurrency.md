@@ -16,6 +16,13 @@ Current MVP heuristic:
 - the workflow is classified as "heavy"
 - no top-level `concurrency` exists
 - no job-level `concurrency` exists
+- the workflow is not side-effect-only: a job that only sends external
+  notifications or change events through a known action (e.g. Slack/Discord/
+  Telegram/mail/repository-dispatch actions) is not read-only validation, so
+  no cancellation/queue advice is emitted for it. In a mixed workflow the
+  advice is scoped to identifiable validation jobs only; when no job can be
+  identified as safe validation, the workflow-level advice is suppressed.
+  Unknown actions and scripts are never assumed read-only.
 
 The shared heavy heuristic excludes
 [known lightweight check-only jobs/workflows](missing-paths-filter.md#shared-lightweight-check-exclusions).

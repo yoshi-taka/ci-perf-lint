@@ -3,6 +3,7 @@ import type { YAMLMap } from "../../yaml.ts";
 import { getScalarValue, getMapValue, getNode } from "../../workflow.ts";
 import { getJobFacts, getWorkflowFacts } from "./workflow-analysis.ts";
 import { stepConditionIsStaticallyDisabled } from "./step-disabled-decision.ts";
+import { jobIsKnownLightweightCheckOnly } from "./lightweight-checks.ts";
 
 export function isHeavyWorkflow(workflow: WorkflowDocument): boolean {
   return getWorkflowFacts(workflow).isHeavyWorkflow;
@@ -133,6 +134,26 @@ export function jobPublishesScorecardResults(job: WorkflowJob): boolean {
 
 export function workflowLooksReleaseLike(workflow: WorkflowDocument, job: WorkflowJob): boolean {
   return getJobFacts(job).looksReleaseLike;
+}
+
+/**
+ * A job whose superseded runs are safe to cancel: a known lightweight check,
+ * an agentic check, or a heavy job with direct build/test evidence that is
+ * not release/mutation like. Unknown or mixed jobs are not safe validation.
+ */
+export function jobIsSafeValidationJob(workflow: WorkflowDocument, job: WorkflowJob): boolean {
+  if (jobIsKnownLightweightCheckOnly(job, workflow)) {
+    return true;
+  }
+  const facts = getJobFacts(job);
+  if (facts.looksReleaseLike) {
+    return false;
+  }
+  return (
+    facts.looksAgenticLike ||
+    workflowLooksAgenticLike(workflow, job) ||
+    (facts.isHeavyJob && facts.hasDirectHeavySignals)
+  );
 }
 
 export function workflowLooksMetaCheckLike(workflow: WorkflowDocument): boolean {

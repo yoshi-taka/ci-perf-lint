@@ -1,7 +1,16 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { stringify } from "yaml";
 import { parseWorkflow } from "../src/workflow.ts";
 import { getJobFacts, getWorkflowFacts } from "../src/rules/shared/workflow-analysis.ts";
+import { fixtures } from "./fixtures.ts";
+import {
+  createTempDirTracker,
+  getWorkflowFocusedFixtureReport,
+  writeRepositoryFiles,
+} from "./helpers.ts";
+
+const tempDirs = createTempDirTracker();
+afterEach(() => tempDirs.cleanup());
 
 function workflow(jobs: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   return parseWorkflow(
@@ -22,6 +31,28 @@ const cases: [string, Record<string, unknown>[], boolean][] = [
   ["cargo fmt", [{ run: "cargo fmt --all -- --check" }], true],
   ["ruff format", [{ run: "ruff format --check ." }], true],
   ["black", [{ run: "black --check ." }], true],
+  ["psf black action", [{ uses: "psf/black@stable" }], true],
+  ["pip black bootstrap", [{ run: "pip install black==24.4.0" }, { run: "black --check ." }], true],
+  [
+    "pip black bootstrap with another package",
+    [{ run: "pip install black requests" }, { run: "black --check ." }],
+    false,
+  ],
+  [
+    "pip black bootstrap without black",
+    [{ run: "pip install black==24.4.0" }, { run: "shfmt -d ." }],
+    false,
+  ],
+  [
+    "terraform fmt check",
+    [{ uses: "hashicorp/setup-terraform@v3" }, { run: "terraform fmt -check -recursive ." }],
+    true,
+  ],
+  [
+    "terraform fmt write",
+    [{ uses: "hashicorp/setup-terraform@v3" }, { run: "terraform fmt -recursive ." }],
+    false,
+  ],
   ["display is not work", [{ run: 'echo "shfmt -d ."' }], false],
   ["comments are not work", [{ run: "# shfmt -d ." }], false],
   ["names are not exclusions", [{ name: "Check Formatting", run: "./check.sh" }], false],
@@ -173,4 +204,65 @@ test("workflow shell defaults invalidate premature job-only exclusion", () => {
   getJobFacts(wf.jobs[0]!);
   expect(getWorkflowFacts(wf).isHeavyWorkflow).toBe(true);
   expect(getJobFacts(wf.jobs[0]!).isHeavyJob).toBe(true);
+});
+
+const heavyGateRules = [
+  "missing-paths-filter",
+  "missing-path-ignore-for-non-code",
+  "missing-concurrency",
+  "missing-timeout-minutes",
+] as const;
+
+test.each([
+  ["black bootstrap fixture", fixtures.blackCheckLightweightOk],
+  ["psf/black action fixture", fixtures.psfBlackActionLightweightOk],
+  ["terraform fmt -check fixture", fixtures.terraformFmtCheckLightweightOk],
+])("formatter-only fixture stays out of heavy-gated rules: %s", async (_name, fixture) => {
+  const report = await getWorkflowFocusedFixtureReport(fixture, {
+    targetPath: ".",
+    topCount: 100,
+    mode: "exploratory",
+  });
+  for (const ruleId of heavyGateRules) {
+    expect(report.findings.some((f) => f.ruleId === ruleId)).toBe(false);
+  }
+});
+
+test("side-effect-only workflow gets no missing-concurrency advice", async () => {
+  const report = await getWorkflowFocusedFixtureReport(fixtures.notificationSideEffectOnlyOk, {
+    targetPath: ".",
+    topCount: 100,
+    mode: "exploratory",
+  });
+  expect(report.findings.some((f) => f.ruleId === "missing-concurrency")).toBe(false);
+});
+
+test("mixed workflow scopes concurrency advice to validation jobs only", async () => {
+  const cwd = await tempDirs.create("apl-side-effect-mixed-");
+  await writeRepositoryFiles(cwd, {
+    ".github/workflows/ci.yml": stringify({
+      name: "CI",
+      on: "pull_request",
+      jobs: {
+        test: { "runs-on": "ubuntu-latest", steps: [{ run: "make test" }] },
+        notify: {
+          "runs-on": "ubuntu-latest",
+          steps: [
+            { uses: "actions/checkout@v4" },
+            { uses: "slackapi/slack-github-action@v1.27.0", with: { payload: "{}" } },
+          ],
+        },
+      },
+    }),
+  });
+  const report = await getWorkflowFocusedFixtureReport(cwd, {
+    targetPath: ".",
+    topCount: 100,
+    mode: "exploratory",
+  });
+  const finding = report.findings.find((f) => f.ruleId === "missing-concurrency");
+  expect(finding?.severity).toBe("warning");
+  expect(finding?.why).toContain('validation job(s) "test"');
+  expect(finding?.why).toContain('side-effect-only job(s) "notify"');
+  expect(finding?.aiHandoff).toContain('validation job(s) "test"');
 });
