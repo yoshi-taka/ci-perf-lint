@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { findingFingerprint } from "./reporters-fingerprint.ts";
 import type { Confidence, Diagnostic, Severity } from "./types.ts";
 import pkg from "../package.json" with { type: "json" };
 
@@ -129,20 +129,6 @@ function resultMessage(finding: Diagnostic): string {
   ].join("\n\n");
 }
 
-function locationLineHash(finding: Diagnostic): string {
-  const hash = createHash("sha256");
-  hash.update(
-    [
-      finding.ruleId,
-      finding.location.path,
-      finding.location.line,
-      finding.location.column,
-      finding.message,
-    ].join("\0"),
-  );
-  return `${hash.digest("hex").slice(0, 16)}:1`;
-}
-
 export function renderSarif(findings: readonly Diagnostic[]): string {
   const rules: SarifRule[] = [];
   const ruleIndexById = new Map<string, number>();
@@ -172,7 +158,9 @@ export function renderSarif(findings: readonly Diagnostic[]): string {
           },
         },
       ],
-      partialFingerprints: { primaryLocationLineHash: locationLineHash(finding) },
+      partialFingerprints: {
+        primaryLocationLineHash: `${findingFingerprint(finding).slice(0, 16)}:1`,
+      },
     });
   }
 

@@ -3,6 +3,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { buildAiHandoff } from "../src/ai-handoff.ts";
 import { aggregateFindingsWithMembers, renderReport } from "../src/reporters.ts";
+import { renderGithubAnnotations } from "../src/reporters-github.ts";
+import { renderGitlabCodeQuality } from "../src/reporters-gitlab.ts";
 import { renderSarif } from "../src/reporters-sarif.ts";
 import type { Diagnostic, ReportData } from "../src/types.ts";
 import { fixtures } from "./fixtures.ts";
@@ -904,5 +906,81 @@ describe("SARIF output", () => {
     const sarif = JSON.parse(renderSarif([]));
     expect(sarif.runs[0].results).toEqual([]);
     expect(sarif.runs[0].tool.driver.rules).toEqual([]);
+  });
+});
+
+function sampleFinding(overrides: Partial<Diagnostic> = {}): Diagnostic {
+  return {
+    ruleId: "missing-concurrency",
+    severity: "warning",
+    confidence: "high",
+    docsPath: "docs/rules/missing-concurrency.md",
+    workflow: ".github/workflows/ci.yml",
+    location: { path: ".github/workflows/ci.yml", line: 3, column: 5 },
+    message: "missing concurrency",
+    why: "why",
+    suggestion: "suggest",
+    measurementHint: "measure",
+    aiHandoff: "handoff",
+    score: 50,
+    ...overrides,
+  };
+}
+
+describe("GitHub annotation output", () => {
+  test("maps severities to workflow commands", () => {
+    expect(renderGithubAnnotations([sampleFinding({ severity: "error" })])).toStartWith("::error ");
+    expect(renderGithubAnnotations([sampleFinding({ severity: "warning" })])).toStartWith(
+      "::warning ",
+    );
+    expect(renderGithubAnnotations([sampleFinding({ severity: "suggestion" })])).toStartWith(
+      "::notice ",
+    );
+  });
+
+  test("escapes workflow command data and properties", () => {
+    const output = renderGithubAnnotations([
+      sampleFinding({
+        location: { path: "dir,with:chars/ci.yml", line: 7, column: 2 },
+        message: "100% done\nnext, step",
+      }),
+    ]);
+    expect(output).toBe(
+      "::warning file=dir%2Cwith%3Achars/ci.yml,line=7,col=2,title=missing-concurrency::100%25 done%0Anext, step",
+    );
+  });
+
+  test("renders one command per finding in the report", async () => {
+    const report = await sampleRepoExploratoryReport;
+    const lines = renderReport(report, "github").split("\n");
+    expect(lines).toHaveLength(
+      report.findings.length + (report.compatibilityFindings?.length ?? 0),
+    );
+    for (const line of lines) {
+      expect(line).toMatch(/^::(?:error|warning|notice) file=.*,line=\d+,col=\d+,title=.*::/);
+    }
+  });
+});
+
+describe("GitLab Code Quality output", () => {
+  test("maps severities and emits the Code Quality schema", () => {
+    const entries = JSON.parse(
+      renderGitlabCodeQuality([
+        sampleFinding({ severity: "error" }),
+        sampleFinding({ severity: "warning", ruleId: "second" }),
+        sampleFinding({ severity: "suggestion", ruleId: "third" }),
+      ]),
+    ) as { severity: string; fingerprint: string; location: { lines: { begin: number } } }[];
+
+    expect(entries.map((entry) => entry.severity)).toEqual(["critical", "major", "minor"]);
+    for (const entry of entries) {
+      expect(entry.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+      expect(entry.location.lines.begin).toBe(3);
+    }
+  });
+
+  test("is deterministic for the same finding", () => {
+    const finding = sampleFinding();
+    expect(renderGitlabCodeQuality([finding])).toBe(renderGitlabCodeQuality([finding]));
   });
 });

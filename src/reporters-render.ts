@@ -1,4 +1,6 @@
 import path from "node:path";
+import { renderGithubAnnotations } from "./reporters-github.ts";
+import { renderGitlabCodeQuality } from "./reporters-gitlab.ts";
 import { renderSarif } from "./reporters-sarif.ts";
 import type {
   AggregatedFinding,
@@ -689,6 +691,14 @@ export function renderReport(
 ): string {
   if (format === "sarif") {
     return renderSarif(findingsOnlyList(report, options));
+  }
+
+  if (format === "github") {
+    return renderGithubAnnotations(findingsOnlyList(report, options));
+  }
+
+  if (format === "gitlab") {
+    return renderGitlabCodeQuality(findingsOnlyList(report, options));
   }
 
   if (format === "markdown" || format === "json") {

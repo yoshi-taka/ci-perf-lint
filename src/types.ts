@@ -3,7 +3,7 @@ import type { DiagnosticSource, DiagnosticSourceKind } from "./diagnostic-source
 
 export type Severity = "error" | "warning" | "suggestion";
 export type Confidence = "high" | "medium" | "low";
-export type OutputFormat = "handoff" | "text" | "json" | "markdown" | "sarif";
+export type OutputFormat = "handoff" | "text" | "json" | "markdown" | "sarif" | "github" | "gitlab";
 export type AuditMode = "strict" | "exploratory";
 
 export interface RenderOptions {
