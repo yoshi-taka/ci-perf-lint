@@ -89,6 +89,8 @@ describe(rule.id, () => {
 
   test.each([
     ["with", { with: { node: "${{ matrix.node }}" } }],
+    ["with bracket notation", { with: { node: "${{ matrix['node'] }}" } }],
+    ["with the whole matrix", { with: { cell: "${{ toJSON(matrix) }}" } }],
     ["secrets", { secrets: { token: "${{ matrix.node }}" } }],
     ["if", { if: "matrix.node == 20" }],
   ])("does not flag when %s references the matrix", async (_name, extra) => {
@@ -97,6 +99,27 @@ describe(rule.id, () => {
         strategy: { matrix: { node: [20, 22] } },
         uses: "./.github/workflows/test.yml",
         ...extra,
+      }),
+    );
+    expect(findingsOf(report)).toHaveLength(0);
+  });
+
+  test("still flags a literal string that merely contains 'matrix'", async () => {
+    const report = await analyze(
+      workflowFiles({
+        strategy: { matrix: { node: [20, 22] } },
+        uses: "./.github/workflows/test.yml",
+        with: { label: "matrix" },
+      }),
+    );
+    expect(findingsOf(report)).toHaveLength(1);
+  });
+
+  test("does not flag a matrix that exists to repeat the call", async () => {
+    const report = await analyze(
+      workflowFiles({
+        strategy: { matrix: { "run-count": [1, 2, 3] } },
+        uses: "./.github/workflows/test.yml",
       }),
     );
     expect(findingsOf(report)).toHaveLength(0);

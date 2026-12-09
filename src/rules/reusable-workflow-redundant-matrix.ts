@@ -16,15 +16,21 @@ function normalizePath(value: string): string {
   return value.trim().replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-function referencesMatrix(value: unknown): boolean {
+// Axes that mean "run it again on purpose", such as flake sampling.
+const repetitionAxisPattern = /(?:^|[-_])(?:run|repeat|iteration|attempt|retry|sample)(?:[-_]|$)/i;
+
+function referencesMatrix(value: unknown, allowBare = false): boolean {
   if (typeof value === "string") {
-    return /\bmatrix\./.test(value);
+    // `matrix`, `matrix.os`, `matrix['os']` and `toJSON(matrix)` all vary.
+    return /\bmatrix\b/.test(value) && (allowBare || value.includes("${{"));
   }
   if (Array.isArray(value)) {
-    return value.some(referencesMatrix);
+    return value.some((entry) => referencesMatrix(entry, allowBare));
   }
   if (value && typeof value === "object") {
-    return Object.values(value as Record<string, unknown>).some(referencesMatrix);
+    return Object.values(value as Record<string, unknown>).some((entry) =>
+      referencesMatrix(entry, allowBare),
+    );
   }
   return false;
 }
@@ -63,10 +69,26 @@ export const reusableWorkflowRedundantMatrixRule = {
       // fully literal single-value matrix is not.
       const multiLeg =
         edge.matrix.axes.length === 0 || edge.matrix.axes.some((axis) => axis.count > 1);
+      const strategy = job.raw.strategy;
+      const matrixRecord =
+        strategy && typeof strategy === "object" && !Array.isArray(strategy)
+          ? (strategy as Record<string, unknown>).matrix
+          : undefined;
+      const axisNames =
+        matrixRecord && typeof matrixRecord === "object" && !Array.isArray(matrixRecord)
+          ? Object.keys(matrixRecord as Record<string, unknown>).filter(
+              (name) => name !== "include" && name !== "exclude",
+            )
+          : [];
+      const repeatsOnPurpose =
+        axisNames.length > 0 && axisNames.every((name) => repetitionAxisPattern.test(name));
+      if (repeatsOnPurpose) {
+        continue;
+      }
       const matrixReferenced =
         referencesMatrix(job.raw.with) ||
         referencesMatrix(job.raw.secrets) ||
-        referencesMatrix(job.raw.if);
+        referencesMatrix(job.raw.if, true);
 
       if (
         !shouldFlagReusableMatrix({
