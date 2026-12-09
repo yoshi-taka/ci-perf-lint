@@ -183,7 +183,10 @@ export function createIconAndAssetImportRuleDefinitions(
       matches: (source, relativePath) =>
         svgComponentSource(source) && !isAllowedSvgComponentImporterPath(relativePath),
       accepts: (entry) =>
-        !entry.source.endsWith(".svg") || entry.namespace || entry.names.includes("ReactComponent"),
+        !entry.jsxPropsUsed &&
+        (!entry.source.endsWith(".svg") ||
+          entry.namespace ||
+          entry.names.includes("ReactComponent")),
       content: makeContent({
         flaggedDescription: "an SVG component import",
         why: "Converting SVG assets into React, Vue, or similar framework components moves asset bytes through the JavaScript transform and component runtime path. URL or string asset imports let the bundler keep SVG handling in the asset pipeline and avoid framework-specific component work.",

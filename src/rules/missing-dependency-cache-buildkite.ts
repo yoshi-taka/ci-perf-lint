@@ -5,7 +5,7 @@ import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { detectInstallCommandFromText } from "./shared/tools.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
 import { FAMILY_CACHE_MATCHERS } from "./missing-dependency-cache.ts";
-import { buildkitePluginBaseNames } from "./shared/buildkite-plugins.ts";
+import { buildkitePluginBaseNames, buildkitePluginPaths } from "./shared/buildkite-plugins.ts";
 
 const meta = {
   id: "missing-dependency-cache-buildkite",
@@ -46,21 +46,7 @@ function hasKnownCacheSurface(step: PipelineStep, family: string): boolean {
     yarn: ["node_modules", ".yarn"],
     bun: ["node_modules", ".bun"],
   };
-  const paths = (step.plugins ?? []).flatMap((plugin) =>
-    Object.values(plugin).flatMap((config) => {
-      if (!config || typeof config !== "object" || Array.isArray(config)) {
-        return [];
-      }
-      const { path, paths: configuredPaths } = config as Record<string, unknown>;
-      return [path, configuredPaths].flatMap((value) =>
-        typeof value === "string"
-          ? [value]
-          : Array.isArray(value)
-            ? value.filter((item): item is string => typeof item === "string")
-            : [],
-      );
-    }),
-  );
+  const paths = buildkitePluginPaths(step);
   if (
     paths.some((value) =>
       value.split(/[\\/]/).some((part) => dependencyDirectories[family]?.includes(part)),

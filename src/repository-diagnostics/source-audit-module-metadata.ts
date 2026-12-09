@@ -99,11 +99,15 @@ export function referencesFromModuleMetadata(
     }
 
     const names: string[] = [];
+    const locals: string[] = [];
     let namespace = false;
     let values = 0;
     for (const specifier of statement.entries) {
       if (specifier.isType) {
         continue;
+      }
+      if (typeof specifier.localName.value !== "string") {
+        return undefined;
       }
       switch (specifier.importName.kind) {
         case "Default":
@@ -124,6 +128,7 @@ export function referencesFromModuleMetadata(
         default:
           return undefined;
       }
+      locals.push(specifier.localName.value);
     }
 
     references.push({
@@ -133,6 +138,7 @@ export function referencesFromModuleMetadata(
       names,
       namespace,
       wildcard: false,
+      locals,
     });
   }
 

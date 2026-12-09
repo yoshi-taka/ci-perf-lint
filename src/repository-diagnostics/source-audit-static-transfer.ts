@@ -7,6 +7,8 @@ export interface StaticReference {
   names: string[];
   namespace: boolean;
   wildcard: boolean;
+  /** Local binding names for import declarations only; parallel to value specifiers. */
+  locals?: string[];
 }
 
 /** Detached final reference fields, without declaration/specifier AST-shaped objects. */
@@ -67,6 +69,7 @@ function reference(value: unknown): StaticReference | null | undefined {
     return undefined;
   }
   const names: string[] = [];
+  const locals: string[] = [];
   let namespace = false;
   let runtime = false;
   if (node.type === "ImportDeclaration") {
@@ -88,6 +91,11 @@ function reference(value: unknown): StaticReference | null | undefined {
         }
         if (node.importKind === "value" && entry.importKind === "value") {
           names.push(imported);
+          const local = moduleName(entry.local);
+          if (local === undefined) {
+            return undefined;
+          }
+          locals.push(local);
           valueCount++;
         }
       } else if (
@@ -96,6 +104,11 @@ function reference(value: unknown): StaticReference | null | undefined {
       ) {
         if (node.importKind === "value") {
           valueCount++;
+          const local = moduleName(entry.local);
+          if (local === undefined) {
+            return undefined;
+          }
+          locals.push(local);
           if (entry.type === "ImportDefaultSpecifier") {
             names.push("default");
           } else {
@@ -137,6 +150,7 @@ function reference(value: unknown): StaticReference | null | undefined {
     names,
     namespace,
     wildcard: node.type === "ExportAllDeclaration",
+    ...(node.type === "ImportDeclaration" ? { locals } : {}),
   };
 }
 

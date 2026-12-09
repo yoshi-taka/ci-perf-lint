@@ -26,7 +26,12 @@ test("normalizes lazy declaration names and side-effect null specifiers without 
           source: { value: "pkg" },
           importKind: "value",
           specifiers: [
-            { type: "ImportSpecifier", importKind: "value", imported },
+            {
+              type: "ImportSpecifier",
+              importKind: "value",
+              imported,
+              local: { type: "BindingIdentifier", name: "format" },
+            },
             {
               type: "ImportSpecifier",
               importKind: "type",
@@ -55,7 +60,15 @@ test("normalizes lazy declaration names and side-effect null specifiers without 
   const transferred = readStaticSourceTransfer(metadata, source, "a.ts");
   expect(transferred).toBeDefined();
   expect(transferred?.references).toEqual([
-    { start: 0, source: "./setup", names: [], runtime: true, namespace: false, wildcard: false },
+    {
+      start: 0,
+      source: "./setup",
+      names: [],
+      runtime: true,
+      namespace: false,
+      wildcard: false,
+      locals: [],
+    },
     {
       start: 1,
       source: "pkg",
@@ -63,6 +76,7 @@ test("normalizes lazy declaration names and side-effect null specifiers without 
       runtime: true,
       namespace: false,
       wildcard: false,
+      locals: ["format"],
     },
     { start: 2, source: "pkg", names: ["local"], runtime: true, namespace: false, wildcard: false },
     { start: 3, source: "pkg", names: [], runtime: false, namespace: false, wildcard: true },
@@ -150,12 +164,16 @@ test("flat references retain empty names, namespaces and type-only distinctions"
           source: { value: "pkg" },
           importKind: "value",
           specifiers: [
-            { type: "ImportDefaultSpecifier" },
-            { type: "ImportNamespaceSpecifier" },
+            { type: "ImportDefaultSpecifier", local: { type: "BindingIdentifier", name: "def" } },
+            {
+              type: "ImportNamespaceSpecifier",
+              local: { type: "BindingIdentifier", name: "ns" },
+            },
             {
               type: "ImportSpecifier",
               importKind: "value",
               imported: { type: "StringLiteral", value: "" },
+              local: { type: "BindingIdentifier", name: "value" },
             },
             {
               type: "ImportSpecifier",
@@ -169,7 +187,9 @@ test("flat references retain empty names, namespaces and type-only distinctions"
           start: 1,
           source: { value: "pkg" },
           importKind: "type",
-          specifiers: [{ type: "ImportNamespaceSpecifier" }],
+          specifiers: [
+            { type: "ImportNamespaceSpecifier", local: { type: "BindingIdentifier", name: "ns" } },
+          ],
         },
         {
           type: "ExportFromDeclaration",
@@ -190,8 +210,17 @@ test("flat references retain empty names, namespaces and type-only distinctions"
       namespace: true,
       runtime: true,
       wildcard: false,
+      locals: ["def", "ns", "value"],
     },
-    { start: 1, source: "pkg", names: [], namespace: false, runtime: false, wildcard: false },
+    {
+      start: 1,
+      source: "pkg",
+      names: [],
+      namespace: false,
+      runtime: false,
+      wildcard: false,
+      locals: [],
+    },
     { start: 2, source: "pkg", names: [""], namespace: false, runtime: true, wildcard: false },
   ]);
   expect(result?.references[0]?.names).not.toBe(result?.references[1]?.names);

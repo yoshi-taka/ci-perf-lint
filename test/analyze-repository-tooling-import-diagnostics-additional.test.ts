@@ -180,4 +180,31 @@ describe("import diagnostics: utility, component, and svg imports", () => {
     expect(finding?.docsPath).toBe("docs/rules/avoid-lucide-dynamic-icon.md");
     expect(finding?.message).toContain("Lucide dynamic icon import");
   });
+
+  test("does not flag SVG components used as JSX with props", async () => {
+    const report = await getFixtureReport(fixtures.svgComponentJsxPropsOk, {
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+    const findings = report.findings.filter(
+      (candidate) => candidate.ruleId === "avoid-svg-component-imports",
+    );
+    expect(findings).toHaveLength(0);
+  });
+
+  test("flags SVG components without JSX props, in arrays, unused, or re-exported", async () => {
+    const report = await getFixtureReport(fixtures.svgComponentJsxNoPropsLike, {
+      targetPath: ".",
+      topCount: 20,
+      mode: "strict",
+    });
+    const findings = report.findings.filter(
+      (candidate) => candidate.ruleId === "avoid-svg-component-imports",
+    );
+    // No-props JSX, array-only default ?react import, unused ReactComponent,
+    // and the re-export each keep their finding.
+    expect(findings).toHaveLength(4);
+    expect(findings.every((finding) => finding.location.path === "src/app.tsx")).toBe(true);
+  });
 });

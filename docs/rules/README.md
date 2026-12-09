@@ -37,6 +37,7 @@ Current rule registry:
 - `blacksmith-docker-cache-export`
 - `blacksmith-sticky-disk-cache-overlap`
 - `buildkite-docker-compose-run-without-prebuild`
+- `buildkite-node-modules-cache-with-npm-ci`
 - `bundler-external-subpath-leak`
 - `cache-hit-compared-to-false`
 - `cache-key-missing-runner-os`

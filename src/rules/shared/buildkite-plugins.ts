@@ -56,6 +56,38 @@ export function buildkitePluginWeight(step: Pick<PipelineStep, "plugins">): Buil
   return "unknown";
 }
 
+/**
+ * `path`/`paths` config values from a step's plugins, in document order.
+ * When `baseNames` is given, only plugins whose base name is listed count
+ * (organization/owner path is ignored). String values stay as-is; arrays
+ * keep string entries only.
+ */
+export function buildkitePluginPaths(
+  step: Pick<PipelineStep, "plugins">,
+  baseNames?: ReadonlySet<string>,
+): string[] {
+  const paths: string[] = [];
+  for (const plugin of step.plugins ?? []) {
+    for (const [identifier, config] of Object.entries(plugin)) {
+      if (baseNames && !baseNames.has(buildkitePluginBaseName(identifier))) {
+        continue;
+      }
+      if (!config || typeof config !== "object" || Array.isArray(config)) {
+        continue;
+      }
+      const { path, paths: configuredPaths } = config as Record<string, unknown>;
+      for (const value of [path, configuredPaths]) {
+        if (typeof value === "string") {
+          paths.push(value);
+        } else if (Array.isArray(value)) {
+          paths.push(...value.filter((item): item is string => typeof item === "string"));
+        }
+      }
+    }
+  }
+  return paths;
+}
+
 /** Docker-managing plugins change where docker build state persists, so
  * they (and only they) exclude a step from Buildkite-agent docker-state
  * classification. Annotator plugins must not exclude it. */

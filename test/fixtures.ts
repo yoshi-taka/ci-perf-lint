@@ -440,6 +440,8 @@ const fixtureNames = {
   preferStorybookTestFlagLike: "prefer-storybook-test-flag-like",
   preferStorybookTestFlagOk: "prefer-storybook-test-flag-ok",
   svgComponentImportLike: "svg-component-import-like",
+  svgComponentJsxPropsOk: "svg-component-jsx-props-ok",
+  svgComponentJsxNoPropsLike: "svg-component-jsx-no-props-like",
   swcBabelLike: "swc-babel-like",
   swcBabelOk: "swc-babel-ok",
   swcBabelSkipCustomPlugins: "swc-babel-skip-custom-plugins",

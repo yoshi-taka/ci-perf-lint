@@ -40,6 +40,7 @@ export const RULE_REGISTRY = {
   "circleci-duplicate-test-across-jobs": { kind: "workflow" },
   "circleci-jest-without-max-workers": { kind: "workflow" },
   "circleci-legacy-convenience-image": { kind: "workflow" },
+  "buildkite-node-modules-cache-with-npm-ci": { kind: "workflow" },
   "circleci-node-modules-cache-with-npm-ci": { kind: "workflow" },
   "circleci-parallelism-without-test-splitting": { kind: "workflow" },
   "circleci-unnecessary-setup-remote-docker": { kind: "workflow" },

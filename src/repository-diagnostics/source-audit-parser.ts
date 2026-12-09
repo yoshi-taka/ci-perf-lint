@@ -27,6 +27,10 @@ export interface SourceImport {
   namespace: boolean;
   restricted: boolean;
   extensions: boolean;
+  /** Local binding names for import declarations (aliases resolved). */
+  locals?: string[];
+  /** A local binding is used as JSX with attributes (props passed). */
+  jsxPropsUsed?: boolean;
   /** Lazy references are audited, but do not count as eagerly loaded barrel dependencies. */
   dynamic?: true;
 }
@@ -139,7 +143,16 @@ export async function parseSourceAudit(
   const parserFilename =
     typeof syntaxFilename === "string" ? syntaxFilename : syntaxFilename.filename;
   const raw = rawTransferSupported();
-  if (raw && !capture && !source.includes("InlineSnapshot")) {
+  // SVG component imports need JSX usage facts from the full program, so
+  // candidate files skip the static fast paths (only files mentioning an
+  // SVG component form pay for the program walk).
+  const svgComponentCandidate =
+    source.includes(".svg") &&
+    (source.includes("ReactComponent") ||
+      source.includes("?react") ||
+      source.includes("?vue") ||
+      source.includes("?component"));
+  if (raw && !capture && !svgComponentCandidate && !source.includes("InlineSnapshot")) {
     // Import-only rules need declarations, not function/class bodies. Normalize the
     // limited lazy schema explicitly; AST visitors and captures stay on eager ESTree.
     const metadataOptions: NonNullable<Parameters<typeof parseSync>[2]> & {
@@ -195,6 +208,7 @@ export async function parseSourceAudit(
   const module = eagerParsed.module;
   if (
     capture === undefined &&
+    !svgComponentCandidate &&
     !source.includes("InlineSnapshot") &&
     module.dynamicImports.length === 0
   ) {
@@ -234,6 +248,14 @@ export async function parseSourceAudit(
     });
     for (const reference of referencesFromProgram(parsed.program)) {
       collector.addReference(reference);
+    }
+    if (svgComponentCandidate) {
+      const withProps = collectJsxPropsLocals(parsed.program, visitorKeys);
+      for (const fact of collector.facts) {
+        if (!fact.namespace && fact.locals?.some((local) => withProps.has(local))) {
+          fact.jsxPropsUsed = true;
+        }
+      }
     }
     function visit(node: Node) {
       if (node.type === "ImportExpression") {
@@ -297,7 +319,7 @@ export async function parseSourceAudit(
       request: string,
       runtime: boolean,
       names: string[],
-      options: { namespace: boolean; dynamic?: true },
+      options: { namespace: boolean; dynamic?: true; locals?: string[] },
     ) {
       const shape = importSourceShape(request);
       if (
@@ -314,6 +336,7 @@ export async function parseSourceAudit(
         ...position(start),
         names,
         namespace: options.namespace,
+        ...(options.locals ? { locals: options.locals } : {}),
         ...(options.dynamic ? { dynamic: true as const } : {}),
         ...importAuditDecisions({
           runtime,
@@ -334,10 +357,93 @@ export async function parseSourceAudit(
       }
       add(reference.start, reference.source, reference.runtime, reference.names, {
         namespace: reference.namespace,
+        locals: reference.locals,
       });
     }
     return { position, suppressed, facts, wildcardExports, add, addReference };
   }
+}
+
+function collectBindingNames(node: unknown, into: Set<string>): void {
+  const record = node as Record<string, unknown> | null;
+  if (!record || typeof record !== "object") {
+    return;
+  }
+  switch (record.type) {
+    case "Identifier":
+      if (typeof record.name === "string") {
+        into.add(record.name);
+      }
+      return;
+    case "ObjectPattern":
+      for (const property of record.properties as unknown[]) {
+        collectBindingNames((property as Record<string, unknown> | null)?.value, into);
+      }
+      return;
+    case "ArrayPattern":
+      for (const element of record.elements as unknown[]) {
+        collectBindingNames(element, into);
+      }
+      return;
+    case "RestElement":
+      collectBindingNames(record.argument, into);
+      return;
+    case "AssignmentPattern":
+      collectBindingNames(record.left, into);
+      return;
+    default:
+      return;
+  }
+}
+
+/**
+ * Local names used as JSX with at least one attribute, minus names shadowed
+ * by a local declaration/parameter (unresolvable bindings stay unresolved).
+ */
+function collectJsxPropsLocals(
+  program: Program,
+  visitorKeys: Record<string, string[]>,
+): Set<string> {
+  const used = new Set<string>();
+  const shadowed = new Set<string>();
+  function visit(node: Node): void {
+    const record = node as unknown as Record<string, unknown>;
+    if (node.type === "JSXOpeningElement") {
+      const name = record.name as Record<string, unknown> | undefined;
+      const attributes = record.attributes as unknown[] | undefined;
+      if (name?.type === "JSXIdentifier" && typeof name.name === "string" && attributes?.length) {
+        used.add(name.name);
+      }
+    } else if (node.type === "VariableDeclarator") {
+      collectBindingNames(record.id, shadowed);
+    } else if (
+      node.type === "FunctionDeclaration" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "ClassDeclaration" ||
+      node.type === "ClassExpression"
+    ) {
+      collectBindingNames(record.id, shadowed);
+      for (const param of record.params as unknown[]) {
+        collectBindingNames(param, shadowed);
+      }
+    } else if (node.type === "CatchClause") {
+      collectBindingNames(record.param, shadowed);
+    }
+    for (const key of visitorKeys[node.type] ?? []) {
+      const value = record[key];
+      for (const child of Array.isArray(value) ? value : [value]) {
+        if (child && typeof child === "object" && "type" in child) {
+          visit(child as Node);
+        }
+      }
+    }
+  }
+  visit(program);
+  for (const name of shadowed) {
+    used.delete(name);
+  }
+  return used;
 }
 
 /** Eager ESTree declarations in body order, normalized for the audit. */
@@ -366,6 +472,7 @@ function referencesFromProgram(program: Program): StaticReference[] {
         ),
         namespace: values.some((entry) => entry.type === "ImportNamespaceSpecifier"),
         wildcard: false,
+        locals: values.map((entry) => entry.local.name),
       });
     } else if (declaration.type === "ExportNamedDeclaration" && declaration.source) {
       const values =
