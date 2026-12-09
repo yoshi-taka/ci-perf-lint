@@ -1,10 +1,15 @@
 import { testTempRoot } from "./temp-root.ts";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { runCli } from "../src/main.ts";
 import { fixtures } from "./fixtures.ts";
-import { createLogger, createTempDirTracker, memoizedRunCliCapture } from "./helpers.ts";
+import {
+  createLogger,
+  createTempDirTracker,
+  memoizedRunCliCapture,
+  writeRepositoryFiles,
+} from "./helpers.ts";
 
 const tempDirs = createTempDirTracker();
 
@@ -391,5 +396,107 @@ describe("runCli", () => {
     expect(exitCode).toBe(2);
     expect(lines).toHaveLength(0);
     expect(errors[0]).toContain("Invalid --top value: 0");
+  });
+});
+
+describe("runCli fix modes", () => {
+  const timeoutWorkflow = `name: CI
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm run build
+`;
+
+  test("rejects --fix together with --diff", async () => {
+    const { logger, errors } = createLogger();
+    const exitCode = await runCli([".", "--fix", "--diff"], process.cwd(), logger);
+    expect(exitCode).toBe(2);
+    expect(errors[0]).toContain("cannot be used together");
+  });
+
+  test("--diff reports no fixable findings for timeout-only findings", async () => {
+    const root = await tempDirs.create("apl-cli-fix-diff-");
+    await writeRepositoryFiles(root, { ".github/workflows/ci.yml": timeoutWorkflow });
+
+    const { exitCode, lines } = await memoizedRunCliCapture([".", "--diff"], root);
+    expect(exitCode).toBe(1);
+    expect(lines.join("\n")).toContain("No fixable findings.");
+    expect(await readFile(path.join(root, ".github/workflows/ci.yml"), "utf8")).toBe(
+      timeoutWorkflow,
+    );
+  });
+
+  test("--fix writes the docker cache import and the finding disappears", async () => {
+    const root = await tempDirs.create("apl-cli-fix-write-");
+    await writeRepositoryFiles(root, {
+      ".github/workflows/docker.yml": `name: docker
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          cache-to: type=gha,scope=app
+`,
+    });
+
+    await memoizedRunCliCapture([".", "--fix", "--findings-only", "--format", "json"], root);
+    expect(await readFile(path.join(root, ".github/workflows/docker.yml"), "utf8")).toContain(
+      "cache-from: type=gha,scope=app",
+    );
+
+    const after = await memoizedRunCliCapture([".", "--findings-only", "--format", "json"], root);
+    const remaining = JSON.parse(after.lines.join("\n")) as { ruleId: string }[];
+    expect(
+      remaining.some((finding) => finding.ruleId === "docker-cache-export-without-import"),
+    ).toBe(false);
+  });
+
+  test("--diff adds the matching docker cache import", async () => {
+    const root = await tempDirs.create("apl-cli-fix-docker-");
+    await writeRepositoryFiles(root, {
+      ".github/workflows/docker.yml": `name: docker
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          cache-to: type=gha,scope=app
+`,
+    });
+
+    const { lines } = await memoizedRunCliCapture([".", "--diff"], root);
+    expect(lines.join("\n")).toContain("+          cache-from: type=gha,scope=app");
+  });
+
+  test("does not auto-fix condition comparisons", async () => {
+    const root = await tempDirs.create("apl-cli-fix-condition-");
+    await writeRepositoryFiles(root, {
+      ".github/workflows/ci.yml": `name: CI
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - id: filter
+        run: echo "changed=true" >> "$GITHUB_OUTPUT"
+      - if: steps.filter.outputs.changed == true
+        run: npm test
+`,
+    });
+
+    const { lines } = await memoizedRunCliCapture([".", "--diff"], root);
+    expect(lines.join("\n")).toContain("No fixable findings.");
   });
 });

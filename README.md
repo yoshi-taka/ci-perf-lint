@@ -120,6 +120,10 @@ bunx ci-perf-lint --mode exploratory
 
 # Only fail CI on warnings or errors
 bunx ci-perf-lint --fail-on warning
+
+# Preview or apply safe fixes
+bunx ci-perf-lint --diff
+bunx ci-perf-lint --fix
 ```
 
 By default, the report shows the top five rule groups. Use `--top N` to change the limit, or `--findings-only` for the full, ungrouped list. With `--findings-only`, an explicit `--top N` limits individual findings instead.

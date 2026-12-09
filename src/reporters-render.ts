@@ -659,7 +659,8 @@ function renderFindingsOnlyHandoff(report: ReportData, options: RenderOptions): 
 }
 
 function stripDiagnosticSource(diagnostic: Diagnostic): Diagnostic {
-  const { source: _source, ...rest } = diagnostic;
+  // Edits are an internal fix representation; keep the JSON report stable.
+  const { source: _source, edits: _edits, ...rest } = diagnostic;
   return rest;
 }
 

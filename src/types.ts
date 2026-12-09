@@ -23,6 +23,13 @@ export interface SourceLocation {
   column: number;
 }
 
+export interface SuggestedEdit {
+  path: string;
+  start: number;
+  end: number;
+  replacement: string;
+}
+
 export interface Diagnostic {
   ruleId: string;
   severity: Severity;
@@ -39,6 +46,7 @@ export interface Diagnostic {
   aiHandoff: string;
   score: number;
   repair?: RepairOp;
+  edits?: SuggestedEdit[];
   compatibilityTest?: CompatibilityTestEvidence;
 }
 

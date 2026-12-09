@@ -1,5 +1,6 @@
 import path from "node:path";
 import { resolveOptionFlag } from "./cli-option-resolver.ts";
+import { applySuggestedEdits } from "./fix-engine.ts";
 import { collectWorkflowFiles, resolveWorkflowTarget } from "./fs.ts";
 import { analyzeRepository } from "./repo.ts";
 import { renderReport } from "./reporters.ts";
@@ -25,6 +26,8 @@ interface CliOptions {
   repositoryOnly: boolean;
   repositoryVisibility?: "private" | "public";
   findingsOnly: boolean;
+  fix: boolean;
+  diff: boolean;
   showWorkflows: boolean;
   showAllLocations: boolean;
   version: boolean;
@@ -65,6 +68,8 @@ const supportedOptionFlags = [
   "--top",
   "--mode",
   "--findings-only",
+  "--fix",
+  "--diff",
   "--workflow-only",
   "--repository-only",
   "--assume-visibility",
@@ -98,7 +103,7 @@ function printHelp(logger: LoggerLike) {
   logger.log(`ci-perf-lint
 
 Usage:
-  bunx ci-perf-lint [path] [--format handoff|text|json|markdown|sarif|github|gitlab] [--mode strict|exploratory] [--top N] [--fail-on error|warning|suggestion|none] [--exit-zero] [--workflow-only|--repository-only] [--findings-only] [--show-workflows] [--show-all-locations]
+  bunx ci-perf-lint [path] [--format handoff|text|json|markdown|sarif|github|gitlab] [--mode strict|exploratory] [--top N] [--fail-on error|warning|suggestion|none] [--exit-zero] [--fix|--diff] [--workflow-only|--repository-only] [--findings-only] [--show-workflows] [--show-all-locations]
 
 Options:
   --format              Output format: handoff (default), text, json, markdown, sarif,
@@ -111,6 +116,8 @@ Options:
   --fail-on             Minimum severity that exits non-zero: suggestion (default),
                         warning, error or none.
   --exit-zero           Always exit 0 for findings (same as --fail-on none; takes precedence).
+  --fix                 Apply machine-safe suggested edits to the repository.
+  --diff                Print the suggested edits as a diff without writing files.
   --workflow-only       Only workflow-scoped findings.
   --repository-only     Only repository-wide source/tooling findings.
   --assume-visibility private|public
@@ -132,6 +139,7 @@ Examples:
   bunx ci-perf-lint . --findings-only --format json --top 20
   bunx ci-perf-lint . --fail-on warning
   bunx ci-perf-lint . --exit-zero
+  bunx ci-perf-lint . --diff
   bunx ci-perf-lint . --show-workflows
   bunx ci-perf-lint . --show-all-locations
   bunx ci-perf-lint /path/to/repo --format markdown
@@ -152,6 +160,8 @@ export function parseArgs(args: string[]): CliOptions | null {
     workflowOnly: false,
     repositoryOnly: false,
     findingsOnly: false,
+    fix: false,
+    diff: false,
     showWorkflows: false,
     showAllLocations: false,
     version: false,
@@ -232,6 +242,16 @@ export function parseArgs(args: string[]): CliOptions | null {
       continue;
     }
 
+    if (arg === "--fix") {
+      options.fix = true;
+      continue;
+    }
+
+    if (arg === "--diff") {
+      options.diff = true;
+      continue;
+    }
+
     if (arg === "--findings-only") {
       options.findingsOnly = true;
       continue;
@@ -281,6 +301,9 @@ export function parseArgs(args: string[]): CliOptions | null {
 
   if (options.workflowOnly && options.repositoryOnly) {
     throw new Error("--workflow-only and --repository-only cannot be used together");
+  }
+  if (options.fix && options.diff) {
+    throw new Error("--fix and --diff cannot be used together");
   }
   if (options.exitZero) {
     options.failOn = "none";
@@ -342,7 +365,7 @@ export async function runCli(args: string[], cwd: string, logger: LoggerLike): P
       return 0;
     }
 
-    const report = await analyzeRepository({
+    const analyzeOptions = {
       cwd,
       targetPath: options.targetPath,
       topCount: options.top,
@@ -350,11 +373,32 @@ export async function runCli(args: string[], cwd: string, logger: LoggerLike): P
       workflowOnly: options.workflowOnly,
       repositoryOnly: options.repositoryOnly,
       repositoryVisibility: options.repositoryVisibility,
-    });
+    } as const;
+    let report = await analyzeRepository(analyzeOptions);
 
     for (const warning of report.analysisWarnings) {
       if (warning.kind === "parser-error" || warning.kind === "orb-unresolved") {
         logger.error(`Warning: ${warning.message}`);
+      }
+    }
+
+    if (options.fix || options.diff) {
+      const target = await resolveWorkflowTarget(path.resolve(cwd, options.targetPath));
+      const outcome = await applySuggestedEdits(report.findings, target.repoRoot, {
+        write: options.fix,
+      });
+      if (options.diff) {
+        logger.log(outcome.diff || "No fixable findings.");
+        emitTiming("runCli", cliStartedAt);
+        return failsOnFindings(
+          report.findings.map((finding) => finding.severity),
+          options.failOn,
+        )
+          ? 1
+          : 0;
+      }
+      if (outcome.applied > 0) {
+        report = await analyzeRepository(analyzeOptions);
       }
     }
 

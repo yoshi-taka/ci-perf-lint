@@ -1,8 +1,10 @@
-import type { Diagnostic, RuleMeta } from "../types.ts";
+import type { RuleMeta, SuggestedEdit } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import type { WorkflowDocument, WorkflowStep } from "../workflow.ts";
+import { getScalarString, type WorkflowDocument, type WorkflowStep } from "../workflow.ts";
+import type { Node } from "../yaml.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { ghaCacheEntries, shouldFlagUnmatchedCacheExport } from "./shared/docker-gha-cache.ts";
+import { editPath, insertAfterLine, lineIndent, nodeRange } from "./shared/suggested-edits.ts";
 import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
@@ -57,23 +59,50 @@ export const dockerCacheExportWithoutImportRule = {
     const scopes = [...new Set(unmatched.map((entry) => entry.scope))];
     const jobs = [...new Set(unmatched.map((entry) => entry.jobId))];
 
-    const findings: Diagnostic[] = [
-      buildDiagnostic(
-        workflow,
-        meta,
-        first.step.withNode ?? first.step.usesNode ?? first.step.node,
-        {
-          message: `Docker cache is exported to GHA scope ${scopes.map((scope) => `"${scope}"`).join(", ")} but never imported in this workflow (${jobs.join(", ")}).`,
-          why: "A cache-to export uploads layers that this workflow never reads back, because no cache-from entry matches the same backend namespace and scope. Every run pays the upload cost without a cache hit.",
-          suggestion:
-            "Add a matching `cache-from: type=gha,scope=<name>` to the build, or remove `cache-to` when the cache is not shared with another workflow.",
-          measurementHint:
-            "Compare build time and cache upload volume with and without the export; an unmatched export shows upload cost and no restored layers.",
-          aiHandoff: `Review ${workflow.relativePath}. Match every cache-to GHA scope with a cache-from entry using the same scope and backend namespace, or drop the export. Do not change Dockerfile layers while fixing the cache wiring.`,
-          score: 55,
-        },
-      ),
-    ];
-    return findings;
+    const edits: SuggestedEdit[] = [];
+    if (unmatched.length === 1 && workflow.source && first.step.withNode) {
+      const items = first.step.withNode.items;
+      // Adding a second cache-from key would duplicate the YAML key.
+      const hasCacheFrom = items.some((item) => getScalarString(item.key) === "cache-from");
+      const startOffset = hasCacheFrom
+        ? undefined
+        : nodeRange(items[0]?.key as Node | undefined)?.start;
+      const lastItem = items.at(-1);
+      const endOffset =
+        nodeRange(lastItem?.value as Node | undefined)?.end ??
+        nodeRange(lastItem?.key as Node | undefined)?.end;
+      if (startOffset !== undefined && endOffset !== undefined) {
+        const edit = insertAfterLine(
+          workflow.source,
+          endOffset,
+          lineIndent(workflow.source, startOffset),
+          `cache-from: type=gha,scope=${first.scope}`,
+          editPath(workflow, first.step.withNode),
+        );
+        if (edit) {
+          edits.push(edit);
+        }
+      }
+    }
+
+    const diagnostic = buildDiagnostic(
+      workflow,
+      meta,
+      first.step.withNode ?? first.step.usesNode ?? first.step.node,
+      {
+        message: `Docker cache is exported to GHA scope ${scopes.map((scope) => `"${scope}"`).join(", ")} but never imported in this workflow (${jobs.join(", ")}).`,
+        why: "A cache-to export uploads layers that this workflow never reads back, because no cache-from entry matches the same backend namespace and scope. Every run pays the upload cost without a cache hit.",
+        suggestion:
+          "Add a matching `cache-from: type=gha,scope=<name>` to the build, or remove `cache-to` when the cache is not shared with another workflow.",
+        measurementHint:
+          "Compare build time and cache upload volume with and without the export; an unmatched export shows upload cost and no restored layers.",
+        aiHandoff: `Review ${workflow.relativePath}. Match every cache-to GHA scope with a cache-from entry using the same scope and backend namespace, or drop the export. Do not change Dockerfile layers while fixing the cache wiring.`,
+        score: 55,
+      },
+    );
+    if (edits.length > 0) {
+      diagnostic.edits = edits;
+    }
+    return [diagnostic];
   },
 };
