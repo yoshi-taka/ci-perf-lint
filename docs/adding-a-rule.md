@@ -328,6 +328,27 @@ Use this pattern (see `prefer-node-run-over-npm-run.ts` for a complete reference
 - `textDisablesDockerBuildCache(text)` — `src/rules/shared/docker.ts`: detects `--no-cache` in Docker commands
 - `textRunsDockerBuild(text)` — `src/rules/shared/docker.ts`: detects `docker build` / `docker buildx build`
 
+## Dual-Source Rules (package.json + workflow YAML)
+
+Some rules need to audit both `package.json` scripts and GitHub Actions workflow YAML. Current pattern:
+
+- **Workflow YAML rule**: `src/rules/{rule-id}.ts` → registered in `src/rules/index.ts` → uses `buildDiagnostic(...)`
+- **package.json collector**: `src/repository-diagnostics/package-json-{slug}.ts` → registered in `src/repository-diagnostics/index.ts` → uses `buildRepositoryDiagnostic(...)`
+- **Both share the same `id`** in their `RuleMeta` so findings group under one rule in reports
+- **Both share the same `docsPath`** pointing to a single explainer under `docs/rules/`
+
+Reference implementation: `prefer-node-run-over-npm-run`
+
+- `src/rules/prefer-node-run-over-npm-run.ts` (workflow YAML)
+- `src/repository-diagnostics/package-json-node-run.ts` (package.json)
+- Both use `id: "prefer-node-run-over-npm-run"` and `docsPath: "docs/rules/prefer-node-run-over-npm-run.md"`
+
+When adding a new dual-source rule:
+
+- Create both modules and register in both indices
+- Extract shared logic (matchers, replacement generators) to `src/rules/shared/` if duplication grows
+- Add tests covering both surfaces
+
 ## Verification
 
 The following checklist applies to both new rules and changes to existing rules,
