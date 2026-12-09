@@ -397,8 +397,11 @@ function collectBindingNames(node: unknown, into: Set<string>): void {
 }
 
 /**
- * Local names used as JSX with at least one attribute, minus names shadowed
- * by a local declaration/parameter (unresolvable bindings stay unresolved).
+ * Local names used as JSX with at least one attribute, or referenced inside
+ * a component element's attribute value (passed as a prop to another
+ * component, including through conditionals/logical expressions), minus
+ * names shadowed by a local declaration/parameter (unresolvable bindings
+ * stay unresolved). Lowercase intrinsic elements do not count.
  */
 function collectJsxPropsLocals(
   program: Program,
@@ -406,6 +409,24 @@ function collectJsxPropsLocals(
 ): Set<string> {
   const used = new Set<string>();
   const shadowed = new Set<string>();
+  function collectAttributeIdentifiers(node: unknown): void {
+    if (!node || typeof node !== "object" || !("type" in node)) {
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    if (
+      (record.type === "Identifier" || record.type === "JSXIdentifier") &&
+      typeof record.name === "string"
+    ) {
+      used.add(record.name);
+    }
+    for (const key of visitorKeys[String(record.type)] ?? []) {
+      const value = record[key];
+      for (const child of Array.isArray(value) ? value : [value]) {
+        collectAttributeIdentifiers(child);
+      }
+    }
+  }
   function visit(node: Node): void {
     const record = node as unknown as Record<string, unknown>;
     if (node.type === "JSXOpeningElement") {
@@ -413,6 +434,17 @@ function collectJsxPropsLocals(
       const attributes = record.attributes as unknown[] | undefined;
       if (name?.type === "JSXIdentifier" && typeof name.name === "string" && attributes?.length) {
         used.add(name.name);
+      }
+      const isComponentElement =
+        name?.type === "JSXMemberExpression" ||
+        (name?.type === "JSXIdentifier" &&
+          typeof name.name === "string" &&
+          /^[A-Z]/.test(name.name));
+      if (isComponentElement && attributes) {
+        for (const attribute of attributes) {
+          const entry = attribute as Record<string, unknown>;
+          collectAttributeIdentifiers(entry.value ?? entry.argument);
+        }
       }
     } else if (node.type === "VariableDeclarator") {
       collectBindingNames(record.id, shadowed);

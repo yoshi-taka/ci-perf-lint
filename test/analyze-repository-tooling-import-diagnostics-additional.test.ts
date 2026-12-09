@@ -203,8 +203,9 @@ describe("import diagnostics: utility, component, and svg imports", () => {
       (candidate) => candidate.ruleId === "avoid-svg-component-imports",
     );
     // No-props JSX, array-only default ?react import, unused ReactComponent,
-    // and the re-export each keep their finding.
-    expect(findings).toHaveLength(4);
+    // the re-export, and a binding passed only to an intrinsic element's
+    // attribute each keep their finding.
+    expect(findings).toHaveLength(5);
     expect(findings.every((finding) => finding.location.path === "src/app.tsx")).toBe(true);
   });
 });

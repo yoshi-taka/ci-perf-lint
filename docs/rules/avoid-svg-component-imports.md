@@ -29,7 +29,7 @@ import logoUrl from "./logo.svg?url";
 
 It also ignores component imports from importer files under `icons/` and `icon-components/` directories, because those paths usually represent intentional design-system or icon-component code.
 
-When the imported local binding (including a `ReactComponent` alias or a default `?react`/`?component` import) is used as JSX with attributes in the same file — for example `<Logo className="…" />` or `<Mark size={16} />` — the import is not flagged, because the component form is needed to pass props. Attribute-free JSX (`<Logo />`), references stored in arrays, unused imports, re-exports, and namespace imports keep their finding.
+When the imported local binding (including a `ReactComponent` alias or a default `?react`/`?component` import) is used as a component in the same file — for example `<Logo className="…" />`, `<Mark size={16} />`, or passed indirectly as another component's prop (`<IconButton icon={ImportedSvg} />`, including through conditionals or logical expressions in the attribute value) — the import is not flagged, because the component form is needed to pass props. Attribute-free JSX (`<Logo />`), references stored in arrays, unused imports, re-exports, namespace imports, and references passed only to lowercase intrinsic elements keep their finding. Only same-file static usage counts; data flow across files (for example a component that receives the SVG in another file) is not traced.
 
 ## Why it matters for GitHub Actions
 
@@ -62,7 +62,7 @@ For JavaScript or TypeScript repositories with JS or TS CI activity, the native 
 }
 ```
 
-The scanner then filters out diagnostics whose importer file is under `icons/` or `icon-components/`, and diagnostics whose local SVG component binding is used as JSX with attributes in the same file (parsed from the oxc AST; shadowed or otherwise unresolvable bindings keep their finding).
+The scanner then filters out diagnostics whose importer file is under `icons/` or `icon-components/`, and diagnostics whose local SVG component binding is used as a component with attributes, or referenced in a component element's attribute value, in the same file (parsed from the oxc AST; lowercase intrinsic elements, shadowed or otherwise unresolvable bindings, and cross-file data flow keep their finding).
 
 ## Suggested action
 
