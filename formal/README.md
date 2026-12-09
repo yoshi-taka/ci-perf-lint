@@ -219,6 +219,15 @@ proves that a bare string input is not flagged, includes witnesses and a broken
 control that ignores event-input stringification, and compares all 40 inputs
 with `workflowInputConditionIsBroken`. Expression parsing is outside the model.
 
+### Buildkite parallelism (local, optional)
+
+`bun run --cwd formal verify:buildkite-parallelism` runs
+`formal/buildkite-parallelism.ts` with Z3. It checks that a finding requires
+parallelism without a split signal, that severity follows command opacity,
+includes witnesses for both severities and two broken-model controls, and
+compares all 8 Boolean inputs with `buildkiteParallelismSeverity`. Command
+tracing and plugin detection are outside the model.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

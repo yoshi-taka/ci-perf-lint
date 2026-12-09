@@ -61,6 +61,8 @@ const fixtureNames = {
   buildkiteDockerComposeMissingComposeOk: "buildkite-docker-compose-missing-compose-ok",
   buildkiteDockerComposeSingleRunOk: "buildkite-docker-compose-single-run-ok",
   buildkiteDockerComposeBuildNoPushLike: "buildkite-docker-compose-build-no-push-like",
+  buildkiteParallelismWithoutSplitLike: "buildkite-parallelism-without-split-like",
+  buildkiteParallelismWithoutSplitOk: "buildkite-parallelism-without-split-ok",
   buildkiteDockerComposeRunImageOk: "buildkite-docker-compose-run-image-ok",
   buildkiteIfChangedAnnotateScriptOk: "buildkite-if-changed-annotate-script-ok",
   buildkiteIfChangedDeployScriptOk: "buildkite-if-changed-deploy-script-ok",

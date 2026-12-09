@@ -1,0 +1,7 @@
+steps:
+  - label: sharded
+    command: npx jest --shard=$((BUILDKITE_PARALLEL_JOB + 1))/$BUILDKITE_PARALLEL_JOB_COUNT
+    parallelism: 4
+
+  - label: single
+    command: npm test

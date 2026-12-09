@@ -24,6 +24,7 @@ import { repeatedBootstrapSetupRule } from "./repeated-bootstrap-setup.ts";
 import { avoidXcodeInstallOnHostedMacosRule } from "./avoid-xcode-install-on-hosted-macos.ts";
 import { buildkiteDockerComposeRunWithoutPrebuildRule } from "./buildkite-docker-compose-run-without-prebuild.ts";
 import { buildkiteNodeModulesCacheWithNpmCiRule } from "./buildkite-node-modules-cache-with-npm-ci.ts";
+import { buildkiteParallelismWithoutTestSplittingRule } from "./buildkite-parallelism-without-test-splitting.ts";
 import { blacksmithDockerBuilderMissingRule } from "./blacksmith-docker-builder-missing.ts";
 import { blacksmithDockerCacheExportRule } from "./blacksmith-docker-cache-export.ts";
 import { blacksmithStickyDiskCacheOverlapRule } from "./blacksmith-sticky-disk-cache-overlap.ts";
@@ -229,6 +230,7 @@ export const allRules = [
   blacksmithStickyDiskCacheOverlapRule,
   buildkiteDockerComposeRunWithoutPrebuildRule,
   buildkiteNodeModulesCacheWithNpmCiRule,
+  buildkiteParallelismWithoutTestSplittingRule,
   cacheHitComparedToFalseRule,
   cacheKeyMissingRunnerOsRule,
   cacheKeyPerRunValueRule,
