@@ -1,8 +1,7 @@
 import type { WorkflowDocument } from "../../workflow.ts";
 
 import { getWorkflowFacts, getJobFacts } from "./workflow-analysis.ts";
-import { workflowHasConcurrency, isHeavyWorkflow } from "./workflows.ts";
-import { jobHasMatrix } from "./workflow-jobs.ts";
+import { workflowHasConcurrency, isHeavyWorkflow, jobHasMatrix } from "./workflow-jobs.ts";
 
 interface JobMetadata {
   id: string;

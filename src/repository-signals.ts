@@ -6,30 +6,32 @@ import {
 } from "./repository-similar-workflows.ts";
 import type { JobSummary } from "./repository-similar-workflows-job-summaries.ts";
 import { getWorkflowFacts } from "./rules/shared/workflow-analysis.ts";
-import { isHeavyWorkflow } from "./rules/shared/workflows.ts";
+import { isHeavyWorkflow } from "./rules/shared/workflow-jobs.ts";
 import type { WorkflowDocument } from "./workflow.ts";
 import type { AnyWorkflowDocument } from "./ci-types.ts";
 import { hashContent } from "./hash.ts";
 import { collectFrameworkSignals } from "./repository-framework-signals.ts";
 import { collectRepositoryAuxSignals } from "./repository-signals-aux.ts";
 import { RepositoryScanContext } from "./repository-scan-context.ts";
+import { collectBabelSignals } from "./repository-tooling-signals-babel.ts";
 import {
-  collectBabelSignals,
-  collectElixirSignals,
   collectEslintSignals,
+  collectPrettierSignals,
+} from "./repository-tooling-signals-eslint.ts";
+import { collectHuskySignals, collectJestSignals } from "./repository-tooling-signals-js-tools.ts";
+import { collectElixirSignals, collectRustSignals } from "./repository-tooling-signals-other.ts";
+import {
   collectHatchSignals,
-  collectHuskySignals,
-  collectJestSignals,
   collectNativePackageSignals,
   collectPdmSignals,
-  collectPrettierSignals,
   collectPythonSignals,
-  collectRustSignals,
+  pythonSignalFileNames,
+} from "./repository-tooling-signals-python.ts";
+import {
   collectTailwindSignals,
   collectTypeScriptSignals,
-} from "./repository-tooling-signals.ts";
+} from "./repository-tooling-signals-tailwind-ts.ts";
 import { collectJvmSignals } from "./repository-jvm-signals.ts";
-import { pythonSignalFileNames } from "./repository-tooling-signals-python.ts";
 
 const repositorySignalsCache = new WeakMap<
   RepositoryScanContext,

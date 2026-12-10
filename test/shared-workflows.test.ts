@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { extractQuotedJobName } from "../src/shared/message-parsing.ts";
-import {
-  jobRunsOnStandardHostedRunner,
-  setupActionHasBuiltInCacheForFamily,
-} from "../src/rules/shared/workflows.ts";
+import { jobRunsOnStandardHostedRunner } from "../src/rules/shared/workflow-jobs.ts";
+import { setupActionHasBuiltInCacheForFamily } from "../src/rules/shared/workflow-caches.ts";
 import { createWorkflowJob, createWorkflowStep } from "./helpers.ts";
 
 describe("extractQuotedJobName", () => {
