@@ -10,7 +10,7 @@ Use `bun` not `npm` for package management and script execution.
 
 **NEVER push without asking.** Ask before every push, commit, tag, or publish operation.
 Changes are reviewed locally first. Only push when explicitly told to.
-Before every commit, ensure `oxlint --type-aware --fix` passes; `nano-staged` runs that hook.
+Before every commit, ensure `bun run lint` passes; the lefthook pre-commit hook runs `lint` + `audit:static`.
 
 ## Main Entry Points
 
@@ -18,7 +18,7 @@ Before every commit, ensure `oxlint --type-aware --fix` passes; `nano-staged` ru
 - CLI parsing and command flow: `src/main.ts`
 - Repository analysis orchestration: `src/repo.ts`
 - Workflow parsing: `src/workflow.ts`
-- Report rendering: `src/reporters.ts`
+- Report entrypoint: `src/reporters.ts`; rendering: `src/reporters-render.ts`
 
 ## Rule And Diagnostic Flow
 
@@ -39,11 +39,11 @@ Repository-wide diagnostics:
 
 - Collector registry and gates: `src/repository-diagnostics/index.ts`
 - Repository scan context: `src/repository-scan-context.ts`
-- Repository signals: `src/repository-signals.ts`
+- Repository signals: `src/repository-signals.ts` (split across `repository-signals-*`, `repository-framework-signals.ts`, `repository-tooling-signals-*.ts`)
 - Repository signal types: `src/repository-signals-types.ts`
 - Repository diagnostic builder: `src/repository-diagnostics/diagnostics.ts`
-- Native source audit: `source-audit.ts` (context cache/discovery), `source-audit-parser.ts` (shared AST facts), `source-barrel-graph.ts` (bounded relative-reference graph), `jest-inline-snapshots.ts` (Jest provenance/scopes)
-- `src/repository-tooling-signals.ts` is a thin re-export barrel; collectors live in `src/repository-tooling-signals-{tailwind-ts,python,js-tools,other}.ts`.
+- Native source audit (`src/repository-diagnostics/`): `source-audit.ts` (context cache/discovery), `source-audit-parser.ts` (shared AST facts), `source-barrel-graph.ts` (bounded relative-reference graph), `jest-inline-snapshots.ts` (Jest provenance/scopes)
+- `src/repository-tooling-signals.ts` is a thin re-export barrel; collectors live in `src/repository-tooling-signals-{babel,eslint,js-tools,other,python,tailwind-ts}.ts`.
 
 Shared output types live in `src/types.ts`.
 
@@ -88,7 +88,7 @@ Shortcut commands:
 ## Test Locations
 
 - Repository analysis behavior: `test/analyze-repository-*.test.ts`
-- Reporter output entrypoint: `test/reporters.test.ts`
+- Reporter behavior: `test/boundary-reporter.test.ts`, `test/reporters-workspace-summary.test.ts`
 - Reporter rendering details: `test/reporters-render-report.test.ts`
 - Reporter aggregation details: `test/reporters-aggregation.test.ts`
 - CLI behavior: `test/cli.test.ts`
@@ -116,11 +116,11 @@ bun run audit:static
 bun run test
 ```
 
-`bun run test` wraps `bun test --parallel` with `AGENT=1` env and includes fuzz tests. Use `bun run test` not bare `bun test`.
+`bun run test` runs `bun test` under `scripts/run-bounded.ts` (memory/time bounds, `--parallel=2 --no-isolate --randomize`) with `AGENT=1`, including fuzz tests. Use `bun run test` not bare `bun test`.
 
 For narrow test iteration, prefer a specific Bun test file before the full suite.
 
-- `bun run fallow` is the default repo signal pass and runs `fallow --production` to avoid test and fixture noise.
+- `bun run fallow` is the default repo signal pass: `fallow --production --skip health --skip dupes`, to avoid test and fixture noise.
 - `bun run fallow:full` keeps the broader whole-repo pass available when the task is specifically about tests or fixtures.
 - `bun run unused` runs `knip` plus production `fallow dead-code` when checking both unused-code tools together.
 
