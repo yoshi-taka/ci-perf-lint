@@ -2,7 +2,7 @@
 
 ## 前提条件 (共通)
 
-- `bun.lock` が最新でコミット済みであること（CI は `bun install --frozen-lockfile` で検証し、pre-push の `scripts/check-lockfile-sync.sh` も同じ検証を行う）
+- `bun.lock` が最新で、依存変更は `package.json` と同じ commit に含めること（CI は `bun install --frozen-lockfile`、pre-push は `scripts/check-lockfile-sync.sh` で検証）
 - lint / test / audit がローカルで通っていること（tag push 時は CI が Verify しない）
 - npm に同じ version が未存在であること（CI が重複チェックするが事前確認推奨）
 - GitHub への push 権限があること
@@ -106,28 +106,13 @@ git push origin v<version>
 
 ### CI の実行内容
 
-`v*` tag が push されると `.github/workflows/publish.yml` が発火する:
-
-| # | Step | 内容 | 備考 |
-|---|------|------|------|
-| 1 | Checkout | tag commit を checkout | |
-| 2 | Setup Node | Node 24 + npm registry | |
-| 3 | Setup Bun | Bun 1.4.4 | |
-| 4 | Install | `bun install --frozen-lockfile` | lockfile 未コミットだと失敗 |
-| 5 | Build | `bun run build` | `dist/cli.js` を生成 |
-| 6 | Validate package | パッケージ名が `ci-perf-lint`、tag と root version が一致することを確認 | scoped版は公開しない |
-| 7 | Resolve meta | version / dist-tag を決定 | stable → `latest`, prerelease → `alpha` |
-| 8 | Check version | `ci-perf-lint` を `npm view` で確認 | 公開済みならスキップ |
-| 9 | Publish | ルートで `npm publish --access public` | 未公開の場合のみ |
-| 10 | GitHub Release | `softprops/action-gh-release` で Release 作成 | prerelease tag の場合は skip |
-| 11 | Docs branch | publish job 成功後、同じ tag commit へ `docs-main` を進める | stable tag のみ。Cloudflare Workers Builds がビルド・配信 |
+`v*` tag が push されると `.github/workflows/publish.yml` が発火し、install/build → パッケージ名と tag/root version の一致確認 → version 重複チェック → `npm publish --access public`（未公開時のみ）→ GitHub Release 作成 → `docs-main` 更新（stable のみ、Cloudflare Workers Builds が配信）まで進む。dist-tag は stable → `latest`、prerelease → `alpha`。scoped 版は公開しない。
 
 ### 注意
 
 - tag push 時は **Verify step が実行されない**（lint / test / audit / smoke test はスキップ）。必ず事前にローカルで確認すること。
 - CI が作成する GitHub Release の初期本文は自動生成（commit 履歴ベース）。公開許可後、上記の確認済みリリースノートで置き換える。
 - 同梱物は `dist/`, `README.md`, `LICENSE`（`package.json` の `files` フィールドによる）。
-- 依存を変更したら必ず `bun install` で `bun.lock` を更新し、`package.json` と同じ commit に含めること。片方だけ push すると CI / publish の frozen install が失敗する（pre-push の `lockfile-sync` で検出）。
 - `docs-main` は force-push しない。古い tag の再実行は巻き戻しではなく失敗させる。
 - docs job の成功はブランチ更新まで。Cloudflare Workers Builds の配信成功と対象 commit を別途確認する。
 
@@ -174,7 +159,6 @@ tag push との差分:
 
 ## 補足
 
-- **`git push --tags` 禁止**: すべてのローカル tag が送信され、古い version の publish workflow が複数同時に発火する。必ず `git push origin v<特定のversion>` で 1 つずつ push する。
 - **CI 上の Bun version**: `1.4.4` 固定。ローカルと異なる場合は `publish.yml` の `bun-version` を更新すること。
 - **publish → docs deploy**: stable tag の publish job 成功後、`docs` job がその commit を `docs-main` に非 force push。Cloudflare Workers Builds が静的サイトをビルド・配信する。`main` push・prerelease・手動publishでは更新しない。初期設定・Pages移行は [Docs Site Publishing](docs-site-publishing.md) を参照。
 - **publish 失敗時**: tag workflow は同じ version のまま再実行できる。公開済みならpublishをスキップする。registry の通信・認証エラーは「未公開」とみなさず停止する。dispatch で再実行する場合は意図せず再 bump しないよう入力を確認する。
