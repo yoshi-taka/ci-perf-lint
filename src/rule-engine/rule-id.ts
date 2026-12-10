@@ -205,6 +205,7 @@ export const RULE_REGISTRY = {
   "repeated-install-in-same-job": { kind: "workflow" },
   "repeated-lint-in-same-workflow": { kind: "workflow" },
   "reusable-workflow-duplicate-trigger": { kind: "workflow" },
+  "reusable-workflow-missing-concurrency": { kind: "workflow" },
   "reusable-workflow-redundant-matrix": { kind: "workflow" },
   "ruby-setup-ruby-missing-bundler-cache": { kind: "workflow" },
   "scheduled-heavy-workflow-without-throttling": { kind: "workflow" },

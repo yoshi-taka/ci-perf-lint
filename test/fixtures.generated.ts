@@ -464,6 +464,8 @@ export const fixtureNames = {
   repeatedBootstrapOk: "repeated-bootstrap-ok",
   reusableWorkflowDuplicateTriggerLike: "reusable-workflow-duplicate-trigger-like",
   reusableWorkflowDuplicateTriggerOk: "reusable-workflow-duplicate-trigger-ok",
+  reusableWorkflowMissingConcurrencyLike: "reusable-workflow-missing-concurrency-like",
+  reusableWorkflowMissingConcurrencyOk: "reusable-workflow-missing-concurrency-ok",
   reusableWorkflowRedundantMatrixLike: "reusable-workflow-redundant-matrix-like",
   reusableWorkflowRedundantMatrixOk: "reusable-workflow-redundant-matrix-ok",
   rubySetupRubyMissingBundlerCacheLike: "ruby-setup-ruby-missing-bundler-cache-like",

@@ -332,6 +332,7 @@ Current rule registry:
 - `repeated-install-in-same-job`
 - `repeated-lint-in-same-workflow`
 - `reusable-workflow-duplicate-trigger`
+- `reusable-workflow-missing-concurrency`
 - `reusable-workflow-redundant-matrix`
 - `ruby-setup-ruby-missing-bundler-cache`
 - `scheduled-heavy-workflow-without-throttling`

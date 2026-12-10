@@ -187,6 +187,7 @@ import { repeatedBuildInSameWorkflowRule } from "./repeated-build-in-same-workfl
 import { repeatedInstallInSameJobRule } from "./repeated-install-in-same-job.ts";
 import { repeatedLintInSameWorkflowRule } from "./repeated-lint-in-same-workflow.ts";
 import { reusableWorkflowDuplicateTriggerRule } from "./reusable-workflow-duplicate-trigger.ts";
+import { reusableWorkflowMissingConcurrencyRule } from "./reusable-workflow-missing-concurrency.ts";
 import { reusableWorkflowRedundantMatrixRule } from "./reusable-workflow-redundant-matrix.ts";
 import { rubySetupRubyMissingBundlerCacheRule } from "./ruby-setup-ruby-missing-bundler-cache.ts";
 import { scheduledHeavyWorkflowWithoutThrottlingRule } from "./scheduled-heavy-workflow-without-throttling.ts";
@@ -384,6 +385,7 @@ export const allRules = [
   repeatedInstallInSameJobRule,
   repeatedLintInSameWorkflowRule,
   reusableWorkflowDuplicateTriggerRule,
+  reusableWorkflowMissingConcurrencyRule,
   reusableWorkflowRedundantMatrixRule,
   rubySetupRubyMissingBundlerCacheRule,
   scheduledHeavyWorkflowWithoutThrottlingRule,

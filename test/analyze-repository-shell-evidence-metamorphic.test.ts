@@ -35,6 +35,29 @@ const avreaWorkflow = (
 
 const scenarios: ShellEvidenceScenario[] = [
   {
+    name: "hidden PR validation needs actual execution before advising caller concurrency",
+    command: "npm run build",
+    build: (run) => ({
+      ".github/workflows/pr.yml": stringify({
+        on: "pull_request",
+        jobs: { client: { uses: "./.github/workflows/client.yml" } },
+      }),
+      ".github/workflows/client.yml": stringify({
+        on: "workflow_call",
+        jobs: { verify: { "runs-on": "ubuntu-latest", steps: [{ run }] } },
+      }),
+      "package.json": JSON.stringify({ private: true, scripts: { build: "tsup src/index.ts" } }),
+    }),
+    expectations: [
+      {
+        id: "reusable-workflow-missing-concurrency",
+        severity: "warning",
+        count: 1,
+        literalCount: 0,
+      },
+    ],
+  },
+  {
     name: "reusable duplicate triggers require executable work, not printed build examples",
     command: "npm run build",
     build: (run) => ({
