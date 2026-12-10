@@ -175,6 +175,7 @@ test("one vet-disabled command does not hide another real test", async () => {
 });
 
 test.each([
+  ["npm-audit-in-ci", ["npm audit"]],
   ["unnecessary-npm-global-upgrade-before-npm-install", ["npm install -g npm@latest", "npm ci"]],
   ["wasteful-npm-global-install", ["npm install -g npm@latest", "pnpm install"]],
 ] as const)("all CI formats share npm execution evidence: %s", async (ruleId, commands) => {

@@ -1,11 +1,13 @@
 import type { RuleMeta, Diagnostic } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import type { WorkflowDocument } from "../workflow.ts";
+import type { AnyWorkflowDocument } from "../ci-types.ts";
 import {
   workflowHasPushTrigger,
   workflowHasPullRequestTrigger,
 } from "./shared/workflow-triggers.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
+import { collectCommandEntries } from "./shared/any-step.ts";
+import { shouldFlagNpmAudit } from "./shared/npm-audit-decision.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
 
 const securityWorkflowName =
@@ -16,50 +18,58 @@ const meta = {
   severity: "suggestion",
   confidence: "high",
   docsPath: "docs/rules/npm-audit-in-ci.md",
+  scope: "all",
   maxFindings: 3,
 } satisfies RuleMeta;
 
 export const npmAuditInCiRule = {
   meta,
-  check(workflow: WorkflowDocument, _context: RuleContext) {
-    if (!workflowHasPushTrigger(workflow) && !workflowHasPullRequestTrigger(workflow)) {
-      return [];
-    }
-
-    const name = workflow.name?.toLowerCase() ?? "";
-    if (securityWorkflowName.test(name)) {
-      return [];
-    }
+  check(workflow: AnyWorkflowDocument, _context: RuleContext) {
+    // Trigger interpretation exists only for GitHub Actions. Other CI
+    // documents are treated as ordinary pipelines.
+    const isGithub = workflow.kind === "github-actions";
+    const hasGithubPushOrPullRequest =
+      isGithub && (workflowHasPushTrigger(workflow) || workflowHasPullRequestTrigger(workflow));
+    const workflowIsSecurityNamed =
+      isGithub && securityWorkflowName.test(workflow.name?.toLowerCase() ?? "");
 
     const findings: Diagnostic[] = [];
-    for (const job of workflow.jobs) {
-      for (const step of job.steps) {
-        const run = step.run ?? "";
-        if (
-          !shellInvocations(run, false).some(
-            ([tool, action, ...args]) =>
-              tool === "npm" &&
-              action === "audit" &&
-              args[0] !== "signatures" &&
-              !args.some((arg) => ["--help", "-h", "--version"].includes(arg)),
-          )
-        ) {
-          continue;
-        }
+    for (const entry of collectCommandEntries(workflow)) {
+      const hasAuditCommand = shellInvocations(entry.text, false).some(
+        ([tool, action, ...args]) =>
+          tool === "npm" &&
+          action === "audit" &&
+          args[0] !== "signatures" &&
+          !args.some((arg) => ["--help", "-h", "--version"].includes(arg)),
+      );
+      const entryIsSecurityNamed =
+        !isGithub &&
+        (securityWorkflowName.test(entry.jobName) || securityWorkflowName.test(entry.stepName));
 
-        findings.push(
-          buildDiagnostic(workflow, meta, step.runNode ?? step.node, {
-            message: `Step "${step.name ?? job.id}" runs \`npm audit\` on every push or PR.`,
-            why: "npm audit queries the registry on every run and rarely produces actionable signal for routine CI. Renovate, Dependabot, and vendor security tools (Snyk, Trivy, etc.) provide better coverage without per-PR overhead.",
-            suggestion:
-              "Use Renovate or Dependabot for dependency advisories instead of npm audit in CI.",
-            measurementHint:
-              "Check the run duration of npm audit steps — it adds latency proportional to lockfile size even when no advisories exist.",
-            aiHandoff: `Remove \`npm audit\` from ${workflow.relativePath} step "${step.name ?? job.id}" and move it to a scheduled security workflow if needed.`,
-            score: 30,
-          }),
-        );
+      if (
+        !shouldFlagNpmAudit({
+          isGithub,
+          hasGithubPushOrPullRequest,
+          workflowIsSecurityNamed,
+          entryIsSecurityNamed,
+          hasAuditCommand,
+        })
+      ) {
+        continue;
       }
+
+      findings.push(
+        buildDiagnostic(workflow, meta, entry.node, {
+          message: `Step "${entry.stepName}" runs \`npm audit\` on every push or PR.`,
+          why: "npm audit queries the registry on every run and rarely produces actionable signal for routine CI. Renovate, Dependabot, and vendor security tools (Snyk, Trivy, etc.) provide better coverage without per-PR overhead.",
+          suggestion:
+            "Use Renovate or Dependabot for dependency advisories instead of npm audit in CI.",
+          measurementHint:
+            "Check the run duration of npm audit steps — it adds latency proportional to lockfile size even when no advisories exist.",
+          aiHandoff: `Remove \`npm audit\` from ${workflow.relativePath} step "${entry.stepName}" and move it to a scheduled security workflow if needed.`,
+          score: 30,
+        }),
+      );
     }
 
     return findings;

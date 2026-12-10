@@ -228,6 +228,15 @@ includes witnesses for both severities and two broken-model controls, and
 compares all 8 Boolean inputs with `buildkiteParallelismSeverity`. Command
 tracing and plugin detection are outside the model.
 
+### npm audit scope (local, optional)
+
+`bun run --cwd formal verify:npm-audit-scope` runs `formal/npm-audit-scope.ts`
+with Z3. It checks that GitHub documents need the push/PR trigger and a
+non-security workflow name, that non-GitHub documents do not consult those
+fields, includes a positive witness and two broken-model controls, and compares
+all 32 Boolean inputs with `shouldFlagNpmAudit`. YAML parsing and command
+evidence are outside the model.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

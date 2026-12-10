@@ -2,7 +2,7 @@
 
 Detection uses visible npm command invocations, not step names, comments, or `echo`/`printf` output. A visible command substitution still counts as execution.
 
-Flags `npm audit` steps in workflows triggered by `push` or `pull_request`.
+Flags `npm audit` commands in GitHub Actions workflows triggered by `push` or `pull_request`, and in Buildkite, CircleCI and GitLab CI pipeline commands. Trigger conditions on non-GitHub platforms are not interpreted, so a scheduled-only pipeline can still be flagged unless its job or step name marks it as a security workflow.
 
 Why this rule exists:
 

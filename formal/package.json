@@ -42,7 +42,8 @@
     "verify:service-sleep": "bun service-sleep.ts",
     "verify:reusable-matrix": "bun reusable-matrix.ts",
     "verify:workflow-input-condition": "bun workflow-input-condition.ts",
-    "verify:buildkite-parallelism": "bun buildkite-parallelism.ts"
+    "verify:buildkite-parallelism": "bun buildkite-parallelism.ts",
+    "verify:npm-audit-scope": "bun npm-audit-scope.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"
