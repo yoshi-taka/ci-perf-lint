@@ -2,11 +2,16 @@
 
 This note captures the current refactoring order for the codebase.
 
+> **Refresh 2026-12-10:** this document is a historical log. `src/repository-supplemental.ts` no longer exists,
+> `src/repository-diagnostics/index.ts` has grown well past the 52 lines noted in step 8, and the fallow thresholds are now
+> `maxCognitive: 15` / `maxCrap: 30` in `.fallowrc.jsonc`. Current hotspot facts: `src/yaml-parse.ts` (~5,600 lines),
+> `src/rules/db-io-reduce.ts` (~960 lines), `src/repository-scan-context.ts` (~725 lines).
+
 ## 1. Split `repository-supplemental.ts`
 
 Status: done for now.
 
-Highest priority. `src/repository-supplemental.ts` is currently the main growth hotspot at roughly 4,700 lines. It mixes JavaScript import diagnostics, Dockerfile diagnostics, Jest snapshot checks, embedded oxlint integration, package.json checks, and shared helpers in one file.
+Highest priority at the time. `src/repository-supplemental.ts` was the main growth hotspot at roughly 4,700 lines, mixing JavaScript import diagnostics, Dockerfile diagnostics, Jest snapshot checks, embedded oxlint integration, package.json checks, and shared helpers in one file. The compatibility barrel was later removed entirely.
 
 This makes new repository-wide rules harder to add safely and increases the chance of unrelated merge conflicts.
 
@@ -58,8 +63,8 @@ Learnings from step 1:
 Verification after each slice:
 
 - `bun run format`
-- `bun run typecheck`
-- `bun test --parallel`
+- `bun run lint`
+- `bun run test`
 
 ## 2. Add a Repository Diagnostic Collector Registry
 
@@ -420,10 +425,10 @@ Five quick refactorings prompted by `fallow:full` health/refactoring targets:
 - **`consider-filter-blob-none-for-release-metadata.ts`** — extracted `evaluateJobForBlobNone` from check() loop with 5 guard conditions.
 - **`embedded-oxlint-runner.ts`** — split into 5 files: parser, config, spawn, path, runner. 468→143 lines in runner. Top hotspot (14 commits, 1186 churn).
 
-Thresholds relaxed in `.fallowrc.jsonc`:
-- `maxCognitive`: 20 → 35
-- `maxCrap`: 50 → 300
-- Added `scripts/` to `ignorePatterns`
+Thresholds in `.fallowrc.jsonc`:
+- relaxed to `maxCognitive`: 35 and `maxCrap`: 300 for this pass
+- current values are back down to `maxCognitive`: 15 and `maxCrap`: 30
+- `scripts/` remains in `ignorePatterns`
 
 Goal: ratchet thresholds back down as code improves.
 
