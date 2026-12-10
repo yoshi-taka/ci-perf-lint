@@ -237,6 +237,15 @@ fields, includes a positive witness and two broken-model controls, and compares
 all 32 Boolean inputs with `shouldFlagNpmAudit`. YAML parsing and command
 evidence are outside the model.
 
+### Docker load (local, optional)
+
+`bun run --cwd formal verify:docker-load` runs `formal/docker-load.ts` with Z3.
+It checks that a finding loads the image, has resolved tags and is unused later;
+the full positive combination is always reported; two broken-model controls
+detect ignoring later use and ignoring unresolved tags; and all 8 Boolean inputs
+are compared with `shouldFlagUnusedLoadedImage`. Command parsing is outside the
+model.
+
 ### Mutation runner models (local, optional)
 
 The Stryker-replacement runner has its own bounded models; they are not part of

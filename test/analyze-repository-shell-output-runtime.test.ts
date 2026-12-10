@@ -251,3 +251,71 @@ test.each(["rspec", "bundle exec rspec", "bin/rails test", "rake assets:precompi
     expect(findings.some((finding) => finding.ruleId === milestoneRule)).toBe(true);
   },
 );
+
+async function scanFiles(files: Record<string, string>) {
+  const cwd = await tempDirs.create("apl-load-all-");
+  await writeRepositoryFiles(cwd, files);
+  const report = await analyzeRepository({
+    cwd,
+    targetPath: ".",
+    mode: "exploratory",
+    topCount: 100,
+  });
+  return report.findings.filter((finding) => finding.ruleId === loadRule);
+}
+
+function buildkiteStep(commands: string[]) {
+  return stringify({ steps: [{ label: "image", commands }] });
+}
+
+test("flags --load in a Buildkite step whose image is unused", async () => {
+  const findings = await scanFiles({
+    ".buildkite/pipeline.yml": buildkiteStep(["docker buildx build --load -t app:test ."]),
+  });
+  expect(findings).toHaveLength(1);
+});
+
+test("keeps --load when the same Buildkite step consumes the image", async () => {
+  const findings = await scanFiles({
+    ".buildkite/pipeline.yml": buildkiteStep([
+      "docker buildx build --load -t app:test .",
+      "docker run app:test",
+    ]),
+  });
+  expect(findings).toHaveLength(0);
+});
+
+test("does not exempt a displayed consumer in Buildkite", async () => {
+  const findings = await scanFiles({
+    ".buildkite/pipeline.yml": buildkiteStep([
+      "docker buildx build --load -t app:test .",
+      "echo 'docker run app:test'",
+    ]),
+  });
+  expect(findings).toHaveLength(1);
+});
+
+test("does not flag a dynamic tag in Buildkite", async () => {
+  const findings = await scanFiles({
+    ".buildkite/pipeline.yml": buildkiteStep(["docker buildx build --load -t ${{ matrix.tag }} ."]),
+  });
+  expect(findings).toHaveLength(0);
+});
+
+test("flags --load in a GitLab CI script and keeps a real consumer", async () => {
+  const unused = await scanFiles({
+    ".gitlab-ci.yml": stringify({
+      build: { script: ["docker buildx build --load -t app:test ."] },
+    }),
+  });
+  expect(unused).toHaveLength(1);
+
+  const used = await scanFiles({
+    ".gitlab-ci.yml": stringify({
+      build: {
+        script: ["docker buildx build --load -t app:test .", "docker run app:test"],
+      },
+    }),
+  });
+  expect(used).toHaveLength(0);
+});

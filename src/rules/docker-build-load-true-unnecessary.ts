@@ -1,7 +1,10 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
+import type { AnyWorkflowDocument } from "../ci-types.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
+import { collectCommandEntries } from "./shared/any-step.ts";
+import { shouldFlagUnusedLoadedImage } from "./shared/docker-load-decision.ts";
 import { shellInvocations, shellNonDisplayInvocations } from "./shared/shell-invocations.ts";
 import { invocationHasNativeOrOpaqueWork } from "./shared/tooling-command-evidence.ts";
 import { stepHasKnownRunnerShell } from "./shared/runner-execution-context.ts";
@@ -11,6 +14,7 @@ const meta = {
   severity: "warning",
   confidence: "high",
   docsPath: "docs/rules/docker-build-load-true-unnecessary.md",
+  scope: "all",
 } satisfies RuleMeta;
 
 function stepHasLoadTrue(step: WorkflowStep): boolean {
@@ -65,7 +69,7 @@ function imageUsedAfterStep(
       if (["grep", "egrep", "fgrep", "test", "[", "[["].includes(tool ?? "")) {
         return false;
       }
-      if (tool === "docker" && ["run", "compose", "tag", "save"].includes(action ?? "")) {
+      if (tool === "docker" && ["run", "compose", "tag", "save", "push"].includes(action ?? "")) {
         return true;
       }
       if (
@@ -92,9 +96,146 @@ function imageUsedAfterStep(
   });
 }
 
+interface DockerLoadCommand {
+  tags: string[] | undefined;
+}
+
+function dockerLoadCommand(text: string): DockerLoadCommand | undefined {
+  for (const words of shellNonDisplayInvocations(text)) {
+    if (
+      words[0] !== "docker" ||
+      (words[1] !== "build" && !(words[1] === "buildx" && words[2] === "build"))
+    ) {
+      continue;
+    }
+
+    const args = words.slice((words[1] === "build" ? 1 : 2) + 1);
+    let loads = false;
+    const tags: string[] = [];
+    let tagsUnresolved = false;
+
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]!;
+      if (arg === "--load") {
+        loads = true;
+      } else if (arg === "--output" || arg === "-o") {
+        if ((args[++index] ?? "").includes("type=docker")) {
+          loads = true;
+        }
+      } else if (arg.startsWith("--output=")) {
+        if (arg.slice(9).includes("type=docker")) {
+          loads = true;
+        }
+      } else if (arg === "--tag" || arg === "-t") {
+        const value = args[++index] ?? "";
+        if (value.includes("$")) {
+          tagsUnresolved = true;
+        } else if (value) {
+          tags.push(value);
+        }
+      } else if (arg.startsWith("--tag=") || /^-t./.test(arg)) {
+        const value = arg.startsWith("--tag=") ? arg.slice(6) : arg.slice(2);
+        if (value.includes("$")) {
+          tagsUnresolved = true;
+        } else if (value) {
+          tags.push(value);
+        }
+      }
+    }
+
+    if (loads) {
+      return { tags: tagsUnresolved ? undefined : tags };
+    }
+  }
+  return undefined;
+}
+
+function commandConsumesImage(text: string, tags: readonly string[]): boolean {
+  const invocations = shellNonDisplayInvocations(text);
+  if (invocations.length === 0) {
+    // Display-only commands (echo/printf) never consume the image; text the
+    // parser cannot split at all is treated as opaque.
+    if (shellInvocations(text, false).length > 0) {
+      return false;
+    }
+    return text.split(/\r?\n/).some((line) => line.trim() !== "" && !line.trim().startsWith("#"));
+  }
+
+  return invocations.some((words) => {
+    const [tool, action] = words;
+    if (["grep", "egrep", "fgrep", "test", "[", "[["].includes(tool ?? "")) {
+      return false;
+    }
+    if (tool === "docker" && ["run", "compose", "tag", "save", "push"].includes(action ?? "")) {
+      return true;
+    }
+    if (
+      invocationHasNativeOrOpaqueWork(words) ||
+      ["make", "just", "task", "zsh"].includes(tool ?? "")
+    ) {
+      return true;
+    }
+    return tags.some((tag) => words.some((word) => word.includes(tag)));
+  });
+}
+
+function checkCommandBased(workflow: AnyWorkflowDocument): Diagnostic[] {
+  const groups = new Map<string, ReturnType<typeof collectCommandEntries>>();
+  for (const entry of collectCommandEntries(workflow)) {
+    const group = groups.get(entry.jobName) ?? [];
+    group.push(entry);
+    groups.set(entry.jobName, group);
+  }
+
+  const findings: Diagnostic[] = [];
+  for (const [jobName, entries] of groups) {
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]!;
+      const load = dockerLoadCommand(entry.text);
+      if (!load) {
+        continue;
+      }
+
+      const usedLater = entries
+        .slice(index + 1)
+        .some((later) => commandConsumesImage(later.text, load.tags ?? []));
+      if (
+        !shouldFlagUnusedLoadedImage({
+          loadsImage: true,
+          resolvedTags: load.tags !== undefined,
+          usedLater,
+        })
+      ) {
+        continue;
+      }
+
+      const tagsHint =
+        load.tags && load.tags.length > 0 ? `tags: ${load.tags.join(", ")}` : "no tags set";
+      findings.push(
+        buildDiagnostic(workflow, meta, entry.node, {
+          message: `Job "${jobName}" builds with --load (${tagsHint}) but the image is not used by any subsequent command.`,
+          why: "`--load` serializes the built image into the Docker daemon, adding overhead. If no later command runs the image via `docker run`, `docker compose`, `docker tag`, or `docker save`, the load step is unnecessary.",
+          suggestion:
+            "Remove `--load` from the build command unless a subsequent command in the same job needs the image in the local Docker daemon.",
+          measurementHint:
+            "Compare Docker build wall-clock time before and after removing `--load`. The savings grow with image size.",
+          aiHandoff: `Review job "${jobName}" in ${workflow.relativePath} and remove --load from the Docker build since the loaded image is not used afterward.`,
+          score: 50,
+        }),
+      );
+      break;
+    }
+  }
+  return findings;
+}
+
 export const dockerBuildLoadTrueUnnecessaryRule = {
   meta,
-  check(workflow: WorkflowDocument, _context: RuleContext) {
+  check(workflow: AnyWorkflowDocument, _context: RuleContext) {
+    if (workflow.kind !== "github-actions") {
+      return checkCommandBased(workflow);
+    }
+
     const findings: Diagnostic[] = [];
     for (const job of workflow.jobs) {
       if (job.usesReusableWorkflow) {
@@ -111,7 +252,13 @@ export const dockerBuildLoadTrueUnnecessaryRule = {
           continue;
         }
 
-        if (imageUsedAfterStep(workflow, job, index, tags)) {
+        if (
+          !shouldFlagUnusedLoadedImage({
+            loadsImage: true,
+            resolvedTags: true,
+            usedLater: imageUsedAfterStep(workflow, job, index, tags),
+          })
+        ) {
           continue;
         }
 
