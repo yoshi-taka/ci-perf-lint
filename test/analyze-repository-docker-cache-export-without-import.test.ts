@@ -84,6 +84,53 @@ describe(ruleId, () => {
     ).toHaveLength(1);
   });
 
+  test.each([
+    "version=2",
+    "url=https://cache.example.com",
+    "url_v2=https://cache.example.com",
+    "repository=owner/app",
+  ])("keeps the warning without an edit for cache-to %s", async (parameter) => {
+    const matches = await findings(
+      workflowWithSteps([buildStep({ "cache-to": `type=gha,scope=app,${parameter}` })]),
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.edits).toBeUndefined();
+  });
+
+  test("does not suggest an edit when cache-from exists without the export's version", async () => {
+    const matches = await findings(
+      workflowWithSteps([
+        buildStep({
+          "cache-from": "type=gha,scope=app",
+          "cache-to": "type=gha,scope=app,version=2",
+        }),
+      ]),
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.edits).toBeUndefined();
+  });
+
+  test("suggests the import edit for a scope-only export", async () => {
+    const matches = await findings(
+      workflowWithSteps([buildStep({ "cache-to": "type=gha,scope=app" })]),
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.edits?.[0]?.replacement).toContain("cache-from: type=gha,scope=app");
+  });
+
+  test("does not flag a matching version import", async () => {
+    expect(
+      await findings(
+        workflowWithSteps([
+          buildStep({
+            "cache-from": "type=gha,scope=app,version=2",
+            "cache-to": "type=gha,scope=app,version=2",
+          }),
+        ]),
+      ),
+    ).toHaveLength(0);
+  });
+
   test("ignores non-GHA cache backends", async () => {
     expect(
       await findings(

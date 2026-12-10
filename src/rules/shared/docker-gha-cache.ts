@@ -1,7 +1,11 @@
 interface DockerGhaCacheEntry {
   scope: string;
   key: string;
+  /** The entry names a backend identity parameter besides scope. */
+  hasBackendIdentity: boolean;
 }
+
+const BACKEND_IDENTITY_PARAMETERS = ["repository", "url", "url_v2", "version"] as const;
 
 function literal(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && !/[$`{}]/.test(value);
@@ -39,8 +43,9 @@ export function ghaCacheEntries(value: unknown): DockerGhaCacheEntry[] {
       scope,
       key: JSON.stringify([
         scope,
-        ...["repository", "url", "url_v2", "version"].map((name) => parameters.get(name) ?? ""),
+        ...BACKEND_IDENTITY_PARAMETERS.map((name) => parameters.get(name) ?? ""),
       ]),
+      hasBackendIdentity: BACKEND_IDENTITY_PARAMETERS.some((name) => parameters.has(name)),
     });
   }
   return entries;

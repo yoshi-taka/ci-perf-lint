@@ -23,6 +23,7 @@ interface ExportEntry {
   jobId: string;
   scope: string;
   key: string;
+  hasBackendIdentity: boolean;
 }
 
 export const dockerCacheExportWithoutImportRule = {
@@ -43,7 +44,13 @@ export const dockerCacheExportWithoutImportRule = {
           imports.add(entry.key);
         }
         for (const entry of ghaCacheEntries(step.with?.["cache-to"])) {
-          exports.push({ step, jobId: job.id, scope: entry.scope, key: entry.key });
+          exports.push({
+            step,
+            jobId: job.id,
+            scope: entry.scope,
+            key: entry.key,
+            hasBackendIdentity: entry.hasBackendIdentity,
+          });
         }
       }
     }
@@ -60,7 +67,14 @@ export const dockerCacheExportWithoutImportRule = {
     const jobs = [...new Set(unmatched.map((entry) => entry.jobId))];
 
     const edits: SuggestedEdit[] = [];
-    if (unmatched.length === 1 && workflow.source && first.step.withNode) {
+    // Backend identity parameters (repository/url/url_v2/version) cannot be copied
+    // safely: repository is export-only, and a partial copy leaves the warning.
+    if (
+      unmatched.length === 1 &&
+      !first.hasBackendIdentity &&
+      workflow.source &&
+      first.step.withNode
+    ) {
       const items = first.step.withNode.items;
       // Adding a second cache-from key would duplicate the YAML key.
       const hasCacheFrom = items.some((item) => getScalarString(item.key) === "cache-from");

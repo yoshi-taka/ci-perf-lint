@@ -23,6 +23,8 @@ Match the import to the export:
 
 Remove `cache-to` instead if the cache is only meant for another workflow.
 
+No automatic edit is offered when `cache-to` sets `repository`, `url`, `url_v2` or `version`: a partial copy of those fields would leave the warning in place, and `repository` is export-only. Match the import manually.
+
 ## Verification
 
 Compare build time and uploaded cache bytes with and without the export. An unmatched export shows upload volume but no restored layers in the build logs.
