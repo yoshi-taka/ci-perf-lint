@@ -34,6 +34,7 @@
     "verify:prek": "bun prefer-prek-over-pre-commit.ts",
     "verify:node-modules-cache": "bun node-modules-cache.ts",
     "verify:cache-key-per-run": "bun cache-key-per-run.ts",
+    "verify:db-io-reduce": "bun db-io-reduce.ts",
     "verify:condition-comparisons": "bun ci-condition-comparisons.ts",
     "verify:matrix-artifact-name": "bun matrix-artifact-name.ts",
     "verify:docker-gha-cache": "bun docker-gha-cache.ts",
