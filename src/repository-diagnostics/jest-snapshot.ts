@@ -1,7 +1,7 @@
 import path from "node:path";
 import { packageJsonHasDependency } from "../repository-package-helpers.ts";
 import type { AnalysisWarning, Diagnostic, RuleMeta } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import { collectSourceAudit } from "./source-audit.ts";

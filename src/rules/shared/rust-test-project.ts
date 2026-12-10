@@ -1,8 +1,8 @@
 import path from "node:path";
 import type { RepositoryScanContext } from "../../repository-scan-context.ts";
-import { collectRustSignals } from "../../repository-tooling-signals-other.ts";
+import { collectRustSignals } from "../../repository-signals/tooling/other.ts";
 import { cargoProjectIndex, cargoRelativePath, type CargoWorkspace } from "../../cargo-projects.ts";
-import type { RepositorySignals } from "../../repository-signals-types.ts";
+import type { RepositorySignals } from "../../repository-signals/types.ts";
 import {
   getNode,
   type WorkflowDocument,

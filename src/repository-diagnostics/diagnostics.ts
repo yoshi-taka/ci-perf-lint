@@ -1,5 +1,5 @@
 import type { Confidence, RuleMeta, Severity, SourceLocation } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import type { ProvenancedDiagnostic, RepositoryDiagnosticSource } from "../diagnostic-source.ts";
 import {
   reifyRepositoryDiagnosticFromSource,

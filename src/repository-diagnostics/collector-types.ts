@@ -1,5 +1,5 @@
 import type { AnalysisWarning, Diagnostic, MeasureCompletenessTracker } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import type { WorkflowDocument } from "../workflow.ts";
 import type { AnyWorkflowDocument } from "../ci-types.ts";
 import type { RepositoryScanContext } from "../repository-scan-context.ts";

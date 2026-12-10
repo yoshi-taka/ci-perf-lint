@@ -1,11 +1,11 @@
-import type { RepositorySignals } from "./repository-signals-types.ts";
+import type { RepositorySignals } from "../types.ts";
 import {
   dependencySectionsOf,
   packageJsonDependencyVersionSpec,
   packageJsonHasDependency,
   parseSemverLikeVersionSpec,
-} from "./repository-package-helpers.ts";
-import type { RepositoryScanContext } from "./repository-scan-context.ts";
+} from "../../repository-package-helpers.ts";
+import type { RepositoryScanContext } from "../../repository-scan-context.ts";
 
 const babelConfigFileNames = [
   "babel.config.js",

@@ -1,4 +1,4 @@
-import type { RepositorySignals } from "../../repository-signals-types.ts";
+import type { RepositorySignals } from "../../repository-signals/types.ts";
 import { toolInvocations, invocationOptions } from "./tool-command-evidence.ts";
 
 const minOxlintMajor = 1;

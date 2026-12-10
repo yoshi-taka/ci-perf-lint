@@ -18,7 +18,7 @@ import {
 } from "../src/repository-diagnostics/imports-shared.ts";
 import { collectTsLoaderForkTsCheckerDiagnostics } from "../src/repository-diagnostics/ts-loader-fork-ts-checker.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
-import { collectRepositorySignals } from "../src/repository-signals.ts";
+import { collectRepositorySignals } from "../src/repository-signals/collect.ts";
 import { buildRepositoryFileIndex } from "../src/rules/shared/repository-file-index.ts";
 import { buildRepositoryPredicateIndex } from "../src/rules/shared/repository-predicate-index.ts";
 import { buildRepositoryCorpusIndex } from "../src/rules/shared/repository-corpus-index.ts";

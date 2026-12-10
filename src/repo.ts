@@ -31,10 +31,10 @@ import type {
 import { parseWorkflow, type WorkflowDocument } from "./workflow.ts";
 import type { AnyWorkflowDocument, CiKind } from "./ci-types.ts";
 import type { DiagnosticSource } from "./diagnostic-source.ts";
-import { collectRepositorySignals } from "./repository-signals.ts";
+import { collectRepositorySignals } from "./repository-signals/collect.ts";
 import { collectJobSummaries } from "./repository-similar-workflows-job-summaries.ts";
 import type { JobSummary } from "./repository-similar-workflows-job-summaries.ts";
-import type { RepositorySignals } from "./repository-signals-types.ts";
+import type { RepositorySignals } from "./repository-signals/types.ts";
 import { evaluateRules, evaluateRulesCoarseToFine } from "./rule-engine.ts";
 import { buildWorkflowSemantics } from "./rules/shared/workflow-semantics.ts";
 import type { WorkflowSemantics } from "./rules/shared/workflow-semantics.ts";

@@ -1,4 +1,4 @@
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import {
   angularMaterialDirectImportMeta,
   antdDirectImportMeta,

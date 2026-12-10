@@ -1,12 +1,12 @@
-import type { RepositorySignals } from "./repository-signals-types.ts";
-import { effectiveDependencyVersionSpec } from "./repository-dependency-versions.ts";
+import type { RepositorySignals } from "../types.ts";
+import { effectiveDependencyVersionSpec } from "../../repository-dependency-versions.ts";
 import {
   dependencySectionsOf,
   packageJsonHasDependency,
   parseSemverLikeVersionSpec,
   parseTypeScriptVersionSpec,
-} from "./repository-package-helpers.ts";
-import type { RepositoryScanContext } from "./repository-scan-context.ts";
+} from "../../repository-package-helpers.ts";
+import type { RepositoryScanContext } from "../../repository-scan-context.ts";
 
 const tailwindConfigFileNames = [
   "tailwind.config.js",

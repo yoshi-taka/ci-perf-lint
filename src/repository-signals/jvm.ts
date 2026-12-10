@@ -1,10 +1,10 @@
-import type { RepositorySignals } from "./repository-signals-types.ts";
-import type { RepositoryScanContext } from "./repository-scan-context.ts";
+import type { RepositorySignals } from "./types.ts";
+import type { RepositoryScanContext } from "../repository-scan-context.ts";
 import path from "node:path";
-import type { AnyWorkflowDocument } from "./ci-types.ts";
-import { collectCommandEntries } from "./rules/shared/any-step.ts";
-import { shellCommandSegments, staticShellWords } from "./rules/shared/command-patterns.ts";
-import { collectGradleCommands, findGradleBuildRoot } from "./rules/shared/gradle-commands.ts";
+import type { AnyWorkflowDocument } from "../ci-types.ts";
+import { collectCommandEntries } from "../rules/shared/any-step.ts";
+import { shellCommandSegments, staticShellWords } from "../rules/shared/command-patterns.ts";
+import { collectGradleCommands, findGradleBuildRoot } from "../rules/shared/gradle-commands.ts";
 
 async function hasSrcSubdir(context: RepositoryScanContext, subdir: string): Promise<boolean> {
   try {

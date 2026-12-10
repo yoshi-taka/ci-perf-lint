@@ -1,5 +1,5 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import type { CollectedDockerfileInstruction } from "./dockerfile-instructions.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import { cacheIsMounted } from "./docker-package-cache-helpers.ts";

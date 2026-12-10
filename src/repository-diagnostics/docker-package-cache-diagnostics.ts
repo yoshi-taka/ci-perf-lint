@@ -1,7 +1,7 @@
 import path from "node:path";
 import { parseDocument } from "../yaml.ts";
 import type { Diagnostic, RuleMeta } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import type { RepositoryScanContext } from "../repository-scan-context.ts";
 import type { CollectedDockerfileInstruction } from "./dockerfile-instructions.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";

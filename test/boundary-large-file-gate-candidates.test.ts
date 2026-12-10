@@ -5,7 +5,7 @@ import { repositoryLooksLargeFilesHeavy } from "../src/repository-diagnostics/im
 import { largeFileCandidateIndex } from "../src/repository-diagnostics/large-file-candidates.ts";
 import { collectLargeFileDiagnostics } from "../src/repository-diagnostics/large-files.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
-import type { RepositorySignals } from "../src/repository-signals-types.ts";
+import type { RepositorySignals } from "../src/repository-signals/types.ts";
 import { createTempDirTracker } from "./helpers.ts";
 
 const tempDirs = createTempDirTracker();

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
-import { collectRepositorySignals } from "../src/repository-signals.ts";
-import type { RepositorySignals } from "../src/repository-signals-types.ts";
+import { collectRepositorySignals } from "../src/repository-signals/collect.ts";
+import type { RepositorySignals } from "../src/repository-signals/types.ts";
 import { collectExplicitImportExtensionDiagnostics } from "../src/repository-diagnostics/imports.ts";
 import { createTempDirTracker, writeRepositoryFiles } from "./helpers.ts";
 

@@ -1,5 +1,5 @@
 import type { Diagnostic } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import type { CollectedDockerfileInstruction } from "./dockerfile-instructions.ts";
 import {
   collectDockerfileStageAliases,

@@ -1,12 +1,12 @@
 import type { AnalysisWarning, Diagnostic, RuleMeta, SourceLocation } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import path from "node:path";
 import {
   collectHatchSignals,
   pythonConfigInsideRepository,
-} from "../repository-tooling-signals-python.ts";
+} from "../repository-signals/tooling/python.ts";
 
 const meta = {
   id: "hatch-without-uv-installer",

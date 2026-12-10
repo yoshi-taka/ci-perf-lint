@@ -1,5 +1,5 @@
 import { packageJsonHasDependency } from "../repository-package-helpers.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import type { WorkflowDocument } from "../workflow.ts";
 import type { RepositoryScanContext } from "../repository-scan-context.ts";
 import { largeFileCandidateIndex } from "./large-file-candidates.ts";

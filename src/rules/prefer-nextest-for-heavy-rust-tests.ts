@@ -5,7 +5,7 @@ import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { jobHasMatrix } from "./shared/workflow-jobs.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
 import { createRustTestProjectReader, stepUsesNextest } from "./shared/rust-test-project.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 
 const meta = {
   id: "prefer-nextest-for-heavy-rust-tests",

@@ -1,18 +1,18 @@
-import type { RepositorySignals } from "./repository-signals-types.ts";
+import type { RepositorySignals } from "../types.ts";
 import {
   codeDisablesPrettierRule,
   codeMentionsEnabledPrettierRule,
   codeMentionsPrettierPlugin,
   codeMentionsPrettierRecommendedConfig,
-} from "./eslint-config-evidence.ts";
-import { effectiveDependencyVersionSpec } from "./repository-dependency-versions.ts";
+} from "../../eslint-config-evidence.ts";
+import { effectiveDependencyVersionSpec } from "../../repository-dependency-versions.ts";
 import {
   dependencySectionsOf,
   packageJsonDependencyVersionSpec,
   packageJsonHasDependency,
   parseSemverLikeVersionSpec,
-} from "./repository-package-helpers.ts";
-import type { RepositoryScanContext } from "./repository-scan-context.ts";
+} from "../../repository-package-helpers.ts";
+import type { RepositoryScanContext } from "../../repository-scan-context.ts";
 
 const eslintConfigFileNames = [
   "eslint.base.js",

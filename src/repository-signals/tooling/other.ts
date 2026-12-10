@@ -1,7 +1,7 @@
-import type { RepositorySignals } from "./repository-signals-types.ts";
-import type { RepositoryScanContext } from "./repository-scan-context.ts";
-import { cargoProjectIndex } from "./cargo-projects.ts";
-import { readCargoProjectMetadata } from "./cargo-project-metadata.ts";
+import type { RepositorySignals } from "../types.ts";
+import type { RepositoryScanContext } from "../../repository-scan-context.ts";
+import { cargoProjectIndex } from "../../cargo-projects.ts";
+import { readCargoProjectMetadata } from "../../cargo-project-metadata.ts";
 
 export async function collectElixirSignals(
   context: RepositoryScanContext,

@@ -1,5 +1,5 @@
-import type { SourceLocation } from "./types.ts";
-import type { RepositoryPrecedentSignals } from "./repository-similar-workflows.ts";
+import type { SourceLocation } from "../types.ts";
+import type { RepositoryPrecedentSignals } from "../repository-similar-workflows.ts";
 
 export interface RepositorySignals {
   primaryWorkflowPath?: string;

@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { RepositoryScanContext } from "./repository-scan-context.ts";
-import type { RepositorySignals } from "./repository-signals-types.ts";
+import type { RepositorySignals } from "./repository-signals/types.ts";
 
 export const npmEnvMatcher =
   /\b(?:npm_(?:package|lifecycle|config)_[A-Za-z0-9_]*|NPM_CONFIG_[A-Za-z0-9_]+|NODE_AUTH_TOKEN)\b/i;

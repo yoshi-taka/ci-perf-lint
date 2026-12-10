@@ -8,7 +8,7 @@ import type { RuleContext } from "../src/rule-engine.ts";
 import type { WorkflowDocument } from "../src/workflow.ts";
 import type { AnalysisWarning } from "../src/types.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
-import { collectRepositorySignals } from "../src/repository-signals.ts";
+import { collectRepositorySignals } from "../src/repository-signals/collect.ts";
 import { collectJobSummaries } from "../src/repository-similar-workflows-job-summaries.ts";
 
 const fixturesDir = path.resolve(import.meta.dirname, "../test/fixtures");

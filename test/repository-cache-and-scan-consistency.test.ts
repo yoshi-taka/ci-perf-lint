@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
-import { collectRepositorySignals } from "../src/repository-signals.ts";
+import { collectRepositorySignals } from "../src/repository-signals/collect.ts";
 import { buildRepositoryFeatureIndex } from "../src/repository-diagnostics/repository-feature-index.ts";
 import { parseWorkflow } from "../src/workflow.ts";
 import { analyzeRepository } from "../src/repo.ts";

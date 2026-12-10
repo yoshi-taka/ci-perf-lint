@@ -5,7 +5,7 @@ import path from "node:path";
 import { evaluateRules, type RuleContext } from "../src/rule-engine.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
 import { parseWorkflow } from "../src/workflow.ts";
-import type { RepositorySignals } from "../src/repository-signals-types.ts";
+import type { RepositorySignals } from "../src/repository-signals/types.ts";
 import {
   parseMakefile,
   collectRecipeChain,

@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import path from "node:path";
 import { stringify } from "yaml";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
-import { collectRepositorySignals } from "../src/repository-signals.ts";
+import { collectRepositorySignals } from "../src/repository-signals/collect.ts";
 import { collectCdkAssetBuildConcurrencyDiagnostics } from "../src/repository-diagnostics/cdk-asset-build-concurrency.ts";
 import { parseWorkflow } from "../src/workflow.ts";
 import { analyzeRepositoryForRule, createTempDirTracker, writeRepositoryFiles } from "./helpers.ts";

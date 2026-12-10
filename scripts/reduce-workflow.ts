@@ -12,7 +12,7 @@ import {
 } from "yaml";
 import { getScalarString, parseWorkflow } from "../src/workflow.ts";
 import { evaluateRules } from "../src/rule-engine.ts";
-import { collectRepositorySignals } from "../src/repository-signals.ts";
+import { collectRepositorySignals } from "../src/repository-signals/collect.ts";
 import { collectJobSummaries } from "../src/repository-similar-workflows-job-summaries.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
 import type { AnalysisWarning } from "../src/types.ts";

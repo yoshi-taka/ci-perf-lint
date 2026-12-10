@@ -1,19 +1,19 @@
-import type { RepositorySignals } from "./repository-signals-types.ts";
+import type { RepositorySignals } from "../types.ts";
 import path from "node:path";
 import { realpath } from "node:fs/promises";
-import { readPythonProjectMetadata } from "./python-project-metadata.ts";
-import { dependencySectionsOf } from "./repository-package-helpers.ts";
-import type { RepositoryScanContext } from "./repository-scan-context.ts";
-import type { AnyWorkflowDocument } from "./ci-types.ts";
-import { collectCommandEntries } from "./rules/shared/any-step.ts";
-import { textRunsTool, toolInvocations } from "./rules/shared/tool-command-evidence.ts";
-import { pdmBoolean } from "./rules/shared/pdm-command-context.ts";
-import { workflowStepEnv } from "./rules/shared/workflow-command-context.ts";
+import { readPythonProjectMetadata } from "../../python-project-metadata.ts";
+import { dependencySectionsOf } from "../../repository-package-helpers.ts";
+import type { RepositoryScanContext } from "../../repository-scan-context.ts";
+import type { AnyWorkflowDocument } from "../../ci-types.ts";
+import { collectCommandEntries } from "../../rules/shared/any-step.ts";
+import { textRunsTool, toolInvocations } from "../../rules/shared/tool-command-evidence.ts";
+import { pdmBoolean } from "../../rules/shared/pdm-command-context.ts";
+import { workflowStepEnv } from "../../rules/shared/workflow-command-context.ts";
 import {
   extractPythonVersionLiteral,
   pythonVersionIsBelow311,
   requiresPythonConstrainsBelow311,
-} from "./rules/shared/python-versions.ts";
+} from "../../rules/shared/python-versions.ts";
 
 const pythonToolSignalFileNames = [
   "pyproject.toml",

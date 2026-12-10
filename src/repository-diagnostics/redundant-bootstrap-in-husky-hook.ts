@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { Diagnostic, RuleMeta } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 
 const meta = {

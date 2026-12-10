@@ -3,7 +3,7 @@ import type { RuleMeta } from "../types.ts";
 import type { WorkflowDocument } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { workflowUsesLintTool } from "./shared/workflow-analysis.ts";
-import { getSignalSets, setDifference } from "../repository-signals-utils.ts";
+import { getSignalSets, setDifference } from "../repository-signals/utils.ts";
 
 // Sources:
 // - https://oxc.rs/docs/guide/usage/linter.html

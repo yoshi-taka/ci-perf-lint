@@ -38,11 +38,11 @@ Repository-wide diagnostics:
 
 - Collector registry and gates: `src/repository-diagnostics/index.ts`
 - Repository scan context: `src/repository-scan-context.ts`
-- Repository signals: `src/repository-signals.ts` (split across `repository-signals-*`, `repository-framework-signals.ts`, `repository-tooling-signals-*.ts`)
-- Repository signal types: `src/repository-signals-types.ts`
+- Repository signals: `src/repository-signals/collect.ts` (support modules in `src/repository-signals/`: `aux.ts`, `framework.ts`, `jvm.ts`, `tooling/*.ts`)
+- Repository signal types: `src/repository-signals/types.ts`
 - Repository diagnostic builder: `src/repository-diagnostics/diagnostics.ts`
 - Native source audit (`src/repository-diagnostics/`): `source-audit.ts` (context cache/discovery), `source-audit-parser.ts` (shared AST facts), `source-barrel-graph.ts` (bounded relative-reference graph), `jest-inline-snapshots.ts` (Jest provenance/scopes)
-- `src/repository-tooling-signals.ts` was removed; collectors live in `src/repository-tooling-signals-{babel,eslint,js-tools,other,python,tailwind-ts}.ts`.
+- Tooling signal collectors: `src/repository-signals/tooling/{babel,eslint,js-tools,other,python,tailwind-ts}.ts`.
 
 Shared output types live in `src/types.ts`.
 

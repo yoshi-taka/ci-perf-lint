@@ -12,7 +12,7 @@ import { parseWorkflow } from "../src/workflow.ts";
 import { parsePipeline } from "../src/buildkite-workflow.ts";
 import { parseGitlabCi } from "../src/gitlab-ci-workflow.ts";
 import { parseCircleCi } from "../src/circleci-workflow.ts";
-import type { RepositorySignals } from "../src/repository-signals-types.ts";
+import type { RepositorySignals } from "../src/repository-signals/types.ts";
 import type { AnalysisWarning, Diagnostic } from "../src/types.ts";
 import { SingularityTracker } from "../src/rules/shared/singularity.ts";
 import { getDiagnosticTransformMetadata } from "../src/rules/shared/diagnostic-transform.ts";

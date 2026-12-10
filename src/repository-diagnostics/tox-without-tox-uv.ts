@@ -1,5 +1,5 @@
 import type { AnalysisWarning, Diagnostic, RuleMeta, SourceLocation } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import type { RepositoryCorpusIndex } from "../rules/shared/repository-corpus-index.ts";

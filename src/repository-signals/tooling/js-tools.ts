@@ -1,14 +1,14 @@
 import path from "node:path";
 import { readdir } from "node:fs/promises";
-import type { RepositorySignals } from "./repository-signals-types.ts";
+import type { RepositorySignals } from "../types.ts";
 import {
   dependencySectionsOf,
   packageJsonHasDependency,
   parseSemverLikeVersionSpec,
-} from "./repository-package-helpers.ts";
-import { lineColumnForIndex } from "./rules/shared/command-patterns.ts";
-import type { RepositoryScanContext } from "./repository-scan-context.ts";
-import { effectiveDependencyVersionSpec } from "./repository-dependency-versions.ts";
+} from "../../repository-package-helpers.ts";
+import { lineColumnForIndex } from "../../rules/shared/command-patterns.ts";
+import type { RepositoryScanContext } from "../../repository-scan-context.ts";
+import { effectiveDependencyVersionSpec } from "../../repository-dependency-versions.ts";
 
 function normalizeRelativePath(repoRoot: string, filePath: string): string {
   return path.relative(repoRoot, filePath).replace(/\\/g, "/") || path.basename(filePath);

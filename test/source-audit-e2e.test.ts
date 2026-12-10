@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { collectSourceAudit } from "../src/repository-diagnostics/source-audit.ts";
 import { collectLargeJestSnapshotDiagnostics } from "../src/repository-diagnostics/jest-snapshot.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
-import { collectRepositorySignals } from "../src/repository-signals.ts";
+import { collectRepositorySignals } from "../src/repository-signals/collect.ts";
 import { writeRepositoryFiles } from "./helpers.ts";
 
 const repoRoot = path.resolve(import.meta.dir, "..");

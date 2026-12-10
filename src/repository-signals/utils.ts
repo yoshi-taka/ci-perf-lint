@@ -1,5 +1,5 @@
-import type { RepositorySignals } from "./repository-signals-types.ts";
-export { setDifference } from "./set-algebra.ts";
+import type { RepositorySignals } from "./types.ts";
+export { setDifference } from "../set-algebra.ts";
 
 interface RepositorySignalSets {
   eslint: {

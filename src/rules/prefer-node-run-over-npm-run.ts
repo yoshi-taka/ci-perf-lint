@@ -1,6 +1,6 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import type { WorkflowDocument, WorkflowStep } from "../workflow.ts";
 import type { PipelineDocument } from "../buildkite-workflow.ts";
 import type { CircleCiDocument } from "../circleci-workflow.ts";

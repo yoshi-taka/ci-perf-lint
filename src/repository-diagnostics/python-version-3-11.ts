@@ -1,7 +1,7 @@
 import type { AnalysisWarning, Diagnostic } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
-import { collectPythonVersionSignals } from "../repository-tooling-signals-python.ts";
+import { collectPythonVersionSignals } from "../repository-signals/tooling/python.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import {
   preferPython311MeasurementHint,

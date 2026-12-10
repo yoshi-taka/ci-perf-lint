@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { collectTsLoaderForkTsCheckerDiagnostics } from "../src/repository-diagnostics/ts-loader-fork-ts-checker.ts";
-import { collectRepositorySignals } from "../src/repository-signals.ts";
+import { collectRepositorySignals } from "../src/repository-signals/collect.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
 import { analyzeRepository } from "../src/repo.ts";
 import { assertRuleTestReport, createTempDirTracker, writeRepositoryFiles } from "./helpers.ts";

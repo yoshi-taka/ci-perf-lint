@@ -1,5 +1,5 @@
 import type { Diagnostic, SourceLocation } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import { versionSpecIsBelow } from "../repository-dependency-versions.ts";
 import {

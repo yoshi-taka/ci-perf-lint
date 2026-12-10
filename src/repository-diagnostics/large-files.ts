@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import type { AnalysisWarning, Diagnostic, RuleMeta } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import type { RepositoryFeatureIndex } from "./repository-feature-index.ts";

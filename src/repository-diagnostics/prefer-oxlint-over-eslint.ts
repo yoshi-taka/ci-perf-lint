@@ -1,9 +1,9 @@
 import path from "node:path";
 import type { AnalysisWarning, Diagnostic, RuleMeta, SourceLocation } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
-import { getSignalSets, setDifference } from "../repository-signals-utils.ts";
+import { getSignalSets, setDifference } from "../repository-signals/utils.ts";
 import { lineColumnForIndex } from "../rules/shared/command-patterns.ts";
 
 const meta = {

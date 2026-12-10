@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { analyzeRepository } from "../src/repo.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
-import { collectPythonSignals } from "../src/repository-tooling-signals-python.ts";
+import { collectPythonSignals } from "../src/repository-signals/tooling/python.ts";
 import { createTempDirTracker, writeRepositoryFiles } from "./helpers.ts";
 
 const dirs = createTempDirTracker();

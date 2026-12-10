@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { AnalysisWarning, Diagnostic, RuleMeta } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { effectiveDependencyVersionSpec } from "../repository-dependency-versions.ts";
 import { parseSemverLikeVersionSpec } from "../repository-package-helpers.ts";

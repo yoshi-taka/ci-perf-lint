@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
-import { collectFrameworkSignals } from "../src/repository-framework-signals.ts";
+import { collectFrameworkSignals } from "../src/repository-signals/framework.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
 import type { AnalysisWarning } from "../src/types.ts";
 import { createTempDirTracker, writeRepositoryFiles } from "./helpers.ts";

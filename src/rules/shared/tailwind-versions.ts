@@ -1,5 +1,5 @@
 import type { RuleMeta } from "../../types.ts";
-import type { RepositorySignals } from "../../repository-signals-types.ts";
+import type { RepositorySignals } from "../../repository-signals/types.ts";
 
 export const preferTailwindV4UpgradeToolMeta = {
   id: "prefer-tailwind-v4-upgrade-tool",

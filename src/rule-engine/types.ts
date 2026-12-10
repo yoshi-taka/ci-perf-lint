@@ -6,7 +6,7 @@ import type {
   EpistemicStatus,
   FeatureMaskPredicate,
 } from "../types.ts";
-import type { RepositorySignals } from "../repository-signals-types.ts";
+import type { RepositorySignals } from "../repository-signals/types.ts";
 import type { RepositoryScanContext } from "../repository-scan-context.ts";
 import type { WorkflowDocument } from "../workflow.ts";
 import type { ReusableWorkflowGraph } from "../reusable-workflows.ts";

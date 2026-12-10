@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createTempDirTracker, writeRepositoryFiles } from "./helpers.ts";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
-import { collectRepositorySignals } from "../src/repository-signals.ts";
+import { collectRepositorySignals } from "../src/repository-signals/collect.ts";
 import {
   buildRestrictedImportDiagnostic,
   createMuiBarrelImportContent,

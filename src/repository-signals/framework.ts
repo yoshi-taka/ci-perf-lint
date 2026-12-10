@@ -1,16 +1,16 @@
-import type { RepositorySignals } from "./repository-signals-types.ts";
+import type { RepositorySignals } from "./types.ts";
 import {
   dependencySectionsOf,
   packageJsonDependencyVersionSpec,
   packageJsonHasDependency,
   parseSemverLikeVersionSpec,
-} from "./repository-package-helpers.ts";
-import type { RepositoryScanContext } from "./repository-scan-context.ts";
-import { effectiveDependencyVersionSpec } from "./repository-dependency-versions.ts";
+} from "../repository-package-helpers.ts";
+import type { RepositoryScanContext } from "../repository-scan-context.ts";
+import { effectiveDependencyVersionSpec } from "../repository-dependency-versions.ts";
 import {
   activeWorkerConfigText,
   playwrightConfigTunesWorkers,
-} from "./rules/shared/test-worker-config.ts";
+} from "../rules/shared/test-worker-config.ts";
 
 const nextConfigFileNames = [
   "next.config.js",

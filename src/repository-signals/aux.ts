@@ -1,15 +1,15 @@
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import { detectPackageManager } from "./repository-package-helpers.ts";
-import type { RepositorySignals } from "./repository-signals-types.ts";
-import type { RepositoryScanContext } from "./repository-scan-context.ts";
-import type { WorkflowDocument } from "./workflow.ts";
+import { detectPackageManager } from "../repository-package-helpers.ts";
+import type { RepositorySignals } from "./types.ts";
+import type { RepositoryScanContext } from "../repository-scan-context.ts";
+import type { WorkflowDocument } from "../workflow.ts";
 import {
   npmEnvMatcher,
   collectNpmrcRelevantSettings,
   collectScriptLifecycleHooks,
   collectPackageScriptEnvReferences,
-} from "./repository-npm-compatibility.ts";
+} from "../repository-npm-compatibility.ts";
 
 async function countCompositeActions(context: RepositoryScanContext): Promise<number> {
   const repoRoot = context.repoRoot;

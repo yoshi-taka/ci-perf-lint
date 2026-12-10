@@ -6,7 +6,7 @@ import { parseWorkflow } from "../src/workflow.ts";
 import { parsePipeline } from "../src/buildkite-workflow.ts";
 import { parseGitlabCi } from "../src/gitlab-ci-workflow.ts";
 import { parseCircleCi } from "../src/circleci-workflow.ts";
-import type { RepositorySignals } from "../src/repository-signals-types.ts";
+import type { RepositorySignals } from "../src/repository-signals/types.ts";
 import { workflowObjArb } from "./arbitraries/github-actions.ts";
 import { pipelineObjArb } from "./arbitraries/buildkite.ts";
 import { gitlabCiObjArb } from "./arbitraries/gitlab-ci.ts";
