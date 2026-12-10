@@ -1,8 +1,10 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
+import type { AnyWorkflowDocument } from "../ci-types.ts";
+import type { WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { shouldPreferPrek } from "./shared/prek-decision.ts";
+import { collectCommandEntries } from "./shared/any-step.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
 import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
@@ -11,6 +13,7 @@ const meta = {
   severity: "warning",
   confidence: "medium",
   docsPath: "docs/rules/prefer-prek-over-pre-commit.md",
+  scope: "all",
 } satisfies RuleMeta;
 
 const nonRunArguments = new Set(["--help", "-h", "--version", "-V"]);
@@ -27,12 +30,12 @@ function invokedTool(words: readonly string[]): string | undefined {
   return words[0];
 }
 
-function runsTool(
-  step: WorkflowStep,
+function textRunsTool(
+  text: string,
   tools: ReadonlySet<string>,
   requiredSubcommand?: string,
 ): boolean {
-  return shellInvocations(step.run ?? "", true).some((words) => {
+  return shellInvocations(text, true).some((words) => {
     const tool = invokedTool(words);
     if (!tool || !tools.has(tool)) {
       return false;
@@ -75,12 +78,12 @@ function collectJobEvidence(job: WorkflowJob): JobEvidence {
     if (usesAction(step, "j178/prek-action")) {
       evidence.usesPrekAction = true;
     }
-    if (runsTool(step, preCommitTools, "run")) {
+    if (textRunsTool(step.run ?? "", preCommitTools, "run")) {
       evidence.runsPreCommit = true;
       evidence.firstPreCommitStep ??= step;
       evidence.labels.push("pre-commit");
     }
-    if (runsTool(step, prekTools)) {
+    if (textRunsTool(step.run ?? "", prekTools)) {
       evidence.runsPrek = true;
     }
   }
@@ -88,9 +91,52 @@ function collectJobEvidence(job: WorkflowJob): JobEvidence {
   return evidence;
 }
 
+function checkCommandBased(workflow: AnyWorkflowDocument): Diagnostic[] {
+  const groups = new Map<
+    string,
+    { preCommit?: ReturnType<typeof collectCommandEntries>[number]; prek: boolean }
+  >();
+
+  for (const entry of collectCommandEntries(workflow)) {
+    const group = groups.get(entry.jobName) ?? { prek: false };
+    if (textRunsTool(entry.text, preCommitTools, "run")) {
+      group.preCommit ??= entry;
+    }
+    if (textRunsTool(entry.text, prekTools)) {
+      group.prek = true;
+    }
+    groups.set(entry.jobName, group);
+  }
+
+  const findings: Diagnostic[] = [];
+  for (const [jobName, group] of groups) {
+    const anchor = group.preCommit;
+    if (!anchor || group.prek) {
+      continue;
+    }
+    findings.push(
+      buildDiagnostic(workflow, meta, anchor.node, {
+        message: `Job "${jobName}" uses pre-commit instead of prek (pre-commit).`,
+        why: "prek is a drop-in replacement for pre-commit that reads the same .pre-commit-config.yaml. It is a single Rust binary, runs hooks in parallel by priority, and shares toolchains between hooks instead of preparing a Python environment per hook.",
+        suggestion:
+          "Replace pre-commit with prek. Install prek and run `prek run --all-files`; keep the existing .pre-commit-config.yaml.",
+        measurementHint:
+          "Compare hook setup time and total lint job duration on the same configuration before and after.",
+        aiHandoff: `Review ${workflow.relativePath} job "${jobName}". Replace pre-commit run with prek run. Keep .pre-commit-config.yaml and hook revisions unchanged.`,
+        score: 45,
+      }),
+    );
+  }
+  return findings;
+}
+
 export const preferPrekOverPreCommitRule = {
   meta,
-  check(workflow: WorkflowDocument, _context: RuleContext) {
+  check(workflow: AnyWorkflowDocument, _context: RuleContext) {
+    if (workflow.kind !== "github-actions") {
+      return checkCommandBased(workflow);
+    }
+
     const findings: Diagnostic[] = [];
 
     for (const job of workflow.jobs) {

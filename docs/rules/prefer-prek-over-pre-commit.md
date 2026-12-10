@@ -1,6 +1,6 @@
 # `prefer-prek-over-pre-commit`
 
-Flags GitHub Actions jobs that run pre-commit where prek can do the same work with a faster, cacheable setup.
+Flags CI jobs that run pre-commit where prek can do the same work with a faster, cacheable setup. GitHub Actions jobs are also checked for `pre-commit/action`.
 
 ## Why it matters
 
@@ -12,10 +12,10 @@ pre-commit prepares those environments on every cold run. `pre-commit/action` ca
 
 A job that uses any of:
 
-- `pre-commit/action@...`
-- `pre-commit` or `pre_commit` at command position, including `uvx pre-commit`, `pipx run pre-commit`, and `python -m pre_commit`
+- `pre-commit/action@...` (GitHub Actions only)
+- `pre-commit` or `pre_commit` at command position, including `uvx pre-commit`, `pipx run pre-commit`, and `python -m pre_commit`, in GitHub Actions, Buildkite, CircleCI or GitLab CI
 
-unless the same job already uses `j178/prek-action@...` or `prek`. One finding is reported per job.
+unless the same job already uses `j178/prek-action@...` (GitHub Actions) or `prek`. One finding is reported per job.
 
 ## Suggested action
 

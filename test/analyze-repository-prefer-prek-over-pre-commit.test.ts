@@ -93,4 +93,29 @@ describe(ruleId, () => {
     expect(matches).toHaveLength(1);
     expect(matches[0]?.message).toContain("pre-commit/action, pre-commit");
   });
+
+  test("detects pre-commit in non-GitHub CI documents", async () => {
+    const root = await tempDirs.create("apl-prek-all-");
+    await writeRepositoryFiles(root, {
+      ".buildkite/pipeline.yml": stringify({
+        steps: [
+          { label: "lint", command: "pre-commit run --all-files" },
+          { label: "prek", command: "prek run --all-files" },
+        ],
+      }),
+      ".gitlab-ci.yml": stringify({ lint: { script: ["pre-commit run --all-files"] } }),
+      ".circleci/config.yml": stringify({
+        version: 2.1,
+        jobs: {
+          lint: {
+            docker: [{ image: "cimg/base:stable" }],
+            steps: [{ run: "pre-commit run --all-files" }],
+          },
+        },
+      }),
+    });
+
+    const report = await analyzeRepository({ cwd: root, ...options });
+    expect(report.findings.filter((finding) => finding.ruleId === ruleId)).toHaveLength(3);
+  });
 });
