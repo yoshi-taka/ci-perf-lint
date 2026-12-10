@@ -9,6 +9,7 @@
     "rg"
   ],
   "ignoreDependencies": [
+    "@anomaly/tear",
     "@codspeed/core",
     "tsrs"
   ],

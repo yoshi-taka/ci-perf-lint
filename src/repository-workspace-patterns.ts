@@ -55,6 +55,8 @@ export interface WorkspacePattern {
   /** Static path before the first wildcard, for bounded targeted enumeration. */
   root: string;
   maxDepth: number;
+  /** A trailing `**` also selects the directory itself, not only its children. */
+  matchesDirectoryItself: boolean;
 }
 
 export function workspacePatterns(
@@ -104,6 +106,7 @@ export function workspacePatterns(
       regex,
       root: parts.slice(0, wildcard < 0 ? parts.length : wildcard).join("/") || ".",
       maxDepth: parts.includes("**") ? Infinity : parts.length,
+      matchesDirectoryItself: parts[parts.length - 1] === "**",
     });
   }
   return result;
@@ -111,5 +114,10 @@ export function workspacePatterns(
 
 export function workspacePatternMatches(pattern: WorkspacePattern, directory: string): boolean {
   // **/test/** also excludes test/package.json, not just packages below test/.
-  return pattern.regex.test(directory) || pattern.regex.test(`${directory}/`);
+  // Only a trailing ** may stand for the directory itself; a trailing * must
+  // not consume the synthetic empty segment (`packages/*` is not `packages`).
+  return (
+    pattern.regex.test(directory) ||
+    (pattern.matchesDirectoryItself && pattern.regex.test(`${directory}/`))
+  );
 }
