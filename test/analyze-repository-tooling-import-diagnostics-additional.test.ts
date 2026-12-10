@@ -94,7 +94,7 @@ describe("import diagnostics: utility, component, and svg imports", () => {
     },
     {
       name: "Headless UI React root imports",
-      fixture: fixtures.headlessUiReactRootImportLike,
+      fixture: fixtures.headlessuiReactRootImportLike,
       ruleId: "prefer-direct-headlessui-react-imports",
       count: 1,
       locationPath: "src/components.js",
@@ -112,7 +112,7 @@ describe("import diagnostics: utility, component, and svg imports", () => {
     },
     {
       name: "Headless UI Float React root imports",
-      fixture: fixtures.headlessUiFloatReactRootImportLike,
+      fixture: fixtures.headlessuiFloatReactRootImportLike,
       ruleId: "prefer-direct-headlessui-float-react-imports",
       count: 1,
       locationPath: "src/float.js",

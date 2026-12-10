@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
 const fixtureName = process.argv[2];
 if (!fixtureName) {
-  console.error("Usage: bun run scripts/new-fixture.ts <fixture-name> [registry-key]");
+  console.error("Usage: bun run scripts/new-fixture.ts <fixture-name>");
   process.exit(1);
 }
 if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(fixtureName)) {
@@ -12,11 +12,7 @@ if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(fixtureName)) {
   process.exit(1);
 }
 
-const registryKey =
-  process.argv[3] ?? fixtureName.replace(/-([a-z0-9])/g, (_, char: string) => char.toUpperCase());
 const fixtureDir = path.join("test/fixtures", fixtureName);
-const fixturesFile = path.join("test", "fixtures.ts");
-
 if (!existsSync(fixtureDir)) {
   mkdirSync(fixtureDir, { recursive: true });
   console.log(
@@ -24,22 +20,13 @@ if (!existsSync(fixtureDir)) {
   );
 }
 
-const lines = readFileSync(fixturesFile, "utf8").split("\n");
-if (lines.some((line) => new RegExp(`^\\s*${registryKey}:`).test(line))) {
-  console.error(`Registry key already exists in ${fixturesFile}: ${registryKey}`);
-  process.exit(1);
-}
-if (lines.some((line) => line.includes(`"${fixtureName}"`))) {
-  console.error(`Fixture already registered in ${fixturesFile}: ${fixtureName}`);
-  process.exit(1);
+const result = Bun.spawnSync(["bun", "run", path.join(import.meta.dir, "generate-fixtures.ts")], {
+  stdout: "inherit",
+  stderr: "inherit",
+});
+if (result.exitCode !== 0) {
+  process.exit(result.exitCode ?? 1);
 }
 
-const closing = lines.findIndex((line) => line === "} as const;");
-if (closing === -1) {
-  console.error(`Could not find the fixtureNames object end in ${fixturesFile}`);
-  process.exit(1);
-}
-lines.splice(closing, 0, `  ${registryKey}: "${fixtureName}",`);
-writeFileSync(fixturesFile, lines.join("\n"));
-
-console.log(`Registered ${registryKey} -> ${fixtureName} in ${fixturesFile}`);
+const registryKey = fixtureName.replace(/-([a-z0-9])/g, (_, char: string) => char.toUpperCase());
+console.log(`Use fixtures.${registryKey}`);

@@ -36,7 +36,7 @@ Use this path when a finding can be detected from a single workflow plus already
    - job and runner heuristics: `workflow-jobs.ts`
    - setup action detection: `workflow-setup-actions.ts`
    - dependency cache helpers: `workflow-caches.ts`
-4. Register new rules in `src/rules/index.ts`.
+4. Run `bun run generate-rule-registry` to register the rule (the list lives in `src/rules/registry.generated.ts`).
 5. Add or update the matching explainer under `docs/rules/`.
 6. Add focused fixtures under `test/fixtures/`.
 7. Add or update repository analysis tests under `test/analyze-repository-*.test.ts`.
@@ -374,7 +374,7 @@ Run the full suite after touching:
 
 ## Common Mistakes
 
-- Adding a rule module but forgetting `src/rules/index.ts`.
+- Adding a rule module but forgetting to run `bun run generate-rule-registry`.
 - Adding a repository collector but forgetting `src/repository-diagnostics/index.ts`.
 - Creating a finding without a matching `docs/rules/*.md` file.
 - Marking broad migration advice as `warning` when it should be `suggestion`.

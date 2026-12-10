@@ -43,7 +43,7 @@ describe("analyzeRepository workflow and execution rules: general", () => {
   });
 
   test("analyzes the dd-trace-js workflow fixture", async () => {
-    const report = await getFixtureReport(fixtures.ddTrace, {
+    const report = await getFixtureReport(fixtures.ddTraceJs, {
       targetPath: ".",
       topCount: 20,
       mode: "exploratory",

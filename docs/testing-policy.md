@@ -115,7 +115,7 @@ multi-repository TP/TN/FP/FN checks, remediation safety and record contents.
 - Put focused boundary and regression tests under `test/boundary-*.test.ts`.
 - Put output rendering tests in `test/reporters-render-report.test.ts` and `test/reporters-aggregation.test.ts`.
 - Put CLI surface tests in `test/cli.test.ts`.
-- Keep shared fixture path definitions in `test/fixtures.ts`.
+- Keep shared fixture path definitions in `test/fixtures.ts`; `test/fixtures.generated.ts` is generated from fixture directory names by `bun run generate-fixtures`.
 - Keep shared test utilities in `test/helpers.ts`.
 
 ## When adding a new test

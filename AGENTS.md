@@ -25,7 +25,7 @@ Before every commit, ensure `bun run lint` passes; the lefthook pre-commit hook 
 Workflow YAML rules:
 
 - Rule interface and execution: `src/rule-engine/`
-- Rule registry: `src/rules/index.ts`
+- Rule registry: `src/rules/index.ts` (rule list generated into `src/rules/registry.generated.ts`)
 - Individual workflow rules: `src/rules/*.ts`
 - Workflow diagnostic builder: `src/rules/shared/diagnostics.ts`
 - Workflow helper families:
@@ -64,10 +64,10 @@ Shared output types live in `src/types.ts`.
 
 よく詰まる点:
 
-- rule/collector を `src/rules/index.ts` または `src/repository-diagnostics/index.ts` に登録する（import だけでは動かない）。
+- rule は `bun run generate-rule-registry` で登録（`src/rules/registry.generated.ts` を再生成）。collector は `src/repository-diagnostics/index.ts` に手動登録する（import だけでは動かない）。
 - `docs/rules/{rule-id}.md` を作り、`docs/rules/README.md` にも載せる。
-- fixture は `test/fixtures.ts` に追加し、`test/analyze-repository-*.test.ts` に絞ったテストを書く。
-- 決定的順序を保つ: `allRules` / collector はアルファベット順の隣に挿入する。
+- fixture は `bun run new-fixture <name>`（dir作成 + `test/fixtures.generated.ts` 再生成）で追加し、`test/analyze-repository-*.test.ts` に絞ったテストを書く。
+- 決定的順序を保つ: collector はアルファベット順の隣に挿入する（rule は id 順で生成される）。
 - 新しい import を `src/rules/shared/workflows.ts` 経由にしない。
 
 型ごとの差:
@@ -77,7 +77,7 @@ Shared output types live in `src/types.ts`.
 
 Shortcut commands:
 
-- `bun run new-rule <rule-id>`: scaffolds `src/rules/{rule-id}.ts` and `docs/rules/{rule-id}.md`. Still requires manual registration in `src/rules/index.ts`.
+- `bun run new-rule <rule-id>`: scaffolds `src/rules/{rule-id}.ts` and `docs/rules/{rule-id}.md`, then regenerates the rule registry.
 - `bun run generate-rule-docs`: regenerates the rule list in `docs/rules/README.md` from the current registries.
 
 ## Cross-Platform And Dual-Source Rules
@@ -92,7 +92,7 @@ Shortcut commands:
 - Reporter rendering details: `test/reporters-render-report.test.ts`
 - Reporter aggregation details: `test/reporters-aggregation.test.ts`
 - CLI behavior: `test/cli.test.ts`
-- Shared fixtures list: `test/fixtures.ts`
+- Shared fixtures list: `test/fixtures.ts` (generated map in `test/fixtures.generated.ts`)
 - Shared test helpers: `test/helpers.ts`
 - Scenario fixtures: `test/fixtures/`
 

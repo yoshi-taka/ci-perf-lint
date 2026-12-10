@@ -237,7 +237,7 @@ export const RULE_REGISTRY = {
   "prefer-unused-code-check-in-ci": { kind: "repository" },
 } as const satisfies Record<string, RegisteredRuleEntry>;
 
-export type RegisteredRuleId = keyof typeof RULE_REGISTRY;
+type RegisteredRuleId = keyof typeof RULE_REGISTRY;
 
 export function isRegisteredRuleId(id: string): id is RegisteredRuleId {
   return id in RULE_REGISTRY;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 
 const ruleId = process.argv[2];
@@ -17,7 +17,6 @@ const title = ruleId
 
 const ruleFile = path.join("src/rules", `${ruleId}.ts`);
 const docsFile = path.join("docs/rules", `${ruleId}.md`);
-const rulesIndexFile = path.join("src/rules", "index.ts");
 
 const ruleTemplate = `import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
@@ -77,59 +76,18 @@ One concrete sentence describing the waste this rule flags. This paragraph becom
 ## Compatibility notes
 `;
 
-function registerRule(): void {
-  const lines = readFileSync(rulesIndexFile, "utf8").split("\n");
-  const importPattern = /^import \{ (\w+) \} from "\.\/[^"]+\.ts";$/;
-  const importLine = `import { ${ruleSymbol} } from "./${ruleId}.ts";`;
-
-  let importAt = -1;
-  let lastImportAt = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const match = lines[i]!.match(importPattern);
-    if (!match) {
-      continue;
-    }
-    lastImportAt = i;
-    if (importAt === -1 && match[1]! > ruleSymbol) {
-      importAt = i;
-    }
-  }
-  if (importAt === -1) {
-    importAt = lastImportAt + 1;
-  }
-  lines.splice(importAt, 0, importLine);
-
-  const allRulesStart = lines.findIndex((line) => line.startsWith("export const allRules = ["));
-  if (allRulesStart === -1) {
-    throw new Error("allRules array not found in src/rules/index.ts");
-  }
-  let ruleAt = -1;
-  let allRulesEnd = -1;
-  for (let i = allRulesStart + 1; i < lines.length; i++) {
-    if (lines[i]!.startsWith("]")) {
-      allRulesEnd = i;
-      break;
-    }
-    const match = lines[i]!.match(/^  (\w+),$/);
-    if (match && ruleAt === -1 && match[1]! > ruleSymbol) {
-      ruleAt = i;
-    }
-  }
-  if (allRulesEnd === -1) {
-    throw new Error("allRules array end not found in src/rules/index.ts");
-  }
-  lines.splice(ruleAt === -1 ? allRulesEnd : ruleAt, 0, `  ${ruleSymbol},`);
-
-  writeFileSync(rulesIndexFile, lines.join("\n"));
-}
-
 writeFileSync(ruleFile, ruleTemplate);
 writeFileSync(docsFile, docsTemplate);
-registerRule();
+const generator = Bun.spawnSync(
+  ["bun", "run", path.join(import.meta.dir, "generate-rule-registry.ts")],
+  { stdout: "inherit", stderr: "inherit" },
+);
+if (generator.exitCode !== 0) {
+  process.exit(generator.exitCode ?? 1);
+}
 
 console.log(`Created ${ruleFile}`);
 console.log(`Created ${docsFile}`);
-console.log(`Registered ${ruleSymbol} in ${rulesIndexFile}`);
 console.log("");
 console.log("Next steps:");
 console.log(`1. Add fixture paths to test/fixtures.ts if needed`);

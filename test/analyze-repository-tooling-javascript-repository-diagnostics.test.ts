@@ -612,7 +612,7 @@ describe("analyzeRepository repo-aware and tooling rules: javascript repository 
     const exploratoryOptions = { targetPath: ".", topCount: 20, mode: "exploratory" as const };
 
     test("suggests reviewing MSW 3.0 for an MSW 2.x project", async () => {
-      const report = await getFixtureReport(fixtures.mswV2Like, exploratoryOptions);
+      const report = await getFixtureReport(fixtures.msw2Like, exploratoryOptions);
 
       const finding = report.findings.find((c) => c.ruleId === "consider-msw-3-upgrade");
       expect(finding).toBeDefined();
@@ -625,7 +625,7 @@ describe("analyzeRepository repo-aware and tooling rules: javascript repository 
     });
 
     test("skips when already on MSW 3.x", async () => {
-      const report = await getFixtureReport(fixtures.mswV3Ok, exploratoryOptions);
+      const report = await getFixtureReport(fixtures.msw3Ok, exploratoryOptions);
 
       expect(report.findings.some((c) => c.ruleId === "consider-msw-3-upgrade")).toBe(false);
     });

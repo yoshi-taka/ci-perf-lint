@@ -517,7 +517,7 @@ describe("analyzeRepository repo-aware and tooling rules: cache and runtime", ()
       },
       {
         name: "flags provider github blocks without app_auth",
-        fixture: fixtures.terraformGitHubAppAuthLike,
+        fixture: fixtures.terraformGithubAppAuthLike,
         ruleId: "terraform-github-app-auth",
         mode: "exploratory" as const,
         severity: "suggestion" as const,
@@ -528,14 +528,14 @@ describe("analyzeRepository repo-aware and tooling rules: cache and runtime", ()
       },
       {
         name: "does not flag when app_auth is present",
-        fixture: fixtures.terraformGitHubAppAuthOk,
+        fixture: fixtures.terraformGithubAppAuthOk,
         ruleId: "terraform-github-app-auth",
         mode: "exploratory" as const,
         expectAbsent: true as const,
       },
       {
         name: "flags GHE provider without parallel_requests",
-        fixture: fixtures.terraformGitHubParallelRequestsLike,
+        fixture: fixtures.terraformGithubParallelRequestsLike,
         ruleId: "terraform-github-parallel-requests",
         mode: "exploratory" as const,
         severity: "suggestion" as const,
@@ -546,14 +546,14 @@ describe("analyzeRepository repo-aware and tooling rules: cache and runtime", ()
       },
       {
         name: "does not flag GHE provider with parallel_requests enabled",
-        fixture: fixtures.terraformGitHubParallelRequestsOk,
+        fixture: fixtures.terraformGithubParallelRequestsOk,
         ruleId: "terraform-github-parallel-requests",
         mode: "exploratory" as const,
         expectAbsent: true as const,
       },
       {
         name: "flags resources with unnecessary data.github_repository lookups",
-        fixture: fixtures.terraformGitHubSlowResourcesLike,
+        fixture: fixtures.terraformGithubSlowResourcesLike,
         ruleId: "terraform-github-slow-resources",
         mode: "strict" as const,
         severity: "warning" as const,
@@ -564,14 +564,14 @@ describe("analyzeRepository repo-aware and tooling rules: cache and runtime", ()
       },
       {
         name: "does not flag when resources use direct attributes",
-        fixture: fixtures.terraformGitHubSlowResourcesOk,
+        fixture: fixtures.terraformGithubSlowResourcesOk,
         ruleId: "terraform-github-slow-resources",
         mode: "strict" as const,
         expectAbsent: true as const,
       },
       {
         name: "flags pagerduty_team_membership with provider below v3.32.2",
-        fixture: fixtures.terraformPagerDutyTeamMembershipVersionLike,
+        fixture: fixtures.terraformPagerdutyTeamMembershipVersionLike,
         ruleId: "terraform-pagerduty-team-membership-version",
         mode: "strict" as const,
         severity: "warning" as const,
@@ -582,7 +582,7 @@ describe("analyzeRepository repo-aware and tooling rules: cache and runtime", ()
       },
       {
         name: "does not flag pagerduty_team_membership with provider >= 3.32.2",
-        fixture: fixtures.terraformPagerDutyTeamMembershipVersionOk,
+        fixture: fixtures.terraformPagerdutyTeamMembershipVersionOk,
         ruleId: "terraform-pagerduty-team-membership-version",
         mode: "strict" as const,
         expectAbsent: true,

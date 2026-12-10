@@ -52,9 +52,9 @@ describe("rule meta consistency", () => {
 });
 
 describe("fixture registration", () => {
-  test("every fixture directory is registered in test/fixtures.ts", () => {
+  test("every fixture directory is registered in test/fixtures.generated.ts", () => {
     const fixturesDir = path.join(repoRoot, "test/fixtures");
-    const registered = readFileSync(path.join(repoRoot, "test/fixtures.ts"), "utf-8");
+    const registered = readFileSync(path.join(repoRoot, "test/fixtures.generated.ts"), "utf-8");
     const dirs = readdirSync(fixturesDir, { withFileTypes: true })
       .filter((d) => d.isDirectory())
       .map((d) => d.name);

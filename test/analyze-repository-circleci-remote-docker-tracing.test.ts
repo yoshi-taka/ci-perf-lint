@@ -25,7 +25,7 @@ describe("CircleCI setup_remote_docker with indirect commands", () => {
   });
 
   test("make target without docker is still reported", async () => {
-    expect(await findings(fixtures.circleciRemoteDockerMakeNoDockerLike)).toHaveLength(1);
+    expect(await findings(fixtures.circleciRemoteDockerMakeNodockerLike)).toHaveLength(1);
   });
 
   test("inline npm test is still reported", async () => {
