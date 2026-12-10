@@ -252,65 +252,22 @@ For CLI behavior, add CLI tests in `test/cli.test.ts`.
 
 ## Cross-Platform Rules (Multiple CI Types)
 
-This tool supports 4 CI platforms: **GitHub Actions**, **Buildkite**, **CircleCI**, **GitLab CI**.
-Depot CI and Avrea CI workflows use GitHub Actions syntax and are handled as GitHub Actions documents.
-Their workflow files live in `.depot/workflows/` and `.avrea/workflows/` respectively.
+対象は GitHub Actions / Buildkite / CircleCI / GitLab CI の4種。Depot CI と Avrea CI は GitHub Actions 構文として扱う（workflow は `.depot/workflows/`、`.avrea/workflows/`）。
 
-A rule that only inspects shell command text (`step.run`, `step.command`, script lines) can often
-apply to all 4 CI types. Before making a rule cross-platform, check whether it uses any GHA-specific
-concepts:
+`step.run` などの shell 文字列だけを見るルールは横断化できる。`step.uses`、`job.raw.container`、reusable workflow、env 解析など GHA 固有の概念に依存するなら横断化しない。
 
-| GHA-specific concept | Example | Cross-platform? |
-|---|---|---|
-| `step.run` / shell command text | `npm install`, `docker build`, `make -j` | ✅ Yes |
-| `step.uses: actions/setup-node@` | Setup action detection | ❌ GHA-only |
-| `step.uses: docker/build-push-action@` | GHA Docker action | ❌ GHA-only |
-| `job.raw.container` | Container image config | ❌ GHA-only |
-| `job.usesReusableWorkflow` | Reusable workflow reference | ❌ GHA-only |
-| `workflow.root` / `job.node` env analysis | Env var lookups | ⚠️ Needs CI-specific abstraction |
+実装（参照: `prefer-node-run-over-npm-run.ts`）:
 
-### Making a Rule Cross-Platform
+- `check` は union 型: `WorkflowDocument | PipelineDocument | CircleCiDocument | GitlabCiDocument`
+- `collectCommandEntries()`（`src/rules/shared/any-step.ts`）で `{ text, node, jobName, stepName }` を取る。job 単位の判定は `jobName` でグループ化。
+- テキスト判定は `detectXxxFromText()`（`src/rules/shared/tools.ts`）。
+- 登録は `src/rules/index.ts` の `buildkite` / `gitlab-ci` / `circleci` scope 配列。GHA は scope 未指定で自動的に入る。
 
-Use this pattern (see `prefer-node-run-over-npm-run.ts` for a complete reference):
+helper:
 
-1. Change the `check` signature to accept the union type:
-   ```ts
-   check(
-     workflow: WorkflowDocument | PipelineDocument | CircleCiDocument | GitlabCiDocument,
-     context: RuleContext,
-   ): Diagnostic[]
-   ```
-2. Use `collectCommandEntries()` from `src/rules/shared/any-step.ts` to get a flat list of
-   `{ text, node, jobName, stepName }` entries from any CI type.
-3. If the rule needs job-level grouping, group entries by `jobName`.
-4. For text-only checks, use `detectXxxFromText()` helpers from `src/rules/shared/tools.ts`
-   (e.g. `detectInstallCommandFromText`, `detectRedundantBootstrapToolFromText`).
-5. Register the rule in all 4 CI scopes in `src/rules/index.ts`:
-   ```ts
-   buildkite: [
-     ...allRules.filter(...),
-     myCrossPlatformRule,
-   ],
-   "gitlab-ci": [
-     ...allRules.filter(...),
-     myCrossPlatformRule,
-   ],
-   circleci: [
-     ...allRules.filter(...),
-     myCrossPlatformRule,
-   ],
-   ```
-   (GitHub Actions is already included because the rule has no explicit `scope`, defaulting to `"github-actions"`.)
-
-### Helpers Available
-
-- `collectCommandEntries(doc)` — `src/rules/shared/any-step.ts`: returns all `{ text, node, jobName, stepName }` from any CI type
-- `detectInstallCommandFromText(run)` — `src/rules/shared/tools.ts`: detects npm/pnpm/yarn/bun install
-- `detectRedundantBootstrapToolFromText(run)` — `src/rules/shared/tools.ts`: detects npx/pnpx/bunx patterns
-- `detectLintToolFromText(stepName, run)` — `src/rules/shared/tools.ts`: detects lint tool patterns
-- `detectBuildToolFromText(stepName, run)` — `src/rules/shared/tools.ts`: detects build tool patterns
-- `textDisablesDockerBuildCache(text)` — `src/rules/shared/docker.ts`: detects `--no-cache` in Docker commands
-- `textRunsDockerBuild(text)` — `src/rules/shared/docker.ts`: detects `docker build` / `docker buildx build`
+- `any-step.ts`: `collectCommandEntries`
+- `tools.ts`: `detect*FromText`（install / bootstrap / lint / build）
+- `docker.ts`: `textDisablesDockerBuildCache`, `textRunsDockerBuild`
 
 ## Dual-Source Rules (package.json + workflow YAML)
 
