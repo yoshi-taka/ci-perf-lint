@@ -90,13 +90,10 @@ Use this path when the finding needs repository files, package metadata, source 
 3. Use `buildRepositoryDiagnostic(...)` from `src/repository-diagnostics/diagnostics.ts` where it fits.
 4. Keep path and line calculation local only when no shared helper exists.
 5. Register new collectors in `src/repository-diagnostics/index.ts`.
-6. Choose the narrowest collector gate:
-   - `javascript-heavy`
-   - `javascript-tooling`
-   - `docker-heavy`
-   - `python-config`
-   - `python-package`
-   - `terraform-heavy`
+6. Choose the narrowest collector gate. The authoritative list is `gateKeys` in
+   `src/repository-diagnostics/gates.ts`; common choices are `javascriptHeavy`,
+   `javascriptTooling`, `dockerHeavy`, `pythonHeavy`, `pytest`, and `terraformHeavy`.
+   Add a new gate only when no existing one expresses the condition.
 7. Preserve deterministic collector ordering.
 8. Add or update the matching explainer under `docs/rules/`.
 9. Add focused fixtures under `test/fixtures/`.
@@ -186,7 +183,7 @@ Every diagnostic should answer:
 
 Keep `aiHandoff` scoped. It should tell the agent what to edit and what not to disturb.
 
-Keep `suggestion` and `measurementHint` **free of finding-specific details** (script names, job IDs, workflow paths, file paths). The reporter merges findings across workflows by `ruleId + suggestion + measurementHint`.
+Keep `suggestion` and `measurementHint` **free of finding-specific details** (script names, job IDs, workflow paths, file paths). The reporter merges findings across workflows by `ruleId + docsPath + suggestion + measurementHint`.
 - OK in `suggestion`: "Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in workflow/job/step env."
 - Not OK: "Add -j$(nproc) to the make command in job \"build\" of ci.yml."
 
@@ -226,7 +223,7 @@ does not explain the rule; the site skips `Reported as a ...` paragraphs when
 building summaries, but do not rely on that fallback. Put mode information after
 the description or in the body instead.
 
-Update `docs/rules/README.md` when adding a new rule that should appear in the current registry notes.
+Run `bun run generate-rule-docs` after adding a rule; it regenerates the rule list in `docs/rules/README.md` from the registries (`bun run check:rule-docs` verifies it).
 
 ## Tests And Fixtures
 
@@ -384,5 +381,5 @@ Run the full suite after touching:
 - Changing reporter text while only intending to add a rule.
 - Reusing a fixture with unrelated hidden assumptions.
 - Changing collector order and unintentionally changing output order.
-- Varying `suggestion` or `measurementHint` text per source file when the same rule applies to multiple sources. Repository findings are grouped by `ruleId + docsPath` only. If a rule fires from Dockerfiles, Terraform, CDK, and serverless configs, each with a different `suggestion`, they will still merge into one aggregated finding. Keep `suggestion` and `measurementHint` consistent across all sources for the same rule.
+- Varying `suggestion` or `measurementHint` text per source file when the same rule applies to multiple sources. Findings are grouped by `ruleId + docsPath + suggestion + measurementHint`, so a different `suggestion` per source splits one rule into several aggregated findings. Keep `suggestion` and `measurementHint` consistent across all sources for the same rule.
 - Emitting one diagnostic per step when multiple steps in the same job trigger the same rule. This is the most common review finding. When a rule iterates `job.steps` and finds multiple offenders, prefer consolidating into a **single diagnostic per job** (or per workflow) with a message that enumerates the affected steps. See `collapse-multiple-go-builds-in-job.ts`, `repeated-install-in-same-job.ts`, and `repeated-build-in-same-workflow.ts` for reference patterns.
