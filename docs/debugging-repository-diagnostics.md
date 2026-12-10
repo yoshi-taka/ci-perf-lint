@@ -4,8 +4,8 @@ Walk these checks in order when a finding is expected but missing.
 
 ## 1. Did the gate pass?
 
-Repository diagnostics are gated. Open `src/repository-diagnostics/collector-types.ts` → `RepositoryDiagnosticGate` to see all gates.
-Find your collector's gate in `src/repository-diagnostics/index.ts`. Check `collectorGateMatches()` in `src/repository-diagnostics/gates.ts`.
+Repository diagnostics are gated. `RepositoryDiagnosticGateState` in `src/repository-diagnostics/collector-types.ts` lists all gates; gate resolution lives in `src/repository-diagnostics/gates.ts` (`buildGateProofs(state)` / `gateKeys`).
+Find your collector's gate in `src/repository-diagnostics/index.ts`.
 The gate state field (e.g. `hasGradle`) is set in `collectRepositoryDiagnosticGateState()`. Add a test:
 
 ```ts
@@ -50,18 +50,13 @@ Common regex pitfalls:
 - `readDirectoryEntries()` returns entry **names**, not full paths. Match patterns against `entry.name`, not a path.
 - `workflow.source` is the raw YAML string set during parsing — verify `workflow.source?.includes(expectedText)`.
 
-## 6. Enable verbose timings
+## 6. Enable verbose output
 
 ```sh
 CI_PERF_LINT_TIMINGS=1 bun test --timeout 15000 <test-file>
 CI_PERF_LINT_TIMINGS=1 bun run dist/cli.js <target> --findings-only
-```
-
-## 7. Enable full state dump
-
-```sh
 CI_PERF_LINT_DUMP_STATE=1 bun test --timeout 15000 <test-file>
 CI_PERF_LINT_DUMP_STATE=1 bun run dist/cli.js <target>
 ```
 
-Outputs JSON to stderr with active gates, collector names, finding counts per collector, and key signal values (e.g. `usesGradle`). Use this when a collector silently returns empty.
+`TIMINGS` shows phase timings. `DUMP_STATE` outputs JSON to stderr with active gates, collector names, finding counts per collector, and key signal values (e.g. `usesGradle`). Use it when a collector silently returns empty.
