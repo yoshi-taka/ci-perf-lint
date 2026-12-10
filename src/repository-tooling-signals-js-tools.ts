@@ -6,20 +6,12 @@ import {
   packageJsonHasDependency,
   parseSemverLikeVersionSpec,
 } from "./repository-package-helpers.ts";
+import { lineColumnForIndex } from "./rules/shared/command-patterns.ts";
 import type { RepositoryScanContext } from "./repository-scan-context.ts";
 import { effectiveDependencyVersionSpec } from "./repository-dependency-versions.ts";
 
 function normalizeRelativePath(repoRoot: string, filePath: string): string {
   return path.relative(repoRoot, filePath).replace(/\\/g, "/") || path.basename(filePath);
-}
-
-function lineColumnForIndex(text: string, index: number): { line: number; column: number } {
-  const before = text.slice(0, Math.max(0, index));
-  const lines = before.split("\n");
-  return {
-    line: lines.length,
-    column: lines.at(-1)?.length ? lines.at(-1)!.length + 1 : 1,
-  };
 }
 
 function findPackageJsonDependencyLocation(

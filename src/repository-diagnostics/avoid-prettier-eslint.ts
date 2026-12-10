@@ -3,6 +3,7 @@ import type { AnalysisWarning, Diagnostic, RuleMeta, SourceLocation } from "../t
 import type { RepositorySignals } from "../repository-signals-types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
+import { lineColumnForIndex } from "../rules/shared/command-patterns.ts";
 
 const meta = {
   id: "avoid-prettier-eslint",
@@ -25,15 +26,6 @@ const prettierConfigFileNames = [
   "prettier.config.cjs",
   "prettier.config.mjs",
 ];
-
-function lineColumnForIndex(text: string, index: number): { line: number; column: number } {
-  const before = text.slice(0, Math.max(0, index));
-  const lines = before.split("\n");
-  return {
-    line: lines.length,
-    column: lines.at(-1)?.length ? lines.at(-1)!.length + 1 : 1,
-  };
-}
 
 function findEvidenceLocation(
   text: string,

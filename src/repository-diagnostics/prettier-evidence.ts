@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { SourceLocation } from "../types.ts";
 import type { RepositoryScanContext } from "../repository-scan-context.ts";
+import { lineColumnForIndex } from "../rules/shared/command-patterns.ts";
 
 const prettierConfigFileNames = [
   ".prettierrc",
@@ -13,15 +14,6 @@ const prettierConfigFileNames = [
   ".prettierrc.mjs",
   ".prettierrc.toml",
 ];
-
-function lineColumnForIndex(text: string, index: number): { line: number; column: number } {
-  const before = text.slice(0, Math.max(0, index));
-  const lines = before.split("\n");
-  return {
-    line: lines.length,
-    column: lines.at(-1)?.length ? lines.at(-1)!.length + 1 : 1,
-  };
-}
 
 /** Point at the Prettier dependency or the first visible config file. */
 export async function findPrettierEvidenceLocation(

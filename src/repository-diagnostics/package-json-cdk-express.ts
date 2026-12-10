@@ -14,6 +14,7 @@ import {
   scriptNameLooksDevelopment,
   textDeploysCdkWithoutExpress,
 } from "../rules/shared/cdk-express.ts";
+import { lineColumnForIndex } from "../rules/shared/command-patterns.ts";
 
 const meta = {
   id: "prefer-cdk-express-mode-in-development",
@@ -30,15 +31,6 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function lineColumnForIndex(text: string, index: number): { line: number; column: number } {
-  const before = text.slice(0, Math.max(0, index));
-  const lines = before.split("\n");
-  return {
-    line: lines.length,
-    column: lines.at(-1)?.length ? lines.at(-1)!.length + 1 : 1,
-  };
 }
 
 function findPackageJsonScriptLocation(

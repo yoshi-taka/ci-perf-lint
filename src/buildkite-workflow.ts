@@ -11,15 +11,12 @@ import {
   isScalar,
   isSeq,
 } from "./yaml.ts";
+import { getPairIndex, getScalarString } from "./yaml-map-index.ts";
 import { lazyNodeRecord, nodeToRecord } from "./lazy-node-record.ts";
 import type { SourceLocation } from "./types.ts";
 
 type YamlNode = Node | Pair<unknown, unknown>;
 
-const yamlMapPairIndexCache = new WeakMap<
-  YAMLMap<unknown, unknown>,
-  Map<string, Pair<unknown, unknown>>
->();
 const MAX_PIPELINE_SOURCE_BYTES = 5_000_000;
 const MAX_PIPELINE_STEPS = 5_000;
 
@@ -82,24 +79,6 @@ export interface PipelineDocument {
   steps: PipelineStep[];
 }
 
-function getPairIndex(map: YAMLMap<unknown, unknown>): Map<string, Pair<unknown, unknown>> {
-  const cached = yamlMapPairIndexCache.get(map);
-  if (cached) {
-    return cached;
-  }
-
-  const index = new Map<string, Pair<unknown, unknown>>();
-  for (const item of map.items) {
-    const key = getScalarString(item.key);
-    if (key !== undefined) {
-      index.set(key, item);
-    }
-  }
-
-  yamlMapPairIndexCache.set(map, index);
-  return index;
-}
-
 function getPair(map: YAMLMap<unknown, unknown>, key: string): Pair<unknown, unknown> | undefined {
   return getPairIndex(map).get(key);
 }
@@ -107,18 +86,6 @@ function getPair(map: YAMLMap<unknown, unknown>, key: string): Pair<unknown, unk
 function getNode(map: YAMLMap<unknown, unknown>, key: string): Node | undefined {
   const pair = getPair(map, key);
   return isNode(pair?.value) ? pair.value : undefined;
-}
-
-function getScalarString(value: unknown): string | undefined {
-  if (typeof value === "string") {
-    return value;
-  }
-
-  if (isScalar(value) && typeof value.value === "string") {
-    return value.value;
-  }
-
-  return undefined;
 }
 
 /** Normalizes documented non-string scalars (bool, int) to their string form. */

@@ -6,6 +6,7 @@ import {
   effectiveDependencyVersionSpec,
   versionSpecIsBelow,
 } from "../repository-dependency-versions.ts";
+import { lineColumnForIndex } from "../rules/shared/command-patterns.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import { collectPeerUpgradeBlockers } from "../repository-peer-constraints.ts";
 import { collectTypeScriptCompatibilityTests } from "../typescript-compatibility-matrix.ts";
@@ -34,15 +35,6 @@ function milestoneSuggestion(versionSpec: string, nextMinor: number): string {
   return nextMinor === 9
     ? `If upgrading is feasible, move TypeScript from ${versionSpec} to at least 5.9.x.`
     : `If upgrading is feasible, move TypeScript from ${versionSpec} to at least 5.${nextMinor}.x before aiming for 5.9.x as the longer-term target.`;
-}
-
-function lineColumnForIndex(text: string, index: number): { line: number; column: number } {
-  const before = text.slice(0, Math.max(0, index));
-  const lines = before.split("\n");
-  return {
-    line: lines.length,
-    column: lines.at(-1)?.length ? lines.at(-1)!.length + 1 : 1,
-  };
 }
 
 function findTypeScriptDependencyLocation(packageJsonText: string): {
