@@ -33,7 +33,6 @@ Workflow YAML rules:
   - `src/rules/shared/workflow-jobs.ts`
   - `src/rules/shared/workflow-setup-actions.ts`
   - `src/rules/shared/workflow-caches.ts`
-  - `src/rules/shared/workflows.ts` remains as a compatibility barrel
 
 Repository-wide diagnostics:
 
@@ -43,7 +42,7 @@ Repository-wide diagnostics:
 - Repository signal types: `src/repository-signals-types.ts`
 - Repository diagnostic builder: `src/repository-diagnostics/diagnostics.ts`
 - Native source audit (`src/repository-diagnostics/`): `source-audit.ts` (context cache/discovery), `source-audit-parser.ts` (shared AST facts), `source-barrel-graph.ts` (bounded relative-reference graph), `jest-inline-snapshots.ts` (Jest provenance/scopes)
-- `src/repository-tooling-signals.ts` is a thin re-export barrel; collectors live in `src/repository-tooling-signals-{babel,eslint,js-tools,other,python,tailwind-ts}.ts`.
+- `src/repository-tooling-signals.ts` was removed; collectors live in `src/repository-tooling-signals-{babel,eslint,js-tools,other,python,tailwind-ts}.ts`.
 
 Shared output types live in `src/types.ts`.
 
@@ -68,7 +67,6 @@ Shared output types live in `src/types.ts`.
 - `docs/rules/{rule-id}.md` を作り、`docs/rules/README.md` にも載せる。
 - fixture は `bun run new-fixture <name>`（dir作成 + `test/fixtures.generated.ts` 再生成）で追加し、`test/analyze-repository-*.test.ts` に絞ったテストを書く。
 - 決定的順序を保つ: collector はアルファベット順の隣に挿入する（rule は id 順で生成される）。
-- 新しい import を `src/rules/shared/workflows.ts` 経由にしない。
 
 型ごとの差:
 
@@ -127,7 +125,7 @@ For narrow test iteration, prefer a specific Bun test file before the full suite
 ## Editing Notes
 
 - Keep behavior-preserving refactors separate from rule behavior changes.
-- Prefer editing the split helper modules directly instead of routing new work through `src/rules/shared/workflows.ts`.
+- Prefer editing the split helper modules directly.
 - Avoid broad edits in `src/repository-diagnostics/imports.ts` and large fixture-heavy test files unless the task targets them.
 - Preserve deterministic output ordering when changing registries or collectors.
 - Do not change reporter output casually; small text changes can affect many assertions.
