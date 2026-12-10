@@ -37,12 +37,6 @@ If the toolchain is unavailable, report the verification as not run, not passed.
 
 ### Z3: look for counterexamples
 
-Z3 has been used in an exploratory PoC to ask: "Can these conditions make a fix
-disappear from the grouped report?" It found a counterexample in a manually written
-model. A real workflow then reproduced the problem: pnpm and Bun fixes were combined,
-leaving only one instruction in `fixFirst`. Both instructions now remain, guarded by
-[`reporters-aggregation-remediation.test.ts`](../test/reporters-aggregation-remediation.test.ts).
-
 Z3 is **not** a runtime dependency or a permanent CI check. A model counterexample
 is a candidate bug: reproduce it in the real code and check the intended behavior
 before calling it a defect. "No counterexample" means only none within the modeled
@@ -109,57 +103,25 @@ multi-repository TP/TN/FP/FN checks, remediation safety and record contents.
 - Keep fixture ownership obvious.
 - Avoid turning one file into the default dump site for every regression test.
 
-## File split policy
+## Where new tests go
 
-- Put `analyzeRepository()` behavior tests under `test/analyze-repository-*.test.ts`.
-- Put focused boundary and regression tests under `test/boundary-*.test.ts`.
-- Put output rendering tests in `test/reporters-render-report.test.ts` and `test/reporters-aggregation.test.ts`.
-- Put CLI surface tests in `test/cli.test.ts`.
-- Keep shared fixture path definitions in `test/fixtures.ts`; `test/fixtures.generated.ts` is generated from fixture directory names by `bun run generate-fixtures`.
-- Keep shared test utilities in `test/helpers.ts`.
+- findings / rule IDs / severity / false positives → `test/analyze-repository-*.test.ts`
+- output (text, JSON, markdown, handoff, SARIF) → `test/reporters-render-report.test.ts`
+- grouped findings / deduplication → `test/reporters-aggregation.test.ts`
+- CLI parsing / exit codes / `--show-workflows` → `test/cli.test.ts`
+- focused boundary and regression tests → `test/boundary-*.test.ts`
+- shared fixtures → `test/fixtures.ts`（`test/fixtures.generated.ts` は `bun run generate-fixtures` で生成）; shared utilities → `test/helpers.ts`
 
-## When adding a new test
-
-- If the assertion is about findings, rule IDs, severity, or false positives, add it to an `analyze-repository-*` file.
-- If the assertion is about handoff, text, JSON, markdown, or SARIF output, add it to `test/reporters-render-report.test.ts`.
-- If the assertion is about grouped findings or deduplication, add it to `test/reporters-aggregation.test.ts`.
-- If the assertion is about argument parsing, exit codes, or `--show-workflows`, add it to `test/cli.test.ts`.
-
-## How to split analyze tests
-
-- Group tests by behavior area, not by chronology.
-- Prefer categories such as:
-  - workflow gating and release safety
-  - cache and runtime cost
-  - language and repo-aware tooling
-- If an `analyze-repository-*` file grows past roughly 300 to 400 lines, split it again by category.
+`analyze-repository-*` は時系列ではなく振る舞いの領域（gating、コスト、言語別 tooling など）で分ける。300〜400行を超えたらまた分割する。
 
 ## Fixture policy
 
-- Reuse an existing fixture when the scenario is the same and only the assertion changes.
-- Add a new fixture when the repository shape is materially different.
-- Keep fixtures minimal and purpose-built for the rule or regression being tested.
-
-## Fixture naming
-
-- Use `*-like` for fixtures that are expected to trigger at least one finding.
-- Use `*-ok` for fixtures that are expected not to trigger the targeted finding.
-- Use a stable scenario prefix tied to the rule or behavior under test, for example:
-  - `docker-build-context-like`
-  - `docker-build-context-ok`
-  - `lodash-es-root-import-like`
-  - `nx-cache-like`
-  - `nx-cache-ok`
-- Keep the name focused on the scenario the fixture proves, not on the test file that happens to use it.
-- Prefer one narrow fixture per behavior family over a large realistic fixture with unrelated signals.
-- When one fixture is intentionally broader or reused across multiple assertions, keep the name scenario-based and explain the broader role in the test body instead of encoding extra detail into the fixture name.
-
-## Fixture expectations
-
-- A `*-like` fixture should usually map to one primary finding family, even if adjacent findings are also expected.
-- A `*-ok` fixture should prove the absence of the targeted finding by making the safe or optimized pattern visible in the fixture itself.
-- If a fixture needs to model an exception case rather than a positive or clean baseline, prefer a descriptive suffix that still preserves the scenario stem, for example `deep-checkout-mutating-action` or `clean-no-findings`.
-- Before adding a new fixture, check whether an existing `*-like` or `*-ok` fixture already expresses the same repository shape closely enough.
+- 同じシナリオで assertion だけ違うなら既存を再利用。repository shape が実質違うなら新規。
+- minimal にし、対象ルール/回帰に必要な形だけ持たせる。`*-like` は主要な finding family を1つ、`*-ok` は対象 finding が無いことを fixture 自体で示す。
+- 名前は `*-like`（trigger する）/ `*-ok`（しない）+ 安定した scenario prefix（例: `docker-build-context-like`, `nx-cache-ok`）。テストファイル名ではなく、証明するシナリオに合わせる。
+- 1 behavior family に1つの狭い fixture。複数 assertion で意図的に広く使うなら、名前は scenario ベースのまま役割をテスト本文で説明する。
+- 例外ケースは scenario stem を保つ説明的 suffix（例: `deep-checkout-mutating-action`, `clean-no-findings`）。
+- 追加前に、既存の `*-like` / `*-ok` が同じ shape を表していないか確認する。
 
 ## CI YAML aliases and merges
 
@@ -288,12 +250,12 @@ paramsDef → ParamSpec[] → generatePairwise() → combinations[]
 - Scripts pass `--sandbox`, so the working tree is never rewritten. The sandbox copies `src`, `test`, `scripts`, `docs`, `package.json`, `bun.lock`, `bunfig.toml` and `tsconfig.json`, symlinks `node_modules` and `.fixture-cache`, and skips the `test/setup.ts` preload (about 40ms per mutant) because Bun isolates test files by default.
 - Each mutant gets its own `TMPDIR` under the sandbox, removed in `finally` even for timeouts. The runner itself is killed only by SIGKILL; the next run removes a stale sandbox root.
 - Test temp dirs must use `testTempRoot()` (`test/temp-root.ts`); `test/test-temp-root.test.ts` fails on direct `tmpdir()` use. Mutation runs set `CI_PERF_LINT_TEST_TMP` per mutant/baseline under the sandbox so killed tests cannot leak into the global TMPDIR.
-- Configs with explicit test files run through the persistent in-process harness (`src/mutation/harness.ts`): one child per worker, module wrappers per target, test modules re-imported per mutant, timeout kills/restarts only that child. Targets with non-function exports cannot use wrappers and are split off to the process runner in the same config; source-audit therefore runs 7/8 targets in the harness. `--no-harness` disables the harness. Measured (4 workers): renderer 61.9s -> 5.3s, core 20.7s -> 13.5s, repo 3.8s -> 0.8s, workflow 7.6s -> 1.6s, source-audit 382s -> 261s (identical metrics), source-resolution 428s -> 309s, shell-evidence 80s -> 63s.
-- Each mutant runs only tests whose static import closure contains the mutated file. Commands without an explicit test list or targets imported by no test keep the full command; `--no-test-selection` disables narrowing. Dynamic imports and runtime fixtures outside the import graph are not detected. Measured: core 26.8s -> 24.6s with identical statuses; source-audit 633s -> 604s, with 10 killed/survived results reclassified as timeouts (detection unchanged, but timeout counts rise).
+- Configs with explicit test files run through the persistent in-process harness (`src/mutation/harness.ts`): one child per worker, module wrappers per target, test modules re-imported per mutant, timeout kills/restarts only that child. Targets with non-function exports cannot use wrappers and are split off to the process runner in the same config; source-audit therefore runs 7/8 targets in the harness. `--no-harness` disables the harness.
+- Each mutant runs only tests whose static import closure contains the mutated file. Commands without an explicit test list or targets imported by no test keep the full command; `--no-test-selection` disables narrowing. Dynamic imports and runtime fixtures outside the import graph are not detected. Test selection can reclassify killed/survived mutants as timeouts.
 - `--jobs` defaults to 2; set `MUTATION_JOBS` or pass `--jobs=N` to change it. Parallel workers use separate sandboxes. `.fixture-cache` is per-worker by default to avoid parallel write races; `MUTATION_SHARE_CACHE=1` symlinks the repository cache instead. `--list` prints mutants without running tests.
 - Targets include core helpers, workflow/rule-engine paths, repository finding utilities, reporter paths, source audit/resolution, and a separate shell-evidence target. Inspect the config rather than assuming a whole directory is mutated.
 - Add a new config file when adding a new module whose mutation coverage should be tracked.
-- Regex level-1 mutations are self-contained (`src/mutation/regex-mutator.ts`); a bounded differential run against weapon-regex covered 1,444 repository/curated patterns, 3,564 random valid patterns, and 14,290,326 exhaustive grammar checks with no mismatches.
+- Regex level-1 mutations are self-contained (`src/mutation/regex-mutator.ts`); a bounded differential run against weapon-regex found no mismatches.
 - Known divergence from the former Stryker filter: two empty-expression mutants in `source-audit` are suppressed locally because nested arrow/object mutants count as being in scope (one was Killed, one Survived upstream).
 - `.github/workflows/mutation-smoke.yml` runs core then shell-evidence smoke steps in one job weekly and on manual dispatch, sharing checkout and dependency setup. The ordinary PR test job runs the input-transformation tests, not the slow mutation run.
 - Mutation testing changes **implementation** to check test strength; it does not automatically supply **input** transformations such as adding an echo. Both are needed.
@@ -404,46 +366,19 @@ support (verified with Bun 1.4.4). This affects development test commands, not t
 published Node CLI. `boundary-bounded-runner.test.ts` verifies limits and cleanup
 using allocation fixtures capped at 128 MiB, not unrestricted OOM experiments.
 
-- Boundary/regression: `test/boundary-source-*.test.ts`, including shadowing,
-  resolver ambiguity, every JS line terminator, thresholds and cyclic graphs.
-  `boundary-source-reference-resolver.test.ts` adds JSONC properties, static map
-  ownership/ambiguity and real analyzer canonicalization. `boundary-source-sfc.test.ts`
-  checks framework offsets, script isolation, malformed/unsupported regions and
-  no target execution, template imports and framework-generated-JS scope comparisons;
-  `boundary-source-jest-aliases.test.ts` covers unwritten aliases and transparent wrappers.
-  `boundary-source-resolution-safety.test.ts` pins exact/over traversal budgets,
-  inheritance depth, unsupported modifiers and SFC parser/scaffold selection.
-- Entry points: `test/analyze-repository-source-imports.test.ts` and
-  `test/source-audit-e2e.test.ts`; separate package smoke tests install production
-  dependencies only and check the Node CLI with no Oxlint package present.
-- Property/metamorphic/differential: `test/fuzz-source-audit.test.ts`.
-  `SOURCE_AUDIT_FUZZ_RUNS=2000 FAST_CHECK_SEED=20261113 bun run test test/fuzz-source-audit.test.ts`.
-  The graph oracle uses an independently implemented fixed-point closure;
-  duplicate/reordered facts must not inflate results. Interrupts fail, not pass.
-- Combinatorial: `test/pairwise-cluster-source-audit.test.ts` checks all declared
-  parameter pairs and real findings; it is not exhaustive over all combinations.
-- Mutation: `bun run test:slow:mutation:source-audit`.
-  The sandbox mutates eight named modules, including scan orchestration and
-  external snapshot parsing, not all repository
-  collectors. No in-place rewrite. JSON evidence is saved under `docs/internal/`.
-  Surviving mutants need review; timeouts are reported separately from kills.
-  `bun run test:slow:mutation:source-collectors` checks source gates/report builders;
-  `bun run test:slow:mutation:source-resolution` checks config/package maps and SFC
-  extraction. Separate trial reports must not be presented as whole-program proof.
-- Coverage-guided: build with
-  `bun build src/repository-diagnostics/source-audit-parser.ts --target node --format esm --outfile dist/fuzz-source-audit.mjs --external oxc-parser`.
-  Copy `fuzz/corpus/source-audit/` to a temporary/ignored corpus directory, then run
-  `bun run fuzz:local fuzz/source-audit.fuzz.mjs <corpus> --out=.fuzz-work/source-audit --max-time=20000 --max-len=4096`.
-  This fuzzes the JS extraction boundary, not the native Rust parser.
-- Line/function coverage can be collected with `bun run test --coverage` on those
-  tests. High line coverage is not branch completeness or mutation strength.
-- Existing golden/reporter, CLI, workflow partitioning and cross-platform suites
-  remain in `bun run test`; those methods do not imply source rules support every
-  CI dialect. Source finding entrypoints are explicitly checked for all four CI
-  dialects in `test/boundary-source-audit-followups.test.ts`.
-- Optional source models for Lean/Alloy/TLA+ run with
-  `bun run --cwd formal verify:models` after providing local tool paths;
-  see `formal/README.md` for assumptions, finite scopes and intentional mutants.
+- Boundary/regression: `test/boundary-source-*.test.ts`（shadowing、resolver ambiguity、全 JS 改行、閾値、循環、JSONC、SFC offsets/isolation、解決予算と深さ）。
+- Entry points: `test/analyze-repository-source-imports.test.ts`、`test/source-audit-e2e.test.ts`。package smoke tests は production 依存のみで Oxlint なしの Node CLI を確認。
+- Property/metamorphic/differential:
+  `SOURCE_AUDIT_FUZZ_RUNS=2000 FAST_CHECK_SEED=20261113 bun run test test/fuzz-source-audit.test.ts`。
+  oracle は独立実装の fixed-point closure。重複・順序替えで結果を膨らませない。割り込みは fail。
+- Combinatorial: `test/pairwise-cluster-source-audit.test.ts` は宣言済みの全ペアと実 findings を見る（全組合せではない）。
+- Mutation: `bun run test:slow:mutation:source-audit`（in-place rewrite なし、証跡は `docs/internal/`）。scan orchestration と external snapshot parsing は含むが全 repository collector ではない。survivor は要レビュー、timeout は kill と別。`source-collectors` は gate/report builder、`source-resolution` は config/package map と SFC。個別レポートを全体証明にしない。
+- Coverage-guided: 下記で JS 抽出境界だけを fuzz する（Rust parser は対象外）。corpus は `fuzz/corpus/source-audit/` を一時ディレクトリにコピーする。
+  `bun build src/repository-diagnostics/source-audit-parser.ts --target node --format esm --outfile dist/fuzz-source-audit.mjs --external oxc-parser`
+  `bun run fuzz:local fuzz/source-audit.fuzz.mjs <corpus> --out=.fuzz-work/source-audit --max-time=20000 --max-len=4096`
+- Coverage: `bun run test --coverage`。行カバレッジは branch 完全性でも mutation strength でもない。
+- 既存の golden/reporter・CLI・partitioning・cross-platform suite は `bun run test` に残る。source rules が全 CI dialect を支える意味ではない（entrypoint は4 dialect 分を明示確認済み）。
+- Optional source models: `bun run --cwd formal verify:models`（ローカル tool path が必要）。仮定と有限 scope は `formal/README.md`。
 
 ## `analysisWarnings` map (reference)
 
