@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { parseDocument as referenceParse } from "yaml";
 import { parseCiYaml } from "../src/ci-yaml.ts";
-import { parseDocument, isMap, isScalar } from "../src/yaml.ts";
-import { resolveYamlAst } from "../src/yaml-resolved-ast.ts";
-import { convertDocument } from "../src/yaml-document.ts";
+import { parseDocument, isMap, isScalar } from "../src/yaml/index.ts";
+import { resolveYamlAst } from "../src/yaml/resolved-ast.ts";
+import { convertDocument } from "../src/yaml/document.ts";
 import type { CiKind } from "../src/ci-types.ts";
 
 const mergeKinds = ["circleci", "gitlab-ci", "buildkite"] as const;

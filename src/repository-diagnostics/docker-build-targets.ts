@@ -1,5 +1,5 @@
 import path from "node:path";
-import { parseDocument } from "../yaml.ts";
+import { parseDocument } from "../yaml/index.ts";
 import type { AnalysisWarning, Confidence } from "../types.ts";
 import type { WorkflowDocument } from "../workflow.ts";
 import { shellInvocations } from "../rules/shared/shell-invocations.ts";

@@ -1,6 +1,6 @@
 /* oxlint-disable typescript/prefer-for-of */
-import type { Node } from "../../yaml.ts";
-import { isSeq } from "../../yaml.ts";
+import type { Node } from "../../yaml/index.ts";
+import { isSeq } from "../../yaml/index.ts";
 import type { WorkflowDocument, WorkflowStep } from "../../workflow.ts";
 import type { PipelineDocument, PipelineStep } from "../../buildkite-workflow.ts";
 import type { CircleCiDocument } from "../../circleci-workflow.ts";

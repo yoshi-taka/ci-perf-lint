@@ -4,7 +4,7 @@ import type { AnyWorkflowDocument } from "./ci-types.ts";
 import { markNodeOrigins } from "./node-origin.ts";
 import { readTextFile } from "./read-text-file.ts";
 import { parseCompositeActionSteps, type WorkflowStep } from "./workflow.ts";
-import { isMap, LineCounter } from "./yaml.ts";
+import { isMap, LineCounter } from "./yaml/index.ts";
 
 const MAX_COMPOSITE_DEPTH = 10;
 

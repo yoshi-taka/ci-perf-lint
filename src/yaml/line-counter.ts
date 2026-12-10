@@ -1,8 +1,7 @@
 /** Source locations use UTF-16 offsets, matching JavaScript string indexing. */
 export class LineCounter {
   lineStarts: number[] = [];
-  // The external parser invokes this callback through the adapter in yaml.ts.
-  // fallow-ignore-next-line unused-class-member
+  // The external parser invokes this callback through the adapter in yaml/index.ts.
   addNewLine = (offset: number): number => this.lineStarts.push(offset);
 
   linePos = (offset: number): { line: number; col: number } => {

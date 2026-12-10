@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseDocument as referenceParse, isScalar as referenceScalar } from "yaml";
-import { parseDocument, isScalar } from "../src/yaml.ts";
+import { parseDocument, isScalar } from "../src/yaml/index.ts";
 import { compareDocumentConversion } from "./yaml-document-test-helpers.ts";
 
 const literals = [
@@ -61,7 +61,7 @@ describe("owned YAML scalar resolution", () => {
     // Isolate mutation of the reference package's shared tag records from other tests.
     const program = `
       import {parseDocument as native} from "yaml";
-      import {parseDocument} from ${JSON.stringify(new URL("../src/yaml.ts", import.meta.url).href)};
+      import {parseDocument} from ${JSON.stringify(new URL("../src/yaml/index.ts", import.meta.url).href)};
       const schemas = [native("x").schema, native("%YAML 1.1\\n---\\nx").schema];
       const supported = new Set(["null", "bool", "int", "float", "timestamp", "binary"].map(name => "tag:yaml.org,2002:" + name));
       for (const schema of schemas) for (const tag of schema.tags) {

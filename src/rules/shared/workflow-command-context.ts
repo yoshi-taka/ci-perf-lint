@@ -1,6 +1,6 @@
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../../workflow.ts";
 import { getMapValue, getScalarValue } from "../../workflow.ts";
-import { isMap } from "../../yaml.ts";
+import { isMap } from "../../yaml/index.ts";
 import { getRunsOnSpec } from "./runs-on-facts.ts";
 
 function defaultDirectory(raw: Record<string, unknown> | undefined): string | undefined {

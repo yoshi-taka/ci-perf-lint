@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { parseDocument as referenceParse, isScalar } from "yaml";
 import fc from "fast-check";
-import { resolveScalarTag } from "../src/yaml-scalar-resolve.ts";
+import { resolveScalarTag } from "../src/yaml/scalar-resolve.ts";
 
 for (const schema of ["core", "yaml-1.1"] as const) {
   test(`fuzz: scalar tag callbacks match independently observed ${schema} results`, () => {

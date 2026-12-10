@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { parseDocument, isScalar, isSeq } from "../src/yaml.ts";
-import { Alias, Pair, Scalar, YAMLMap, YAMLSeq } from "../src/yaml-ast.ts";
-import { convertDocument } from "../src/yaml-document.ts";
+import { parseDocument, isScalar, isSeq } from "../src/yaml/index.ts";
+import { Alias, Pair, Scalar, YAMLMap, YAMLSeq } from "../src/yaml/ast.ts";
+import { convertDocument } from "../src/yaml/document.ts";
 import { compareDocumentConversion as compare } from "./yaml-document-test-helpers.ts";
 
 describe("owned YAML document conversion", () => {

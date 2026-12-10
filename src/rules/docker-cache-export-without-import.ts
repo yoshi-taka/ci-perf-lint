@@ -1,7 +1,7 @@
 import type { RuleMeta, SuggestedEdit } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import { getScalarString, type WorkflowDocument, type WorkflowStep } from "../workflow.ts";
-import type { Node } from "../yaml.ts";
+import type { Node } from "../yaml/index.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { ghaCacheEntries, shouldFlagUnmatchedCacheExport } from "./shared/docker-gha-cache.ts";
 import { editPath, insertAfterLine, lineIndent, nodeRange } from "./shared/suggested-edits.ts";

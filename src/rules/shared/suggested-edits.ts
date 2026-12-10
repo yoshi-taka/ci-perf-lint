@@ -1,4 +1,4 @@
-import type { Node } from "../../yaml.ts";
+import type { Node } from "../../yaml/index.ts";
 import type { SuggestedEdit } from "../../types.ts";
 import { getNodeOrigin } from "../../node-origin.ts";
 

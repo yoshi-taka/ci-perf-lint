@@ -1,5 +1,5 @@
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../../workflow.ts";
-import type { YAMLMap } from "../../yaml.ts";
+import type { YAMLMap } from "../../yaml/index.ts";
 import { getScalarValue, getMapValue, getNode } from "../../workflow.ts";
 import { getJobFacts, getWorkflowFacts } from "./workflow-analysis.ts";
 import { stepConditionIsStaticallyDisabled } from "./step-disabled-decision.ts";

@@ -1,4 +1,4 @@
-import type { Node } from "../../yaml.ts";
+import type { Node } from "../../yaml/index.ts";
 import type { CIDocument } from "./any-step.ts";
 import { collectCommandEntries } from "./any-step.ts";
 import { hasShellInputDocument, shellCommands } from "./command-patterns.ts";

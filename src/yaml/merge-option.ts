@@ -1,5 +1,5 @@
-import { resolveMergeTag } from "./yaml-collection-resolve.ts";
-import type { ParseDocumentResult, ParseNode, ParseScalarNode } from "./yaml-parse.ts";
+import { resolveMergeTag } from "./collection-resolve.ts";
+import type { ParseDocumentResult, ParseNode, ParseScalarNode } from "./parse.ts";
 
 function sameScalarKey(a: ParseScalarNode, b: ParseScalarNode): boolean {
   // Match both parser stages: source-signature checks and resolved-value checks.

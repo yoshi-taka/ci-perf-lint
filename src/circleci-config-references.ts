@@ -1,4 +1,4 @@
-import { isMap, isScalar, isSeq, type YAMLMap } from "./yaml.ts";
+import { isMap, isScalar, isSeq, type YAMLMap } from "./yaml/index.ts";
 import { shellCommands } from "./rules/shared/command-patterns.ts";
 
 interface CircleciConfigReferences {

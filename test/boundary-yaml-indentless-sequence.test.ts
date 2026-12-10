@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseDocument as referenceParse } from "yaml";
 import { parseCiYaml } from "../src/ci-yaml.ts";
-import { parseDocument } from "../src/yaml.ts";
+import { parseDocument } from "../src/yaml/index.ts";
 import { parsePipeline } from "../src/buildkite-workflow.ts";
 import type { CiKind } from "../src/ci-types.ts";
 

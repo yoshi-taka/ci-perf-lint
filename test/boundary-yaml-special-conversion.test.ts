@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { parseDocument, isMap, isSeq, isScalar } from "../src/yaml.ts";
-import { Pair, Scalar, type YAMLMap } from "../src/yaml-ast.ts";
+import { parseDocument, isMap, isSeq, isScalar } from "../src/yaml/index.ts";
+import { Pair, Scalar, type YAMLMap } from "../src/yaml/ast.ts";
 import { compareDocumentConversion as compare } from "./yaml-document-test-helpers.ts";
 
 const yaml11 = (source: string): string => `%YAML 1.1\n---\n${source}`;

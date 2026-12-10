@@ -3,7 +3,7 @@ import path from "node:path";
 import { Bench } from "tinybench";
 import { withCodSpeed } from "@codspeed/tinybench-plugin";
 import { parseCiYaml } from "../src/ci-yaml.ts";
-import { parseDocument } from "../src/yaml.ts";
+import { parseDocument } from "../src/yaml/index.ts";
 
 const fixturesDir = path.resolve(import.meta.dirname, "../test/fixtures");
 const workflowSource = readFileSync(

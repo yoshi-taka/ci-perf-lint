@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { parseDocument } from "../src/yaml.ts";
+import { parseDocument } from "../src/yaml/index.ts";
 
 test("scalar tag selection no longer executes native test patterns", () => {
   // Shared native schema records must only be poisoned in a separate process.
   const program = `
     import {parseDocument as native} from "yaml";
-    import {parseDocument} from ${JSON.stringify(new URL("../src/yaml.ts", import.meta.url).href)};
+    import {parseDocument} from ${JSON.stringify(new URL("../src/yaml/index.ts", import.meta.url).href)};
     const schemas = [native("x").schema, native("%YAML 1.1\\n---\\nx").schema];
     for (const schema of schemas) for (const tag of schema.tags) {
       if (tag.test) {

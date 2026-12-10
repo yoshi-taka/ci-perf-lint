@@ -1,6 +1,6 @@
-import { Alias, Scalar, type Node } from "./yaml-ast.ts";
-import { coreFlowKeyText } from "./yaml-key-flow.ts";
-import { schemaFlowKeyText, type SchemaKeyFormatting } from "./yaml-key-schema.ts";
+import { Alias, Scalar, type Node } from "./ast.ts";
+import { coreFlowKeyText } from "./key-flow.ts";
+import { schemaFlowKeyText, type SchemaKeyFormatting } from "./key-schema.ts";
 
 export type KeyFormatting = SchemaKeyFormatting;
 

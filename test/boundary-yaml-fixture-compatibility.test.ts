@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseDocument as referenceParse } from "yaml";
-import { parseDocument } from "../src/yaml.ts";
+import { parseDocument } from "../src/yaml/index.ts";
 
 function converted(run: () => unknown): unknown {
   try {

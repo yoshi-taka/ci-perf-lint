@@ -1,5 +1,5 @@
 import type { CircleCiDocument } from "./circleci-workflow.ts";
-import { isMap } from "./yaml.ts";
+import { isMap } from "./yaml/index.ts";
 
 /** CircleCI orb declarations that indicate an Elixir/beam toolchain. */
 export function circleCiHasElixirOrbEvidence(doc: CircleCiDocument): boolean {

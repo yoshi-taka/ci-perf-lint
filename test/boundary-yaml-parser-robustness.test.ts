@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseDocument as nativeParse } from "yaml";
-import { parseDocument } from "../src/yaml.ts";
+import { parseDocument } from "../src/yaml/index.ts";
 
 describe("YAML parser robustness", () => {
   test("deeply unclosed flow input is diagnosed without escaping the boundary", () => {

@@ -7,7 +7,7 @@ import {
   isScalar as referenceIsScalar,
   isSeq as referenceIsSeq,
 } from "yaml";
-import { parseDocument, LineCounter, isMap, isScalar, isSeq } from "../src/yaml.ts";
+import { parseDocument, LineCounter, isMap, isScalar, isSeq } from "../src/yaml/index.ts";
 
 // The external parser is deliberately a test-only oracle here. Stage 1 still
 // delegates to it; these comparisons become independent when the backend changes.

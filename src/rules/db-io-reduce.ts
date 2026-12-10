@@ -6,7 +6,7 @@ import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { stepDisplayName } from "./shared/any-step.ts";
 import { dockerRunCommands } from "./shared/docker-image-runs.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
-import { parseDocument } from "../yaml.ts";
+import { parseDocument } from "../yaml/index.ts";
 
 const ruleMeta = {
   id: "db-io-reduce",

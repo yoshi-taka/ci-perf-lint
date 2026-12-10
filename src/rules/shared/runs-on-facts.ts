@@ -1,5 +1,5 @@
 import type { WorkflowJob } from "../../workflow.ts";
-import type { YAMLMap } from "../../yaml.ts";
+import type { YAMLMap } from "../../yaml/index.ts";
 import { getNode, getStringOrArrayValue } from "../../workflow.ts";
 import { matchesRunnerProvider } from "./runner-provider-registry.ts";
 

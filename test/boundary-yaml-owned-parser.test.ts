@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseDocument as nativeParse } from "yaml";
-import { LineCounter, parseDocument } from "../src/yaml.ts";
-import { parseYaml } from "../src/yaml-parse.ts";
+import { LineCounter, parseDocument } from "../src/yaml/index.ts";
+import { parseYaml } from "../src/yaml/parse.ts";
 
 describe("owned parser integration", () => {
   test("valid documents are served by the independent parser", () => {

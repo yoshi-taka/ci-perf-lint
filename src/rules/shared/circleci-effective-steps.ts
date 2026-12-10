@@ -1,7 +1,7 @@
 import type { CircleCiDocument, CircleCiJob, CircleCiStep } from "../../circleci-workflow.ts";
 import type { CircleCiWorkflowInvocation } from "../../circleci-workflow-graph.ts";
 import { expandCircleCiStepNodes } from "../../circleci-command-expansion.ts";
-import type { Node } from "../../yaml.ts";
+import type { Node } from "../../yaml/index.ts";
 import { collectCircleCiWorkflowInvocations } from "../../circleci-workflow-graph.ts";
 
 /**

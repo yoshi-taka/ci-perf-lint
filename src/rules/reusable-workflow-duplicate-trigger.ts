@@ -2,7 +2,7 @@ import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowJob } from "../workflow.ts";
 import { getLocation, getNode, getScalarString } from "../workflow.ts";
-import { isMap, isNode } from "../yaml.ts";
+import { isMap, isNode } from "../yaml/index.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { composeDiagnosticSources } from "../diagnostic-source.ts";
 import { findReusableWorkflowPushOverlap } from "./shared/reusable-workflow-push-overlap.ts";

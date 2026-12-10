@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as reference from "yaml";
-import { parseDocument, isMap, isNode, isScalar, isSeq } from "../src/yaml.ts";
-import { Alias, Pair, Scalar, YAMLMap, YAMLSeq } from "../src/yaml-ast.ts";
+import { parseDocument, isMap, isNode, isScalar, isSeq } from "../src/yaml/index.ts";
+import { Alias, Pair, Scalar, YAMLMap, YAMLSeq } from "../src/yaml/ast.ts";
 
 describe("repository-owned YAML AST", () => {
   test("ordinary parsed nodes and pairs have no external AST identity", () => {

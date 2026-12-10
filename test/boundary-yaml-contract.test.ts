@@ -9,7 +9,7 @@ import {
   isNode,
   isScalar,
   isSeq,
-} from "../src/yaml.ts";
+} from "../src/yaml/index.ts";
 
 describe("YAML compatibility boundary", () => {
   test("production does not import the external YAML parser", () => {

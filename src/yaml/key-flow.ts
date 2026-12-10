@@ -1,5 +1,5 @@
-import { Alias, Pair, Scalar, YAMLMap, YAMLSeq, isNode, type Node } from "./yaml-ast.ts";
-import { scalarKeyText, type KeyScalarContext } from "./yaml-key-scalars.ts";
+import { Alias, Pair, Scalar, YAMLMap, YAMLSeq, isNode, type Node } from "./ast.ts";
+import { scalarKeyText, type KeyScalarContext } from "./key-scalars.ts";
 
 // Independently derived from the supplied observable serialization contracts.
 export function coreFlowKeyText(node: Node, anchors: Iterable<Node>): string | undefined {

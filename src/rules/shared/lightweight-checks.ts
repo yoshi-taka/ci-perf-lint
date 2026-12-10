@@ -1,6 +1,6 @@
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../../workflow.ts";
 import { getScalarValue } from "../../workflow.ts";
-import { isMap } from "../../yaml.ts";
+import { isMap } from "../../yaml/index.ts";
 import { shellNonDisplayInvocations } from "./shell-invocations.ts";
 import { hasShellInputDocument } from "./command-patterns.ts";
 import { workflowHasUnmodeledShell } from "./workflow-command-context.ts";

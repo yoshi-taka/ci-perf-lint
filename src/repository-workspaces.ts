@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import type { RepositoryScanContext } from "./repository-scan-context.ts";
 import type { AnalysisWarning } from "./types.ts";
-import { parseDocument } from "./yaml.ts";
+import { parseDocument } from "./yaml/index.ts";
 import { sourceConfigRecord } from "./repository-diagnostics/source-config.ts";
 import { workspacePatterns, type WorkspacePattern } from "./repository-workspace-patterns.ts";
 import { workspaceManifestFiles } from "./repository-workspace-files.ts";

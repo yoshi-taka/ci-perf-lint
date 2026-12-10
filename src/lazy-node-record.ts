@@ -1,4 +1,4 @@
-import type { Node } from "./yaml.ts";
+import type { Node } from "./yaml/index.ts";
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === "object" && !Array.isArray(value)) {

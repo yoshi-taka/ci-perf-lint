@@ -1,5 +1,5 @@
-import type { Scalar } from "./yaml-ast.ts";
-import { foldKeyLines } from "./yaml-key-folding.ts";
+import type { Scalar } from "./ast.ts";
+import { foldKeyLines } from "./key-folding.ts";
 
 export interface KeyScalarContext {
   indent: string;

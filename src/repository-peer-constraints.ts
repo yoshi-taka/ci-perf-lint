@@ -1,5 +1,5 @@
 import path from "node:path";
-import { parseDocument } from "./yaml.ts";
+import { parseDocument } from "./yaml/index.ts";
 import { createLockfileVersionReader } from "./root-lockfile-versions.ts";
 import { packageJsonDependencyVersionSpec } from "./repository-package-helpers.ts";
 import {

@@ -1,7 +1,7 @@
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { readTextFile } from "./read-text-file.ts";
-import { isMap, isScalar, isSeq } from "./yaml.ts";
+import { isMap, isScalar, isSeq } from "./yaml/index.ts";
 import { parseCiYaml } from "./ci-yaml.ts";
 import { circleciConfigReferences } from "./circleci-config-references.ts";
 import type { CircleCiDocument } from "./circleci-workflow.ts";

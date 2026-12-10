@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseDocument as referenceParse } from "yaml";
-import { parseDocument, isMap } from "../src/yaml.ts";
-import { formatComplexKey, type KeyFormatting } from "../src/yaml-key-stringifier.ts";
+import { parseDocument, isMap } from "../src/yaml/index.ts";
+import { formatComplexKey, type KeyFormatting } from "../src/yaml/key-stringifier.ts";
 import { captureYamlWarnings, compareDocumentConversion } from "./yaml-document-test-helpers.ts";
 
 const cases = [

@@ -1,5 +1,5 @@
-import type { Node } from "./yaml.ts";
-import { isMap, isScalar, isSeq } from "./yaml.ts";
+import type { Node } from "./yaml/index.ts";
+import { isMap, isScalar, isSeq } from "./yaml/index.ts";
 import type { CircleCiDocument } from "./circleci-workflow.ts";
 
 interface CircleCiFilterSet {

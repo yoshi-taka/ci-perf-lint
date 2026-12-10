@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseDocument as referenceParse } from "yaml";
-import { parseDocument } from "../src/yaml.ts";
+import { parseDocument } from "../src/yaml/index.ts";
 import { parseCircleCi, getCircleCiLocation } from "../src/circleci-workflow.ts";
 
 const anchors = "a: &a {shared: first, x: 1}\nb: &b {shared: second, y: 2}\n";

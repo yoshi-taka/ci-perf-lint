@@ -1,4 +1,4 @@
-import type { Node } from "../../yaml.ts";
+import type { Node } from "../../yaml/index.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../../workflow.ts";
 import { getMapValue, getNode } from "../../workflow.ts";
 import { getRunsOnSpec, jobRunsOnDepotRunner } from "./runs-on-facts.ts";

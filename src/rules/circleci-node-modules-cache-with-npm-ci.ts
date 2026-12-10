@@ -5,7 +5,7 @@ import {
   type CircleCiDocument,
   type CircleCiStep,
 } from "../circleci-workflow.ts";
-import type { Node } from "../yaml.ts";
+import type { Node } from "../yaml/index.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { npmCiIsGuarded } from "./shared/npm-ci-guards.ts";
 import { downgradeCircleCiConfidence } from "./shared/circleci-conditions.ts";

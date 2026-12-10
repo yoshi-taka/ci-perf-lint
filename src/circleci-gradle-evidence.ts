@@ -1,4 +1,4 @@
-import { isMap, isScalar, isSeq, type Node, type YAMLMap } from "./yaml.ts";
+import { isMap, isScalar, isSeq, type Node, type YAMLMap } from "./yaml/index.ts";
 import type { CircleCiDocument } from "./circleci-workflow.ts";
 
 const SPECIAL_ORBS = new Set(["circleci/continuation", "circleci/path-filtering"]);

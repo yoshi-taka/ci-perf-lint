@@ -1,4 +1,4 @@
-import { parseDocument } from "./yaml.ts";
+import { parseDocument } from "./yaml/index.ts";
 import {
   dependencySectionsOf,
   packageJsonDependencyVersionSpec,

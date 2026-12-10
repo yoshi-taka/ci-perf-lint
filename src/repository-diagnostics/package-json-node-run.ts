@@ -11,7 +11,7 @@ import {
   workflowsAllowNodeRun,
 } from "../repository-node-run-compatibility.ts";
 import type { WorkflowDocument } from "../workflow.ts";
-import { isMap, isScalar, parseDocument } from "../yaml.ts";
+import { isMap, isScalar, parseDocument } from "../yaml/index.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import { nodeRunRemediation } from "../rules/shared/node-run-diagnostics.ts";
 import {

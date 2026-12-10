@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { parseDocument, isMap, isSeq, isScalar } from "../src/yaml.ts";
-import { formatComplexKey } from "../src/yaml-key-stringifier.ts";
+import { parseDocument, isMap, isSeq, isScalar } from "../src/yaml/index.ts";
+import { formatComplexKey } from "../src/yaml/key-stringifier.ts";
 import { parseDocument as referenceParse } from "yaml";
 import {
   compareDocumentConversion as compare,
@@ -10,7 +10,7 @@ import {
 
 describe("owned YAML complex-key conversion", () => {
   test("the parser boundary never delegates whole-document JS/JSON conversion", () => {
-    const source = readFileSync(new URL("../src/yaml.ts", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../src/yaml/index.ts", import.meta.url), "utf8");
     expect(source).not.toMatch(/\bdocument\.to(?:JS|JSON)\s*\(/);
     expect(source).not.toMatch(/\b(?:document|native)\.(?:toString|createNode)\s*\(/);
     expect(source).not.toMatch(

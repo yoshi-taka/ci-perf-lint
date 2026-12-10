@@ -1,6 +1,6 @@
-import { LineCounter, isMap, isSeq, parseDocument, type ParsedDocument } from "./yaml.ts";
-import { convertDocument } from "./yaml-document.ts";
-import { resolveYamlAst, YamlReferenceError } from "./yaml-resolved-ast.ts";
+import { LineCounter, isMap, isSeq, parseDocument, type ParsedDocument } from "./yaml/index.ts";
+import { convertDocument } from "./yaml/document.ts";
+import { resolveYamlAst, YamlReferenceError } from "./yaml/resolved-ast.ts";
 import type { CiKind } from "./ci-types.ts";
 
 const mergePolicy: Record<CiKind, boolean> = {

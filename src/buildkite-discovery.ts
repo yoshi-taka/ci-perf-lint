@@ -1,7 +1,7 @@
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { readTextFile } from "./read-text-file.ts";
-import { isMap, isScalar, isSeq, type Node } from "./yaml.ts";
+import { isMap, isScalar, isSeq, type Node } from "./yaml/index.ts";
 import { parseCiYaml } from "./ci-yaml.ts";
 
 export function buildkiteDirectoryForPath(filePath: string): string | undefined {

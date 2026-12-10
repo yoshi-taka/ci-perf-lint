@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { parseDocument as referenceParse } from "yaml";
 import fc from "fast-check";
-import { scalarTagTest } from "../src/yaml-scalar-tags.ts";
+import { scalarTagTest } from "../src/yaml/scalar-tags.ts";
 
 const token = fc.oneof(
   fc.string({ maxLength: 60 }),

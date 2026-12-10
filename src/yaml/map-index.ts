@@ -1,4 +1,4 @@
-import { isScalar, type Pair, type YAMLMap } from "./yaml.ts";
+import { isScalar, type Pair, type YAMLMap } from "./index.ts";
 
 const yamlMapPairIndexCache = new WeakMap<
   YAMLMap<unknown, unknown>,

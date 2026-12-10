@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import * as native from "yaml";
-import { parseDocument, isMap, isSeq, isScalar } from "../src/yaml.ts";
-import { Alias, Pair } from "../src/yaml-ast.ts";
-import { resolveMergeTag } from "../src/yaml-collection-resolve.ts";
+import { parseDocument, isMap, isSeq, isScalar } from "../src/yaml/index.ts";
+import { Alias, Pair } from "../src/yaml/ast.ts";
+import { resolveMergeTag } from "../src/yaml/collection-resolve.ts";
 import { compareDocumentConversion } from "./yaml-document-test-helpers.ts";
 
 function project(value: unknown): unknown {
@@ -97,7 +97,7 @@ test("merge scalar values preserve descriptions without collapsing distinct key 
 test("active legacy collection/merge resolution uses neither native callbacks nor specialized constructors", () => {
   const program = `
     import {parseDocument as native} from "yaml";
-    import {parseDocument} from ${JSON.stringify(new URL("../src/yaml.ts", import.meta.url).href)};
+    import {parseDocument} from ${JSON.stringify(new URL("../src/yaml/index.ts", import.meta.url).href)};
     const schema = native("%YAML 1.1\\n---\\nx").schema;
     const supported = new Set(["set", "omap", "pairs", "merge"].map(name => "tag:yaml.org,2002:" + name));
     for (const tag of schema.tags) if (supported.has(tag.tag)) {
@@ -127,7 +127,7 @@ test("active legacy collection/merge resolution uses neither native callbacks no
 test("core known collection, merge, binary and timestamp tags do not use native callbacks", () => {
   const program = `
     import {parseDocument as native} from "yaml";
-    import {parseDocument} from ${JSON.stringify(new URL("../src/yaml.ts", import.meta.url).href)};
+    import {parseDocument} from ${JSON.stringify(new URL("../src/yaml/index.ts", import.meta.url).href)};
     const schema = native("x").schema;
     const supported = new Set(["set", "omap", "pairs", "merge", "binary", "timestamp"].map(name => "tag:yaml.org,2002:" + name));
     for (const [name, tag] of Object.entries(schema.knownTags)) if (supported.has(name)) {

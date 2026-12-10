@@ -1,7 +1,7 @@
 import type { AnalysisWarning } from "./types.ts";
-import { isMap, isNode, isScalar, isSeq, type Node, type YAMLMap } from "./yaml.ts";
-import { Alias, YAMLSeq } from "./yaml-ast.ts";
-import { indexAliases } from "./yaml-document.ts";
+import { isMap, isNode, isScalar, isSeq, type Node, type YAMLMap } from "./yaml/index.ts";
+import { Alias, YAMLSeq } from "./yaml/ast.ts";
+import { indexAliases } from "./yaml/document.ts";
 import { evaluateCircleCiCondition } from "./rules/shared/circleci-conditions.ts";
 import {
   parseCircleCiSteps,

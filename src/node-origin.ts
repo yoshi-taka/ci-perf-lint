@@ -1,4 +1,4 @@
-import type { LineCounter } from "./yaml.ts";
+import type { LineCounter } from "./yaml/index.ts";
 
 interface NodeOrigin {
   readonly path: string;

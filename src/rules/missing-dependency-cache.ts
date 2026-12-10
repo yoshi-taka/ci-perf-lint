@@ -23,7 +23,7 @@ import {
 import { dependencyCacheJobIsReleaseLike } from "./shared/dependency-cache-release.ts";
 import { collectCommandEntries, type CIDocument } from "./shared/any-step.ts";
 import { detectInstallCommandFromText } from "./shared/tools-text.ts";
-import { isMap } from "../yaml.ts";
+import { isMap } from "../yaml/index.ts";
 import { jobRunsOnAvreaRunner } from "./shared/avrea.ts";
 import {
   collectCircleCiWorkflowInvocations,

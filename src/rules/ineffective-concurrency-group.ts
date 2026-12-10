@@ -1,6 +1,6 @@
 import type { WorkflowDocument } from "../workflow.ts";
 import { getNode } from "../workflow.ts";
-import { isMap, type Node } from "../yaml.ts";
+import { isMap, type Node } from "../yaml/index.ts";
 import type { RuleMeta } from "../types.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { workflowFact } from "./shared/predicate.ts";

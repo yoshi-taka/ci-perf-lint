@@ -1,7 +1,7 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { CircleCiDocument, CircleCiJob } from "../circleci-workflow.ts";
-import { isMap, isNode, isScalar, isSeq, type Node, type YAMLMap } from "../yaml.ts";
+import { isMap, isNode, isScalar, isSeq, type Node, type YAMLMap } from "../yaml/index.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 
 const meta = {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { LineCounter as ReferenceLineCounter } from "yaml";
-import { LineCounter } from "../src/yaml.ts";
+import { LineCounter } from "../src/yaml/index.ts";
 
 describe("fuzz: owned YAML line counter", () => {
   test("sorted starts and arbitrary offsets match the original counter", () => {

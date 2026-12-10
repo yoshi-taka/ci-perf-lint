@@ -1,4 +1,4 @@
-import { mergeEntries, type ConvertedMap } from "./yaml-merge.ts";
+import { mergeEntries, type ConvertedMap } from "./merge.ts";
 
 /** Repository-owned AST surface consumed by CI rules and repository collectors. */
 type Range = [number, number, number];

@@ -1,5 +1,5 @@
-import { Alias, Pair, Scalar, YAMLMap, YAMLSeq, isNode, type ParsedNode } from "./yaml-ast.ts";
-import { indexAliases } from "./yaml-document.ts";
+import { Alias, Pair, Scalar, YAMLMap, YAMLSeq, isNode, type ParsedNode } from "./ast.ts";
+import { indexAliases } from "./document.ts";
 
 const MAX_DEPTH = 256;
 const MAX_EXPANDED_NODES = 200_000;

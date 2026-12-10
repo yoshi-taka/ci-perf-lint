@@ -1,6 +1,6 @@
-import { Alias, Pair, Scalar, YAMLMap, YAMLSeq, isNode, jsonKey, type Node } from "./yaml-ast.ts";
-import { mergeEntries, type ConvertedMap } from "./yaml-merge.ts";
-import { formatComplexKey, type KeyFormatting } from "./yaml-key-stringifier.ts";
+import { Alias, Pair, Scalar, YAMLMap, YAMLSeq, isNode, jsonKey, type Node } from "./ast.ts";
+import { mergeEntries, type ConvertedMap } from "./merge.ts";
+import { formatComplexKey, type KeyFormatting } from "./key-stringifier.ts";
 
 interface AnchorValue {
   value: unknown;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { foldKeyLines } from "../src/yaml-key-folding.ts";
+import { foldKeyLines } from "../src/yaml/key-folding.ts";
 import { foldFlowLines } from "yaml/util";
 
 // Inputs are generated here, not copied from upstream test source. The installed

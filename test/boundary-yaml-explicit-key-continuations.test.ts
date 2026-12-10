@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseDocument as referenceParse } from "yaml";
-import { parseDocument } from "../src/yaml.ts";
+import { parseDocument } from "../src/yaml/index.ts";
 import { captureYamlWarnings } from "./yaml-document-test-helpers.ts";
 
 // Regression matrix for plain-scalar continuation lines: these combinations

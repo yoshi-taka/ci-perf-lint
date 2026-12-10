@@ -1,4 +1,4 @@
-import { isMap, isScalar, parseDocument } from "./yaml.ts";
+import { isMap, isScalar, parseDocument } from "./yaml/index.ts";
 import { lineColumnForIndex } from "./rules/shared/command-patterns.ts";
 
 /** Locate only a direct member of the selected JSON object, not a same-named script/override. */

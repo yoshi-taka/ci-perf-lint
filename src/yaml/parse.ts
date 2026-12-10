@@ -4,9 +4,9 @@
 // comment metadata, and delegates scalar/collection tag resolution to the
 // separately authored resolver modules.
 
-import { resolveScalarTag } from "./yaml-scalar-resolve.ts";
-import { scalarTagTest } from "./yaml-scalar-tags.ts";
-import { resolveCollectionTag, resolveMergeTag } from "./yaml-collection-resolve.ts";
+import { resolveScalarTag } from "./scalar-resolve.ts";
+import { scalarTagTest } from "./scalar-tags.ts";
+import { resolveCollectionTag, resolveMergeTag } from "./collection-resolve.ts";
 
 type Range = [number, number, number];
 

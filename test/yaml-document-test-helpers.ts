@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { parseDocument as referenceParse } from "yaml";
-import { parseDocument } from "../src/yaml.ts";
+import { parseDocument } from "../src/yaml/index.ts";
 
 // A graph projection checks reference identity, not just equal expanded values.
 function graph(value: unknown, seen = new Map<object | symbol, number>()): unknown {

@@ -10,9 +10,9 @@ import {
   isNode,
   isScalar,
   isSeq,
-} from "./yaml.ts";
+} from "./yaml/index.ts";
 import { lazyNodeRecord, lazyOptionalNodeRecord } from "./lazy-node-record.ts";
-import { getPairIndex, getScalarString } from "./yaml-map-index.ts";
+import { getPairIndex, getScalarString } from "./yaml/map-index.ts";
 import { getNodeOrigin } from "./node-origin.ts";
 import type { SourceLocation } from "./types.ts";
 

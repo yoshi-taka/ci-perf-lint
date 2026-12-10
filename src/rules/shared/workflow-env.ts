@@ -1,4 +1,4 @@
-import { isMap } from "../../yaml.ts";
+import { isMap } from "../../yaml/index.ts";
 import {
   getMapValue,
   type WorkflowDocument,

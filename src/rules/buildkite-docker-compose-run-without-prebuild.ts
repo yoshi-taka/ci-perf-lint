@@ -2,7 +2,7 @@ import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { PipelineDocument, PipelineStep } from "../buildkite-workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
-import { parseDocument } from "../yaml.ts";
+import { parseDocument } from "../yaml/index.ts";
 
 const meta = {
   id: "buildkite-docker-compose-run-without-prebuild",

@@ -9,7 +9,7 @@ import {
   type WorkflowJob,
   type WorkflowStep,
 } from "../../workflow.ts";
-import { isMap } from "../../yaml.ts";
+import { isMap } from "../../yaml/index.ts";
 import { shellInvocations } from "./shell-invocations.ts";
 import {
   workflowHasUnmodeledShell,

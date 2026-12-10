@@ -1,9 +1,9 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument } from "../workflow.ts";
-import type { Node } from "../yaml.ts";
+import type { Node } from "../yaml/index.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
-import { isScalar } from "../yaml.ts";
+import { isScalar } from "../yaml/index.ts";
 import { isNamespaceArtifactMigrationJob } from "./shared/namespace-artifact-migration.ts";
 
 const meta = {

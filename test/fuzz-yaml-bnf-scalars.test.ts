@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { parseDocument as referenceParse } from "yaml";
-import { parseDocument } from "../src/yaml.ts";
+import { parseDocument } from "../src/yaml/index.ts";
 
 const options = { numRuns: 100, interruptAfterTimeLimit: 4000, markInterruptAsFailure: true };
 

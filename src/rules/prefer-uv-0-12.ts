@@ -1,4 +1,4 @@
-import type { Node } from "../yaml.ts";
+import type { Node } from "../yaml/index.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { Diagnostic } from "../types.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";

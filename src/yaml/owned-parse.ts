@@ -6,10 +6,10 @@ import {
   YAMLSeq,
   type ParsedDocument,
   type ParsedNode,
-} from "./yaml-ast.ts";
-import { convertDocument } from "./yaml-document.ts";
-import type { KeyFormatting } from "./yaml-key-stringifier.ts";
-import type { ParseDocumentResult, ParseNode } from "./yaml-parse.ts";
+} from "./ast.ts";
+import { convertDocument } from "./document.ts";
+import type { KeyFormatting } from "./key-stringifier.ts";
+import type { ParseDocumentResult, ParseNode } from "./parse.ts";
 
 const yamlPrefix = "tag:yaml.org,2002:";
 

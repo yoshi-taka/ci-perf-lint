@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseDocument } from "../src/yaml.ts";
+import { parseDocument } from "../src/yaml/index.ts";
 
 // Independently minimized/adapted cases from the language's test suite, not a
 // copied parser. IDs link each case back to its original grammar regression.

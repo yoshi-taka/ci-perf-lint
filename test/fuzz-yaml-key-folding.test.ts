@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { foldFlowLines } from "yaml/util";
-import { foldKeyLines } from "../src/yaml-key-folding.ts";
+import { foldKeyLines } from "../src/yaml/key-folding.ts";
 
 test("fuzz: flow/quoted key folding matches native boundaries and escape handling", () => {
   fc.assert(

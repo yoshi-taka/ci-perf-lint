@@ -1,4 +1,4 @@
-import type { Node } from "../yaml.ts";
+import type { Node } from "../yaml/index.ts";
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { CircleCiDocument, CircleCiJob } from "../circleci-workflow.ts";

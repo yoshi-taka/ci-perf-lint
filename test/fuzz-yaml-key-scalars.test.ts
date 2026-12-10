@@ -6,8 +6,8 @@ import {
   isSeq as referenceSeq,
   isScalar as referenceScalar,
 } from "yaml";
-import { parseDocument, isMap, isSeq, isScalar } from "../src/yaml.ts";
-import { formatComplexKey } from "../src/yaml-key-stringifier.ts";
+import { parseDocument, isMap, isSeq, isScalar } from "../src/yaml/index.ts";
+import { formatComplexKey } from "../src/yaml/key-stringifier.ts";
 import { captureYamlWarnings } from "./yaml-document-test-helpers.ts";
 
 const value = fc

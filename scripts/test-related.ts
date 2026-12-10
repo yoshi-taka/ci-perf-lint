@@ -62,7 +62,7 @@ function select(files: string[]): Selection {
       reason = `${file} affects the whole test environment`;
       continue;
     }
-    if (file.startsWith("src/yaml-") || file === "src/yaml.ts") {
+    if (file.startsWith("src/yaml/")) {
       for (const test of allTests()) {
         if (test.includes("yaml")) {
           tests.add(test);
