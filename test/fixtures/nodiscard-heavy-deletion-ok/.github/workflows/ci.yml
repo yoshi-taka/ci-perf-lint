@@ -1,0 +1,39 @@
+name: ci
+
+on: [push]
+
+jobs:
+  configured:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: lockyer-labs/github-actions-hacks/nodiscard@v0.5.0
+      - run: rm -rf node_modules
+      - run: docker system prune -af
+
+  remounted:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo mount -o remount,nodiscard /
+      - run: rm -rf ~/.cache
+
+  small_deletion:
+    runs-on: ubuntu-latest
+    steps:
+      - run: rm -rf /tmp/build-tmp
+
+  disabled_step:
+    runs-on: ubuntu-latest
+    steps:
+      - if: false
+        run: rm -rf node_modules
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - run: rm -rf node_modules
+
+  containerized:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - run: rm -rf node_modules

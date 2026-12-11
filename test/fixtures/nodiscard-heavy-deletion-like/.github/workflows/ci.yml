@@ -1,0 +1,15 @@
+name: ci
+
+on: [push]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jlumbroso/free-disk-space@main
+      - run: |
+          rm -rf node_modules
+          docker system prune -af
+      - run: npm ci
+      - run: npm test

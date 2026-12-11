@@ -342,6 +342,8 @@ export const fixtureNames = {
   nextjs16MinorOk: "nextjs-16-minor-ok",
   nodeModulesCacheWithNpmCiLike: "node-modules-cache-with-npm-ci-like",
   nodeModulesCacheWithNpmCiOk: "node-modules-cache-with-npm-ci-ok",
+  nodiscardHeavyDeletionLike: "nodiscard-heavy-deletion-like",
+  nodiscardHeavyDeletionOk: "nodiscard-heavy-deletion-ok",
   notificationSideEffectOnlyOk: "notification-side-effect-only-ok",
   noxWithoutUvBackendLike: "nox-without-uv-backend-like",
   noxWithoutUvBackendOk: "nox-without-uv-backend-ok",

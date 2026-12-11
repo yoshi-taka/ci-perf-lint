@@ -65,6 +65,7 @@ Current rule registry:
 - `consider-filter-blob-none-for-release-metadata`
 - `consider-msw-3-upgrade`
 - `consider-mypy-2-upgrade`
+- `consider-nodiscard-for-heavy-deletion`
 - `consider-oxlint-warning-rules-off-in-ci`
 - `consider-rust-nightly-parallel-frontend`
 - `consider-slim-over-alpine-for-ci`

@@ -39,6 +39,7 @@ import { collapseMultipleGoBuildsInJobRule } from "./collapse-multiple-go-builds
 import { considerCachingOsPackagesOrUsingACustomImageRule } from "./consider-caching-os-packages-or-using-a-custom-image.ts";
 import { considerDynamodbLocalInMemoryRule } from "./consider-dynamodb-local-in-memory.ts";
 import { considerFilterBlobNoneForReleaseMetadataRule } from "./consider-filter-blob-none-for-release-metadata.ts";
+import { considerNodiscardForHeavyDeletionRule } from "./consider-nodiscard-for-heavy-deletion.ts";
 import { considerRustNightlyParallelFrontendRule } from "./consider-rust-nightly-parallel-frontend.ts";
 import { considerSlimOverAlpineForCiRule } from "./consider-slim-over-alpine-for-ci.ts";
 import { cudaTorchInstallOnCpuRunnerRule } from "./cuda-torch-install-on-cpu-runner.ts";
@@ -244,6 +245,7 @@ export const allRules = [
   considerCachingOsPackagesOrUsingACustomImageRule,
   considerDynamodbLocalInMemoryRule,
   considerFilterBlobNoneForReleaseMetadataRule,
+  considerNodiscardForHeavyDeletionRule,
   considerRustNightlyParallelFrontendRule,
   considerSlimOverAlpineForCiRule,
   cudaTorchInstallOnCpuRunnerRule,
