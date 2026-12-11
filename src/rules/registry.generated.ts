@@ -183,7 +183,6 @@ import { railsDbSchemaLoadOverMigrateRule } from "./rails-db-schema-load-over-mi
 import { redundantInstallForPreinstalledCliRule } from "./redundant-install-for-preinstalled-cli.ts";
 import { redundantManualCacheWithSetupActionRule } from "./redundant-manual-cache-with-setup-action.ts";
 import { redundantNpxOrBootstrapRule } from "./redundant-npx-or-bootstrap.ts";
-import { repeatedAptGetUpdateInSameJobRule } from "./repeated-apt-get-update-in-same-job.ts";
 import { repeatedBootstrapSetupRule } from "./repeated-bootstrap-setup.ts";
 import { repeatedBuildInSameWorkflowRule } from "./repeated-build-in-same-workflow.ts";
 import { repeatedInstallInSameJobRule } from "./repeated-install-in-same-job.ts";
@@ -383,7 +382,6 @@ export const allRules = [
   redundantInstallForPreinstalledCliRule,
   redundantManualCacheWithSetupActionRule,
   redundantNpxOrBootstrapRule,
-  repeatedAptGetUpdateInSameJobRule,
   repeatedBootstrapSetupRule,
   repeatedBuildInSameWorkflowRule,
   repeatedInstallInSameJobRule,

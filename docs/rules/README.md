@@ -328,7 +328,6 @@ Current rule registry:
 - `renovate-aws-sdk-grouping`
 - `renovate-cdk-deps-grouping`
 - `renovate-rebase-when-unconfigured`
-- `repeated-apt-get-update-in-same-job`
 - `repeated-bootstrap-setup`
 - `repeated-build-in-same-workflow`
 - `repeated-install-in-same-job`

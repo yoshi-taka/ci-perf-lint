@@ -12,8 +12,6 @@ export const fixtureNames = {
   antdRootImportLike: "antd-root-import-like",
   apiDeployArmRunnerLike: "api-deploy-arm-runner-like",
   apiDeployArmRunnerOk: "api-deploy-arm-runner-ok",
-  aptUpdateRepeatedLike: "apt-update-repeated-like",
-  aptUpdateRepeatedOk: "apt-update-repeated-ok",
   avoidCDriveOnWindowsRunnerLike: "avoid-c-drive-on-windows-runner-like",
   avoidCDriveOnWindowsRunnerOk: "avoid-c-drive-on-windows-runner-ok",
   avoidDockerImageViaUsesLike: "avoid-docker-image-via-uses-like",

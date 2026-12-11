@@ -201,7 +201,6 @@ export const RULE_REGISTRY = {
   "redundant-install-for-preinstalled-cli": { kind: "workflow" },
   "redundant-manual-cache-with-setup-action": { kind: "workflow" },
   "redundant-npx-or-bootstrap": { kind: "workflow" },
-  "repeated-apt-get-update-in-same-job": { kind: "workflow" },
   "repeated-bootstrap-setup": { kind: "workflow" },
   "repeated-build-in-same-workflow": { kind: "workflow" },
   "repeated-install-in-same-job": { kind: "workflow" },
