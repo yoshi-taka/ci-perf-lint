@@ -1,16 +1,16 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { RepositoryScanContext } from "../src/repository-scan-context.ts";
+import { testTempRoot } from "./temp-root.ts";
 
 // A load is memoized until clearCaches: disk edits stay invisible to later
 // loads, and only a cleared generation observes them.
 propTest(
   "scan-context loads stay memoized across disk edits until clearCaches",
   property(gen.array(gen.int({ min: 0, max: 9 }), { maxLength: 16 }), async (codes) => {
-    const root = await mkdtemp(path.join(tmpdir(), "apl-scan-cache-"));
+    const root = await mkdtemp(path.join(testTempRoot(), "apl-scan-cache-"));
     const manifest = path.join(root, "package.json");
     try {
       let diskVersion = 0;

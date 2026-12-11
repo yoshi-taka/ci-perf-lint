@@ -1786,7 +1786,6 @@ class Parser {
       }
       const effectiveEnd = commentPos === -1 ? lineEnd : commentPos;
       let colon = -1;
-      let depth = 0;
       let quote = "";
       for (let pos = lineStart; pos < effectiveEnd; pos += 1) {
         const ch = this.src[pos];
@@ -1802,14 +1801,6 @@ class Parser {
         }
         if (ch === '"' || ch === "'") {
           quote = ch;
-          continue;
-        }
-        if (ch === "[" || ch === "{") {
-          depth += 1;
-          continue;
-        }
-        if (ch === "]" || ch === "}") {
-          depth -= 1;
           continue;
         }
         if (ch === ":" && (pos + 1 >= this.n || this.isSep(pos + 1))) {
