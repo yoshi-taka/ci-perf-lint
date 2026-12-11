@@ -265,6 +265,88 @@ function parseComposeCommand(words: string[]):
   return { composeFile: file, services: operands.slice(1) };
 }
 
+async function resolveComposeFilePath(
+  context: RepositoryScanContext,
+  repoRoot: string,
+  directory: string,
+  composeFile: string | undefined,
+): Promise<string | undefined> {
+  const candidates = composeFile
+    ? [path.resolve(repoRoot, directory, composeFile)]
+    : [
+        path.resolve(repoRoot, directory, "compose.yaml"),
+        path.resolve(repoRoot, directory, "compose.yml"),
+        path.resolve(repoRoot, directory, "docker-compose.yml"),
+        path.resolve(repoRoot, directory, "docker-compose.yaml"),
+      ];
+  const fallback = candidates[0];
+  if (!fallback) {
+    return undefined;
+  }
+  const existing = (
+    await Promise.allSettled(
+      candidates.map(async (candidate) =>
+        (await context.pathExists(candidate)) ? candidate : undefined,
+      ),
+    )
+  )
+    .filter((result) => result.status === "fulfilled")
+    .map((result) => result.value)
+    .find((candidate): candidate is string => candidate !== undefined);
+  const composeFilePath = existing ?? fallback;
+  return (await context.pathExists(composeFilePath)) ? composeFilePath : undefined;
+}
+
+function composeServiceTargets(
+  composeFilePath: string,
+  servicesRecord: Record<string, unknown>,
+  serviceNames: readonly string[],
+  workflowPath: string,
+  jobId: string,
+): DockerBuildTarget[] {
+  const targets: DockerBuildTarget[] = [];
+  const composeDir = path.dirname(composeFilePath);
+
+  for (const serviceName of serviceNames) {
+    const serviceRecord = asRecord(servicesRecord[serviceName]);
+    const buildValue = serviceRecord?.build;
+    let contextValue: string | undefined;
+    let dockerfileValue: string | undefined;
+    let targetStage: string | undefined;
+
+    if (typeof buildValue === "string") {
+      contextValue = normalizeContextValue(buildValue);
+    } else {
+      const buildRecord = asRecord(buildValue);
+      targetStage = typeof buildRecord?.target === "string" ? buildRecord.target : undefined;
+      contextValue = normalizeContextValue(
+        typeof buildRecord?.context === "string" ? buildRecord.context : undefined,
+      );
+      dockerfileValue = normalizeDockerfileValue(
+        typeof buildRecord?.dockerfile === "string" ? buildRecord.dockerfile : undefined,
+      );
+    }
+
+    if (!contextValue) {
+      continue;
+    }
+
+    const contextPath = path.resolve(composeDir, contextValue);
+    const dockerfilePath = dockerfileValue
+      ? path.resolve(composeDir, dockerfileValue)
+      : path.join(contextPath, "Dockerfile");
+    targets.push({
+      workflow: workflowPath,
+      jobId,
+      contextPath,
+      dockerfilePath,
+      targetStage,
+    });
+  }
+
+  return targets;
+}
+
 async function resolveComposeTargets(
   context: RepositoryScanContext,
   repoRoot: string,
@@ -284,31 +366,13 @@ async function resolveComposeTargets(
           continue;
         }
 
-        const composeFileCandidates = composeCommand.composeFile
-          ? [path.resolve(repoRoot, directory, composeCommand.composeFile)]
-          : [
-              path.resolve(repoRoot, directory, "compose.yaml"),
-              path.resolve(repoRoot, directory, "compose.yml"),
-              path.resolve(repoRoot, directory, "docker-compose.yml"),
-              path.resolve(repoRoot, directory, "docker-compose.yaml"),
-            ];
-        const fallbackComposeFilePath = composeFileCandidates[0];
-        if (!fallbackComposeFilePath) {
-          continue;
-        }
-        const resolvedComposeFilePath = (
-          await Promise.allSettled(
-            composeFileCandidates.map(async (candidate) =>
-              (await context.pathExists(candidate)) ? candidate : undefined,
-            ),
-          )
-        )
-          .filter((result) => result.status === "fulfilled")
-          .map((result) => result.value)
-          .find((candidate): candidate is string => candidate !== undefined);
-        const composeFilePath = resolvedComposeFilePath ?? fallbackComposeFilePath;
-
-        if (!(await context.pathExists(composeFilePath))) {
+        const composeFilePath = await resolveComposeFilePath(
+          context,
+          repoRoot,
+          directory,
+          composeCommand.composeFile,
+        );
+        if (!composeFilePath) {
           continue;
         }
 
@@ -322,43 +386,15 @@ async function resolveComposeTargets(
             ? composeCommand.services.filter((name) => name in servicesRecord)
             : Object.keys(servicesRecord);
 
-        for (const serviceName of serviceNames) {
-          const serviceRecord = asRecord(servicesRecord[serviceName]);
-          const buildValue = serviceRecord?.build;
-          let contextValue: string | undefined;
-          let dockerfileValue: string | undefined;
-          let targetStage: string | undefined;
-
-          if (typeof buildValue === "string") {
-            contextValue = normalizeContextValue(buildValue);
-          } else {
-            const buildRecord = asRecord(buildValue);
-            targetStage = typeof buildRecord?.target === "string" ? buildRecord.target : undefined;
-            contextValue = normalizeContextValue(
-              typeof buildRecord?.context === "string" ? buildRecord.context : undefined,
-            );
-            dockerfileValue = normalizeDockerfileValue(
-              typeof buildRecord?.dockerfile === "string" ? buildRecord.dockerfile : undefined,
-            );
-          }
-
-          if (!contextValue) {
-            continue;
-          }
-
-          const composeDir = path.dirname(composeFilePath);
-          const contextPath = path.resolve(composeDir, contextValue);
-          const dockerfilePath = dockerfileValue
-            ? path.resolve(composeDir, dockerfileValue)
-            : path.join(contextPath, "Dockerfile");
-          targets.push({
-            workflow: workflow.relativePath,
-            jobId: job.id,
-            contextPath,
-            dockerfilePath,
-            targetStage,
-          });
-        }
+        targets.push(
+          ...composeServiceTargets(
+            composeFilePath,
+            servicesRecord,
+            serviceNames,
+            workflow.relativePath,
+            job.id,
+          ),
+        );
       }
     }
   }
@@ -442,20 +478,20 @@ async function discoverDockerfiles(
   return candidates.slice(0, 20);
 }
 
-async function collectCircleCiFallbackTargets(
+type CircleCiDocument = Extract<AnyWorkflowDocument, { kind: "circleci" }>;
+
+interface CircleCiTargetScan {
+  explicitTargets: DockerBuildTarget[];
+  seenDockerfiles: Set<string>;
+  hasOpaqueSignal: boolean;
+  hasSetupRemoteDocker: boolean;
+}
+
+async function collectExplicitCircleCiTargets(
   context: RepositoryScanContext,
   repoRoot: string,
-  documents: readonly AnyWorkflowDocument[],
-  warnings?: AnalysisWarning[],
-): Promise<DockerBuildTarget[]> {
-  const circleciDocuments = documents.filter(
-    (document): document is Extract<AnyWorkflowDocument, { kind: "circleci" }> =>
-      document.kind === "circleci",
-  );
-  if (circleciDocuments.length === 0) {
-    return [];
-  }
-
+  circleciDocuments: readonly CircleCiDocument[],
+): Promise<CircleCiTargetScan> {
   const explicitTargets: DockerBuildTarget[] = [];
   const seenDockerfiles = new Set<string>();
   let hasOpaqueSignal = false;
@@ -500,19 +536,18 @@ async function collectCircleCiFallbackTargets(
     }
   }
 
-  if (explicitTargets.length > 0) {
-    return explicitTargets;
-  }
-  if (!hasSetupRemoteDocker && !hasOpaqueSignal) {
-    return [];
-  }
+  return { explicitTargets, seenDockerfiles, hasOpaqueSignal, hasSetupRemoteDocker };
+}
 
+async function collectInferredCircleCiTargets(
+  context: RepositoryScanContext,
+  repoRoot: string,
+  workflowPath: string,
+  seenDockerfiles: Set<string>,
+  warnings?: AnalysisWarning[],
+): Promise<DockerBuildTarget[]> {
   const targets: DockerBuildTarget[] = [];
-  for (const relativePath of await discoverDockerfiles(
-    context,
-    circleciDocuments[0]!.relativePath,
-    warnings,
-  )) {
+  for (const relativePath of await discoverDockerfiles(context, workflowPath, warnings)) {
     const dockerfilePath = path.resolve(repoRoot, relativePath);
     if (seenDockerfiles.has(dockerfilePath)) {
       continue;
@@ -520,7 +555,7 @@ async function collectCircleCiFallbackTargets(
     seenDockerfiles.add(dockerfilePath);
     const rootDockerfile = isRepositoryRootDockerfile(repoRoot, dockerfilePath);
     targets.push({
-      workflow: circleciDocuments[0]!.relativePath,
+      workflow: workflowPath,
       jobId: "(inferred from Dockerfile)",
       contextPath: rootDockerfile ? repoRoot : path.dirname(dockerfilePath),
       dockerfilePath,
@@ -528,11 +563,43 @@ async function collectCircleCiFallbackTargets(
       buildContextInferred: !rootDockerfile,
     });
   }
+  return targets;
+}
 
-  if (hasOpaqueSignal && targets.length === 0) {
+async function collectCircleCiFallbackTargets(
+  context: RepositoryScanContext,
+  repoRoot: string,
+  documents: readonly AnyWorkflowDocument[],
+  warnings?: AnalysisWarning[],
+): Promise<DockerBuildTarget[]> {
+  const circleciDocuments = documents.filter(
+    (document): document is CircleCiDocument => document.kind === "circleci",
+  );
+  if (circleciDocuments.length === 0) {
+    return [];
+  }
+
+  const scan = await collectExplicitCircleCiTargets(context, repoRoot, circleciDocuments);
+  if (scan.explicitTargets.length > 0) {
+    return scan.explicitTargets;
+  }
+  if (!scan.hasSetupRemoteDocker && !scan.hasOpaqueSignal) {
+    return [];
+  }
+
+  const workflowPath = circleciDocuments[0]!.relativePath;
+  const targets = await collectInferredCircleCiTargets(
+    context,
+    repoRoot,
+    workflowPath,
+    scan.seenDockerfiles,
+    warnings,
+  );
+
+  if (scan.hasOpaqueSignal && targets.length === 0) {
     warnings?.push({
       kind: "scan-warning",
-      source: circleciDocuments[0]!.relativePath,
+      source: workflowPath,
       message:
         "CircleCI orb commands were not visible and no Dockerfile could be used as fallback Docker build evidence.",
     });
