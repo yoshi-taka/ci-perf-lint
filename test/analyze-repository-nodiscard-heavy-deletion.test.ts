@@ -17,12 +17,12 @@ describe("consider-nodiscard-for-heavy-deletion", () => {
     );
 
     expect(findings).toHaveLength(1);
-    expect(findings[0]?.severity).toBe("suggestion");
+    expect(findings[0]?.severity).toBe("warning");
     expect(findings[0]?.message).toContain('Job "build"');
     expect(findings[0]?.message).toContain("steps #2, #3");
   });
 
-  test("keeps suggestion findings out of strict mode", async () => {
+  test("reports the warning in strict mode too", async () => {
     const report = await getWorkflowFocusedFixtureReport(
       fixtures.nodiscardHeavyDeletionLike,
       options("strict"),
@@ -30,7 +30,7 @@ describe("consider-nodiscard-for-heavy-deletion", () => {
 
     expect(
       report.findings.some((finding) => finding.ruleId === "consider-nodiscard-for-heavy-deletion"),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   test("stays quiet when nodiscard is configured or the deletion is small", async () => {

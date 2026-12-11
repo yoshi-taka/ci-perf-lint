@@ -12,7 +12,7 @@ import {
 
 const meta = {
   id: "consider-nodiscard-for-heavy-deletion",
-  severity: "suggestion",
+  severity: "warning",
   confidence: "medium",
   docsPath: "docs/rules/consider-nodiscard-for-heavy-deletion.md",
 } satisfies RuleMeta;
