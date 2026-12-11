@@ -1,0 +1,31 @@
+name: ci
+
+on: [push]
+
+jobs:
+  source_change:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get update
+      - run: sudo add-apt-repository ppa:git-core/ppa
+      - run: sudo apt-get update
+
+  conditional:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get update
+      - if: steps.install.outcome == 'failure'
+        run: sudo apt-get update
+
+  single:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get update
+      - run: sudo apt-get install -y jq
+
+  disabled:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo apt-get update
+      - if: false
+        run: sudo apt-get update
