@@ -69,8 +69,8 @@ const runnerProviderEntries: readonly RunnerProviderEntry[] = [
     id: "boat",
     name: "boat",
     kind: "runner-provider",
-    matchers: [{ kind: "exact", value: "boat" }],
-    docs: [runnersBench],
+    matchers: [{ kind: "pattern", value: /^boat(?:-(?:small|large|xlarge))?(?:\/debug)?$/ }],
+    docs: ["https://docs.boat.dev/"],
   },
   {
     id: "buildkite",

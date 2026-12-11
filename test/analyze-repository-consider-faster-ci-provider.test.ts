@@ -92,6 +92,10 @@ test.each([
   "buildkite-linux-amd64-4x16",
   "bitrise-runner-linux-x64",
   "boat",
+  "boat-small",
+  "boat-large",
+  "boat-xlarge",
+  "boat-large/debug",
 ])("excludes identified external provider runner %p", async (runsOn) => {
   expect(await scan(filesFor(runsOn))).toHaveLength(0);
 });
@@ -151,6 +155,7 @@ test.each([
   "my-blacksmith-runner",
   "not-codebuild-runner",
   "boat-runner",
+  "boat-xxl",
   "jogger-runner",
   "warp-drive-runner",
 ])("does not misidentify custom runner %s as a provider", async (runsOn) => {
@@ -349,6 +354,7 @@ const officialRunnerLabels: [label: string, providerId: string][] = [
   ["bitrise-runner-linux-x64", "bitrise"],
   ["blacksmith-4vcpu-ubuntu-2404", "blacksmith"],
   ["boat", "boat"],
+  ["boat-xlarge", "boat"],
   ["buildkite-linux-amd64-4x16", "buildkite"],
   ["celesto-large", "celesto"],
   ["checklane-4vcpu-ubuntu-2404", "checklane"],
