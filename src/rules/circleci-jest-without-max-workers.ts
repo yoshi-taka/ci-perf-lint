@@ -98,7 +98,6 @@ async function collectWorkerEvidence(
   context: RuleContext,
   command: string,
   directory: string,
-  repoRoot: string,
 ): Promise<WorkerEvidence> {
   let absolute = WORKER_FLAG.test(command);
   let percentage = PERCENT_WORKER.test(command);
@@ -158,7 +157,6 @@ async function collectWorkerEvidence(
     }
   }
 
-  void repoRoot;
   return { absolute, percentage, dynamicConfig };
 }
 
@@ -249,7 +247,7 @@ export const circleciJestWithoutMaxWorkersRule = {
         if (!DIRECT_JEST.test(step.command) && !indirect) {
           continue;
         }
-        const evidence = await collectWorkerEvidence(context, step.command, workDir, ".");
+        const evidence = await collectWorkerEvidence(context, step.command, workDir);
         if (evidence.absolute) {
           continue;
         }

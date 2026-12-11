@@ -418,7 +418,7 @@ export function generateMutants(file: string, source: string): GenerateResult {
         break;
       }
       case "CallExpression": {
-        mutateCall(node, parent);
+        mutateCall(node);
         break;
       }
       case "ExpressionStatement": {
@@ -429,7 +429,7 @@ export function generateMutants(file: string, source: string): GenerateResult {
         break;
       }
       case "NewExpression": {
-        mutateArrayCall(node, parent);
+        mutateArrayCall(node);
         break;
       }
       case "IfStatement": {
@@ -538,7 +538,7 @@ export function generateMutants(file: string, source: string): GenerateResult {
     addWholeNode(node, "ConditionalExpression", "false");
   }
 
-  function mutateCall(node: Node, parent: Node | null): void {
+  function mutateCall(node: Node): void {
     const callee = node.callee as Node;
     if (node.optional === true) {
       const start = callee.end;
@@ -566,13 +566,11 @@ export function generateMutants(file: string, source: string): GenerateResult {
       }
     }
     if (callee.type === "Identifier" && callee.name === "Array") {
-      mutateArrayCall(node, parent);
+      mutateArrayCall(node);
     }
-    void parent;
   }
 
-  function mutateArrayCall(node: Node, parent: Node | null): void {
-    void parent;
+  function mutateArrayCall(node: Node): void {
     const callee = node.callee as Node;
     if (callee.type !== "Identifier" || callee.name !== "Array") {
       return;

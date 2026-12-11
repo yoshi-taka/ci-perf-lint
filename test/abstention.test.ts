@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, expectTypeOf, test } from "bun:test";
 import type {
   AbstentionReason,
   MeasureCompletenessTracker,
@@ -111,9 +111,8 @@ describe("RuleAbstention type and abstain flow", () => {
       "recursion-depth-exceeded",
     ] as const;
     // Verify all are valid AbstentionReason values
-    for (const r of reasons) {
-      const _: AbstentionReason = r;
-      void _;
+    for (const reason of reasons) {
+      expectTypeOf(reason).toMatchTypeOf<AbstentionReason>();
     }
   });
 });
