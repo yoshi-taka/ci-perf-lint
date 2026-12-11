@@ -357,7 +357,6 @@ Current rule registry:
 - `ungated-pr-docker-gha-export`
 - `unnecessary-app-install-for-lint-job`
 - `unnecessary-checkout-when-only-using-artifacts`
-- `unnecessary-docker-prune-at-job-end`
 - `unnecessary-npm-global-upgrade-before-npm-install`
 - `wasteful-npm-global-install`
 - `wasteful-package-install-in-container`

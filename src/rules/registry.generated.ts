@@ -201,7 +201,6 @@ import { ungatedPrCacheSaveRule } from "./ungated-pr-cache-save.ts";
 import { ungatedPrDockerGhaExportRule } from "./ungated-pr-docker-gha-export.ts";
 import { unnecessaryAppInstallForLintJobRule } from "./unnecessary-app-install-for-lint-job.ts";
 import { unnecessaryCheckoutWhenOnlyUsingArtifactsRule } from "./unnecessary-checkout-when-only-using-artifacts.ts";
-import { unnecessaryDockerPruneAtJobEndRule } from "./unnecessary-docker-prune-at-job-end.ts";
 import { unnecessaryNpmGlobalUpgradeBeforeNpmInstallRule } from "./unnecessary-npm-global-upgrade-before-npm-install.ts";
 import { wastefulNpmGlobalInstallRule } from "./wasteful-npm-global-install.ts";
 import { wastefulPackageInstallInContainerRule } from "./wasteful-package-install-in-container.ts";
@@ -402,7 +401,6 @@ export const allRules = [
   ungatedPrDockerGhaExportRule,
   unnecessaryAppInstallForLintJobRule,
   unnecessaryCheckoutWhenOnlyUsingArtifactsRule,
-  unnecessaryDockerPruneAtJobEndRule,
   unnecessaryNpmGlobalUpgradeBeforeNpmInstallRule,
   wastefulNpmGlobalInstallRule,
   wastefulPackageInstallInContainerRule,

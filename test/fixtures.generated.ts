@@ -229,8 +229,6 @@ export const fixtureNames = {
   dockerNpmInstallSugarLike: "docker-npm-install-sugar-like",
   dockerPnpmFrozenOk: "docker-pnpm-frozen-ok",
   dockerPnpmUnfrozenLike: "docker-pnpm-unfrozen-like",
-  dockerPruneAtEndLike: "docker-prune-at-end-like",
-  dockerPruneAtEndOk: "docker-prune-at-end-ok",
   dockerRubyCacheOk: "docker-ruby-cache-ok",
   dockerRubyUncachedLike: "docker-ruby-uncached-like",
   dockerRuntimeBuildEnvironmentLike: "docker-runtime-build-environment-like",
