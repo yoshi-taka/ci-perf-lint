@@ -1,0 +1,43 @@
+name: macos spotlight ok
+
+on:
+  pull_request:
+
+jobs:
+  mdutil_all:
+    runs-on: macos-15
+    steps:
+      - run: sudo mdutil -a -i off
+      - run: xcodebuild -scheme App build
+
+  mdutil_erase:
+    runs-on: macos-15
+    steps:
+      - run: sudo mdutil -X /
+      - run: xcodebuild -scheme App build
+
+  launchctl_bootout:
+    runs-on: macos-15
+    steps:
+      - run: sudo launchctl bootout system/com.apple.metadata.mds
+      - run: xcodebuild -scheme App build
+
+  mdfind:
+    runs-on: macos-15
+    steps:
+      - run: mdfind "kMDItemCFBundleIdentifier == 'com.apple.dt.Xcode'"
+      - run: xcodebuild -scheme App build
+
+  xcversion:
+    runs-on: macos-15
+    steps:
+      - run: xcversion install 15.4
+      - run: xcodebuild -scheme App build
+
+  self_hosted:
+    runs-on: [self-hosted, macOS]
+    steps:
+      - run: xcodebuild -scheme App build
+
+  reusable:
+    uses: ./.github/workflows/reusable.yml

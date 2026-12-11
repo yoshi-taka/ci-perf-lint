@@ -287,6 +287,8 @@ export const fixtureNames = {
   lucideDynamicIconLike: "lucide-dynamic-icon-like",
   macosBrewUpdateLike: "macos-brew-update-like",
   macosBrewUpdateOk: "macos-brew-update-ok",
+  macosSpotlightIndexingLike: "macos-spotlight-indexing-like",
+  macosSpotlightIndexingOk: "macos-spotlight-indexing-ok",
   macosXcodeInstallLike: "macos-xcode-install-like",
   macosXcodeInstallOk: "macos-xcode-install-ok",
   manualHeavyLike: "manual-heavy-like",

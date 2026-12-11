@@ -61,6 +61,7 @@ export const RULE_REGISTRY = {
   "depot-build-gha-cache-export": { kind: "workflow" },
   "depot-xcode-deriveddata-restore": { kind: "workflow" },
   "depot-xcode-xcconfig-override": { kind: "workflow" },
+  "disable-spotlight-indexing-on-hosted-macos": { kind: "workflow" },
   "docker-bake-file-unused-in-ci": { kind: "workflow" },
   "docker-build-cache-disabled-in-ci": { kind: "workflow" },
   "docker-build-load-true-unnecessary": { kind: "workflow" },

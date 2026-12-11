@@ -49,6 +49,7 @@ import { deepCheckoutWithoutNeedRule } from "./deep-checkout-without-need.ts";
 import { depotBuildGhaCacheExportRule } from "./depot-build-gha-cache-export.ts";
 import { depotXcodeDeriveddataRestoreRule } from "./depot-xcode-deriveddata-restore.ts";
 import { depotXcodeXcconfigOverrideRule } from "./depot-xcode-xcconfig-override.ts";
+import { disableSpotlightIndexingOnHostedMacosRule } from "./disable-spotlight-indexing-on-hosted-macos.ts";
 import { dockerBakeFileUnusedInCiRule } from "./docker-bake-file-unused-in-ci.ts";
 import { dockerBuildCacheDisabledInCiRule } from "./docker-build-cache-disabled-in-ci.ts";
 import { dockerBuildLoadTrueUnnecessaryRule } from "./docker-build-load-true-unnecessary.ts";
@@ -255,6 +256,7 @@ export const allRules = [
   depotBuildGhaCacheExportRule,
   depotXcodeDeriveddataRestoreRule,
   depotXcodeXcconfigOverrideRule,
+  disableSpotlightIndexingOnHostedMacosRule,
   dockerBakeFileUnusedInCiRule,
   dockerBuildCacheDisabledInCiRule,
   dockerBuildLoadTrueUnnecessaryRule,

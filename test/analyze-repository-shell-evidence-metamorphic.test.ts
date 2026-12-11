@@ -574,6 +574,19 @@ const scenarios: ShellEvidenceScenario[] = [
     executableSubstitution: true,
   },
   {
+    name: "Spotlight mitigation on macOS needs executable work, not printed examples",
+    command: "xcodebuild -scheme App build",
+    build: (run) => files(workflow([{ run }], { "runs-on": "macos-15" })),
+    expectations: [
+      {
+        id: "disable-spotlight-indexing-on-hosted-macos",
+        severity: "warning",
+        count: 1,
+        literalCount: 0,
+      },
+    ],
+  },
+  {
     name: "Avrea duplicate deploy is execution, not printed command text",
     command: "npm publish",
     workflowOnly: false,

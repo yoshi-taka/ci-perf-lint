@@ -80,6 +80,7 @@ Current rule registry:
 - `depot-xcode-xcconfig-override`
 - `detected-large-barrel-file`
 - `detected-large-files`
+- `disable-spotlight-indexing-on-hosted-macos`
 - `docker-bake-file-unused-in-ci`
 - `docker-build-cache-disabled-in-ci`
 - `docker-build-load-true-unnecessary`

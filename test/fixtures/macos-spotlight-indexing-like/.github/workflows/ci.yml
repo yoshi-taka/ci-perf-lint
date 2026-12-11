@@ -1,0 +1,41 @@
+name: macos spotlight like
+
+on:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: xcodebuild -scheme App build
+
+  printed_mitigation:
+    runs-on: macos-15
+    steps:
+      - run: echo "sudo mdutil -a -i off"
+      - run: xcodebuild -scheme App build
+
+  disabled_mitigation:
+    runs-on: macos-15
+    steps:
+      - if: false
+        run: sudo mdutil -a -i off
+      - run: xcodebuild -scheme App build
+
+  ubuntu_build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: xcodebuild -scheme App build
+
+  macos_container:
+    runs-on: macos-15
+    container:
+      image: alpine:3.21
+    steps:
+      - run: xcodebuild -scheme App build
+
+  no_executable_work:
+    runs-on: macos-15
+    steps:
+      - run: echo "nothing to do"
