@@ -72,7 +72,23 @@ function positionAt(content: string, index: number): { line: number; column: num
 
 type RgResult = { kind: "files"; files: string[] } | { kind: "error" };
 
+/** Grep engines tried in order: ripgrep, then the bgrep drop-in. */
+const GREP_BINARIES: readonly string[] = ["rg", "bgrep"];
+
 async function findBucketDeploymentFiles(repoRoot: string): Promise<RgResult> {
+  for (const binary of GREP_BINARIES) {
+    const result = await findBucketDeploymentFilesWith(binary, repoRoot);
+    if (result !== "missing") {
+      return result;
+    }
+  }
+  return { kind: "error" };
+}
+
+async function findBucketDeploymentFilesWith(
+  binary: string,
+  repoRoot: string,
+): Promise<RgResult | "missing"> {
   const args = [
     "-l",
     "--hidden",
@@ -99,7 +115,7 @@ async function findBucketDeploymentFiles(repoRoot: string): Promise<RgResult> {
   ];
   try {
     if (hasBun) {
-      const proc = Bun.spawn(["rg", ...args], { stdio: ["ignore", "pipe", "pipe"] });
+      const proc = Bun.spawn([binary, ...args], { stdio: ["ignore", "pipe", "pipe"] });
       const [exitCode, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
       if (exitCode === 0) {
         return { kind: "files", files: stdout.trim().split("\n").filter(Boolean) };
@@ -111,12 +127,15 @@ async function findBucketDeploymentFiles(repoRoot: string): Promise<RgResult> {
     const exitPromise = new Promise<number>((resolve) => {
       resolveExit = resolve;
     });
-    const proc = spawn("rg", args, { stdio: ["ignore", "pipe", "pipe"] });
-    proc.on("error", () => resolveExit!(1));
+    const proc = spawn(binary, args, { stdio: ["ignore", "pipe", "pipe"] });
+    proc.on("error", () => resolveExit!(-1));
     proc.on("close", resolveExit!);
     const chunks: Buffer[] = [];
     proc.stdout.on("data", (c: Buffer) => chunks.push(c));
     const exitCode = await exitPromise;
+    if (exitCode === -1) {
+      return "missing";
+    }
     if (exitCode === 0) {
       return {
         kind: "files",
@@ -124,7 +143,8 @@ async function findBucketDeploymentFiles(repoRoot: string): Promise<RgResult> {
       };
     }
   } catch {
-    // rg not available
+    // grep binary not available
+    return "missing";
   }
   return { kind: "error" };
 }

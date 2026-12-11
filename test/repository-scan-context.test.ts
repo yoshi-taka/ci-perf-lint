@@ -13,8 +13,8 @@ async function git(repoRoot: string, ...args: string[]): Promise<void> {
   }
 }
 
-function hasRipgrep(): boolean {
-  return Bun.spawnSync(["which", "rg"]).exitCode === 0;
+function hasGrepBinary(): boolean {
+  return ["rg", "bgrep"].some((binary) => Bun.spawnSync(["which", binary]).exitCode === 0);
 }
 
 afterEach(async () => {
@@ -242,7 +242,7 @@ describe("RepositoryScanContext", () => {
   });
 
   test("estimatedFileCount excludes ignored directories such as .git", async () => {
-    if (!hasRipgrep()) {
+    if (!hasGrepBinary()) {
       return;
     }
     const repoRoot = await tempDirs.create("actions-perf-context-count-git-internals-");
@@ -281,7 +281,7 @@ describe("RepositoryScanContext", () => {
 
       // The rg spawn answers the count directly; the `which rg` probe is gone.
       expect(ranWhichProbe).toBe(false);
-      if (hasRipgrep()) {
+      if (hasGrepBinary()) {
         expect(count).toBe(2);
         expect(ranGitLsFiles).toBe(false);
       } else {
@@ -293,7 +293,7 @@ describe("RepositoryScanContext", () => {
     }
   });
 
-  test("estimatedFileCount falls back to git ls-files when rg is unavailable", async () => {
+  test("estimatedFileCount falls back to git ls-files when no grep binary is available", async () => {
     const repoRoot = await tempDirs.create("actions-perf-context-count-fallback-");
     await writeFile(path.join(repoRoot, "a.txt"), "a\n");
     await writeFile(path.join(repoRoot, "b.txt"), "b\n");
@@ -305,9 +305,9 @@ describe("RepositoryScanContext", () => {
     const originalBunSpawn = Bun.spawn;
     Bun.spawn = ((cmd: string[], options: Parameters<typeof Bun.spawn>[1]) => {
       spawns.push(cmd.join(" "));
-      // Simulate Bun's ENOENT behavior when rg is missing.
-      if (cmd[0] === "rg") {
-        throw new Error('Executable not found in $PATH: "rg"');
+      // Simulate Bun's ENOENT behavior when neither grep engine is installed.
+      if (cmd[0] === "rg" || cmd[0] === "bgrep") {
+        throw new Error(`Executable not found in $PATH: "${cmd[0]}"`);
       }
       return originalBunSpawn(cmd, options);
     }) as typeof Bun.spawn;
@@ -318,6 +318,7 @@ describe("RepositoryScanContext", () => {
       // invisible to the fallback, which is why the warmed rg index is preferred.
       expect(count).toBe(1);
       expect(spawns.some((cmd) => cmd.startsWith("rg --files"))).toBe(true);
+      expect(spawns.some((cmd) => cmd.startsWith("bgrep --files"))).toBe(true);
       expect(spawns.some((cmd) => cmd.includes("ls-files"))).toBe(true);
     } finally {
       Bun.spawn = originalBunSpawn;

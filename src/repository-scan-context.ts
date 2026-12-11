@@ -29,6 +29,9 @@ interface WalkFilesOptions {
 const WALK_DIRECTORY_LIMIT = 50;
 const WALK_FILE_LIMIT = 500;
 
+/** Grep engines tried in order: ripgrep, then the bgrep drop-in. */
+const GREP_BINARIES: readonly string[] = ["rg", "bgrep"];
+
 const DEFAULT_IGNORED_DIRECTORIES = new Set([
   ".git",
   "node_modules",
@@ -544,21 +547,30 @@ export class RepositoryScanContext {
   }
 
   async #loadFileList(): Promise<string[] | null> {
-    const files = (await this.#walkFileList()) ?? (await this.#listFilesWithRg());
+    const files = (await this.#walkFileList()) ?? (await this.#listFilesWithGrep());
     return files === null ? null : files.sort();
   }
 
-  async #listFilesWithRg(): Promise<string[] | null> {
+  async #listFilesWithGrep(): Promise<string[] | null> {
+    for (const binary of GREP_BINARIES) {
+      const files = await this.#listFilesWithBinary(binary);
+      if (files !== "missing") {
+        return files;
+      }
+    }
+    return null;
+  }
+
+  async #listFilesWithBinary(binary: string): Promise<string[] | null | "missing"> {
     try {
       const repoRoot = this.repoRoot;
       const relativePath = createRgRelativePath(repoRoot);
 
-      // Spawn rg directly: Bun.spawn throws (and node:child_process emits an
-      // "error" event) when the binary is missing, which the catch below and
-      // the "error" handler turn into null. That skips the former `which rg`
-      // probe — one fewer process per run — with identical fallback behavior.
+      // Spawn the grep binary directly: Bun.spawn throws (and node:child_process
+      // emits an "error" event) when the binary is missing, which the catch below
+      // and the "error" handler report as "missing" so the next candidate runs.
       if (hasBun) {
-        const proc = Bun.spawn(["rg", "--files", "--hidden", repoRoot], {
+        const proc = Bun.spawn([binary, "--files", "--hidden", repoRoot], {
           stdio: ["ignore", "pipe", "pipe"],
         });
         const [exitCode, stdout] = await Promise.all([
@@ -576,10 +588,10 @@ export class RepositoryScanContext {
       const exitPromise = new Promise<number>((resolve) => {
         resolveExit = resolve;
       });
-      const proc = spawn("rg", ["--files", "--hidden", repoRoot], {
+      const proc = spawn(binary, ["--files", "--hidden", repoRoot], {
         stdio: ["ignore", "pipe", "pipe"],
       });
-      proc.on("error", () => resolveExit!(1));
+      proc.on("error", () => resolveExit!(-1));
       proc.on("close", resolveExit!);
 
       for await (const chunk of proc.stdout) {
@@ -587,12 +599,15 @@ export class RepositoryScanContext {
       }
 
       const exitCode = await exitPromise;
+      if (exitCode === -1) {
+        return "missing";
+      }
       if (exitCode !== 0) {
         return null;
       }
       return lines.join("").split("\n").filter(Boolean).map(relativePath);
     } catch {
-      return null;
+      return "missing";
     }
   }
 

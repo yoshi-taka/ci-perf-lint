@@ -13,20 +13,15 @@ afterEach(async () => {
 async function isolatedContext(rgPath: string | null, useBun: boolean) {
   const filename = fileURLToPath(new URL("../src/repository-scan-context.ts", import.meta.url));
   const source = await Bun.file(filename).text();
-  // rg spawns directly after the which-probe removal, so inject the fake binary
-  // at both call sites. A null rgPath injects a nonexistent path: Bun.spawn
-  // throws and the node branch emits an "error" event, exercising the ENOENT
-  // fallback instead of the former probe-absence short circuit.
+  // The engine list is the single seam: inject one fake binary so this test
+  // controls both the Bun and node spawn branches. A null rgPath injects a
+  // nonexistent path: Bun.spawn throws and the node branch emits an "error"
+  // event, exercising the ENOENT fallback instead of a probe-absence shortcut.
   const injected = rgPath ?? path.join(path.sep, "apl-definitely-missing", "rg");
-  const changed = source
-    .replace(
-      'Bun.spawn(["rg", "--files", "--hidden", repoRoot]',
-      `Bun.spawn([${JSON.stringify(injected)}, "--files", "--hidden", repoRoot]`,
-    )
-    .replace(
-      'spawn("rg", ["--files", "--hidden", repoRoot]',
-      `spawn(${JSON.stringify(injected)}, ["--files", "--hidden", repoRoot]`,
-    );
+  const changed = source.replace(
+    'const GREP_BINARIES: readonly string[] = ["rg", "bgrep"];',
+    `const GREP_BINARIES: readonly string[] = [${JSON.stringify(injected)}];`,
+  );
   expect(changed).not.toBe(source);
   const build = await Bun.build({
     entrypoints: [filename],
