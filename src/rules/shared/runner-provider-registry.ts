@@ -50,6 +50,13 @@ const runnerProviderEntries: readonly RunnerProviderEntry[] = [
     docs: ["https://docs.aws.amazon.com/codebuild/latest/userguide/action-runner.html"],
   },
   {
+    id: "beam",
+    name: "Beam",
+    kind: "runner-provider",
+    matchers: [{ kind: "prefix", value: "beam-" }],
+    docs: [runnersBench],
+  },
+  {
     id: "bitrise",
     name: "Bitrise",
     kind: "runner-provider",
