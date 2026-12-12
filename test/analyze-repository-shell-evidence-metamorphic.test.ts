@@ -133,6 +133,20 @@ const scenarios: ShellEvidenceScenario[] = [
     ],
   },
   {
+    name: "Tuist test preference requires executable xcodebuild test, not printed examples",
+    command: "xcodebuild test -scheme App",
+    build: (run) =>
+      files(workflow([{ run: "tuist generate --no-open" }, { run }], { "runs-on": "macos-15" })),
+    expectations: [
+      {
+        id: "prefer-tuist-test-over-xcodebuild",
+        severity: "warning",
+        count: 1,
+        literalCount: 0,
+      },
+    ],
+  },
+  {
     name: "Blacksmith cache overlap is configuration evidence, not printed command text",
     command: "npm ci",
     build: (run) =>

@@ -300,6 +300,7 @@ Current rule registry:
 - `prefer-tailwind-v4-upgrade-tool`
 - `prefer-test-reporter-2-3-for-xml`
 - `prefer-tsrs-over-tsgolint`
+- `prefer-tuist-test-over-xcodebuild`
 - `prefer-turborepo-over-npm-workspaces`
 - `prefer-typescript-5-performance-milestone`
 - `prefer-typescript-7-native-compiler`

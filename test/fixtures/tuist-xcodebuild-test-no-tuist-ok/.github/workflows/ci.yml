@@ -1,0 +1,16 @@
+name: no tuist evidence
+
+on:
+  pull_request:
+
+jobs:
+  no-tuist:
+    runs-on: macos-15
+    steps:
+      - run: xcodebuild test -scheme App
+
+  printed-tuist:
+    runs-on: macos-15
+    steps:
+      - run: echo 'tuist generate'
+      - run: xcodebuild test -scheme App

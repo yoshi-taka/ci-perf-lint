@@ -1,0 +1,26 @@
+name: tuist xcodebuild test ok
+
+on:
+  pull_request:
+
+jobs:
+  already-tuist-test:
+    runs-on: macos-15
+    steps:
+      - run: tuist generate
+      - run: tuist test
+      - name: Special test
+        run: xcodebuild test -scheme Special
+
+  without-building:
+    runs-on: macos-15
+    steps:
+      - run: tuist generate
+      - run: xcodebuild build-for-testing -scheme App
+      - run: xcodebuild test-without-building -scheme App
+
+  tuist-xcodebuild:
+    runs-on: macos-15
+    steps:
+      - run: tuist generate
+      - run: tuist xcodebuild test -scheme App

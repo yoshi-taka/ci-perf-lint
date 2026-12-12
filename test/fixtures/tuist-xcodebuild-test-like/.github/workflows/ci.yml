@@ -1,0 +1,22 @@
+name: tuist xcodebuild test
+
+on:
+  pull_request:
+
+jobs:
+  command-evidence:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: tuist install
+      - run: tuist generate --no-open
+      - name: Unit tests
+        run: xcodebuild test -scheme App -destination 'platform=iOS Simulator,name=iPhone 16'
+      - name: UI tests
+        run: mise exec -- xcodebuild test -scheme AppUITests
+
+  runner-evidence:
+    runs-on: tuist-macos
+    steps:
+      - uses: actions/checkout@v5
+      - run: xcodebuild test -scheme App

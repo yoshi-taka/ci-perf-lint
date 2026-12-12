@@ -175,6 +175,7 @@ import {
 import { preferStorybookTestFlagRule } from "./prefer-storybook-test-flag.ts";
 import { preferTailwindV4UpgradeToolRule } from "./prefer-tailwind-v4-upgrade-tool.ts";
 import { preferTestReporter23ForXmlRule } from "./prefer-test-reporter-2-3-for-xml.ts";
+import { preferTuistTestOverXcodebuildRule } from "./prefer-tuist-test-over-xcodebuild.ts";
 import { preferUv012Rule } from "./prefer-uv-0-12.ts";
 import { preferUvPipOverPipRule } from "./prefer-uv-pip-over-pip.ts";
 import { preferWorkflowDispatchRunDetailsRule } from "./prefer-workflow-dispatch-run-details.ts";
@@ -375,6 +376,7 @@ export const allRules = [
   preferStorybookTestFlagRule,
   preferTailwindV4UpgradeToolRule,
   preferTestReporter23ForXmlRule,
+  preferTuistTestOverXcodebuildRule,
   preferUv012Rule,
   preferUvPipOverPipRule,
   preferWiremock311Rule,
