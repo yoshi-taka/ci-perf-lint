@@ -358,6 +358,7 @@ Current rule registry:
 - `unnecessary-app-install-for-lint-job`
 - `unnecessary-checkout-when-only-using-artifacts`
 - `unnecessary-npm-global-upgrade-before-npm-install`
+- `vcpkg-install-without-binary-cache`
 - `wasteful-npm-global-install`
 - `wasteful-package-install-in-container`
 - `workflow-input-condition-type`

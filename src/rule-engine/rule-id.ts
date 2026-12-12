@@ -222,6 +222,7 @@ export const RULE_REGISTRY = {
   "unnecessary-app-install-for-lint-job": { kind: "workflow" },
   "unnecessary-checkout-when-only-using-artifacts": { kind: "workflow" },
   "unnecessary-npm-global-upgrade-before-npm-install": { kind: "workflow" },
+  "vcpkg-install-without-binary-cache": { kind: "workflow" },
   "wasteful-npm-global-install": { kind: "workflow" },
   "wasteful-package-install-in-container": { kind: "workflow" },
   "workflow-input-condition-type": { kind: "workflow" },

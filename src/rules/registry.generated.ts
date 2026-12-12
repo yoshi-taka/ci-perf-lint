@@ -202,6 +202,7 @@ import { ungatedPrDockerGhaExportRule } from "./ungated-pr-docker-gha-export.ts"
 import { unnecessaryAppInstallForLintJobRule } from "./unnecessary-app-install-for-lint-job.ts";
 import { unnecessaryCheckoutWhenOnlyUsingArtifactsRule } from "./unnecessary-checkout-when-only-using-artifacts.ts";
 import { unnecessaryNpmGlobalUpgradeBeforeNpmInstallRule } from "./unnecessary-npm-global-upgrade-before-npm-install.ts";
+import { vcpkgInstallWithoutBinaryCacheRule } from "./vcpkg-install-without-binary-cache.ts";
 import { wastefulNpmGlobalInstallRule } from "./wasteful-npm-global-install.ts";
 import { wastefulPackageInstallInContainerRule } from "./wasteful-package-install-in-container.ts";
 import { workflowInputConditionTypeRule } from "./workflow-input-condition-type.ts";
@@ -402,6 +403,7 @@ export const allRules = [
   unnecessaryAppInstallForLintJobRule,
   unnecessaryCheckoutWhenOnlyUsingArtifactsRule,
   unnecessaryNpmGlobalUpgradeBeforeNpmInstallRule,
+  vcpkgInstallWithoutBinaryCacheRule,
   wastefulNpmGlobalInstallRule,
   wastefulPackageInstallInContainerRule,
   workflowInputConditionTypeRule,

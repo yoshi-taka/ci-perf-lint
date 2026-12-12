@@ -574,6 +574,8 @@ export const fixtureNames = {
     "unnecessary-npm-global-upgrade-before-npm-install-like",
   unnecessaryNpmGlobalUpgradeBeforeNpmInstallOk:
     "unnecessary-npm-global-upgrade-before-npm-install-ok",
+  vcpkgNoBinaryCacheLike: "vcpkg-no-binary-cache-like",
+  vcpkgNoBinaryCacheOk: "vcpkg-no-binary-cache-ok",
   vercelJsonLike: "vercel-json-like",
   vercelJsonMakeLike: "vercel-json-make-like",
   vercelJsonNpmRunLike: "vercel-json-npm-run-like",

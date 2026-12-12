@@ -1,0 +1,20 @@
+name: ci
+
+on: [push]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: vcpkg install protobuf:x64-windows
+      - run: .\vcpkg.exe install zlib:x64-windows
+
+  cache_after_install:
+    runs-on: windows-latest
+    steps:
+      - run: vcpkg install openssl:x64-windows
+      - uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\archives
+          key: vcpkg-${{ hashFiles('vcpkg.json') }}

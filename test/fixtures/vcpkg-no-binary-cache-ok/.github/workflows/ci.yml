@@ -1,0 +1,31 @@
+name: ci
+
+on: [push]
+
+env:
+  VCPKG_BINARY_SOURCES: "clear;filesystem,${{ runner.temp }}/vcpkg-cache,readwrite"
+
+jobs:
+  workflow_env_source:
+    runs-on: windows-latest
+    steps:
+      - run: vcpkg install protobuf:x64-windows
+
+  cached_before_install:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\archives
+          key: vcpkg-${{ hashFiles('vcpkg.json') }}
+      - run: vcpkg install zlib:x64-windows
+
+  arg_source:
+    runs-on: windows-latest
+    steps:
+      - run: vcpkg install openssl:x64-windows "--binarysource=clear;filesystem,C:\cache,readwrite"
+
+  no_install:
+    runs-on: windows-latest
+    steps:
+      - run: vcpkg list
