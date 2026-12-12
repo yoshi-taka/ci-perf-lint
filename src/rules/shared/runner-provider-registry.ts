@@ -157,7 +157,10 @@ const runnerProviderEntries: readonly RunnerProviderEntry[] = [
     id: "jog",
     name: "Jog",
     kind: "runner-provider",
-    matchers: [{ kind: "prefix", value: "jog-" }],
+    matchers: [
+      { kind: "exact", value: "jog" },
+      { kind: "prefix", value: "jog-" },
+    ],
     docs: ["https://usejog.com/docs/runners"],
   },
   {
@@ -271,12 +274,31 @@ function matcherMatches(label: string, matcher: RunnerLabelMatcher): boolean {
   }
 }
 
+/**
+ * Quoted string literals inside `${{ ... }}`. Runner expressions commonly
+ * choose between literal labels, so those literals are classified like plain
+ * labels while the expression syntax itself is ignored.
+ */
+function expressionLiterals(label: string): string[] {
+  if (!label.includes("${{")) {
+    return [];
+  }
+  return [...label.matchAll(/'([^']*)'|"([^"]*)"/g)].map((match) =>
+    (match[1] ?? match[2] ?? "").toLowerCase(),
+  );
+}
+
+function matchesEntry(label: string, entry: RunnerProviderEntry): boolean {
+  const lowered = label.toLowerCase();
+  const candidates = [lowered, ...expressionLiterals(lowered)];
+  return entry.matchers.some((matcher) =>
+    candidates.some((candidate) => matcherMatches(candidate, matcher)),
+  );
+}
+
 /** Identify a provider from one label. Expressions keep a known fixed prefix usable. */
 function matchRunnerProviderLabel(label: string): RunnerProviderEntry | undefined {
-  const lowered = label.toLowerCase();
-  return runnerProviderEntries.find((entry) =>
-    entry.matchers.some((matcher) => matcherMatches(lowered, matcher)),
-  );
+  return runnerProviderEntries.find((entry) => matchesEntry(label, entry));
 }
 
 /** Identify the first provider named by a label set. */
@@ -293,7 +315,7 @@ export function matchRunnerProvider(labels: readonly string[]): RunnerProviderEn
 /** Used by existing provider-specific helpers to avoid duplicate patterns. */
 export function matchesRunnerProvider(label: string, id: string): boolean {
   const entry = entriesById.get(id);
-  return Boolean(entry?.matchers.some((matcher) => matcherMatches(label.toLowerCase(), matcher)));
+  return Boolean(entry && matchesEntry(label, entry));
 }
 
 /** Vendor evidence from the workflow location, before any runner label is read. */

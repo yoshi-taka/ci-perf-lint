@@ -367,7 +367,9 @@ const officialRunnerLabels: [label: string, providerId: string][] = [
   ["heaven-4vcpu-ubuntu-2404", "heaven"],
   ["homemade-small", "homemade"],
   ["instabox-medium", "instabox"],
+  ["jog", "jog"],
   ["jog-max-4vcpu", "jog"],
+  ["${{ github.event_name == 'push' && 'jog-4vcpu' || 'ubuntu-latest' }}", "jog"],
   ["latchkey-medium", "latchkey"],
   ["luxor-ubuntu-medium-4c-8g", "luxor"],
   ["monkci-ubuntu-24.04-4", "monk-ci"],
@@ -394,6 +396,15 @@ test.each(officialRunnerLabels)(
     }
   },
 );
+
+test("does not identify Jog from unrelated expression literals", () => {
+  for (const label of [
+    "${{ contains(github.event.pull_request.labels.*.name, 'jogging') && 'ubuntu-latest' || 'ubuntu-24.04' }}",
+    "${{ github.repository == 'acme/jog' && 'ubuntu-latest' || 'ubuntu-24.04' }}",
+  ]) {
+    expect(matchRunnerProvider([label])).toBeUndefined();
+  }
+});
 
 test("no findings on this repository's real workflows", async () => {
   const workflowsDir = path.join(import.meta.dir, "..", ".github", "workflows");
