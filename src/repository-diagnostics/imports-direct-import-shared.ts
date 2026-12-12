@@ -1,7 +1,7 @@
 import type { RuleMeta, Diagnostic } from "../types.ts";
 import type { RepositorySignals } from "../repository-signals/types.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
-import type { SourceImport } from "./source-audit-parser.ts";
+import type { SourceImport } from "./source-audit-types.ts";
 import { nextjsHasAutomaticMuiImportOptimization } from "./imports-shared.ts";
 
 interface RestrictedImportRuleContent {

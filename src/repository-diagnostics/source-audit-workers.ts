@@ -3,7 +3,8 @@ import { realpathSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseSourceAudit, type SourceFileAudit } from "./source-audit-parser.ts";
+import { parseSourceAudit } from "./source-audit-parser.ts";
+import type { SourceFileAudit } from "./source-audit-types.ts";
 import type { PlaywrightModuleFacts } from "./playwright-route-detector.ts";
 
 /**

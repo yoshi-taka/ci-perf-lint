@@ -9,15 +9,15 @@ import {
   routeCallPattern,
 } from "./source-shared-records.ts";
 import type { PlaywrightModuleFacts } from "./playwright-route-detector.ts";
-import {
-  parseSourceAudit,
-  type SourceFileAudit,
-  type SourceImport,
-  type SourceSnapshot,
-  type SourceWildcardExport,
-  type SourceProgramCapture,
-  sourcePositions,
-} from "./source-audit-parser.ts";
+import { parseSourceAudit } from "./source-audit-parser.ts";
+import type {
+  SourceFileAudit,
+  SourceImport,
+  SourceSnapshot,
+  SourceWildcardExport,
+  SourceProgramCapture,
+} from "./source-audit-types.ts";
+import { sourcePositions } from "./source-audit-positions.ts";
 import {
   findLargeBarrels,
   createSourceReferenceResolver,

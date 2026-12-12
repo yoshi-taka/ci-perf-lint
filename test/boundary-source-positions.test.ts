@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { sourcePositions } from "../src/repository-diagnostics/source-audit-parser.ts";
+import { sourcePositions } from "../src/repository-diagnostics/source-audit-positions.ts";
 
 /** The previous character scan, independent of the bulk-search implementation. */
 function referencePositions(source: string): (offset: number) => { line: number; column: number } {

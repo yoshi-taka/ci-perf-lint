@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import type {
   SourceImport,
   SourceWildcardExport,
-} from "../src/repository-diagnostics/source-audit-parser.ts";
+} from "../src/repository-diagnostics/source-audit-types.ts";
 import {
   findLargeBarrels,
   type SourceBarrel,

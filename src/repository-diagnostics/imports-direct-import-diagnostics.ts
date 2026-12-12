@@ -2,7 +2,7 @@ import type { AnalysisWarning, Diagnostic } from "../types.ts";
 import type { RepositorySignals } from "../repository-signals/types.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { collectSourceAudit } from "./source-audit.ts";
-import type { SourceImport } from "./source-audit-parser.ts";
+import type { SourceImport } from "./source-audit-types.ts";
 import {
   buildRestrictedImportDiagnostic,
   type RestrictedImportRuleDefinition,

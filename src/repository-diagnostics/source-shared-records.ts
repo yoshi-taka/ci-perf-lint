@@ -1,4 +1,4 @@
-import type { SourceFileAudit } from "./source-audit-parser.ts";
+import type { SourceFileAudit } from "./source-audit-types.ts";
 import type { PlaywrightModuleFacts } from "./playwright-route-detector.ts";
 
 export const PLAYWRIGHT_LIMIT = 256 * 1024;

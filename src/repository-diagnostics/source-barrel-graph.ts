@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { SourceImport, SourceWildcardExport } from "./source-audit-parser.ts";
+import type { SourceImport, SourceWildcardExport } from "./source-audit-types.ts";
 import { exceedsSourceLimit, MAX_BARREL_SOURCES } from "./source-size-policy.ts";
 
 export interface SourceBarrel {
