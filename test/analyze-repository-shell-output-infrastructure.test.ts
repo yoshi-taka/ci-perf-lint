@@ -63,6 +63,7 @@ test.each([
   ],
   ["cache-terraform-providers", "terraform init", "ubuntu-latest"],
   ["avoid-xcode-install-on-hosted-macos", "xcodes install 16.4", "macos-latest"],
+  ["avoid-xcode-install-on-hosted-macos", "xcodebuild -downloadPlatform iOS", "macos-latest"],
   ["avoid-brew-update-on-hosted-macos", "brew update", "macos-latest"],
 ] as const)(
   "%s distinguishes execution from displayed commands",

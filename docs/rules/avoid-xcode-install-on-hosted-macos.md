@@ -13,6 +13,7 @@ Examples include:
 - `mise install xcode@16.4`
 - downloading `Xcode_*.xip` with `curl`, `wget`, or `aria2c`
 - expanding an `Xcode_*.xip` archive with `xip --expand`
+- downloading a platform runtime with `xcodebuild -downloadPlatform iOS` (or another platform)
 
 The rule extracts a requested Xcode version when it is visible, but it does not claim that the version is already present on the runner image.
 
@@ -28,11 +29,11 @@ The rule requires all of the following:
 
 - the job runs on a GitHub-hosted `macos-*` runner
 - the job is not using a container
-- a `run` step visibly installs Xcode or downloads/expands an `Xcode_*.xip`
+- a `run` step visibly installs Xcode, downloads/expands an `Xcode_*.xip`, or runs `xcodebuild -downloadPlatform`
 
 The rule intentionally does not flag:
 
-- `xcodebuild`
+- plain `xcodebuild` build or test commands (the `-downloadPlatform` form is flagged)
 - `xcode-select`
 - `DEVELOPER_DIR=/Applications/Xcode_*.app/Contents/Developer`
 - `xcodes select`

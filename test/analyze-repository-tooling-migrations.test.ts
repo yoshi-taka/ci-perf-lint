@@ -211,6 +211,8 @@ describe("migrations: python and platform tooling", () => {
     expect(hits.some((message) => message.includes('Job "mise_install"'))).toBe(true);
     expect(hits.some((message) => message.includes("requested Xcode 26.2"))).toBe(true);
     expect(hits.some((message) => message.includes('Job "xip_download"'))).toBe(true);
+    expect(hits.some((message) => message.includes('Job "platform_download"'))).toBe(true);
+    expect(hits.some((message) => message.includes("the iOS platform runtime"))).toBe(true);
     expect(hits.some((message) => message.includes('Job "ubuntu_xcodes_install"'))).toBe(false);
     expect(hits.some((message) => message.includes('Job "macos_container"'))).toBe(false);
   });
