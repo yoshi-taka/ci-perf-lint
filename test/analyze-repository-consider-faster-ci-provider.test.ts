@@ -227,6 +227,7 @@ test.each([
   "runs-on/action@v2",
   "buildkite/trigger-pipeline-action@v2",
   "bitrise-io/action@v1",
+  "tuist/tuist-action@v1",
   "WarpBuilds/action-debugger@v1",
 ])("excludes jobs that use vendor action %s", async (uses) => {
   const findings = await scan({

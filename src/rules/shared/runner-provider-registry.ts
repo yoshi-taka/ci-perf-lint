@@ -239,6 +239,7 @@ const runnerProviderEntries: readonly RunnerProviderEntry[] = [
     name: "Tuist",
     kind: "runner-provider",
     matchers: [{ kind: "prefix", value: "tuist-" }],
+    actionPrefixes: ["tuist/"],
     docs: ["https://docs.tuist.dev/"],
   },
   {
