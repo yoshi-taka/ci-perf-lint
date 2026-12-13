@@ -8,7 +8,7 @@ const options = (mode: "exploratory" | "strict") =>
   ({ targetPath: ".", topCount: 20, mode }) as const;
 
 describe("prefer-tuist-test-over-xcodebuild", () => {
-  test("warns once per job that runs xcodebuild test in a Tuist workflow", async () => {
+  test("warns once per job that generates the workspace and runs xcodebuild test", async () => {
     const report = await getWorkflowFocusedFixtureReport(
       fixtures.tuistXcodebuildTestLike,
       options("exploratory"),
@@ -16,17 +16,28 @@ describe("prefer-tuist-test-over-xcodebuild", () => {
 
     const findings = report.findings.filter((finding) => finding.ruleId === rule.id);
 
-    expect(findings).toHaveLength(2);
+    expect(findings).toHaveLength(1);
     expect(findings.every((finding) => finding.severity === "warning")).toBe(true);
     const commandEvidence = findings.find((finding) =>
       finding.message.includes('Job "command-evidence"'),
     );
     expect(commandEvidence?.message).toContain('"Unit tests"');
     expect(commandEvidence?.message).toContain('"UI tests"');
-    const runnerEvidence = findings.find((finding) =>
-      finding.message.includes('Job "runner-evidence"'),
+    expect(findings.some((finding) => finding.message.includes('Job "runner-evidence"'))).toBe(
+      false,
     );
-    expect(runnerEvidence?.message).toContain("#2");
+  });
+
+  test("requires the tested target to come from a same-job Tuist generation", async () => {
+    const report = await analyzeRepositoryForRule(
+      { cwd: fixtures.tuistTestTargetEvidenceLike, ...options("strict"), workflowOnly: true },
+      rule,
+    );
+
+    const findings = report.findings.filter((finding) => finding.ruleId === rule.id);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain('Job "generated-workspace"');
   });
 
   test("reports the warning in strict mode too", async () => {

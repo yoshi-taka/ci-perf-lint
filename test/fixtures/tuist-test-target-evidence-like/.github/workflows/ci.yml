@@ -1,0 +1,53 @@
+name: tuist test target evidence
+
+on:
+  pull_request:
+
+jobs:
+  runner-only:
+    runs-on: tuist-macos
+    steps:
+      - uses: actions/checkout@v5
+      - run: xcodebuild test -scheme App
+
+  generated-workspace:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: tuist install
+      - run: tuist generate --path App --no-open
+      - run: xcodebuild test -workspace App/App.xcworkspace -scheme App
+
+  generation-only:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: tuist generate
+
+  test-in-other-job:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: xcodebuild test -scheme App
+
+  different-directory:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: tuist generate
+        working-directory: App
+      - run: xcodebuild test -scheme App
+
+  setup-action-only:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: tuist/tuist-action@v1
+      - run: xcodebuild test -scheme App
+
+  test-before-generation:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: xcodebuild test -scheme App
+      - run: tuist generate

@@ -553,6 +553,7 @@ export const fixtureNames = {
   tsLoaderForkTsCheckerOk: "ts-loader-fork-ts-checker-ok",
   tsToolingCustomLike: "ts-tooling-custom-like",
   tsToolingLike: "ts-tooling-like",
+  tuistTestTargetEvidenceLike: "tuist-test-target-evidence-like",
   tuistXcodebuildTestLike: "tuist-xcodebuild-test-like",
   tuistXcodebuildTestNoTuistOk: "tuist-xcodebuild-test-no-tuist-ok",
   tuistXcodebuildTestOk: "tuist-xcodebuild-test-ok",

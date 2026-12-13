@@ -1,9 +1,8 @@
+import path from "node:path";
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
-import type { WorkflowDocument, WorkflowStep } from "../workflow.ts";
+import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
-import { matchActionVendor, matchesRunnerProvider } from "./shared/runner-provider-registry.ts";
-import { runsOnForms } from "./shared/runs-on-forms.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
 
 const meta = {
@@ -16,6 +15,8 @@ const meta = {
 } satisfies RuleMeta;
 
 const miseExecValueOptions = new Set(["-C", "--cd", "-j", "--jobs", "--tool"]);
+const tuistPathOptions = new Set(["--path"]);
+const xcodebuildTargetOptions = new Set(["-workspace", "-project"]);
 
 /** `mise exec` / `mise x` prefix, so the wrapped tool is the invocation head. */
 function unwrapRunner(words: string[]): string[] {
@@ -41,12 +42,8 @@ function invocationsOf(step: WorkflowStep): string[][] {
   return shellInvocations(step.run ?? "", true).map(unwrapRunner);
 }
 
-function isTuistCommand(words: readonly string[]): boolean {
-  if (words[0] !== "tuist") {
-    return false;
-  }
-  const action = words[1];
-  return Boolean(action) && !["version", "--version", "help", "--help"].includes(action!);
+function isTuistGenerate(words: readonly string[]): boolean {
+  return words[0] === "tuist" && words[1] === "generate";
 }
 
 function runsTuistTest(words: readonly string[]): boolean {
@@ -66,67 +63,127 @@ function runsRawXcodebuildTest(words: readonly string[]): boolean {
   return words.slice(1).includes("test");
 }
 
-function workflowHasTuistEvidence(workflow: WorkflowDocument): boolean {
-  return workflow.jobs.some((job) => {
-    if (job.steps.some((step) => matchActionVendor(step.uses)?.id === "tuist")) {
-      return true;
+function optionValue(words: readonly string[], names: ReadonlySet<string>): string | undefined {
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index]!;
+    const separator = word.indexOf("=");
+    const name = separator === -1 ? word : word.slice(0, separator);
+    if (!names.has(name)) {
+      continue;
     }
-    if (
-      runsOnForms(job).some((form) =>
-        form.labels.some((label) => matchesRunnerProvider(label, "tuist")),
-      )
-    ) {
-      return true;
+    if (separator !== -1) {
+      return word.slice(separator + 1);
     }
-    return job.steps.some((step) => invocationsOf(step).some(isTuistCommand));
+    const value = words[index + 1];
+    if (value && !value.startsWith("-")) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function normalizeDirectory(value: string): string {
+  const normalized = path.posix.normalize(value.replaceAll("\\", "/"));
+  return normalized.replace(/\/+$/, "") || ".";
+}
+
+function resolveFrom(base: string, value: string): string {
+  return normalizeDirectory(value.startsWith("/") ? value : path.posix.join(base, value));
+}
+
+/** Directory whose workspace `tuist generate` writes. */
+function generateDirectory(step: WorkflowStep, words: readonly string[]): string {
+  const base = step.workingDirectory ?? ".";
+  const target = optionValue(words, tuistPathOptions);
+  return target ? resolveFrom(base, target) : normalizeDirectory(base);
+}
+
+/** Directory of the project or workspace that `xcodebuild test` targets. */
+function testDirectory(step: WorkflowStep, words: readonly string[]): string {
+  const base = step.workingDirectory ?? ".";
+  const target = optionValue(words, xcodebuildTargetOptions);
+  if (!target) {
+    return normalizeDirectory(base);
+  }
+  const normalizedTarget = target.replaceAll("\\", "/");
+  const directory = /\.(?:xcworkspace|xcodeproj)\/?$/.test(normalizedTarget)
+    ? path.posix.dirname(normalizedTarget)
+    : normalizedTarget;
+  return resolveFrom(base, directory);
+}
+
+function directoryContains(parent: string, child: string): boolean {
+  if (parent === child) {
+    return true;
+  }
+  if (parent === ".") {
+    return !child.startsWith("..");
+  }
+  return child.startsWith(`${parent}/`);
+}
+
+interface JobInvocation {
+  readonly step: WorkflowStep;
+  readonly index: number;
+  readonly words: string[];
+  readonly order: number;
+}
+
+function jobInvocations(job: WorkflowJob): JobInvocation[] {
+  const invocations: JobInvocation[] = [];
+  job.steps.forEach((step, index) => {
+    for (const words of invocationsOf(step)) {
+      invocations.push({ step, index, words, order: invocations.length });
+    }
   });
+  return invocations;
 }
 
 function stepLabel(step: WorkflowStep, index: number): string {
   return step.name ? `"${step.name}"` : `#${index + 1}`;
 }
 
-interface RawTestStep {
-  readonly step: WorkflowStep;
-  readonly index: number;
-}
-
 export const preferTuistTestOverXcodebuildRule = {
   meta,
   check(workflow: WorkflowDocument, _context: RuleContext): Diagnostic[] {
-    if (!workflowHasTuistEvidence(workflow)) {
-      return [];
-    }
-
     const findings: Diagnostic[] = [];
     for (const job of workflow.jobs) {
       if (job.usesReusableWorkflow) {
         continue;
       }
 
-      const invocations = job.steps.flatMap((step, index) =>
-        invocationsOf(step).map((words) => ({ step, index, words })),
-      );
-      const runsTuistTestInJob = invocations.some(({ words }) => runsTuistTest(words));
-      const rawTestIndices = [
-        ...new Set(
-          invocations.filter(({ words }) => runsRawXcodebuildTest(words)).map(({ index }) => index),
-        ),
-      ].sort((left, right) => left - right);
-      const rawTestSteps: RawTestStep[] = rawTestIndices.map((index) => ({
-        step: job.steps[index]!,
-        index,
-      }));
-
-      if (runsTuistTestInJob || rawTestSteps.length === 0) {
+      const invocations = jobInvocations(job);
+      if (invocations.some(({ words }) => runsTuistTest(words))) {
         continue;
       }
 
-      const labels = rawTestSteps.map(({ step, index }) => stepLabel(step, index)).join(", ");
-      const first = rawTestSteps[0]!;
+      const generations = invocations.filter(({ words }) => isTuistGenerate(words));
+      const testedGeneratedProject = invocations.filter(
+        ({ step, words, order }) =>
+          runsRawXcodebuildTest(words) &&
+          generations.some(
+            (generation) =>
+              generation.order < order &&
+              directoryContains(
+                generateDirectory(generation.step, generation.words),
+                testDirectory(step, words),
+              ),
+          ),
+      );
+      const rawTestIndices = [...new Set(testedGeneratedProject.map(({ index }) => index))].sort(
+        (left, right) => left - right,
+      );
+
+      if (rawTestIndices.length === 0) {
+        continue;
+      }
+
+      const labels = rawTestIndices.map((index) => stepLabel(job.steps[index]!, index)).join(", ");
+      const firstIndex = rawTestIndices[0]!;
+      const firstStep = job.steps[firstIndex]!;
       findings.push(
-        buildDiagnostic(workflow, meta, first.step.runNode ?? first.step.node, {
-          message: `Job "${job.id}" runs xcodebuild test at steps ${labels} even though this workflow uses Tuist.`,
+        buildDiagnostic(workflow, meta, firstStep.runNode ?? firstStep.node, {
+          message: `Job "${job.id}" generates a Tuist workspace and then runs xcodebuild test at steps ${labels}.`,
           why: "Tuist's test command adds selective testing and test insights: it can skip tests whose targets a change cannot affect, while a raw xcodebuild test runs the full test plan every time. Regenerating the project also costs time, so compare the generation cost with the tests selective testing skips.",
           suggestion:
             "Replace xcodebuild test with tuist test, passing xcodebuild-specific flags after --. Keep the same scheme, destination, configuration, test selection, and result bundle paths.",

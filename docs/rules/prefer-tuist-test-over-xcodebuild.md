@@ -1,6 +1,6 @@
 # prefer-tuist-test-over-xcodebuild
 
-Flags jobs that run `xcodebuild test` in a workflow that already uses Tuist, where `tuist test` would add selective testing and test insights.
+Flags jobs that generate a Tuist workspace and then run `xcodebuild test` on it, where `tuist test` would add selective testing and test insights.
 
 ## Why it matters
 
@@ -8,12 +8,14 @@ A raw `xcodebuild test` runs the full test plan every time. Tuist's test command
 
 ## What it flags
 
-The workflow must show Tuist evidence in at least one job: a `tuist` command other than `version`/`help`, a `tuist/` action, or a `tuist-*` runner label. Then a job is flagged when it:
+A job is flagged only when the same job shows that the tested project is Tuist-generated:
 
-- invokes `xcodebuild` with a `test` action, or `mise exec -- xcodebuild test`
-- does not already invoke `tuist test` or `tuist xcodebuild test` in the same job
+- an earlier step in the job invokes `tuist generate` (runner labels, `tuist/` setup actions, and generation in another job are not enough)
+- the generated directory contains the test target directory, derived from `working-directory`, `tuist generate --path`, and `xcodebuild -workspace`/`-project`
+- the step invokes `xcodebuild` with a `test` action, or `mise exec -- xcodebuild test`
+- the job does not already invoke `tuist test` or `tuist xcodebuild test`
 
-One finding is emitted per job, listing every offending step. The rule does not flag `xcodebuild test-without-building`, plain builds, printed commands, or workflows without Tuist evidence.
+One finding is emitted per job, listing every offending step. The rule does not flag `xcodebuild test-without-building`, plain builds, printed commands, tests that run before generation, or jobs whose only Tuist evidence is a runner label, setup action, or generation elsewhere.
 
 ## Suggested action
 
