@@ -205,6 +205,41 @@ function composeBaseDirectories(job: WorkflowJob, step: WorkflowStep): string[] 
   return [...new Set([...changed, base])];
 }
 
+function composeProfilesFromValue(value: unknown): string[] {
+  if (typeof value === "string") {
+    return value
+      .split(",")
+      .map((profile) => profile.trim())
+      .filter(Boolean);
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((profile) =>
+      typeof profile === "string"
+        ? profile
+            .split(",")
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : [],
+    );
+  }
+  return [];
+}
+
+/** COMPOSE_PROFILES from the most specific scope that defines it. */
+export function composeProfilesForStep(
+  workflow: WorkflowDocument,
+  job: WorkflowJob,
+  step: WorkflowStep,
+): string[] {
+  const stepEnv = getNode(step.node, "env")?.toJSON();
+  for (const env of [stepEnv, job.raw.env, workflow.parsed?.env]) {
+    if (isRecord(env) && Object.hasOwn(env, "COMPOSE_PROFILES")) {
+      return composeProfilesFromValue(env.COMPOSE_PROFILES);
+    }
+  }
+  return [];
+}
+
 export function composeFileGroups(
   workflow: WorkflowDocument,
   job: WorkflowJob,
@@ -256,6 +291,26 @@ async function readComposeFile(
     return undefined;
   }
   return index.readTextFile(relativePath);
+}
+
+function normalizeComposeEnvironment(value: unknown): Record<string, unknown> | undefined {
+  if (isRecord(value)) {
+    return value;
+  }
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const environment: Record<string, unknown> = {};
+  for (const item of value) {
+    if (typeof item !== "string") {
+      continue;
+    }
+    const equal = item.indexOf("=");
+    if (equal > 0) {
+      environment[item.slice(0, equal)] = item.slice(equal + 1);
+    }
+  }
+  return environment;
 }
 
 export async function inspectComposeServices(
@@ -343,8 +398,9 @@ export async function inspectComposeServices(
           }
         }
       }
-      if (isRecord(definition.environment)) {
-        state.env = definition.environment;
+      const environment = normalizeComposeEnvironment(definition.environment);
+      if (environment) {
+        state.env = environment;
       }
       const dependsOn = definition.depends_on;
       if (Array.isArray(dependsOn)) {
@@ -378,10 +434,11 @@ export function composeServiceIsOptimized(
 export function startedComposeServices(
   invocation: ComposeInvocation,
   services: Map<string, ComposeServiceState>,
+  envProfiles: readonly string[] = [],
 ): Set<string> {
   const known = new Set(services.keys());
   const explicit = invocation.requested.filter((name) => known.has(name));
-  const activeProfiles = new Set(invocation.profiles);
+  const activeProfiles = new Set([...invocation.profiles, ...envProfiles]);
   const profileAllows = (name: string): boolean => {
     const profiles = services.get(name)?.profiles ?? new Set<string>();
     return profiles.size === 0 || [...profiles].some((profile) => activeProfiles.has(profile));

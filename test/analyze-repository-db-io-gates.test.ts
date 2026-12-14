@@ -16,8 +16,8 @@ async function findings(files: Record<string, string>) {
   return report.findings.filter((finding) => finding.ruleId === ruleId);
 }
 
-function workflow(jobs: Record<string, unknown>) {
-  return stringify({ name: "CI", on: { push: null }, jobs });
+function workflow(jobs: Record<string, unknown>, rootEnv?: Record<string, unknown>) {
+  return stringify({ name: "CI", on: { push: null }, ...(rootEnv ? { env: rootEnv } : {}), jobs });
 }
 
 function postgresJob(extra: Record<string, unknown> = {}) {
@@ -168,6 +168,57 @@ describe(ruleId, () => {
   });
 
   test.each([
+    [
+      "array PGDATA with matching tmpfs",
+      [
+        "    environment:",
+        "      - PGDATA=/var/lib/postgresql/data2",
+        "    tmpfs:",
+        "      - /var/lib/postgresql/data2",
+      ],
+      0,
+    ],
+    [
+      "array PGDATA with default tmpfs",
+      [
+        "    environment:",
+        "      - PGDATA=/var/lib/postgresql/data2",
+        "    tmpfs:",
+        "      - /var/lib/postgresql/data",
+      ],
+      1,
+    ],
+    [
+      "map PGDATA with matching tmpfs",
+      [
+        "    environment:",
+        "      PGDATA: /var/lib/postgresql/data2",
+        "    tmpfs:",
+        "      - /var/lib/postgresql/data2",
+      ],
+      0,
+    ],
+    [
+      "array environment without PGDATA",
+      [
+        "    environment:",
+        "      - POSTGRES_PASSWORD=postgres",
+        "    tmpfs:",
+        "      - /var/lib/postgresql/data",
+      ],
+      0,
+    ],
+  ])("compose environment resolution: %s", async (_name, lines, expected) => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: { "runs-on": "ubuntu-latest", steps: [{ run: "docker compose up -d" }] },
+      }),
+      "compose.yml": ["services:", "  db:", "    image: postgres:17", ...lines, ""].join("\n"),
+    });
+    expect(matches).toHaveLength(expected);
+  });
+
+  test.each([
     ["docker compose run --tmpfs /tmp db", 1],
     ["docker compose run --tmpfs /var/lib/postgresql/data db", 0],
   ])("%s", async (run, expected) => {
@@ -199,6 +250,72 @@ describe(ruleId, () => {
         test: { "runs-on": "ubuntu-latest", steps: [{ run: "docker compose up -d" }] },
       }),
       "compose.yml": "services:\n  db:\n    image: postgres:17\n",
+    });
+    expect(matches).toHaveLength(1);
+  });
+
+  test.each([
+    ["step", 1],
+    ["job", 1],
+    ["workflow", 1],
+  ] as const)("COMPOSE_PROFILES from %s enables the profile", async (scope, expected) => {
+    const stepEnv = scope === "step" ? { COMPOSE_PROFILES: "db" } : undefined;
+    const jobEnv = scope === "job" ? { COMPOSE_PROFILES: "db" } : undefined;
+    const workflowEnv = scope === "workflow" ? { COMPOSE_PROFILES: "db" } : undefined;
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow(
+        {
+          test: {
+            "runs-on": "ubuntu-latest",
+            ...(jobEnv ? { env: jobEnv } : {}),
+            steps: [
+              {
+                run: "docker compose up -d",
+                ...(stepEnv ? { env: stepEnv } : {}),
+              },
+            ],
+          },
+        },
+        workflowEnv,
+      ),
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n    profiles: [db]\n",
+    });
+    expect(matches).toHaveLength(expected);
+  });
+
+  test("step COMPOSE_PROFILES overrides the job value", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          env: { COMPOSE_PROFILES: "app" },
+          steps: [
+            {
+              run: "docker compose up -d",
+              env: { COMPOSE_PROFILES: "db" },
+            },
+          ],
+        },
+      }),
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n    profiles: [db]\n",
+    });
+    expect(matches).toHaveLength(1);
+  });
+
+  test("CLI --profile and COMPOSE_PROFILES are a union", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          steps: [
+            {
+              run: "docker compose --profile db up -d",
+              env: { COMPOSE_PROFILES: "app" },
+            },
+          ],
+        },
+      }),
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n    profiles: [db]\n",
     });
     expect(matches).toHaveLength(1);
   });

@@ -26,6 +26,7 @@ import {
 import {
   composeFileGroups,
   composeHasDbHint,
+  composeProfilesForStep,
   composeServiceIsOptimized,
   composeTmpfsAdvice,
   inspectComposeServices,
@@ -164,6 +165,7 @@ async function checkDockerComposeSteps(
       continue;
     }
     const emitted = new Set<string>();
+    const envProfiles = composeProfilesForStep(workflow, job, step);
     for (const invocation of parseComposeInvocations(step)) {
       const runtimeTmpfsPaths = tmpfsMountPaths(invocation.args.join(" "));
       const groups = composeFileGroups(workflow, job, step, invocation);
@@ -180,7 +182,9 @@ async function checkDockerComposeSteps(
             return dbType ? [{ name, state, dbType }] : [];
           })
         : [];
-      const started = services ? startedComposeServices(invocation, services) : new Set<string>();
+      const started = services
+        ? startedComposeServices(invocation, services, envProfiles)
+        : new Set<string>();
       const startedDb = inspected.filter(({ name }) => started.has(name));
       // An unresolved database service could still be unoptimised; keep the hint.
       const unknownDb = inspected.some(({ name, state }) => started.has(name) && state.unresolved);
