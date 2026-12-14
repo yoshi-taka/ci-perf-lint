@@ -62,6 +62,53 @@ describe("buildkite-docker-compose-run-without-prebuild", () => {
     expect(await fixtureFindings(fixture)).toHaveLength(0);
   });
 
+  test("a skip reason removes the run step from the execution count", async () => {
+    const root = await tempDirs.create("bk-compose-skip-run-");
+    await writeRepositoryFiles(root, {
+      [path.join(".buildkite", "pipeline.yml")]: [
+        "steps:",
+        "  - label: test one",
+        "    skip: WIP",
+        "    plugins:",
+        "      - docker-compose#v5.12.1:",
+        "          run: app",
+        "  - label: test two",
+        "    plugins:",
+        "      - docker-compose#v5.12.1:",
+        "          run: app",
+      ].join("\n"),
+      "docker-compose.yml": "services:\n  app:\n    build: .\n",
+    });
+    expect(await fixtureFindings(root)).toHaveLength(0);
+  });
+
+  test("a skipped prebuild step does not count as prebuilt", async () => {
+    const root = await tempDirs.create("bk-compose-skip-prebuild-");
+    await writeRepositoryFiles(root, {
+      [path.join(".buildkite", "pipeline.yml")]: [
+        "steps:",
+        "  - label: build",
+        "    skip: WIP",
+        "    plugins:",
+        "      - docker-compose#v5.12.1:",
+        "          build: app",
+        "          push: app:registry/app:latest",
+        "  - label: test one",
+        "    plugins:",
+        "      - docker-compose#v5.12.1:",
+        "          run: app",
+        "  - label: test two",
+        "    plugins:",
+        "      - docker-compose#v5.12.1:",
+        "          run: app",
+      ].join("\n"),
+      "docker-compose.yml": "services:\n  app:\n    build: .\n",
+    });
+    const found = await fixtureFindings(root);
+    expect(found).toHaveLength(1);
+    expect(found[0]?.message).toContain("2 step executions");
+  });
+
   test("counts matrix combinations and resolves COMPOSE_FILE from step env", async () => {
     const root = await tempDirs.create("bk-compose-matrix-");
     await writeRepositoryFiles(root, {

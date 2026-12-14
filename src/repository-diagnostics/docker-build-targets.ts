@@ -242,6 +242,26 @@ function parseComposeCommand(words: string[]):
     "--build-arg",
     "--builder",
     "--ssh",
+    "--platform",
+    "--memory",
+    "-m",
+    "--memory-swap",
+    "--shm-size",
+    "--ulimit",
+    "--build-context",
+    "--secret",
+    "--label",
+    "--network",
+    "--iidfile",
+    "--metadata-file",
+    "--allow",
+    "--attest",
+    "--provenance",
+    "--output",
+    "--target",
+    "--cache-from",
+    "--cache-to",
+    // Compose's --sbom is a Boolean flag; only --provenance consumes a value.
     ">",
     "<",
   ];
@@ -332,8 +352,12 @@ function composeServiceTargets(
     }
 
     const contextPath = path.resolve(composeDir, contextValue);
+    // Compose resolves a relative dockerfile against the build context, not
+    // the compose file directory.
     const dockerfilePath = dockerfileValue
-      ? path.resolve(composeDir, dockerfileValue)
+      ? path.isAbsolute(dockerfileValue)
+        ? dockerfileValue
+        : path.resolve(contextPath, dockerfileValue)
       : path.join(contextPath, "Dockerfile");
     targets.push({
       workflow: workflowPath,

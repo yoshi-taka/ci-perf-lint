@@ -39,9 +39,9 @@ jobs:
     services:
       postgres:
         image: postgres:14
+        options: --tmpfs /var/lib/postgresql/data
         env:
           POSTGRES_PASSWORD: password
-          PGOPTIONS: "-c fsync=off"
     runs-on: ubuntu-latest
     steps:
       - run: npm test

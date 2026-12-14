@@ -11,7 +11,9 @@ import {
   defaultDataDir,
   mongodbDataPath,
   postgresTmpfsPath,
+  resolveDataDir,
   textHasFlushConfig,
+  tmpfsCoversDataDir,
   type DbType,
 } from "./db-io-decision.ts";
 import { shellInvocations } from "./shell-invocations.ts";
@@ -21,15 +23,17 @@ interface ComposeInvocation {
   files: string[];
   command: "up" | "start" | "run";
   requested: string[];
+  profiles: string[];
   noDeps: boolean;
 }
 
 export interface ComposeServiceState {
   image?: string;
   file: string;
-  tmpfs: boolean;
+  tmpfsPaths: string[];
   command: string;
-  profiles: boolean;
+  profiles: Set<string>;
+  env?: Record<string, unknown>;
   dependsOn: string[];
   unresolved: boolean;
   unresolvedImage: boolean;
@@ -69,6 +73,18 @@ const COMPOSE_VALUE_FLAGS = new Set([
   "--user",
   "--name",
   "--entrypoint",
+  "--tmpfs",
+  "--mount",
+  "--platform",
+  "--memory",
+  "-m",
+  "--cap-add",
+  "--cap-drop",
+  "--device",
+  "--dns",
+  "--expose",
+  "--hostname",
+  "--network",
 ]);
 
 export function parseComposeInvocations(step: WorkflowStep): ComposeInvocation[] {
@@ -77,6 +93,7 @@ export function parseComposeInvocations(step: WorkflowStep): ComposeInvocation[]
       return [];
     }
     const files: string[] = [];
+    const profiles: string[] = [];
     let index = 0;
     while (args[index]?.startsWith("-")) {
       const arg = args[index++]!;
@@ -92,9 +109,18 @@ export function parseComposeInvocations(step: WorkflowStep): ComposeInvocation[]
         files.push(arg.slice("--file=".length));
         continue;
       }
-      if (
-        ["-p", "--project-name", "--project-directory", "--env-file", "--profile"].includes(arg)
-      ) {
+      if (arg === "--profile") {
+        const value = args[index++];
+        if (value !== undefined) {
+          profiles.push(value);
+        }
+        continue;
+      }
+      if (arg.startsWith("--profile=")) {
+        profiles.push(arg.slice("--profile=".length));
+        continue;
+      }
+      if (["-p", "--project-name", "--project-directory", "--env-file"].includes(arg)) {
         index++;
         continue;
       }
@@ -127,6 +153,7 @@ export function parseComposeInvocations(step: WorkflowStep): ComposeInvocation[]
         files,
         command,
         requested,
+        profiles,
         noDeps: args.includes("--no-deps"),
       },
     ];
@@ -266,9 +293,9 @@ export async function inspectComposeServices(
       }
       const state = services.get(name) ?? {
         file,
-        tmpfs: false,
+        tmpfsPaths: [],
         command: "",
-        profiles: false,
+        profiles: new Set<string>(),
         dependsOn: [],
         unresolved: false,
         unresolvedImage: false,
@@ -280,13 +307,19 @@ export async function inspectComposeServices(
           state.unresolvedImage = true;
         }
       }
-      if (definition.tmpfs !== undefined) {
-        state.tmpfs = true;
+      if (typeof definition.tmpfs === "string") {
+        state.tmpfsPaths.push(...definition.tmpfs.split(/\s+/).filter(Boolean));
+      } else if (Array.isArray(definition.tmpfs)) {
+        state.tmpfsPaths.push(
+          ...definition.tmpfs
+            .filter((item): item is string => typeof item === "string")
+            .flatMap((item) => item.split(/\s+/).filter(Boolean)),
+        );
       }
       if (Array.isArray(definition.volumes)) {
         for (const volume of definition.volumes) {
-          if (isRecord(volume) && volume.type === "tmpfs") {
-            state.tmpfs = true;
+          if (isRecord(volume) && volume.type === "tmpfs" && typeof volume.target === "string") {
+            state.tmpfsPaths.push(volume.target);
           }
         }
       }
@@ -301,8 +334,17 @@ export async function inspectComposeServices(
       if (definition.extends !== undefined) {
         state.unresolved = true;
       }
-      if (definition.profiles !== undefined) {
-        state.profiles = true;
+      if (typeof definition.profiles === "string") {
+        state.profiles.add(definition.profiles);
+      } else if (Array.isArray(definition.profiles)) {
+        for (const profile of definition.profiles) {
+          if (typeof profile === "string") {
+            state.profiles.add(profile);
+          }
+        }
+      }
+      if (isRecord(definition.environment)) {
+        state.env = definition.environment;
       }
       const dependsOn = definition.depends_on;
       if (Array.isArray(dependsOn)) {
@@ -321,8 +363,13 @@ export async function inspectComposeServices(
   return readable > 0 ? services : undefined;
 }
 
-export function composeServiceIsOptimized(dbType: DbType, state: ComposeServiceState): boolean {
-  if (state.tmpfs) {
+export function composeServiceIsOptimized(
+  dbType: DbType,
+  state: ComposeServiceState,
+  extraTmpfsPaths: readonly string[] = [],
+): boolean {
+  const dataDir = resolveDataDir(dbType, state.image ?? "", state.command, state.env);
+  if (tmpfsCoversDataDir([...state.tmpfsPaths, ...extraTmpfsPaths], dataDir)) {
     return true;
   }
   return textHasFlushConfig(dbType, state.command);
@@ -334,7 +381,14 @@ export function startedComposeServices(
 ): Set<string> {
   const known = new Set(services.keys());
   const explicit = invocation.requested.filter((name) => known.has(name));
-  const started = new Set(explicit.length > 0 ? explicit : known);
+  const activeProfiles = new Set(invocation.profiles);
+  const profileAllows = (name: string): boolean => {
+    const profiles = services.get(name)?.profiles ?? new Set<string>();
+    return profiles.size === 0 || [...profiles].some((profile) => activeProfiles.has(profile));
+  };
+  const started = new Set(
+    explicit.length > 0 ? explicit : [...known].filter((name) => profileAllows(name)),
+  );
   if (invocation.noDeps) {
     return started;
   }

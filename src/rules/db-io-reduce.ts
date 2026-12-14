@@ -9,9 +9,10 @@ import {
   DB_INFO,
   defaultDataDir,
   detectDbType,
-  runHasTmpfs,
+  runHasTmpfsOverDataDir,
   serviceIsOptimized,
   textHasFlushConfig,
+  tmpfsMountPaths,
 } from "./shared/db-io-decision.ts";
 import {
   SERVER_NAMES,
@@ -66,7 +67,7 @@ function checkServiceContainers(workflow: WorkflowDocument, meta: RuleMeta, job:
 
     const options = typeof service.options === "string" ? service.options : "";
     const env = service.env as Record<string, unknown> | undefined;
-    if (serviceIsOptimized(dbType, options, env)) {
+    if (serviceIsOptimized(dbType, image, options, env)) {
       continue;
     }
 
@@ -114,11 +115,11 @@ function checkDockerRunSteps(workflow: WorkflowDocument, meta: RuleMeta, job: Wo
       if (first && !first.startsWith("-") && ![...serverNames, ">", "<"].includes(first)) {
         return false;
       }
-      if (runHasTmpfs(command.options)) {
-        return false;
-      }
       const redirect = command.arguments.findIndex((arg) => arg === ">" || arg === "<");
       const serverArgs = command.arguments.slice(0, redirect < 0 ? undefined : redirect).join(" ");
+      if (runHasTmpfsOverDataDir(type, command.image, command.options, serverArgs)) {
+        return false;
+      }
       return !textHasFlushConfig(type, serverArgs);
     });
     if (!run) {
@@ -164,10 +165,7 @@ async function checkDockerComposeSteps(
     }
     const emitted = new Set<string>();
     for (const invocation of parseComposeInvocations(step)) {
-      if (invocation.args.some((arg) => arg === "--tmpfs" || arg.startsWith("--tmpfs="))) {
-        continue;
-      }
-
+      const runtimeTmpfsPaths = tmpfsMountPaths(invocation.args.join(" "));
       const groups = composeFileGroups(workflow, job, step, invocation);
       let services: Map<string, ComposeServiceState> | undefined;
       for (const group of groups ?? []) {
@@ -176,9 +174,6 @@ async function checkDockerComposeSteps(
           break;
         }
       }
-      const profileActive = invocation.args.some(
-        (arg) => arg === "--profile" || arg.startsWith("--profile="),
-      );
       const inspected = services
         ? [...services.entries()].flatMap(([name, state]) => {
             const dbType = state.image ? detectDbType(state.image) : undefined;
@@ -188,17 +183,11 @@ async function checkDockerComposeSteps(
       const started = services ? startedComposeServices(invocation, services) : new Set<string>();
       const startedDb = inspected.filter(({ name }) => started.has(name));
       // An unresolved database service could still be unoptimised; keep the hint.
-      const unknownDb = inspected.some(
-        ({ name, state }) =>
-          started.has(name) && state.unresolved && (profileActive || !state.profiles),
-      );
+      const unknownDb = inspected.some(({ name, state }) => started.has(name) && state.unresolved);
 
       if (services && startedDb.length > 0 && !unknownDb) {
         for (const { name, state, dbType } of startedDb) {
-          if (!profileActive && state.profiles) {
-            continue;
-          }
-          if (composeServiceIsOptimized(dbType, state)) {
+          if (composeServiceIsOptimized(dbType, state, runtimeTmpfsPaths)) {
             continue;
           }
           const key = `${state.file}\u0000${name}`;

@@ -1,146 +1,198 @@
+import { shellInvocations } from "../rules/shared/shell-invocations.ts";
+
 const commentStripPattern = /\s+#.*$/;
-const runMountCachePattern = /^run\b[\s\S]*--mount=type=cache\b/i;
-const npmInstallMatchPattern = /\bnpm\s+(?:install|i|add|-i)(?:\s+[^;&|]+)?/gi;
-const globalFlagPattern = /\s(?:-g|--global)(?:\s|$)/i;
-const pnpmInstallRunPattern = /^run\b[\s\S]*\bpnpm\s+(?:install|i)(?:\s|$)/i;
-const frozenLockfilePattern = /\s--frozen-lockfile(?:\s|$)/i;
-const immutableOrFrozenPattern = /\s--(?:immutable|frozen-lockfile)(?:\s|$)/i;
-const yarnInstallMatchPattern = /\byarn\s+(?:install|add)(?:\s+[^;&|]+)?/gi;
-const globalAddPattern = /\s(?:global\s+add|add\s+global|-g|--global)(?:\s|$)/i;
-const bareYarnRunPattern = /^run\b\s+yarn\s*$/i;
-const bunInstallMatchPattern = /\bbun\s+(?:install|i|add)(?:\s+[^;&|]+)?/gi;
-const uvSyncRunPattern = /^run\b[\s\S]*\buv\s+sync(?:\s|$)/i;
-const frozenOrLockedPattern = /\s--(?:frozen|locked)(?:\s|$)/i;
-const noInstallPattern = /\s--no-install-(?:project|workspace|package)(?:\s|$)/i;
-const onlyDevGroupPattern = /\s--only-(?:dev|group)(?:\s|$)/i;
-const cargoInstallRunPattern = /^run\b[\s\S]*\bcargo\s+install(?:\s|$)/i;
-const lockedPattern = /\s--locked(?:\s|$)/i;
-const pathFlagPattern = /\s--path(?:=|\s+)/i;
-const cargoBuildReleaseRunPattern = /^run\b[\s\S]*\bcargo\s+build\b[\s\S]*\s--release(?:\s|$)/i;
-const goModDownloadRunPattern = /^run\b[\s\S]*\bgo\s+mod\s+download(?:\s|$)/i;
-const goBuildRunPattern = /^run\b[\s\S]*\bgo\s+build(?:\s|$)/i;
-const mvnGoOfflineRunPattern =
-  /^run\b[\s\S]*\b(?:mvn|mvnw|[.][/\\]mvnw)\b[\s\S]*\bdependency:go-offline\b/i;
-const mvnBuildRunPattern =
-  /^run\b[\s\S]*\b(?:mvn|mvnw|[.][/\\]mvnw)\b[\s\S]*\b(?:clean\s+)?(?:package|install|verify)\b/i;
-const gradleDependenciesRunPattern =
-  /^run\b[\s\S]*\b(?:gradle|gradlew|[.][/\\]gradlew)\b[\s\S]*\bdependencies\b/i;
-const gradleBuildRunPattern =
-  /^run\b[\s\S]*\b(?:gradle|gradlew|[.][/\\]gradlew)\b[\s\S]*\b(?:build|assemble|bootJar|shadowJar)\b/i;
-const bundleInstallRunPattern = /^run\b[\s\S]*\bbundle\s+install(?:\s|$)/i;
+const heredocHeaderPattern = /<<-?\s*['"]?[A-Za-z_][\w-]*/;
+const displayCommands = new Set([
+  "echo",
+  "printf",
+  "/bin/echo",
+  "/usr/bin/echo",
+  "/bin/printf",
+  "/usr/bin/printf",
+]);
+const globalFlagPattern = /^(?:-g|--global)$/;
+const frozenLockfilePattern = /^--frozen-lockfile$/;
+const immutableOrFrozenPattern = /^--(?:immutable|frozen-lockfile)$/;
+const frozenOrLockedPattern = /^--(?:frozen|locked)$/;
+const noInstallPattern = /^--no-install-(?:project|workspace|package)$/;
+const onlyDevGroupPattern = /^--only-(?:dev|group)$/;
+const lockedPattern = /^--locked$/;
+const pathFlagPattern = /^--path(?:=|\s|$)/;
 
 function stripDockerfileComment(text: string): string {
   return text.replace(commentStripPattern, "").trim();
 }
 
-export function instructionLooksNpmInstallInsteadOfCi(instruction: string): boolean {
+/** Shell invocations from the RUN header; heredoc bodies and echo are ignored. */
+function runInvocations(instruction: string): string[][] {
   const normalized = stripDockerfileComment(instruction);
-  const matches = normalized.matchAll(npmInstallMatchPattern);
-
-  for (const match of matches) {
-    const command = match[0];
-    if (!globalFlagPattern.test(command)) {
-      return true;
-    }
+  const heredoc = heredocHeaderPattern.exec(normalized);
+  const header = heredoc ? normalized.slice(0, heredoc.index) : normalized;
+  const run = /^run\b\s*/i.exec(header);
+  if (!run) {
+    return [];
   }
+  return shellInvocations(header.slice(run[0].length), false).filter(
+    ([tool]) => !displayCommands.has(tool ?? ""),
+  );
+}
 
-  return false;
+/** Cache mounts apply to the whole RUN, not just the command carrying the flag. */
+function runHasCacheMount(instruction: string): boolean {
+  const normalized = stripDockerfileComment(instruction);
+  const heredoc = heredocHeaderPattern.exec(normalized);
+  const header = heredoc ? normalized.slice(0, heredoc.index) : normalized;
+  return /(?:^|\s)--mount[= ][^\s]*type=cache\b/.test(header);
+}
+
+function hasFlag(words: readonly string[], pattern: RegExp): boolean {
+  return words.some((word) => pattern.test(word) || pattern.test(word.split("=")[0] ?? ""));
+}
+
+function isGlobal(words: readonly string[]): boolean {
+  return words.some((word) => globalFlagPattern.test(word));
+}
+
+function toolMatches(tool: string | undefined, pattern: RegExp): boolean {
+  return pattern.test(tool ?? "");
+}
+
+export function instructionLooksNpmInstallInsteadOfCi(instruction: string): boolean {
+  return runInvocations(instruction).some(
+    (words) =>
+      words[0] === "npm" &&
+      ["install", "i", "add", "-i"].includes(words[1] ?? "") &&
+      !isGlobal(words),
+  );
 }
 
 export function instructionLooksPnpmInstallWithoutFrozenLockfile(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return pnpmInstallRunPattern.test(normalized) && !frozenLockfilePattern.test(normalized);
+  return runInvocations(instruction).some(
+    (words) =>
+      words[0] === "pnpm" &&
+      ["install", "i"].includes(words[1] ?? "") &&
+      !words.some((word) => frozenLockfilePattern.test(word)),
+  );
 }
 
 export function instructionLooksYarnInstallWithoutImmutableLockfile(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  if (!immutableOrFrozenPattern.test(normalized)) {
-    const matches = normalized.matchAll(yarnInstallMatchPattern);
-    for (const match of matches) {
-      const command = match[0];
-      if (!globalAddPattern.test(command)) {
-        return true;
-      }
-    }
-
-    if (bareYarnRunPattern.test(normalized)) {
+  return runInvocations(instruction).some((words) => {
+    if (words.length === 1 && words[0] === "yarn") {
       return true;
     }
-  }
-
-  return false;
+    if (words[0] !== "yarn" || !["install", "add"].includes(words[1] ?? "")) {
+      return false;
+    }
+    if (words.some((word) => immutableOrFrozenPattern.test(word))) {
+      return false;
+    }
+    return !["global", "-g", "--global"].some((flag) => words.includes(flag));
+  });
 }
 
 export function instructionLooksBunInstallWithoutFrozenLockfile(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  if (!frozenLockfilePattern.test(normalized)) {
-    const matches = normalized.matchAll(bunInstallMatchPattern);
-    for (const match of matches) {
-      const command = match[0];
-      if (!globalFlagPattern.test(command)) {
-        return true;
-      }
-    }
-  }
-
-  return false;
+  return runInvocations(instruction).some(
+    (words) =>
+      words[0] === "bun" &&
+      ["install", "i", "add"].includes(words[1] ?? "") &&
+      !isGlobal(words) &&
+      !words.some((word) => frozenLockfilePattern.test(word)),
+  );
 }
 
 export function instructionLooksUvProjectSyncWithoutFrozenLockfile(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return (
-    uvSyncRunPattern.test(normalized) &&
-    !frozenOrLockedPattern.test(normalized) &&
-    !noInstallPattern.test(normalized) &&
-    !onlyDevGroupPattern.test(normalized)
+  return runInvocations(instruction).some(
+    (words) =>
+      words[0] === "uv" &&
+      words[1] === "sync" &&
+      !hasFlag(words, frozenOrLockedPattern) &&
+      !hasFlag(words, noInstallPattern) &&
+      !hasFlag(words, onlyDevGroupPattern),
   );
 }
 
 export function instructionLooksCargoInstallWithoutLocked(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return (
-    cargoInstallRunPattern.test(normalized) &&
-    !lockedPattern.test(normalized) &&
-    !pathFlagPattern.test(normalized)
+  return runInvocations(instruction).some(
+    (words) =>
+      words[0] === "cargo" &&
+      words[1] === "install" &&
+      !hasFlag(words, lockedPattern) &&
+      !words.some((word) => pathFlagPattern.test(word)),
   );
 }
 
 export function instructionLooksCargoBuildReleaseWithoutCacheMount(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return cargoBuildReleaseRunPattern.test(normalized) && !runMountCachePattern.test(normalized);
+  return (
+    !runHasCacheMount(instruction) &&
+    runInvocations(instruction).some(
+      (words) => words[0] === "cargo" && words[1] === "build" && words.includes("--release"),
+    )
+  );
 }
 
 export function instructionLooksGoModDownloadWithoutCacheMount(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return goModDownloadRunPattern.test(normalized) && !runMountCachePattern.test(normalized);
+  return (
+    !runHasCacheMount(instruction) &&
+    runInvocations(instruction).some(
+      (words) => words[0] === "go" && words[1] === "mod" && words[2] === "download",
+    )
+  );
 }
 
 export function instructionLooksGoBuildWithoutCacheMount(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return goBuildRunPattern.test(normalized) && !runMountCachePattern.test(normalized);
+  return (
+    !runHasCacheMount(instruction) &&
+    runInvocations(instruction).some((words) => words[0] === "go" && words[1] === "build")
+  );
 }
 
 export function instructionLooksMavenGoOfflineWithoutCacheMount(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return mvnGoOfflineRunPattern.test(normalized) && !runMountCachePattern.test(normalized);
+  return (
+    !runHasCacheMount(instruction) &&
+    runInvocations(instruction).some(
+      (words) =>
+        toolMatches(words[0], /^(?:mvn|mvnw|[.][/\\]mvnw)$/i) &&
+        words.some((word) => word === "dependency:go-offline"),
+    )
+  );
 }
 
 export function instructionLooksMavenBuildWithoutCacheMount(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return mvnBuildRunPattern.test(normalized) && !runMountCachePattern.test(normalized);
+  return (
+    !runHasCacheMount(instruction) &&
+    runInvocations(instruction).some(
+      (words) =>
+        toolMatches(words[0], /^(?:mvn|mvnw|[.][/\\]mvnw)$/i) &&
+        words.some((word) => ["package", "install", "verify"].includes(word)),
+    )
+  );
 }
 
 export function instructionLooksGradleDependenciesWithoutCacheMount(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return gradleDependenciesRunPattern.test(normalized) && !runMountCachePattern.test(normalized);
+  return (
+    !runHasCacheMount(instruction) &&
+    runInvocations(instruction).some(
+      (words) =>
+        toolMatches(words[0], /^(?:gradle|gradlew|[.][/\\]gradlew)$/i) &&
+        words.includes("dependencies"),
+    )
+  );
 }
 
 export function instructionLooksGradleBuildWithoutCacheMount(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return gradleBuildRunPattern.test(normalized) && !runMountCachePattern.test(normalized);
+  return (
+    !runHasCacheMount(instruction) &&
+    runInvocations(instruction).some(
+      (words) =>
+        toolMatches(words[0], /^(?:gradle|gradlew|[.][/\\]gradlew)$/i) &&
+        words.some((word) => ["build", "assemble", "bootJar", "shadowJar"].includes(word)),
+    )
+  );
 }
 
 export function instructionLooksBundleInstallWithoutCacheMount(instruction: string): boolean {
-  const normalized = stripDockerfileComment(instruction);
-  return bundleInstallRunPattern.test(normalized) && !runMountCachePattern.test(normalized);
+  return (
+    !runHasCacheMount(instruction) &&
+    runInvocations(instruction).some((words) => words[0] === "bundle" && words[1] === "install")
+  );
 }

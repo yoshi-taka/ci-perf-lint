@@ -9,6 +9,8 @@ interface Stage {
   parent?: number;
   instructions: CollectedDockerfileInstruction[];
   copies: { from: number; sources: string[] }[];
+  unresolved: boolean;
+  referencesUnresolved: boolean;
 }
 
 // Follow rootfs inheritance, plus copies of the paths relevant to the diagnostic.
@@ -23,11 +25,15 @@ export function collectImageStageInstructions(
   for (const instruction of instructions) {
     const from = parseDockerfileFromInstruction(instruction);
     if (from) {
-      if (from.image.includes("$")) {
-        return [];
-      }
-      const parent = aliases.get(from.image.toLowerCase());
-      stages.push({ parent, instructions: [instruction], copies: [] });
+      const unresolved = from.image.includes("$");
+      const parent = unresolved ? undefined : aliases.get(from.image.toLowerCase());
+      stages.push({
+        parent,
+        instructions: [instruction],
+        copies: [],
+        unresolved,
+        referencesUnresolved: false,
+      });
       const alias = /\sAS\s+(\S+)\s*$/i.exec(instruction.text)?.[1]?.toLowerCase();
       if (alias) {
         if (aliases.has(alias)) {
@@ -45,11 +51,19 @@ export function collectImageStageInstructions(
     const copy = parseDockerfileCopyInstruction(instruction);
     const sourceStage = instruction.flags?.find((flag) => flag.name === "from")?.value;
     if (copy && sourceStage) {
+      if (sourceStage.includes("$")) {
+        stage.referencesUnresolved = true;
+        continue;
+      }
       const index =
         aliases.get(sourceStage.toLowerCase()) ??
         (/^\d+$/.test(sourceStage) ? Number(sourceStage) : undefined);
       if (index !== undefined && index < stages.length - 1) {
-        stage.copies.push({ from: index, sources: copy.sources });
+        if (stages[index]?.unresolved) {
+          stage.referencesUnresolved = true;
+        } else {
+          stage.copies.push({ from: index, sources: copy.sources });
+        }
       }
     }
   }
@@ -61,14 +75,17 @@ export function collectImageStageInstructions(
     return [];
   }
   const included = new Set<number>();
-  const visit = (index: number) => {
+  const visit = (index: number): boolean => {
     if (included.has(index)) {
-      return;
+      return true;
+    }
+    const stage = stages[index]!;
+    if (stage.unresolved || stage.referencesUnresolved) {
+      return false;
     }
     included.add(index);
-    const stage = stages[index]!;
-    if (stage.parent !== undefined) {
-      visit(stage.parent);
+    if (stage.parent !== undefined && !visit(stage.parent)) {
+      return false;
     }
     for (const copy of stage.copies) {
       if (
@@ -80,12 +97,16 @@ export function collectImageStageInstructions(
           return affectedPaths.some(
             (affected) => affected === directory || affected.startsWith(`${directory}/`),
           );
-        })
+        }) &&
+        !visit(copy.from)
       ) {
-        visit(copy.from);
+        return false;
       }
     }
+    return true;
   };
-  visit(output);
+  if (!visit(output)) {
+    return [];
+  }
   return stages.flatMap((stage, index) => (included.has(index) ? stage.instructions : []));
 }

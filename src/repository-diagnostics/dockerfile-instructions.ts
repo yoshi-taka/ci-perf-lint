@@ -21,6 +21,24 @@ export {
 
 const commentStripPattern = /\s+#.*$/;
 const tokenSplitPattern = /"[^"]*"|'[^']*'|\S+/g;
+
+/** Instruction text without a heredoc body, keeping the keyword and header. */
+export function instructionHeaderText(instruction: CollectedDockerfileInstruction): string {
+  const keyword =
+    instruction.keyword ?? stripDockerfileComment(instruction.text).match(/^\S+/)?.[0] ?? "";
+  const content = instruction.argumentsContent;
+  const argumentsText =
+    content === null || content === undefined
+      ? stripDockerfileComment(instruction.text).slice(keyword.length).trimStart()
+      : content.includes("\n")
+        ? content.slice(0, content.indexOf("\n"))
+        : content;
+  const flags =
+    instruction.flags
+      ?.map((flag) => `--${flag.name}${flag.value === null ? "" : `=${flag.value}`}`)
+      .join(" ") ?? "";
+  return `${keyword} ${flags} ${argumentsText}`.replace(/\s+/g, " ").trim();
+}
 const keywordPattern = /^\S+/;
 const flagOptionPattern = /^--[^\s=]+(?:=(?:"[^"]*"|'[^']*'|\S+))?\s*/;
 const linkFalsePattern = /^--link=false$/i;
@@ -347,26 +365,48 @@ interface DockerfileStage {
 }
 
 const fromAliasPattern = /\sas\s+(["']?)([A-Za-z0-9_.-]+)\1\s*$/i;
-const copyFromPattern = /\bcopy\b[^\n]*--from=(["']?)([^\s"']+)\1/i;
-const runMountFromPattern = /--mount=[^\n]*\bfrom=(["']?)([^,\s"']+)\1/i;
+const copyFromPattern = /\bcopy\b[^\n]*--from=(["']?)([^\s"']+)\1/gi;
+const runMountPattern = /--mount(?:=|\s+)(["']?)([^\s"']+)\1/gi;
 
 function fromAlias(instruction: CollectedDockerfileInstruction): string | undefined {
   return fromAliasPattern.exec(instruction.text)?.[2]?.toLowerCase();
 }
 
-function stageReference(
+/** All stages referenced by one instruction (multiple --mount flags included). */
+function stageReferences(
   instruction: CollectedDockerfileInstruction,
   aliases: ReadonlyMap<string, number>,
-): number | undefined {
+): number[] {
+  const header = instructionHeaderText(instruction);
+  const values: string[] = [];
   const flagValue = instruction.flags?.find((flag) => flag.name.toLowerCase() === "from")?.value;
-  const value =
-    flagValue ??
-    copyFromPattern.exec(instruction.text)?.[2] ??
-    runMountFromPattern.exec(instruction.text)?.[2];
-  if (!value || value.includes("$")) {
-    return undefined;
+  if (flagValue) {
+    values.push(flagValue);
   }
-  return aliases.get(value.toLowerCase()) ?? (/^\d+$/.test(value) ? Number(value) : undefined);
+  for (const match of header.matchAll(copyFromPattern)) {
+    if (match[2]) {
+      values.push(match[2]);
+    }
+  }
+  for (const match of header.matchAll(runMountPattern)) {
+    for (const part of (match[2] ?? "").split(",")) {
+      if (part.startsWith("from=")) {
+        values.push(part.slice("from=".length));
+      }
+    }
+  }
+  const references = new Set<number>();
+  for (const value of values) {
+    if (value.includes("$")) {
+      continue;
+    }
+    const index =
+      aliases.get(value.toLowerCase()) ?? (/^\d+$/.test(value) ? Number(value) : undefined);
+    if (index !== undefined) {
+      references.add(index);
+    }
+  }
+  return [...references];
 }
 
 /** Stage boundaries only; Dockerfile semantics beyond FROM/COPY --from are not modelled. */
@@ -434,13 +474,15 @@ export function collectDockerfileStages(
     if (currentStage < 0) {
       continue;
     }
-    const referenced = stageReference(instruction, aliases);
-    if (referenced === undefined || referenced >= stages.length) {
-      continue;
-    }
     const refs = references.get(currentStage) ?? new Set<number>();
-    refs.add(referenced);
-    references.set(currentStage, refs);
+    for (const referenced of stageReferences(instruction, aliases)) {
+      if (referenced < stages.length) {
+        refs.add(referenced);
+      }
+    }
+    if (refs.size > 0) {
+      references.set(currentStage, refs);
+    }
   }
 
   return stages.map((stage) => ({

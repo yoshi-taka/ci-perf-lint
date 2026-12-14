@@ -196,35 +196,79 @@ export function mongodbDataPath(serverArgs: string): string | undefined {
   return dbPath && /^\/[\w/.-]+$/.test(dbPath) ? dbPath : undefined;
 }
 
-function hasTmpfs(text: string): boolean {
-  return text.includes("--tmpfs") || /--mount(?:=|\s+)type=tmpfs\b/.test(text);
+function mountParameterValue(value: string, name: string): string | undefined {
+  for (const part of value.split(",")) {
+    const equal = part.indexOf("=");
+    if (equal > 0 && part.slice(0, equal).trim() === name) {
+      return part.slice(equal + 1).trim();
+    }
+  }
+  return undefined;
 }
 
-export function runHasTmpfs(options: Map<string, string>): boolean {
-  if (options.has("--tmpfs")) {
-    return true;
+/** tmpfs mount targets from docker/compose option text. */
+export function tmpfsMountPaths(text: string): string[] {
+  const paths: string[] = [];
+  for (const match of text.matchAll(/--tmpfs(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/g)) {
+    const value = match[1] ?? match[2] ?? match[3] ?? "";
+    const mountPath = value.split(":")[0];
+    if (mountPath) {
+      paths.push(mountPath);
+    }
   }
-  const mount = options.get("--mount");
-  return mount !== undefined && /(?:^|,)type=tmpfs(?:,|$)/.test(mount);
+  for (const match of text.matchAll(/--mount(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/g)) {
+    const value = match[1] ?? match[2] ?? match[3] ?? "";
+    if (mountParameterValue(value, "type") !== "tmpfs") {
+      continue;
+    }
+    const target =
+      mountParameterValue(value, "target") ??
+      mountParameterValue(value, "destination") ??
+      mountParameterValue(value, "dst");
+    if (target) {
+      paths.push(target);
+    }
+  }
+  return paths;
+}
+
+function dockerOptionTmpfsPaths(options: Map<string, string>): string[] {
+  const text = [...options]
+    .map(([name, value]) => (value === "true" ? name : `${name} ${value}`))
+    .join(" ");
+  return tmpfsMountPaths(text);
+}
+
+/** The database directory the container writes to. */
+export function resolveDataDir(
+  dbType: DbType,
+  image: string,
+  serverArgs = "",
+  env?: Record<string, unknown>,
+): string {
+  if (dbType === "postgres") {
+    return postgresTmpfsPath(image, env) ?? defaultDataDir(dbType, image);
+  }
+  if (dbType === "mongodb") {
+    return mongodbDataPath(serverArgs) ?? defaultDataDir(dbType, image);
+  }
+  return defaultDataDir(dbType, image);
+}
+
+export function tmpfsCoversDataDir(paths: readonly string[], dataDir: string): boolean {
+  return paths.some((mountPath) => {
+    const normalized = mountPath.replace(/\/+$/, "") || "/";
+    return dataDir === normalized || dataDir.startsWith(`${normalized}/`);
+  });
 }
 
 function mysqlHasConfig(text: string): boolean {
-  return text.includes("innodb_flush_log_at_trx_commit");
+  const match = /innodb[_-]flush[_-]log[_-]at[_-]trx[_-]commit(?:=|\s+)(\d+)\b/i.exec(text);
+  return match?.[1] === "0" || match?.[1] === "2";
 }
 
-function postgresHasConfig(text: string, env?: Record<string, unknown>): boolean {
-  if (text.includes("fsync=off") || text.includes("-c fsync")) {
-    return true;
-  }
-  if (!env) {
-    return false;
-  }
-  for (const val of Object.values(env)) {
-    if (typeof val === "string" && val.includes("fsync=off")) {
-      return true;
-    }
-  }
-  return false;
+function postgresHasConfig(text: string): boolean {
+  return /(?:^|[\s,])-c\s+fsync\s*=\s*off\b|(?:^|[\s,])fsync\s*=\s*off\b/i.test(text);
 }
 
 export function textHasFlushConfig(dbType: DbType, text: string): boolean {
@@ -242,14 +286,24 @@ export function textHasFlushConfig(dbType: DbType, text: string): boolean {
 
 export function serviceIsOptimized(
   dbType: DbType,
+  image: string,
   options: string,
   env?: Record<string, unknown>,
 ): boolean {
-  if (hasTmpfs(options)) {
+  if (tmpfsCoversDataDir(tmpfsMountPaths(options), resolveDataDir(dbType, image, "", env))) {
     return true;
   }
-  if (dbType === "postgres") {
-    return postgresHasConfig(options, env);
-  }
   return textHasFlushConfig(dbType, options);
+}
+
+export function runHasTmpfsOverDataDir(
+  dbType: DbType,
+  image: string,
+  options: Map<string, string>,
+  serverArgs: string,
+): boolean {
+  return tmpfsCoversDataDir(
+    dockerOptionTmpfsPaths(options),
+    resolveDataDir(dbType, image, serverArgs),
+  );
 }

@@ -129,3 +129,60 @@ test("a stage referenced with COPY --from is reachable", async () => {
     report.findings.some((finding) => finding.ruleId === "docker-cache-copy-path-mismatch"),
   ).toBe(true);
 });
+
+test("all --mount from stages in one RUN are referenced", async () => {
+  const cwd = await tempDirs.create("apl-docker-mount-refs-");
+  await writeRepositoryFiles(cwd, {
+    ".github/workflows/ci.yml": [
+      "name: CI",
+      "on: push",
+      "jobs:",
+      "  build:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - run: docker build .",
+    ].join("\n"),
+    Dockerfile: [
+      "FROM alpine:3.22 AS first",
+      "RUN echo first",
+      "FROM alpine:3.22 AS second",
+      "RUN echo second",
+      "FROM alpine:3.22 AS runtime",
+      "RUN --mount=type=bind,from=first,target=/a --mount=type=bind,from=second,target=/b echo hi",
+    ].join("\n"),
+  });
+
+  const report = await analyzeRepository({ cwd, targetPath: ".", mode: "strict", topCount: 100 });
+  expect(
+    report.findings.some((finding) => finding.ruleId === "dockerfile-unused-build-stage"),
+  ).toBe(false);
+});
+
+test("COPY --from inside a heredoc does not reference a stage", async () => {
+  const cwd = await tempDirs.create("apl-docker-heredoc-stage-");
+  await writeRepositoryFiles(cwd, {
+    ".github/workflows/ci.yml": [
+      "name: CI",
+      "on: push",
+      "jobs:",
+      "  build:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - run: docker build .",
+    ].join("\n"),
+    Dockerfile: [
+      "FROM alpine:3.22 AS unused",
+      "RUN echo unused",
+      "FROM alpine:3.22 AS runtime",
+      "RUN <<EOF",
+      "COPY --from=unused /x /y",
+      "EOF",
+    ].join("\n"),
+  });
+
+  const report = await analyzeRepository({ cwd, targetPath: ".", mode: "strict", topCount: 100 });
+  const unused = report.findings.find(
+    (finding) => finding.ruleId === "dockerfile-unused-build-stage",
+  );
+  expect(unused?.message).toContain('"unused"');
+});

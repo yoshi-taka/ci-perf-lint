@@ -27,15 +27,77 @@ function cacheToText(step: WorkflowStep): string {
   return typeof cacheTo === "string" ? cacheTo : "";
 }
 
+/** Split on a separator outside `${{ ... }}` and quotes. */
+function splitTopLevel(text: string, separator: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  let quote = "";
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!;
+    if (quote) {
+      current += char;
+      if (char === quote) {
+        quote = "";
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if (text.startsWith("${{", index)) {
+      depth++;
+      current += "${{";
+      index += 2;
+      continue;
+    }
+    if (text.startsWith("}}", index) && depth > 0) {
+      depth--;
+      current += "}}";
+      index++;
+      continue;
+    }
+    if (char === separator && depth === 0) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  return parts;
+}
+
+function cacheToGhaModes(text: string): string[] {
+  const modes: string[] = [];
+  for (const line of splitTopLevel(text, "\n")) {
+    for (const entry of splitTopLevel(line, ";")) {
+      const parameters = new Map<string, string>();
+      for (const part of splitTopLevel(entry, ",")) {
+        const equal = part.indexOf("=");
+        if (equal > 0) {
+          parameters.set(part.slice(0, equal).trim(), part.slice(equal + 1).trim());
+        }
+      }
+      const mode = parameters.get("mode");
+      if (parameters.get("type") === "gha" && mode !== undefined) {
+        modes.push(mode);
+      }
+    }
+  }
+  return modes;
+}
+
 /** GHA backend with a reachable mode=max arm (literal or expression). */
 function exportsMaxLayersToGha(step: WorkflowStep): boolean {
   const text = cacheToText(step);
-  return (
-    text.includes("type=gha") &&
-    /\bmax\b/.test(text) &&
-    // A push-only expression (anthropics/buffa shape) never exports on PRs.
-    !excludesPullRequestRuns(text)
+  const hasMax = cacheToGhaModes(text).some((mode) =>
+    mode.includes("${{") ? /\bmax\b/.test(mode) : mode === "max",
   );
+  // A push-only expression (anthropics/buffa shape) never exports on PRs.
+  return hasMax && !excludesPullRequestRuns(text);
 }
 
 export const ungatedPrDockerGhaExportRule = {

@@ -45,6 +45,24 @@ describe(ruleId, () => {
     expect(matches[0]?.message).toContain("exports mode=max GitHub Actions cache layers");
   });
 
+  test.each([
+    ["type=gha,mode=min,scope=build-max", 0],
+    ["type=gha,mode=min,scope=max", 0],
+    ["type=gha,mode=max,scope=build", 1],
+  ])("reads only the mode parameter for %s", async (cacheTo, expected) => {
+    const matches = await findings({
+      name: "Docker",
+      on: { pull_request: null, push: { branches: ["main"] } },
+      jobs: {
+        build: {
+          "runs-on": "ubuntu-latest",
+          steps: [buildPushStep(cacheTo)],
+        },
+      },
+    });
+    expect(matches).toHaveLength(expected);
+  });
+
   test("fixture baseline fires and the guarded fixture stays silent", async () => {
     const like = await getWorkflowFocusedFixtureReport(
       fixtures.ungatedPrDockerGhaExportLike,

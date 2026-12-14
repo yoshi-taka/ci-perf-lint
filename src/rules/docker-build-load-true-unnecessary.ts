@@ -8,6 +8,7 @@ import { shouldFlagUnusedLoadedImage } from "./shared/docker-load-decision.ts";
 import { shellInvocations, shellNonDisplayInvocations } from "./shared/shell-invocations.ts";
 import { invocationHasNativeOrOpaqueWork } from "./shared/tooling-command-evidence.ts";
 import { stepHasKnownRunnerShell } from "./shared/runner-execution-context.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "docker-build-load-true-unnecessary",
@@ -100,6 +101,20 @@ interface DockerLoadCommand {
   tags: string[] | undefined;
 }
 
+/** `type=docker` loads into the daemon only when no `dest` tarball is set. */
+function outputLoadsDocker(value: string): boolean {
+  return value.split(/\r?\n|;/).some((entry) => {
+    const parameters = new Map<string, string>();
+    for (const part of entry.split(",")) {
+      const equal = part.indexOf("=");
+      if (equal > 0) {
+        parameters.set(part.slice(0, equal).trim(), part.slice(equal + 1).trim());
+      }
+    }
+    return parameters.get("type") === "docker" && !parameters.has("dest");
+  });
+}
+
 function dockerLoadCommand(text: string): DockerLoadCommand | undefined {
   for (const words of shellNonDisplayInvocations(text)) {
     if (
@@ -119,11 +134,15 @@ function dockerLoadCommand(text: string): DockerLoadCommand | undefined {
       if (arg === "--load") {
         loads = true;
       } else if (arg === "--output" || arg === "-o") {
-        if ((args[++index] ?? "").includes("type=docker")) {
+        if (outputLoadsDocker(args[++index] ?? "")) {
           loads = true;
         }
       } else if (arg.startsWith("--output=")) {
-        if (arg.slice(9).includes("type=docker")) {
+        if (outputLoadsDocker(arg.slice("--output=".length))) {
+          loads = true;
+        }
+      } else if (/^-o./.test(arg)) {
+        if (outputLoadsDocker(arg.slice(2).replace(/^=/, ""))) {
           loads = true;
         }
       } else if (arg === "--tag" || arg === "-t") {
@@ -182,13 +201,14 @@ function commandConsumesImage(text: string, tags: readonly string[]): boolean {
 function checkCommandBased(workflow: AnyWorkflowDocument): Diagnostic[] {
   const groups = new Map<string, ReturnType<typeof collectCommandEntries>>();
   for (const entry of collectCommandEntries(workflow)) {
-    const group = groups.get(entry.jobName) ?? [];
+    const group = groups.get(entry.jobIdentity) ?? [];
     group.push(entry);
-    groups.set(entry.jobName, group);
+    groups.set(entry.jobIdentity, group);
   }
 
   const findings: Diagnostic[] = [];
-  for (const [jobName, entries] of groups) {
+  for (const [identity, entries] of groups) {
+    const jobName = entries[0]?.jobName ?? identity;
     for (let index = 0; index < entries.length; index++) {
       const entry = entries[index]!;
       const load = dockerLoadCommand(entry.text);
@@ -238,12 +258,12 @@ export const dockerBuildLoadTrueUnnecessaryRule = {
 
     const findings: Diagnostic[] = [];
     for (const job of workflow.jobs) {
-      if (job.usesReusableWorkflow) {
+      if (job.usesReusableWorkflow || jobIsStaticallyDisabled(job)) {
         continue;
       }
 
       for (const [index, step] of job.steps.entries()) {
-        if (!stepHasLoadTrue(step)) {
+        if (stepIsStaticallyDisabled(step) || !stepHasLoadTrue(step)) {
           continue;
         }
 

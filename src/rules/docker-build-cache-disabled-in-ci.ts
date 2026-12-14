@@ -4,6 +4,7 @@ import type { CIDocument } from "./shared/any-step.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { extractSemanticSteps } from "./shared/semantic-adapter.ts";
 import { stepDisablesDockerBuildCache, textDisablesDockerBuildCache } from "./shared/docker.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "docker-build-cache-disabled-in-ci",
@@ -39,8 +40,11 @@ export const dockerBuildCacheDisabledInCiRule = {
     const findings: Diagnostic[] = [];
     if (doc.kind === "github-actions") {
       for (const job of doc.jobs) {
+        if (jobIsStaticallyDisabled(job)) {
+          continue;
+        }
         for (const step of job.steps) {
-          if (!stepDisablesDockerBuildCache(step)) {
+          if (stepIsStaticallyDisabled(step) || !stepDisablesDockerBuildCache(step)) {
             continue;
           }
           addFinding(findings, doc, job.id, step.runNode ?? step.usesNode ?? step.node);

@@ -9,6 +9,7 @@ import {
   jobAllowsActionsCacheSave,
 } from "./shared/workflow-caches.ts";
 import { collectCommandEntries, type CIDocument } from "./shared/any-step.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 import { depotCommandArguments } from "./shared/depot-docker.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
 import {
@@ -80,12 +81,17 @@ function checkGitHubWorkflow(workflow: WorkflowDocument, findings: Diagnostic[])
       .map(({ step }) => step),
   );
   for (const job of workflow.jobs) {
-    if (job.usesReusableWorkflow || !jobAllowsActionsCacheRestore(workflow, job)) {
+    if (
+      job.usesReusableWorkflow ||
+      jobIsStaticallyDisabled(job) ||
+      !jobAllowsActionsCacheRestore(workflow, job)
+    ) {
       continue;
     }
 
     const step = job.steps.find(
       (candidate) =>
+        !stepIsStaticallyDisabled(candidate) &&
         stepUsesDockerBuildPushAction(candidate) &&
         !persistentBuilds.has(candidate) &&
         !stepDisablesDockerBuildCache(candidate) &&
@@ -137,7 +143,7 @@ function checkCommandText(doc: CIDocument, findings: Diagnostic[]): void {
     if (usesOnlyDepotCommands(entry.text)) {
       continue;
     }
-    if (jobs.has(entry.jobName)) {
+    if (jobs.has(entry.jobIdentity)) {
       continue;
     }
     const remoteDockerLayerCache = remoteDockerByJob.get(entry.jobName);
@@ -148,7 +154,7 @@ function checkCommandText(doc: CIDocument, findings: Diagnostic[]): void {
       if (dockerBuildFlag(args, "--no-cache") || commandHasLayerCache(args)) {
         continue;
       }
-      jobs.add(entry.jobName);
+      jobs.add(entry.jobIdentity);
       const missingRemoteDockerCache = remoteDockerLayerCache === false;
       findings.push(
         buildDiagnostic(doc, meta, entry.node, {

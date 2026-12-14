@@ -3,7 +3,7 @@ import type { RuleContext } from "../rule-engine.ts";
 import type { CIDocument } from "./shared/any-step.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { extractSemanticSteps } from "./shared/semantic-adapter.ts";
-import { shellCommandSegments, staticShellWords } from "./shared/command-patterns.ts";
+import { shellNonDisplayInvocations } from "./shared/shell-invocations.ts";
 
 const meta = {
   id: "prefer-buildx-build-over-docker-build",
@@ -13,19 +13,62 @@ const meta = {
   scope: "all",
 } satisfies RuleMeta;
 
-function runsLegacyDockerBuild(text: string): boolean {
-  return shellCommandSegments(text).some((command) => {
-    const words = staticShellWords(command);
-    if (!words) {
-      return false;
-    }
-    let index = 0;
+const sudoValueOptions = new Set([
+  "-u",
+  "--user",
+  "-g",
+  "--group",
+  "-p",
+  "--prompt",
+  "-C",
+  "--close-from",
+  "-h",
+  "--host",
+  "-r",
+  "--role",
+  "-t",
+  "--type",
+  "-U",
+  "--other-user",
+  "-T",
+  "--command-timeout",
+]);
+
+function dockerIndex(words: readonly string[]): number {
+  let index = 0;
+  for (;;) {
     while (/^[A-Za-z_]\w*=/.test(words[index] ?? "")) {
       index++;
     }
-    if (words[index] === "sudo") {
+    const wrapper = words[index];
+    if (wrapper === "sudo") {
       index++;
+      while (words[index]?.startsWith("-")) {
+        const option = words[index++]!;
+        if (sudoValueOptions.has(option)) {
+          index++;
+        }
+      }
+      continue;
     }
+    if (wrapper === "env") {
+      index++;
+      while (words[index]?.startsWith("-")) {
+        index++;
+      }
+      continue;
+    }
+    if (["command", "exec", "nohup", "time"].includes(wrapper ?? "")) {
+      index++;
+      continue;
+    }
+    return index;
+  }
+}
+
+function runsLegacyDockerBuild(text: string): boolean {
+  return shellNonDisplayInvocations(text, false).some((words) => {
+    const index = dockerIndex(words);
     return words[index] === "docker" && words[index + 1] === "build";
   });
 }

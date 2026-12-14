@@ -33,6 +33,52 @@ async function analyze(
 }
 
 describe("output image metadata diagnostics", () => {
+  test("an unrelated unresolved FROM does not suppress metadata findings", async () => {
+    const report = await analyze(
+      [
+        "FROM node:22 AS base",
+        "RUN useradd -u 100001 app",
+        "FROM ${BASE} AS unrelated",
+        "FROM base AS runtime",
+      ].join("\n"),
+      { target: "runtime" },
+    );
+    expect(
+      report.findings.some(
+        (finding) => finding.ruleId === "dockerfile-useradd-high-uid-without-no-log-init",
+      ),
+    ).toBe(true);
+  });
+
+  test("an unresolved target ancestry suppresses metadata findings", async () => {
+    const report = await analyze(
+      ["FROM ${BASE} AS base", "RUN useradd -u 100001 app", "FROM base AS runtime"].join("\n"),
+      { target: "runtime" },
+    );
+    expect(
+      report.findings.some(
+        (finding) => finding.ruleId === "dockerfile-useradd-high-uid-without-no-log-init",
+      ),
+    ).toBe(false);
+  });
+
+  test("a COPY from a stage with an unresolved base suppresses metadata findings", async () => {
+    const report = await analyze(
+      [
+        "FROM ${BASE} AS unknown",
+        "RUN useradd -u 100001 app",
+        "FROM node:22 AS runtime",
+        "COPY --from=unknown /app /app",
+      ].join("\n"),
+      { target: "runtime" },
+    );
+    expect(
+      report.findings.some(
+        (finding) => finding.ruleId === "dockerfile-useradd-high-uid-without-no-log-init",
+      ),
+    ).toBe(false);
+  });
+
   test.each([
     ["pinned package still needs cache control", "RUN apk add flex=2.6.4-r1", true],
     ["explicit no-cache", "RUN apk add --no-cache curl", false],

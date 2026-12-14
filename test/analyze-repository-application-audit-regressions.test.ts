@@ -373,7 +373,7 @@ for (const [image, expected] of [
 test("compose tmpfs covers Kafka and CockroachDB memory stores", async () => {
   const kafka = await reportFor("      - run: docker compose up -d", {
     "compose.yml":
-      "services:\n  broker:\n    image: apache/kafka:3.9\n    tmpfs:\n      - /var/lib/kafka/data\n",
+      "services:\n  broker:\n    image: apache/kafka:3.9\n    tmpfs:\n      - /tmp/kraft-combined-logs\n",
   });
   expect(composeFinding(kafka)).toHaveLength(0);
 

@@ -6,10 +6,12 @@ import { setIntersection } from "../set-algebra.ts";
 import type { RepositoryFeatureIndex } from "./repository-feature-index.ts";
 import { type DockerBuildTarget, normalizeRelativePath } from "./docker-build-targets.ts";
 import {
+  collectReachableDockerfileInstructionIndexes,
   dockerfileSourceLooksAllowedArtifact,
   dockerfileSourceLooksBroadOrVolatile,
   dockerfileSourceLooksSmall,
   dockerignoreCoversRoot,
+  instructionHeaderText,
   lineLooksInstall,
   lineLooksWideCopy,
   parseDockerfileCopyInstruction,
@@ -87,8 +89,20 @@ export async function collectDockerignoreDiagnostics(
       continue;
     }
 
-    const dockerignorePath = path.join(target.contextPath, ".dockerignore");
-    if (await context.pathExists(dockerignorePath)) {
+    // BuildKit prefers `<Dockerfile>.dockerignore` over the context-level file.
+    const dockerignorePath = (
+      await Promise.all(
+        [
+          path.join(
+            path.dirname(target.dockerfilePath),
+            `${path.basename(target.dockerfilePath)}.dockerignore`,
+          ),
+          path.join(target.contextPath, ".dockerignore"),
+        ].map(async (candidate) => ((await context.pathExists(candidate)) ? candidate : undefined)),
+      )
+    ).find((candidate): candidate is string => candidate !== undefined);
+
+    if (dockerignorePath !== undefined) {
       const dockerignoreText = await context.readTextFileOrWarn(dockerignorePath);
       if (!dockerignoreText) {
         continue;
@@ -136,7 +150,7 @@ export async function collectDockerignoreDiagnostics(
           line: 1,
           column: 1,
         },
-        message: `Docker build context ${representativePath === "." ? "`.`" : `\`${representativePath}\``} has a .dockerignore, but it does not exclude ${uncoveredRoots.map((name) => `\`${name}\``).join(", ")}.`,
+        message: `Docker build context ${representativePath === "." ? "`.`" : `\`${representativePath}\``} has ${path.basename(dockerignorePath)}, but it does not exclude ${uncoveredRoots.map((name) => `\`${name}\``).join(", ")}.`,
         why: "Noisy generated, dependency, VCS, and local-only directories can still enter broad COPY layers, increasing context transfer time, image size, and cache invalidations even when a .dockerignore file exists.",
         suggestion:
           "Extend .dockerignore to exclude noisy paths that do not need to be sent to the Docker build context, especially generated output, dependency directories, VCS metadata, and CI metadata.",
@@ -216,21 +230,29 @@ export async function collectDockerfileCopyOrderDiagnostics(
 
     let broadCopyLine: number | undefined;
     let offendingInstallLine: number | undefined;
-    const { lines } = dockerfileData;
+    const { instructions } = dockerfileData;
+    const reachable = collectReachableDockerfileInstructionIndexes(
+      instructions,
+      target.targetStage,
+    );
 
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index] ?? "";
-      if (/^\s*from\b/i.test(line)) {
+    for (let index = 0; index < instructions.length; index += 1) {
+      if (reachable !== undefined && !reachable.has(index)) {
+        continue;
+      }
+      const instruction = instructions[index]!;
+      const header = instructionHeaderText(instruction);
+      if (/^\s*from\b/i.test(header)) {
         broadCopyLine = undefined;
       }
 
-      if (broadCopyLine === undefined && lineLooksWideCopy(line)) {
-        broadCopyLine = index + 1;
+      if (broadCopyLine === undefined && lineLooksWideCopy(header)) {
+        broadCopyLine = instruction.startLine;
         continue;
       }
 
-      if (broadCopyLine !== undefined && lineLooksInstall(line)) {
-        offendingInstallLine = index + 1;
+      if (broadCopyLine !== undefined && lineLooksInstall(header)) {
+        offendingInstallLine = instruction.startLine;
         break;
       }
     }

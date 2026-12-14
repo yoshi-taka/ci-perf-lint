@@ -58,6 +58,24 @@ describe(ruleId, () => {
     ).toHaveLength(0);
   });
 
+  test("does not accept PGOPTIONS as server configuration", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          services: {
+            postgres: {
+              image: "postgres:17",
+              env: { POSTGRES_PASSWORD: "postgres", PGOPTIONS: "-c fsync=off" },
+            },
+          },
+          steps: [{ run: "npm test" }],
+        },
+      }),
+    });
+    expect(matches).toHaveLength(1);
+  });
+
   test.each([
     "bitnami/minio-client:latest",
     "minio/minio-client:latest",
@@ -102,6 +120,100 @@ describe(ruleId, () => {
       ].join("\n"),
     });
     expect(matches).toHaveLength(0);
+  });
+
+  test.each([
+    ["--tmpfs /tmp", 1],
+    ["--tmpfs /var/lib/postgresql/data", 0],
+  ])("service options %s", async (serviceOptions, expected) => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          services: { postgres: { image: "postgres:17", options: serviceOptions } },
+          steps: [{ run: "npm test" }],
+        },
+      }),
+    });
+    expect(matches).toHaveLength(expected);
+  });
+
+  test.each([
+    ["docker run -d --tmpfs /tmp postgres:16", 1],
+    ["docker run -d --tmpfs /var/lib/postgresql/data postgres:16", 0],
+    ["docker run -d postgres:16 -c fsync=off", 0],
+    ["docker run -d postgres:16 -c fsync=on", 1],
+    ["docker run -d mysql:8 --innodb_flush_log_at_trx_commit=1", 1],
+    ["docker run -d mysql:8 --innodb_flush_log_at_trx_commit=2", 0],
+  ])("docker run %s", async (run, expected) => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: { "runs-on": "ubuntu-latest", steps: [{ run }] },
+      }),
+    });
+    expect(matches).toHaveLength(expected);
+  });
+
+  test.each([
+    ["tmpfs:\n      - /tmp", 1],
+    ["tmpfs:\n      - /var/lib/postgresql/data", 0],
+  ])("compose %s", async (tmpfs, expected) => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: { "runs-on": "ubuntu-latest", steps: [{ run: "docker compose up -d" }] },
+      }),
+      "compose.yml": `services:\n  db:\n    image: postgres:17\n    ${tmpfs}\n`,
+    });
+    expect(matches).toHaveLength(expected);
+  });
+
+  test.each([
+    ["docker compose run --tmpfs /tmp db", 1],
+    ["docker compose run --tmpfs /var/lib/postgresql/data db", 0],
+  ])("%s", async (run, expected) => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: { "runs-on": "ubuntu-latest", steps: [{ run }] },
+      }),
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n",
+    });
+    expect(matches).toHaveLength(expected);
+  });
+
+  test("an explicit service target starts a profile service", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          steps: [{ run: "docker compose up -d db" }],
+        },
+      }),
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n    profiles: [manual]\n",
+    });
+    expect(matches).toHaveLength(1);
+  });
+
+  test("a service without profiles starts with up -d", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: { "runs-on": "ubuntu-latest", steps: [{ run: "docker compose up -d" }] },
+      }),
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n",
+    });
+    expect(matches).toHaveLength(1);
+  });
+
+  test.each([
+    ["--profile app up -d", 0],
+    ["--profile db up -d", 1],
+  ])("profile selection with %s", async (args, expected) => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: { "runs-on": "ubuntu-latest", steps: [{ run: `docker compose ${args}` }] },
+      }),
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n    profiles: [db]\n",
+    });
+    expect(matches).toHaveLength(expected);
   });
 
   test("reads a step-level COMPOSE_FILE", async () => {

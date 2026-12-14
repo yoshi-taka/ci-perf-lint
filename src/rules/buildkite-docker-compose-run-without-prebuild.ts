@@ -32,6 +32,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** `skip: true` and a skip reason string both keep the step off the run. */
+function isSkippedStep(step: PipelineStep): boolean {
+  return step.skip !== undefined && step.skip !== false;
+}
+
 function isDockerComposePlugin(identifier: string): boolean {
   const withoutVersion = identifier.split("#")[0] ?? "";
   const segments = withoutVersion.split("/");
@@ -195,7 +200,12 @@ export const buildkiteDockerComposeRunWithoutPrebuildRule = {
   async check(pipeline: PipelineDocument, context: RuleContext): Promise<Diagnostic[]> {
     const stepInfos = pipeline.steps.map((step) => composePluginInfo(step));
     const prebuilt = new Set<string>();
-    for (const info of stepInfos) {
+    for (let index = 0; index < stepInfos.length; index++) {
+      const step = pipeline.steps[index];
+      const info = stepInfos[index];
+      if (!step || !info || isSkippedStep(step)) {
+        continue;
+      }
       for (const service of info.builds) {
         if (info.pushes.has(service)) {
           prebuilt.add(service);
@@ -211,7 +221,7 @@ export const buildkiteDockerComposeRunWithoutPrebuildRule = {
       if (!step || !info) {
         continue;
       }
-      if (step.skip === true || step.skip === "true") {
+      if (isSkippedStep(step)) {
         continue;
       }
       for (const service of info.runs) {

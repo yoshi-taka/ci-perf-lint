@@ -98,6 +98,41 @@ test("compose build resolves the compose file from the step working-directory", 
   expect(targets[0]?.dockerfilePath).toEndWith("/infra/Dockerfile");
 });
 
+test("compose dockerfile resolves from the build context, not the compose directory", async () => {
+  const { targets, report } = await scan([{ run: "docker compose build" }], {
+    "compose.yml": [
+      "services:",
+      "  web:",
+      "    build:",
+      "      context: ./apps/web",
+      "      dockerfile: Dockerfile.prod",
+    ].join("\n"),
+    "Dockerfile.prod": "FROM nginx:alpine\n",
+    "package-lock.json": '{"lockfileVersion":3,"packages":{}}',
+    "apps/web/Dockerfile.prod": "FROM node:22\nCOPY package*.json ./\nRUN npm install\n",
+    "apps/web/package-lock.json": '{"lockfileVersion":3,"packages":{}}',
+    "apps/web/package.json": '{"name":"web"}',
+  });
+  expect(targets).toHaveLength(1);
+  expect(targets[0]?.dockerfilePath).toEndWith("apps/web/Dockerfile.prod");
+  const finding = report.findings.find(
+    (candidate) => candidate.ruleId === "dockerfile-uses-npm-install-with-lockfile",
+  );
+  expect(finding?.location.path).toBe("apps/web/Dockerfile.prod");
+});
+
+test.each(["--platform linux/amd64", "--platform=linux/amd64", "--memory 1g"])(
+  "compose build keeps the service target after %s",
+  async (flags) => {
+    const { targets } = await scan([{ run: `docker compose build ${flags} web` }], {
+      "compose.yml": "services:\n  web:\n    build: .\n",
+      Dockerfile: "FROM alpine:3.22\n",
+    });
+    expect(targets).toHaveLength(1);
+    expect(targets[0]?.dockerfilePath).toEndWith("/Dockerfile");
+  },
+);
+
 test("compose build skips an unresolvable working-directory expression", async () => {
   const { targets } = await scan(
     [{ run: "docker compose build", "working-directory": "${{ matrix.app }}" }],

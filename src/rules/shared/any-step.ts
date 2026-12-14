@@ -61,6 +61,8 @@ export interface CommandEntry {
   text: string;
   node: Node | undefined;
   jobName: string;
+  /** Unique execution unit; Buildkite top-level steps never merge by label. */
+  jobIdentity: string;
   stepName: string;
   workingDirectory?: string;
 }
@@ -76,6 +78,7 @@ const commandEntryCollectors: Record<string, CIDocumentNormalizer<CIDocument>> =
             text: step.command,
             node: step.commandNode,
             jobName: job.name,
+            jobIdentity: job.name,
             stepName: step.name ?? "(unnamed)",
             workingDirectory: step.workingDirectory,
           });
@@ -94,6 +97,7 @@ const commandEntryCollectors: Record<string, CIDocumentNormalizer<CIDocument>> =
           text: scriptLines[i]!,
           node: job.scriptNodes?.[i] ?? job.scriptNode,
           jobName: job.name,
+          jobIdentity: job.name,
           stepName: job.name,
           workingDirectory: undefined,
         });
@@ -104,7 +108,8 @@ const commandEntryCollectors: Record<string, CIDocumentNormalizer<CIDocument>> =
   buildkite: (doc: CIDocument) => {
     const d = doc as PipelineDocument;
     const entries: CommandEntry[] = [];
-    for (const step of d.steps) {
+    for (let stepIndex = 0; stepIndex < d.steps.length; stepIndex++) {
+      const step = d.steps[stepIndex]!;
       if (step.isWait || step.isBlock || step.isTrigger || step.isGroup) {
         continue;
       }
@@ -118,6 +123,7 @@ const commandEntryCollectors: Record<string, CIDocumentNormalizer<CIDocument>> =
           text: commands[index]!,
           node,
           jobName: step.label ?? step.key ?? "(unnamed)",
+          jobIdentity: `buildkite:${stepIndex}`,
           stepName: step.label ?? step.key ?? "(unnamed)",
           workingDirectory: undefined,
         });
@@ -136,6 +142,7 @@ const commandEntryCollectors: Record<string, CIDocumentNormalizer<CIDocument>> =
             text: run,
             node: step.runNode,
             jobName: job.id,
+            jobIdentity: job.id,
             stepName: step.name ?? job.id,
             workingDirectory: workflowWorkingDirectory(d, job, step),
           });
