@@ -301,6 +301,24 @@ export function collectGradleCommands(
   return commands;
 }
 
+export async function gradleBuildCacheConfiguredAt(
+  context: RepositoryScanContext,
+  root: string,
+): Promise<boolean> {
+  const settings = await Promise.all(
+    ["settings.gradle", "settings.gradle.kts"].map((name) =>
+      context.readTextFileOrWarn(context.resolve(root, name)).catch(() => undefined),
+    ),
+  );
+  if (settings.some((text) => text !== undefined && /\bbuildCache\b/i.test(text))) {
+    return true;
+  }
+  const properties = await context
+    .readTextFileOrWarn(context.resolve(root, "gradle.properties"))
+    .catch(() => undefined);
+  return properties !== undefined && /^\s*org\.gradle\.caching\s*=\s*true\s*$/im.test(properties);
+}
+
 export async function findGradleBuildRoot(
   context: RepositoryScanContext,
   directory: string | undefined,

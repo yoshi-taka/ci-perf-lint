@@ -3,7 +3,11 @@ import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RepositoryDiagnosticContext } from "./collector-types.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 import { collectCommandEntries } from "../rules/shared/any-step.ts";
-import { collectGradleCommands } from "../rules/shared/gradle-commands.ts";
+import {
+  collectGradleCommands,
+  findGradleBuildRoot,
+  gradleBuildCacheConfiguredAt,
+} from "../rules/shared/gradle-commands.ts";
 import { shellCommands } from "../rules/shared/command-patterns.ts";
 import { circleCiHasGradleOrbEvidence } from "../circleci-gradle-evidence.ts";
 
@@ -25,10 +29,11 @@ function scriptCandidate(words: string[]): string | undefined {
   return undefined;
 }
 
-async function referencedScriptMentionsGradle(
+async function referencedScriptGradleRoots(
   context: RepositoryDiagnosticContext,
   text: string,
-): Promise<boolean> {
+): Promise<string[]> {
+  const roots = new Set<string>();
   for (const words of shellCommands(text)) {
     const candidate = scriptCandidate(words);
     if (!candidate || candidate.includes("$") || path.isAbsolute(candidate)) {
@@ -43,20 +48,27 @@ async function referencedScriptMentionsGradle(
       continue;
     }
     const script = await context.scanContext.readTextFileOrWarn(target);
-    if (script && /\bgradlew?\b/i.test(script)) {
-      return true;
+    if (!script) {
+      continue;
+    }
+    const commands = collectGradleCommands(script, {}, ".");
+    for (const command of commands) {
+      const root = await findGradleBuildRoot(context.scanContext, command.directory);
+      if (root !== undefined) {
+        roots.add(root);
+      }
+    }
+    if (commands.length === 0 && /\bgradlew?\b/i.test(script)) {
+      roots.add(".");
     }
   }
-  return false;
+  return [...roots];
 }
 
 export async function collectGradleBuildCacheNotConfiguredDiagnostics(
   context: RepositoryDiagnosticContext,
 ): Promise<Diagnostic[]> {
-  if (
-    !context.repository.frameworks.usesGradle ||
-    context.repository.frameworks.gradleBuildCacheConfigured
-  ) {
+  if (!context.repository.frameworks.usesGradle) {
     return [];
   }
   const documents = context.documents ?? [];
@@ -77,22 +89,34 @@ export async function collectGradleBuildCacheNotConfiguredDiagnostics(
     return [];
   }
 
-  const hiddenScriptEvidence = (
+  const hiddenScriptRoots = (
     await Promise.all(
       documents.flatMap((document) =>
         collectCommandEntries(document).map((entry) =>
-          referencedScriptMentionsGradle(context, entry.text),
+          referencedScriptGradleRoots(context, entry.text),
         ),
       ),
     )
-  ).some(Boolean);
-  if (!hiddenScriptEvidence) {
+  ).flat();
+  if (hiddenScriptRoots.length === 0) {
     return [];
   }
 
+  const missing: string[] = [];
+  for (const root of new Set(hiddenScriptRoots)) {
+    if (!(await gradleBuildCacheConfiguredAt(context.scanContext, root))) {
+      missing.push(root);
+    }
+  }
+  if (missing.length === 0) {
+    return [];
+  }
+  const locationPath =
+    missing[0] === "." ? "gradle.properties" : path.posix.join(missing[0]!, "gradle.properties");
+
   return [
     buildRepositoryDiagnostic(context.repository, meta, {
-      location: { path: "gradle.properties", line: 1, column: 1 },
+      location: { path: locationPath, line: 1, column: 1 },
       message:
         "Gradle build cache is not configured although a referenced CI script invokes Gradle.",
       why: "Gradle build cache reuses task outputs across builds, but neither a `buildCache` block in settings nor `org.gradle.caching=true` in gradle.properties is visible. The Gradle invocation is inside a referenced script, so only the repository-level setting can be checked.",

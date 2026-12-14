@@ -8,7 +8,7 @@ export function parseOtpVersion(value: string): number | undefined {
 }
 
 function parseElixirMajorMinor(value: string): { major: number; minor: number } | undefined {
-  const cleaned = value.replace(/-otp\.?\d+/i, "").trim();
+  const cleaned = value.replace(/-(?:otp|erlang)\.?\d+/i, "").trim();
   const match = cleaned.match(/^(\d+)\.(\d+)/);
   if (!match) {
     return undefined;
@@ -17,12 +17,12 @@ function parseElixirMajorMinor(value: string): { major: number; minor: number } 
 }
 
 export function extractOtpFromElixirVersion(elixirVersion: string): number | undefined {
-  const match = elixirVersion.match(/otp[-.]?(\d+)/i);
+  const match = elixirVersion.match(/(?:otp|erlang)[-._]?(\d+)/i);
   return match ? Number.parseInt(match[1]!, 10) : undefined;
 }
 
 export function extractOtpFromContainerImage(image: string): number | undefined {
-  const match = image.match(/elixir:.*?otp[-.]?(\d+)/i);
+  const match = image.match(/elixir:.*?(?:otp|erlang)[-._]?(\d+)/i);
   return match ? Number.parseInt(match[1]!, 10) : undefined;
 }
 

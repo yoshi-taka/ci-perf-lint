@@ -47,14 +47,20 @@ const TOOL_PRESENCE_SPECS: ToolPresenceSpec[] = [
   },
   {
     key: "hasPython",
-    regex: /actions\/setup-python@|\b(?:pip\s+install|python\s+-m|pytest|tox|poetry\s+install)\b/,
+    regex:
+      /actions\/setup-python@|astral-sh\/setup-uv@|\b(?:pip\s+install|python\s+-m|pytest|tox|poetry\s+install|uvx|uv(?:\s+(?:run|sync|tool|pip))?)\b/,
     keywords: [
       "actions/setup-python@",
+      "astral-sh/setup-uv@",
       "pip install",
       "python -m",
       "pytest",
       "tox",
       "poetry install",
+      "uv",
+      "uvx",
+      "uv run",
+      "uv sync",
     ],
   },
   {

@@ -154,7 +154,6 @@ export function collectMavenCommands(
         "until",
         "case",
         "function",
-        "export",
         "unset",
         "source",
         ".",
@@ -164,12 +163,28 @@ export function collectMavenCommands(
     return [];
   }
   const commands: MavenArguments[] = [];
+  const env = { ...environment };
   for (const segment of shellCommandSegments(text)) {
     const words = staticShellWords(segment);
     if (!words) {
       continue;
     }
-    const localEnv = { ...environment };
+    if (words[0] === "export") {
+      for (const assignment of words.slice(1)) {
+        const equals = assignment.indexOf("=");
+        if (equals > 0) {
+          env[assignment.slice(0, equals)] = assignment.slice(equals + 1);
+        }
+      }
+      continue;
+    }
+    if (words[0] === "unset") {
+      for (const name of words.slice(1)) {
+        delete env[name];
+      }
+      continue;
+    }
+    const localEnv = { ...env };
     let index = words[0] === "env" ? 1 : 0;
     while (/^[A-Za-z_]\w*=/.test(words[index] ?? "")) {
       const assignment = words[index++]!;

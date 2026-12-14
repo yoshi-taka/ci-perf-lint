@@ -8,6 +8,7 @@ import {
 interface GoBuildCommand {
   targets: string[];
   variant: string;
+  race: boolean;
 }
 
 const valueFlags = new Set([
@@ -99,6 +100,7 @@ export function collectGoBuildCommands(text: string): GoBuildCommand[] {
     const targets: string[] = [];
     let options = true;
     let opaque = false;
+    let race = false;
     for (; index < words.length; index++) {
       const word = words[index]!;
       if (options && word === "--") {
@@ -121,13 +123,16 @@ export function collectGoBuildCommands(text: string): GoBuildCommand[] {
           // Includes help, dry-run and unknown options that may not execute a build.
           opaque = true;
         }
+        if (name === "-race") {
+          race = true;
+        }
         flags.push(word);
       } else {
         targets.push(word);
       }
     }
     if (!opaque) {
-      builds.push({ targets, variant: JSON.stringify([environment, flags]) });
+      builds.push({ targets, variant: JSON.stringify([environment, flags]), race });
     }
   }
   return builds;

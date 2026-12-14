@@ -22,30 +22,60 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function readMatrixPythonVersions(matrix: unknown, out: string[]): void {
+function pushMatrixValue(value: unknown, out: string[]): void {
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      pushMatrixValue(entry, out);
+    }
+  } else if (typeof value === "string" || typeof value === "number") {
+    out.push(String(value));
+  }
+}
+
+function matrixKeyFromExpression(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const dot = value.match(/^\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}$/i);
+  if (dot) {
+    return dot[1];
+  }
+  const bracket = value.match(/^\$\{\{\s*matrix\[\s*["']([^"']+)["']\s*\]\s*\}\}$/i);
+  return bracket?.[1];
+}
+
+/** Resolve the matrix keys this job's setup-python steps actually read. */
+function matrixKeysForJob(job: WorkflowJob): string[] {
+  const keys = new Set<string>();
+  for (const step of job.steps) {
+    const uses = step.uses?.toLowerCase() ?? "";
+    if (!uses.startsWith("actions/setup-python@")) {
+      continue;
+    }
+    const key = matrixKeyFromExpression(step.with?.["python-version"]);
+    if (key) {
+      keys.add(key);
+    }
+  }
+  return keys.size > 0 ? [...keys] : ["python-version"];
+}
+
+function readMatrixPythonVersions(matrix: unknown, keys: readonly string[], out: string[]): void {
   const record = asRecord(matrix);
   if (!record) {
     return;
   }
 
-  const direct = record["python-version"];
-  if (Array.isArray(direct)) {
-    for (const value of direct) {
-      if (typeof value === "string" || typeof value === "number") {
-        out.push(String(value));
-      }
-    }
-  } else if (typeof direct === "string" || typeof direct === "number") {
-    out.push(String(direct));
+  for (const key of keys) {
+    pushMatrixValue(record[key], out);
   }
 
   const includes = record.include;
   if (Array.isArray(includes)) {
     for (const entry of includes) {
       const includeRecord = asRecord(entry);
-      const value = includeRecord?.["python-version"];
-      if (typeof value === "string" || typeof value === "number") {
-        out.push(String(value));
+      for (const key of keys) {
+        pushMatrixValue(includeRecord?.[key], out);
       }
     }
   }
@@ -73,21 +103,16 @@ function collectJobOffenders(job: WorkflowJob): Offender[] {
     }
   }
 
+  const matrixKeys = matrixKeysForJob(job);
   const matrixVersions: string[] = [];
   const strategy = asRecord(job.raw.strategy);
-  readMatrixPythonVersions(strategy?.matrix, matrixVersions);
+  readMatrixPythonVersions(strategy?.matrix, matrixKeys, matrixVersions);
   // Mixed old/new runtime matrices preserve compatibility coverage, not a tooling pin.
-  const usesVersionMatrix = job.steps.some(
-    (step) =>
-      step.uses?.toLowerCase().startsWith("actions/setup-python@") &&
-      typeof step.with?.["python-version"] === "string" &&
-      /^\$\{\{\s*matrix\.python-version\s*\}\}$/i.test(step.with["python-version"]),
-  );
   const hasModernMatrixVersion = matrixVersions.some((version) => {
     const match = version.match(/^(\d+)\.(\d+)/);
     return match !== null && !pythonVersionIsBelow311(Number(match[1]), Number(match[2]));
   });
-  if (usesVersionMatrix && hasModernMatrixVersion) {
+  if (hasModernMatrixVersion) {
     return offenders;
   }
   for (const version of matrixVersions) {

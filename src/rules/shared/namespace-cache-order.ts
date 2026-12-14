@@ -1,5 +1,6 @@
+import nodePath from "node:path";
 import type { WorkflowStep } from "../../workflow.ts";
-import { shellInvocations } from "./shell-invocations.ts";
+import { shellInvocations, shellNonDisplayInvocations } from "./shell-invocations.ts";
 
 export function usesNamespaceCacheAction(step: WorkflowStep): boolean {
   return /^namespacelabs\/nscloud-cache-action@/i.test(step.uses ?? "");
@@ -222,29 +223,12 @@ export function cacheFamilies(step: WorkflowStep): DependencyFamily[] {
   ];
 }
 
-const installCommands: Record<string, readonly string[]> = {
-  npm: ["npm ci", "npm install", "npm i"],
-  pnpm: ["pnpm install", "pnpm i", "pnpm add"],
-  yarn: ["yarn install", "yarn add"],
-  bun: ["bun install", "bun add"],
-  go: ["go mod download", "go get"],
-  rust: ["cargo fetch"],
-  python: ["pip install", "pip3 install", "poetry install", "uv sync", "uv pip install"],
-  java: ["./gradlew build", "gradle build", "mvn dependency:go-offline"],
-  ruby: ["bundle install", "bundler install"],
-  php: ["composer install"],
-};
-
 export function installedFamilies(step: WorkflowStep): DependencyFamily[] {
-  const cmd = (step.run ?? "").replace(/\s+/g, " ").trim().toLowerCase();
   const found = new Set<DependencyFamily>();
-  for (const [family, commands] of Object.entries(installCommands)) {
-    if (commands.some((entry) => cmd.includes(entry))) {
-      found.add(family as DependencyFamily);
-    }
-  }
-  for (const words of shellInvocations(step.run ?? "")) {
-    const [first, second] = words;
+  for (const words of shellNonDisplayInvocations(step.run ?? "")) {
+    const first = nodePath.posix.basename(words[0] ?? "");
+    const second = words[1];
+    const args = words.slice(1);
     if (first === "npm" && ["ci", "install", "i"].includes(second ?? "")) {
       found.add("npm");
     }
@@ -257,23 +241,38 @@ export function installedFamilies(step: WorkflowStep): DependencyFamily[] {
     if (first === "bun" && ["install", "add"].includes(second ?? "")) {
       found.add("bun");
     }
-    if (first === "go" && second === "mod" && words[2] === "download") {
+    if (first === "go" && (second === "get" || (second === "mod" && words[2] === "download"))) {
       found.add("go");
     }
     if (first === "cargo" && second === "fetch") {
       found.add("rust");
     }
-    if (["pip", "pip3"].includes(first ?? "") && second === "install") {
+    if (["pip", "pip3"].includes(first) && second === "install") {
+      found.add("python");
+    }
+    if (first === "poetry" && second === "install") {
+      found.add("python");
+    }
+    if (first === "uv" && (second === "sync" || (second === "pip" && words[2] === "install"))) {
       found.add("python");
     }
     if (first === "bundle" && second === "install") {
       found.add("ruby");
     }
+    if (first === "bundler" && second === "install") {
+      found.add("ruby");
+    }
     if (first === "composer" && second === "install") {
       found.add("php");
     }
-    if (first === "uv" && ["sync", "pip"].includes(second ?? "")) {
-      found.add("python");
+    if (
+      ["gradle", "gradlew"].includes(first) &&
+      args.some((arg) => ["build", "assemble"].includes(arg))
+    ) {
+      found.add("java");
+    }
+    if (["mvn", "mvnw"].includes(first) && args.includes("dependency:go-offline")) {
+      found.add("java");
     }
   }
   return [...found];

@@ -8,7 +8,10 @@ import type { AnyWorkflowDocument } from "../../ci-types.ts";
 import { collectCommandEntries } from "../../rules/shared/any-step.ts";
 import { textRunsTool, toolInvocations } from "../../rules/shared/tool-command-evidence.ts";
 import { pdmBoolean } from "../../rules/shared/pdm-command-context.ts";
-import { workflowStepEnv } from "../../rules/shared/workflow-command-context.ts";
+import {
+  workflowStepEnv,
+  workflowWorkingDirectory,
+} from "../../rules/shared/workflow-command-context.ts";
 import {
   extractPythonVersionLiteral,
   pythonVersionIsBelow311,
@@ -315,14 +318,39 @@ export async function collectHatchSignals(
 
 const pdmWorkActions = ["install", "sync", "lock", "add", "run", "update"];
 
+function normalizedProjectDir(value: string | undefined): string {
+  const normalized = path.posix.normalize((value ?? ".").replaceAll("\\", "/"));
+  return normalized.replace(/\/+$/, "") || ".";
+}
+
+/** Root evidence keeps its historical scope; nested projects only see their own cwd. */
+function entryBelongsToProject(entry: { workingDirectory?: string }, relativeDir: string): boolean {
+  const projectDir = normalizedProjectDir(relativeDir);
+  if (projectDir === ".") {
+    return true;
+  }
+  const entryDir = normalizedProjectDir(entry.workingDirectory);
+  return entryDir === projectDir || entryDir.startsWith(`${projectDir}/`);
+}
+
 /** Effective step environment, not a printed assignment or label. */
-function workflowEnablesPdmUv(workflow: AnyWorkflowDocument): boolean {
+function workflowEnablesPdmUv(workflow: AnyWorkflowDocument, relativeDir: string): boolean {
   if (workflow.kind !== "github-actions") {
     return false;
   }
+  const projectDir = normalizedProjectDir(relativeDir);
   return workflow.jobs.some((job) =>
     job.steps.some((step) => {
       if (!textRunsTool(step.run ?? "", "pdm", pdmWorkActions)) {
+        return false;
+      }
+      if (
+        projectDir !== "." &&
+        !entryBelongsToProject(
+          { workingDirectory: workflowWorkingDirectory(workflow, job, step) },
+          relativeDir,
+        )
+      ) {
         return false;
       }
       const env = workflowStepEnv(workflow, job, step);
@@ -339,15 +367,17 @@ export async function collectPdmSignals(
   const signalFiles = await loadExistingTextFiles(context, pdmConfigFileNames, relativeDir);
   const lockPath = context.resolve(relativeDir, "pdm.lock");
   const configPath = context.resolve(relativeDir, "pdm.toml");
-  const evidenceWorkflows = relativeDir === "." ? workflows : [];
+  const evidenceWorkflows = workflows;
   let usesPdm =
     ((await context.pathExists(lockPath)) &&
       (await pythonConfigInsideRepository(context, lockPath, relativeDir))) ||
     ((await context.pathExists(configPath)) &&
       (await pythonConfigInsideRepository(context, configPath, relativeDir))) ||
     evidenceWorkflows.some((workflow) =>
-      collectCommandEntries(workflow).some((entry) =>
-        textRunsTool(entry.text, "pdm", pdmWorkActions),
+      collectCommandEntries(workflow).some(
+        (entry) =>
+          entryBelongsToProject(entry, relativeDir) &&
+          textRunsTool(entry.text, "pdm", pdmWorkActions),
       ),
     );
   let usesUv = false;
@@ -359,11 +389,13 @@ export async function collectPdmSignals(
   }
   usesUv ||= evidenceWorkflows.some(
     (workflow) =>
-      workflowEnablesPdmUv(workflow) ||
-      collectCommandEntries(workflow).some((entry) =>
-        toolInvocations(entry.text).some((words) =>
-          /^pdm config (?:--local )?use_uv true$/.test(words.join(" ")),
-        ),
+      workflowEnablesPdmUv(workflow, relativeDir) ||
+      collectCommandEntries(workflow).some(
+        (entry) =>
+          entryBelongsToProject(entry, relativeDir) &&
+          toolInvocations(entry.text).some((words) =>
+            /^pdm config (?:--local )?use_uv true$/.test(words.join(" ")),
+          ),
       ),
   );
 

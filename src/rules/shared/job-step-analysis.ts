@@ -8,7 +8,9 @@ function stepRunsGoVet(run: string): boolean {
 }
 
 function stepRunsBroadGoBuild(run: string): boolean {
-  return collectGoBuildCommands(run).some((command) => command.targets.includes("./..."));
+  return collectGoBuildCommands(run).some(
+    (command) => !command.race && command.targets.includes("./..."),
+  );
 }
 
 function stepRunsGoTestWithoutVetOff(run: string): boolean {

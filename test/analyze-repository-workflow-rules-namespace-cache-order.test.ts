@@ -215,6 +215,28 @@ test.each([
 });
 
 test.each([
+  { name: "echo bundle", run: 'echo "bundle install"', preset: "ruby" },
+  { name: "echo composer", run: 'echo "composer install"', preset: "composer" },
+  { name: "commented bundle", run: "# bundle install\necho done", preset: "ruby" },
+])("install display text is not executed evidence: $name", async ({ run, preset }) => {
+  expect(await scan(ids.install, [{ run }, cache({ cache: preset })])).toHaveLength(0);
+});
+
+test.each([
+  { name: "bundle", run: "bundle install", preset: "ruby", family: "Bundler" },
+  { name: "composer", run: "composer install", preset: "composer", family: "Composer" },
+  { name: "poetry", run: "poetry install", preset: "poetry", family: "Python" },
+  { name: "go get", run: "go get ./...", preset: "go", family: "Go" },
+  { name: "gradle", run: "gradle build", preset: "gradle", family: "Java" },
+  { name: "maven", run: "mvn dependency:go-offline", preset: "maven", family: "Java" },
+  { name: "mvnw", run: "./mvnw dependency:go-offline", preset: "maven", family: "Java" },
+])("real install invocation still fires: $name", async ({ run, preset, family }) => {
+  const findings = await scan(ids.install, [{ run }, cache({ cache: preset })]);
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.message).toContain(family);
+});
+
+test.each([
   { name: "standard hosted", runsOn: "ubuntu-latest" },
   { name: "expression runner", runsOn: "${{ matrix.runner }}" },
 ])("order rules skip $name", async ({ runsOn }) => {

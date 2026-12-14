@@ -56,8 +56,7 @@ export async function collectPdmWithoutUseUvDiagnostics(
         (await pythonConfigInsideRepository(context, lockPath, directory))) ||
       ((await context.pathExists(localConfigPath)) &&
         (await pythonConfigInsideRepository(context, localConfigPath, directory)));
-    const evidenceWorkflows = directory === "." ? documents : [];
-    const signals = await collectPdmSignals(context, evidenceWorkflows, directory);
+    const signals = await collectPdmSignals(context, documents, directory);
     if (!hasLocalPdmEvidence || !signals.usesPdm || signals.usesUv) {
       continue;
     }

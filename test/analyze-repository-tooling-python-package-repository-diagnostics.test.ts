@@ -317,14 +317,14 @@ describe("analyzeRepository repo-aware and tooling rules: python package diagnos
       );
     });
 
-    test("warns when mypy is below 1.15 in pyproject.toml", async () => {
+    test("warns when mypy is pinned below 1.15 in pyproject.toml", async () => {
       const fixtureRoot = await tempDirs.create("apl-mypy-milestone-115-");
       const workflowDir = path.join(fixtureRoot, ".github", "workflows");
 
       await mkdir(workflowDir, { recursive: true });
       await writeFile(
         path.join(fixtureRoot, "pyproject.toml"),
-        ["[project]", 'dependencies = ["mypy>=1.14,<1.15"]'].join("\n"),
+        ["[project]", 'dependencies = ["mypy==1.14.0"]'].join("\n"),
       );
       await writeFile(
         path.join(workflowDir, "ci.yml"),

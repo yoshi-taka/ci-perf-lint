@@ -17,6 +17,27 @@ const meta = {
 const miseExecValueOptions = new Set(["-C", "--cd", "-j", "--jobs", "--tool"]);
 const tuistPathOptions = new Set(["--path"]);
 const xcodebuildTargetOptions = new Set(["-workspace", "-project"]);
+const xcodebuildValueOptions = new Set([
+  "-scheme",
+  "-destination",
+  "-workspace",
+  "-project",
+  "-configuration",
+  "-sdk",
+  "-arch",
+  "-derivedDataPath",
+  "-resultBundlePath",
+  "-testPlan",
+  "-only-testing",
+  "-skip-testing",
+  "-only-test-target",
+  "-skip-test-target",
+  "-xcconfig",
+  "-toolchain",
+  "-destination-timeout",
+  "-parallel-testing-worker-count",
+  "-maximum-concurrent-test-device-destinations",
+]);
 
 /** `mise exec` / `mise x` prefix, so the wrapped tool is the invocation head. */
 function unwrapRunner(words: string[]): string[] {
@@ -46,6 +67,29 @@ function isTuistGenerate(words: readonly string[]): boolean {
   return words[0] === "tuist" && words[1] === "generate";
 }
 
+function xcodebuildActions(words: readonly string[]): string[] {
+  const actions: string[] = [];
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index]!;
+    if (word.startsWith("-")) {
+      const [name, inlineValue] = word.split("=", 2);
+      if (xcodebuildValueOptions.has(name!) && inlineValue === undefined) {
+        index++;
+      }
+      continue;
+    }
+    actions.push(word);
+  }
+  return actions;
+}
+
+function isXcodebuildTest(words: readonly string[]): boolean {
+  if (words[0] !== "xcodebuild") {
+    return false;
+  }
+  return xcodebuildActions(words.slice(1)).includes("test");
+}
+
 function runsTuistTest(words: readonly string[]): boolean {
   if (words[0] !== "tuist") {
     return false;
@@ -53,14 +97,11 @@ function runsTuistTest(words: readonly string[]): boolean {
   if (words[1] === "test") {
     return true;
   }
-  return words[1] === "xcodebuild" && words.slice(2).includes("test");
+  return words[1] === "xcodebuild" && isXcodebuildTest(words.slice(1));
 }
 
 function runsRawXcodebuildTest(words: readonly string[]): boolean {
-  if (words[0] !== "xcodebuild") {
-    return false;
-  }
-  return words.slice(1).includes("test");
+  return isXcodebuildTest(words);
 }
 
 function optionValue(words: readonly string[], names: ReadonlySet<string>): string | undefined {

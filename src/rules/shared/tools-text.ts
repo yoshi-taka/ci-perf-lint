@@ -198,7 +198,14 @@ function installFamilyForCommand(tokens: string[]): DependencyFamily | undefined
     return action === "mod" && args[actionIndex + 1] === "download" ? family : undefined;
   }
   if (family === "nuget") {
-    return action === "restore" ? family : undefined;
+    const restores = new Set(["restore", "build", "test", "publish", "run", "pack"]);
+    if (!restores.has(action ?? "")) {
+      return undefined;
+    }
+    if (flags.some((flag) => flag === "--no-restore" || flag.startsWith("--no-restore="))) {
+      return undefined;
+    }
+    return family;
   }
   if (family === "uv") {
     return action === "sync" || (action === "pip" && args[actionIndex + 1] === "install")

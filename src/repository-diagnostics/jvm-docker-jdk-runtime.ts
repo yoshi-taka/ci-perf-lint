@@ -51,6 +51,10 @@ function isJdkImage(image: string): boolean {
     return false;
   }
 
+  if (name.includes("eclipse-temurin")) {
+    return true;
+  }
+
   if (tag.length === 0 || tag === "latest") {
     if (name.includes("openjdk")) {
       return true;
@@ -157,10 +161,6 @@ export async function collectJvmProductionImageUsesJdkRuntimeDiagnostics(
       continue;
     }
     seenDockerfiles.add(target.dockerfilePath);
-
-    if (DEV_TEST_PATH_PATTERN.test(target.dockerfilePath)) {
-      continue;
-    }
 
     const dockerfileData = featureIndex
       ? await featureIndex.getDockerfileData(target.dockerfilePath, context)

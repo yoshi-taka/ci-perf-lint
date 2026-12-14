@@ -1,7 +1,11 @@
 import type { RuleContext } from "../rule-engine.ts";
 import type { RuleMeta } from "../types.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
-import { collectGradleCommands } from "./shared/gradle-commands.ts";
+import {
+  collectGradleCommands,
+  findGradleBuildRoot,
+  gradleBuildCacheConfiguredAt,
+} from "./shared/gradle-commands.ts";
 import { shellExecutionTexts } from "./shared/shell-execution-text.ts";
 import { collectCommandEntries, type CIDocument } from "./shared/any-step.ts";
 import { collectCircleCiGradleOrbInvocations } from "../circleci-gradle-evidence.ts";
@@ -15,13 +19,19 @@ const meta = {
   scope: "all",
 } satisfies RuleMeta;
 
-function entryRunsGradleLifecycle(text: string, workingDirectory: string | undefined): boolean {
-  return shellExecutionTexts(text).some((source) =>
-    collectGradleCommands(source, {}, workingDirectory).some(
-      (command) =>
-        command.lifecycle &&
-        command.tasks.some((task) => /^(?:build|test|assemble|check)(?:[A-Z]\w*)?$/.test(task)),
-    ),
+/** Build roots invoked by this command; each root has its own settings and properties. */
+function gradleLifecycleDirectories(
+  text: string,
+  workingDirectory: string | undefined,
+): (string | undefined)[] {
+  return shellExecutionTexts(text).flatMap((source) =>
+    collectGradleCommands(source, {}, workingDirectory)
+      .filter(
+        (command) =>
+          command.lifecycle &&
+          command.tasks.some((task) => /^(?:build|test|assemble|check)(?:[A-Z]\w*)?$/.test(task)),
+      )
+      .map((command) => command.directory),
   );
 }
 
@@ -40,20 +50,36 @@ async function hasGradleBuildFile(context: RuleContext): Promise<boolean> {
 export const missingGradleBuildCacheRule = {
   meta,
   async check(doc: CIDocument, context: RuleContext) {
-    if (
-      !context.repository.frameworks.usesGradle ||
-      context.repository.frameworks.gradleBuildCacheConfigured
-    ) {
+    if (!context.repository.frameworks.usesGradle) {
       return [];
     }
+
+    const scanContext = context.scanContext;
+    const rootHasCache = async (directory: string | undefined): Promise<boolean> => {
+      if (!scanContext) {
+        return context.repository.frameworks.gradleBuildCacheConfigured;
+      }
+      const root = await findGradleBuildRoot(scanContext, directory);
+      if (root === undefined) {
+        return context.repository.frameworks.gradleBuildCacheConfigured;
+      }
+      return gradleBuildCacheConfiguredAt(scanContext, root);
+    };
 
     const jobs = new Map<string, Parameters<typeof buildDiagnostic>[2]>();
     for (const entry of collectCommandEntries(doc)) {
       if (jobs.has(entry.jobName)) {
         continue;
       }
-      if (entryRunsGradleLifecycle(entry.text, entry.workingDirectory)) {
-        jobs.set(entry.jobName, entry.node);
+      const directories = gradleLifecycleDirectories(entry.text, entry.workingDirectory);
+      if (directories.length === 0) {
+        continue;
+      }
+      for (const directory of directories) {
+        if (!(await rootHasCache(directory))) {
+          jobs.set(entry.jobName, entry.node);
+          break;
+        }
       }
     }
 
@@ -85,7 +111,11 @@ export const missingGradleBuildCacheRule = {
       });
     }
 
-    if (doc.kind !== "circleci" || !(await hasGradleBuildFile(context))) {
+    if (
+      doc.kind !== "circleci" ||
+      !(await hasGradleBuildFile(context)) ||
+      context.repository.frameworks.gradleBuildCacheConfigured
+    ) {
       return [];
     }
 

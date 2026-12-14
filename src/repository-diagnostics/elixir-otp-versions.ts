@@ -10,6 +10,7 @@ import {
 import {
   checkElixirVersion,
   checkOtpVersion,
+  extractOtpFromContainerImage,
   parseOtpVersion,
 } from "../rules/shared/elixir-versions.ts";
 
@@ -114,10 +115,10 @@ async function collectDockerfileSources(
       }
 
       const elixirVersion = image.replace(/^elixir:/, "");
-      const otpFromImage = elixirVersion.match(/otp[-.]?(\d+)/i)?.[1];
+      const otpFromImage = extractOtpFromContainerImage(image);
 
       sources.push({
-        otpVersion: otpFromImage,
+        otpVersion: otpFromImage?.toString(),
         elixirVersion,
         location: {
           path: relativePath,
