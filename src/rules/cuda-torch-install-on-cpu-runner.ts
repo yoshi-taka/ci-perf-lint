@@ -19,7 +19,7 @@ const meta = {
 } satisfies RuleMeta;
 
 const standardUbuntuX64LabelPattern = /^ubuntu-(?:latest|\d{2}\.\d{2})$/;
-const matrixRunsOnPattern = /^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$/;
+const matrixRunsOnPattern = /^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$/i;
 
 const cudaBuildSignalPattern =
   /\bTORCH_CUDA_ARCH_LIST\b|\bCUDA_HOME\b|\bCUDA_PATH\b|\bCUDA_COMPUTE_CAP\b|\bLIBTORCH_USE_PYTORCH\b|\bnvcc\b|cuda-toolkit|\/whl\/cu|and-cuda/i;

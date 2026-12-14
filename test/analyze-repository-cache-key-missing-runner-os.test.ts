@@ -139,6 +139,25 @@ describe(ruleId, () => {
     ).toHaveLength(0);
   });
 
+  test("expands a case-variant Matrix context in runs-on", async () => {
+    const matches = await findings({
+      name: "CI",
+      on: { push: null, pull_request: null },
+      jobs: {
+        test: {
+          "runs-on": "${{ Matrix.OS }}",
+          strategy: { matrix: { os: ["ubuntu-latest", "macos-latest"] } },
+          steps: [
+            { uses: "actions/checkout@v4" },
+            cacheStep({ path: "~/.npm", key: "npm-${{ hashFiles('package-lock.json') }}" }),
+          ],
+        },
+      },
+    });
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.message).toContain("macos, ubuntu");
+  });
+
   test("accepts case variants of the Matrix context", async () => {
     expect(
       await findings(

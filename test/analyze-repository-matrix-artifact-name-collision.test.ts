@@ -69,6 +69,16 @@ describe(ruleId, () => {
     expect(matches[0]?.message).toContain('"coverage"');
   });
 
+  test("accepts a case-variant Matrix gate", async () => {
+    expect(
+      await findings(
+        matrixJob({ os: ["ubuntu-latest", "windows-latest"] }, [
+          upload({ name: "coverage", path: "coverage/" }, { if: "Matrix.os == 'ubuntu-latest'" }),
+        ]),
+      ),
+    ).toHaveLength(0);
+  });
+
   test("ignores a statically disabled upload step", async () => {
     expect(
       await findings(

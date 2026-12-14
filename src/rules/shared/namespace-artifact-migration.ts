@@ -36,9 +36,15 @@ function usesCrossRunDownload(step: WorkflowStep): boolean {
   );
 }
 
-const matrixExpression = /\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}/;
+const matrixExpression = /\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}/i;
+
+function axisEntry(record: Record<string, unknown>, key: string): unknown {
+  const match = Object.keys(record).find((candidate) => candidate.toLowerCase() === key);
+  return match === undefined ? undefined : record[match];
+}
 
 function matrixValues(job: WorkflowJob, key: string): string[] {
+  const lowerKey = key.toLowerCase();
   const strategy = job.raw.strategy;
   const matrix =
     strategy && typeof strategy === "object"
@@ -48,12 +54,14 @@ function matrixValues(job: WorkflowJob, key: string): string[] {
     return [];
   }
   const record = matrix as Record<string, unknown>;
-  const axis = record[key];
+  const axis = axisEntry(record, lowerKey);
   const entries = Array.isArray(axis) ? axis : axis === undefined ? [] : [axis];
   const included = Array.isArray(record.include)
     ? record.include.flatMap((entry) =>
-        entry && typeof entry === "object" && key in entry
-          ? [(entry as Record<string, unknown>)[key]]
+        entry && typeof entry === "object"
+          ? [axisEntry(entry as Record<string, unknown>, lowerKey)].filter(
+              (value) => value !== undefined,
+            )
           : [],
       )
     : [];

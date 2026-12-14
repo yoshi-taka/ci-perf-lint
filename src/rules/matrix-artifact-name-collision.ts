@@ -64,7 +64,7 @@ function nameIsStatic(step: WorkflowStep): boolean {
 }
 
 function mentionsMatrix(text: string | undefined): boolean {
-  return typeof text === "string" && /\bmatrix\./.test(text);
+  return typeof text === "string" && /\bmatrix\./i.test(text);
 }
 
 export const matrixArtifactNameCollisionRule = {

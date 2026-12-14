@@ -85,7 +85,7 @@ function stringifyValue(value: unknown): string {
 function resolveRunsOn(runsOn: unknown, combo: Record<string, unknown>): string[] {
   if (typeof runsOn === "string") {
     return [
-      runsOn.replace(/\$\{\{\s*matrix\.(\w+)\s*\}\}/g, (_, key: string) =>
+      runsOn.replace(/\$\{\{\s*matrix\.(\w+)\s*\}\}/gi, (_, key: string) =>
         stringifyValue(combo[key] ?? ""),
       ),
     ];

@@ -155,7 +155,7 @@ function isScriptedNeedsVerdictJob(job: WorkflowJob): boolean {
 function hasOptionalSkipBypass(ifText: string): boolean {
   return (
     /github\.event_name\s*(?:==|!=)\s*['"][^'"]+['"]/.test(ifText) ||
-    /needs\.[^.]+\.outputs\.[A-Za-z0-9_-]+/.test(ifText) ||
+    /needs\.[^.]+\.outputs\.[A-Za-z0-9_-]+/i.test(ifText) ||
     /needs\.[^.]+\.result\s*==\s*['"]skipped['"]/.test(ifText)
   );
 }

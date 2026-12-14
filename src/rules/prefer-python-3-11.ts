@@ -81,7 +81,7 @@ function collectJobOffenders(job: WorkflowJob): Offender[] {
     (step) =>
       step.uses?.toLowerCase().startsWith("actions/setup-python@") &&
       typeof step.with?.["python-version"] === "string" &&
-      /^\$\{\{\s*matrix\.python-version\s*\}\}$/.test(step.with["python-version"]),
+      /^\$\{\{\s*matrix\.python-version\s*\}\}$/i.test(step.with["python-version"]),
   );
   const hasModernMatrixVersion = matrixVersions.some((version) => {
     const match = version.match(/^(\d+)\.(\d+)/);

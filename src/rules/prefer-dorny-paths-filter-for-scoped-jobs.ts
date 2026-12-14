@@ -21,7 +21,7 @@ const meta = {
 
 function jobAlreadyUsesChangeOutputGate(job: WorkflowJob): boolean {
   const ifValue = isYamlMap(job.node) ? getScalarValue(job.node, "if") : job.raw.if;
-  return typeof ifValue === "string" && /\b(?:needs|steps)\.[^.]+\.outputs\./.test(ifValue);
+  return typeof ifValue === "string" && /\b(?:needs|steps)\.[^.]+\.outputs\./i.test(ifValue);
 }
 
 export const preferDornyPathsFilterForScopedJobsRule = {

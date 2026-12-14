@@ -20,6 +20,11 @@ const pytestGroupBeforeSplits =
   /--group\s+\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}[^\n]*--splits\s+(\d+)\b/gi;
 
 /** Values of a matrix axis, including include entries. Undefined when dynamic. */
+function axisEntry(record: Record<string, unknown>, key: string): unknown {
+  const match = Object.keys(record).find((candidate) => candidate.toLowerCase() === key);
+  return match === undefined ? undefined : record[match];
+}
+
 function matrixAxisValues(job: WorkflowJob, key: string): string[] | undefined {
   const strategy = job.raw.strategy;
   const matrix =
@@ -40,12 +45,14 @@ function matrixAxisValues(job: WorkflowJob, key: string): string[] | undefined {
     return undefined;
   }
 
-  const axis = record[key];
+  const axis = axisEntry(record, key);
   const base = Array.isArray(axis) ? axis : axis === undefined ? [] : [axis];
   const included = Array.isArray(record.include)
     ? record.include.flatMap((entry) =>
-        entry && typeof entry === "object" && key in (entry as Record<string, unknown>)
-          ? [(entry as Record<string, unknown>)[key]]
+        entry && typeof entry === "object"
+          ? [axisEntry(entry as Record<string, unknown>, key)].filter(
+              (value) => value !== undefined,
+            )
           : [],
       )
     : [];

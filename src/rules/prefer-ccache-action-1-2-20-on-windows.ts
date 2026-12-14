@@ -42,7 +42,7 @@ function jobHasWindowsRunner(job: WorkflowJob): boolean {
         ? rawRunner.filter((label): label is string => typeof label === "string")
         : [];
   return labels.some((label) => {
-    const field = /^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$/.exec(label)?.[1];
+    const field = /^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$/i.exec(label)?.[1];
     if (!field) {
       return false;
     }
