@@ -81,6 +81,16 @@ describe(ruleId, () => {
     expect(await findings(workflowWithSteps([{ run: 'echo "sleep 45"' }]))).toHaveLength(0);
   });
 
+  test("ignores a sleep inside a quoted multi-line echo", async () => {
+    expect(await findings(workflowWithSteps([{ run: 'echo "start\nsleep 45"' }]))).toHaveLength(0);
+  });
+
+  test("keeps a real sleep after an echo command", async () => {
+    const matches = await findings(workflowWithSteps([{ run: "echo start && sleep 45" }]));
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.message).toContain("45s");
+  });
+
   test("still flags a real sleep after an unrelated closed loop", async () => {
     const matches = await findings(
       workflowWithSteps([{ run: "for i in 1 2; do echo $i; done\nsleep 45" }]),

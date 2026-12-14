@@ -4,7 +4,7 @@ Flags `if:` conditions that compare a step or job output with an unquoted Boolea
 
 ## What it flags
 
-Job-level or step-level conditions containing `steps.<id>.outputs.<name>` or `needs.<job>.outputs.<name>` compared with `true` or `false` using `==` or `!=`. `cache-hit` comparisons are handled by `cache-hit-compared-to-false`.
+Job-level or step-level conditions containing `steps.<id>.outputs.<name>` or `needs.<job>.outputs.<name>` compared with `true` or `false` using `==` or `!=`. For the `cache-hit` output this rule handles the unquoted `true`; `cache-hit == false` belongs to `cache-hit-compared-to-false`.
 
 ```yaml
 - if: steps.filter.outputs.changed == true # string output vs Boolean

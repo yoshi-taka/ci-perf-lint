@@ -33,10 +33,12 @@ export const stepOutputComparedToBooleanRule = {
       for (const site of conditionSites(job)) {
         for (const match of site.text.matchAll(stepOutputComparedToBoolean)) {
           const outputName = match[1]!;
-          if (outputName.toLowerCase() === "cache-hit") {
+          const literal = classifyComparisonLiteral(match[2]!);
+          // `cache-hit == false` belongs to the dedicated cache-hit rule; its
+          // unquoted `true` is a string/Boolean type error like any output.
+          if (outputName.toLowerCase() === "cache-hit" && literal === "boolean-false") {
             continue;
           }
-          const literal = classifyComparisonLiteral(match[2]!);
           if (!stepOutputBooleanComparisonIsBroken(literal)) {
             continue;
           }

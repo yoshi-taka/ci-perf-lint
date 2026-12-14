@@ -77,6 +77,33 @@ describe(ruleId, () => {
     ).toHaveLength(0);
   });
 
+  test("uses only the most specific COMPOSE_FILE scope", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          env: { COMPOSE_FILE: "job.yml" },
+          steps: [
+            {
+              run: "docker compose up -d",
+              env: { COMPOSE_FILE: "step.yml" },
+            },
+          ],
+        },
+      }),
+      "step.yml": ["services:", "  web:", "    image: nginx:alpine", ""].join("\n"),
+      "job.yml": [
+        "services:",
+        "  db:",
+        "    image: postgres:17",
+        "    environment:",
+        '      POSTGRES_PASSWORD: "postgres"',
+        "",
+      ].join("\n"),
+    });
+    expect(matches).toHaveLength(0);
+  });
+
   test("reads a step-level COMPOSE_FILE", async () => {
     const matches = await findings({
       ".github/workflows/ci.yml": workflow({

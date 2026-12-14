@@ -3,7 +3,7 @@ import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { shardDenominatorMismatches } from "./shared/shard-matrix-decision.ts";
-import { shellExecutionTexts, stripDisplayCommandLines } from "./shared/shell-execution-text.ts";
+import { shellExecutionTexts, stripDisplayCommands } from "./shared/shell-execution-text.ts";
 import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
@@ -96,7 +96,7 @@ export const matrixShardDenominatorMismatchRule = {
         }
 
         for (const text of shellExecutionTexts(step.run)) {
-          const commandText = stripDisplayCommandLines(text);
+          const commandText = stripDisplayCommands(text);
           const candidates: { axis: string; denominator: number }[] = [];
           for (const match of commandText.matchAll(shardPattern)) {
             candidates.push({ axis: match[1]!.toLowerCase(), denominator: Number(match[2]) });

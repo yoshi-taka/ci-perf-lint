@@ -23,14 +23,88 @@ export function shellExecutionTexts(text: string, depth = 0): string[] {
   return result;
 }
 
-const displayCommandLine = /^\s*(?:echo|printf)\b/;
+const displayCommands = new Set([
+  "echo",
+  "printf",
+  "/bin/echo",
+  "/usr/bin/echo",
+  "/bin/printf",
+  "/usr/bin/printf",
+]);
 
-/** Drop display-only command lines such as `echo "sleep 60"`. */
-export function stripDisplayCommandLines(text: string): string {
-  return text
-    .split("\n")
-    .filter((line) => !displayCommandLine.test(line))
-    .join("\n");
+function displayCommandWord(segment: string): boolean {
+  let text = segment.trimStart();
+  for (;;) {
+    const control = /^(?:if|then|else|elif|do|while|until|!|\{|\()\s+/.exec(text);
+    if (!control) {
+      break;
+    }
+    text = text.slice(control[0].length).trimStart();
+  }
+  let assignment: RegExpExecArray | null;
+  while ((assignment = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+/.exec(text))) {
+    text = text.slice(assignment[0].length).trimStart();
+  }
+  const word = /^[^\s;&|()<>]+/.exec(text)?.[0];
+  if (word === "command" || word === "builtin") {
+    return displayCommands.has(/^\s*\S+\s+([^\s;&|()<>]+)/.exec(text)?.[1] ?? "");
+  }
+  return displayCommands.has(word ?? "");
+}
+
+/**
+ * Drop echo/printf invocations while keeping the commands around them. The
+ * scan respects quotes, so a newline inside `echo "..."` does not split the
+ * invocation into separate commands.
+ */
+export function stripDisplayCommands(text: string): string {
+  let result = "";
+  let segment = "";
+  let quote = "";
+  const flush = (separator: string): void => {
+    if (!displayCommandWord(segment)) {
+      result += segment;
+    }
+    result += separator;
+    segment = "";
+  };
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]!;
+    if (char === "\\" && quote !== "'") {
+      segment += char + (text[i + 1] ?? "");
+      i++;
+      continue;
+    }
+    if (quote) {
+      segment += char;
+      if (char === quote) {
+        quote = "";
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      segment += char;
+      continue;
+    }
+    if (char === "\n" || char === ";") {
+      flush(char);
+      continue;
+    }
+    if (char === "&" || char === "|") {
+      const doubled = text[i + 1] === char;
+      flush(doubled ? char + char : char);
+      if (doubled) {
+        i++;
+      }
+      continue;
+    }
+    segment += char;
+  }
+  if (!displayCommandWord(segment)) {
+    result += segment;
+  }
+  return result;
 }
 
 function computeShellExecutionTexts(text: string, depth: number): string[] {

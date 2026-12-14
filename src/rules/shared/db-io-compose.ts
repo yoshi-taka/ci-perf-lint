@@ -185,16 +185,16 @@ export function composeFileGroups(
   invocation: ComposeInvocation,
 ): string[][] | undefined {
   const stepEnv = getNode(step.node, "env")?.toJSON();
-  const configured =
-    invocation.files.length > 0
-      ? invocation.files
-      : [
-          ...composeFilesFromEnv(isRecord(stepEnv) ? stepEnv.COMPOSE_FILE : undefined),
-          ...composeFilesFromEnv(isRecord(job.raw.env) ? job.raw.env.COMPOSE_FILE : undefined),
-          ...composeFilesFromEnv(
-            isRecord(workflow.parsed?.env) ? workflow.parsed.env.COMPOSE_FILE : undefined,
-          ),
-        ];
+  const envFiles = [
+    composeFilesFromEnv(isRecord(stepEnv) ? stepEnv.COMPOSE_FILE : undefined),
+    composeFilesFromEnv(isRecord(job.raw.env) ? job.raw.env.COMPOSE_FILE : undefined),
+    composeFilesFromEnv(
+      isRecord(workflow.parsed?.env) ? workflow.parsed.env.COMPOSE_FILE : undefined,
+    ),
+  ].find((files) => files.length > 0);
+  // Compose takes COMPOSE_FILE from the most specific scope, not a merge of
+  // step, job and workflow values.
+  const configured = invocation.files.length > 0 ? invocation.files : (envFiles ?? []);
   const names = configured.length > 0 ? configured : [...DEFAULT_COMPOSE_FILES];
   // Absolute paths are outside the repository scan context; fall back to the hint.
   if (names.some((name) => path.isAbsolute(name))) {

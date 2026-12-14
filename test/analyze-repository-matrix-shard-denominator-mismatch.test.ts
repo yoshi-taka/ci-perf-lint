@@ -79,6 +79,13 @@ describe(ruleId, () => {
     ).toHaveLength(1);
   });
 
+  test("keeps a real shard command after an echo", async () => {
+    const matches = await findings(
+      workflowWithRun({ shard: [1, 2, 3] }, "echo start && npx jest --shard=${{ matrix.shard }}/4"),
+    );
+    expect(matches).toHaveLength(1);
+  });
+
   test("handles a case-variant Matrix context", async () => {
     const matches = await findings(
       workflowWithRun({ shard: [1, 2, 3] }, "npx jest --shard=${{ Matrix.SHARD }}/4"),

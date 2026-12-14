@@ -3,7 +3,7 @@ import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { serviceSleepSeverity } from "./shared/service-sleep-decision.ts";
-import { shellExecutionTexts, stripDisplayCommandLines } from "./shared/shell-execution-text.ts";
+import { shellExecutionTexts, stripDisplayCommands } from "./shared/shell-execution-text.ts";
 import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
@@ -39,7 +39,7 @@ function fixedSleepSeconds(step: WorkflowStep): number | undefined {
 
   let longest: number | undefined;
   for (const raw of shellExecutionTexts(step.run)) {
-    const text = stripDisplayCommandLines(raw);
+    const text = stripDisplayCommands(raw);
     // Track loop nesting per line so an unrelated `for` does not hide a real
     // fixed sleep later, and sleeps inside a retry loop stay exempt.
     let loopDepth = 0;

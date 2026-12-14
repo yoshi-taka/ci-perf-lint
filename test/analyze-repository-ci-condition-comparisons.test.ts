@@ -165,10 +165,27 @@ describe("step-output-compared-to-boolean", () => {
     ).toHaveLength(0);
   });
 
-  test("leaves cache-hit comparisons to the dedicated rule", async () => {
+  test.each(["== true", "!= true"])("flags cache-hit %s as a type error", async (comparison) => {
+    const matches = await findings(
+      workflowWithSteps([{ if: `steps.cache.outputs.cache-hit ${comparison}`, run: "echo x" }]),
+      ruleId,
+    );
+    expect(matches).toHaveLength(1);
+  });
+
+  test("does not flag quoted cache-hit true", async () => {
     expect(
       await findings(
-        workflowWithSteps([{ if: "steps.cache.outputs.cache-hit == true", run: "echo x" }]),
+        workflowWithSteps([{ if: "steps.cache.outputs.cache-hit == 'true'", run: "echo x" }]),
+        ruleId,
+      ),
+    ).toHaveLength(0);
+  });
+
+  test("leaves cache-hit false comparisons to the dedicated rule", async () => {
+    expect(
+      await findings(
+        workflowWithSteps([{ if: "steps.cache.outputs.cache-hit == false", run: "echo x" }]),
         ruleId,
       ),
     ).toHaveLength(0);
