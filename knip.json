@@ -5,11 +5,9 @@
     "test/arbitraries/index.ts"
   ],
   "ignoreBinaries": [
-    "hyperfine",
-    "rg"
+    "hyperfine"
   ],
   "ignoreDependencies": [
-    "@anomaly/tear",
     "@codspeed/core",
     "tsrs"
   ],
