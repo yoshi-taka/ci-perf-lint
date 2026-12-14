@@ -50,10 +50,7 @@ describe("cache-hit-compared-to-false", () => {
   });
 
   test.each([
-    ["== 'false'", "steps.cache.outputs.cache-hit == 'false'"],
-    ['!= "false"', 'steps.cache.outputs.cache-hit != "false"'],
     ["== false", "steps.cache.outputs.cache-hit == false"],
-    ["mixed-case 'False'", "steps.cache.outputs.cache-hit == 'False'"],
     ["needs form", "needs.setup.outputs.cache-hit != false"],
   ])("flags %s", async (_name, condition) => {
     const matches = await findings(workflowWithSteps([{ if: condition, run: "echo x" }]), ruleId);
@@ -61,14 +58,17 @@ describe("cache-hit-compared-to-false", () => {
     expect(matches[0]?.severity).toBe("warning");
   });
 
-  test.each(["steps.cache.outputs.cache-hit != 'true'", "steps.cache.outputs.cache-hit == 'true'"])(
-    "does not flag %s",
-    async (condition) => {
-      expect(
-        await findings(workflowWithSteps([{ if: condition, run: "echo x" }]), ruleId),
-      ).toHaveLength(0);
-    },
-  );
+  test.each([
+    "steps.cache.outputs.cache-hit != 'true'",
+    "steps.cache.outputs.cache-hit == 'true'",
+    "steps.cache.outputs.cache-hit == 'false'",
+    'steps.cache.outputs.cache-hit != "false"',
+    "steps.cache.outputs.cache-hit == 'False'",
+  ])("does not flag %s", async (condition) => {
+    expect(
+      await findings(workflowWithSteps([{ if: condition, run: "echo x" }]), ruleId),
+    ).toHaveLength(0);
+  });
 
   test("checks job-level conditions and consolidates per job", async () => {
     const matches = await findings(
@@ -78,10 +78,10 @@ describe("cache-hit-compared-to-false", () => {
         jobs: {
           test: {
             "runs-on": "ubuntu-latest",
-            if: "steps.a.outputs.cache-hit == 'false'",
+            if: "steps.a.outputs.cache-hit == false",
             steps: [
               { if: "steps.b.outputs.cache-hit != 'false'", run: "echo one" },
-              { if: "steps.c.outputs.cache-hit == false", run: "echo two" },
+              { if: "steps.c.outputs.cache-hit == 'false'", run: "echo two" },
             ],
           },
         },
@@ -96,7 +96,7 @@ describe("cache-hit-compared-to-false", () => {
 describe("dead step conditions", () => {
   test.each([
     ["if: false", "false"],
-    ["cache-hit == 'false'", "steps.cache.outputs.cache-hit == 'false'"],
+    ["cache-hit == false", "steps.cache.outputs.cache-hit == false"],
   ])("cache rules skip a step with %s", async (_name, condition) => {
     const workflow = workflowWithSteps([
       {

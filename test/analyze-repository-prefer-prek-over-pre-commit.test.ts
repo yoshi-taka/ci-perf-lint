@@ -77,6 +77,17 @@ describe(ruleId, () => {
     ).toHaveLength(0);
   });
 
+  test("does not let a disabled prek step hide an active pre-commit step", async () => {
+    expect(
+      await findings(
+        workflowWithSteps([
+          { uses: "pre-commit/action@v3" },
+          { if: "false", run: "prek run --all-files" },
+        ]),
+      ),
+    ).toHaveLength(1);
+  });
+
   test("still flags pre-commit in a job without prek when another job uses prek", async () => {
     const workflow = workflowWithSteps([{ uses: "pre-commit/action@v3" }]);
     (workflow.jobs as Record<string, unknown>).migrated = {

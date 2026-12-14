@@ -23,6 +23,16 @@ export function shellExecutionTexts(text: string, depth = 0): string[] {
   return result;
 }
 
+const displayCommandLine = /^\s*(?:echo|printf)\b/;
+
+/** Drop display-only command lines such as `echo "sleep 60"`. */
+export function stripDisplayCommandLines(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !displayCommandLine.test(line))
+    .join("\n");
+}
+
 function computeShellExecutionTexts(text: string, depth: number): string[] {
   if (depth >= 16 || hasShellInputDocument(text)) {
     return [];

@@ -139,6 +139,40 @@ describe(ruleId, () => {
     ).toHaveLength(0);
   });
 
+  test("accepts case variants of the Matrix context", async () => {
+    expect(
+      await findings(
+        multiOsWorkflow([
+          cacheStep({
+            path: "~/.npm",
+            key: "${{ Matrix.OS }}-npm-${{ hashFiles('package-lock.json') }}",
+          }),
+        ]),
+      ),
+    ).toHaveLength(0);
+  });
+
+  test("accepts case variants of the Steps and Outputs contexts", async () => {
+    expect(
+      await findings(
+        multiOsWorkflow([
+          {
+            id: "cache",
+            uses: "actions/cache/restore@v4",
+            with: {
+              path: "~/.npm",
+              key: "${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}",
+            },
+          },
+          {
+            uses: "actions/cache/save@v4",
+            with: { path: "~/.npm", key: "${{ Steps.Cache.Outputs.Cache-Primary-Key }}" },
+          },
+        ]),
+      ),
+    ).toHaveLength(0);
+  });
+
   test("does not re-flag a save step that reuses an OS-aware restore key", async () => {
     const matches = await findings(
       multiOsWorkflow([

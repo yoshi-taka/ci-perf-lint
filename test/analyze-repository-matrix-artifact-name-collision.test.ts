@@ -69,6 +69,16 @@ describe(ruleId, () => {
     expect(matches[0]?.message).toContain('"coverage"');
   });
 
+  test("ignores a statically disabled upload step", async () => {
+    expect(
+      await findings(
+        matrixJob({ os: ["ubuntu-latest", "windows-latest"] }, [
+          upload({ name: "coverage", path: "coverage/" }, { if: "false" }),
+        ]),
+      ),
+    ).toHaveLength(0);
+  });
+
   test("flags the default artifact name", async () => {
     const matches = await findings(
       matrixJob({ os: ["ubuntu-latest", "windows-latest"] }, [upload({ path: "logs/" })]),

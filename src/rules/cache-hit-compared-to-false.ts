@@ -50,12 +50,13 @@ export const cacheHitComparedToFalseRule = {
       const references = [...new Set(matches.map((match) => match.reference))];
       findings.push(
         buildDiagnostic(workflow, meta, matches[0]!.node ?? job.node, {
-          message: `Job "${job.id}" compares ${references.map((reference) => `\`${reference}\``).join(", ")} to false, but cache-hit is 'true' or empty.`,
-          why: "actions/cache and setup-* actions set `cache-hit` to 'true' on a hit and an empty string on a miss; there is no 'false' value. `== 'false'` never runs and `!= 'false'` always runs, so the guarded step does the opposite of the intent.",
-          suggestion: "Use `!= 'true'` to run on a cache miss or `== 'true'` to run on a hit.",
+          message: `Job "${job.id}" compares ${references.map((reference) => `\`${reference}\``).join(", ")} to the Boolean false, but cache-hit is a string.`,
+          why: "actions/cache and the setup actions expose `cache-hit` as a string ('true' or 'false'). Comparing it with an unquoted `false` compares a string with a Boolean, so the condition is false even when the cache missed.",
+          suggestion:
+            "Quote the value: use `== 'false'` or `!= 'false'`, or `!= 'true'` / `== 'true'` as the intended branch requires.",
           measurementHint:
             "Check whether the guarded step now runs on a cache miss and still skips on a hit; compare its duration and cache-hit logs.",
-          aiHandoff: `Review ${workflow.relativePath} job "${job.id}" conditions. Replace the cache-hit comparison with != 'true' or == 'true' as intended. Do not change cache keys or paths.`,
+          aiHandoff: `Review ${workflow.relativePath} job "${job.id}" conditions. Quote the cache-hit Boolean comparison (for example == 'false'), or use != 'true' as intended. Do not change cache keys or paths.`,
           score: 55,
         }),
       );

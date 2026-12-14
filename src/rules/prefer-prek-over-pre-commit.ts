@@ -6,7 +6,7 @@ import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { shouldPreferPrek } from "./shared/prek-decision.ts";
 import { collectCommandEntries } from "./shared/any-step.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "prefer-prek-over-pre-commit",
@@ -70,6 +70,9 @@ function collectJobEvidence(job: WorkflowJob): JobEvidence {
   };
 
   for (const step of job.steps) {
+    if (stepIsStaticallyDisabled(step)) {
+      continue;
+    }
     if (usesAction(step, "pre-commit/action")) {
       evidence.usesPreCommitAction = true;
       evidence.firstPreCommitStep ??= step;

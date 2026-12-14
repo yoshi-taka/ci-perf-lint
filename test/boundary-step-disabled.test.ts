@@ -9,11 +9,10 @@ describe("stepConditionIsStaticallyDisabled", () => {
   test.each([
     ["literal false", "false"],
     ["expression false", "${{ false }}"],
-    ["cache-hit compared to a string false", "steps.cache.outputs.cache-hit == 'false'"],
     ["cache-hit compared to a Boolean false", "steps.cache.outputs.cache-hit == false"],
     [
       "cache-hit false conjunct",
-      "steps.cache.outputs.cache-hit == 'false' && steps.x.outputs.y == 'true'",
+      "steps.cache.outputs.cache-hit == false && steps.x.outputs.y == 'true'",
     ],
   ])("treats %s as disabled", (_name, condition) => {
     expect(disabled(condition)).toBe(true);
@@ -22,12 +21,13 @@ describe("stepConditionIsStaticallyDisabled", () => {
   test.each([
     ["no condition", undefined],
     ["a true condition", "steps.x.outputs.y == 'true'"],
-    ["cache-hit not equal to false", "steps.cache.outputs.cache-hit != 'false'"],
-    ["negated cache-hit comparison", "!steps.cache.outputs.cache-hit == 'false'"],
+    ["cache-hit not equal to false", "steps.cache.outputs.cache-hit != false"],
+    ["negated cache-hit comparison", "!steps.cache.outputs.cache-hit == false"],
     [
       "cache-hit false in an or",
-      "steps.cache.outputs.cache-hit == 'false' || steps.x.outputs.y == 'true'",
+      "steps.cache.outputs.cache-hit == false || steps.x.outputs.y == 'true'",
     ],
+    ["cache-hit compared to a quoted false", "steps.cache.outputs.cache-hit == 'false'"],
     ["a quoted literal", "steps.x.outputs.y == 'false'"],
   ])("does not treat %s as disabled", (_name, condition) => {
     expect(disabled(condition)).toBe(false);

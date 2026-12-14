@@ -3,7 +3,7 @@ import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { shouldFlagMatrixArtifactName } from "./shared/matrix-artifact-decision.ts";
-import { jobIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
   id: "matrix-artifact-name-collision",
@@ -82,6 +82,9 @@ export const matrixArtifactNameCollisionRule = {
       const offenders: { step: WorkflowStep; name: string }[] = [];
 
       for (const step of job.steps) {
+        if (stepIsStaticallyDisabled(step)) {
+          continue;
+        }
         const flagged = shouldFlagMatrixArtifactName({
           hasMatrix: matrix.present,
           mayHaveMultipleLegs: matrix.mayHaveMultipleLegs,

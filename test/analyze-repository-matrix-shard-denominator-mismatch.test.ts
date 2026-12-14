@@ -79,6 +79,14 @@ describe(ruleId, () => {
     ).toHaveLength(1);
   });
 
+  test("handles a case-variant Matrix context", async () => {
+    const matches = await findings(
+      workflowWithRun({ shard: [1, 2, 3] }, "npx jest --shard=${{ Matrix.SHARD }}/4"),
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.message).toContain('"shard" has 3 values');
+  });
+
   test.each([
     [
       "a dynamic denominator",
@@ -91,6 +99,7 @@ describe(ruleId, () => {
       "npx jest --shard=${{ matrix.shard }}/4",
     ],
     ["a commented command", { shard: [1, 2, 3] }, "# npx jest --shard=${{ matrix.shard }}/4"],
+    ["an echoed command", { shard: [1, 2, 3] }, 'echo "npx jest --shard=${{ matrix.shard }}/4"'],
   ])("does not flag %s", async (_name, matrix, run) => {
     expect(await findings(workflowWithRun(matrix, run))).toHaveLength(0);
   });

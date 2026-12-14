@@ -26,12 +26,12 @@ const meta = {
 type RunnerOs = "ubuntu" | "windows" | "macos";
 
 const osLabelPattern = /(?:^|[-_])(ubuntu|macos|windows)(?:[-_]|$)/i;
-const matrixReferencePattern = /\bmatrix\.([A-Za-z_][\w-]*)/g;
+const matrixReferencePattern = /\bmatrix\.([A-Za-z_][\w-]*)/gi;
 const osAxisNamePattern = /(?:^|[-_])(?:os|platform|image|runner|target|triple)(?:$|[-_])/i;
 const runnerOsPattern = /\brunner\.os\b/i;
-const jobIndexPattern = /\bstrategy\.job-index\b/;
-const stepOutputPattern = /\bsteps\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z_][\w-]*)/g;
-const hasStepOutputReference = /\bsteps\.[A-Za-z_][\w-]*\.outputs\./;
+const jobIndexPattern = /\bstrategy\.job-index\b/i;
+const stepOutputPattern = /\bsteps\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z_][\w-]*)/gi;
+const hasStepOutputReference = /\bsteps\.[A-Za-z_][\w-]*\.outputs\./i;
 
 function osFromLabels(labels: readonly string[]): RunnerOs | undefined {
   for (const label of labels) {
@@ -58,7 +58,9 @@ function matrixAxesInText(text: string | undefined): Set<string> {
   if (!text) {
     return new Set();
   }
-  return new Set([...text.matchAll(matrixReferencePattern)].map((match) => match[1]!));
+  return new Set(
+    [...text.matchAll(matrixReferencePattern)].map((match) => match[1]!.toLowerCase()),
+  );
 }
 
 function runsOnAxes(job: WorkflowJob): Set<string> {
@@ -142,7 +144,9 @@ function resolveStepOutputKey(
   axesThatSelectRunner: ReadonlySet<string>,
   visited: ReadonlySet<string>,
 ): OutputKeyResolution {
-  const referencedIds = [...key.matchAll(stepOutputPattern)].map((match) => match[1]!);
+  const referencedIds = [...key.matchAll(stepOutputPattern)].map((match) =>
+    match[1]!.toLowerCase(),
+  );
   if (referencedIds.length === 0) {
     return "unknown";
   }
@@ -211,7 +215,7 @@ export const cacheKeyMissingRunnerOsRule = {
         const id = stepId(step);
         const key = cacheKey(step);
         if (id && key) {
-          visibleKeys.set(id, key);
+          visibleKeys.set(id.toLowerCase(), key);
         }
       }
 

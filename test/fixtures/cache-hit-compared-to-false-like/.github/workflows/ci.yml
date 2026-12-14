@@ -16,5 +16,5 @@ jobs:
           java-version: "8"
           cache: sbt
       - name: Update dependencies
-        if: steps.java.outputs.cache-hit == 'false'
+        if: steps.java.outputs.cache-hit == false
         run: sbt +update

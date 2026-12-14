@@ -77,6 +77,18 @@ describe(ruleId, () => {
     expect(await findings(workflowWithSteps([{ run }]))).toHaveLength(0);
   });
 
+  test("ignores a sleep printed by echo", async () => {
+    expect(await findings(workflowWithSteps([{ run: 'echo "sleep 45"' }]))).toHaveLength(0);
+  });
+
+  test("still flags a real sleep after an unrelated closed loop", async () => {
+    const matches = await findings(
+      workflowWithSteps([{ run: "for i in 1 2; do echo $i; done\nsleep 45" }]),
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.message).toContain("45s");
+  });
+
   test("does not flag a job without services", async () => {
     expect(await findings(workflowWithSteps([{ run: "sleep 45" }], null))).toHaveLength(0);
   });

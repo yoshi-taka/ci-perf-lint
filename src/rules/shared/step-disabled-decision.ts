@@ -1,5 +1,7 @@
+// An unquoted Boolean is never equal to the string output. The quoted
+// 'false' is a real cache-hit value, so it does not disable the step.
 const alwaysFalseCacheHitComparison =
-  /\b(?:steps\.[A-Za-z_][\w-]*|needs\.[A-Za-z_][\w-]*)\.outputs\.cache-hit\s*==\s*(?:'false'|"false"|false\b)/i;
+  /\b(?:steps\.[A-Za-z_][\w-]*|needs\.[A-Za-z_][\w-]*)\.outputs\.cache-hit\s*==\s*false\b/i;
 
 interface StepConditionInput {
   scalarIfFalse: boolean;
@@ -16,8 +18,8 @@ function normalizeCondition(text: string): string {
 
 /**
  * A step cannot run when its `if` is the literal false, or when the whole
- * condition is a comparison that is provably false: `cache-hit == 'false'`
- * with no `||` and no preceding `!`.
+ * condition is a comparison that is provably false: `cache-hit == false`
+ * (an unquoted Boolean) with no `||` and no preceding `!`.
  */
 export function stepConditionIsStaticallyDisabled(input: StepConditionInput): boolean {
   if (input.scalarIfFalse) {

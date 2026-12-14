@@ -60,7 +60,7 @@ async function loadCompositeAction(
       if (steps.length === 0) {
         continue;
       }
-      markNodeOrigins(document.contents, { path: relativePath, lineCounter });
+      markNodeOrigins(document.contents, { path: relativePath, lineCounter, text: source });
       state.cache.set(actionPath, steps);
       return steps;
     } catch {

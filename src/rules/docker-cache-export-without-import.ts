@@ -4,7 +4,13 @@ import { getScalarString, type WorkflowDocument, type WorkflowStep } from "../wo
 import type { Node } from "../yaml/index.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { ghaCacheEntries, shouldFlagUnmatchedCacheExport } from "./shared/docker-gha-cache.ts";
-import { editPath, insertAfterLine, lineIndent, nodeRange } from "./shared/suggested-edits.ts";
+import {
+  editPath,
+  editText,
+  insertAfterLine,
+  lineIndent,
+  nodeRange,
+} from "./shared/suggested-edits.ts";
 import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
@@ -69,12 +75,8 @@ export const dockerCacheExportWithoutImportRule = {
     const edits: SuggestedEdit[] = [];
     // Backend identity parameters (repository/url/url_v2/version) cannot be copied
     // safely: repository is export-only, and a partial copy leaves the warning.
-    if (
-      unmatched.length === 1 &&
-      !first.hasBackendIdentity &&
-      workflow.source &&
-      first.step.withNode
-    ) {
+    if (unmatched.length === 1 && !first.hasBackendIdentity && first.step.withNode) {
+      const text = editText(workflow, first.step.withNode);
       const items = first.step.withNode.items;
       // Adding a second cache-from key would duplicate the YAML key.
       const hasCacheFrom = items.some((item) => getScalarString(item.key) === "cache-from");
@@ -85,11 +87,22 @@ export const dockerCacheExportWithoutImportRule = {
       const endOffset =
         nodeRange(lastItem?.value as Node | undefined)?.end ??
         nodeRange(lastItem?.key as Node | undefined)?.end;
-      if (startOffset !== undefined && endOffset !== undefined) {
+      // A flow-style `with: {...}` has no line to insert into; a line-based
+      // insertion would land outside the map.
+      const flowStyle =
+        text !== undefined &&
+        startOffset !== undefined &&
+        /[[{]/.test(text.slice(text.lastIndexOf("\n", startOffset - 1) + 1, startOffset));
+      if (
+        text !== undefined &&
+        startOffset !== undefined &&
+        endOffset !== undefined &&
+        !flowStyle
+      ) {
         const edit = insertAfterLine(
-          workflow.source,
+          text,
           endOffset,
-          lineIndent(workflow.source, startOffset),
+          lineIndent(text, startOffset),
           `cache-from: type=gha,scope=${first.scope}`,
           editPath(workflow, first.step.withNode),
         );

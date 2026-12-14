@@ -1,6 +1,11 @@
 import path from "node:path";
 import type { RuleContext } from "../../rule-engine.ts";
-import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../../workflow.ts";
+import {
+  getNode,
+  type WorkflowDocument,
+  type WorkflowJob,
+  type WorkflowStep,
+} from "../../workflow.ts";
 import { parseDocument } from "../../yaml/index.ts";
 import {
   defaultDataDir,
@@ -179,10 +184,12 @@ export function composeFileGroups(
   step: WorkflowStep,
   invocation: ComposeInvocation,
 ): string[][] | undefined {
+  const stepEnv = getNode(step.node, "env")?.toJSON();
   const configured =
     invocation.files.length > 0
       ? invocation.files
       : [
+          ...composeFilesFromEnv(isRecord(stepEnv) ? stepEnv.COMPOSE_FILE : undefined),
           ...composeFilesFromEnv(isRecord(job.raw.env) ? job.raw.env.COMPOSE_FILE : undefined),
           ...composeFilesFromEnv(
             isRecord(workflow.parsed?.env) ? workflow.parsed.env.COMPOSE_FILE : undefined,

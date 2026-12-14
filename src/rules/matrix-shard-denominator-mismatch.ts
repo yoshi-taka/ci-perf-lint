@@ -3,7 +3,7 @@ import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { shardDenominatorMismatches } from "./shared/shard-matrix-decision.ts";
-import { shellExecutionTexts } from "./shared/shell-execution-text.ts";
+import { shellExecutionTexts, stripDisplayCommandLines } from "./shared/shell-execution-text.ts";
 import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
@@ -13,11 +13,11 @@ const meta = {
   docsPath: "docs/rules/matrix-shard-denominator-mismatch.md",
 } satisfies RuleMeta;
 
-const shardPattern = /--shard(?:=|\s+)\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}\s*\/\s*(\d+)\b/g;
+const shardPattern = /--shard(?:=|\s+)\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}\s*\/\s*(\d+)\b/gi;
 const pytestSplitsBeforeGroup =
-  /--splits\s+(\d+)\b[^\n]*--group\s+\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}/g;
+  /--splits\s+(\d+)\b[^\n]*--group\s+\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}/gi;
 const pytestGroupBeforeSplits =
-  /--group\s+\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}[^\n]*--splits\s+(\d+)\b/g;
+  /--group\s+\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}[^\n]*--splits\s+(\d+)\b/gi;
 
 /** Values of a matrix axis, including include entries. Undefined when dynamic. */
 function matrixAxisValues(job: WorkflowJob, key: string): string[] | undefined {
@@ -89,15 +89,16 @@ export const matrixShardDenominatorMismatchRule = {
         }
 
         for (const text of shellExecutionTexts(step.run)) {
+          const commandText = stripDisplayCommandLines(text);
           const candidates: { axis: string; denominator: number }[] = [];
-          for (const match of text.matchAll(shardPattern)) {
-            candidates.push({ axis: match[1]!, denominator: Number(match[2]) });
+          for (const match of commandText.matchAll(shardPattern)) {
+            candidates.push({ axis: match[1]!.toLowerCase(), denominator: Number(match[2]) });
           }
-          for (const match of text.matchAll(pytestSplitsBeforeGroup)) {
-            candidates.push({ axis: match[2]!, denominator: Number(match[1]) });
+          for (const match of commandText.matchAll(pytestSplitsBeforeGroup)) {
+            candidates.push({ axis: match[2]!.toLowerCase(), denominator: Number(match[1]) });
           }
-          for (const match of text.matchAll(pytestGroupBeforeSplits)) {
-            candidates.push({ axis: match[1]!, denominator: Number(match[2]) });
+          for (const match of commandText.matchAll(pytestGroupBeforeSplits)) {
+            candidates.push({ axis: match[1]!.toLowerCase(), denominator: Number(match[2]) });
           }
 
           for (const candidate of candidates) {

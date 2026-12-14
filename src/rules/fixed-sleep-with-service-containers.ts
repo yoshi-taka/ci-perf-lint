@@ -3,7 +3,7 @@ import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { serviceSleepSeverity } from "./shared/service-sleep-decision.ts";
-import { shellExecutionTexts } from "./shared/shell-execution-text.ts";
+import { shellExecutionTexts, stripDisplayCommandLines } from "./shared/shell-execution-text.ts";
 import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
@@ -16,7 +16,12 @@ const meta = {
 const MIN_SLEEP_SECONDS = 5;
 const LONG_SLEEP_SECONDS = 30;
 const sleepPattern = /\bsleep\s+(\d+(?:\.\d+)?)\b/g;
-const retryLoopPattern = /\b(?:while|until|for)\b/;
+const loopOpenPattern = /\b(?:while|until|for)\b/g;
+const loopClosePattern = /\bdone\b/g;
+
+function countMatches(text: string, pattern: RegExp): number {
+  return [...text.matchAll(pattern)].length;
+}
 
 function serviceNames(job: WorkflowJob): string[] {
   const services = job.raw.services;
@@ -33,15 +38,25 @@ function fixedSleepSeconds(step: WorkflowStep): number | undefined {
   }
 
   let longest: number | undefined;
-  for (const text of shellExecutionTexts(step.run)) {
-    if (retryLoopPattern.test(text)) {
-      continue;
-    }
-    for (const match of text.matchAll(sleepPattern)) {
-      const seconds = Number(match[1]);
-      if (Number.isFinite(seconds)) {
-        longest = Math.max(longest ?? 0, seconds);
+  for (const raw of shellExecutionTexts(step.run)) {
+    const text = stripDisplayCommandLines(raw);
+    // Track loop nesting per line so an unrelated `for` does not hide a real
+    // fixed sleep later, and sleeps inside a retry loop stay exempt.
+    let loopDepth = 0;
+    for (const line of text.split("\n")) {
+      const opens = countMatches(line, loopOpenPattern);
+      const closes = countMatches(line, loopClosePattern);
+      const insideLoop = loopDepth > 0 || opens > 0;
+      for (const match of line.matchAll(sleepPattern)) {
+        if (insideLoop) {
+          continue;
+        }
+        const seconds = Number(match[1]);
+        if (Number.isFinite(seconds)) {
+          longest = Math.max(longest ?? 0, seconds);
+        }
       }
+      loopDepth = Math.max(0, loopDepth + opens - closes);
     }
   }
   return longest;

@@ -140,19 +140,26 @@ export function detectDbType(image: string): DbType | undefined {
   if (
     n === "minio" ||
     n.startsWith("minio:") ||
-    n.startsWith("minio/minio") ||
-    n.startsWith("bitnami/minio")
+    n === "minio/minio" ||
+    n.startsWith("minio/minio:") ||
+    n === "bitnami/minio" ||
+    n.startsWith("bitnami/minio:")
   ) {
     return "minio";
   }
   if (
-    n.startsWith("apache/kafka") ||
-    n.startsWith("bitnami/kafka") ||
-    n.startsWith("confluentinc/cp-kafka")
+    /^apache\/kafka(?:-native)?(?:[:@]|$)/.test(n) ||
+    /^bitnami\/kafka(?:[:@]|$)/.test(n) ||
+    /^confluentinc\/cp-kafka(?:[:@]|$)/.test(n)
   ) {
     return "kafka";
   }
-  if (n === "rabbitmq" || n.startsWith("rabbitmq:") || n.startsWith("bitnami/rabbitmq")) {
+  if (
+    n === "rabbitmq" ||
+    n.startsWith("rabbitmq:") ||
+    n === "bitnami/rabbitmq" ||
+    n.startsWith("bitnami/rabbitmq:")
+  ) {
     return "rabbitmq";
   }
   // Images from other registries or organisations often keep the upstream name.

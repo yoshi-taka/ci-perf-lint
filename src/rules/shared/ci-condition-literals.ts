@@ -21,11 +21,12 @@ export function classifyComparisonLiteral(raw: string): ComparisonLiteral {
 }
 
 /**
- * `cache-hit` is `'true'` or an empty string. Comparing it with any form of
- * false can never take the intended branch.
+ * `cache-hit` is a string ('true' or 'false', and sometimes empty), so an
+ * unquoted Boolean is the wrong type. A quoted 'false' is a real value that
+ * setup actions and partial restores produce.
  */
 export function cacheHitComparisonIsBroken(literal: ComparisonLiteral): boolean {
-  return literal === "string-false" || literal === "boolean-false";
+  return literal === "boolean-false";
 }
 
 /** Step and job outputs are strings, so an unquoted Boolean is the wrong type. */

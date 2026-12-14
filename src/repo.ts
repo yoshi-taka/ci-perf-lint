@@ -724,6 +724,14 @@ function prefixWorkspaceDiagnostic(
       path: prefixedPath(finding.location.path, repoRoot, prefix),
     },
     source: finding.source ? prefixedSource(finding.source, repoRoot, prefix) : undefined,
+    ...(finding.edits
+      ? {
+          edits: finding.edits.map((edit) => ({
+            ...edit,
+            path: prefixedPath(edit.path, repoRoot, prefix),
+          })),
+        }
+      : {}),
     ...(finding.compatibilityTest
       ? {
           compatibilityTest: {

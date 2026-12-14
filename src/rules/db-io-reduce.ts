@@ -4,6 +4,7 @@ import type { WorkflowDocument, WorkflowJob } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { stepDisplayName } from "./shared/any-step.ts";
 import { dockerRunCommands } from "./shared/docker-image-runs.ts";
+import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 import {
   DB_INFO,
   defaultDataDir,
@@ -95,6 +96,9 @@ function checkDockerRunSteps(workflow: WorkflowDocument, meta: RuleMeta, job: Wo
   const findings: Diagnostic[] = [];
 
   for (const step of job.steps) {
+    if (stepIsStaticallyDisabled(step)) {
+      continue;
+    }
     const run = dockerRunCommands(step.run ?? "").find((command) => {
       const type = detectDbType(command.image);
       if (!type) {
@@ -155,6 +159,9 @@ async function checkDockerComposeSteps(
   const findings: Diagnostic[] = [];
 
   for (const step of job.steps) {
+    if (stepIsStaticallyDisabled(step)) {
+      continue;
+    }
     const emitted = new Set<string>();
     for (const invocation of parseComposeInvocations(step)) {
       if (invocation.args.some((arg) => arg === "--tmpfs" || arg.startsWith("--tmpfs="))) {
@@ -260,7 +267,7 @@ export const dbIoReduceRule = {
     const findings: Diagnostic[] = [];
 
     for (const job of workflow.jobs) {
-      if (job.usesReusableWorkflow) {
+      if (job.usesReusableWorkflow || jobIsStaticallyDisabled(job)) {
         continue;
       }
       findings.push(

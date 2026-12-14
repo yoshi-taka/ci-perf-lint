@@ -3,6 +3,7 @@ import type { LineCounter } from "./yaml/index.ts";
 interface NodeOrigin {
   readonly path: string;
   readonly lineCounter: LineCounter;
+  readonly text: string;
 }
 
 const origins = new WeakMap<object, NodeOrigin>();
@@ -13,14 +14,14 @@ function setNodeOrigin(node: object, origin: NodeOrigin): void {
 
 export function getNodeOrigin(
   node: object | undefined,
-): { path: string; lineCounter: LineCounter } | undefined {
+): { path: string; lineCounter: LineCounter; text: string } | undefined {
   return node ? origins.get(node) : undefined;
 }
 
 /** Record the source file for every object in a parsed YAML tree. */
 export function markNodeOrigins(
   value: unknown,
-  origin: { path: string; lineCounter: LineCounter },
+  origin: { path: string; lineCounter: LineCounter; text: string },
 ): void {
   const seen = new Set<object>();
 

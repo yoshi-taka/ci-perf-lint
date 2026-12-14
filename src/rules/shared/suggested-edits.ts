@@ -4,11 +4,17 @@ import { getNodeOrigin } from "../../node-origin.ts";
 
 interface PathSource {
   relativePath: string;
+  source?: string;
 }
 
 /** File to edit: the node's origin for expanded composite actions, else the document. */
 export function editPath(source: PathSource, node: object | undefined): string {
   return getNodeOrigin(node)?.path ?? source.relativePath;
+}
+
+/** Source text that the node's offsets refer to, matching `editPath`. */
+export function editText(source: PathSource, node: object | undefined): string | undefined {
+  return getNodeOrigin(node)?.text ?? source.source;
 }
 
 export function lineIndent(text: string, offset: number): string {
