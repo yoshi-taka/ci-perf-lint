@@ -43,6 +43,136 @@ function isStandardUbuntuLabel(label: string): boolean {
 
 const runsOnSpecCache = new WeakMap<WorkflowJob, RunsOnSpec>();
 
+interface RunsOnLabelToken {
+  readonly key: string;
+  readonly value?: string;
+}
+
+/** Labels RunsOn accepts on a Flex job, from its job-label reference. */
+const runsOnLabelKeys = new Set([
+  "ami",
+  "cpu",
+  "debug",
+  "disk",
+  "env",
+  "extras",
+  "family",
+  "fleet",
+  "image",
+  "nested-virt",
+  "pool",
+  "private",
+  "ram",
+  "region",
+  "retry",
+  "runs-on",
+  "runner",
+  "spot",
+  "ssh",
+  "sticky",
+  "volume",
+  "zone",
+]);
+
+/**
+ * RunsOn's own reading of the `runs-on` value: a routing key plus
+ * `key=value` constraints joined by `/` or `,`, or the same constraints as
+ * separate array entries. Expressions are kept as text, never evaluated.
+ */
+interface RunsOnLabelSpec {
+  readonly isRunsOn: boolean;
+  readonly fleet: boolean;
+  readonly pool: boolean;
+  readonly runner?: string;
+  readonly sticky: boolean;
+  readonly hasMatrixReference: boolean;
+  readonly unknownKeys: readonly string[];
+  readonly repeatedKeys: readonly string[];
+}
+
+const runsOnLabelSpecCache = new WeakMap<WorkflowJob, RunsOnLabelSpec>();
+
+const matrixReference =
+  /\b(?:matrix\.[A-Za-z_][\w-]*|strategy\.job-index\b|strategy\.job_index\b)/i;
+
+/** Split on RunsOn's separators, ignoring `/` and `,` inside `${{ ... }}`. */
+function splitRunsOnEntry(entry: string): string[] {
+  const segments: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < entry.length; index++) {
+    if (entry.startsWith("${{", index)) {
+      depth++;
+      index += 2;
+      continue;
+    }
+    if (depth > 0 && entry.startsWith("}}", index)) {
+      depth--;
+      index += 1;
+      continue;
+    }
+    const char = entry[index];
+    if (depth === 0 && (char === "/" || char === ",")) {
+      segments.push(entry.slice(start, index));
+      start = index + 1;
+    }
+  }
+  segments.push(entry.slice(start));
+  return segments.map((segment) => segment.trim()).filter((segment) => segment.length > 0);
+}
+
+function parseRunsOnTokens(labels: readonly string[]): RunsOnLabelToken[] {
+  const tokens: RunsOnLabelToken[] = [];
+  for (const label of labels) {
+    for (const segment of splitRunsOnEntry(label)) {
+      // A bare expression is opaque: it may expand to any label.
+      if (segment.startsWith("${{")) {
+        continue;
+      }
+      const separator = segment.indexOf("=");
+      const key = (separator === -1 ? segment : segment.slice(0, separator)).trim().toLowerCase();
+      if (!key) {
+        continue;
+      }
+      tokens.push({
+        key,
+        value: separator === -1 ? undefined : segment.slice(separator + 1).trim(),
+      });
+    }
+  }
+  return tokens;
+}
+
+export function getRunsOnLabelSpec(job: WorkflowJob): RunsOnLabelSpec {
+  const cached = runsOnLabelSpecCache.get(job);
+  if (cached) {
+    return cached;
+  }
+
+  const labels = extractLabels(job);
+  const tokens = parseRunsOnTokens(labels);
+  const keyCounts = new Map<string, number>();
+  for (const token of tokens) {
+    keyCounts.set(token.key, (keyCounts.get(token.key) ?? 0) + 1);
+  }
+  const runner = tokens.find(
+    (token) => token.key === "runner" && token.value && !token.value.includes("${{"),
+  )?.value;
+  const spec: RunsOnLabelSpec = {
+    isRunsOn: keyCounts.has("runs-on"),
+    fleet: keyCounts.has("fleet"),
+    pool: keyCounts.has("pool"),
+    runner,
+    sticky: keyCounts.has("sticky"),
+    hasMatrixReference: labels.some((label) => matrixReference.test(label)),
+    unknownKeys: [...keyCounts.keys()].filter((key) => !runsOnLabelKeys.has(key)),
+    repeatedKeys: [...keyCounts].filter(([, count]) => count > 1).map(([key]) => key),
+  };
+
+  runsOnLabelSpecCache.set(job, spec);
+  return spec;
+}
+
 function isYamlMap(node: unknown): node is YAMLMap<unknown, unknown> {
   return Boolean(node && typeof node === "object" && "items" in (node as Record<string, unknown>));
 }

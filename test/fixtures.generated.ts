@@ -477,6 +477,12 @@ export const fixtureNames = {
   rubySetupRubyMissingBundlerCacheOkContainer: "ruby-setup-ruby-missing-bundler-cache-ok-container",
   rubySetupRubyMissingBundlerCacheOkCustomCache:
     "ruby-setup-ruby-missing-bundler-cache-ok-custom-cache",
+  runsOnCacheConfigurationMismatchLike: "runs-on-cache-configuration-mismatch-like",
+  runsOnCacheConfigurationMismatchOk: "runs-on-cache-configuration-mismatch-ok",
+  runsOnInvalidLabelLike: "runs-on-invalid-label-like",
+  runsOnInvalidLabelOk: "runs-on-invalid-label-ok",
+  runsOnLabelNotUniqueLike: "runs-on-label-not-unique-like",
+  runsOnLabelNotUniqueOk: "runs-on-label-not-unique-ok",
   rustNextestLike: "rust-nextest-like",
   rustNextestOk: "rust-nextest-ok",
   rustNightlyFrontendLike: "rust-nightly-frontend-like",

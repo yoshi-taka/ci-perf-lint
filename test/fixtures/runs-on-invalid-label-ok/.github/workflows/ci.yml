@@ -1,0 +1,15 @@
+name: CI
+
+on:
+  push:
+
+jobs:
+  valid:
+    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-x64/extras=s3-cache
+    steps:
+      - uses: actions/checkout@v4
+
+  pool:
+    runs-on: runs-on/pool=small-x64
+    steps:
+      - uses: actions/checkout@v4

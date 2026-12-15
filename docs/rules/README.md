@@ -338,6 +338,9 @@ Current rule registry:
 - `reusable-workflow-missing-concurrency`
 - `reusable-workflow-redundant-matrix`
 - `ruby-setup-ruby-missing-bundler-cache`
+- `runs-on-cache-configuration-mismatch`
+- `runs-on-invalid-label`
+- `runs-on-label-not-unique`
 - `scheduled-heavy-workflow-without-throttling`
 - `setup-node-cache-dependency-path-unset`
 - `skip-checkout-on-annotation-steps`

@@ -1,0 +1,18 @@
+name: CI
+
+on:
+  push:
+
+jobs:
+  matrix:
+    runs-on: runs-on=${{ github.run_id }}-${{ matrix.shard }}/runner=2cpu-linux-x64
+    strategy:
+      matrix:
+        shard: [api, web]
+    steps:
+      - uses: actions/checkout@v4
+
+  single:
+    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-x64
+    steps:
+      - uses: actions/checkout@v4

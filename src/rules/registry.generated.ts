@@ -193,6 +193,9 @@ import { reusableWorkflowDuplicateTriggerRule } from "./reusable-workflow-duplic
 import { reusableWorkflowMissingConcurrencyRule } from "./reusable-workflow-missing-concurrency.ts";
 import { reusableWorkflowRedundantMatrixRule } from "./reusable-workflow-redundant-matrix.ts";
 import { rubySetupRubyMissingBundlerCacheRule } from "./ruby-setup-ruby-missing-bundler-cache.ts";
+import { runsOnCacheConfigurationMismatchRule } from "./runs-on-cache-configuration-mismatch.ts";
+import { runsOnInvalidLabelRule } from "./runs-on-invalid-label.ts";
+import { runsOnLabelNotUniqueRule } from "./runs-on-label-not-unique.ts";
 import { scheduledHeavyWorkflowWithoutThrottlingRule } from "./scheduled-heavy-workflow-without-throttling.ts";
 import { skipCheckoutOnAnnotationStepsRule } from "./skip-checkout-on-annotation-steps.ts";
 import { stepOutputComparedToBooleanRule } from "./step-output-compared-to-boolean.ts";
@@ -395,6 +398,9 @@ export const allRules = [
   reusableWorkflowMissingConcurrencyRule,
   reusableWorkflowRedundantMatrixRule,
   rubySetupRubyMissingBundlerCacheRule,
+  runsOnCacheConfigurationMismatchRule,
+  runsOnInvalidLabelRule,
+  runsOnLabelNotUniqueRule,
   scheduledHeavyWorkflowWithoutThrottlingRule,
   skipCheckoutOnAnnotationStepsRule,
   stepOutputComparedToBooleanRule,
