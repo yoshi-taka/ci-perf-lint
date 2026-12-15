@@ -2,10 +2,12 @@
 
 This note captures the current refactoring order for the codebase.
 
-> **Refresh 2026-12-10:** this document is a historical log. `src/repository-supplemental.ts` no longer exists,
-> `src/repository-diagnostics/index.ts` has grown well past the 52 lines noted in step 8, and the fallow thresholds are now
-> `maxCognitive: 15` / `maxCrap: 30` in `.fallowrc.jsonc`. Current hotspot facts: `src/yaml-parse.ts` (~5,600 lines),
-> `src/rules/db-io-reduce.ts` (~960 lines), `src/repository-scan-context.ts` (~725 lines).
+> **Refresh 2026-12-15:** this document is a historical log; figures inside each step are from when it was written.
+> `src/repository-supplemental.ts` no longer exists, `src/repository-diagnostics/index.ts` is now 297 lines (not the 52 noted in step 8),
+> `src/repo.ts` has regrown from the 170 lines in step 15 to 919, and the fallow thresholds remain `maxCognitive: 15` / `maxCrap: 30` in `.fallowrc.jsonc`.
+> Current hotspot facts: `src/yaml/parse.ts` (5,605 lines), `src/repo.ts` (919), `src/reporters-render.ts` (808),
+> `src/repository-signals/collect.ts` (747), `src/repository-scan-context.ts` (740), and
+> `test/analyze-repository-tooling-python-package-repository-diagnostics.test.ts` (1,184, the largest test).
 
 ## 1. Split `repository-supplemental.ts`
 
@@ -387,19 +389,20 @@ Current result:
 - `test/analyze-repository-tooling-python-package-repository-diagnostics.test.ts`
   - about 703 lines
 
-Remaining next slice inside step 9:
+Remaining next slice inside step 9 (refreshed 2026-12-15):
 
-- split the Python test area into config-scan and package-diagnostics files
-- then re-check whether any repository-diagnostic test file is still worth splitting further
+- `test/analyze-repository-tooling-python-repository-diagnostics.test.ts` is now 527 lines
+- the growth moved to `test/analyze-repository-tooling-python-package-repository-diagnostics.test.ts`, now 1,184 lines and the largest test file in the repository
+- split the package-diagnostics suite first, then re-check other repository-diagnostic test files
 
 ## Recommended Next Slice
 
-Current start:
+Current start (after the 2026-12-15 refresh):
 
-1. Refresh hotspot docs so the map matches the codebase.
-2. Finish the Python repository-diagnostics test split.
+1. Finish the Python package repository-diagnostics test split.
+2. Re-split `src/repo.ts` (919 lines); `mergeWorkspaceReports` and its prefix helpers are the clearest extraction, for example `repo-workspace.ts`.
 3. Split the largest workflow-rule and cache/runtime test files before touching more implementation modules.
-4. Re-check actual file sizes before choosing the next hotspot.
+4. Treat `src/yaml/parse.ts` (5,605 lines) as the long-term hotspot; only take behavior-preserving slices.
 5. Prefer internal diagnostic modules over already-thin orchestration files.
 
 This keeps the next work aimed at the real growth points, not the old ones.
@@ -408,7 +411,7 @@ Follow-up TODO:
 
 1. Add gateAnd/gateOr/gateNot combinators back when composite gate conditions are needed (e.g., `docker-heavy AND NOT nix-shell`). Currently removed to avoid knip warnings.
 
-2. Make repository-wide file walking `.gitignore`-aware, or add one shared exclusion path for obvious build output directories such as `dist`, `build`, and `target`, so generated artifacts do not create noisy findings.
+2. Mostly done (2026-12-15): the file index comes from `rg --files --hidden` (or `bgrep`), which honors `.gitignore` / `.ignore`, and `DEFAULT_IGNORED_DIRECTORIES` already excludes `dist`, `build`, `target`, `node_modules` and similar. Remaining gap: the in-process directory walk used when no grep binary is available does not parse ignore files, and the small-tree walk bails to the scanner as soon as it sees `.git`, `.gitignore` or `.ignore`. Low priority.
 2. Keep `missing-paths-filter` and `missing-path-ignore-for-non-code` as `suggestion`, and consider a dedicated strict-mode fallback section for high-value suggestions when strict mode would otherwise return no findings.
 3. Embedded Oxlint is now best left as two scans: `import` and `non-import`. `non-import` works well with `-A all`, but `import` (`no-restricted-imports` + `import/extensions`) still stays slow because current Oxlint behavior suppresses config-driven import rules when combined with `-A all`, even when the rules are re-enabled via CLI or config. Wait for upstream behavior change before splitting further or reworking local logic around this.
 4. Dogfooding on this repo currently uses `--workflow-only` in CI to avoid fixture-heavy repository-wide findings. A broader production-scan mode remains a possible follow-up if self-audit needs to include repository diagnostics without test fixture noise.
