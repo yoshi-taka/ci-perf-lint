@@ -24,14 +24,13 @@ export function cargoRelativePath(directory: string, value: string): string | un
 
 class CargoProjectIndex {
   readonly #scan: RepositoryScanContext;
-  readonly #root: Promise<string>;
+  #root: Promise<string | undefined> | undefined;
   readonly #manifests = new Map<string, Promise<CargoProject | undefined>>();
   readonly #workspaces = new Map<string, Promise<CargoWorkspace | undefined>>();
   readonly #resolved = new Map<string, Promise<CargoWorkspace | undefined>>();
 
   constructor(scan: RepositoryScanContext) {
     this.#scan = scan;
-    this.#root = realpath(scan.repoRoot);
   }
 
   async owned(relative: string): Promise<boolean> {
@@ -40,7 +39,10 @@ class CargoProjectIndex {
       return false;
     }
     const resolved = await realpath(this.#scan.resolve(relative)).catch(() => undefined);
-    return resolved !== undefined && resolved === path.resolve(await this.#root, relative);
+    const root = await (this.#root ??= realpath(this.#scan.repoRoot).catch(() => undefined));
+    return (
+      resolved !== undefined && root !== undefined && resolved === path.resolve(root, relative)
+    );
   }
 
   manifest(directory: string): Promise<CargoProject | undefined> {

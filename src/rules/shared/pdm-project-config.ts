@@ -21,10 +21,16 @@ export function pdmLiteralDirectory(value: string): string | undefined {
 /** A per-rule snapshot reader. No user config, global fallback project or linked files. */
 export function createPdmProjectReader(context: RepositoryScanContext) {
   const cache = new Map<string, Promise<PdmProjectConfig | undefined>>();
-  const root = realpath(context.repoRoot);
+  let root: Promise<string | undefined> | undefined;
+  const canonicalRoot = () => (root ??= realpath(context.repoRoot).catch(() => undefined));
   const owned = async (relative: string) => {
     const resolved = await realpath(context.resolve(relative)).catch(() => undefined);
-    return resolved !== undefined && resolved === path.resolve(await root, relative);
+    const canonical = await canonicalRoot();
+    return (
+      resolved !== undefined &&
+      canonical !== undefined &&
+      resolved === path.resolve(canonical, relative)
+    );
   };
   const config = async (directory: string): Promise<PdmProjectConfig | undefined> => {
     if (await context.pathExists(context.resolve(directory, ".pdm.toml"))) {

@@ -22,10 +22,16 @@ export function hatchLiteralDirectory(value: string): string | undefined {
 /** Nearest project boundary; standalone envs replaces (not deep-merges) tool.hatch.envs. */
 export function createHatchProjectReader(context: RepositoryScanContext) {
   const cache = new Map<string, Promise<HatchProjectConfig | undefined>>();
-  const root = realpath(context.repoRoot);
+  let root: Promise<string | undefined> | undefined;
+  const canonicalRoot = () => (root ??= realpath(context.repoRoot).catch(() => undefined));
   const owned = async (relative: string) => {
     const resolved = await realpath(context.resolve(relative)).catch(() => undefined);
-    return resolved !== undefined && resolved === path.resolve(await root, relative);
+    const canonical = await canonicalRoot();
+    return (
+      resolved !== undefined &&
+      canonical !== undefined &&
+      resolved === path.resolve(canonical, relative)
+    );
   };
   const read = async (cwd: string): Promise<HatchProjectConfig | undefined> => {
     if (
