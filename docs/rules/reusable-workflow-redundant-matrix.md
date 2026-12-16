@@ -43,4 +43,4 @@ Compare the number of runs and total runner minutes for the same commit before a
 
 ## Limits
 
-Axes with a literal single value are treated as one leg, but `include`/`exclude` are not expanded and a dynamic matrix is assumed to be multi-leg. Remote reusable calls are not part of the local graph. A matrix used only in `concurrency:` or `permissions:` does not change the called workflow's arguments and is still reported.
+Literal axes, `include` and `exclude` are expanded to the actual leg count, so a matrix narrowed to one leg by `exclude` is not reported. A dynamic matrix is assumed to be multi-leg, but a literal matrix that cannot be expanded is not asserted to be multi-leg. Remote reusable calls are not part of the local graph. A matrix used only in `concurrency:` or `permissions:` does not change the called workflow's arguments and is still reported.

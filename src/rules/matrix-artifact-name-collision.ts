@@ -2,7 +2,10 @@ import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
-import { shouldFlagMatrixArtifactName } from "./shared/matrix-artifact-decision.ts";
+import {
+  matrixConditionNarrowsToOneLeg,
+  shouldFlagMatrixArtifactName,
+} from "./shared/matrix-artifact-decision.ts";
 import { jobIsStaticallyDisabled, stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
 
 const meta = {
@@ -12,12 +15,15 @@ const meta = {
   docsPath: "docs/rules/matrix-artifact-name-collision.md",
 } satisfies RuleMeta;
 
-function matrixShape(job: WorkflowJob): { present: boolean; mayHaveMultipleLegs: boolean } {
+function matrixValue(job: WorkflowJob): unknown {
   const strategy = job.raw.strategy;
-  const matrix =
-    strategy && typeof strategy === "object"
-      ? (strategy as Record<string, unknown>).matrix
-      : undefined;
+  return strategy && typeof strategy === "object"
+    ? (strategy as Record<string, unknown>).matrix
+    : undefined;
+}
+
+function matrixShape(job: WorkflowJob): { present: boolean; mayHaveMultipleLegs: boolean } {
+  const matrix = matrixValue(job);
 
   if (typeof matrix === "string") {
     return { present: matrix.trim().length > 0, mayHaveMultipleLegs: true };
@@ -78,19 +84,25 @@ export const matrixArtifactNameCollisionRule = {
       }
 
       const matrix = matrixShape(job);
+      const matrixRecord = matrixValue(job);
       const jobIf = typeof job.raw.if === "string" ? job.raw.if : undefined;
+      const jobNarrowsToOneLeg = matrixConditionNarrowsToOneLeg(matrixRecord, [jobIf]);
       const offenders: { step: WorkflowStep; name: string }[] = [];
 
       for (const step of job.steps) {
         if (stepIsStaticallyDisabled(step)) {
           continue;
         }
+        const stepIf = typeof step.if === "string" ? step.if : undefined;
+        const gatedByMatrix =
+          (mentionsMatrix(jobIf) || mentionsMatrix(stepIf)) &&
+          (jobNarrowsToOneLeg || matrixConditionNarrowsToOneLeg(matrixRecord, [jobIf, stepIf]));
         const flagged = shouldFlagMatrixArtifactName({
           hasMatrix: matrix.present,
           mayHaveMultipleLegs: matrix.mayHaveMultipleLegs,
           uploadsArtifact: uploadsArtifact(step),
           nameIsStatic: nameIsStatic(step),
-          gatedByMatrix: mentionsMatrix(jobIf) || mentionsMatrix(step.if),
+          gatedByMatrix,
         });
         if (flagged) {
           offenders.push({ step, name: artifactName(step) });

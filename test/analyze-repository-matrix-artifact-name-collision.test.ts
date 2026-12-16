@@ -79,6 +79,38 @@ describe(ruleId, () => {
     ).toHaveLength(0);
   });
 
+  test("does not treat a partial axis gate as a single-leg gate", async () => {
+    const matches = await findings(
+      matrixJob({ os: ["ubuntu-latest", "windows-latest"], node: [18, 20] }, [
+        upload({ name: "coverage", path: "coverage/" }, { if: "matrix.os == 'ubuntu-latest'" }),
+      ]),
+    );
+    expect(matches).toHaveLength(1);
+  });
+
+  test("accepts a gate that pins every axis", async () => {
+    expect(
+      await findings(
+        matrixJob({ os: ["ubuntu-latest", "windows-latest"], node: [18, 20] }, [
+          upload(
+            { name: "coverage", path: "coverage/" },
+            { if: "matrix.os == 'ubuntu-latest' && matrix.node == 18" },
+          ),
+        ]),
+      ),
+    ).toHaveLength(0);
+  });
+
+  test("does not accept a bare matrix gate it cannot evaluate", async () => {
+    expect(
+      await findings(
+        matrixJob({ os: ["ubuntu-latest", "windows-latest"], node: [18, 20] }, [
+          upload({ name: "coverage", path: "coverage/" }, { if: "matrix.os" }),
+        ]),
+      ),
+    ).toHaveLength(1);
+  });
+
   test("ignores a statically disabled upload step", async () => {
     expect(
       await findings(

@@ -23,14 +23,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function declaredInputTypes(workflow: WorkflowDocument): Map<string, DeclaredInputType> {
-  const types = new Map<string, DeclaredInputType>();
+interface DeclaredInput {
+  event: "workflow_call" | "workflow_dispatch";
+  type: DeclaredInputType;
+}
+
+function declaredInputTypes(workflow: WorkflowDocument): Map<string, DeclaredInput[]> {
+  const types = new Map<string, DeclaredInput[]>();
   const on = workflow.on;
   if (!isRecord(on)) {
     return types;
   }
 
-  for (const eventName of ["workflow_call", "workflow_dispatch"]) {
+  for (const eventName of ["workflow_call", "workflow_dispatch"] as const) {
     const event = on[eventName];
     if (!isRecord(event) || !isRecord(event.inputs)) {
       continue;
@@ -44,9 +49,9 @@ function declaredInputTypes(workflow: WorkflowDocument): Map<string, DeclaredInp
           : eventName === "workflow_dispatch"
             ? "string"
             : "unknown";
-      if (!types.has(name)) {
-        types.set(name, type);
-      }
+      const declarations = types.get(name) ?? [];
+      declarations.push({ event: eventName, type });
+      types.set(name, declarations);
     }
   }
   return types;
@@ -85,7 +90,9 @@ function classifyUsage(condition: string, referenceEnd: number): InputUsage {
 interface InputMismatch {
   name: string;
   type: DeclaredInputType;
+  event: DeclaredInput["event"];
   viaEventInputs: boolean;
+  ambiguous: boolean;
 }
 
 export const workflowInputConditionTypeRule = {
@@ -104,22 +111,33 @@ export const workflowInputConditionTypeRule = {
       for (const site of conditionSites(job)) {
         for (const match of site.text.matchAll(inputReference)) {
           const name = match[2]!;
-          const type = types.get(name);
-          if (!type || type === "unknown") {
+          const declarations = types.get(name);
+          if (!declarations) {
             continue;
           }
           const usage = classifyUsage(site.text, match.index + match[0].length);
-          if (
-            !workflowInputConditionIsBroken({
-              declaredType: type,
-              usage,
+          for (const declaration of declarations) {
+            if (declaration.type === "unknown") {
+              continue;
+            }
+            if (
+              !workflowInputConditionIsBroken({
+                declaredType: declaration.type,
+                usage,
+                viaEventInputs: match[1] !== undefined,
+              })
+            ) {
+              continue;
+            }
+            anchor ??= site.node;
+            mismatches.push({
+              name,
+              type: declaration.type,
+              event: declaration.event,
               viaEventInputs: match[1] !== undefined,
-            })
-          ) {
-            continue;
+              ambiguous: new Set(declarations.map((entry) => entry.type)).size > 1,
+            });
           }
-          anchor ??= site.node;
-          mismatches.push({ name, type, viaEventInputs: match[1] !== undefined });
         }
       }
 
@@ -130,13 +148,16 @@ export const workflowInputConditionTypeRule = {
       const details = [
         ...new Set(
           mismatches.map((mismatch) => {
+            const declared = mismatch.ambiguous
+              ? `${mismatch.event}: ${mismatch.type}`
+              : mismatch.type;
             if (mismatch.viaEventInputs) {
-              return `"${mismatch.name}" (${mismatch.type}) read through github.event.inputs`;
+              return `"${mismatch.name}" (${declared}) read through github.event.inputs`;
             }
             if (mismatch.type === "boolean") {
-              return `"${mismatch.name}" (boolean) compared with a string literal`;
+              return `"${mismatch.name}" (${declared}) compared with a string literal`;
             }
-            return `"${mismatch.name}" (string) compared with an unquoted boolean`;
+            return `"${mismatch.name}" (${declared}) compared with an unquoted boolean`;
           }),
         ),
       ];

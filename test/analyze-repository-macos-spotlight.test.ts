@@ -47,6 +47,34 @@ describe("disable-spotlight-indexing-on-hosted-macos", () => {
     expect(report.findings.some((finding) => finding.ruleId === rule.id)).toBe(false);
   });
 
+  test("mdutil -X alone does not count as disabling indexing", async () => {
+    const cwd = await tempDirs.create("apl-spotlight-");
+    await writeRepositoryFiles(cwd, {
+      ".github/workflows/ci.yml": [
+        "name: indexing",
+        "on: pull_request",
+        "jobs:",
+        "  erase_only:",
+        "    runs-on: macos-15",
+        "    steps:",
+        "      - run: sudo mdutil -X /",
+        "      - run: xcodebuild -scheme App build",
+        "  disabled:",
+        "    runs-on: macos-15",
+        "    steps:",
+        "      - run: sudo mdutil -a -i off",
+        "      - run: xcodebuild -scheme App build",
+        "",
+      ].join("\n"),
+    });
+
+    const report = await analyzeRepositoryForRule({ cwd, targetPath: ".", topCount: 20 }, rule);
+    const messages = ruleMessages(report);
+
+    expect(messages.some((message) => message.includes('Job "erase_only"'))).toBe(true);
+    expect(messages.some((message) => message.includes('Job "disabled"'))).toBe(false);
+  });
+
   test("a mitigation after the first work step does not suppress the warning", async () => {
     const cwd = await tempDirs.create("apl-spotlight-");
     await writeRepositoryFiles(cwd, {

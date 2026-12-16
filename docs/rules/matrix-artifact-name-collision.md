@@ -4,7 +4,7 @@ Flags matrix jobs that upload artifacts under one static name, so every leg that
 
 ## What it flags
 
-A job with `strategy.matrix` that may produce more than one leg, containing an `actions/upload-artifact` step whose `name` is missing or contains no `${{ ... }}` expression, unless the step or job is gated by a `matrix.*` condition.
+A job with `strategy.matrix` that may produce more than one leg, containing an `actions/upload-artifact` step whose `name` is missing or contains no `${{ ... }}` expression, unless a `matrix.*` condition provably leaves a single leg.
 
 The default artifact name (`artifact`) counts as static. A name built from `matrix`, `env` or a step output is left alone because its per-leg uniqueness cannot be established statically.
 
@@ -36,4 +36,4 @@ Compare the number of matrix legs with the number of distinct artifact names in 
 
 ## Limits
 
-The rule abstains whenever a `matrix.*` expression appears in the step or job condition, even if several legs still remain. Names that use `env` or step outputs are not resolved. Single-leg matrices are excluded heuristically from the static matrix shape.
+A `matrix.*` condition only suppresses the finding when the literal matrix and simple equality/inequality comparisons prove that exactly one leg remains. With several axes, pinning one axis is not enough. Disjunctions, negations, bare references, `include` entries and dynamic axes are not assumed to gate the step. Names that use `env` or step outputs are not resolved. Single-leg matrices are excluded heuristically from the static matrix shape.

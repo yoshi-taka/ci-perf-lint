@@ -10,6 +10,7 @@ import {
   isStandardGitHubRunnerLabel,
 } from "../rules/shared/github-runner-labels.ts";
 import {
+  expressionValueLiterals,
   matchRunnerProvider,
   matchActionVendor,
   matchWorkflowVendor,
@@ -59,9 +60,13 @@ function classifyRunnerLabels(labels: readonly string[]): Verdict {
     return { kind: "target", reason: "larger" };
   }
   if (lowered.some((label) => label.includes("${{"))) {
-    // A fixed suffix such as "-xlarge" still supports an estimate; otherwise
-    // the runner cannot be resolved statically.
-    if (lowered.map(fixedLabelText).some((label) => isGitHubLargerRunnerLabel(label))) {
+    // A result-position literal or a fixed suffix such as "-xlarge" still
+    // supports an estimate; otherwise the runner cannot be resolved statically.
+    const literalLabels = lowered.flatMap(expressionValueLiterals);
+    if (
+      literalLabels.some((label) => isGitHubLargerRunnerLabel(label)) ||
+      lowered.map(fixedLabelText).some((label) => isGitHubLargerRunnerLabel(label))
+    ) {
       return { kind: "target", reason: "larger" };
     }
     return { kind: "hold" };

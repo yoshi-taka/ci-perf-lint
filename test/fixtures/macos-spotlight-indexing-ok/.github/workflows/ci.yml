@@ -10,12 +10,6 @@ jobs:
       - run: sudo mdutil -a -i off
       - run: xcodebuild -scheme App build
 
-  mdutil_erase:
-    runs-on: macos-15
-    steps:
-      - run: sudo mdutil -X /
-      - run: xcodebuild -scheme App build
-
   launchctl_bootout:
     runs-on: macos-15
     steps:

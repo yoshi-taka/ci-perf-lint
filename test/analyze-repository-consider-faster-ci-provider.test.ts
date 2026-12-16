@@ -398,6 +398,19 @@ test.each(officialRunnerLabels)(
   },
 );
 
+test("ignores comparison operands when reading expression literals", () => {
+  const label = "${{ matrix.target == 'blacksmith-test' && 'macos-15-xlarge' || 'ubuntu-latest' }}";
+  expect(matchRunnerProvider([label])).toBeUndefined();
+});
+
+test("estimates a larger runner from result-position expression literals", async () => {
+  const findings = await scan(
+    filesFor("${{ matrix.target == 'blacksmith-test' && 'macos-15-xlarge' || 'ubuntu-latest' }}"),
+  );
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.message).toContain("estimated as GitHub larger runners");
+});
+
 test("does not identify Jog from unrelated expression literals", () => {
   for (const label of [
     "${{ contains(github.event.pull_request.labels.*.name, 'jogging') && 'ubuntu-latest' || 'ubuntu-24.04' }}",

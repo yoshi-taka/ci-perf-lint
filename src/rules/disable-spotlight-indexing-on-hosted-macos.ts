@@ -27,7 +27,8 @@ function usesSpotlight(words: readonly string[]): boolean {
 function disablesSpotlight(words: readonly string[]): boolean {
   const [tool, ...args] = words;
   if (tool === "mdutil") {
-    return args.includes("-X") || (args.includes("-i") && args.includes("off"));
+    // -X erases an index; it does not turn indexing off.
+    return args.includes("-i") && args.includes("off");
   }
   if (tool === "launchctl") {
     return (

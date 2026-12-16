@@ -125,6 +125,49 @@ describe(rule.id, () => {
     expect(findingsOf(report)).toHaveLength(0);
   });
 
+  test("does not flag when exclude leaves a single leg", async () => {
+    const report = await analyze(
+      workflowFiles({
+        strategy: {
+          matrix: {
+            os: ["ubuntu-latest", "windows-latest"],
+            exclude: [{ os: "windows-latest" }],
+          },
+        },
+        uses: "./.github/workflows/test.yml",
+      }),
+    );
+    expect(findingsOf(report)).toHaveLength(0);
+  });
+
+  test("flags when exclude still leaves multiple legs", async () => {
+    const report = await analyze(
+      workflowFiles({
+        strategy: {
+          matrix: {
+            os: ["ubuntu-latest", "windows-latest"],
+            node: [18, 20],
+            exclude: [{ os: "windows-latest" }],
+          },
+        },
+        uses: "./.github/workflows/test.yml",
+      }),
+    );
+    const findings = findingsOf(report);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("2 matrix legs");
+  });
+
+  test("does not flag an include-only single-leg matrix", async () => {
+    const report = await analyze(
+      workflowFiles({
+        strategy: { matrix: { include: [{ node: 20 }] } },
+        uses: "./.github/workflows/test.yml",
+      }),
+    );
+    expect(findingsOf(report)).toHaveLength(0);
+  });
+
   test("does not flag a single-value literal matrix", async () => {
     const report = await analyze(
       workflowFiles({

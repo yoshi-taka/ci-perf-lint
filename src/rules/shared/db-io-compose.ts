@@ -17,6 +17,7 @@ import {
   type DbType,
 } from "./db-io-decision.ts";
 import { shellInvocations } from "./shell-invocations.ts";
+import { shellCommandSegments } from "./command-patterns.ts";
 
 interface ComposeInvocation {
   args: string[];
@@ -25,6 +26,8 @@ interface ComposeInvocation {
   requested: string[];
   profiles: string[];
   noDeps: boolean;
+  /** Directory relative to the step working directory, from earlier `cd`s. */
+  workingDirectory: string;
 }
 
 export interface ComposeServiceState {
@@ -87,77 +90,93 @@ const COMPOSE_VALUE_FLAGS = new Set([
   "--network",
 ]);
 
+function parseComposeArgs(args: string[]): Omit<ComposeInvocation, "workingDirectory"> | undefined {
+  const files: string[] = [];
+  const profiles: string[] = [];
+  let index = 0;
+  while (args[index]?.startsWith("-")) {
+    const arg = args[index++]!;
+    if (arg === "-f" || arg === "--file") {
+      const value = args[index++];
+      if (value === undefined) {
+        return undefined;
+      }
+      files.push(value);
+      continue;
+    }
+    if (arg.startsWith("--file=")) {
+      files.push(arg.slice("--file=".length));
+      continue;
+    }
+    if (arg === "--profile") {
+      const value = args[index++];
+      if (value !== undefined) {
+        profiles.push(value);
+      }
+      continue;
+    }
+    if (arg.startsWith("--profile=")) {
+      profiles.push(arg.slice("--profile=".length));
+      continue;
+    }
+    if (["-p", "--project-name", "--project-directory", "--env-file"].includes(arg)) {
+      index++;
+      continue;
+    }
+    if (
+      arg !== "--compatibility" &&
+      !/^--(?:project-name|project-directory|env-file|profile)=/.test(arg)
+    ) {
+      return undefined;
+    }
+  }
+  if (!["up", "start", "run"].includes(args[index] ?? "")) {
+    return undefined;
+  }
+  const command = args[index] as ComposeInvocation["command"];
+  const rest = args.slice(index + 1);
+  const requested: string[] = [];
+  for (let position = 0; position < rest.length; position++) {
+    const arg = rest[position]!;
+    if (COMPOSE_VALUE_FLAGS.has(arg)) {
+      position++;
+      continue;
+    }
+    if (!arg.startsWith("-")) {
+      requested.push(arg);
+    }
+  }
+  return {
+    args,
+    files,
+    command,
+    requested,
+    profiles,
+    noDeps: args.includes("--no-deps"),
+  };
+}
+
 export function parseComposeInvocations(step: WorkflowStep): ComposeInvocation[] {
-  return shellInvocations(step.run ?? "", false).flatMap(([tool, action, ...args]) => {
-    if (tool !== "docker" || action !== "compose") {
-      return [];
-    }
-    const files: string[] = [];
-    const profiles: string[] = [];
-    let index = 0;
-    while (args[index]?.startsWith("-")) {
-      const arg = args[index++]!;
-      if (arg === "-f" || arg === "--file") {
-        const value = args[index++];
-        if (value === undefined) {
-          return [];
-        }
-        files.push(value);
+  const invocations: ComposeInvocation[] = [];
+  let workingDirectory = "";
+  // Walk command segments in order so a `cd` only applies after its position.
+  for (const segment of shellCommandSegments(step.run ?? "")) {
+    for (const words of shellInvocations(segment, false)) {
+      const [tool, action, ...args] = words;
+      if ((tool === "cd" || tool === "pushd") && action && !action.startsWith("-")) {
+        workingDirectory = path.posix.normalize(path.posix.join(workingDirectory, action));
         continue;
       }
-      if (arg.startsWith("--file=")) {
-        files.push(arg.slice("--file=".length));
+      if (tool !== "docker" || action !== "compose") {
         continue;
       }
-      if (arg === "--profile") {
-        const value = args[index++];
-        if (value !== undefined) {
-          profiles.push(value);
-        }
-        continue;
-      }
-      if (arg.startsWith("--profile=")) {
-        profiles.push(arg.slice("--profile=".length));
-        continue;
-      }
-      if (["-p", "--project-name", "--project-directory", "--env-file"].includes(arg)) {
-        index++;
-        continue;
-      }
-      if (
-        arg !== "--compatibility" &&
-        !/^--(?:project-name|project-directory|env-file|profile)=/.test(arg)
-      ) {
-        return [];
+      const invocation = parseComposeArgs(args);
+      if (invocation) {
+        invocations.push({ ...invocation, workingDirectory });
       }
     }
-    if (!["up", "start", "run"].includes(args[index] ?? "")) {
-      return [];
-    }
-    const command = args[index] as ComposeInvocation["command"];
-    const rest = args.slice(index + 1);
-    const requested: string[] = [];
-    for (let position = 0; position < rest.length; position++) {
-      const arg = rest[position]!;
-      if (COMPOSE_VALUE_FLAGS.has(arg)) {
-        position++;
-        continue;
-      }
-      if (!arg.startsWith("-")) {
-        requested.push(arg);
-      }
-    }
-    return [
-      {
-        args,
-        files,
-        command,
-        requested,
-        profiles,
-        noDeps: args.includes("--no-deps"),
-      },
-    ];
-  });
+  }
+  return invocations;
 }
 
 export function composeHasDbHint(step: WorkflowStep, invocation: ComposeInvocation): boolean {
@@ -193,16 +212,15 @@ function stepWorkingDirectory(job: WorkflowJob, step: WorkflowStep): string {
   return "";
 }
 
-function composeBaseDirectories(job: WorkflowJob, step: WorkflowStep): string[] {
+function composeBaseDirectories(
+  job: WorkflowJob,
+  step: WorkflowStep,
+  invocation: ComposeInvocation,
+): string[] {
   const base = stepWorkingDirectory(job, step);
-  const changed: string[] = [];
-  for (const match of (step.run ?? "").matchAll(
-    /(?:^|[\n;&|(]\s*)(?:cd|pushd)\s+["']?([^\s;&|"']+)/g,
-  )) {
-    changed.unshift(path.posix.join(base, match[1]!));
-  }
-  // A `cd` before the invocation usually sets its working directory.
-  return [...new Set([...changed, base])];
+  return invocation.workingDirectory
+    ? [path.posix.normalize(path.posix.join(base, invocation.workingDirectory))]
+    : [base];
 }
 
 function composeProfilesFromValue(value: unknown): string[] {
@@ -262,7 +280,7 @@ export function composeFileGroups(
   if (names.some((name) => path.isAbsolute(name))) {
     return undefined;
   }
-  const groups = composeBaseDirectories(job, step).map((base) => {
+  const groups = composeBaseDirectories(job, step, invocation).map((base) => {
     const resolved = [
       ...new Set(names.map((name) => path.posix.normalize(path.posix.join(base, name)))),
     ];

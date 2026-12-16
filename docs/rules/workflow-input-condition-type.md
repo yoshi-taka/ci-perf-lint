@@ -4,7 +4,7 @@ Flags `if:` conditions that use `workflow_call` or `workflow_dispatch` inputs wi
 
 ## What it flags
 
-For an input declared under `on.workflow_call.inputs` or `on.workflow_dispatch.inputs`:
+For an input declared under `on.workflow_call.inputs` or `on.workflow_dispatch.inputs`, each trigger's declaration is checked separately even when both declare the same input name:
 
 - a **boolean** input compared with a quoted string such as `inputs.flag == 'true'`
 - a **boolean** input read through `github.event.inputs`, either bare (`if: github.event.inputs.flag`) or compared with a Boolean

@@ -275,23 +275,94 @@ function matcherMatches(label: string, matcher: RunnerLabelMatcher): boolean {
   }
 }
 
+interface QuotedLiteral {
+  start: number;
+  end: number;
+  value: string;
+}
+
+function quotedLiterals(expression: string): QuotedLiteral[] {
+  const literals: QuotedLiteral[] = [];
+  let quote = "";
+  let start = 0;
+  let value = "";
+  for (let index = 0; index < expression.length; index++) {
+    const char = expression[index]!;
+    if (quote) {
+      if (char === quote) {
+        literals.push({ start, end: index + 1, value });
+        quote = "";
+      } else {
+        value += char;
+      }
+    } else if (char === "'" || char === '"') {
+      quote = char;
+      start = index;
+      value = "";
+    }
+  }
+  return literals;
+}
+
+/** Parenthesized call arguments and bracketed index keys are not result values. */
+function argumentRanges(expression: string): [number, number][] {
+  const ranges: [number, number][] = [];
+  const stack: { start: number; argument: boolean }[] = [];
+  let quote = "";
+  for (let index = 0; index < expression.length; index++) {
+    const char = expression[index]!;
+    if (quote) {
+      if (char === quote) {
+        quote = "";
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (char === "(" || char === "[") {
+      const previous = expression.slice(0, index).trimEnd().at(-1) ?? "";
+      stack.push({
+        start: index,
+        argument: /[A-Za-z0-9_)\]]/.test(previous),
+      });
+    } else if (char === ")" || char === "]") {
+      const entry = stack.pop();
+      if (entry?.argument) {
+        ranges.push([entry.start, index]);
+      }
+    }
+  }
+  return ranges;
+}
+
 /**
- * Quoted string literals inside `${{ ... }}`. Runner expressions commonly
- * choose between literal labels, so those literals are classified like plain
- * labels while the expression syntax itself is ignored.
+ * Quoted string literals inside `${{ ... }}` that can be the expression's
+ * value. Runner expressions commonly choose between literal labels, so those
+ * literals are classified like plain labels. Comparison operands, function
+ * arguments and index keys are not labels the expression can return.
  */
-function expressionLiterals(label: string): string[] {
+export function expressionValueLiterals(label: string): string[] {
   if (!label.includes("${{")) {
     return [];
   }
-  return [...label.matchAll(/'([^']*)'|"([^"]*)"/g)].map((match) =>
-    (match[1] ?? match[2] ?? "").toLowerCase(),
-  );
+  const ranges = argumentRanges(label);
+  return quotedLiterals(label)
+    .filter((literal) => {
+      const before = label.slice(0, literal.start).trimEnd();
+      const after = label.slice(literal.end).trimStart();
+      if (/(?:==|!=|<=|>=|<|>)$/.test(before) || /^(?:==|!=|<=|>=|<|>)/.test(after)) {
+        return false;
+      }
+      return !ranges.some(([start, end]) => literal.start > start && literal.end <= end);
+    })
+    .map((literal) => literal.value.toLowerCase());
 }
 
 function matchesEntry(label: string, entry: RunnerProviderEntry): boolean {
   const lowered = label.toLowerCase();
-  const candidates = [lowered, ...expressionLiterals(lowered)];
+  const candidates = [lowered, ...expressionValueLiterals(lowered)];
   return entry.matchers.some((matcher) =>
     candidates.some((candidate) => matcherMatches(candidate, matcher)),
   );

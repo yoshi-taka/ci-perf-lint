@@ -18,7 +18,7 @@ Flags a job when all of the following hold:
 - no earlier command disables indexing
 - no command in the job depends on Spotlight
 
-Recognized mitigations include `mdutil -i off`, `mdutil -a -i off`, `mdutil -X`, and stopping `com.apple.metadata.mds` with `launchctl`.
+Recognized mitigations are `mdutil -i off` (with or without `-a`) and stopping `com.apple.metadata.mds` with `launchctl`. `mdutil -X` only erases the index, so it does not count as disabling indexing on its own.
 
 The rule does not flag a job that uses `mdfind` or `xcversion`. `xcode-install`/`xcversion` locates Xcode through Spotlight; this is why actions/runner-images reverted its 2020 Spotlight disable (actions/runner-images #1683, #1760, #1763). Other Xcode selection commands such as `xcode-select` and `DEVELOPER_DIR` do not need Spotlight.
 
@@ -35,7 +35,7 @@ At the start of the job, before build or test steps:
 
 Keep Spotlight enabled if the job uses `mdfind`, `xcversion`, or another tool that discovers files through the metadata index. Excluding only some paths is not usually worthwhile: Discussion #5032 estimated that excluding `/Applications` saved only about one minute of the startup indexing.
 
-This is an ephemeral runner, so erasing the index with `-X` does not cost a later rebuild on the same machine.
+This is an ephemeral runner, so erasing the index with `-X` does not cost a later rebuild on the same machine; it just does not stop indexing by itself.
 
 ## Verification
 

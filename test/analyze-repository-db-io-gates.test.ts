@@ -231,6 +231,48 @@ describe(ruleId, () => {
     expect(matches).toHaveLength(expected);
   });
 
+  test("a cd after the compose invocation does not change its working directory", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          steps: [{ run: "docker compose up -d\ncd sub" }],
+        },
+      }),
+      "compose.yml": "services:\n  web:\n    image: nginx:alpine\n",
+      "sub/compose.yml": "services:\n  db:\n    image: postgres:17\n",
+    });
+    expect(matches).toHaveLength(0);
+  });
+
+  test("a cd before the compose invocation selects that directory", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          steps: [{ run: "cd sub\ndocker compose up -d" }],
+        },
+      }),
+      "compose.yml": "services:\n  web:\n    image: nginx:alpine\n",
+      "sub/compose.yml": "services:\n  db:\n    image: postgres:17\n",
+    });
+    expect(matches).toHaveLength(1);
+  });
+
+  test("pairs each compose invocation with the cd before it", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          steps: [{ run: "docker compose up -d\ncd sub\ndocker compose up -d" }],
+        },
+      }),
+      "compose.yml": "services:\n  web:\n    image: nginx:alpine\n",
+      "sub/compose.yml": "services:\n  db:\n    image: postgres:17\n",
+    });
+    expect(matches).toHaveLength(1);
+  });
+
   test("an explicit service target starts a profile service", async () => {
     const matches = await findings({
       ".github/workflows/ci.yml": workflow({

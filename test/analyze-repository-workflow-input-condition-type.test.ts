@@ -80,6 +80,44 @@ describe(rule.id, () => {
     },
   );
 
+  test("checks every trigger's declared type instead of the first one", async () => {
+    const findings = await analyze({
+      ".github/workflows/ci.yml": {
+        on: {
+          workflow_call: { inputs: { flag: { type: "string" } } },
+          workflow_dispatch: { inputs: { flag: { type: "boolean" } } },
+        },
+        jobs: {
+          test: {
+            "runs-on": "ubuntu-latest",
+            steps: [{ if: "inputs.flag == 'true'", run: "echo x" }],
+          },
+        },
+      },
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("workflow_dispatch");
+  });
+
+  test("detects a workflow_call violation when workflow_dispatch declares another type", async () => {
+    const findings = await analyze({
+      ".github/workflows/ci.yml": {
+        on: {
+          workflow_call: { inputs: { flag: { type: "boolean" } } },
+          workflow_dispatch: { inputs: { flag: { type: "string" } } },
+        },
+        jobs: {
+          test: {
+            "runs-on": "ubuntu-latest",
+            steps: [{ if: "inputs.flag == 'true'", run: "echo x" }],
+          },
+        },
+      },
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("workflow_call");
+  });
+
   test("does not flag the quoted comparison through github.event.inputs", async () => {
     expect(
       await analyze({

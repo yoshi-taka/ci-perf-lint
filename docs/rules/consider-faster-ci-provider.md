@@ -10,7 +10,7 @@ For GitHub Actions jobs, vendor evidence is checked before `runs-on`: a workflow
 
 - **Excluded**: `self-hosted` labels; runners identified by the central provider registry (Blacksmith, Depot, Namespace, Avrea, WarpBuild, Ubicloud, Tuist, Jog, Buildkite, Bitrise, AWS CodeBuild, RunsOn, and other RunnersBench vendors); and standard GitHub-hosted runners (`ubuntu-*`, `windows-*`, `macos-*`, including ARM64 labels). Standard runners are excluded because OSS repositories can use them for free.
 - **Flagged**: GitHub larger runners identified by official labels (`macos-15-large`, `macos-15-xlarge`) or naming patterns (`-8core`, `-16core`, `-32-cores`); and any runner that is none of the above, because it may be a larger runner.
-- **Held**: labels with an unresolved expression and no identifiable fixed part. A known provider prefix, a quoted string literal inside the expression, or a fixed `-xlarge` suffix is still judged.
+- **Held**: labels with an unresolved expression and no identifiable fixed part. A known provider prefix, a quoted string literal in a value position inside the expression, or a fixed `-xlarge` suffix is still judged. Comparison operands, function arguments and index keys are not treated as runner labels.
 
 Larger-runner detection is an estimate. Larger runners can have arbitrary custom names, and a custom label may point at self-hosted hardware that was not labeled `self-hosted`.
 
