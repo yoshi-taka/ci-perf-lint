@@ -35,10 +35,22 @@ test.each([
 });
 
 function filesFor(
-  kind: "npm2" | "npm3" | "pnpm",
-  options: { range?: string; version?: string; spec?: string; peerOnly?: boolean } = {},
+  kind: "npm2" | "npm3" | "pnpm" | "pnpm13",
+  options: {
+    range?: string;
+    version?: string;
+    spec?: string;
+    peerOnly?: boolean;
+    peerBelowOnly?: boolean;
+  } = {},
 ): Record<string, string> {
-  const { range = ">=5.8 <5.9", version = "20.0.0", spec = "20.0.0", peerOnly = false } = options;
+  const {
+    range = ">=5.8 <5.9",
+    version = "20.0.0",
+    spec = "20.0.0",
+    peerOnly = false,
+    peerBelowOnly = false,
+  } = options;
   const child = {
     devDependencies: { typescript: "5.8.3", ...(!peerOnly ? { [compiler]: spec } : {}) },
     ...(peerOnly ? { peerDependencies: { [compiler]: spec } } : {}),
@@ -58,6 +70,49 @@ packages:
   '${compiler}@${version}':
     peerDependencies:
       typescript: '${range}'
+`;
+  } else if (kind === "pnpm13") {
+    files["pnpm-lock.yaml"] = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    packageManagerDependencies:
+      pnpm:
+        specifier: 13.0.0
+        version: 13.0.0
+---
+{
+\tlockfileVersion: '13.0',
+\tprojects: {
+\t\t'packages/app': {
+\t\t\tdevDependencies: {
+\t\t\t\ttypescript: 5.8.3,
+\t\t\t\t'${compiler}': {
+\t\t\t\t\tspecifier: '${spec}',
+\t\t\t\t\tversion: '${version}',
+\t\t\t\t},
+\t\t\t},
+\t\t},
+\t},
+\tpackages: {
+\t\t'${compiler}@${version}': {
+\t\t\tintegrity: 'sha512-example',
+\t\t\tpeerDependencies: {
+\t\t\t\ttypescript: ${
+      peerBelowOnly
+        ? `{
+\t\t\t\t\tversion: 5.8.3,
+\t\t\t\t\tbelow: true,
+\t\t\t\t}`
+        : `{
+\t\t\t\t\tspecifier: '${range}',
+\t\t\t\t\tversion: 5.8.3,
+\t\t\t\t}`
+    },
+\t\t\t},
+\t\t},
+\t},
+}
 `;
   } else {
     files["package-lock.json"] = JSON.stringify({
@@ -85,7 +140,7 @@ async function analyze(files: Record<string, string>) {
   return report.findings.filter((f) => f.ruleId === ruleId);
 }
 
-test.each(["npm2", "npm3", "pnpm"] as const)(
+test.each(["npm2", "npm3", "pnpm", "pnpm13"] as const)(
   "%s peers change standalone advice to a coordinated update",
   async (kind) => {
     const findings = await analyze(filesFor(kind));
@@ -100,7 +155,7 @@ test.each(["npm2", "npm3", "pnpm"] as const)(
   },
 );
 
-test.each(["npm3", "pnpm"] as const)(
+test.each(["npm3", "pnpm", "pnpm13"] as const)(
   "%s unknown, permissive or inconsistent peers retain ordinary advice",
   async (kind) => {
     for (const options of [
@@ -129,6 +184,12 @@ test("npm selects the child's nearest install rather than root peer metadata", a
   };
   files["package-lock.json"] = JSON.stringify(lock);
   const findings = await analyze(files);
+  expect(findings[0]?.suggestion).not.toContain("Do not upgrade TypeScript alone");
+});
+
+test("pnpm v13 resolved-only peers do not constrain an upgrade", async () => {
+  const findings = await analyze(filesFor("pnpm13", { peerBelowOnly: true }));
+  expect(findings).toHaveLength(1);
   expect(findings[0]?.suggestion).not.toContain("Do not upgrade TypeScript alone");
 });
 

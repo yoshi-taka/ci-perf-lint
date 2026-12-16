@@ -1,6 +1,6 @@
 import path from "node:path";
 import { parseDocument } from "./yaml/index.ts";
-import { createLockfileVersionReader } from "./root-lockfile-versions.ts";
+import { createLockfileVersionReader, pnpmProjectLockfileText } from "./root-lockfile-versions.ts";
 import { packageJsonDependencyVersionSpec } from "./repository-package-helpers.ts";
 import {
   effectiveDependencyVersionSpec,
@@ -36,12 +36,13 @@ function createPeerReader(text: string, fileName: LockfileName): PeerReader | un
         return undefined;
       }
     } else {
-      const document = parseDocument(text, { uniqueKeys: true });
+      const document = parseDocument(pnpmProjectLockfileText(text), { uniqueKeys: true });
       if (document.errors.length) {
         return undefined;
       }
       data = record(document.toJS({ maxAliasCount: 0 }));
-      if (String(data.lockfileVersion) !== "9.0") {
+      const lockfileVersion = String(data.lockfileVersion);
+      if (lockfileVersion !== "9.0" && lockfileVersion !== "13.0" && lockfileVersion !== "13") {
         return undefined;
       }
     }
@@ -73,7 +74,22 @@ function createPeerReader(text: string, fileName: LockfileName): PeerReader | un
           return undefined;
         }
       }
-      return record(entry.peerDependencies);
+      // v13 records each peer's declared range beside the resolved version.
+      const peers = record(entry.peerDependencies);
+      const ranges: RecordValue = {};
+      for (const [peerName, peer] of Object.entries(peers)) {
+        if (typeof peer === "string") {
+          ranges[peerName] = peer;
+        } else {
+          // A resolved version without a declared range (`below: true`) is not
+          // a consumer contract, so it is not peer-range evidence.
+          const specifier = record(peer).specifier;
+          if (typeof specifier === "string") {
+            ranges[peerName] = specifier;
+          }
+        }
+      }
+      return ranges;
     };
   } catch {
     return undefined;

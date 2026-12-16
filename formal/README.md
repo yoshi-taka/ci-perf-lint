@@ -210,6 +210,17 @@ witness and two broken-model controls, and compares all 8 Boolean inputs with
 `shouldFlagReusableMatrix`. Matrix expansion and expression parsing are outside
 the model.
 
+### pnpm lockfile dependency entries (local, optional)
+
+`bun run --cwd formal verify:pnpm-lockfile` runs `formal/pnpm-lockfile.ts` with
+Z3. It models one dependency entry's shape (string or object, version field,
+exact text), checks that only exact text from a string entry or an object's
+version field is evidence, includes a positive witness and two broken-model
+controls (accepting any string, ignoring the version field), and compares 12
+concrete entries with `pnpmDependencyVersion`. Document selection, tab
+normalization and YAML parsing are outside the model and covered by ordinary
+tests.
+
 ### Workflow input condition types (local, optional)
 
 `bun run --cwd formal verify:workflow-input-condition` runs

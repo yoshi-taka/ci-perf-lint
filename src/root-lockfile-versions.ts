@@ -101,8 +101,50 @@ function parseBunJson(text: string): unknown {
   return JSON.parse(tokens.join(""));
 }
 
-function parseYaml(text: string): RecordValue {
-  const document = parseDocument(text, { uniqueKeys: true });
+/**
+ * pnpm may write a boot document before the project document, and v13 writes
+ * JSON-like YAML indented with tabs. Keep the last document and replace tabs
+ * outside quoted scalars, which YAML treats as indentation/separation.
+ */
+export function pnpmProjectLockfileText(text: string): string {
+  const documents = text.split(/^---[ \t]*\r?\n/m).filter((document) => document.trim() !== "");
+  const source = documents.at(-1) ?? text;
+  let result = "";
+  let quote = "";
+  for (let index = 0; index < source.length; index++) {
+    const char = source[index]!;
+    if (quote === "'") {
+      result += char;
+      if (char === "'") {
+        if (source[index + 1] === "'") {
+          result += source[++index];
+        } else {
+          quote = "";
+        }
+      }
+      continue;
+    }
+    if (quote === '"') {
+      result += char;
+      if (char === "\\") {
+        result += source[++index] ?? "";
+      } else if (char === '"') {
+        quote = "";
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      result += char;
+    } else {
+      result += char === "\t" ? "  " : char;
+    }
+  }
+  return result;
+}
+
+function parsePnpmLockfile(text: string): RecordValue {
+  const document = parseDocument(pnpmProjectLockfileText(text), { uniqueKeys: true });
   if (document.errors.length) {
     throw new Error("Invalid lockfile YAML");
   }
@@ -198,6 +240,11 @@ function pnpmVersion(value: unknown): string | undefined {
   return depth === 0 ? match[1] : undefined;
 }
 
+/** A pnpm dependency entry carries a version directly or as its exact specifier. */
+export function pnpmDependencyVersion(entry: unknown): string | undefined {
+  return pnpmVersion(typeof entry === "string" ? entry : own(entry, "version"));
+}
+
 /** Parse once, then read only the selected manifest/importer; never execute packages. */
 export function createLockfileVersionReader(
   text: string,
@@ -213,7 +260,7 @@ export function createLockfileVersionReader(
         ? record(parseBunJson(text))
         : fileName === "package-lock.json"
           ? record(JSON.parse(text))
-          : parseYaml(text);
+          : parsePnpmLockfile(text);
     // Only formats whose root layout we understand may supply version evidence.
     // Missing version fields retain the existing best-effort legacy behavior.
     const formatVersion = data.lockfileVersion;
@@ -300,19 +347,22 @@ export function createLockfileVersionReader(
             }
           }
         } else if (fileName === "pnpm-lock.yaml") {
-          // Before importers, the lockfile itself represented the root project.
+          // v13 renamed importers to projects. Before those sections, the
+          // lockfile itself represented the root project.
+          const projects = data.projects !== undefined ? data.projects : data.importers;
           const root =
-            data.importers === undefined
+            projects === undefined
               ? directory === ""
                 ? data
                 : undefined
-              : own(data.importers, directory || ".");
+              : own(projects, directory || ".");
           const entry = declaration(root, name);
           const specifier = own(entry, "specifier");
           if (specifier !== undefined && !registrySpec(specifier, name)) {
             continue;
           }
-          value = pnpmVersion(typeof entry === "string" ? entry : own(entry, "version"));
+          // v13 records an exact specifier alone when it is also the version.
+          value = pnpmDependencyVersion(entry);
         } else if (fileName === "yarn.lock") {
           const selector = `${name}@${spec.startsWith("npm:") ? spec : `npm:${spec}`}`;
           if (yarn) {

@@ -45,7 +45,8 @@
     "verify:workflow-input-condition": "bun workflow-input-condition.ts",
     "verify:buildkite-parallelism": "bun buildkite-parallelism.ts",
     "verify:npm-audit-scope": "bun npm-audit-scope.ts",
-    "verify:docker-load": "bun docker-load.ts"
+    "verify:docker-load": "bun docker-load.ts",
+    "verify:pnpm-lockfile": "bun pnpm-lockfile.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

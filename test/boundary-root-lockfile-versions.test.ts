@@ -119,6 +119,66 @@ describe("minimal root lockfile readers", () => {
     expect(read("pnpm-lock.yaml", text)).toBe("9.1.7");
   });
 
+  test("reads pnpm v13 projects entries", () => {
+    const text = [
+      "lockfileVersion: '13.0'",
+      "projects:",
+      "  .:",
+      "    devDependencies:",
+      "      husky:",
+      "        specifier: ^9.0.0",
+      "        version: 9.1.7",
+    ].join("\n");
+    expect(read("pnpm-lock.yaml", text)).toBe("9.1.7");
+  });
+
+  test("reads an exact pnpm v13 project specifier as the version", () => {
+    const text = [
+      "lockfileVersion: '13.0'",
+      "projects:",
+      "  .:",
+      "    devDependencies:",
+      "      husky: 9.1.7",
+    ].join("\n");
+    expect(read("pnpm-lock.yaml", text)).toBe("9.1.7");
+  });
+
+  test("reads tab-indented JSON-like pnpm v13 YAML with trailing commas", () => {
+    const text = [
+      "{",
+      "\tlockfileVersion: '13.0',",
+      "\tprojects: {",
+      "\t\t'.': {",
+      "\t\t\tdevDependencies: {",
+      "\t\t\t\thusky: 9.1.7,",
+      "\t\t\t},",
+      "\t\t},",
+      "\t},",
+      "}",
+    ].join("\n");
+    expect(read("pnpm-lock.yaml", text)).toBe("9.1.7");
+  });
+
+  test("reads the project document of a two-document pnpm lockfile", () => {
+    const text = [
+      "---",
+      "lockfileVersion: '9.0'",
+      "importers:",
+      "  .:",
+      "    packageManagerDependencies:",
+      "      pnpm:",
+      "        specifier: 13.0.0",
+      "        version: 13.0.0",
+      "---",
+      "lockfileVersion: '13.0'",
+      "projects:",
+      "  .:",
+      "    devDependencies:",
+      "      husky: 9.1.7",
+    ].join("\n");
+    expect(read("pnpm-lock.yaml", text)).toBe("9.1.7");
+  });
+
   test.each(["link:../husky", "file:husky-9.1.7.tgz", "other@9.1.7", "9.1.7-beta.1"])(
     "rejects pnpm reference %s",
     (version) => {
