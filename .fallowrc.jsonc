@@ -30,6 +30,8 @@
     { "file": "src/rules/shared/diagnostic-transform.ts", "exports": ["hasAppliedTransform", "markTransformApplied", "getAppliedTransformLabels", "resetTransformTracking"] },
     { "file": "src/cli-option-resolver.ts", "exports": ["similarFlagDistanceLimit", "levenshteinDistance"] },
     { "file": "src/repo-finding-utils.ts", "exports": ["isActionsFinding", "promoteStrictFallbackSuggestions"] },
+    // Unit-test seam for command-position parsing; the rule uses it internally.
+    { "file": "src/rules/deep-checkout-without-need.ts", "exports": ["cargoCommandNeedsHistory"] },
     { "file": "src/reporters-render.ts", "exports": ["affectedLocationLimit", "renderBacktickedListWithRemainder"] },
     { "file": "src/finding-grouping.ts", "exports": ["normalizeWorkflowText"] },
     { "file": "src/main.ts", "exports": ["parseArgs"] },

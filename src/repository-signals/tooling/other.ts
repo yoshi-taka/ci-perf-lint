@@ -37,6 +37,36 @@ export async function collectElixirSignals(
   return { hasMixExs, hasToolVersions, erlangVersion, elixirVersion };
 }
 
+/** Remove TOML comments without touching `#` inside quoted strings. */
+function stripTomlComments(text: string): string {
+  let result = "";
+  let quote: string | undefined;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!;
+    if (quote) {
+      result += char;
+      if (char === "\\" && quote === '"') {
+        result += text[++index] ?? "";
+      } else if (char === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      result += char;
+    } else if (char === "#") {
+      while (index < text.length && text[index] !== "\n") {
+        index++;
+      }
+      result += "\n";
+    } else {
+      result += char;
+    }
+  }
+  return result;
+}
+
 export async function collectRustSignals(
   context: RepositoryScanContext,
   relativeDir = ".",
@@ -57,6 +87,7 @@ export async function collectRustSignals(
     hasCargoToml,
     hasWorkspace: metadata?.hasWorkspace ?? false,
     workspaceMemberCount: workspace?.packages.length,
-    usesNextest: nextestConfigPresent || /\bnextest\b/i.test(cargoTomlText ?? ""),
+    usesNextest:
+      nextestConfigPresent || /\bnextest\b/i.test(stripTomlComments(cargoTomlText ?? "")),
   };
 }

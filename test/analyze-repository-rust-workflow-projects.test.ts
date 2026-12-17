@@ -290,3 +290,33 @@ test("external manifest or nextest config links leave the child unclassified", a
     ),
   ).toEqual([]);
 });
+
+test("a Cargo.toml comment mentioning nextest is not nextest evidence", async () => {
+  const matrixJob = () =>
+    job([{ run: "cargo test --workspace" }], {
+      strategy: { matrix: { os: ["ubuntu-latest", "windows-latest"] } },
+    });
+  const comment = await scan(
+    { matrix: matrixJob() },
+    { "Cargo.toml": `${manifest}# TODO: cargo-nextest\n` },
+  );
+  expect(comment.hits).toHaveLength(1);
+
+  const configured = await scan(
+    { matrix: matrixJob() },
+    { "Cargo.toml": `${manifest}[workspace.metadata.nextest]\n` },
+  );
+  expect(configured.hits).toEqual([]);
+});
+
+test("a positional TESTNAME after --lib is a focused filter", async () => {
+  const { hits } = await scan(
+    {
+      loom: job([{ run: "cargo test --lib my_test" }], {
+        strategy: { matrix: { os: ["ubuntu-latest", "windows-latest"] } },
+      }),
+    },
+    { "Cargo.toml": manifest },
+  );
+  expect(hits).toEqual([]);
+});

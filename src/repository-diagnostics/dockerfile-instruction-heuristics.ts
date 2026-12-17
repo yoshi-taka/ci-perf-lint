@@ -1,4 +1,5 @@
 import { shellInvocations } from "../rules/shared/shell-invocations.ts";
+import { cargoCommandWords } from "../rules/shared/cargo-command.ts";
 
 const commentStripPattern = /\s+#.*$/;
 const heredocHeaderPattern = /<<-?\s*['"]?[A-Za-z_][\w-]*/;
@@ -112,13 +113,17 @@ export function instructionLooksUvProjectSyncWithoutFrozenLockfile(instruction: 
 }
 
 export function instructionLooksCargoInstallWithoutLocked(instruction: string): boolean {
-  return runInvocations(instruction).some(
-    (words) =>
-      words[0] === "cargo" &&
-      words[1] === "install" &&
-      !hasFlag(words, lockedPattern) &&
-      !words.some((word) => pathFlagPattern.test(word)),
-  );
+  return runInvocations(instruction).some((words) => {
+    const command = cargoCommandWords(words);
+    if (command?.[0] !== "install") {
+      return false;
+    }
+    // `cargo install --list` and help only inspect the local toolchain.
+    if (command.some((word) => ["--list", "--help", "-h"].includes(word))) {
+      return false;
+    }
+    return !hasFlag(words, lockedPattern) && !words.some((word) => pathFlagPattern.test(word));
+  });
 }
 
 export function instructionLooksCargoBuildReleaseWithoutCacheMount(instruction: string): boolean {

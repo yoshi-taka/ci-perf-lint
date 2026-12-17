@@ -73,6 +73,15 @@ test("Cargo comparison recognizes equivalent equals/space flags and feature orde
 });
 
 test.each([
+  ["CI=1 cargo build", "CI=1 cargo test"],
+  ["cargo +nightly build", "cargo +nightly test"],
+  ["cargo --locked build", "cargo --locked test"],
+])("Cargo comparison recognizes prefixed invocations: %s / %s", async (build, testRun) => {
+  const report = await analyze([build, testRun]);
+  expect(report.findings.filter((f) => f.ruleId === "cargo-build-before-test")).toHaveLength(1);
+});
+
+test.each([
   ["        working-directory: one\n", "        working-directory: two\n"],
   [
     "        env:\n          RUSTFLAGS: -Copt-level=1\n",

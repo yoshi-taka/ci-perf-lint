@@ -5,6 +5,7 @@ import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { jobHasMatrix } from "./shared/workflow-jobs.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
 import { createRustTestProjectReader, stepUsesNextest } from "./shared/rust-test-project.ts";
+import { cargoCommandWords } from "./shared/cargo-command.ts";
 import type { RepositorySignals } from "../repository-signals/types.ts";
 
 const meta = {
@@ -20,17 +21,12 @@ interface CargoTestInvocation {
 }
 
 function cargoTestInvocations(step: WorkflowStep): CargoTestInvocation[] {
-  return shellInvocations(step.run ?? "").flatMap(([tool, ...words]) => {
-    if (tool !== "cargo") {
+  return shellInvocations(step.run ?? "").flatMap((invocation) => {
+    const words = cargoCommandWords(invocation);
+    if (words?.[0] !== "test") {
       return [];
     }
-    if (words[0]?.startsWith("+")) {
-      words = words.slice(1);
-    }
-    if (words[0] !== "test") {
-      return [];
-    }
-    const end = words.indexOf("--");
+    const end = words.indexOf("--", 1);
     const args = words.slice(1, end < 0 ? undefined : end);
     const testArgs = end < 0 ? [] : words.slice(end + 1);
     return args.some((arg) => ["--doc", "--help", "-h", "--no-run"].includes(arg))
@@ -53,6 +49,45 @@ function cargoTestCommandLooksPackageScoped(args: string[]): boolean {
   );
 }
 
+/** Cargo test options that consume the following word. */
+const cargoTestValueOptions = new Set([
+  "--features",
+  "-F",
+  "--target",
+  "--package",
+  "-p",
+  "--manifest-path",
+  "--profile",
+  "--bin",
+  "--test",
+  "--example",
+  "--bench",
+  "--exclude",
+  "-j",
+  "--jobs",
+  "--color",
+  "--config",
+  "-Z",
+  "--target-dir",
+  "--message-format",
+]);
+
+/** Positional arguments before `--` are Cargo's TESTNAME filter, not flags. */
+function cargoTestPositionalArguments(args: string[]): string[] {
+  const positional: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg.startsWith("-")) {
+      if (cargoTestValueOptions.has(arg)) {
+        index++;
+      }
+      continue;
+    }
+    positional.push(arg);
+  }
+  return positional;
+}
+
 /** A single target plus a test-name filter runs a narrow subset, not a suite. */
 function cargoTestCommandLooksFocused(args: string[], testArgs: string[]): boolean {
   const targetScoped = args.some(
@@ -61,7 +96,10 @@ function cargoTestCommandLooksFocused(args: string[], testArgs: string[]): boole
       /^--(?:bin|test)=.+/.test(arg) ||
       (["--bin", "--test"].includes(arg) && Boolean(args[index + 1])),
   );
-  return targetScoped && testArgs.some((arg) => !arg.startsWith("-"));
+  return (
+    targetScoped &&
+    (cargoTestPositionalArguments(args).length > 0 || testArgs.some((arg) => !arg.startsWith("-")))
+  );
 }
 
 function jobHasServices(job: WorkflowJob): boolean {

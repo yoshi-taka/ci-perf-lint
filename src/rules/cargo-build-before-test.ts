@@ -3,7 +3,8 @@ import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
-import { staticShellWords } from "./shared/command-patterns.ts";
+import { shellInvocations } from "./shared/shell-invocations.ts";
+import { cargoCommandWords } from "./shared/cargo-command.ts";
 import { workflowStepEnv, workflowWorkingDirectory } from "./shared/workflow-command-context.ts";
 
 const meta = {
@@ -14,8 +15,20 @@ const meta = {
 } satisfies RuleMeta;
 
 function cargoConditions(step: WorkflowStep, verb: "build" | "test"): string | undefined {
-  const words = staticShellWords(step.run?.trim() ?? "");
-  if (words?.[0] !== "cargo" || words[1] !== verb) {
+  let directory: string | undefined;
+  let command: string[] | undefined;
+  for (const words of shellInvocations(step.run ?? "", false)) {
+    if (words[0] === "cd") {
+      directory = words[1];
+      continue;
+    }
+    const cargoCommand = cargoCommandWords(words);
+    if (cargoCommand?.[0] === verb) {
+      command = cargoCommand;
+      break;
+    }
+  }
+  if (!command) {
     return undefined;
   }
   const flags: string[] = [];
@@ -54,8 +67,8 @@ function cargoConditions(step: WorkflowStep, verb: "build" | "test"): string | u
     "--frozen",
     "--offline",
   ]);
-  for (let i = 2; i < words.length; i++) {
-    const word = words[i]!;
+  for (let i = 1; i < command.length; i++) {
+    const word = command[i]!;
     if (word === "--" && verb === "test") {
       break;
     }
@@ -72,7 +85,7 @@ function cargoConditions(step: WorkflowStep, verb: "build" | "test"): string | u
     const equal = word.indexOf("=");
     const key = equal === -1 ? word : word.slice(0, equal);
     if (valueFlags.has(key)) {
-      const value = equal === -1 ? words[++i] : word.slice(equal + 1);
+      const value = equal === -1 ? command[++i] : word.slice(equal + 1);
       if (!value || value.startsWith("-")) {
         return undefined;
       }
@@ -90,7 +103,7 @@ function cargoConditions(step: WorkflowStep, verb: "build" | "test"): string | u
       return undefined;
     }
   }
-  return JSON.stringify([profile, flags.sort()]);
+  return JSON.stringify([directory ?? "", profile, flags.sort()]);
 }
 
 function sameExecutionContext(

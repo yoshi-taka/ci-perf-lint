@@ -16,6 +16,8 @@ import {
 } from "./shared/similar-workflow-consensus.ts";
 import { jobMayMutateRepository } from "./shared/workflow-mutation.ts";
 import { cargoBuildScriptReadsHistory } from "./shared/cargo-git-history.ts";
+import { cargoCommandWords } from "./shared/cargo-command.ts";
+import { shellInvocations } from "./shared/shell-invocations.ts";
 import {
   workflowWorkingDirectory,
   workflowHasUnmodeledShell,
@@ -50,6 +52,16 @@ function jobUsesKnownHistoryRequiringAction(job: WorkflowJob): boolean {
   });
 }
 
+const cargoHistoryVerbs = new Set(["build", "test", "check", "run", "clippy", "rustc", "bench"]);
+
+/** Cargo commands whose build scripts may read git history. */
+export function cargoCommandNeedsHistory(run: string): boolean {
+  return shellInvocations(run, false).some((words) => {
+    const cargoCommand = cargoCommandWords(words);
+    return cargoCommand !== undefined && cargoHistoryVerbs.has(cargoCommand[0] ?? "");
+  });
+}
+
 export const deepCheckoutWithoutNeedRule = {
   meta,
   async check(workflow: WorkflowDocument, _context: RuleContext) {
@@ -59,9 +71,7 @@ export const deepCheckoutWithoutNeedRule = {
       let cargoNeedsHistory = false;
       if (_context.scanContext) {
         for (const command of job.steps) {
-          if (
-            !/^\s*cargo\s+(?:build|test|check|run|clippy|rustc|bench)\b/.test(command.run ?? "")
-          ) {
+          if (!cargoCommandNeedsHistory(command.run ?? "")) {
             continue;
           }
           // Dynamic paths and manifest overrides need separate resolution; do not guess.
