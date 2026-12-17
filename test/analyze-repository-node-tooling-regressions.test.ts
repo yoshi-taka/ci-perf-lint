@@ -153,6 +153,16 @@ describe("prefer-jest-30-for-jest-29 test script evidence", () => {
     });
     expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
   });
+
+  test("yarn workspace selects the workspace test script", async () => {
+    for (const run of ["yarn workspace app test", "yarn workspace app run test"]) {
+      const report = await analyze({
+        ...splitTestRepo(),
+        ".github/workflows/ci.yml": workflow([{ run }]),
+      });
+      expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
+    }
+  });
 });
 
 describe("npm-script expansion builtins", () => {

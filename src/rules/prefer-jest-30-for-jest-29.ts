@@ -20,6 +20,15 @@ const meta = {
   docsPath: "docs/rules/prefer-jest-30-for-jest-29.md",
 } satisfies RuleMeta;
 
+/** The script or command a package-manager invocation ultimately runs. */
+function packageManagerWorkName(words: string[]): string | undefined {
+  if (words[0] === "yarn" && words[1] === "workspace") {
+    const rest = words.slice(3);
+    return rest[0] === "run" ? rest[1] : rest[0];
+  }
+  return invocationWorkName(repositoryCommandHead(words));
+}
+
 async function jobRunsJest(
   workflow: WorkflowDocument,
   job: WorkflowJob,
@@ -35,7 +44,7 @@ async function jobRunsJest(
       if (!["npm", "pnpm", "yarn", "bun"].includes(head[0] ?? "")) {
         continue;
       }
-      if (invocationWorkName(head) !== "test") {
+      if (packageManagerWorkName(words) !== "test") {
         continue;
       }
       // `bun test` is Bun's own runner, not the package script.
@@ -62,8 +71,11 @@ function manifestDirectory(manifestPath: string): string {
   return directory === "." ? "" : directory;
 }
 
-/** `--workspace app`, `-w app`, `--filter app` and their attached forms. */
+/** `--workspace app`, `-w app`, `--filter app`, `yarn workspace app` and attached forms. */
 function workspaceSelector(words: readonly string[]): string | undefined {
+  if (words[0] === "yarn" && words[1] === "workspace") {
+    return words[2];
+  }
   for (let index = 0; index < words.length; index++) {
     const word = words[index]!;
     const attached = /^--(?:workspace|filter)=(.+)$/.exec(word) ?? /^-w=(.+)$/.exec(word);
