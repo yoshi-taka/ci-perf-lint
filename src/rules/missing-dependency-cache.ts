@@ -22,7 +22,10 @@ import {
 } from "./shared/workflow-caches.ts";
 import { dependencyCacheJobIsReleaseLike } from "./shared/dependency-cache-release.ts";
 import { collectCommandEntries, type CIDocument } from "./shared/any-step.ts";
-import { detectInstallCommandFromText } from "./shared/tools-text.ts";
+import {
+  detectInstallCommandFromText,
+  detectProjectInstallCommandFromText,
+} from "./shared/tools-text.ts";
 import { isMap } from "../yaml/index.ts";
 import { jobRunsOnAvreaRunner } from "./shared/avrea.ts";
 import {
@@ -209,11 +212,23 @@ export const missingDependencyCacheRule = {
         continue;
       }
 
-      const installFamilies = new Set<DependencyFamily>(
-        job.steps
-          .map((step) => detectInstallCommand(step))
-          .filter((family): family is DependencyFamily => family !== undefined),
-      );
+      const installFamilies = new Set<DependencyFamily>();
+      for (const step of job.steps) {
+        const family = detectInstallCommand(step) as DependencyFamily | undefined;
+        if (!family) {
+          continue;
+        }
+        // A global tool install (for example `npm install -g npm@latest`) does
+        // not populate the project dependency cache this rule is about.
+        const run = step.run ?? "";
+        if (
+          detectProjectInstallCommandFromText(run) === undefined &&
+          detectInstallCommandFromText(run) === family
+        ) {
+          continue;
+        }
+        installFamilies.add(family);
+      }
       if (installFamilies.size === 0) {
         continue;
       }

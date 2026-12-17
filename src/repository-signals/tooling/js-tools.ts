@@ -71,19 +71,24 @@ function analyzeLintStagedConfig(value: unknown): {
 export async function collectJestSignals(
   context: RepositoryScanContext,
 ): Promise<RepositorySignals["jest"]> {
-  const packageJsonEntry = await context.loadPackageJson();
-  if (!packageJsonEntry.value) {
-    return {};
-  }
+  const manifestPaths = [
+    ...new Set(["package.json", ...(await context.workspacePackageJsonPaths())]),
+  ];
+  const firstResolvedSpec = async (names: readonly string[]): Promise<string | undefined> => {
+    for (const name of names) {
+      for (const manifestPath of manifestPaths) {
+        const spec = await effectiveDependencyVersionSpec(context, name, manifestPath);
+        if (spec) {
+          return spec;
+        }
+      }
+    }
+    return undefined;
+  };
 
-  const versionSpec =
-    (await effectiveDependencyVersionSpec(context, "jest")) ??
-    (await effectiveDependencyVersionSpec(context, "@jest/core"));
-  const jsdomVersionSpec = await effectiveDependencyVersionSpec(context, "jsdom");
-  const jsdomEnvironmentVersionSpec = await effectiveDependencyVersionSpec(
-    context,
-    "jest-environment-jsdom",
-  );
+  const versionSpec = await firstResolvedSpec(["jest", "@jest/core"]);
+  const jsdomVersionSpec = await firstResolvedSpec(["jsdom"]);
+  const jsdomEnvironmentVersionSpec = await firstResolvedSpec(["jest-environment-jsdom"]);
   const parsedJestVersion = versionSpec ? parseSemverLikeVersionSpec(versionSpec) : {};
   const parsedJsdomVersion = jsdomVersionSpec ? parseSemverLikeVersionSpec(jsdomVersionSpec) : {};
   const parsedJsdomEnvironmentVersion = jsdomEnvironmentVersionSpec

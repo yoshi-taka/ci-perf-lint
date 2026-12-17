@@ -27,7 +27,16 @@ export function isNpmGlobalUpgrade(words: readonly string[]): boolean {
 }
 
 export function isAlternativePackageInstall(words: readonly string[]): boolean {
-  return ["yarn", "pnpm", "bun"].includes(words[0] ?? "") && words[1] === "install";
+  const [tool, subcommand] = words;
+  if (tool === "yarn") {
+    // Bare `yarn` and install flags such as `yarn --immutable` run an install.
+    return (
+      subcommand === undefined ||
+      subcommand === "install" ||
+      (subcommand.startsWith("-") && !["--help", "-h", "--version", "-v"].includes(subcommand))
+    );
+  }
+  return ["pnpm", "bun"].includes(tool ?? "") && subcommand === "install";
 }
 
 export function isProjectNpmInstall(words: readonly string[]): boolean {

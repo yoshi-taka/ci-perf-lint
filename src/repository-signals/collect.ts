@@ -282,6 +282,23 @@ async function hasFrameworkSignalEvidence(
   return context.pathExists(context.resolve("package.json"));
 }
 
+/** Root manifest text is not enough: workspace packages declare their own tooling. */
+async function workspacePackageJsonMentions(
+  context: RepositoryScanContext,
+  pattern: RegExp,
+): Promise<boolean> {
+  for (const manifestPath of await context.workspacePackageJsonPaths()) {
+    if (manifestPath === "package.json") {
+      continue;
+    }
+    const entry = await context.loadPackageJson(manifestPath);
+    if (packageJsonTextMentions(entry.text, pattern)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function hasTypeScriptSignalEvidence(
   context: RepositoryScanContext,
   workflows: AnyWorkflowDocument[],
@@ -292,6 +309,10 @@ async function hasTypeScriptSignalEvidence(
   }
 
   if (packageJsonTextMentions(packageJsonText, /\b(?:typescript|ts-jest|tsx)\b/i)) {
+    return true;
+  }
+
+  if (await workspacePackageJsonMentions(context, /\b(?:typescript|ts-jest|tsx)\b/i)) {
     return true;
   }
 
@@ -308,6 +329,10 @@ async function hasJestSignalEvidence(
   }
 
   if (packageJsonTextMentions(packageJsonText, /\b(?:jest|jsdom|jest-environment-jsdom)\b/i)) {
+    return true;
+  }
+
+  if (await workspacePackageJsonMentions(context, /\b(?:jest|jsdom|jest-environment-jsdom)\b/i)) {
     return true;
   }
 

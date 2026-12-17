@@ -1,7 +1,7 @@
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { RepositorySignals } from "../repository-signals/types.ts";
-import type { WorkflowDocument, WorkflowStep } from "../workflow.ts";
+import type { WorkflowDocument, WorkflowJob } from "../workflow.ts";
 import type { PipelineDocument } from "../buildkite-workflow.ts";
 import type { CircleCiDocument } from "../circleci-workflow.ts";
 import type { GitlabCiDocument } from "../gitlab-ci-workflow.ts";
@@ -111,12 +111,16 @@ async function getRepositoryNodeVersion(
   return undefined;
 }
 
-function stepTargetsNodeRunCapableVersion(step: WorkflowStep): boolean {
-  if (getSetupActionKind(step) !== "node") {
-    return false;
+/** Latest setup-node before the step decides the visible major version. */
+function visibleNodeMajorBefore(job: WorkflowJob, stepIndex: number): number | undefined {
+  let major: number | undefined;
+  for (let index = 0; index < stepIndex; index++) {
+    const step = job.steps[index]!;
+    if (getSetupActionKind(step) === "node") {
+      major = parseVisibleNodeMajor(step.with?.["node-version"]);
+    }
   }
-  const major = parseVisibleNodeMajor(step.with?.["node-version"]);
-  return typeof major === "number" && major >= 22;
+  return major;
 }
 
 function npmCompatibilityEvidence(repository: RepositorySignals, script: string): string {
@@ -187,11 +191,12 @@ async function checkGithubActions(
   const findings: Diagnostic[] = [];
 
   for (const job of workflow.jobs) {
-    if (!job.steps.some((step) => stepTargetsNodeRunCapableVersion(step))) {
-      continue;
-    }
-
-    for (const step of job.steps) {
+    for (let index = 0; index < job.steps.length; index++) {
+      const step = job.steps[index]!;
+      const nodeMajor = visibleNodeMajorBefore(job, index);
+      if (nodeMajor === undefined || nodeMajor < 22) {
+        continue;
+      }
       const npmRun = detectSimpleNpmRunFromText(step.run ?? "");
       if (
         !npmRun ||

@@ -304,12 +304,13 @@ export const javascriptDiagnosticCollectors = [
   {
     id: "prefer-typescript-7-native-compiler",
     gate: gateKeys.javascriptHeavy,
-    collect: ({ repoRoot, repository, warnings, scanContext }) =>
+    collect: ({ repoRoot, repository, warnings, scanContext, workflows }) =>
       collectPreferTypeScript7NativeCompilerDiagnostics(
         repoRoot,
         repository,
         warnings,
         scanContext,
+        workflows,
       ),
   },
   {

@@ -1,11 +1,12 @@
 import type { RuleContext } from "../rule-engine.ts";
-import type { RuleMeta } from "../types.ts";
+import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { WorkflowDocument, WorkflowJob } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { versionSpecIsBelow } from "../repository-dependency-versions.ts";
 import { textRunsTool, toolInvocations } from "./shared/tool-command-evidence.ts";
 import { repositoryCommandHead } from "./shared/repository-command-evidence.ts";
 import { invocationWorkName } from "./shared/tooling-command-evidence.ts";
+import { expandPackageScriptSegments, packageScriptMap } from "./shared/npm-script-expansion.ts";
 
 // Sources:
 // - https://jestjs.io/ja/docs/upgrading-to-jest30
@@ -17,17 +18,45 @@ const meta = {
   docsPath: "docs/rules/prefer-jest-30-for-jest-29.md",
 } satisfies RuleMeta;
 
-function jobRunsJest(job: WorkflowJob): boolean {
-  return job.steps.some(
-    (step) =>
-      textRunsTool(step.run ?? "", "jest") ||
-      toolInvocations(step.run ?? "").some((words) => {
-        const head = repositoryCommandHead(words);
-        return (
-          ["npm", "pnpm", "yarn", "bun"].includes(head[0] ?? "") &&
-          invocationWorkName(head) === "test"
-        );
-      }),
+async function jobRunsJest(job: WorkflowJob, context: RuleContext): Promise<boolean> {
+  for (const step of job.steps) {
+    const run = step.run ?? "";
+    if (textRunsTool(run, "jest")) {
+      return true;
+    }
+    for (const words of toolInvocations(run)) {
+      const head = repositoryCommandHead(words);
+      if (!["npm", "pnpm", "yarn", "bun"].includes(head[0] ?? "")) {
+        continue;
+      }
+      if (invocationWorkName(head) !== "test") {
+        continue;
+      }
+      // `bun test` is Bun's own runner, not the package script.
+      if (head[0] === "bun" && head[1] === "test" && !head.includes("run")) {
+        continue;
+      }
+      if (await testScriptRunsJest(context)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** `npm test`-style commands only run Jest when the test script actually does. */
+async function testScriptRunsJest(context: RuleContext): Promise<boolean> {
+  const packageJson = (await context.scanContext?.loadPackageJson())?.value;
+  if (!packageJson) {
+    return false;
+  }
+  const scripts = packageScriptMap(packageJson);
+  const testScript = scripts.get("test");
+  if (!testScript) {
+    return false;
+  }
+  return expandPackageScriptSegments(testScript, scripts).some((segment) =>
+    textRunsTool(segment, "jest"),
   );
 }
 
@@ -46,7 +75,7 @@ function jsdomMeetsJest30Compatibility(context: RuleContext): boolean {
 
 export const preferJest30ForJest29Rule = {
   meta,
-  check(workflow: WorkflowDocument, context: RuleContext) {
+  async check(workflow: WorkflowDocument, context: RuleContext) {
     const { versionSpec, major, minor } = context.repository.jest;
     const { versionSpec: typescriptVersionSpec } = context.repository.typescript;
     const { jsdomVersionSpec, jsdomEnvironmentVersionSpec } = context.repository.jest;
@@ -67,9 +96,12 @@ export const preferJest30ForJest29Rule = {
       return [];
     }
 
-    return workflow.jobs
-      .filter((job) => jobRunsJest(job))
-      .map((job) =>
+    const findings: Diagnostic[] = [];
+    for (const job of workflow.jobs) {
+      if (!(await jobRunsJest(job, context))) {
+        continue;
+      }
+      findings.push(
         buildDiagnostic(workflow, meta, job.idNode ?? job.node, {
           message: fromJest29
             ? `Job "${job.id}" runs Jest while the repository is on Jest ${versionSpec}; TypeScript ${typescriptVersionSpec} and JSDOM compatibility evidence are already sufficient for a Jest 30.5 migration review.`
@@ -83,5 +115,7 @@ export const preferJest30ForJest29Rule = {
           score: fromJest29 ? 71 : 60,
         }),
       );
+    }
+    return findings;
   },
 };

@@ -135,10 +135,19 @@ export function usesLanguageInstall(stepText: string): boolean {
 }
 
 export function detectInstallCommandFromText(run: string): string | undefined {
+  return detectInstall(run, false);
+}
+
+/** Like detectInstallCommandFromText, but ignores global tool installs. */
+export function detectProjectInstallCommandFromText(run: string): string | undefined {
+  return detectInstall(run, true);
+}
+
+function detectInstall(run: string, ignoreGlobal: boolean): string | undefined {
   const commands = shellInvocations(run, false);
   const families = new Set<DependencyFamily>();
   for (const tokens of commands) {
-    const family = installFamilyForCommand(tokens);
+    const family = installFamilyForCommand(tokens, ignoreGlobal);
     if (family) {
       families.add(family);
     }
@@ -146,7 +155,10 @@ export function detectInstallCommandFromText(run: string): string | undefined {
   return installFamilyPriority.find((family) => families.has(family));
 }
 
-function installFamilyForCommand(tokens: string[]): DependencyFamily | undefined {
+function installFamilyForCommand(
+  tokens: string[],
+  ignoreGlobal: boolean,
+): DependencyFamily | undefined {
   let index = tokens[0] === "env" ? 1 : 0;
   while (/^[A-Za-z_]\w*=/.test(tokens[index] ?? "")) {
     index++;
@@ -230,7 +242,24 @@ function installFamilyForCommand(tokens: string[]): DependencyFamily | undefined
       return undefined;
     }
   }
+  if (ignoreGlobal && ["npm", "pnpm", "yarn", "bun"].includes(family) && installsGlobally(flags)) {
+    // A global tool install does not populate the project's dependency cache.
+    return undefined;
+  }
   return family;
+}
+
+/** Mirrors npm's last-flag-wins handling of `-g` / `--global` / `--no-global`. */
+function installsGlobally(flags: readonly string[]): boolean {
+  let global = false;
+  for (const flag of flags) {
+    if (flag === "-g" || flag === "--global" || flag === "--global=true") {
+      global = true;
+    } else if (flag === "--global=false" || flag === "--no-global") {
+      global = false;
+    }
+  }
+  return global;
 }
 
 export function detectLintToolFromText(_stepName: string, run: string): string | undefined {

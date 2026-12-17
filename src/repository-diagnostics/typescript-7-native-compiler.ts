@@ -1,8 +1,10 @@
 import path from "node:path";
 import type { AnalysisWarning, Diagnostic, RuleMeta } from "../types.ts";
 import type { RepositorySignals } from "../repository-signals/types.ts";
+import type { WorkflowDocument } from "../workflow.ts";
 import { RepositoryScanContext } from "../repository-scan-context.ts";
 import { lineColumnForIndex } from "../rules/shared/command-patterns.ts";
+import { collectTypeScriptCompatibilityTests } from "../typescript-compatibility-matrix.ts";
 import { buildRepositoryDiagnostic } from "./diagnostics.ts";
 
 const meta = {
@@ -17,6 +19,7 @@ export async function collectPreferTypeScript7NativeCompilerDiagnostics(
   repository: RepositorySignals,
   warnings?: AnalysisWarning[],
   scanContext?: RepositoryScanContext,
+  workflows: readonly WorkflowDocument[] = [],
 ): Promise<Diagnostic[]> {
   const context = scanContext ?? new RepositoryScanContext(repoRoot, warnings ?? []);
   const packageJsonEntry = await context.loadPackageJson();
@@ -24,6 +27,15 @@ export async function collectPreferTypeScript7NativeCompilerDiagnostics(
 
   const { versionSpec, major } = repository.typescript;
   if (!versionSpec || major === undefined || major < 5 || major >= 7) {
+    return [];
+  }
+
+  // A version kept as a compatibility-test target is intentionally pinned.
+  const compatibilityTests = await collectTypeScriptCompatibilityTests(workflows, context);
+  const retainedCompatibilityTarget = [...compatibilityTests.values()].some((evidence) =>
+    evidence.some((entry) => entry.versions.includes(versionSpec)),
+  );
+  if (retainedCompatibilityTarget) {
     return [];
   }
 

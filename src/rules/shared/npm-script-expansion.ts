@@ -1,7 +1,96 @@
 import { shellCommandSegments } from "./command-patterns.ts";
 
 const scriptInvocationMatcher =
-  /^(?:npm\s+(?:run|run-script)|bun(?:\s+run)?|pnpm(?:\s+(?:run|exec))?|yarn(?:\s+run)?|node\s+--run)\s+([A-Za-z0-9:_./-]+)(.*)$/i;
+  /^(npm\s+(?:run|run-script)|bun|pnpm|yarn|node\s+--run)\s+(?:(run|exec)\s+)?([A-Za-z0-9:_./-]+)(.*)$/i;
+
+/** Package-manager subcommands that never mean "run the script with this name". */
+const packageManagerBuiltins: Readonly<Record<string, ReadonlySet<string>>> = {
+  bun: new Set([
+    "test",
+    "build",
+    "install",
+    "add",
+    "remove",
+    "update",
+    "link",
+    "unlink",
+    "x",
+    "exec",
+    "run",
+    "create",
+    "init",
+    "repl",
+    "upgrade",
+    "publish",
+    "pm",
+    "audit",
+    "outdated",
+    "why",
+    "patch",
+  ]),
+  pnpm: new Set([
+    "install",
+    "i",
+    "add",
+    "remove",
+    "rm",
+    "update",
+    "up",
+    "link",
+    "unlink",
+    "exec",
+    "dlx",
+    "create",
+    "init",
+    "publish",
+    "pack",
+    "audit",
+    "why",
+    "outdated",
+    "list",
+    "ls",
+    "prune",
+    "import",
+    "patch",
+    "rebuild",
+    "root",
+    "bin",
+    "env",
+    "server",
+    "store",
+    "setup",
+    "deploy",
+  ]),
+  yarn: new Set([
+    "install",
+    "add",
+    "remove",
+    "up",
+    "upgrade",
+    "dlx",
+    "exec",
+    "create",
+    "init",
+    "publish",
+    "pack",
+    "audit",
+    "why",
+    "outdated",
+    "list",
+    "info",
+    "cache",
+    "config",
+    "global",
+    "link",
+    "unlink",
+    "node",
+    "patch",
+    "plugin",
+    "rebuild",
+    "set",
+    "workspaces",
+  ]),
+};
 
 const DEFAULT_MAX_DEPTH = 4;
 
@@ -39,13 +128,22 @@ export function expandPackageScriptSegments(
   const visit = (text: string, depth: number): void => {
     for (const segment of shellCommandSegments(text)) {
       const match = scriptInvocationMatcher.exec(segment);
-      const scriptCommand = match?.[1] ? scripts.get(match[1]) : undefined;
-      if (!match || !scriptCommand || depth >= maxDepth) {
+      const manager = match?.[1]?.toLowerCase();
+      const mode = match?.[2]?.toLowerCase();
+      const scriptName = match?.[3];
+      const scriptCommand = scriptName ? scripts.get(scriptName) : undefined;
+      const runsScript =
+        match !== null &&
+        mode !== "exec" &&
+        (mode !== undefined ||
+          manager === undefined ||
+          !packageManagerBuiltins[manager]?.has(scriptName!));
+      if (!runsScript || !scriptCommand || depth >= maxDepth) {
         expanded.push(segment);
         continue;
       }
 
-      const passthrough = match[2]?.trim() ?? "";
+      const passthrough = match[4]?.trim() ?? "";
       visit(passthrough ? `${scriptCommand} ${passthrough}` : scriptCommand, depth + 1);
     }
   };

@@ -132,37 +132,42 @@ export async function collectTailwindSignals(
 export async function collectTypeScriptSignals(
   context: RepositoryScanContext,
 ): Promise<RepositorySignals["typescript"]> {
-  const packageJsonEntry = await context.loadPackageJson();
-  if (!packageJsonEntry.value) {
-    return { isPublishingTypeDefinitions: false };
-  }
-
-  const packageJson = packageJsonEntry.value;
-  const dependencySections = [
-    packageJson.devDependencies,
-    ...dependencySectionsOf(packageJson).filter(
-      (section) => section !== packageJson.devDependencies,
-    ),
+  const manifestPaths = [
+    ...new Set(["package.json", ...(await context.workspacePackageJsonPaths())]),
   ];
+  let versionSpec: string | undefined;
+  let isPublishingTypeDefinitions = false;
 
-  for (const section of dependencySections) {
-    if (!section || typeof section !== "object" || Array.isArray(section)) {
+  for (const manifestPath of manifestPaths) {
+    const packageJson = (await context.loadPackageJson(manifestPath)).value;
+    if (!packageJson) {
+      continue;
+    }
+    if (typeof packageJson.types === "string" || typeof packageJson.typings === "string") {
+      isPublishingTypeDefinitions = true;
+    }
+    if (versionSpec !== undefined) {
       continue;
     }
 
-    const declared = (section as Record<string, unknown>).typescript;
-    if (typeof declared !== "string" || declared.trim().length === 0) {
+    const declaresTypeScript = dependencySectionsOf(packageJson).some((section) => {
+      if (!section || typeof section !== "object" || Array.isArray(section)) {
+        return false;
+      }
+      const declared = (section as Record<string, unknown>).typescript;
+      return typeof declared === "string" && declared.trim().length > 0;
+    });
+    if (!declaresTypeScript) {
       continue;
     }
 
-    const versionSpec = await effectiveDependencyVersionSpec(context, "typescript");
-    return {
-      versionSpec,
-      ...(versionSpec ? parseTypeScriptVersionSpec(versionSpec) : {}),
-      isPublishingTypeDefinitions:
-        typeof packageJson.types === "string" || typeof packageJson.typings === "string",
-    };
+    versionSpec = await effectiveDependencyVersionSpec(context, "typescript", manifestPath);
   }
 
-  return { isPublishingTypeDefinitions: false };
+  return {
+    ...(versionSpec === undefined
+      ? {}
+      : { versionSpec, ...parseTypeScriptVersionSpec(versionSpec) }),
+    isPublishingTypeDefinitions,
+  };
 }
