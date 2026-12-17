@@ -46,18 +46,26 @@ async function jobRunsJest(job: WorkflowJob, context: RuleContext): Promise<bool
 
 /** `npm test`-style commands only run Jest when the test script actually does. */
 async function testScriptRunsJest(context: RuleContext): Promise<boolean> {
-  const packageJson = (await context.scanContext?.loadPackageJson())?.value;
-  if (!packageJson) {
-    return false;
+  const scanContext = context.scanContext;
+  const manifestPaths = scanContext
+    ? [...new Set(["package.json", ...(await scanContext.workspacePackageJsonPaths())])]
+    : ["package.json"];
+  for (const manifestPath of manifestPaths) {
+    const packageJson = (await context.scanContext?.loadPackageJson(manifestPath))?.value;
+    if (!packageJson) {
+      continue;
+    }
+    const scripts = packageScriptMap(packageJson);
+    const testScript = scripts.get("test");
+    if (!testScript) {
+      continue;
+    }
+    // First manifest with a test script decides, matching the repository signal.
+    return expandPackageScriptSegments(testScript, scripts).some((segment) =>
+      textRunsTool(segment, "jest"),
+    );
   }
-  const scripts = packageScriptMap(packageJson);
-  const testScript = scripts.get("test");
-  if (!testScript) {
-    return false;
-  }
-  return expandPackageScriptSegments(testScript, scripts).some((segment) =>
-    textRunsTool(segment, "jest"),
-  );
+  return false;
 }
 
 function typescriptMeetsJest30Minimum(context: RuleContext): boolean {

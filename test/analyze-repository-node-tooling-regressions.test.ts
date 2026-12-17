@@ -78,13 +78,17 @@ describe("prefer-node-run-over-npm-run setup-node ordering", () => {
 describe("workspace dependency signals", () => {
   test("workspace manifests feed TypeScript and Jest signals", async () => {
     const report = await analyze({
-      "package.json": { private: true, workspaces: ["packages/*"], scripts: { test: "jest" } },
+      "package.json": { private: true, workspaces: ["packages/*"] },
       "packages/app/package.json": {
+        scripts: { test: "jest" },
         devDependencies: { typescript: "5.8.5", jest: "29.7.0", jsdom: "26.0.0" },
       },
       ".github/workflows/ci.yml": workflow([{ run: "npm test" }]),
     });
     expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
+    const ts7 = byRule(report, "prefer-typescript-7-native-compiler");
+    expect(ts7).toHaveLength(1);
+    expect(ts7[0]?.location.path).toBe("packages/app/package.json");
   });
 });
 

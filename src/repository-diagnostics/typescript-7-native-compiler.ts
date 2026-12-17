@@ -22,7 +22,9 @@ export async function collectPreferTypeScript7NativeCompilerDiagnostics(
   workflows: readonly WorkflowDocument[] = [],
 ): Promise<Diagnostic[]> {
   const context = scanContext ?? new RepositoryScanContext(repoRoot, warnings ?? []);
-  const packageJsonEntry = await context.loadPackageJson();
+  const packageJsonEntry = await context.loadPackageJson(
+    repository.typescript.manifestPath ?? "package.json",
+  );
   const packageJsonText = packageJsonEntry.text ?? "";
 
   const { versionSpec, major } = repository.typescript;

@@ -136,6 +136,7 @@ export async function collectTypeScriptSignals(
     ...new Set(["package.json", ...(await context.workspacePackageJsonPaths())]),
   ];
   let versionSpec: string | undefined;
+  let declaringManifestPath: string | undefined;
   let isPublishingTypeDefinitions = false;
 
   for (const manifestPath of manifestPaths) {
@@ -162,12 +163,17 @@ export async function collectTypeScriptSignals(
     }
 
     versionSpec = await effectiveDependencyVersionSpec(context, "typescript", manifestPath);
+    declaringManifestPath = manifestPath;
   }
 
   return {
     ...(versionSpec === undefined
       ? {}
-      : { versionSpec, ...parseTypeScriptVersionSpec(versionSpec) }),
+      : {
+          versionSpec,
+          ...parseTypeScriptVersionSpec(versionSpec),
+          manifestPath: declaringManifestPath,
+        }),
     isPublishingTypeDefinitions,
   };
 }

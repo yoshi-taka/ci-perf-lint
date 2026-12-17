@@ -210,6 +210,8 @@ export interface RepositorySignals {
     versionSpec?: string;
     major?: number;
     minor?: number;
+    /** Manifest that declared the resolved TypeScript version. */
+    manifestPath?: string;
     isPublishingTypeDefinitions: boolean;
   };
   jest: {
