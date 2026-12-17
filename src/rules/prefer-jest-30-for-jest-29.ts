@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { RuleContext } from "../rule-engine.ts";
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { WorkflowDocument, WorkflowJob } from "../workflow.ts";
@@ -6,6 +7,7 @@ import { versionSpecIsBelow } from "../repository-dependency-versions.ts";
 import { textRunsTool, toolInvocations } from "./shared/tool-command-evidence.ts";
 import { repositoryCommandHead } from "./shared/repository-command-evidence.ts";
 import { invocationWorkName } from "./shared/tooling-command-evidence.ts";
+import { workflowWorkingDirectory } from "./shared/workflow-command-context.ts";
 import { expandPackageScriptSegments, packageScriptMap } from "./shared/npm-script-expansion.ts";
 
 // Sources:
@@ -18,7 +20,11 @@ const meta = {
   docsPath: "docs/rules/prefer-jest-30-for-jest-29.md",
 } satisfies RuleMeta;
 
-async function jobRunsJest(job: WorkflowJob, context: RuleContext): Promise<boolean> {
+async function jobRunsJest(
+  workflow: WorkflowDocument,
+  job: WorkflowJob,
+  context: RuleContext,
+): Promise<boolean> {
   for (const step of job.steps) {
     const run = step.run ?? "";
     if (textRunsTool(run, "jest")) {
@@ -36,7 +42,7 @@ async function jobRunsJest(job: WorkflowJob, context: RuleContext): Promise<bool
       if (head[0] === "bun" && head[1] === "test" && !head.includes("run")) {
         continue;
       }
-      if (await testScriptRunsJest(context)) {
+      if (await testScriptRunsJest(context, words, workflowWorkingDirectory(workflow, job, step))) {
         return true;
       }
     }
@@ -44,28 +50,126 @@ async function jobRunsJest(job: WorkflowJob, context: RuleContext): Promise<bool
   return false;
 }
 
-/** `npm test`-style commands only run Jest when the test script actually does. */
-async function testScriptRunsJest(context: RuleContext): Promise<boolean> {
+function normalizeRelativeDirectory(value: string | undefined): string {
+  const normalized = path.posix.normalize((value ?? ".").replace(/\\/g, "/"));
+  return normalized === "." || normalized === "./"
+    ? ""
+    : normalized.replace(/^\.\//, "").replace(/\/$/, "");
+}
+
+function manifestDirectory(manifestPath: string): string {
+  const directory = path.posix.dirname(manifestPath.replace(/\\/g, "/"));
+  return directory === "." ? "" : directory;
+}
+
+/** `--workspace app`, `-w app`, `--filter app` and their attached forms. */
+function workspaceSelector(words: readonly string[]): string | undefined {
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index]!;
+    const attached = /^--(?:workspace|filter)=(.+)$/.exec(word) ?? /^-w=(.+)$/.exec(word);
+    if (attached) {
+      return attached[1];
+    }
+    if (["--workspace", "-w", "--filter"].includes(word)) {
+      const value = words[index + 1];
+      if (value && !value.startsWith("-")) {
+        return value;
+      }
+    }
+  }
+  return undefined;
+}
+
+function directorySelector(words: readonly string[]): string | undefined {
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index]!;
+    const attached = /^--(?:prefix|cwd|dir)=(.+)$/.exec(word) ?? /^-C=(.+)$/.exec(word);
+    if (attached) {
+      return attached[1];
+    }
+    if (["--prefix", "--cwd", "--dir", "-C"].includes(word)) {
+      const value = words[index + 1];
+      if (value && !value.startsWith("-")) {
+        return value;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Manifest whose test script the package-manager invocation actually runs. */
+async function selectTestManifest(
+  context: RuleContext,
+  manifestPaths: readonly string[],
+  words: readonly string[],
+  workingDirectory: string,
+): Promise<string> {
+  const scanContext = context.scanContext;
+  const entries = await Promise.all(
+    manifestPaths.map(async (manifestPath) => ({
+      manifestPath,
+      packageJson: scanContext
+        ? (await scanContext.loadPackageJson(manifestPath)).value
+        : undefined,
+    })),
+  );
+
+  const workspace = workspaceSelector(words);
+  if (workspace !== undefined) {
+    const wanted = normalizeRelativeDirectory(workspace);
+    const match = entries.find((entry) => {
+      const name = entry.packageJson?.name;
+      const directory = manifestDirectory(entry.manifestPath);
+      return (
+        (typeof name === "string" && name === workspace) ||
+        directory === wanted ||
+        directory.endsWith(`/${wanted}`)
+      );
+    });
+    if (match) {
+      return match.manifestPath;
+    }
+  }
+
+  const directory = normalizeRelativeDirectory(directorySelector(words) ?? workingDirectory);
+  let selected: string | undefined;
+  for (const entry of entries) {
+    const manifestDir = manifestDirectory(entry.manifestPath);
+    const inScope =
+      directory === manifestDir ||
+      directory.startsWith(manifestDir === "" ? "" : `${manifestDir}/`);
+    if (
+      inScope &&
+      (selected === undefined || manifestDir.length > manifestDirectory(selected).length)
+    ) {
+      selected = entry.manifestPath;
+    }
+  }
+  return selected ?? "package.json";
+}
+
+/** `npm test`-style commands only run Jest when the selected test script actually does. */
+async function testScriptRunsJest(
+  context: RuleContext,
+  words: readonly string[],
+  workingDirectory: string,
+): Promise<boolean> {
   const scanContext = context.scanContext;
   const manifestPaths = scanContext
     ? [...new Set(["package.json", ...(await scanContext.workspacePackageJsonPaths())])]
     : ["package.json"];
-  for (const manifestPath of manifestPaths) {
-    const packageJson = (await context.scanContext?.loadPackageJson(manifestPath))?.value;
-    if (!packageJson) {
-      continue;
-    }
-    const scripts = packageScriptMap(packageJson);
-    const testScript = scripts.get("test");
-    if (!testScript) {
-      continue;
-    }
-    // First manifest with a test script decides, matching the repository signal.
-    return expandPackageScriptSegments(testScript, scripts).some((segment) =>
-      textRunsTool(segment, "jest"),
-    );
+  const manifestPath = await selectTestManifest(context, manifestPaths, words, workingDirectory);
+  const packageJson = (await scanContext?.loadPackageJson(manifestPath))?.value;
+  if (!packageJson) {
+    return false;
   }
-  return false;
+  const scripts = packageScriptMap(packageJson);
+  const testScript = scripts.get("test");
+  return testScript
+    ? expandPackageScriptSegments(testScript, scripts).some((segment) =>
+        textRunsTool(segment, "jest"),
+      )
+    : false;
 }
 
 function typescriptMeetsJest30Minimum(context: RuleContext): boolean {
@@ -106,7 +210,7 @@ export const preferJest30ForJest29Rule = {
 
     const findings: Diagnostic[] = [];
     for (const job of workflow.jobs) {
-      if (!(await jobRunsJest(job, context))) {
+      if (!(await jobRunsJest(workflow, job, context))) {
         continue;
       }
       findings.push(

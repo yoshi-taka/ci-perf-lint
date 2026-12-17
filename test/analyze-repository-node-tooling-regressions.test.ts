@@ -83,7 +83,7 @@ describe("workspace dependency signals", () => {
         scripts: { test: "jest" },
         devDependencies: { typescript: "5.8.5", jest: "29.7.0", jsdom: "26.0.0" },
       },
-      ".github/workflows/ci.yml": workflow([{ run: "npm test" }]),
+      ".github/workflows/ci.yml": workflow([{ run: "npm test --workspace app" }]),
     });
     expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
     const ts7 = byRule(report, "prefer-typescript-7-native-compiler");
@@ -111,6 +111,45 @@ describe("prefer-jest-30-for-jest-29 test script evidence", () => {
     const report = await analyze({
       "package.json": jestRepo("jest --coverage"),
       ".github/workflows/ci.yml": workflow([{ run: "npm test" }]),
+    });
+    expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
+  });
+
+  const splitTestRepo = () => ({
+    "package.json": {
+      private: true,
+      workspaces: ["packages/*"],
+      scripts: { test: "node --test" },
+    },
+    "packages/app/package.json": {
+      name: "app",
+      scripts: { test: "jest" },
+      devDependencies: { jest: "29.7.0", typescript: "5.4.5", jsdom: "26.0.0" },
+    },
+  });
+
+  test("--workspace selects the workspace test script", async () => {
+    const report = await analyze({
+      ...splitTestRepo(),
+      ".github/workflows/ci.yml": workflow([{ run: "npm test --workspace app" }]),
+    });
+    expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
+  });
+
+  test("without --workspace the root test script wins", async () => {
+    const report = await analyze({
+      ...splitTestRepo(),
+      ".github/workflows/ci.yml": workflow([{ run: "npm test" }]),
+    });
+    expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(0);
+  });
+
+  test("working-directory selects the workspace test script", async () => {
+    const report = await analyze({
+      ...splitTestRepo(),
+      ".github/workflows/ci.yml": workflow([
+        { run: "npm test", "working-directory": "packages/app" },
+      ]),
     });
     expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
   });
