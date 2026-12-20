@@ -24,6 +24,8 @@ Not flagged:
 
 - `push` scoped with `branches` (PR branch pushes no longer fire `push`)
 - tag-only push (`push: tags`) — tag pushes never fire for PR updates
+- `pull_request` restricted to `types: [closed]` — it fires once at close or
+  merge instead of on every push to the PR branch
 - workflows without `pull_request`, or light/meta-check workflows
 
 ## Suggested action

@@ -79,6 +79,7 @@ describe(ruleId, () => {
     ["tag-only push", { push: { tags: ["v*"] }, pull_request: null }],
     ["push-only", { push: null }],
     ["pull_request-only", { pull_request: null }],
+    ["pull_request closed-only beside push", { push: null, pull_request: { types: ["closed"] } }],
   ])("exempts a %s", async (_name, on) => {
     const findings = await analyzeWorkflow({ name: "CI", on, jobs: { build: heavyJob } });
     expect(findings.filter((finding) => finding.ruleId === ruleId)).toHaveLength(0);

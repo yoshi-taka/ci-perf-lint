@@ -3,6 +3,7 @@ import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { getTriggerFacts } from "./shared/trigger-facts.ts";
+import { pullRequestTriggersOnlyOnClosed } from "./shared/workflow-triggers.ts";
 import { workflowFact, or } from "./shared/predicate.ts";
 
 const meta = {
@@ -24,6 +25,12 @@ export const pushAndPullRequestDoubleRunRule = {
 
     // Tag-only push never fires for PR branch updates, so there is no duplicate.
     if (facts.push.hasTagOnly) {
+      return [];
+    }
+
+    // pull_request restricted to `closed` fires once at close/merge, not on
+    // every push to the PR branch, so there is no duplicate run either.
+    if (pullRequestTriggersOnlyOnClosed(workflow)) {
       return [];
     }
 

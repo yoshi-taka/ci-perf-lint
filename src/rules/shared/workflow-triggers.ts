@@ -37,11 +37,11 @@ export function getTriggerSemantics(workflow: WorkflowDocument): TriggerSemantic
   };
 }
 
-export function workflowPullRequestTriggersOnlyOnClosed(workflow: WorkflowDocument): boolean {
-  const tf = getTriggerFacts(workflow);
-  if (!tf.hasPullRequest || tf.hasPush) {
-    return false;
-  }
+/**
+ * `pull_request` is configured only for the `closed` type, so it fires once
+ * when a PR is closed or merged rather than on every push to the PR branch.
+ */
+export function pullRequestTriggersOnlyOnClosed(workflow: WorkflowDocument): boolean {
   const on = workflow.on;
   if (!on || typeof on !== "object" || Array.isArray(on)) {
     return false;
@@ -56,6 +56,14 @@ export function workflowPullRequestTriggersOnlyOnClosed(workflow: WorkflowDocume
     types.length > 0 &&
     types.every((type) => typeof type === "string" && type === "closed")
   );
+}
+
+export function workflowPullRequestTriggersOnlyOnClosed(workflow: WorkflowDocument): boolean {
+  const tf = getTriggerFacts(workflow);
+  if (!tf.hasPullRequest || tf.hasPush) {
+    return false;
+  }
+  return pullRequestTriggersOnlyOnClosed(workflow);
 }
 
 export function workflowHasManualOnlyTrigger(workflow: WorkflowDocument): boolean {
