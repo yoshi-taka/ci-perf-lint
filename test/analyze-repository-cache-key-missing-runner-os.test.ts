@@ -73,6 +73,33 @@ describe(ruleId, () => {
     expect(matches[0]?.message).toContain("macos, ubuntu");
   });
 
+  test("does not flag an OS removed by a matrix exclude entry", async () => {
+    const matches = await findings(
+      multiOsWorkflow(
+        [cacheStep({ path: "~/.npm", key: "npm-${{ hashFiles('package-lock.json') }}" })],
+        {
+          os: ["ubuntu-latest", "windows-latest"],
+          exclude: [{ os: "windows-latest" }],
+        },
+      ),
+    );
+    expect(matches).toHaveLength(0);
+  });
+
+  test("still flags an OS that survives a partial exclude", async () => {
+    const matches = await findings(
+      multiOsWorkflow(
+        [cacheStep({ path: "~/.npm", key: "npm-${{ hashFiles('package-lock.json') }}" })],
+        {
+          os: ["ubuntu-latest", "windows-latest"],
+          node: [18, 20],
+          exclude: [{ os: "windows-latest", node: 18 }],
+        },
+      ),
+    );
+    expect(matches).toHaveLength(1);
+  });
+
   test("accepts case variants of runner.os", async () => {
     // Context property lookup is case-insensitive in the Actions runner.
     for (const key of [

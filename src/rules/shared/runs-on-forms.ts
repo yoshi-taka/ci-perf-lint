@@ -1,4 +1,5 @@
 import type { WorkflowJob } from "../../workflow.ts";
+import { expandMatrixCombinations } from "./matrix-expansion.ts";
 
 interface RunsOnForm {
   readonly labels: readonly string[];
@@ -7,11 +8,6 @@ interface RunsOnForm {
 
 const matrixExpression = /\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}/i;
 
-function axisEntry(record: Record<string, unknown>, key: string): unknown {
-  const match = Object.keys(record).find((candidate) => candidate.toLowerCase() === key);
-  return match === undefined ? undefined : record[match];
-}
-
 function matrixValues(job: WorkflowJob, key: string): string[] {
   const lowerKey = key.toLowerCase();
   const strategy = job.raw.strategy;
@@ -19,26 +15,22 @@ function matrixValues(job: WorkflowJob, key: string): string[] {
     strategy && typeof strategy === "object"
       ? (strategy as Record<string, unknown>).matrix
       : undefined;
-  if (!matrix || typeof matrix !== "object") {
+  const combos = expandMatrixCombinations(matrix);
+  if (!combos) {
     return [];
   }
-  const record = matrix as Record<string, unknown>;
-  const axis = axisEntry(record, lowerKey);
-  const entries = Array.isArray(axis) ? axis : axis === undefined ? [] : [axis];
-  const included = Array.isArray(record.include)
-    ? record.include.flatMap((entry) =>
-        entry && typeof entry === "object"
-          ? [axisEntry(entry as Record<string, unknown>, lowerKey)].filter(
-              (value) => value !== undefined,
-            )
-          : [],
-      )
-    : [];
-  const values = [...entries, ...included].filter(
+  const values: unknown[] = [];
+  for (const combo of combos) {
+    const match = Object.keys(combo).find((candidate) => candidate.toLowerCase() === lowerKey);
+    if (match !== undefined) {
+      values.push(combo[match]);
+    }
+  }
+  const scalars = values.filter(
     (value): value is string | number | boolean =>
       typeof value === "string" || typeof value === "number" || typeof value === "boolean",
   );
-  return [...new Set(values.map((value) => String(value).toLowerCase()))];
+  return [...new Set(scalars.map((value) => String(value).toLowerCase()))];
 }
 
 function expandMatrixLabel(label: string, job: WorkflowJob): string[] {

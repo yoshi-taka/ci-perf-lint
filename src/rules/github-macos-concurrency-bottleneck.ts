@@ -2,6 +2,7 @@ import type { RuleContext } from "../rule-engine.ts";
 import type { RuleMeta } from "../types.ts";
 import type { WorkflowDocument, WorkflowJob } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
+import { expandMatrixCombinations } from "./shared/matrix-expansion.ts";
 
 const meta = {
   id: "github-macos-concurrency-bottleneck",
@@ -20,56 +21,6 @@ function isSelfHosted(runsOn: unknown): boolean {
     return runsOn.some((entry) => typeof entry === "string" && /self-hosted/i.test(entry));
   }
   return false;
-}
-
-function combinations(matrix: Record<string, unknown>): Record<string, unknown>[] {
-  const keys = Object.keys(matrix).filter((key) => key !== "include" && key !== "exclude");
-  const arrays = keys.map((key) => (Array.isArray(matrix[key]) ? matrix[key] : [matrix[key]]));
-  let combos: Record<string, unknown>[] = [{}];
-  for (let index = 0; index < keys.length; index++) {
-    const next: Record<string, unknown>[] = [];
-    for (const combo of combos) {
-      for (const value of arrays[index]!) {
-        next.push({ ...combo, [keys[index]!]: value });
-      }
-    }
-    combos = next;
-  }
-  const excludes = Array.isArray(matrix.exclude) ? matrix.exclude : [];
-  const bases = (keys.length === 0 ? [] : combos).filter(
-    (combo) =>
-      !excludes.some(
-        (entry) =>
-          entry &&
-          typeof entry === "object" &&
-          Object.keys(entry).every((key) => combo[key] === (entry as Record<string, unknown>)[key]),
-      ),
-  );
-  const includes = Array.isArray(matrix.include) ? matrix.include : [];
-  const expanded = bases.map((base) => ({ ...base }));
-  const standalone: Record<string, unknown>[] = [];
-  for (const entry of includes) {
-    if (!entry || typeof entry !== "object") {
-      continue;
-    }
-    const inc = entry as Record<string, unknown>;
-    // GitHub adds an include entry to every base combination it does not
-    // overwrite. A conflicting entry becomes its own standalone combination.
-    let matched = false;
-    for (let index = 0; index < bases.length; index++) {
-      const base = bases[index]!;
-      if (Object.keys(inc).every((key) => !(key in base) || base[key] === inc[key])) {
-        // Match against original axis values, but retain earlier additions.
-        // Include-only values may be overwritten by later include entries.
-        Object.assign(expanded[index]!, inc);
-        matched = true;
-      }
-    }
-    if (!matched) {
-      standalone.push({ ...inc });
-    }
-  }
-  return [...expanded, ...standalone];
 }
 
 function stringifyValue(value: unknown): string {
@@ -110,8 +61,7 @@ function macosLegCount(job: WorkflowJob): number {
     strategy && typeof strategy === "object"
       ? (strategy as Record<string, unknown>).matrix
       : undefined;
-  const combos =
-    matrix && typeof matrix === "object" ? combinations(matrix as Record<string, unknown>) : [{}];
+  const combos = expandMatrixCombinations(matrix) ?? [{}];
   let count = 0;
   for (const combo of combos) {
     const labels = resolveRunsOn(job.raw["runs-on"], combo);
