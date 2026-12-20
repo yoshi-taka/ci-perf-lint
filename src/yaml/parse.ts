@@ -1108,7 +1108,7 @@ class Parser {
       return false;
     }
     const last = node.items[node.items.length - 1];
-    if (last === undefined || last.value !== null || last.key === null) {
+    if (last?.value !== null || last.key === null) {
       return false;
     }
     if (last.key.kind === "scalar" && last.key.source !== "") {
