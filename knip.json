@@ -8,8 +8,7 @@
     "hyperfine"
   ],
   "ignoreDependencies": [
-    "@codspeed/core",
-    "tsrs"
+    "@codspeed/core"
   ],
   "ignoreIssues": {
     "src/repository-similar-workflows-similarity.ts": [
