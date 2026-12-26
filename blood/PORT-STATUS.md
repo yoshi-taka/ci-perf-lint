@@ -413,7 +413,7 @@ file. `blood check` and `blood test` must stay green after every slice.
   Linux glibc sysroot is needed; GNU binutils specifically is not required.
   The musl static target needs a musl CRT/static libc sysroot.
 - CI (`.github/workflows/ci.yml` `blood` job): native verification with Blood
-  0.0.23 on macOS arm64 (`macos-15`), Linux x86_64 (`ubuntu-24.04`), and Linux
+  0.0.23 on macOS arm64 (`macos-latest`), Linux x86_64 (`ubuntu-24.04`), and Linux
   arm64 (`ubuntu-24.04-arm`): `blood check` -> `blood test` -> release build ->
   `--version` smoke + workflow-only self-audit.
 
