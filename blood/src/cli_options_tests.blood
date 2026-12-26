@@ -1,0 +1,73 @@
+namespace actions_performance_lint
+
+// Tests for cli_options.
+
+fn cli_opts(args: Vec<str>) -> CliOptions {
+    match parse_cli_args(args) {
+        .Options(o) => o,
+        .Help => panic_opt("help"),
+        .Error(message) => panic_opt(message)
+    }
+}
+
+fn panic_opt(message: str) -> CliOptions {
+    let _ = message
+    assert false
+    cli_default_options()
+}
+
+test "cli parses major options and defaults" {
+    let def = cli_opts(Vec.new())
+    assert def.target_path == "."
+    assert def.format == "handoff"
+    assert def.fail_on == "suggestion"
+    assert def.mode == "strict"
+    assert def.top == 5
+    assert !def.top_specified
+
+    let args: Vec<str> = Vec.new()
+    args.push("repo".clone())
+    args.push("--format".clone())
+    args.push("sarif".clone())
+    args.push("--mode".clone())
+    args.push("exploratory".clone())
+    args.push("--top".clone())
+    args.push("20".clone())
+    args.push("--fail-on".clone())
+    args.push("warning".clone())
+    args.push("--workflow-only".clone())
+    args.push("--findings-only".clone())
+    args.push("--timings".clone())
+    let parsed = cli_opts(args)
+    assert parsed.target_path == "repo"
+    assert parsed.format == "sarif"
+    assert parsed.mode == "exploratory"
+    assert parsed.top == 20
+    assert parsed.top_specified
+    assert parsed.fail_on == "warning"
+    assert parsed.workflow_only
+    assert parsed.findings_only
+    assert parsed.timings
+}
+
+test "cli validates mutually exclusive flags and values" {
+    assert parse_cli_args(["--help".clone()]) is .Help
+    let version_args: Vec<str> = Vec.new()
+    version_args.push("--version".clone())
+    assert cli_opts(version_args).version
+
+    let mixed: Vec<str> = Vec.new()
+    mixed.push("--workflow-only".clone())
+    mixed.push("--repository-only".clone())
+    assert parse_cli_args(mixed) is .Error(_)
+
+    let bad_format: Vec<str> = Vec.new()
+    bad_format.push("--format".clone())
+    bad_format.push("bogus".clone())
+    assert parse_cli_args(bad_format) is .Error(_)
+
+    let bad_top: Vec<str> = Vec.new()
+    bad_top.push("--top".clone())
+    bad_top.push("0".clone())
+    assert parse_cli_args(bad_top) is .Error(_)
+}

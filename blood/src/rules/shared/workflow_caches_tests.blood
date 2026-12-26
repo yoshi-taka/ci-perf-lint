@@ -1,0 +1,89 @@
+namespace actions_performance_lint
+
+test "cache-mode policy" {
+    let default = parse_workflow("wf.yml", "", "on: push\njobs:\n  a:\n    steps: []\n")?
+    assert job_allows_actions_cache_restore(default, default.jobs[0])
+    assert job_allows_actions_cache_save(default, default.jobs[0])
+
+    let read = parse_workflow("wf.yml", "", "on: push\ncache-mode: read\njobs:\n  a:\n    steps: []\n")?
+    assert job_allows_actions_cache_restore(read, read.jobs[0])
+    assert !job_allows_actions_cache_save(read, read.jobs[0])
+
+    let write_only = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    cache-mode: write-only\n    steps: []\n",
+    )?
+    assert !job_allows_actions_cache_restore(write_only, write_only.jobs[0])
+    assert job_allows_actions_cache_save(write_only, write_only.jobs[0])
+
+    let job_overrides = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\ncache-mode: read\njobs:\n  a:\n    cache-mode: write\n    steps: []\n",
+    )?
+    assert job_allows_actions_cache_restore(job_overrides, job_overrides.jobs[0])
+    assert job_allows_actions_cache_save(job_overrides, job_overrides.jobs[0])
+
+    let unknown = parse_workflow("wf.yml", "", "on: push\ncache-mode: mystery\njobs:\n  a:\n    steps: []\n")?
+    assert !job_allows_actions_cache_restore(unknown, unknown.jobs[0])
+    assert !job_allows_actions_cache_save(unknown, unknown.jobs[0])
+}
+
+test "manual cache classifiers" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: |\n            ~/.npm/store\n            ~/.cache/pip\n      - uses: actions/setup-node@v4\n        with:\n          cache: npm\n",
+    )?
+    let cache_step = w.jobs[0].steps[0]
+    let setup_step = w.jobs[0].steps[1]
+    assert is_manual_cache_step(w.doc, cache_step)
+    assert !is_manual_cache_step(w.doc, setup_step)
+    assert has_dependency_cache_config(w.doc, setup_step)
+    assert manual_cache_step_matches_dependency_family(w.doc, cache_step, .Npm)
+    assert manual_cache_step_matches_dependency_family(w.doc, cache_step, .Pip)
+    assert !manual_cache_step_matches_dependency_family(w.doc, cache_step, .Go)
+    assert !manual_cache_step_matches_dependency_family(w.doc, setup_step, .Npm)
+}
+
+test "npm path boundaries" {
+    assert npm_path_matches(".npm")
+    assert npm_path_matches("a\n.npm/x")
+    assert npm_path_matches("x/.npm/y")
+    assert !npm_path_matches("x.npm/y")
+    assert !npm_path_matches(".npmx")
+}
+
+test "setup action built-in cache covers families" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          cache: npm\n      - uses: actions/setup-python@v5\n        with:\n          cache: pip\n      - uses: actions/setup-go@v5\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: true\n      - uses: oven-sh/setup-bun@v2\n        with:\n          cache: bun\n",
+    )?
+    let d = w.doc
+    assert setup_action_has_built_in_cache_for_family(d, w.jobs[0].steps[0], .Npm)
+    assert !setup_action_has_built_in_cache_for_family(d, w.jobs[0].steps[0], .Pnpm)
+    assert setup_action_has_built_in_cache_for_family(d, w.jobs[0].steps[1], .Pip)
+    assert setup_action_has_built_in_cache_for_family(d, w.jobs[0].steps[2], .Go)
+    assert setup_action_has_built_in_cache_for_family(d, w.jobs[0].steps[3], .Bundler)
+    // setup-bun's cache never covers the dependency install cache.
+    assert !setup_action_has_built_in_cache_for_family(d, w.jobs[0].steps[4], .Bun)
+}
+
+test "workflow cache path respects cache mode" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n",
+    )?
+    assert workflow_has_cache_path(w, .Npm)
+    assert !workflow_has_cache_path(w, .Go)
+
+    let read_only = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\ncache-mode: write-only\njobs:\n  a:\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n",
+    )?
+    assert !workflow_has_cache_path(read_only, .Npm)
+}

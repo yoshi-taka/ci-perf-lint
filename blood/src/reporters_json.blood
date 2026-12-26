@@ -1,0 +1,109 @@
+namespace actions_performance_lint
+
+// First slice of the JSON reporter (src/reporters-render.ts renders the whole
+// ReportData with JSON.stringify; the port serializes the findings array with
+// the same field names).
+
+fn json_escape(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34 {
+            out.push("\\\"")
+        } else if b == 92 {
+            out.push("\\\\")
+        } else if b == 10 {
+            out.push("\\n")
+        } else if b == 13 {
+            out.push("\\r")
+        } else if b == 9 {
+            out.push("\\t")
+        } else if b < 32 {
+            let hex = "0123456789abcdef"
+            out.push("\\u00")
+            out.push(hex[(b >> 4).to_u64()..(b >> 4).to_u64() + 1])
+            out.push(hex[(b & 15).to_u64()..(b & 15).to_u64() + 1])
+        } else {
+            let end = utf8_char_end(s, i)
+            out.push(s[i..end].clone())
+            i = end
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+fn json_str(s: str) -> str {
+    "\"${json_escape(s)}\""
+}
+
+fn json_str_field(name: str, value: str) -> str {
+    "\"$name\": ${json_str(value)}"
+}
+
+fn diagnostic_to_json(f: Diagnostic) -> str {
+    let fields = Vec.new()
+    fields.push(json_str_field("ruleId", f.rule_id))
+    fields.push(json_str_field("severity", f.severity.label()))
+    fields.push(json_str_field("confidence", f.confidence.label()))
+    match f.scope {
+        .Some(scope) => {
+            let label = match scope {
+                .Workflow => "workflow",
+                .Repository => "repository"
+            }
+            fields.push(json_str_field("scope", label))
+        }
+        .None => {}
+    }
+    fields.push(json_str_field("docsPath", f.docs_path))
+    fields.push(json_str_field("workflow", f.workflow))
+    fields.push("\"location\": {\"path\": ${json_str(f.location.path)}, \"line\": ${f.location.line}, \"column\": ${f.location.column}}")
+    fields.push(json_str_field("message", f.message))
+    fields.push(json_str_field("why", f.why))
+    fields.push(json_str_field("suggestion", f.suggestion))
+    fields.push(json_str_field("measurementHint", f.measurement_hint))
+    fields.push(json_str_field("aiHandoff", f.ai_handoff))
+    fields.push("\"score\": ${f.score}")
+
+    let body = join_strs(fields, ",\n      ")
+    "    {\n      $body\n    }"
+}
+
+pub fn render_json(findings: Vec<Diagnostic>, workflow_count: u64) -> str {
+    let out = "{\n  \"workflowCount\": $workflow_count,\n  \"findings\": ["
+    let first = true
+    for f in findings {
+        if !first {
+            out.push(",")
+        }
+        out.push("\n")
+        out.push(diagnostic_to_json(f))
+        first = false
+    }
+    if !first {
+        out.push("\n  ")
+    }
+    out.push("]\n}\n")
+    out
+}
+
+pub fn render_findings_json(findings: Vec<Diagnostic>) -> str {
+    let out = "["
+    let first = true
+    for f in findings {
+        if !first {
+            out.push(",")
+        }
+        out.push("\n")
+        out.push(diagnostic_to_json(f))
+        first = false
+    }
+    if !first {
+        out.push("\n")
+    }
+    out.push("]\n")
+    out
+}

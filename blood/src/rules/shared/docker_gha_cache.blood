@@ -1,0 +1,170 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/docker-gha-cache.ts.
+
+pub struct DockerGhaCacheEntry {
+    pub scope: str
+    pub key: str
+    pub has_backend_identity: bool
+}
+
+fn ghc_literal_text(text: str) -> bool {
+    if text.trim().is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 36 || b == 96 || b == 123 || b == 125 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// `literal(value)` for rule callers: a non-empty static string without
+/// `$`, backtick or brace interpolation.
+pub fn docker_cache_is_literal(value: Option<YamlValue>) -> bool {
+    match value {
+        .Some(.Str(s)) => ghc_literal_text(s),
+        _ => false
+    }
+}
+
+fn ghc_split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < text.len() {
+        if text.byte(mut_i) == 10 {
+            let end = if mut_i > start && text.byte(mut_i - 1) == 13 {
+                mut_i - 1
+            } else {
+                mut_i
+            }
+            out.push(text[start..end].clone())
+            start = mut_i + 1
+        }
+        mut_i += 1
+    }
+    out.push(text[start..].clone())
+    out
+}
+
+fn ghc_split_commas(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < text.len() {
+        if text.byte(mut_i) == 44 {
+            out.push(text[start..mut_i].clone())
+            start = mut_i + 1
+        }
+        mut_i += 1
+    }
+    out.push(text[start..].clone())
+    out
+}
+
+fn ghc_param_get(keys: Vec<str>, values: Vec<str>, name: str) -> Option<str> {
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < keys.len() {
+        if keys[mut_i] == name {
+            return .Some(values[mut_i].clone())
+        }
+        mut_i += 1
+    }
+    .None
+}
+
+fn ghc_has_param(keys: Vec<str>, name: str) -> bool {
+    for key in keys {
+        if key == name {
+            return true
+        }
+    }
+    false
+}
+
+fn ghc_backend_parameters() -> Vec<str> {
+    "repository url url_v2 version".split(" ")
+}
+
+fn ghc_build_key(scope: str, keys: Vec<str>, values: Vec<str>) -> str {
+    let out = "${scope.len()}:$scope"
+    for name in ghc_backend_parameters() {
+        let value = ghc_param_get(keys, values, name) ?? ""
+        out.push(":${value.len()}:$value")
+    }
+    out
+}
+
+/// Parse literal `type=gha` lines from a cache-from/cache-to value. The key
+/// includes the backend namespace so entries with different repository or URL
+/// settings do not match each other.
+pub fn gha_cache_entries(value: Option<YamlValue>) -> Vec<DockerGhaCacheEntry> {
+    let entries: Vec<DockerGhaCacheEntry> = Vec.new()
+    let text = match value {
+        .Some(.Str(s)) => s.clone(),
+        _ => return entries
+    }
+    if !ghc_literal_text(text) {
+        return entries
+    }
+    for line in ghc_split_lines(text) {
+        let keys: Vec<str> = Vec.new()
+        let values: Vec<str> = Vec.new()
+        let valid = true
+        for item in ghc_split_commas(line) {
+            let equal = item.find("=") ?? 0
+            let has_equal = item.contains("=")
+            if !has_equal || equal < 1 {
+                valid = false
+                break
+            }
+            let name = item[..equal].trim().clone()
+            let param = item[equal + 1..].trim().clone()
+            if param.is_empty() || keys.contains(name) {
+                valid = false
+                break
+            }
+            keys.push(name)
+            values.push(param)
+        }
+        if !valid {
+            continue
+        }
+        let kind = ghc_param_get(keys, values, "type") ?? ""
+        if kind != "gha" {
+            continue
+        }
+        let scope = ghc_param_get(keys, values, "scope") ?? "buildkit"
+        let has_backend_identity = false
+        for name in ghc_backend_parameters() {
+            if ghc_has_param(keys, name) {
+                has_backend_identity = true
+            }
+        }
+        let key = ghc_build_key(scope, keys, values)
+        entries.push(DockerGhaCacheEntry {
+            scope,
+            key,
+            has_backend_identity,
+        })
+    }
+    entries
+}
+
+pub struct CacheExportImportInput {
+    pub exported: bool,
+    pub imported: bool
+}
+
+/// An export that this workflow never imports only pays the upload cost.
+pub fn should_flag_unmatched_cache_export(input: CacheExportImportInput) -> bool {
+    input.exported && !input.imported
+}

@@ -1,0 +1,43 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/ci-condition-literals.ts.
+
+@derive(Copy, Eq, Show)
+pub enum ComparisonLiteral {
+    StringTrue
+    StringFalse
+    BooleanTrue
+    BooleanFalse
+    Other
+}
+
+pub fn classify_comparison_literal(raw: str) -> ComparisonLiteral {
+    // Expression string comparison is OrdinalIgnoreCase, so 'False' is the
+    // same literal as 'false'.
+    let value = ascii_lower(raw.trim())
+    if value == "'true'" || value == "\"true\"" {
+        return .StringTrue
+    }
+    if value == "'false'" || value == "\"false\"" {
+        return .StringFalse
+    }
+    if value == "true" {
+        return .BooleanTrue
+    }
+    if value == "false" {
+        return .BooleanFalse
+    }
+    .Other
+}
+
+/// `cache-hit` is a string ('true' or 'false', and sometimes empty), so an
+/// unquoted Boolean is the wrong type. A quoted 'false' is a real value that
+/// setup actions and partial restores produce.
+pub fn cache_hit_comparison_is_broken(literal: ComparisonLiteral) -> bool {
+    literal == .BooleanFalse
+}
+
+/// Step and job outputs are strings, so an unquoted Boolean is the wrong type.
+pub fn step_output_boolean_comparison_is_broken(literal: ComparisonLiteral) -> bool {
+    literal == .BooleanTrue || literal == .BooleanFalse
+}

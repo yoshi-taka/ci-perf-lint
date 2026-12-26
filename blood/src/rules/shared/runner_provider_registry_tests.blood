@@ -1,0 +1,24 @@
+namespace actions_performance_lint
+
+test "runner provider prefix matching" {
+    assert matches_runner_provider("blacksmith-4vcpu-ubuntu-2204", "blacksmith")
+    assert matches_runner_provider("Blacksmith-8vcpu-ubuntu-2404", "blacksmith")
+    assert matches_runner_provider("depot-ubuntu-22.04", "depot")
+    assert matches_runner_provider("avrea-macos-14", "avrea")
+    assert !matches_runner_provider("ubuntu-latest", "blacksmith")
+    assert !matches_runner_provider("blacksmith-4vcpu-ubuntu-2204", "depot")
+}
+
+test "blacksmith and depot job detection" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  bs:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n  dp:\n    runs-on: depot-ubuntu-22.04\n  normal:\n    runs-on: ubuntu-latest\n  expr:\n    runs-on: $${{ inputs.runner }}\n",
+    )?
+    let d = w.doc
+    assert job_runs_on_blacksmith_runner(d, w.jobs[0])
+    assert !job_runs_on_blacksmith_runner(d, w.jobs[1])
+    assert job_runs_on_depot_runner(d, w.jobs[1])
+    assert !job_runs_on_depot_runner(d, w.jobs[2])
+    assert !job_runs_on_blacksmith_runner(d, w.jobs[3])
+}

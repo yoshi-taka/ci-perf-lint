@@ -1,0 +1,28 @@
+namespace actions_performance_lint
+
+test "set algebra matches the TS helpers" {
+    let a = set_from_slice(["b", "a", "c"])
+    let b = set_from_slice(["c", "d", "a"])
+    let inter = set_intersection(a, b)
+    assert inter.len() == 2 && inter.contains("a") && inter.contains("c")
+    let diff = set_difference(a, b)
+    assert diff.len() == 1 && diff.contains("b")
+    let union = set_union([set_from_slice(["a", "b", "c"]), set_from_slice(["c", "d", "a"])])
+    assert union.len() == 4
+    assert is_subset(inter, union)
+    assert !is_subset(union, inter)
+    assert jaccard_index(a, b) == 0.5
+    let empty: Set<str> = set_from_slice([])
+    assert jaccard_index(empty, empty) == 0.0
+}
+
+test "location summaries count package manifests separately" {
+    let summary = summarize_locations([
+        "a/package.json",
+        "b/package.json:1:2",
+        "wf.yml:3:4",
+        "x",
+    ])
+    assert summary.package_count == 2
+    assert summary.other_location_count == 2
+}

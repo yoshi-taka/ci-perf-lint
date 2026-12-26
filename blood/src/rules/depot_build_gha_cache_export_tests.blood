@@ -1,0 +1,50 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of depot-build-gha-cache-export in the TS suite.
+
+fn dbg_action(uses: str, with_block: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - uses: $uses\n$with_block",
+    )?
+}
+
+fn dbg_run(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n    steps:\n      - run: $run\n")?
+}
+
+test "depot-gha-cache flags type=gha exports from Depot actions" {
+    let w = dbg_action("depot/build-push-action@v1", "        with:\n          cache-to: type=gha\n")?
+    let findings = check_depot_build_gha_cache_export(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "depot-build-gha-cache-export"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 68
+    assert findings[0].message.contains("Depot build")
+}
+
+test "depot-gha-cache respects the buildx fallback" {
+    let fallback = dbg_action(
+        "depot/build-push-action@v1",
+        "        with:\n          cache-to: type=gha\n          buildx-fallback: true\n",
+    )?
+    assert check_depot_build_gha_cache_export(fallback).len() == 0
+}
+
+test "depot-gha-cache reads depot command arguments" {
+    let w = dbg_run("depot build --cache-from type=gha --cache-to type=gha,mode=max .")?
+    assert check_depot_build_gha_cache_export(w).len() == 1
+}
+
+test "depot-gha-cache ignores registry caches and non-Depot actions" {
+    let registry = dbg_action(
+        "depot/build-push-action@v1",
+        "        with:\n          cache-to: type=registry,ref=ghcr.io/org/cache\n",
+    )?
+    assert check_depot_build_gha_cache_export(registry).len() == 0
+
+    let docker = dbg_action("docker/build-push-action@v6", "        with:\n          cache-to: type=gha\n")?
+    assert check_depot_build_gha_cache_export(docker).len() == 0
+}

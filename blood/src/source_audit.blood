@@ -1,0 +1,1250 @@
+namespace actions_performance_lint
+
+// Foundation for source-audit parsing in Blood. The TypeScript implementation
+// uses oxc-parser ASTs; this port extracts static import/re-export references
+// from cached source text without executing or resolving modules.
+
+pub struct SourceImport {
+    pub relative_path: str
+    pub source: str
+    pub line: u64
+    pub column: u64
+    pub names: Vec<str>
+    pub is_namespace: bool
+    pub restricted: bool
+    pub extensions: bool
+    pub locals: Vec<str>
+    pub jsx_props_used: bool
+}
+
+pub struct SourceWildcardExport {
+    pub relative_path: str
+    pub line: u64
+    pub column: u64
+    pub source: str
+}
+
+pub struct SourceSnapshot {
+    pub relative_path: str
+    pub line: u64
+    pub column: u64
+    pub line_count: u64
+}
+
+pub struct SourceExternalSnapshot {
+    pub relative_path: str
+    pub line: u64
+    pub column: u64
+    pub name: str
+    pub line_count: u64
+}
+
+pub struct SourceFileAudit {
+    pub imports: Vec<SourceImport>
+    pub wildcard_exports: Vec<SourceWildcardExport>
+    pub snapshots: Vec<SourceSnapshot>
+}
+
+fn sa_has_runtime_extension(source: str) -> bool {
+    let lower = ascii_lower(source.clone())
+    let exts = ".ts|.tsx|.js|.jsx|.mjs|.cjs|.mts|.cts|.json|.css|.scss|.less|.svg|.png|.jpg|.jpeg|.gif|.webp|.vue|.svelte|.astro"
+        .split("|")
+    for ext in exts {
+        if lower.ends_with(ext.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+
+fn sa_literal_scan(text: str, start: u64) -> Option<(u64, u64, u64, u8, bool)> {
+    // Returns (end_after_quote, content_start, content_end, quote_byte, dynamic)
+    if start >= text.len() {
+        return .None
+    }
+    let quote = text.byte(start)
+    if quote != 34 && quote != 39 && quote != 96 {
+        return .None
+    }
+    let i = start + 1
+    let dynamic = false
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 92 {
+            if i + 1 < text.len() {
+                i += 2
+                continue
+            }
+            return .None
+        }
+        if quote == 96 && b == 36 && i + 1 < text.len() && text.byte(i + 1) == 123 {
+            dynamic = true
+        }
+        if b == quote {
+            return .Some((i + 1, start + 1, i, quote, dynamic))
+        }
+        i += 1
+    }
+    .None
+}
+
+fn sa_literal_line_count(raw: str) -> u64 {
+    let lines: u64 = 1
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 92 && i + 1 < raw.len() {
+            let nb = raw.byte(i + 1)
+            if nb == 110 {
+                lines += 1
+                i += 2
+                continue
+            }
+            if nb == 114 {
+                lines += 1
+                i += 2
+                if i + 1 < raw.len() && raw.byte(i) == 92 && raw.byte(i + 1) == 110 {
+                    i += 2
+                }
+                continue
+            }
+            i += 2
+            continue
+        }
+        if b == 13 {
+            lines += 1
+            if i + 1 < raw.len() && raw.byte(i + 1) == 10 {
+                i += 2
+            } else {
+                i += 1
+            }
+            continue
+        }
+        if b == 10 {
+            lines += 1
+            i += 1
+            continue
+        }
+        i += 1
+    }
+    lines
+}
+
+fn sa_snapshot_directive(line: str) -> Option<(str, str)> {
+    let mut_pos = line.len() + 1
+    let mut_token = ""
+    let candidates = "eslint-disable|oxlint-disable|eslint-enable|oxlint-enable".split("|")
+    for token in candidates {
+        let idx = line.find(token.clone()) ?? (line.len() + 1)
+        if idx <= line.len() && idx < mut_pos {
+            mut_pos = idx
+            mut_token = token.clone()
+        }
+    }
+    if mut_pos > line.len() {
+        return .None
+    }
+    let after_token = mut_pos + mut_token.len()
+    let rest = line[after_token..].clone()
+    let action = if mut_token.ends_with("enable") {
+        "enable"
+    } else if rest.starts_with("-next-line") {
+        "next"
+    } else if rest.starts_with("-line") {
+        "line"
+    } else {
+        "disable"
+    }
+    let skip = if action == "next" { 10 } else if action == "line" { 5 } else { 0 }
+    let tail_start = after_token + skip
+    let tail = if tail_start < line.len() { line[tail_start..].clone() } else { "".clone() }
+    let reason_idx = tail.find("--") ?? tail.len()
+    let before_reason = tail[..reason_idx].clone()
+    let cleaned = before_reason.replace("*/", "").replace("/*", "").trim().clone()
+    .Some((action, cleaned))
+}
+
+fn sa_snapshot_rule_matches(tail: str) -> bool {
+    let cleaned = tail.replace("*/", "").replace("/*", "").trim().clone()
+    if cleaned.len() == 0 {
+        return true
+    }
+    for part in cleaned.split(",") {
+        let token = part.trim().clone()
+        if token == "jest/no-large-snapshots"
+            || token == "eslint-plugin-jest/no-large-snapshots"
+            || token == "no-large-snapshots"
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn sa_snapshot_suppressed(text: str, offset: u64) -> bool {
+    let target_line = line_column_for_index(text, offset).0
+    let disabled = false
+    let line_no: u64 = 0
+    for raw_line in text.split("\n") {
+        line_no += 1
+        if line_no > target_line {
+            break
+        }
+        match sa_snapshot_directive(raw_line.clone()) {
+            .Some(pair) => {
+                let action = pair.0
+                let tail = pair.1
+                if !sa_snapshot_rule_matches(tail.clone()) {
+                    continue
+                }
+                if action == "next" && line_no + 1 == target_line {
+                    return true
+                }
+                if action == "line" && line_no == target_line {
+                    return true
+                }
+                if action == "disable" {
+                    disabled = true
+                } else if action == "enable" {
+                    disabled = false
+                }
+            }
+            .None => {}
+        }
+    }
+    disabled
+}
+
+fn sa_expect_aliases(text: str) -> Vec<str> {
+    let aliases: Vec<str> = Vec.new()
+    aliases.push("expect".clone())
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim().clone()
+        if !line.starts_with("import ") || !line.contains("@jest/globals")
+            || line.contains("type ")
+        {
+            continue
+        }
+        let idx = line.find("expect as ") ?? line.len()
+        if idx < line.len() {
+            let rest = line[idx + 10..].trim().clone()
+            let end = rest.find(",") ?? rest.find("}") ?? rest.len()
+            let alias = rest[..end].trim().clone()
+            if alias.len() > 0 && !aliases.contains(alias.clone()) {
+                aliases.push(alias)
+            }
+        }
+    }
+    aliases
+}
+
+fn sa_is_expect_name(name: str, aliases: Vec<str>) -> bool {
+    for a in aliases {
+        if a == name {
+            return true
+        }
+    }
+    false
+}
+
+fn sa_expect_receiver_start(text: str, receiver_end: u64, aliases: Vec<str>) -> u64 {
+    let p = receiver_end
+    while p > 0 {
+        // skip whitespace backward
+        let skipped = false
+        let mut_q = p
+        while mut_q > 0 {
+            let b = text.byte(mut_q - 1)
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                mut_q -= 1
+                skipped = true
+            } else {
+                break
+            }
+        }
+        let q = mut_q
+        if q > 0 && (text.byte(q - 1) == 46 || text.byte(q - 1) == 91) {
+            p = q - 1
+            continue
+        }
+        // Modifier chains: .not .resolves .rejects
+        let mut_matched = false
+        let mods = "resolves|rejects|not".split("|")
+        for mod in mods {
+            let m = mod.clone()
+            if q >= m.len() && text[q - m.len()..q] == m {
+                // Require boundary before modifier
+                let before_idx = q - m.len()
+                let boundary = before_idx == 0
+                    || text.byte(before_idx - 1) == 46
+                    || text.byte(before_idx - 1) == 40
+                    || text.byte(before_idx - 1) == 32
+                if boundary {
+                    // mutate outer p via loop restart: use p variable
+                    p = before_idx
+                    mut_matched = true
+                    break
+                }
+            }
+        }
+        if mut_matched {
+            continue
+        }
+        if skipped {
+            p = q
+            continue
+        }
+        break
+    }
+    if p == 0 || text.byte(p - 1) != 41 {
+        return 0
+    }
+    let depth: u64 = 0
+    let mut_q = p
+    let open: u64 = 0
+    let found_open = false
+    while mut_q > 0 {
+        mut_q -= 1
+        let b = text.byte(mut_q)
+        if b == 41 {
+            depth += 1
+        } else if b == 40 {
+            if depth <= 1 {
+                open = mut_q
+                found_open = true
+                break
+            }
+            depth -= 1
+        }
+    }
+    if !found_open {
+        return 0
+    }
+    // Identifier immediately before '('.
+    let mut_end = open
+    while mut_end > 0 {
+        let b = text.byte(mut_end - 1)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            mut_end -= 1
+        } else {
+            break
+        }
+    }
+    let name_end = mut_end
+    while mut_end > 0 && sa_is_ident_byte(text.byte(mut_end - 1)) {
+        mut_end -= 1
+    }
+    if mut_end == name_end {
+        return 0
+    }
+    let name = text[mut_end..name_end].clone()
+    if sa_is_expect_name(name, aliases) {
+        mut_end + 1
+    } else {
+        0
+    }
+}
+
+fn sa_is_ident_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 36
+}
+
+fn sa_find_matching_paren(text: str, open: u64) -> u64 {
+    let depth: u64 = 1
+    let i = open + 1
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 47 && i + 1 < text.len() {
+            let nb = text.byte(i + 1)
+            if nb == 47 {
+                i += 2
+                while i < text.len() && text.byte(i) != 10 {
+                    i += 1
+                }
+                continue
+            }
+            if nb == 42 {
+                i += 2
+                while i + 1 < text.len() && !(text.byte(i) == 42 && text.byte(i + 1) == 47) {
+                    i += 1
+                }
+                i += 2
+                continue
+            }
+        }
+        if b == 34 || b == 39 || b == 96 {
+            match sa_literal_scan(text, i) {
+                .Some(lit) => {
+                    i = lit.0
+                    continue
+                }
+                .None => return text.len()
+            }
+        }
+        if b == 40 || b == 91 || b == 123 {
+            depth += 1
+        } else if b == 41 || b == 93 || b == 125 {
+            depth -= 1
+            if depth == 0 {
+                return i
+            }
+        }
+        i += 1
+    }
+    text.len()
+}
+
+fn sa_inline_snapshot_arg(text: str, open_paren: u64) -> (u64, u64, bool) {
+    let end = sa_find_matching_paren(text, open_paren)
+    let depth: u64 = 0
+    let found = false
+    let candidate_start: u64 = 0
+    let candidate_end: u64 = 0
+    let candidate_quote: u8 = 0
+    let candidate_dynamic = false
+    let i = open_paren + 1
+    while i < end {
+        let b = text.byte(i)
+        if b == 47 && i + 1 < end {
+            let nb = text.byte(i + 1)
+            if nb == 47 {
+                i += 2
+                while i < end && text.byte(i) != 10 {
+                    i += 1
+                }
+                continue
+            }
+            if nb == 42 {
+                i += 2
+                while i + 1 < end && !(text.byte(i) == 42 && text.byte(i + 1) == 47) {
+                    i += 1
+                }
+                i += 2
+                continue
+            }
+        }
+        if b == 34 || b == 39 || b == 96 {
+            match sa_literal_scan(text, i) {
+                .Some(lit) => {
+                    if depth == 0 {
+                        found = true
+                        candidate_start = lit.1
+                        candidate_end = lit.2
+                        candidate_quote = b
+                        candidate_dynamic = lit.4
+                    }
+                    i = lit.0
+                    continue
+                }
+                .None => return (0, 0, true)
+            }
+        }
+        if b == 40 || b == 91 || b == 123 {
+            depth += 1
+        } else if b == 41 || b == 93 || b == 125 {
+            if depth > 0 {
+                depth -= 1
+            }
+        }
+        i += 1
+    }
+    if !found {
+        return (0, 0, true)
+    }
+    (candidate_start, candidate_end, candidate_dynamic)
+}
+
+fn sa_scan_inline_snapshots(filename: str, text: str) -> Vec<SourceSnapshot> {
+    let out: Vec<SourceSnapshot> = Vec.new()
+    if !text.contains("InlineSnapshot") {
+        return out
+    }
+    let aliases = sa_expect_aliases(text.clone())
+    let malformed = ""
+    let mut_i: u64 = 0
+    while mut_i < text.len() {
+        let b = text.byte(mut_i)
+        if b == 47 && mut_i + 1 < text.len() {
+            let nb = text.byte(mut_i + 1)
+            if nb == 47 {
+                mut_i += 2
+                while mut_i < text.len() && text.byte(mut_i) != 10 {
+                    mut_i += 1
+                }
+                continue
+            }
+            if nb == 42 {
+                mut_i += 2
+                while mut_i + 1 < text.len()
+                    && !(text.byte(mut_i) == 42 && text.byte(mut_i + 1) == 47)
+                {
+                    mut_i += 1
+                }
+                mut_i += 2
+                continue
+            }
+        }
+        if b == 34 || b == 39 || b == 96 {
+            match sa_literal_scan(text, mut_i) {
+                .Some(lit) => {
+                    let quote_byte = lit.3
+                    let content = text[lit.1..lit.2].clone()
+                    if (quote_byte == 34 || quote_byte == 39)
+                        && (content == "toMatchInlineSnapshot"
+                            || content == "toThrowErrorMatchingInlineSnapshot")
+                    {
+                        // Computed member call: expect(value)["toMatchInlineSnapshot"](...)
+                        let mut_k = lit.0
+                        while mut_k < text.len()
+                            && (text.byte(mut_k) == 32 || text.byte(mut_k) == 9
+                                || text.byte(mut_k) == 10 || text.byte(mut_k) == 13)
+                        {
+                            mut_k += 1
+                        }
+                        if mut_k < text.len() && text.byte(mut_k) == 93 {
+                            mut_k += 1
+                            while mut_k < text.len()
+                                && (text.byte(mut_k) == 32 || text.byte(mut_k) == 9)
+                            {
+                                mut_k += 1
+                            }
+                        }
+                        if mut_k < text.len() && text.byte(mut_k) == 40 {
+                            let receiver = sa_expect_receiver_start(text, mut_i, aliases.clone())
+                            if receiver > 0 {
+                                let arg = sa_inline_snapshot_arg(text, mut_k)
+                                if arg.0 > 0 && !arg.2 {
+                                    let raw = text[arg.0..arg.1].clone()
+                                    let lines = sa_literal_line_count(raw)
+                                    if lines > 50 {
+                                        let offset = receiver - 1
+                                        if !sa_snapshot_suppressed(text, offset) {
+                                            let (ln, col) = line_column_for_index(text, offset)
+                                            out.push(SourceSnapshot {
+                                                relative_path: filename.clone(),
+                                                line: ln,
+                                                column: col,
+                                                line_count: lines,
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    mut_i = lit.0
+                    continue
+                }
+                .None => {
+                    mut_i += 1
+                    continue
+                }
+            }
+        }
+        if sa_is_ident_byte(b) {
+            let start = mut_i
+            while mut_i < text.len() && sa_is_ident_byte(text.byte(mut_i)) {
+                mut_i += 1
+            }
+            let name = text[start..mut_i].clone()
+            if name == "toMatchInlineSnapshot" || name == "toThrowErrorMatchingInlineSnapshot" {
+                let mut_k = mut_i
+                while mut_k < text.len()
+                    && (text.byte(mut_k) == 32 || text.byte(mut_k) == 9
+                        || text.byte(mut_k) == 10 || text.byte(mut_k) == 13)
+                {
+                    mut_k += 1
+                }
+                if mut_k < text.len() && text.byte(mut_k) == 40 {
+                    let receiver = sa_expect_receiver_start(text, start, aliases.clone())
+                    if receiver > 0 {
+                        let arg = sa_inline_snapshot_arg(text, mut_k)
+                        if arg.0 > 0 && !arg.2 {
+                            let raw = text[arg.0..arg.1].clone()
+                            let lines = sa_literal_line_count(raw)
+                            if lines > 50 {
+                                let offset = receiver - 1
+                                if !sa_snapshot_suppressed(text, offset) {
+                                    let (ln, col) = line_column_for_index(text, offset)
+                                    out.push(SourceSnapshot {
+                                        relative_path: filename.clone(),
+                                        line: ln,
+                                        column: col,
+                                        line_count: lines,
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue
+        }
+        mut_i += 1
+    }
+    out
+}
+
+pub fn source_audit_parse_external_snapshots(
+    filename: str,
+    text: str,
+) -> Vec<SourceExternalSnapshot> {
+    let out: Vec<SourceExternalSnapshot> = Vec.new()
+    let mut_i: u64 = 0
+    while mut_i < text.len() {
+        let rel_idx = text[mut_i..].find("exports[") ?? return out
+        let idx = mut_i + rel_idx
+        let mut_k = idx + 8
+        while mut_k < text.len()
+            && (text.byte(mut_k) == 32 || text.byte(mut_k) == 9
+                || text.byte(mut_k) == 10 || text.byte(mut_k) == 13)
+        {
+            mut_k += 1
+        }
+        let name_lit = match sa_literal_scan(text, mut_k) {
+            .Some(v) => v,
+            .None => {
+                mut_i = idx + 8
+                continue
+            }
+        }
+        let name_raw = text[name_lit.1..name_lit.2].clone()
+        mut_k = name_lit.0
+        while mut_k < text.len()
+            && (text.byte(mut_k) == 32 || text.byte(mut_k) == 9
+                || text.byte(mut_k) == 10 || text.byte(mut_k) == 13)
+        {
+            mut_k += 1
+        }
+        if mut_k >= text.len() || text.byte(mut_k) != 93 {
+            mut_i = idx + 8
+            continue
+        }
+        mut_k += 1
+        while mut_k < text.len()
+            && (text.byte(mut_k) == 32 || text.byte(mut_k) == 9
+                || text.byte(mut_k) == 10 || text.byte(mut_k) == 13)
+        {
+            mut_k += 1
+        }
+        if mut_k >= text.len() || text.byte(mut_k) != 61 {
+            mut_i = idx + 8
+            continue
+        }
+        mut_k += 1
+        while mut_k < text.len()
+            && (text.byte(mut_k) == 32 || text.byte(mut_k) == 9
+                || text.byte(mut_k) == 10 || text.byte(mut_k) == 13)
+        {
+            mut_k += 1
+        }
+        if mut_k >= text.len() || text.byte(mut_k) != 96 {
+            mut_i = idx + 8
+            continue
+        }
+        let body_lit = match sa_literal_scan(text, mut_k) {
+            .Some(v) => v,
+            .None => {
+                mut_i = idx + 8
+                continue
+            }
+        }
+        let body_raw = text[body_lit.1..body_lit.2].clone()
+        let lines = sa_literal_line_count(body_raw)
+        if lines > 300 && !body_lit.4 {
+            let (ln, col) = line_column_for_index(text, idx)
+            let name = name_raw.replace("\\`", "`").replace("\\\\", "\\")
+            out.push(SourceExternalSnapshot {
+                relative_path: filename.clone(),
+                line: ln,
+                column: col,
+                name,
+                line_count: lines,
+            })
+        }
+        mut_i = body_lit.0
+    }
+    out
+}
+
+fn sa_is_snapshot_file(path: str) -> bool {
+    let lower = ascii_lower(path.clone())
+    lower.ends_with(".snap")
+}
+
+fn sa_external_ignored(path: str) -> bool {
+    let segments = path.split("/")
+    let ignored = "node_modules|vendor|.git".split("|")
+    for seg in segments {
+        if ignored.contains(seg.trim().clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn sa_jsx_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 36
+}
+
+fn sa_jsx_ident_char(b: u8) -> bool {
+    sa_jsx_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+fn sa_jsx_push_used(mut used: Vec<str>, name: str) {
+    if name.len() > 0 && !used.contains(name.clone()) {
+        used.push(name.clone())
+    }
+}
+
+fn sa_jsx_used_names(source: str) -> Vec<str> {
+    let used: Vec<str> = Vec.new()
+    let n = source.len()
+    let i: u64 = 0
+    while i < n {
+        if source.byte(i) != 60 {
+            i += 1
+            continue
+        }
+        let start = i + 1
+        if start >= n || !sa_jsx_ident_start(source.byte(start)) {
+            i += 1
+            continue
+        }
+        let mut_j = start
+        while mut_j < n && (sa_jsx_ident_char(source.byte(mut_j)) || source.byte(mut_j) == 46 || source.byte(mut_j) == 58) {
+            mut_j += 1
+        }
+        let tag_name = source[start..mut_j].clone()
+        if mut_j >= n {
+            break
+        }
+        let after = source.byte(mut_j)
+        if !(after == 32 || after == 9 || after == 10 || after == 13 || after == 47 || after == 62) {
+            i += 1
+            continue
+        }
+        let mut_k = mut_j
+        while mut_k < n && (source.byte(mut_k) == 32 || source.byte(mut_k) == 9 || source.byte(mut_k) == 10 || source.byte(mut_k) == 13) {
+            mut_k += 1
+        }
+        if mut_k >= n || source.byte(mut_k) == 62 || source.byte(mut_k) == 47 {
+            i = mut_j
+            continue
+        }
+        let simple_tag = !tag_name.contains(".") && !tag_name.contains(":")
+        if simple_tag {
+            sa_jsx_push_used(mut used, tag_name.clone())
+        }
+        let first_tag_byte = source.byte(start)
+        let component_element = (first_tag_byte >= 65 && first_tag_byte <= 90)
+            || tag_name.contains(".")
+        let mut_depth: u64 = 0
+        let mut_end = mut_k
+        while mut_end < n {
+            let b = source.byte(mut_end)
+            if b == 34 || b == 39 || b == 96 {
+                let quote = b
+                mut_end += 1
+                while mut_end < n && source.byte(mut_end) != quote {
+                    if source.byte(mut_end) == 92 && mut_end + 1 < n {
+                        mut_end += 2
+                    } else {
+                        mut_end += 1
+                    }
+                }
+                if mut_end < n {
+                    mut_end += 1
+                }
+                continue
+            }
+            if b == 123 {
+                mut_depth += 1
+                mut_end += 1
+                continue
+            }
+            if b == 125 {
+                if mut_depth > 0 {
+                    mut_depth -= 1
+                }
+                mut_end += 1
+                continue
+            }
+            if component_element && mut_depth > 0 && sa_jsx_ident_start(b) {
+                let id_start = mut_end
+                mut_end += 1
+                while mut_end < n && sa_jsx_ident_char(source.byte(mut_end)) {
+                    mut_end += 1
+                }
+                sa_jsx_push_used(mut used, source[id_start..mut_end].clone())
+                continue
+            }
+            if b == 62 && mut_depth == 0 {
+                mut_end += 1
+                break
+            }
+            mut_end += 1
+        }
+        i = mut_end
+    }
+    used
+}
+
+pub fn source_audit_parse(filename: str, source_text: str) -> SourceFileAudit {
+    let audit = SourceFileAudit { imports: Vec.new(), wildcard_exports: Vec.new(), snapshots: Vec.new() }
+    let mut_offset: u64 = 0
+    // Lex line by line, preserving source offsets for line/column.
+    for raw_line in source_text.split("\n") {
+        let line = raw_line.trim().clone()
+        let line_offset = mut_offset
+        mut_offset += raw_line.len() + 1
+        if line.starts_with("import ") || line.starts_with("import(") {
+            let is_dynamic = line.starts_with("import(")
+            let raw_rest = line[6..].trim().clone()
+            let is_type_only = !is_dynamic && raw_rest.starts_with("type ")
+            let rest = if is_type_only { raw_rest[5..].trim().clone() } else { raw_rest.clone() }
+            // Find the quoted module specifier.
+            let (spec, spec_pos) = source_audit_quoted_spec(rest.clone())
+            if spec.len() > 0 {
+                let (ln, col) = line_column_for_index(source_text, line_offset)
+                let names: Vec<str> = Vec.new()
+                let locals: Vec<str> = Vec.new()
+                let ns = is_dynamic || rest.contains("* as ")
+                if !is_dynamic {
+                    let clause_raw = rest[..spec_pos].trim().clone()
+                    let from_idx = clause_raw.rfind(" from") ?? clause_raw.len()
+                    let clause = clause_raw[..from_idx].trim().clone()
+                    let brace_raw = clause.find("{") ?? clause.len()
+                    let brace_opt: Option<u64> = if brace_raw < clause.len() { .Some(brace_raw) } else { .None }
+                    let prefix = match brace_opt {
+                        .Some(b) => clause[..b].trim().clone(),
+                        .None => clause.clone()
+                    }
+                    for part in prefix.split(",") {
+                        let token = part.trim().clone()
+                        if token.len() > 0 && !token.starts_with("*") {
+                            names.push("default".clone())
+                            let as_idx = token.find(" as ") ?? token.len()
+                            let local = if as_idx < token.len() {
+                                token[as_idx + 4..].trim().clone()
+                            } else {
+                                token.clone()
+                            }
+                            locals.push(local)
+                        }
+                    }
+                    match brace_opt {
+                        .Some(b) => {
+                            let close = clause[b..].find("}") ?? clause.len()
+                            if close < clause.len() && b + close > b + 1 {
+                                let inside = clause[b + 1..b + close].clone()
+                                for part in inside.split(",") {
+                                    let token = part.trim().clone()
+                                    if token.len() == 0 || token.starts_with("type ") {
+                                        continue
+                                    }
+                                    let as_idx = token.find(" as ") ?? token.len()
+                                    names.push(token[..as_idx].trim().clone())
+                                    let local = if as_idx < token.len() {
+                                        token[as_idx + 4..].trim().clone()
+                                    } else {
+                                        token[..as_idx].trim().clone()
+                                    }
+                                    locals.push(local)
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                let has_bindings = names.len() > 0 || ns
+                let runtime = !is_type_only && (is_dynamic || has_bindings)
+                audit.imports.push(SourceImport {
+                    relative_path: filename.clone(),
+                    source: spec.clone(),
+                    line: ln,
+                    column: col,
+                    names: names.clone(),
+                    is_namespace: ns,
+                    restricted: runtime && has_bindings,
+                    extensions: runtime
+                        && (spec.starts_with("./") || spec.starts_with("../"))
+                        && !sa_has_runtime_extension(spec.clone()),
+                    locals: locals.clone(),
+                    jsx_props_used: false,
+                })
+            }
+        } else if line.starts_with("export ") && line.contains(" from ") {
+            let is_type_only = line.starts_with("export type ")
+            let from_idx = line.rfind(" from ") ?? line.len()
+            let rest = line[from_idx + 6..].trim().clone()
+            let (spec, _) = source_audit_quoted_spec(rest)
+            if spec.len() > 0 {
+                let (ln, col) = line_column_for_index(source_text, line_offset)
+                let clause = line[..from_idx].trim().clone()
+                if clause.contains("*") {
+                    audit.wildcard_exports.push(SourceWildcardExport {
+                        relative_path: filename.clone(),
+                        line: ln,
+                        column: col,
+                        source: spec.clone(),
+                    })
+                    let ns = !is_type_only
+                    audit.imports.push(SourceImport {
+                        relative_path: filename.clone(),
+                        source: spec.clone(),
+                        line: ln,
+                        column: col,
+                        names: Vec.new(),
+                        is_namespace: ns,
+                        restricted: false,
+                        extensions: !is_type_only
+                            && (spec.starts_with("./") || spec.starts_with("../"))
+                            && !sa_has_runtime_extension(spec.clone()),
+                        locals: Vec.new(),
+                        jsx_props_used: false,
+                    })
+                } else {
+                    let names: Vec<str> = Vec.new()
+                    let brace_raw = clause.find("{") ?? clause.len()
+                    let brace_opt: Option<u64> = if brace_raw < clause.len() { .Some(brace_raw) } else { .None }
+                    match brace_opt {
+                        .Some(b) => {
+                            let close = clause[b..].find("}") ?? clause.len()
+                            if close < clause.len() && b + close > b + 1 {
+                                let inside = clause[b + 1..b + close].clone()
+                                for part in inside.split(",") {
+                                    let token = part.trim().clone()
+                                    if token.len() == 0 || token.starts_with("type ") {
+                                        continue
+                                    }
+                                    let as_idx = token.find(" as ") ?? token.len()
+                                    names.push(token[..as_idx].trim().clone())
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                    let runtime = !is_type_only && names.len() > 0
+                    audit.imports.push(SourceImport {
+                        relative_path: filename.clone(),
+                        source: spec.clone(),
+                        line: ln,
+                        column: col,
+                        names: names.clone(),
+                        is_namespace: false,
+                        restricted: runtime,
+                        extensions: runtime
+                            && (spec.starts_with("./") || spec.starts_with("../"))
+                            && !sa_has_runtime_extension(spec.clone()),
+                        locals: Vec.new(),
+                        jsx_props_used: false,
+                    })
+                }
+            }
+        }
+    }
+    if source_text.contains(".svg")
+        && (source_text.contains("ReactComponent") || source_text.contains("?react")
+            || source_text.contains("?vue") || source_text.contains("?component"))
+    {
+        let used_names = sa_jsx_used_names(source_text.clone())
+        let import_index: u64 = 0
+        while import_index < audit.imports.len() {
+            let locals = audit.imports[import_index].locals.clone()
+            let mut_used = false
+            for local in locals {
+                if used_names.contains(local.clone()) {
+                    mut_used = true
+                }
+            }
+            if mut_used {
+                audit.imports[import_index].jsx_props_used = true
+            }
+            import_index += 1
+        }
+    }
+    let snapshots = sa_scan_inline_snapshots(filename.clone(), source_text.clone())
+    for snap in snapshots {
+        audit.snapshots.push(snap.clone())
+    }
+    audit
+}
+
+fn source_audit_quoted_spec(text: str) -> (str, u64) {
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 34 || b == 39 {
+            let j = i + 1
+            let mut_j = j
+            while mut_j < text.len() && text.byte(mut_j) != b {
+                mut_j += 1
+            }
+            if mut_j < text.len() {
+                return (text[i + 1..mut_j].clone(), i)
+            }
+        }
+        i += 1
+    }
+    ("".clone(), 0)
+}
+
+pub fn source_audit_parse_cached(
+    scan: RepositoryScanContext,
+    relative_path: str,
+) -> Option<SourceFileAudit> {
+    let text = scan.cached_text(relative_path.clone()) ?? return .None
+    .Some(source_audit_parse(relative_path, text))
+}
+
+pub struct SourceBarrel {
+    pub relative_path: str
+    pub line: u64
+    pub column: u64
+    pub source_count: u64
+}
+
+pub struct SourceAuditResult {
+    pub imports: Vec<SourceImport>
+    pub wildcard_exports: Vec<SourceWildcardExport>
+    pub barrels: Vec<SourceBarrel>
+    pub snapshots: Vec<SourceSnapshot>
+}
+
+fn sa_ignored_path(path: str) -> bool {
+    let parts = path.split("/")
+    let ignored = "node_modules|vendor|dist|build|out|fixtures|__fixtures__|__snapshots__|.next|.turbo|coverage"
+        .split("|")
+    for part in parts {
+        let seg = part.trim().clone()
+        if ignored.contains(seg.clone()) || seg.ends_with(".snapshot") {
+            return true
+        }
+    }
+    let lower = ascii_lower(path.clone())
+    let last_slash = lower.rfind("/") ?? 0
+    let base = if lower.contains("/") { lower[last_slash + 1..].clone() } else { lower.clone() }
+    if base.starts_with(".") {
+        return false
+    }
+    base.contains(".fixture.")
+}
+
+fn sa_is_js_source(path: str) -> bool {
+    let lower = ascii_lower(path.clone())
+    lower.ends_with(".ts") || lower.ends_with(".tsx") || lower.ends_with(".mts")
+        || lower.ends_with(".cts") || lower.ends_with(".js") || lower.ends_with(".jsx")
+        || lower.ends_with(".mjs") || lower.ends_with(".cjs")
+}
+
+fn sa_posix_dirname(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    if slash >= path.len() {
+        ".".clone()
+    } else {
+        path[..slash].clone()
+    }
+}
+
+fn sa_posix_join(base: str, rel: str) -> str {
+    if base == "." || base.len() == 0 {
+        mbc_posix_normalize(rel.clone())
+    } else {
+        mbc_posix_normalize("$base/$rel")
+    }
+}
+
+fn sa_starts_relative(source: str) -> bool {
+    source.starts_with("./") || source.starts_with("../") || source == "." || source == ".."
+}
+
+pub fn source_audit_resolve_reference(
+    from: str,
+    source: str,
+    files: Vec<str>,
+) -> str {
+    if !sa_starts_relative(source) {
+        return "package:$source"
+    }
+    let target = mbc_posix_normalize(mbc_posix_join(sa_posix_dirname(from), source.clone()))
+    if files.contains(target.clone()) {
+        return "file:$target"
+    }
+    let extensions = ".ts|.tsx|.mts|.cts|.js|.jsx|.mjs|.cjs".split("|")
+    let mut_match = ""
+    let ambiguous = false
+    for phase in 0..2 {
+        let prefix = if phase == 0 { target.clone() } else { "$target/index" }
+        for ext in extensions.clone() {
+            let candidate = "$prefix$ext"
+            if files.contains(candidate.clone()) {
+                if mut_match.len() == 0 {
+                    mut_match = candidate.clone()
+                } else if mut_match != candidate {
+                    ambiguous = true
+                }
+            }
+        }
+    }
+    // Runtime-extension -> TS extension fallback.
+    let exts = ".mjs|.cjs|.js|.jsx".split("|")
+    for ext in exts {
+        if target.ends_with(ext.clone()) {
+            let stem = target[..target.len() - ext.len()].clone()
+            let replacement = if ext == ".mjs" { ".mts" } else if ext == ".cjs" { ".cts" } else { ".ts" }
+            let candidate = "$stem$replacement"
+            if files.contains(candidate.clone()) {
+                if mut_match.len() == 0 {
+                    mut_match = candidate.clone()
+                } else if mut_match != candidate {
+                    ambiguous = true
+                }
+            }
+            if ext == ".js" || ext == ".jsx" {
+                let tsx = "$stem.tsx"
+                if files.contains(tsx.clone()) {
+                    if mut_match.len() == 0 {
+                        mut_match = tsx.clone()
+                    } else if mut_match != tsx {
+                        ambiguous = true
+                    }
+                }
+            }
+        }
+    }
+    if mut_match.len() > 0 && !ambiguous {
+        "file:$mut_match"
+    } else {
+        "relative:$target"
+    }
+}
+
+pub fn source_audit_find_large_barrels(
+    imports: Vec<SourceImport>,
+    wildcard_exports: Vec<SourceWildcardExport>,
+    files: Vec<str>,
+) -> Vec<SourceBarrel> {
+    let barrels: Vec<SourceBarrel> = Vec.new()
+    if wildcard_exports.len() == 0 {
+        return barrels
+    }
+    // Adjacency file:<path> -> target ids.
+    let adjacency: Map<str, Vec<str>> = Map.new()
+    for entry in imports.clone() {
+        let from = "file:${entry.relative_path}"
+        let target = source_audit_resolve_reference(entry.relative_path.clone(), entry.source.clone(), files.clone())
+        let list = adjacency.get(from.clone()) ?? Vec.new()
+        list.push(target)
+        let _ = adjacency.insert(from, list)
+    }
+    // Group wildcard exports by file.
+    let roots: Vec<str> = Vec.new()
+    let root_exports: Map<str, Vec<SourceWildcardExport>> = Map.new()
+    for entry in wildcard_exports.clone() {
+        if !roots.contains(entry.relative_path.clone()) {
+            roots.push(entry.relative_path.clone())
+        }
+        let list = root_exports.get(entry.relative_path.clone()) ?? Vec.new()
+        list.push(entry.clone())
+        let _ = root_exports.insert(entry.relative_path.clone(), list)
+    }
+    roots.sort()
+    for root_file in roots {
+        let exports = root_exports.get(root_file.clone()) ?? Vec.new()
+        if exports.len() == 0 {
+            continue
+        }
+        let first = exports[0].clone()
+        let root_id = "file:$root_file"
+        let seen: Vec<str> = Vec.new()
+        seen.push(root_id.clone())
+        let stack: Vec<str> = Vec.new()
+        for ex in exports {
+            let target = source_audit_resolve_reference(root_file.clone(), ex.source.clone(), files.clone())
+            if !seen.contains(target.clone()) {
+                seen.push(target.clone())
+                stack.push(target)
+            }
+        }
+        let count: u64 = 0
+        while stack.len() > 0 {
+            let popped = stack.pop() catch { _ => "".clone() }
+            let target = popped
+            if target.len() == 0 {
+                break
+            }
+            count += 1
+            if count > 100 {
+                break
+            }
+            let next_list = adjacency.get(target.clone()) ?? Vec.new()
+            for next in next_list {
+                if !seen.contains(next.clone()) {
+                    seen.push(next.clone())
+                    stack.push(next.clone())
+                }
+            }
+        }
+        if count > 100 {
+            barrels.push(SourceBarrel {
+                relative_path: root_file.clone(),
+                line: first.line,
+                column: first.column,
+                source_count: count,
+            })
+        }
+    }
+    barrels
+}
+
+pub fn collect_source_audit(scan: RepositoryScanContext) -> SourceAuditResult {
+    let imports: Vec<SourceImport> = Vec.new()
+    let wildcards: Vec<SourceWildcardExport> = Vec.new()
+    let snapshots: Vec<SourceSnapshot> = Vec.new()
+    let files: Vec<str> = Vec.new()
+    let all = scan.cached_paths()
+    for path in all.clone() {
+        if sa_is_js_source(path.clone()) && !sa_ignored_path(path.clone()) {
+            files.push(path.clone())
+        }
+    }
+    for path in files.clone() {
+        match scan.cached_text(path.clone()) {
+            .Some(text) => {
+                let audit = source_audit_parse(path.clone(), text)
+                for imp in audit.imports {
+                    imports.push(imp.clone())
+                }
+                for ex in audit.wildcard_exports {
+                    wildcards.push(ex.clone())
+                }
+                for snap in audit.snapshots {
+                    snapshots.push(snap.clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    let barrels = source_audit_find_large_barrels(imports.clone(), wildcards.clone(), files)
+    SourceAuditResult { imports, wildcard_exports: wildcards, barrels, snapshots }
+}
+
+pub fn collect_external_jest_snapshots(scan: RepositoryScanContext) -> Vec<SourceExternalSnapshot> {
+    let out: Vec<SourceExternalSnapshot> = Vec.new()
+    for path in scan.cached_paths() {
+        if !sa_is_snapshot_file(path.clone()) || sa_external_ignored(path.clone()) {
+            continue
+        }
+        match scan.cached_text(path.clone()) {
+            .Some(text) => {
+                for snap in source_audit_parse_external_snapshots(path.clone(), text) {
+                    out.push(snap.clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    out
+}

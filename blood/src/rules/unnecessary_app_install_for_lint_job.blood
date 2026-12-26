@@ -1,0 +1,186 @@
+namespace actions_performance_lint
+
+// Port of src/rules/unnecessary-app-install-for-lint-job.ts.
+
+pub fn unnecessary_app_install_for_lint_job_meta() -> RuleMeta {
+    RuleMeta.new(
+        "unnecessary-app-install-for-lint-job",
+        .Warning,
+        .High,
+        "docs/rules/unnecessary-app-install-for-lint-job.md",
+    )
+}
+
+fn uai_lower(word: str) -> str {
+    ascii_lower(word)
+}
+
+fn uai_word_in(words: Vec<str>, index: u64, candidates: Vec<str>) -> bool {
+    if index >= words.len() {
+        return false
+    }
+    in_strs(candidates, uai_lower(words[index]))
+}
+
+/// Start-anchored equivalent of the TS appConsumingPattern.
+fn uai_app_consuming(words: Vec<str>) -> bool {
+    if words.len() == 0 {
+        return false
+    }
+    let first = uai_lower(words[0])
+    if in_strs("npm pnpm yarn bun".split(" "), first) {
+        let mut_index: u64 = 1
+        if uai_word_in(words, mut_index, "run".split(" ")) {
+            mut_index += 1
+        }
+        if uai_word_in(
+            words,
+            mut_index,
+            "build test dev start serve preview storybook".split(" "),
+        ) {
+            return true
+        }
+    }
+    if first == "go" && uai_word_in(words, 1, "build test".split(" ")) {
+        return true
+    }
+    if first == "tsc" {
+        if !(words.len() > 1 && uai_lower(words[1]) == "--version") {
+            return true
+        }
+    }
+    if (first == "cargo" || first == "rake") && uai_word_in(words, 1, "build test".split(" ")) {
+        return true
+    }
+    if in_strs("pytest vitest jest ava mvn gradle".split(" "), first) {
+        return true
+    }
+    if (first == "vite" || first == "next") && uai_word_in(words, 1, "build".split(" ")) {
+        return true
+    }
+    if first == "turbo" && uai_word_in(words, 1, "run".split(" ")) && uai_word_in(words, 2, "build".split(" ")) {
+        return true
+    }
+    if first == "dotnet" && uai_word_in(words, 1, "build".split(" ")) {
+        return true
+    }
+    false
+}
+
+fn uai_step_has_app_work(step: WorkflowStep) -> bool {
+    let run = step.run ?? ""
+    for words in shell_invocations(run, false) {
+        if uai_app_consuming(words) {
+            return true
+        }
+    }
+    for words in shell_invocations(run, true) {
+        if uai_app_consuming(words) {
+            return true
+        }
+    }
+    has_native_or_opaque_tooling_work(run)
+}
+
+fn uai_node_install(family: DependencyFamily) -> bool {
+    match family {
+        .Npm => true,
+        .Pnpm => true,
+        .Yarn => true,
+        .Bun => true,
+        _ => false
+    }
+}
+
+fn uai_step_lint_tool(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    for words in shell_invocations(step.run ?? "", true) {
+        if words.len() == 0 {
+            continue
+        }
+        match detect_lint_tool_from_text(words[0]) {
+            .Some(tool) => return .Some(tool),
+            .None => {}
+        }
+    }
+    .None
+}
+
+pub fn check_unnecessary_app_install_for_lint_job(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+
+        let first_install_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            match detect_install_command(workflow.doc, job.steps[i]) {
+                .Some(family) => {
+                    if uai_node_install(family) && first_install_index is .None {
+                        first_install_index = .Some(i)
+                    }
+                }
+                .None => {}
+            }
+            i += 1
+        }
+        let .Some(install_at) = first_install_index else { continue }
+
+        let has_app_step = false
+        for step in job.steps {
+            if uai_step_has_app_work(step) {
+                has_app_step = true
+            }
+        }
+        if has_app_step {
+            continue
+        }
+
+        let lint_tool: Option<str> = .None
+        let j: u64 = 0
+        while j < job.steps.len() {
+            match uai_step_lint_tool(workflow.doc, job.steps[j]) {
+                .Some(tool) => {
+                    lint_tool = .Some(tool)
+                    j = job.steps.len()
+                }
+                .None => j += 1
+            }
+        }
+        let .Some(tool) = lint_tool else { continue }
+
+        // eslint and prettier often need project-specific plugins, parsers, or
+        // shareable configs that must be resolved from node_modules.
+        if tool == "eslint" && context.eslint.has_config {
+            continue
+        }
+        if tool == "prettier" && context.prettier.plugin_names.len() > 0 {
+            continue
+        }
+
+        let install_step = job.steps[install_at]
+        let node: Option<yaml.NodeId> = match install_step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(install_step.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" installs application dependencies but only runs check or lint steps.",
+            "Installing full application dependencies adds dependency resolution, lockfile processing, and disk write time for a job that does not build, test, or serve the application. Standalone lint tools can often run via npx/pnpm dlx without the full dependency tree.",
+            "Replace the install step with npx/pnpm dlx for the lint tool directly, or install only the minimum packages needed for linting via a separate workflow or targeted install.",
+            "Compare the total job duration before and after removing the install step. If the lint tool is available via npx/pnpx, the step overhead drops from tens of seconds to near zero.",
+            "Review job \"${job.id}\" in ${workflow.relative_path}: it installs application dependencies but only runs linting. Consider using npx or pnpm dlx instead to skip the full dependency install.",
+            68,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            unnecessary_app_install_for_lint_job_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

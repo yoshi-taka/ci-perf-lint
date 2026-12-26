@@ -1,0 +1,45 @@
+namespace actions_performance_lint
+
+// Tests for the depot-docker helper.
+
+test "depot-docker treats only literal false or absent fallback as persistent" {
+    let absent = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: depot/build-push-action@v1\n",
+    )?
+    assert depot_uses_persistent_builder(absent, absent.jobs[0].steps[0])
+
+    let disabled = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: depot/build-push-action@v1\n        with:\n          buildx-fallback: false\n",
+    )?
+    assert depot_uses_persistent_builder(disabled, disabled.jobs[0].steps[0])
+
+    let string_disabled = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: depot/build-push-action@v1\n        with:\n          buildx-fallback: \"false\"\n",
+    )?
+    assert depot_uses_persistent_builder(string_disabled, string_disabled.jobs[0].steps[0])
+
+    let enabled = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: depot/build-push-action@v1\n        with:\n          buildx-fallback: true\n",
+    )?
+    assert !depot_uses_persistent_builder(enabled, enabled.jobs[0].steps[0])
+}
+
+test "depot-docker collects literal build and bake arguments" {
+    let build = depot_command_arguments("depot build --load .")
+    assert build.len() == 1
+    assert build[0].len() == 2 && build[0][0] == "--load"
+
+    let bake = depot_command_arguments("depot bake -f docker-bake.hcl")
+    assert bake.len() == 1
+
+    assert depot_command_arguments("echo depot build").len() == 0
+    assert depot_command_arguments("depot push .").len() == 0
+}

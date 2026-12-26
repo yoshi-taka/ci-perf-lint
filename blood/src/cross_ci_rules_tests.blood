@@ -1,0 +1,129 @@
+namespace actions_performance_lint
+
+test "CircleCI docker build without layer cache" {
+    let source = "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - run: docker build -t app .\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let f = collect_docker_build_without_layer_cache_circleci(docs)
+    assert f.len() == 1
+    assert f[0].rule_id == "docker-build-without-layer-cache"
+    assert f[0].severity == .Warning
+    assert f[0].confidence == .Medium
+    assert f[0].score == 72
+    assert f[0].message == "Job \"build\" runs a Docker build without visible layer cache configuration."
+
+    let remote = "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - setup_remote_docker\n      - run: docker build -t app .\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let dr = parse_circleci("/repo/.circleci/config.yml", "/repo", remote)?
+    let drs = Vec.new()
+    drs.push(dr)
+    let fr = collect_docker_build_without_layer_cache_circleci(drs)
+    assert fr.len() == 1
+    assert fr[0].message.contains("docker_layer_caching")
+
+    let cached = "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - setup_remote_docker: {docker_layer_caching: true}\n      - run: docker build -t app .\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let dc = parse_circleci("/repo/.circleci/config.yml", "/repo", cached)?
+    let dcs = Vec.new()
+    dcs.push(dc)
+    assert collect_docker_build_without_layer_cache_circleci(dcs).len() == 0
+}
+
+test "Buildkite and GitLab docker builds without layer cache" {
+    let bk = "steps:\n  - label: build\n    command: docker build -t app .\n"
+    let dkb = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bk)?
+    let dkbs = Vec.new()
+    dkbs.push(dkb)
+    let fb = collect_docker_build_without_layer_cache_buildkite(dkbs)
+    assert fb.len() == 1
+    assert fb[0].rule_id == "docker-build-without-layer-cache"
+
+    let gl = "build:\n  script:\n    - docker build -t app .\n"
+    let dgl = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", gl)?
+    let dgls = Vec.new()
+    dgls.push(dgl)
+    let fg = collect_docker_build_without_layer_cache_gitlab(dgls)
+    assert fg.len() == 1
+    assert fg[0].rule_id == "docker-build-without-layer-cache"
+}
+
+test "CircleCI and GitLab missing dependency cache" {
+    let circle = "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/node:22.0}]\n    steps:\n      - run: npm ci\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let dc = parse_circleci("/repo/.circleci/config.yml", "/repo", circle)?
+    let dcs = Vec.new()
+    dcs.push(dc)
+    let fc = collect_missing_dependency_cache_circleci(dcs)
+    assert fc.len() == 1
+    assert fc[0].rule_id == "missing-dependency-cache"
+    assert fc[0].severity == .Suggestion
+    assert fc[0].confidence == .Medium
+    assert fc[0].score == 38
+    assert fc[0].message == "Job \"build\" installs dependencies (npm) without a visible dependency cache."
+    assert fc[0].suggestion.contains("save_cache")
+
+    let circle_cache = "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/node:22.0}]\n    steps:\n      - restore_cache: {keys: [deps-v1]}\n      - run: npm ci\n      - save_cache: {key: deps-v1, paths: [node_modules]}\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let dcc = parse_circleci("/repo/.circleci/config.yml", "/repo", circle_cache)?
+    let dccs = Vec.new()
+    dccs.push(dcc)
+    assert collect_missing_dependency_cache_circleci(dccs).len() == 0
+
+    let override = "version: 2.1\njobs:\n  test:\n    docker: [{image: cimg/node:22.0}]\n    steps:\n      - run: npm ci\nworkflows:\n  ci:\n    jobs:\n      - test:\n          override-with: std/test\n"
+    let dco = parse_circleci("/repo/.circleci/config.yml", "/repo", override)?
+    let dcos = Vec.new()
+    dcos.push(dco)
+    assert collect_missing_dependency_cache_circleci(dcos).len() == 0
+
+    let gl = "build:\n  script:\n    - npm ci\n"
+    let dg = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", gl)?
+    let dgs = Vec.new()
+    dgs.push(dg)
+    let fg = collect_missing_dependency_cache_gitlab(dgs)
+    assert fg.len() == 1
+    assert fg[0].message == "Job \"build\" installs dependencies (npm) without a visible dependency cache."
+    assert fg[0].suggestion.contains("GitLab CI")
+
+    let glc = "build:\n  cache:\n    paths: [node_modules]\n  script:\n    - npm ci\n"
+    let dgc = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", glc)?
+    let dgcs = Vec.new()
+    dgcs.push(dgc)
+    assert collect_missing_dependency_cache_gitlab(dgcs).len() == 0
+}
+
+test "prefer node run over npm run cross-CI" {
+    let gl = "build:\n  image:\n    name: node:24\n    entrypoint: [\"/bin/bash\"]\n  script: npm run build\n"
+    let dg = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", gl)?
+    let dgs = Vec.new()
+    dgs.push(dg)
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("package.json".clone(), "{\"scripts\": {\"build\": \"echo built\"}}".clone())
+    let fg = collect_prefer_node_run_over_npm_run_gitlab(dgs, .Some(scan.clone()))
+    assert fg.len() == 1
+    assert fg[0].rule_id == "prefer-node-run-over-npm-run"
+    assert fg[0].severity == .Warning
+    assert fg[0].confidence == .Medium
+    assert fg[0].score == 30
+    assert fg[0].message == "Job \"build\" runs package script \"build\" through npm run."
+    assert fg[0].ai_handoff.contains("Review .gitlab-ci.yml job \"build\" running `npm run build`.")
+
+    let bk = "steps:\n  - label: Build\n    command: npm run build\n"
+    let db = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bk)?
+    let dbs = Vec.new()
+    dbs.push(db)
+    let fb = collect_prefer_node_run_over_npm_run_buildkite(dbs, .Some(scan.clone()))
+    assert fb.len() == 1
+    assert fb[0].message == "Step \"Build\" runs package script \"build\" through npm run."
+
+    let cc = "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/node:24.0}]\n    steps:\n      - run: npm run build\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let dc = parse_circleci("/repo/.circleci/config.yml", "/repo", cc)?
+    let dcs = Vec.new()
+    dcs.push(dc)
+    let fc = collect_prefer_node_run_over_npm_run_circleci(dcs, .Some(scan.clone()))
+    assert fc.len() == 1
+    assert fc[0].message == "Job \"build\" step \"npm run build\" runs package script \"build\" through npm run."
+
+    let hooks = RepositoryScanContext.new(".")
+    let _ = hooks.text_cache.insert("package.json".clone(), "{\"scripts\": {\"build\": \"echo built\", \"prebuild\": \"echo hook\"}}".clone())
+    let db2 = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bk)?
+    let dbs2 = Vec.new()
+    dbs2.push(db2)
+    assert collect_prefer_node_run_over_npm_run_buildkite(dbs2, .Some(hooks)).len() == 0
+}

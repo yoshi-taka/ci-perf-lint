@@ -1,0 +1,52 @@
+namespace actions_performance_lint
+
+test "terraform on standard x64 ubuntu is flagged as warning" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  plan:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: terraform plan\n",
+    )?
+    let findings = check_prefer_standard_arm_runner_for_api_cli(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-standard-arm-runner-for-api-cli"
+    assert findings[0].severity == .Warning
+    assert findings[0].message.contains("Terraform")
+    assert findings[0].score == 52
+}
+
+test "architecture-sensitive work lowers severity to suggestion" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  plan:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: terraform plan\n      - run: docker build .\n",
+    )?
+    let findings = check_prefer_standard_arm_runner_for_api_cli(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Suggestion
+    assert findings[0].score == 36
+}
+
+test "api tools are classified" {
+    assert api_tool_name("terraform apply -auto-approve") == .Some("Terraform")
+    assert api_tool_name("npx cdk synth") == .Some("AWS CDK")
+    assert api_tool_name("aws cloudformation deploy --stack-name x") == .Some("CloudFormation")
+    assert api_tool_name("kubectl set image deploy/x y=z") == .Some("Kubernetes")
+    assert api_tool_name("helm upgrade --install x") == .Some("Helm")
+    assert api_tool_name("echo terraform plan").is_none()
+}
+
+test "api cli arm runners and containers are skipped" {
+    let arm = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  plan:\n    runs-on: ubuntu-22.04-arm\n    steps:\n      - run: terraform plan\n",
+    )?
+    assert check_prefer_standard_arm_runner_for_api_cli(arm).len() == 0
+
+    let container = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  plan:\n    runs-on: ubuntu-22.04\n    container: node:22\n    steps:\n      - run: terraform plan\n",
+    )?
+    assert check_prefer_standard_arm_runner_for_api_cli(container).len() == 0
+}

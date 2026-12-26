@@ -1,0 +1,394 @@
+namespace actions_performance_lint
+
+// Port of src/rules/docker-build-load-true-unnecessary.ts (GitHub Actions
+// path; the non-GHA command-based path joins with those document models).
+
+pub fn docker_build_load_true_unnecessary_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "docker-build-load-true-unnecessary",
+        .Warning,
+        .High,
+        "docs/rules/docker-build-load-true-unnecessary.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn step_with_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_node {
+        .Some(id) => d.value(id).get(key),
+        .None => .None
+    }
+}
+
+fn step_has_load_true(d: YamlDoc, step: WorkflowStep) -> bool {
+    let uses = match step.uses {
+        .Some(u) => ascii_lower(u),
+        .None => "".clone()
+    }
+    if !(uses.starts_with("docker/build-push-action@")
+        || uses.starts_with("depot/build-push-action@")
+        || uses.starts_with("useblacksmith/build-push-action@"))
+    {
+        return false
+    }
+    let load: Option<YamlValue> = step_with_value(d, step, "load")
+    match load {
+        .Some(.Bool(b)) => b,
+        .Some(.Str(s)) => ascii_lower(s.trim()) == "true",
+        _ => false
+    }
+}
+
+fn split_tags(s: str) -> Vec<str> {
+    let out = Vec.new()
+    let cur = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 44 || b == 13 || b == 10 {
+            let t = cur.trim()
+            if !t.is_empty() {
+                out.push(t.clone())
+            }
+            cur = "".clone()
+        } else {
+            cur.push(s[i..i + 1])
+        }
+        i += 1
+    }
+    let t = cur.trim()
+    if !t.is_empty() {
+        out.push(t.clone())
+    }
+    out
+}
+
+fn get_static_tags_or_skip(d: YamlDoc, step: WorkflowStep) -> Option<Vec<str>> {
+    let .Some(.Str(tags)) = step_with_value(d, step, "tags") else { return .None }
+    if tags.contains("$${{") {
+        return .None
+    }
+    .Some(split_tags(tags))
+}
+
+fn is_neutral_uses(uses: str) -> bool {
+    let u = ascii_lower(uses)
+    u.starts_with("actions/checkout@")
+        || u.starts_with("actions/cache@")
+        || u.starts_with("actions/cache/restore@")
+        || u.starts_with("actions/cache/save@")
+        || u.starts_with("actions/upload-artifact@")
+        || u.starts_with("actions/download-artifact@")
+        || u.starts_with("actions/setup-node@")
+        || u.starts_with("actions/setup-python@")
+        || u.starts_with("actions/setup-go@")
+        || u.starts_with("actions/setup-java@")
+        || u.starts_with("ruby/setup-ruby@")
+}
+
+fn words_join(words: Vec<str>, sep: str) -> str {
+    let out = ""
+    let first = true
+    for w in words {
+        if !first {
+            out.push(sep)
+        }
+        out.push(w)
+        first = false
+    }
+    out
+}
+
+fn invocation_consumes_image(words: Vec<str>, tags: Vec<str>) -> bool {
+    let tool = if words.len() > 0 { words[0] } else { "" }
+    let action = if words.len() > 1 { words[1] } else { "" }
+    if in_strs(["grep", "egrep", "fgrep", "test", "[", "[["], tool) {
+        return false
+    }
+    if tool == "docker" && in_strs(["run", "compose", "tag", "save", "push"], action) {
+        return true
+    }
+    if invocation_has_native_or_opaque_work(words)
+        || in_strs(["make", "just", "task", "zsh"], tool)
+    {
+        return true
+    }
+    let text = words_join(words, " ")
+    if text.contains("steps.")
+        && (text.contains(".outputs.imageid") || text.contains(".outputs.digest"))
+    {
+        return true
+    }
+    for word in words {
+        for tag in tags {
+            if word.contains(tag) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn image_used_after_step(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step_index: u64,
+    tags: Vec<str>,
+) -> bool {
+    let i = step_index + 1
+    while i < job.steps.len() {
+        let step = job.steps[i]
+        if step.uses is .Some(uses) {
+            if !is_neutral_uses(uses) {
+                return true
+            }
+            i += 1
+            continue
+        }
+        let run_text = step.run ?? ""
+        if run_text.is_empty() {
+            i += 1
+            continue
+        }
+        if !step_has_known_runner_shell(workflow, job, step) {
+            return true
+        }
+        if shell_invocations(run_text, false).len() == 0 && !all_lines_blank_or_comment(run_text) {
+            return true
+        }
+        for words in shell_non_display_invocations(run_text, false) {
+            if invocation_consumes_image(words, tags) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn all_lines_blank_or_comment(text: str) -> bool {
+    for line in text.split("\n") {
+        let t = line.trim()
+        if !t.is_empty() && !t.starts_with("#") {
+            return false
+        }
+    }
+    true
+}
+
+fn any_line_work(text: str) -> bool {
+    for line in text.split("\n") {
+        let t = line.trim()
+        if !t.is_empty() && !t.starts_with("#") {
+            return true
+        }
+    }
+    false
+}
+
+pub struct DockerLoadCommand {
+    pub tags: Option<Vec<str>>
+}
+
+/// `type=docker` loads into the daemon only when no `dest` tarball is set.
+fn output_loads_docker(value: str) -> bool {
+    // Split entries on newlines or ';'.
+    let entries = Vec.new()
+    let cur = ""
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 10 || b == 13 || b == 59 {
+            entries.push(cur.clone())
+            cur = "".clone()
+        } else {
+            cur.push(value[i..i + 1])
+        }
+        i += 1
+    }
+    entries.push(cur)
+
+    for entry in entries {
+        let parameters: Map<str, str> = Map.new()
+        for part in entry.split(",") {
+            let eq = if part.contains("=") { part.find("=") ?? 0 } else { part.len() }
+            if eq > 0 && eq < part.len() {
+                let _ = parameters.insert(part[..eq].trim().clone(), part[eq + 1..].trim().clone())
+            }
+        }
+        if (parameters.get("type") ?? "") == "docker" && !parameters.contains("dest") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn docker_load_command(text: str) -> Option<DockerLoadCommand> {
+    for words in shell_non_display_invocations(text, false) {
+        let tool = if words.len() > 0 { words[0] } else { "" }
+        let action = if words.len() > 1 { words[1] } else { "" }
+        let is_build = action == "build"
+        let is_buildx_build = action == "buildx" && words.len() > 2 && words[2] == "build"
+        if tool != "docker" || (!is_build && !is_buildx_build) {
+            continue
+        }
+        let skip: u64 = if is_build { 2 } else { 3 }
+        let args = words.slice(skip, words.len())
+        let loads = false
+        let tags: Vec<str> = Vec.new()
+        let tags_unresolved = false
+        let index: u64 = 0
+        while index < args.len() {
+            let arg = args[index]
+            if arg == "--load" {
+                loads = true
+            } else if arg == "--output" || arg == "-o" {
+                index += 1
+                let value = if index < args.len() { args[index] } else { "" }
+                if output_loads_docker(value) {
+                    loads = true
+                }
+            } else if arg.starts_with("--output=") {
+                if output_loads_docker(arg[9..]) {
+                    loads = true
+                }
+            } else if arg.starts_with("-o") && arg.len() > 2 {
+                let value = if arg.byte(2) == 61 { arg[3..] } else { arg[2..] }
+                if output_loads_docker(value) {
+                    loads = true
+                }
+            } else if arg == "--tag" || arg == "-t" {
+                index += 1
+                let value = if index < args.len() { args[index] } else { "" }
+                if value.contains("$") {
+                    tags_unresolved = true
+                } else if !value.is_empty() {
+                    tags.push(value.clone())
+                }
+            } else if arg.starts_with("--tag=") || (arg.starts_with("-t") && arg.len() > 2) {
+                let value = if arg.starts_with("--tag=") { arg[6..] } else { arg[2..] }
+                if value.contains("$") {
+                    tags_unresolved = true
+                } else if !value.is_empty() {
+                    tags.push(value.clone())
+                }
+            }
+            index += 1
+        }
+        if loads {
+            return Option<DockerLoadCommand>.Some(DockerLoadCommand {
+                tags: if tags_unresolved { .None } else { .Some(tags) }
+            })
+        }
+    }
+    .None
+}
+
+pub fn command_consumes_image(text: str, tags: Vec<str>) -> bool {
+    let invocations = shell_non_display_invocations(text, false)
+    if invocations.len() == 0 {
+        // Display-only commands never consume the image; text the parser
+        // cannot split at all is treated as opaque.
+        if shell_invocations(text, false).len() > 0 {
+            return false
+        }
+        return any_line_work(text)
+    }
+    for words in invocations {
+        let tool = if words.len() > 0 { words[0] } else { "" }
+        let action = if words.len() > 1 { words[1] } else { "" }
+        if in_strs(["grep", "egrep", "fgrep", "test", "[", "[["], tool) {
+            continue
+        }
+        if tool == "docker" && in_strs(["run", "compose", "tag", "save", "push"], action) {
+            return true
+        }
+        if invocation_has_native_or_opaque_work(words)
+            || in_strs(["make", "just", "task", "zsh"], tool)
+        {
+            return true
+        }
+        for word in words {
+            for tag in tags {
+                if word.contains(tag) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn tags_hint(tags: Option<Vec<str>>) -> str {
+    match tags {
+        .Some(ts) => if ts.len() > 0 { "tags: ${join_strs(ts, ", ")}" } else { "no tags set" },
+        .None => "tags unresolved"
+    }
+}
+
+pub fn check_docker_build_load_true_unnecessary(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let index: u64 = 0
+        while index < job.steps.len() {
+            let step = job.steps[index]
+            if step_is_statically_disabled(workflow.doc, step) || !step_has_load_true(workflow.doc, step) {
+                index += 1
+                continue
+            }
+            let .Some(tags) = get_static_tags_or_skip(workflow.doc, step) else {
+                index += 1
+                continue
+            }
+            if !should_flag_unused_loaded_image(DockerLoadDecisionInput {
+                loads_image: true,
+                resolved_tags: true,
+                used_later: image_used_after_step(workflow, job, index, clone_tags(tags)),
+            }) {
+                index += 1
+                continue
+            }
+            let hint = tags_hint(.Some(tags))
+            let uses = match step.uses {
+                .Some(u) => ascii_lower(u),
+                .None => "".clone()
+            }
+            let action = if uses.starts_with("depot/") {
+                "depot/build-push-action"
+            } else if uses.starts_with("useblacksmith/") {
+                "useblacksmith/build-push-action"
+            } else {
+                "docker/build-push-action"
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" sets load: true on $action ($hint) but the image is not used by any subsequent step.",
+                "`load: true` serializes the built image into the Docker daemon, adding overhead. If no later step runs the image via `docker run`, `docker compose`, `docker tag`, or `docker save`, the load step is unnecessary.",
+                "Remove `load: true` from the $action step unless a subsequent step in the same job needs the image in the local Docker daemon.",
+                "Compare Docker build wall-clock time before and after removing `load: true`. The savings grow with image size.",
+                "Review job \"${job.id}\" in ${workflow.relative_path} and remove `load: true` from the $action step since the loaded image is not used afterward.",
+                50,
+            )
+            let node = step.with_node ?? step.uses_node ?? step.node
+            findings.push(build_diagnostic(
+                workflow,
+                docker_build_load_true_unnecessary_meta(),
+                .Some(node),
+                .Legacy(details),
+            ))
+            break
+        }
+    }
+    findings
+}
+
+fn clone_tags(v: Vec<str>) -> Vec<str> {
+    let out = Vec.new()
+    for s in v {
+        out.push(s.clone())
+    }
+    out
+}

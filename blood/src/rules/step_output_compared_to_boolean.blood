@@ -1,0 +1,173 @@
+namespace actions_performance_lint
+
+// Port of src/rules/step-output-compared-to-boolean.ts.
+
+pub fn step_output_compared_to_boolean_meta() -> RuleMeta {
+    RuleMeta.new(
+        "step-output-compared-to-boolean",
+        .Warning,
+        .High,
+        "docs/rules/step-output-compared-to-boolean.md",
+    )
+}
+
+pub struct StepOutputComparison {
+    pub reference: str
+    pub output_name: str
+    pub literal: str
+}
+
+fn output_name_byte(b: u8, first: bool) -> bool {
+    if first {
+        (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+    } else {
+        is_word_byte(b)
+    }
+}
+
+/// Every `<steps|needs>.<id>.outputs.<name> (==|!=) <true|false>`.
+fn step_output_comparisons(text: str) -> Vec<StepOutputComparison> {
+    let out = Vec.new()
+    let from: u64 = 0
+    let going = true
+    while going && from < text.len() {
+        let .Some(at) = find_ci(text, ".outputs.", from) else {
+            going = false
+            continue
+        }
+        let name_start = at + 9
+        match cache_hit_ref_start(text, at) {
+            .Some(ref_start) => {
+                let i = name_start
+                if i < text.len() && output_name_byte(text.byte(i), true) {
+                    i += 1
+                    while i < text.len() && output_name_byte(text.byte(i), false) {
+                        i += 1
+                    }
+                    let name_end = i
+                    let mut_i = name_end
+                    while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
+                        mut_i += 1
+                    }
+                    let has_op = starts_at(text, mut_i, "==") || starts_at(text, mut_i, "!=")
+                    if has_op {
+                        mut_i += 2
+                        while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
+                            mut_i += 1
+                        }
+                        let literal: Option<str> = if starts_with_ci(text[mut_i..], "true")
+                            && word_boundary_after(text, mut_i + 4)
+                        {
+                            .Some("true".clone())
+                        } else if starts_with_ci(text[mut_i..], "false")
+                            && word_boundary_after(text, mut_i + 5)
+                        {
+                            .Some("false".clone())
+                        } else {
+                            .None
+                        };
+                        match literal {
+                            .Some(lit) => {
+                                out.push(StepOutputComparison {
+                                    reference: text[ref_start..name_end].trim().clone(),
+                                    output_name: text[name_start..name_end].clone(),
+                                    literal: lit.clone(),
+                                })
+                                from = mut_i + lit.len()
+                            }
+                            .None => from = at + 1
+                        }
+                    } else {
+                        from = at + 1
+                    }
+                } else {
+                    from = at + 1
+                }
+            }
+            .None => from = at + 1
+        }
+    }
+    out
+}
+
+fn word_boundary_after(text: str, i: u64) -> bool {
+    i >= text.len() || !is_word_byte(text.byte(i))
+}
+
+pub fn check_step_output_compared_to_boolean(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+
+        let matches: Vec<CacheHitMatch> = Vec.new()
+        let sites: Vec<ConditionSite> = Vec.new()
+        if job_condition_site(workflow, job) is .Some(job_site) {
+            sites.push(job_site)
+        }
+        for site in condition_sites(job) {
+            sites.push(ConditionSite {
+                text: site.text.clone(),
+                node: site.node,
+                scope: site.scope,
+                label: site.label.clone(),
+            })
+        }
+        for site in sites {
+            for cmp in step_output_comparisons(site.text) {
+                let literal = classify_comparison_literal(cmp.literal)
+                // `cache-hit == false` belongs to the dedicated cache-hit
+                // rule; its unquoted `true` is a string/Boolean type error
+                // like any output.
+                if ascii_lower(cmp.output_name) == "cache-hit" && literal == .BooleanFalse {
+                    continue
+                }
+                if !step_output_boolean_comparison_is_broken(literal) {
+                    continue
+                }
+                matches.push(CacheHitMatch { reference: cmp.reference.clone(), node: site.node })
+            }
+        }
+
+        if matches.len() == 0 {
+            continue
+        }
+
+        let references = Set.new()
+        for m in matches {
+            let _ = references.insert(m.reference.clone())
+        }
+        let references_text = ""
+        let first = true
+        references.for_each { r =>
+            if !first {
+                references_text.push(", ")
+            }
+            references_text.push("`")
+            references_text.push(r)
+            references_text.push("`")
+            first = false
+        }
+        let first_node: Option<yaml.NodeId> = if matches.len() > 0 { matches[0].node } else { .None }
+        let node: Option<yaml.NodeId> = match first_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" compares $references_text to an unquoted boolean, but step and job outputs are strings.",
+            "GitHub Actions step outputs are always strings. Comparing a string output with an unquoted `true` or `false` compares a string with a Boolean, so the condition usually evaluates false regardless of the output value.",
+            "Compare with the quoted string (`== 'true'`) or parse the output explicitly with `fromJSON(...)` when it contains JSON.",
+            "Check that the guarded step runs exactly when the producing step writes the expected output, and compare the before/after job duration.",
+            "Review ${workflow.relative_path} job \"${job.id}\" conditions. Quote the compared output value or use fromJSON, and keep the producing step's output format unchanged.",
+            50,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            step_output_compared_to_boolean_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

@@ -1,0 +1,74 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of avrea-workflow-run-unmatched in the TS suite.
+
+fn awr_main(names: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "/repo/.avrea/workflows/main.yml",
+        "/repo",
+        "on:\n  workflow_run:\n    workflows: $names\n    types: [completed]\njobs: {}\n",
+    )?
+}
+
+fn awr_candidate(full_path: str, name: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(full_path, "/repo", "name: $name\non: push\njobs: {}\n")?
+}
+
+test "avrea-workflow-run matches a candidate by workflow name" {
+    let main = awr_main("[Build]")?
+    let candidate = awr_candidate("/repo/.avrea/workflows/build.yml", "Build")?
+    let ctx = RuleContext.new()
+    ctx.all_workflows.push(candidate)
+    assert check_avrea_workflow_run_unmatched(main, ctx).len() == 0
+}
+
+test "avrea-workflow-run flags a GitHub Actions-only upstream workflow" {
+    let main = awr_main("[Build]")?
+    let candidate = awr_candidate("/repo/.github/workflows/build.yml", "Build")?
+    let ctx = RuleContext.new()
+    ctx.all_workflows.push(candidate)
+    let findings = check_avrea_workflow_run_unmatched(main, ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avrea-workflow-run-unmatched"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 86
+    assert findings[0].message.contains("`Build`")
+}
+
+test "avrea-workflow-run matches a candidate by path basename" {
+    let main = awr_main("[build.yml]")?
+    let candidate = awr_candidate("/repo/.avrea/workflows/build.yml", "Other")?
+    let ctx = RuleContext.new()
+    ctx.all_workflows.push(candidate)
+    assert check_avrea_workflow_run_unmatched(main, ctx).len() == 0
+}
+
+test "avrea-workflow-run skips dynamic names and missing candidates" {
+    let dynamic = awr_main("[\"$${{ github.event.workflow_run.name }}\"]")?
+    let candidate = awr_candidate("/repo/.avrea/workflows/build.yml", "Build")?
+    let ctx = RuleContext.new()
+    ctx.all_workflows.push(candidate)
+    assert check_avrea_workflow_run_unmatched(dynamic, ctx).len() == 0
+
+    let main = awr_main("[Build]")?
+    assert check_avrea_workflow_run_unmatched(main, RuleContext.new()).len() == 0
+}
+
+test "avrea-workflow-run needs a workflow_run trigger and Avrea CI" {
+    let push_only = parse_workflow("/repo/.avrea/workflows/main.yml", "/repo", "on: push\njobs: {}\n")?
+    let candidate = awr_candidate("/repo/.avrea/workflows/build.yml", "Build")?
+    let ctx = RuleContext.new()
+    ctx.all_workflows.push(candidate)
+    assert check_avrea_workflow_run_unmatched(push_only, ctx).len() == 0
+
+    let github = parse_workflow(
+        "/repo/.github/workflows/main.yml",
+        "/repo",
+        "on:\n  workflow_run:\n    workflows: [Build]\njobs: {}\n",
+    )?
+    let candidate2 = awr_candidate("/repo/.avrea/workflows/build.yml", "Build")?
+    let ctx2 = RuleContext.new()
+    ctx2.all_workflows.push(candidate2)
+    assert check_avrea_workflow_run_unmatched(github, ctx2).len() == 0
+}

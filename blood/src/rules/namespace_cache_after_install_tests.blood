@@ -1,0 +1,43 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of namespace-cache-after-install in the TS suite.
+
+fn nci_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n$steps",
+    )?
+}
+
+test "namespace-cache-after-install flags a cache after the matching install" {
+    let w = nci_wf(
+        "      - run: pnpm install\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: pnpm\n",
+    )?
+    let findings = check_namespace_cache_after_install(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "namespace-cache-after-install"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 49
+    assert findings[0].message.contains("pnpm")
+}
+
+test "namespace-cache-after-install accepts a cache before install" {
+    let w = nci_wf(
+        "      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: pnpm\n      - run: pnpm install\n",
+    )?
+    assert check_namespace_cache_after_install(w).len() == 0
+}
+
+test "namespace-cache-after-install ignores unrelated or already-cached families" {
+    let unrelated = nci_wf(
+        "      - run: npm install\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: pnpm\n",
+    )?
+    assert check_namespace_cache_after_install(unrelated).len() == 0
+
+    let already = nci_wf(
+        "      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: pnpm\n      - run: pnpm install\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: pnpm\n",
+    )?
+    assert check_namespace_cache_after_install(already).len() == 0
+}

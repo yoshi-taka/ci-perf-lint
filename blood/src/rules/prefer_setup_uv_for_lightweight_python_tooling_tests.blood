@@ -1,0 +1,43 @@
+namespace actions_performance_lint
+
+// Mirrors the lightweight-python-tooling fixture case in
+// test/analyze-repository-tooling-migrations.test.ts.
+
+fn psu_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+test "prefer-setup-uv flags lightweight python tooling but skips uv, release and test jobs" {
+    let w = psu_workflow(
+        "on: pull_request\njobs:\n  lint_python:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - uses: actions/setup-python@v5\n        with:\n          python-version: \"3.12\"\n      - run: pip install ruff\n      - run: ruff check .\n  lint_uv:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - uses: astral-sh/setup-uv@v6\n      - run: uvx ruff check .\n  release_python:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-python@v5\n      - run: pip install build\n      - run: python -m build\n  test_python:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-python@v5\n      - run: pip install pytest\n      - run: pytest\n",
+    )?
+    let findings = check_prefer_setup_uv_for_lightweight_python_tooling(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-setup-uv-for-lightweight-python-tooling"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 51
+    assert findings[0].message.contains("Job \"lint_python\"")
+    assert findings[0].message.contains("pip-based")
+}
+
+test "prefer-setup-uv reports python-based paths without an install command" {
+    let w = psu_workflow(
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-python@v5\n      - run: ruff check .\n",
+    )?
+    let findings = check_prefer_setup_uv_for_lightweight_python_tooling(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("python-based")
+}
+
+test "prefer-setup-uv is quiet without setup-python or with uv installs" {
+    let no_setup = psu_workflow(
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ruff check .\n",
+    )?
+    assert check_prefer_setup_uv_for_lightweight_python_tooling(no_setup).len() == 0
+
+    let uv_install = psu_workflow(
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-python@v5\n      - run: uv sync\n      - run: ruff check .\n",
+    )?
+    assert check_prefer_setup_uv_for_lightweight_python_tooling(uv_install).len() == 0
+}

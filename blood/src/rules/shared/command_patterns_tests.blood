@@ -1,0 +1,40 @@
+namespace actions_performance_lint
+
+test "heredoc detection needs adjacent input redirects" {
+    assert has_shell_input_document("cat <<EOF\nhi\nEOF")
+    assert has_shell_input_document("cmd <<(other)")
+    assert !has_shell_input_document("cat < file")
+    assert !has_shell_input_document("echo \"<<\"")
+    assert !has_shell_input_document("# <<\necho hi")
+    assert !has_shell_input_document("echo '<' '<'")
+}
+
+test "line continuations join before tokenizing" {
+    let tokens = shell_tokens("a \\\nb")
+    assert tokens.len() == 2
+    assert tokens[0].text == "a" && tokens[1].text == "b"
+}
+
+test "shell commands split on separators and keep quotes stripped" {
+    let cmds = shell_commands("npm ci\nnpm test")
+    assert cmds.len() == 2
+    assert cmds[0] == ["npm", "ci"]
+    assert cmds[1] == ["npm", "test"]
+
+    let quoted = shell_commands("echo 'hi there' \"x y\"")
+    assert quoted.len() == 1
+    assert quoted[0] == ["echo", "hi there", "x y"]
+
+    let chained = shell_commands("a && b")
+    assert chained.len() == 3
+    assert chained[0] == ["a"]
+    assert chained[1].len() == 0
+    assert chained[2] == ["b"]
+}
+
+test "comments are skipped until the next line" {
+    let cmds = shell_commands("a # not a command\nb")
+    assert cmds.len() == 2
+    assert cmds[0] == ["a"]
+    assert cmds[1] == ["b"]
+}

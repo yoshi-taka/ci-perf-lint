@@ -1,0 +1,201 @@
+namespace actions_performance_lint
+
+// Port of src/rules/namespace-build-gha-cache-export.ts.
+
+pub fn namespace_build_gha_cache_export_meta() -> RuleMeta {
+    RuleMeta.new(
+        "namespace-build-gha-cache-export",
+        .Warning,
+        .High,
+        "docs/rules/namespace-build-gha-cache-export.md",
+    )
+}
+
+/// The backend token must be literal; other parameters such as a dynamic
+/// scope are irrelevant.
+fn nbgh_has_gha_backend(value: str) -> bool {
+    let part = ""
+    let i: u64 = 0
+    while i <= value.len() {
+        if i == value.len() || value.byte(i) == 44 || value.byte(i) == 10 || value.byte(i) == 13 {
+            if ascii_lower(part.trim()) == "type=gha" {
+                return true
+            }
+            part = ""
+        } else {
+            part.push(value[i..i + 1])
+        }
+        i += 1
+    }
+    false
+}
+
+fn nbgh_uses_namespace_build_action(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            starts_with_ci(uses, "docker/build-push-action@")
+                || starts_with_ci(uses, "docker/bake-action@")
+        }
+        .None => false
+    }
+}
+
+fn nbgh_action_gha_values(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
+    let out = Vec.new()
+    if !nbgh_uses_namespace_build_action(step) {
+        return out
+    }
+    for name in "cache-from cache-to".split(" ") {
+        match step.with_value(workflow) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    if pair.key == name {
+                        match pair.value {
+                            .Str(s) => {
+                                if nbgh_has_gha_backend(s) {
+                                    out.push(s.clone())
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn nbgh_command_gha_values(step: WorkflowStep) -> Vec<str> {
+    let out = Vec.new()
+    for words in shell_invocations(step.run ?? "", true) {
+        if words.len() == 0 {
+            continue
+        }
+        let tool = words[0]
+        let action = if words.len() > 1 { words[1] } else { "" }
+        let subcommand = if words.len() > 2 { words[2] } else { "" }
+        if tool != "docker" {
+            continue
+        }
+        let args = if action == "build" {
+            words.slice(2, words.len())
+        } else if action == "buildx" && subcommand == "build" {
+            words.slice(3, words.len())
+        } else {
+            Vec.new()
+        }
+        if args.len() == 0 {
+            continue
+        }
+        for name in "--cache-from --cache-to".split(" ") {
+            for value in docker_build_option_values(args, name) {
+                if nbgh_has_gha_backend(value) {
+                    out.push(value.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+fn nbgh_selects_default_builder(step: WorkflowStep) -> bool {
+    for invocation in shell_invocations(step.run ?? "", true) {
+        if invocation.len() >= 4
+            && invocation[0] == "docker"
+            && invocation[1] == "buildx"
+            && invocation[2] == "use"
+            && invocation[3] == "default"
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn nbgh_step_label(step: WorkflowStep, index: u64) -> str {
+    match step.name {
+        .Some(name) => name.clone(),
+        .None => match step.uses {
+            .Some(uses) => uses.clone(),
+            .None => {
+                if step.run is .Some(_) {
+                    "step ${index + 1}"
+                } else {
+                    "step".clone()
+                }
+            }
+        }
+    }
+}
+
+pub fn check_namespace_build_gha_cache_export(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || !job_runs_on_namespace_runner(workflow.doc, job) {
+            continue
+        }
+        if job_opts_out_of_namespace_remote_builders(workflow.doc, job) {
+            continue
+        }
+        let has_default_builder = false
+        for step in job.steps {
+            if nbgh_selects_default_builder(step) {
+                has_default_builder = true
+            }
+        }
+        if has_default_builder {
+            continue
+        }
+
+        let offenders = Vec.new()
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            if nbgh_action_gha_values(workflow, step).len() > 0
+                || nbgh_command_gha_values(step).len() > 0
+            {
+                offenders.push(i)
+            }
+            i += 1
+        }
+        if offenders.len() == 0 {
+            continue
+        }
+
+        let first = job.steps[offenders[0]]
+        let steps = ""
+        for index in offenders {
+            if !steps.is_empty() {
+                steps.push(", ")
+            }
+            steps.push(nbgh_step_label(job.steps[index], index))
+        }
+        let node: Option<yaml.NodeId> = match first.with_node {
+            .Some(n) => .Some(n),
+            .None => match first.uses_node {
+                .Some(n) => .Some(n),
+                .None => match first.run_node {
+                    .Some(n) => .Some(n),
+                    .None => .Some(first.node)
+                }
+            }
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" exports the GitHub Actions Docker cache from a Namespace build ($steps).",
+            "Namespace Remote Builders persist layer cache automatically. A type=gha export adds cache preparation and remote transfer on every build, and PR-scoped GHA cache entries can evict branch entries that push builds restore. Registry exports may still be intentional for consumers outside Namespace.",
+            "Remove literal type=gha cache-from and cache-to entries from Docker builds on Namespace runners. Keep conditional writes, registry caches and any cache consumed outside Namespace.",
+            "Rebuild after warm runs and compare build time, cache-hit output and export duration. Confirm image publication, required checks and any external cache consumers are unchanged.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and remove only the literal type=gha cache entries from the Namespace build steps. Preserve push settings, tags, platforms, conditional cache writes, registry caches and any cache consumed outside Namespace.",
+            66,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            namespace_build_gha_cache_export_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

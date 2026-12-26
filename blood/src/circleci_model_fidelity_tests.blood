@@ -1,0 +1,72 @@
+namespace actions_performance_lint
+
+test "CircleCI job groups expand aliases parameters and duplicate findings" {
+    let source = "version: 2.1\njobs:\n  checks:\n    parameters:\n      version:\n        type: string\n    docker:\n      - image: cimg/openjdk:21.0\n    steps:\n      - checkout\n      - run: ./gradlew test\njob-groups:\n  checks-group:\n    jobs:\n      - checks:\n          name: a\n          version: \"21\"\n      - checks:\n          name: b\n          version: \"21\"\nworkflows:\n  ci:\n    jobs:\n      - checks-group:\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert doc.invocations.len() == 2
+    assert doc.invocations[0].job_name == "checks"
+    assert doc.invocations[0].alias == "checks-group/a"
+    assert doc.invocations[0].group_name == "checks-group"
+    assert doc.invocations[0].parameters.lookup("version") == .Some("21".clone())
+    assert doc.invocations[1].alias == "checks-group/b"
+    assert doc.invocations[0].effective_steps.len() == 2
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_duplicate_test_across_jobs(docs)
+    assert findings.len() == 1
+    assert findings[0].message.contains("checks-group/a")
+    assert findings[0].message.contains("checks-group/b")
+    assert findings[0].location.line == 15
+    assert findings[0].location.column == 9
+}
+
+test "CircleCI pre and post steps participate in effective invocation steps" {
+    let source = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - checkout\n      - run: npm ci\nworkflows:\n  ci:\n    jobs:\n      - test:\n          name: cached\n          pre-steps:\n            - restore_cache:\n                keys:\n                  - v1-npm-{{ checksum \"package.json\" }}\n          post-steps:\n            - save_cache:\n                key: v1-npm-{{ checksum \"package.json\" }}\n                paths:\n                  - ./node_modules\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert doc.invocations.len() == 1
+    assert doc.invocations[0].effective_steps.len() == 4
+    assert doc.invocations[0].effective_steps[0].step_type == "restore_cache"
+    assert doc.invocations[0].effective_steps[3].step_type == "save_cache"
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_node_modules_cache_with_npm_ci(docs)
+    assert findings.len() == 1
+    assert findings[0].location.line == 17
+    assert findings[0].location.column == 19
+    assert findings[0].message.contains("\"cached\" restore")
+}
+
+test "CircleCI override-with hides job body and merge keys supply defaults" {
+    let override_src = "version: 2.1\njobs:\n  test:\n    parallelism: 4\n    docker:\n      - image: cimg/openjdk:21.0\n    steps:\n      - run: ./gradlew clean test\nworkflows:\n  ci:\n    jobs:\n      - test:\n          override-with: std/test\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", override_src)?
+    assert doc.invocations.len() == 1
+    assert doc.invocations[0].override_with == "std/test"
+    assert doc.invocations[0].effective_steps.len() == 0
+    let docs = Vec.new()
+    docs.push(doc)
+    assert collect_circleci_parallelism_without_test_splitting(docs).len() == 0
+
+    let merge_src = "version: 2.1\ndefaults: &defaults\n  docker:\n    - image: circleci/node:14.17.5\njobs:\n  test:\n    <<: *defaults\n    steps:\n      - run: npm test\n"
+    let merged = parse_circleci("/repo/.circleci/config.yml", "/repo", merge_src)?
+    assert merged.jobs.len() == 1
+    assert merged.jobs[0].docker_images.len() == 1
+    assert merged.jobs[0].docker_images[0].image == "circleci/node:14.17.5"
+    let md = Vec.new()
+    md.push(merged)
+    assert collect_circleci_legacy_convenience_image(md).len() == 1
+}
+
+test "CircleCI when and unless conditions expand or mark conditional steps" {
+    let false_src = "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/node:22.0}]\n    steps:\n      - when:\n          condition: false\n          steps:\n            - run: docker build -t app .\n      - run: echo noop\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let false_doc = parse_circleci("/repo/.circleci/config.yml", "/repo", false_src)?
+    assert false_doc.jobs[0].steps.len() == 1
+    assert false_doc.jobs[0].steps[0].command == "echo noop"
+
+    let cache_src = "version: 2.1\njobs:\n  test:\n    parameters:\n      cache:\n        type: boolean\n        default: true\n    docker: [{image: cimg/node:20.20}]\n    steps:\n      - checkout\n      - when:\n          condition: << parameters.cache >>\n          steps:\n            - restore_cache:\n                keys: [v1-npm]\n            - run: npm ci\n            - save_cache:\n                key: v1-npm\n                paths: [./node_modules]\nworkflows:\n  ci:\n    jobs: [test]\n"
+    let cache_doc = parse_circleci("/repo/.circleci/config.yml", "/repo", cache_src)?
+    let docs = Vec.new()
+    docs.push(cache_doc)
+    let findings = collect_circleci_node_modules_cache_with_npm_ci(docs)
+    assert findings.len() == 1
+    assert findings[0].confidence == .Low
+}

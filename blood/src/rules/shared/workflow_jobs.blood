@@ -1,0 +1,267 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-jobs.ts, grown as dependencies land.
+// Fact-dependent helpers (isHeavyJob, runs-on spec, agentic/release facts)
+// wait for the workflow-analysis port.
+
+pub fn workflow_job_count(workflow: WorkflowDocument) -> u64 {
+    workflow.jobs.len()
+}
+
+pub fn job_has_matrix(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let .Some(strategy) = job.raw(workflow).get("strategy") else { return false }
+    match strategy.get("matrix") {
+        .Some(v) => match v {
+            .Map(_) => true,
+            .Seq(_) => true,
+            _ => false
+        },
+        .None => false
+    }
+}
+
+pub fn job_has_timeout(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.raw(workflow).get("timeout-minutes") {
+        .Some(v) => match v {
+            .Int(_) => true,
+            .Float(_) => true,
+            .Str(s) => !s.trim().is_empty(),
+            _ => false
+        },
+        .None => false
+    }
+}
+
+pub fn job_is_statically_disabled(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.disabled_cache {
+        .Some(cached) => return cached,
+        .None => {}
+    }
+    match job.raw(workflow).get("if") {
+        .Some(.Bool(b)) => !b,
+        .Some(.Str(s)) => s.trim() == "false",
+        _ => false
+    }
+}
+
+pub fn step_is_statically_disabled(d: YamlDoc, step: WorkflowStep) -> bool {
+    match step.disabled_cache {
+        .Some(cached) => return cached,
+        .None => {}
+    }
+    let scalar_if_false = match step.if_node {
+        .Some(id) => d.value(id) is .Bool(false),
+        .None => false
+    }
+    step_condition_is_statically_disabled(scalar_if_false, step.if_cond)
+}
+
+pub fn workflow_has_concurrency(workflow: WorkflowDocument) -> bool {
+    workflow_fact_has_concurrency(workflow)
+}
+
+pub fn workflow_looks_meta_check_like(workflow: WorkflowDocument) -> bool {
+    workflow_fact_looks_meta_check_like(workflow)
+}
+
+pub fn workflow_looks_agentic_like(workflow: WorkflowDocument) -> bool {
+    workflow_fact_looks_agentic_like(workflow)
+}
+
+pub fn workflow_or_job_looks_agentic_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    job_fact_looks_agentic_like(workflow, job)
+        || workflow_fact_looks_agentic_like(workflow)
+}
+
+/// A job whose superseded runs are safe to cancel: a known lightweight check,
+/// an agentic check, or a heavy job with direct build/test evidence that is
+/// not release/mutation like. Unknown or mixed jobs are not safe validation.
+pub fn job_is_safe_validation_job(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if job_is_known_lightweight_check_only(workflow.doc, job, workflow) {
+        return true
+    }
+    if job_fact_looks_release_like(workflow, job) {
+        return false
+    }
+    job_fact_looks_agentic_like(workflow, job)
+        || workflow_or_job_looks_agentic_like(workflow, job)
+        || (job_fact_is_heavy_job(workflow, job)
+            && job_fact_has_direct_heavy_signals(workflow, job))
+}
+
+pub fn job_runs_on_hosted_windows(d: YamlDoc, job: WorkflowJob) -> bool {
+    get_runs_on_spec(d, job).is_windows
+}
+
+pub fn job_runs_on_hosted_macos(d: YamlDoc, job: WorkflowJob) -> bool {
+    get_runs_on_spec(d, job).is_macos
+}
+
+pub fn job_runs_on_hosted_ubuntu(d: YamlDoc, job: WorkflowJob) -> bool {
+    get_runs_on_spec(d, job).is_ubuntu
+}
+
+pub fn job_uses_container(d: YamlDoc, job: WorkflowJob) -> bool {
+    get_runs_on_spec(d, job).uses_container
+}
+
+pub fn job_runs_on_standard_hosted_runner(d: YamlDoc, job: WorkflowJob) -> bool {
+    get_runs_on_spec(d, job).is_standard_hosted
+}
+
+pub fn job_has_history_dependent_command(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    job_fact_has_history_dependent_command(workflow, job)
+}
+
+pub fn job_has_opaque_repo_script_execution(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    job_fact_has_opaque_repo_script_execution(workflow, job)
+}
+
+/// ossf/scorecard-action with publish_results enabled needs repository data.
+pub fn job_publishes_scorecard_results(d: YamlDoc, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        let uses = ""
+        match step.uses {
+            .Some(u) => uses = ascii_lower(u),
+            .None => {}
+        }
+        if !uses.starts_with("ossf/scorecard-action@") {
+            continue
+        }
+        if step.with_node is .Some(id) {
+            match d.get(id, "publish_results") {
+                .Some(value_node) => match d.value(value_node) {
+                    .Bool(true) => return true,
+                    .Str(s) => {
+                        if s == "true" {
+                            return true
+                        }
+                    }
+                    _ => {}
+                },
+                .None => {}
+            }
+        }
+    }
+    false
+}
+
+// Change-selection producer detection (port of the tail of workflow-jobs.ts).
+
+fn wj_job_outputs_present(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.field_value(workflow, "outputs") {
+        .Some(.Map(pairs)) => pairs.len() > 0,
+        _ => job.uses_reusable_workflow
+    }
+}
+
+fn wj_append_value_text(mut out: str, value: YamlValue) {
+    match value {
+        .Str(s) => out.push(s.clone()),
+        .Bool(b) => out.push(if b { "true".clone() } else { "false".clone() }),
+        .Int(i) => out.push("$i"),
+        .Float(f) => out.push("$f"),
+        .Seq(items) => {
+            for it in items {
+                wj_append_value_text(mut out, it)
+                out.push(" ")
+            }
+        }
+        .Map(pairs) => {
+            for p in pairs {
+                out.push(p.key.clone())
+                out.push(":")
+                wj_append_value_text(mut out, p.value)
+                out.push(" ")
+            }
+        }
+        .Null => {}
+    }
+}
+
+fn wj_job_condition_text(workflow: WorkflowDocument, job: WorkflowJob) -> str {
+    let out = ""
+    match job.field_value(workflow, "if") {
+        .Some(.Str(s)) => out.push(s.clone()),
+        _ => {}
+    }
+    if job.uses_reusable_workflow {
+        match job.field_value(workflow, "with") {
+            .Some(v) => wj_append_value_text(mut out, v),
+            .None => {}
+        }
+    }
+    for step in job.steps {
+        match step.if_cond {
+            .Some(s) => {
+                out.push(s.clone())
+                out.push(" ")
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+fn wj_references_producer_as_gate(text: str, producer_id: str) -> bool {
+    let pattern = "needs.$producer_id.outputs."
+    if !text.contains(pattern) {
+        return false
+    }
+    if text.contains("==") || text.contains("!=") || text.contains("&&") || text.contains("||")
+        || text.contains("contains(") || text.contains("startsWith(") || text.contains("endsWith(")
+        || text.contains(">") || text.contains("<")
+    {
+        return true
+    }
+    false
+}
+
+pub fn workflow_change_selection_producer_ids(workflow: WorkflowDocument) -> Set<str> {
+    let qualifying = Set.new()
+    for producer in workflow.jobs {
+        if !wj_job_outputs_present(workflow, producer) {
+            continue
+        }
+        let consumers: u64 = 0
+        for job in workflow.jobs {
+            if job.id == producer.id {
+                continue
+            }
+            let text = wj_job_condition_text(workflow, job)
+            if wj_references_producer_as_gate(text, producer.id) {
+                consumers += 1
+            }
+        }
+        if consumers >= 3 && consumers * 5 >= workflow.jobs.len() * 2 {
+            let _ = qualifying.insert(producer.id.clone())
+        }
+    }
+    qualifying
+}
+
+pub fn job_binds_diff_base_variable(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let needles = "github.base_ref|github.event.pull_request.base.sha|github.event.merge_group.base_sha|GITHUB_BASE_REF|GUARD_DIFF_BASE|BASE_SHA|BASE_REF|MERGE_BASE|DIFF_BASE|BASE_BRANCH"
+        .split("|")
+    for step in job.steps {
+        let env_value = step.field_value(workflow, "env") ?? .Null
+        match env_value {
+            .Map(pairs) => {
+                for pair in pairs {
+                    match pair.value {
+                        .Str(value) => {
+                            for needle in needles {
+                                if value.contains(needle) {
+                                    return true
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}

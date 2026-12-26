@@ -1,0 +1,46 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/depot-docker.ts.
+
+/// Mirrors the fallback rule in repository-diagnostics/docker-persistent-cache-targets.ts:
+/// only a literal false/absent value routes the action to Depot's persistent builder.
+/// Expressions and unknown values are not assumed to be Depot builds.
+pub fn depot_uses_persistent_builder(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == "buildx-fallback" {
+                    return match pair.value {
+                        .Bool(b) => !b,
+                        .Str(s) => s == "false",
+                        _ => false
+                    }
+                }
+            }
+            true
+        }
+        _ => true
+    }
+}
+
+/// Literal depot build/bake arguments only; echoed or printed text is not a command.
+pub fn depot_command_arguments(text: str) -> Vec<Vec<str>> {
+    let out = Vec.new()
+    for invocation in shell_invocations(text, true) {
+        if invocation.len() < 2 || invocation[0] != "depot" {
+            continue
+        }
+        let action = invocation[1]
+        if action != "build" && action != "bake" {
+            continue
+        }
+        let args = Vec.new()
+        if invocation.len() > 2 {
+            for word in invocation.slice(2, invocation.len()) {
+                args.push(word.clone())
+            }
+        }
+        out.push(args)
+    }
+    out
+}

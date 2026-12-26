@@ -1,0 +1,218 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-zstd-compression-for-pushed-docker-images.ts.
+
+pub fn prefer_zstd_compression_for_pushed_docker_images_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-zstd-compression-for-pushed-docker-images",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-zstd-compression-for-pushed-docker-images.md",
+    )
+}
+
+fn zstd_with_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_node {
+        .Some(id) => match d.get(id, key) {
+            .Some(v) => .Some(d.value(v)),
+            .None => .None
+        },
+        .None => .None
+    }
+}
+
+fn zstd_with_string(d: YamlDoc, step: WorkflowStep, key: str) -> str {
+    match zstd_with_value(d, step, key) {
+        .Some(.Str(s)) => s.clone(),
+        _ => "".clone()
+    }
+}
+
+fn zstd_step_anchor(step: WorkflowStep) -> yaml.NodeId {
+    match step.run_node {
+        .Some(n) => n,
+        .None => match step.uses_node {
+            .Some(n) => n,
+            .None => step.node
+        }
+    }
+}
+
+fn zstd_step_uses_build_push_action(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            let u = ascii_lower(uses)
+            u.starts_with("docker/build-push-action@") || u.starts_with("depot/build-push-action@")
+        }
+        .None => false
+    }
+}
+
+fn zstd_action_step_pushes_image(d: YamlDoc, step: WorkflowStep) -> bool {
+    match zstd_with_value(d, step, "push") {
+        .Some(.Bool(true)) => return true,
+        _ => {}
+    }
+    if ascii_lower(zstd_with_string(d, step, "push").trim()) == "true" {
+        return true
+    }
+    zstd_with_string(d, step, "outputs").contains("type=registry")
+}
+
+fn zstd_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn zstd_find_ci(text: str, needle: str, from: u64) -> Option<u64> {
+    let start = from
+    while start + needle.len() <= text.len() {
+        let matched = true
+        let i: u64 = 0
+        while i < needle.len() {
+            if ascii_lower(text[start + i..start + i + 1]) != ascii_lower(needle[i..i + 1]) {
+                matched = false
+            }
+            i += 1
+        }
+        if matched {
+            return .Some(start)
+        }
+        start += 1
+    }
+    .None
+}
+
+fn zstd_has_word_ci(text: str, needle: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = zstd_find_ci(text, needle, from) ?? text.len()
+        if idx >= text.len() {
+            break
+        }
+        let before_ok = idx == 0 || !zstd_is_word_byte(text.byte(idx - 1))
+        let end = idx + needle.len()
+        let after_ok = end >= text.len() || !zstd_is_word_byte(text.byte(end))
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn zstd_action_step_uses_zstd(d: YamlDoc, step: WorkflowStep) -> bool {
+    let outputs = zstd_with_string(d, step, "outputs")
+    zstd_has_word_ci(outputs, "compression=zstd") && zstd_has_word_ci(outputs, "oci-mediatypes=true")
+}
+
+fn zstd_equals_index(entry: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < entry.len() {
+        if entry.byte(i) == 61 {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn zstd_output_map(entry: str) -> Map<str, str> {
+    let m = Map.new()
+    for part in entry.split(",") {
+        match zstd_equals_index(part) {
+            .Some(eq) => {
+                let _ = m.insert(part[..eq].trim().clone(), part[eq + 1..].trim().clone())
+            }
+            .None => {
+                let _ = m.insert(part.trim().clone(), "".clone())
+            }
+        }
+    }
+    m
+}
+
+fn zstd_shell_step_needs_zstd(step: WorkflowStep) -> bool {
+    for args in buildkit_build_arguments(step.run ?? "") {
+        let outputs = Vec.new()
+        for entry in docker_build_option_values(args, "--output") {
+            outputs.push(zstd_output_map(entry))
+        }
+
+        let pushed_count: u64 = 0
+        let pushed_all_good = true
+        let fallback_count: u64 = 0
+        let fallback_all_good = true
+        for output in outputs {
+            let kind = output.get("type") ?? ""
+            let good = (output.get("compression") ?? "") == "zstd"
+                && (output.get("oci-mediatypes") ?? "") == "true"
+            if kind == "registry" || (kind == "image" && (output.get("push") ?? "") == "true") {
+                pushed_count += 1
+                if !good {
+                    pushed_all_good = false
+                }
+            }
+            if kind.len() == 0 || kind == "image" {
+                fallback_count += 1
+                if !good {
+                    fallback_all_good = false
+                }
+            }
+        }
+
+        if !docker_build_flag(args, "--push") && pushed_count == 0 {
+            continue
+        }
+        let selected_count = if pushed_count > 0 { pushed_count } else { fallback_count }
+        let selected_all_good = if pushed_count > 0 { pushed_all_good } else { fallback_all_good }
+        if selected_count == 0 || !selected_all_good {
+            return true
+        }
+    }
+    false
+}
+
+fn zstd_find_missing_step(d: YamlDoc, steps: Vec<WorkflowStep>) -> Option<yaml.NodeId> {
+    for step in steps {
+        if zstd_step_uses_build_push_action(step) {
+            if zstd_action_step_pushes_image(d, step) && !zstd_action_step_uses_zstd(d, step) {
+                return .Some(zstd_step_anchor(step))
+            }
+            continue
+        }
+        if zstd_shell_step_needs_zstd(step) {
+            return .Some(zstd_step_anchor(step))
+        }
+    }
+    .None
+}
+
+pub fn check_prefer_zstd_compression_for_pushed_docker_images(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let step_node = match zstd_find_missing_step(workflow.doc, job.steps) {
+            .Some(n) => n,
+            .None => continue
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" pushes a BuildKit-built Docker image without requesting zstd layer compression.",
+            "BuildKit defaults to gzip layer compression. zstd can reduce push/pull and decompression time for registries and runtimes that support OCI zstd layers, especially for images pulled often by CI or Kubernetes.",
+            "For pushed BuildKit images, set output options such as `compression=zstd,oci-mediatypes=true` and verify your registry and runtime support OCI zstd-compressed layers.",
+            "Compare image push time, pull time, startup latency, and registry compatibility before and after enabling zstd compression.",
+            "Review job \"${job.id}\" in ${workflow.relative_path} and add `compression=zstd,oci-mediatypes=true` to the Docker build output if the target registry and runtime support zstd-compressed OCI layers.",
+            69,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_zstd_compression_for_pushed_docker_images_meta(),
+            .Some(step_node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

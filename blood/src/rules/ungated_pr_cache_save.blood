@@ -1,0 +1,135 @@
+namespace actions_performance_lint
+
+// Port of src/rules/ungated-pr-cache-save.ts.
+
+pub fn ungated_pr_cache_save_meta() -> RuleMeta {
+    RuleMeta.new(
+        "ungated-pr-cache-save",
+        .Warning,
+        .Medium,
+        "docs/rules/ungated-pr-cache-save.md",
+    )
+}
+
+/// Keys pinned to a single commit (or run) can never be restored by another
+/// ref, which makes pull-request saves of them single-PR at best.
+fn ungated_commit_pinned_key(key: str) -> bool {
+    key.contains("github.sha")
+        || key.contains("github.event.pull_request.head.sha")
+        || key.contains("github.event.merge_group.head_sha")
+        || key.contains("github.run_id")
+}
+
+fn ungated_step_key(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    match step.with_node {
+        .Some(id) => match d.get(id, "key") {
+            .Some(key_node) => match d.value(key_node) {
+                .Str(key) => .Some(key.clone()),
+                _ => .None
+            },
+            .None => .None
+        },
+        .None => .None
+    }
+}
+
+fn is_cache_save_step(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            let u = ascii_lower(uses)
+            // actions/cache restores and saves; cache/restore never saves.
+            u.starts_with("actions/cache@") || u.starts_with("actions/cache/save@")
+        }
+        .None => false
+    }
+}
+
+pub fn check_ungated_pr_cache_save(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let facts = get_trigger_facts(workflow)
+    if !facts.has_pull_request {
+        return findings
+    }
+
+    // Without a long-lived branch ref (or a merge queue that re-runs entries),
+    // a pull-request save only competes with itself for the quota.
+    let has_branch_consumer = (facts.has_push && !facts.push.has_tag_only)
+        || facts.events.contains("merge_group")
+    if !has_branch_consumer {
+        return findings
+    }
+    // A merge queue ref is one-shot: a completely bare save step on such a
+    // workflow writes entries nobody ever restores. Demand-gated saves
+    // (step-level if: on outputs) may be skipped after a restore hit, so
+    // only fully unguarded saves qualify.
+    let merge_group_only_waste = facts.events.contains("merge_group")
+
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job)
+            || !job_enabled_on_pull_requests(workflow.doc, job)
+            || !job_allows_actions_cache_save(workflow, job)
+        {
+            continue
+        }
+
+        let offenders = Vec.new()
+        let anchor_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            if is_cache_save_step(step) && step_enabled_on_pull_requests(workflow.doc, step) {
+                let pinned = match ungated_step_key(workflow.doc, step) {
+                    .Some(key) => ungated_commit_pinned_key(key),
+                    .None => false
+                }
+                if pinned || (merge_group_only_waste && step.if_node is .None) {
+                    if anchor_index is .None {
+                        anchor_index = .Some(i)
+                    }
+                    let uses = step.uses ?? ""
+                    offenders.push(uses.clone())
+                }
+            }
+            i += 1
+        }
+        if offenders.len() == 0 {
+            continue
+        }
+
+        let anchor = job.steps[anchor_index ?? 0]
+        let node: Option<yaml.NodeId> = match anchor.with_node {
+            .Some(n) => .Some(n),
+            .None => match anchor.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(anchor.node)
+            }
+        }
+        let uses_list = ""
+        for uses in offenders {
+            if !uses_list.is_empty() {
+                uses_list.push(", ")
+            }
+            uses_list.push(uses)
+        }
+        let from_runs = if merge_group_only_waste {
+            "pull_request and merge-queue runs"
+        } else {
+            "pull_request runs"
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" saves Actions caches from $from_runs without a non-PR guard ($uses_list).",
+            "A cache written during a pull request run is only readable by that same pull request, so every other run — including branch pushes — restores nothing from it, while the write still consumes upload time and the shared cache quota that branch-scoped entries need. Merge-queue refs are one-shot, so saves from those runs are never read at all.",
+            "Keep actions/cache/restore on every run and move the write to actions/cache/save guarded to branch pushes (for example `if: github.ref == 'refs/heads/main' && github.event_name == 'push'`). Keep an unguarded pull-request save only when same-PR iteration reuse measurably outweighs the upload and quota cost.",
+            "Compare cache upload time per pull request run, eviction of branch-scoped entries, and warm restore hits on push runs before and after gating the save.",
+            "Review ${workflow.relative_path} job \"${job.id}\". Split the cache step into restore plus a push-gated save, or justify the pull-request save by same-PR reuse. Do not change cache paths or keys while gating the save.",
+            55,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            ungated_pr_cache_save_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

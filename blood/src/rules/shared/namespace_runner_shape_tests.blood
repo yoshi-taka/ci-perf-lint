@@ -1,0 +1,69 @@
+namespace actions_performance_lint
+
+// Tests for namespace-runner-shape.
+
+fn nrs_shape(runs_on_yaml: str) -> Option<NamespaceRunnerShape> fails { WorkflowParseError } {
+    let source = "on: push\njobs:\n  build:\n    runs-on: $runs_on_yaml\n    steps:\n      - run: echo build\n"
+    let w = parse_workflow("ci.yml", "", source)?
+    namespace_runner_shape(w.doc, w.jobs[0])
+}
+
+test "namespace runner shape parses unbalanced Linux and Windows shapes" {
+    let shape = match nrs_shape("nscloud-ubuntu-24.04-amd64-4x16")? {
+        .Some(v) => v,
+        .None => panic_shape()
+    }
+    assert shape.vcpu == 4
+    assert shape.memory_gb == 16
+    assert shape.units == 8
+    assert shape.recommended == "8x16"
+    assert shape.shortfall == "vcpu"
+    assert shape.os == "ubuntu"
+
+    let memory = match nrs_shape("nscloud-ubuntu-24.04-amd64-8x8")? {
+        .Some(v) => v,
+        .None => panic_shape()
+    }
+    assert memory.shortfall == "memory"
+    assert memory.recommended == "8x16"
+
+    let windows = match nrs_shape("nscloud-windows-2022-amd64-4x16")? {
+        .Some(v) => v,
+        .None => panic_shape()
+    }
+    assert windows.os == "windows"
+    assert windows.recommended == "8x16"
+
+    let suffix = match nrs_shape("nscloud-ubuntu-24.04-amd64-4x16-with-cache-with-builders")? {
+        .Some(v) => v,
+        .None => panic_shape()
+    }
+    assert suffix.recommended == "8x16"
+}
+
+fn panic_shape() -> NamespaceRunnerShape {
+    NamespaceRunnerShape {
+        label: "".clone(),
+        os: "".clone(),
+        vcpu: 0,
+        memory_gb: 0,
+        units: 0,
+        recommended: "".clone(),
+        shortfall: "".clone(),
+    }
+}
+
+test "namespace runner shape skips standard, special, malformed and excluded labels" {
+    assert nrs_shape("nscloud-ubuntu-24.04-amd64-8x16")? is .None
+    assert nrs_shape("nscloud-ubuntu-24.04-amd64-16x32")? is .None
+    assert nrs_shape("nscloud-ubuntu-24.04-amd64-64x128")? is .None
+    assert nrs_shape("nscloud-ubuntu-24.04-amd64-4x17")? is .None
+    assert nrs_shape("nscloud-macos-tahoe-arm64-6x14")? is .None
+    assert nrs_shape("nscloud-ubuntu-22.04")? is .None
+    assert nrs_shape("namespace-profile-builds")? is .None
+    assert nrs_shape("nscloud-ubuntu-24.04-amd64-4x16-with-cachex")? is .None
+    assert nrs_shape("nscloud-ubuntu-24.04-amd64-8x32;linux-on-apple-silicon=true")? is .None
+    assert nrs_shape(
+        "[nscloud-ubuntu-24.04-arm64-8x32, 'namespace-features:linux-on-apple-silicon=true']",
+    )? is .None
+}

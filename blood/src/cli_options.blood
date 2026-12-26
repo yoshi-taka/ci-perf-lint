@@ -1,0 +1,296 @@
+namespace actions_performance_lint
+
+// Port of src/main.ts argument parsing (major flags; fix/diff execution is
+// handled separately by the CLI).
+
+pub struct CliOptions {
+    pub target_path: str
+    pub format: str
+    pub fail_on: str
+    pub exit_zero: bool
+    pub top: u64
+    pub top_specified: bool
+    pub mode: str
+    pub workflow_only: bool
+    pub repository_only: bool
+    pub findings_only: bool
+    pub fix: bool
+    pub diff: bool
+    pub show_workflows: bool
+    pub show_all_locations: bool
+    pub timings: bool
+    pub list_rules: bool
+    pub version: bool
+    pub assume_visibility: Option<str>
+    pub resolved_aliases: Vec<str>
+}
+
+pub enum CliParseResult {
+    Options(CliOptions)
+    Help
+    Error(str)
+}
+
+pub fn cli_default_options() -> CliOptions {
+    CliOptions {
+        target_path: ".".clone(),
+        format: "handoff".clone(),
+        fail_on: "suggestion".clone(),
+        exit_zero: false,
+        top: 5,
+        top_specified: false,
+        mode: "strict".clone(),
+        workflow_only: false,
+        repository_only: false,
+        findings_only: false,
+        fix: false,
+        diff: false,
+        show_workflows: false,
+        show_all_locations: false,
+        timings: false,
+        list_rules: false,
+        version: false,
+        assume_visibility: .None,
+        resolved_aliases: Vec.new(),
+    }
+}
+
+fn cli_format_valid(format: str) -> bool {
+    in_strs(
+        ["handoff", "text", "json", "markdown", "sarif", "github", "gitlab"],
+        format,
+    )
+}
+
+fn cli_mode_valid(mode: str) -> bool {
+    mode == "strict" || mode == "exploratory"
+}
+
+fn cli_fail_on_valid(value: str) -> bool {
+    in_strs(["error", "warning", "suggestion", "none"], value)
+}
+
+fn cli_parse_u64_digits(value: str) -> Option<u64> {
+    if value.is_empty() {
+        return .None
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b < 48 || b > 57 {
+            return .None
+        }
+        n = n * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    if n == 0 { .None } else { .Some(n) }
+}
+
+/// Resolve unambiguous long-option prefixes like the TS CLI resolver.
+fn cli_resolve_flag(flag: str) -> Result<str, str> {
+    let known = [
+        "--help",
+        "--version",
+        "--format",
+        "--fail-on",
+        "--exit-zero",
+        "--top",
+        "--mode",
+        "--findings-only",
+        "--fix",
+        "--diff",
+        "--workflow-only",
+        "--repository-only",
+        "--assume-visibility",
+        "--show-workflows",
+        "--show-all-locations",
+        "--timings",
+        "--list-rules",
+        "--json",
+    ]
+    if in_strs(known, flag) {
+        return .Ok(flag.clone())
+    }
+    let found = ""
+    let count: u64 = 0
+    for candidate in known {
+        if candidate.starts_with(flag) {
+            found = candidate.clone()
+            count += 1
+        }
+    }
+    if count == 1 {
+        return .Ok(found)
+    }
+    if count > 1 {
+        return .Err("ambiguous option: $flag".clone())
+    }
+    .Err("unknown option: $flag".clone())
+}
+
+pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
+    let options = cli_default_options()
+    let target_specified = false
+    let i: u64 = 0
+    while i < args.len() {
+        let raw = args[i]
+        let mut_arg = raw.clone()
+        if raw.starts_with("--") {
+            match cli_resolve_flag(raw) {
+                .Ok(flag) => {
+                    mut_arg = flag
+                    if mut_arg != raw && mut_arg.starts_with(raw) {
+                        options.resolved_aliases.push("resolve $raw $mut_arg")
+                    }
+                }
+                .Err(message) => return CliParseResult.Error(message)
+            }
+        }
+        if mut_arg == "--help" || mut_arg == "-h" {
+            return .Help
+        }
+        if mut_arg == "--version" {
+            options.version = true
+            i += 1
+            continue
+        }
+        if mut_arg == "--json" {
+            options.format = "json".clone()
+            i += 1
+            continue
+        }
+        if mut_arg == "--list-rules" {
+            options.list_rules = true
+            i += 1
+            continue
+        }
+        if mut_arg == "--format" {
+            if i + 1 >= args.len() {
+                return CliParseResult.Error("Missing value for --format".clone())
+            }
+            let value = args[i + 1]
+            if !cli_format_valid(value) {
+                return CliParseResult.Error("Unsupported format: $value".clone())
+            }
+            options.format = value.clone()
+            i += 2
+            continue
+        }
+        if mut_arg == "--fail-on" {
+            if i + 1 >= args.len() {
+                return CliParseResult.Error("Missing value for --fail-on".clone())
+            }
+            let value = args[i + 1]
+            if !cli_fail_on_valid(value) {
+                return CliParseResult.Error("Unsupported fail-on severity: $value".clone())
+            }
+            options.fail_on = value.clone()
+            i += 2
+            continue
+        }
+        if mut_arg == "--exit-zero" {
+            options.exit_zero = true
+            i += 1
+            continue
+        }
+        if mut_arg == "--top" {
+            if i + 1 >= args.len() {
+                return CliParseResult.Error("Missing value for --top".clone())
+            }
+            let value = args[i + 1]
+            match cli_parse_u64_digits(value) {
+                .Some(n) => {
+                    options.top = n
+                    options.top_specified = true
+                }
+                .None => return CliParseResult.Error("Invalid --top value: $value".clone())
+            }
+            i += 2
+            continue
+        }
+        if mut_arg == "--mode" {
+            if i + 1 >= args.len() {
+                return CliParseResult.Error("Missing value for --mode".clone())
+            }
+            let value = args[i + 1]
+            if !cli_mode_valid(value) {
+                return CliParseResult.Error("Unsupported mode: $value".clone())
+            }
+            options.mode = value.clone()
+            i += 2
+            continue
+        }
+        if mut_arg == "--fix" {
+            options.fix = true
+            i += 1
+            continue
+        }
+        if mut_arg == "--diff" {
+            options.diff = true
+            i += 1
+            continue
+        }
+        if mut_arg == "--findings-only" {
+            options.findings_only = true
+            i += 1
+            continue
+        }
+        if mut_arg == "--assume-visibility" {
+            if i + 1 >= args.len() {
+                return CliParseResult.Error("Missing value for --assume-visibility".clone())
+            }
+            let value = args[i + 1]
+            if value != "private" && value != "public" {
+                return CliParseResult.Error("Unsupported repository visibility: $value".clone())
+            }
+            options.assume_visibility = .Some(value.clone())
+            i += 2
+            continue
+        }
+        if mut_arg == "--workflow-only" {
+            options.workflow_only = true
+            i += 1
+            continue
+        }
+        if mut_arg == "--repository-only" {
+            options.repository_only = true
+            i += 1
+            continue
+        }
+        if mut_arg == "--show-workflows" {
+            options.show_workflows = true
+            i += 1
+            continue
+        }
+        if mut_arg == "--show-all-locations" {
+            options.show_all_locations = true
+            i += 1
+            continue
+        }
+        if mut_arg == "--timings" {
+            options.timings = true
+            i += 1
+            continue
+        }
+        if mut_arg.starts_with("--") {
+            return CliParseResult.Error("Unknown flag: $mut_arg".clone())
+        }
+        if target_specified {
+            return CliParseResult.Error("Unexpected extra positional argument: $mut_arg".clone())
+        }
+        target_specified = true
+        options.target_path = mut_arg.clone()
+        i += 1
+    }
+    if options.workflow_only && options.repository_only {
+        return CliParseResult.Error("--workflow-only and --repository-only cannot be used together".clone())
+    }
+    if options.fix && options.diff {
+        return CliParseResult.Error("--fix and --diff cannot be used together".clone())
+    }
+    if options.exit_zero {
+        options.fail_on = "none".clone()
+    }
+    .Options(options)
+}

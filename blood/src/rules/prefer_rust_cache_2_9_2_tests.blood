@@ -1,0 +1,42 @@
+namespace actions_performance_lint
+
+test "old rust-cache is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: Swatinem/rust-cache@v2.8.0\n",
+    )?
+    let findings = check_prefer_rust_cache_2_9_2(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-rust-cache-2-9-2"
+}
+
+test "new rust-cache, save-if false and cache-mode read are not flagged" {
+    let new_version = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: Swatinem/rust-cache@v2.9.2\n",
+    )?
+    assert check_prefer_rust_cache_2_9_2(new_version).len() == 0
+
+    let no_save = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: Swatinem/rust-cache@v2.8.0\n        with:\n          save-if: false\n",
+    )?
+    assert check_prefer_rust_cache_2_9_2(no_save).len() == 0
+
+    let no_targets = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: Swatinem/rust-cache@v2.8.0\n        with:\n          cache-targets: \"false\"\n",
+    )?
+    assert check_prefer_rust_cache_2_9_2(no_targets).len() == 0
+
+    let read_only = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\ncache-mode: read\njobs:\n  a:\n    steps:\n      - uses: Swatinem/rust-cache@v2.8.0\n",
+    )?
+    assert check_prefer_rust_cache_2_9_2(read_only).len() == 0
+}

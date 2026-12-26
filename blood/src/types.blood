@@ -1,0 +1,467 @@
+namespace actions_performance_lint
+
+// Port of the core data model in src/types.ts. RuleMeta and the rule-engine
+// context live with the rule engine port.
+
+@derive(Eq, Show)
+pub struct SourceLocation {
+    pub path: str
+    pub line: u64
+    pub column: u64
+}
+
+pub fn SourceLocation.new(path: str, line: u64, column: u64) -> SourceLocation {
+    SourceLocation { path: path.clone(), line, column }
+}
+
+pub fn SourceLocation.dupe(l: SourceLocation) -> SourceLocation {
+    SourceLocation { path: l.path.clone(), line: l.line, column: l.column }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Confidence {
+    High
+    Medium
+    Low
+}
+
+pub fn Confidence.label(c: Confidence) -> str {
+    match c {
+        .High => "high"
+        .Medium => "medium"
+        .Low => "low"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum OutputFormat {
+    Handoff
+    Text
+    Json
+    Markdown
+    Sarif
+    Github
+    Gitlab
+}
+
+@derive(Copy, Eq, Show)
+pub enum AuditMode {
+    Strict
+    Exploratory
+}
+
+pub struct RenderOptions {
+    pub findings_only: bool
+    pub top_count: Option<u64>
+    pub top_count_explicit: bool
+    pub mode: AuditMode
+    pub show_all_locations: bool
+    pub hyperlinks: bool
+    pub colors: bool
+    pub cwd: Option<str>
+}
+
+pub fn RenderOptions.new() -> RenderOptions {
+    RenderOptions {
+        findings_only: false,
+        top_count: .None,
+        top_count_explicit: false,
+        mode: .Strict,
+        show_all_locations: false,
+        hyperlinks: false,
+        colors: false,
+        cwd: .None,
+    }
+}
+
+pub struct SuggestedEdit {
+    pub path: str
+    pub start: u64
+    pub end: u64
+    pub replacement: str
+}
+
+pub struct CompatibilityTestEvidence {
+    pub tool: str
+    pub workflow: str
+    pub job: str
+    pub versions: Vec<str>
+}
+
+@derive(Copy, Eq, Show)
+pub enum DiagnosticScope {
+    Workflow
+    Repository
+}
+
+pub struct Diagnostic {
+    pub rule_id: str
+    pub severity: Severity
+    pub confidence: Confidence
+    pub scope: Option<DiagnosticScope>
+    pub docs_path: str
+    pub workflow: str
+    pub location: SourceLocation
+    pub source: Option<DiagnosticSource>
+    pub message: str
+    pub why: str
+    pub suggestion: str
+    pub measurement_hint: str
+    pub ai_handoff: str
+    pub score: u64
+    pub repair: Option<RepairOp>
+    pub edits: Vec<SuggestedEdit>
+    pub compatibility_test: Option<CompatibilityTestEvidence>
+}
+
+pub fn Diagnostic.new(
+    rule_id: str,
+    severity: Severity,
+    workflow: str,
+    location: SourceLocation,
+    message: str,
+) -> Diagnostic {
+    Diagnostic {
+        rule_id: rule_id.clone(),
+        severity,
+        confidence: .Medium,
+        scope: .None,
+        docs_path: "",
+        workflow: workflow.clone(),
+        location: location.clone(),
+        source: .None,
+        message: message.clone(),
+        why: "",
+        suggestion: "",
+        measurement_hint: "",
+        ai_handoff: "",
+        score: 0,
+        repair: .None,
+        edits: Vec.new(),
+        compatibility_test: .None,
+    }
+}
+
+pub struct AggregatedFinding {
+    pub rule_id: str
+    pub workflow: str
+    pub workflows: Vec<str>
+    pub docs_path: str
+    pub scope: Option<DiagnosticScope>
+    pub source_kinds: Vec<DiagnosticSourceKind>
+    pub messages: Vec<str>
+    pub ai_handoffs: Vec<str>
+    pub locations: Vec<str>
+    pub jobs: Vec<str>
+    pub why: str
+    pub suggestion: str
+    pub measurement_hint: str
+    pub first_index: u64
+    pub repair: Option<RepairOp>
+}
+
+pub struct WorkflowSummary {
+    pub path: str
+    pub name: Option<str>
+    pub findings: Vec<Diagnostic>
+}
+
+@derive(Copy, Eq, Show)
+pub enum AbstentionReason {
+    OpaqueBody
+    DynamicValue
+    ExternalDependency
+    CrossBoundary
+    ConditionNotMet
+    RecursionDepthExceeded
+}
+
+@derive(Copy, Eq, Show)
+pub enum EpistemicStatus {
+    KnownAbsent
+    Unknown
+}
+
+pub struct RuleAbstention {
+    pub rule_id: str
+    pub job_id: str
+    pub reason: AbstentionReason
+    pub detail: Option<str>
+    pub epistemic_status: EpistemicStatus
+}
+
+pub struct MeasureCompleteness {
+    pub total_workflows: u64,
+    pub evaluated_workflows: u64,
+    pub skipped_repository_diagnostics: bool,
+    pub skipped_gates: Vec<str>,
+    pub max_findings_hit_rules: Vec<str>,
+    pub parser_failures: Vec<str>,
+    pub workflow_only_rules: Vec<str>,
+    pub abstentions: Vec<RuleAbstention>,
+}
+
+// The TS tracker carries an `abstain` closure; in Blood it is a method.
+pub struct MeasureCompletenessTracker {
+    pub total_workflows: u64,
+    pub evaluated_workflow_paths: Set<str>,
+    pub skipped_repository_diagnostics: bool,
+    pub skipped_gates: Set<str>,
+    pub max_findings_hit_rules: Set<str>,
+    pub parser_failures: Set<str>,
+    pub workflow_only_rules: Set<str>,
+    pub abstentions: Vec<RuleAbstention>,
+}
+
+pub fn MeasureCompletenessTracker.new(total_workflows: u64) -> MeasureCompletenessTracker {
+    MeasureCompletenessTracker {
+        total_workflows,
+        evaluated_workflow_paths: Set.new(),
+        skipped_repository_diagnostics: false,
+        skipped_gates: Set.new(),
+        max_findings_hit_rules: Set.new(),
+        parser_failures: Set.new(),
+        workflow_only_rules: Set.new(),
+        abstentions: Vec.new(),
+    }
+}
+
+pub fn MeasureCompletenessTracker.abstain(
+    mut t: MeasureCompletenessTracker,
+    rule_id: str,
+    job_id: str,
+    reason: AbstentionReason,
+    detail: Option<str>,
+    status: EpistemicStatus,
+) {
+    t.abstentions.push(RuleAbstention {
+        rule_id: rule_id.clone(),
+        job_id: job_id.clone(),
+        reason,
+        detail: detail.clone(),
+        epistemic_status: status,
+    })
+}
+
+pub fn MeasureCompletenessTracker.abstain_known(
+    mut t: MeasureCompletenessTracker,
+    rule_id: str,
+    job_id: str,
+    reason: AbstentionReason,
+    detail: Option<str>,
+) {
+    t.abstain(rule_id, job_id, reason, detail, .KnownAbsent)
+}
+
+pub fn MeasureCompletenessTracker.finish(move t: MeasureCompletenessTracker) -> MeasureCompleteness {
+    let skipped_gates = Vec.new()
+    t.skipped_gates.for_each { g => skipped_gates.push(g.clone()) }
+    let max_findings = Vec.new()
+    t.max_findings_hit_rules.for_each { r => max_findings.push(r.clone()) }
+    let parser_failures = Vec.new()
+    t.parser_failures.for_each { p => parser_failures.push(p.clone()) }
+    let workflow_only = Vec.new()
+    t.workflow_only_rules.for_each { r => workflow_only.push(r.clone()) }
+    MeasureCompleteness {
+        total_workflows: t.total_workflows,
+        evaluated_workflows: t.evaluated_workflow_paths.len(),
+        skipped_repository_diagnostics: t.skipped_repository_diagnostics,
+        skipped_gates,
+        max_findings_hit_rules: max_findings,
+        parser_failures,
+        workflow_only_rules: workflow_only,
+        abstentions: t.abstentions,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum AnalysisWarningKind {
+    RuleError
+    CollectorError
+    GateSkipped
+    WorkflowOnly
+    MaxFindingsHit
+    EmptyResult
+    ParserError
+    OrbUnresolved
+    RemediationDrift
+    ScanWarning
+    RefinerEffect
+}
+
+pub fn AnalysisWarningKind.label(k: AnalysisWarningKind) -> str {
+    match k {
+        .RuleError => "rule-error"
+        .CollectorError => "collector-error"
+        .GateSkipped => "gate-skipped"
+        .WorkflowOnly => "workflow-only"
+        .MaxFindingsHit => "max-findings-hit"
+        .EmptyResult => "empty-result"
+        .ParserError => "parser-error"
+        .OrbUnresolved => "orb-unresolved"
+        .RemediationDrift => "remediation-drift"
+        .ScanWarning => "scan-warning"
+        .RefinerEffect => "refiner-effect"
+    }
+}
+
+pub struct AnalysisWarning {
+    pub kind: AnalysisWarningKind
+    pub source: str
+    pub message: str
+}
+
+pub fn AnalysisWarning.new(kind: AnalysisWarningKind, source: str, message: str) -> AnalysisWarning {
+    AnalysisWarning { kind, source: source.clone(), message: message.clone() }
+}
+
+pub struct DiffusionMetrics {
+    pub diffusion_coefficient: f64,
+    pub weighted_diffusion_mass: f64,
+    pub propagation_depth: u64,
+    pub workflow_centrality: f64,
+}
+
+pub struct SimilarityEdge {
+    pub source: str
+    pub target: str
+    pub similarity: f64,
+}
+
+pub struct PropagationCluster {
+    pub rule_id: str
+    pub source_workflow: str
+    pub source_confidence: Confidence
+    pub source_reason: str
+    pub member_workflows: Vec<str>
+    pub member_count: u64
+    pub similarity_edges: Vec<SimilarityEdge>
+    pub metrics: DiffusionMetrics
+}
+
+pub struct SharedDiagnostic {
+    pub rule_id: str
+    pub source_rule_id: str
+    pub member_workflows: Vec<str>
+    pub confidence: Confidence
+    pub representative_workflow: str
+    pub representative_location: SourceLocation
+    pub representative_message: str
+    pub severity: Severity
+    pub score: u64
+    pub why: str
+    pub suggestion: str
+    pub measurement_hint: str
+    pub docs_path: str
+}
+
+pub struct ImpliedCheck {
+    pub source_rule_id: str
+    pub implied_rule_id: str
+    pub reason: str
+}
+
+pub struct ReportData {
+    pub target_path: str
+    pub workflow_count: u64
+    pub scanned_at: str
+    pub top_findings: Vec<Diagnostic>
+    pub top_aggregated_findings: Vec<AggregatedFinding>
+    pub findings: Vec<Diagnostic>
+    pub workflows: Vec<WorkflowSummary>
+    pub compatibility_findings: Vec<Diagnostic>
+    pub fix_first: Vec<str>
+    pub ai_handoff: Vec<str>
+    pub analysis_warnings: Vec<AnalysisWarning>
+    pub measure_completeness: Option<MeasureCompleteness>
+    pub propagation_clusters: Vec<PropagationCluster>
+    pub shared_diagnostics: Vec<SharedDiagnostic>
+    pub remediation_checks: Vec<ImpliedCheck>
+}
+
+// WorkflowFactsProjection is a partial record of known fact keys.
+@derive(Copy, Eq, Show)
+pub enum WorkflowFactKey {
+    IsHeavyWorkflow
+    HasConcurrency
+    LooksMetaCheckLike
+    LooksAgenticLike
+    LooksReleaseLike
+}
+
+pub fn WorkflowFactKey.label(k: WorkflowFactKey) -> str {
+    match k {
+        .IsHeavyWorkflow => "isHeavyWorkflow"
+        .HasConcurrency => "hasConcurrency"
+        .LooksMetaCheckLike => "looksMetaCheckLike"
+        .LooksAgenticLike => "looksAgenticLike"
+        .LooksReleaseLike => "looksReleaseLike"
+    }
+}
+
+pub struct WorkflowFactsProjection {
+    pub is_heavy_workflow: Option<bool>
+    pub has_concurrency: Option<bool>
+    pub looks_meta_check_like: Option<bool>
+    pub looks_agentic_like: Option<bool>
+    pub looks_release_like: Option<bool>
+}
+
+pub fn WorkflowFactsProjection.get(p: WorkflowFactsProjection, key: WorkflowFactKey) -> Option<bool> {
+    match key {
+        .IsHeavyWorkflow => p.is_heavy_workflow
+        .HasConcurrency => p.has_concurrency
+        .LooksMetaCheckLike => p.looks_meta_check_like
+        .LooksAgenticLike => p.looks_agentic_like
+        .LooksReleaseLike => p.looks_release_like
+    }
+}
+
+pub struct RequiredFeatures {
+    pub workflow_facts: Option<WorkflowFactsProjection>
+    pub tool_presence: Map<str, bool>
+}
+
+// ── Rule metadata (src/types.ts RuleMeta) ─────
+//
+// `featurePredicate` and `precheck` are function-valued in the TS model.
+// Blood closures are second-class and a fn-typed field makes the whole
+// struct unusable inside a Vec, so those two live in a rule-id keyed
+// registry once the rules are ported.
+
+pub struct RuleMeta {
+    pub id: str
+    pub severity: Severity
+    pub confidence: Confidence
+    pub docs_path: str
+    pub scope: Option<ScopeKind>
+    pub max_findings: Option<u64>
+    pub requires_is_heavy: Option<bool>
+    pub required_features: Option<RequiredFeatures>
+    pub skip_if: Option<Predicate>
+    pub implied_checks: Vec<str>
+    pub implications: Vec<RuleImplication>
+    pub scheduling: Option<RuleScheduling>
+}
+
+pub fn RuleMeta.new(
+    id: str,
+    severity: Severity,
+    confidence: Confidence,
+    docs_path: str,
+) -> RuleMeta {
+    RuleMeta {
+        id: id.clone(),
+        severity,
+        confidence,
+        docs_path: docs_path.clone(),
+        scope: .None,
+        max_findings: .None,
+        requires_is_heavy: .None,
+        required_features: .None,
+        skip_if: .None,
+        implied_checks: Vec.new(),
+        implications: Vec.new(),
+        scheduling: .None,
+    }
+}

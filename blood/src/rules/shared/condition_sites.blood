@@ -1,0 +1,53 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/condition-sites.ts.
+
+@derive(Copy, Eq, Show)
+pub enum ConditionScope {
+    Job
+    Step
+}
+
+pub struct ConditionSite {
+    pub text: str
+    pub node: Option<yaml.NodeId>
+    pub scope: ConditionScope
+    pub label: str
+}
+
+/// Every `if:` expression on a job or its steps, with its source node.
+pub fn condition_sites(job: WorkflowJob) -> Vec<ConditionSite> {
+    let sites = Vec.new()
+    for step in job.steps {
+        let .Some(text) = step.if_cond else { continue }
+        sites.push(ConditionSite {
+            text: text.clone(),
+            node: .Some(step.if_node ?? step.node),
+            scope: .Step,
+            label: match step.name {
+                .Some(n) => n.clone(),
+                .None => match step.uses {
+                    .Some(u) => u.clone(),
+                    .None => "step".clone()
+                }
+            },
+        })
+    }
+    sites
+}
+
+/// The job-level `if:`, when it is a string.
+pub fn job_condition_site(workflow: WorkflowDocument, job: WorkflowJob) -> Option<ConditionSite> {
+    match job.if_node {
+        .Some(id) => match workflow.doc.value(id) {
+            .Str(text) => .Some(ConditionSite {
+                text: text.clone(),
+                node: .Some(id),
+                scope: .Job,
+                label: "job".clone(),
+            }),
+            _ => .None
+        },
+        .None => .None
+    }
+}

@@ -1,0 +1,108 @@
+namespace actions_performance_lint
+
+const WORKFLOW_TEXT: str =
+    "name: CI\non:\n  push:\n    branches: [main]\n  pull_request:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    if: github.event_name == 'push'\n    steps:\n      - uses: actions/checkout@v4\n      - name: test\n        run: bun test\n        working-directory: app\n      - uses: ./.github/actions/setup\n        with:\n          node: 22\n  deploy:\n    uses: ./.github/workflows/deploy.yml\n"
+
+test "parses the workflow document model" {
+    let w = parse_workflow(".github/workflows/ci.yml", "", WORKFLOW_TEXT)?
+    assert w.relative_path == ".github/workflows/ci.yml"
+    assert w.name == .Some("CI")
+    assert w.on_node.is_some()
+    assert w.concurrency_node.is_none()
+    assert w.jobs.len() == 2
+
+    let build = w.jobs[0]
+    assert build.id == "build"
+    assert build.has_if
+    assert !build.uses_reusable_workflow
+    assert build.steps.len() == 3
+
+    let checkout = build.steps[0]
+    assert checkout.uses == .Some("actions/checkout@v4")
+    assert checkout.run.is_none()
+
+    let test_step = build.steps[1]
+    assert test_step.name == .Some("test")
+    assert test_step.run == .Some("bun test")
+    assert test_step.working_directory == .Some("app")
+
+    let setup = build.steps[2]
+    assert setup.uses == .Some("./.github/actions/setup")
+    match setup.with_value(w) {
+        .Some(v) => assert v.get("node").is_some(),
+        .None => assert false
+    }
+
+    let deploy = w.jobs[1]
+    assert deploy.id == "deploy"
+    assert deploy.uses_reusable_workflow
+    assert deploy.steps.len() == 0
+}
+
+test "workflow locations point at real lines" {
+    let w = parse_workflow(".github/workflows/ci.yml", "", WORKFLOW_TEXT)?
+    let loc = get_location(w, .Some(w.jobs[0].node))
+    assert loc.path == ".github/workflows/ci.yml"
+    assert loc.line == 8
+    let uses_loc = get_location(w, w.jobs[0].steps[0].uses_node)
+    assert uses_loc.line == 11 && uses_loc.column == 15
+    let missing = get_location(w, .None)
+    assert missing.line == 1 && missing.column == 1
+}
+
+test "relative path falls back to the basename" {
+    let w = parse_workflow("/repo/.github/workflows/ci.yml", "/repo", "on: push\njobs: {}\n")?
+    assert w.relative_path == ".github/workflows/ci.yml"
+    let w2 = parse_workflow("ci.yml", "", "on: push\njobs: {}\n")?
+    assert w2.relative_path == "ci.yml"
+}
+
+test "rejects oversized workflow source" {
+    let big = ""
+    let i: u64 = 0
+    while i < 5_000_001 {
+        big.push("a")
+        i += 1
+    }
+    let result = try parse_workflow("/repo/.github/workflows/ci.yml", "/repo", big)
+    match result {
+        .Err(e) => assert e.message.contains("Workflow source too large"),
+        .Ok(_) => assert false
+    }
+}
+
+test "job limit rejects a 501st job" {
+    let text = "jobs:\n"
+    let i: u64 = 0
+    while i < 501 {
+        text.push("  job$i:\n    steps: []\n")
+        i += 1
+    }
+    let result = try parse_workflow("/repo/.github/workflows/ci.yml", "/repo", text)
+    match result {
+        .Err(e) => assert e.message.contains("Workflow job limit exceeded"),
+        .Ok(_) => assert false
+    }
+}
+
+test "rejects a non-mapping root" {
+    let result = try parse_workflow("ci.yml", "", "- a\n- b\n")
+    match result {
+        .Err(e) => assert e.message.contains("Expected workflow mapping"),
+        .Ok(_) => assert false
+    }
+}
+
+test "composite action steps only parse for composite actions" {
+    let d = YamlDoc.parse(
+        "runs:\n  using: composite\n  steps:\n    - run: echo hi\n      shell: bash\n",
+    )?
+    let .Some(root) = d.root() else { assert false; return }
+    let steps = parse_composite_action_steps(d, root)
+    assert steps.len() == 1
+    assert steps[0].run == .Some("echo hi")
+
+    let d2 = YamlDoc.parse("runs:\n  using: node24\n  steps:\n    - run: echo hi\n")?
+    let .Some(root2) = d2.root() else { assert false; return }
+    assert parse_composite_action_steps(d2, root2).len() == 0
+}

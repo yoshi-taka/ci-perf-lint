@@ -1,0 +1,37 @@
+namespace actions_performance_lint
+
+test "old install-action for nextest is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: taiki-e/install-action@v2.30.0\n        with:\n          tool: cargo-nextest,just\n",
+    )?
+    let findings = check_prefer_install_action_2_38_for_nextest(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-install-action-2-38-for-nextest"
+}
+
+test "non-nextest tools and new versions are not flagged" {
+    let other_tool = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: taiki-e/install-action@v2\n        with:\n          tool: just,cargo-audit\n",
+    )?
+    assert check_prefer_install_action_2_38_for_nextest(other_tool).len() == 0
+
+    let new_version = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: taiki-e/install-action@v2.38.0\n        with:\n          tool: nextest\n",
+    )?
+    assert check_prefer_install_action_2_38_for_nextest(new_version).len() == 0
+}
+
+test "nextest tool spellings" {
+    assert is_nextest_tool("nextest")
+    assert is_nextest_tool("cargo-nextest")
+    assert is_nextest_tool("cargo-nextest@0.9.80")
+    assert !is_nextest_tool("nextest@")
+    assert !is_nextest_tool("cargo-nextest@1 2")
+    assert !is_nextest_tool("just")
+}

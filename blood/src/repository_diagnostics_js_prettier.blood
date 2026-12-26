@@ -1,0 +1,609 @@
+namespace actions_performance_lint
+
+// Repository-scoped Prettier/ESLint integration and unused-code check
+// diagnostics.
+
+fn jsp_cached(scan: RepositoryScanContext, relative: str) -> Option<str> {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_text(key)
+}
+
+fn jsp_has(scan: RepositoryScanContext, relative: str) -> bool {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_has(key) || scan.cached_has_text(key)
+}
+
+fn jsp_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn jsp_find_word_ci(text: str, word: str, start: u64) -> Option<u64> {
+    let lower = ascii_lower(text.clone())
+    let wlen = word.len()
+    let n = lower.len()
+    let mut_pos = start
+    while mut_pos < n {
+        let rel = lower[mut_pos..].find(word.clone()) ?? n
+        if rel >= n {
+            return .None
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !jsp_is_word_byte(lower.byte(idx - 1))
+        let after = idx + wlen
+        let after_ok = after >= n || !jsp_is_word_byte(lower.byte(after))
+        if before_ok && after_ok {
+            return .Some(idx)
+        }
+        mut_pos = idx + wlen
+    }
+    .None
+}
+
+fn jsp_blank_comments(text: str) -> str {
+    let out = "".clone()
+    let i: u64 = 0
+    let n = text.len()
+    let in_line = false
+    let in_block = false
+    let quote: u8 = 0
+    while i < n {
+        let b = text.byte(i)
+        if in_block {
+            if b == 42 && i + 1 < n && text.byte(i + 1) == 47 {
+                out.push("  ")
+                i += 2
+                in_block = false
+            } else {
+                if b == 10 || b == 13 {
+                    out.push(text[i..i + 1].clone())
+                } else {
+                    out.push(" ")
+                }
+                i += 1
+            }
+            continue
+        }
+        if in_line {
+            if b == 10 || b == 13 {
+                out.push(text[i..i + 1].clone())
+                in_line = false
+            } else {
+                out.push(" ")
+            }
+            i += 1
+            continue
+        }
+        if quote != 0 {
+            out.push(text[i..i + 1].clone())
+            if b == 92 && i + 1 < n {
+                i += 1
+                out.push(text[i..i + 1].clone())
+            } else if b == quote {
+                quote = 0
+            }
+            i += 1
+            continue
+        }
+        if b == 47 && i + 1 < n && text.byte(i + 1) == 47 {
+            out.push("  ")
+            i += 2
+            in_line = true
+            continue
+        }
+        if b == 47 && i + 1 < n && text.byte(i + 1) == 42 {
+            out.push("  ")
+            i += 2
+            in_block = true
+            continue
+        }
+        if b == 34 || b == 39 || b == 96 {
+            quote = b
+        }
+        out.push(text[i..i + 1].clone())
+        i += 1
+    }
+    out
+}
+
+fn jsp_find_literal_ci(text: str, needle: str) -> Option<u64> {
+    let lower = ascii_lower(text.clone())
+    let idx = lower.find(needle) ?? lower.len()
+    if idx < lower.len() {
+        .Some(idx)
+    } else {
+        .None
+    }
+}
+
+fn jsp_find_prettier_rule_enabled(text: str) -> Option<u64> {
+    let n = text.len()
+    let mut_pos: u64 = 0
+    while mut_pos < n {
+        let rel = text[mut_pos..].find("prettier/prettier") ?? n
+        if rel >= n {
+            return .None
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx > 0 && (text.byte(idx - 1) == 34 || text.byte(idx - 1) == 39 || text.byte(idx - 1) == 96)
+        let after = idx + 17
+        let after_ok = after < n && (text.byte(after) == 34 || text.byte(after) == 39 || text.byte(after) == 96)
+        if before_ok && after_ok {
+            let mut_i = after + 1
+            while mut_i < n && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
+                mut_i += 1
+            }
+            if mut_i < n && text.byte(mut_i) == 58 {
+                mut_i += 1
+                while mut_i < n && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
+                    mut_i += 1
+                }
+                if mut_i < n && text.byte(mut_i) == 91 {
+                    mut_i += 1
+                    while mut_i < n && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
+                        mut_i += 1
+                    }
+                }
+                let disabled = if mut_i >= n {
+                    false
+                } else if text.byte(mut_i) == 48 {
+                    let next = if mut_i + 1 < n { text.byte(mut_i + 1) } else { 0 }
+                    !jsp_is_word_byte(next)
+                } else {
+                    let raw_tail = ascii_lower(text[mut_i..].clone())
+                    let lower_tail = if raw_tail.starts_with("\"") || raw_tail.starts_with("'")
+                        || raw_tail.starts_with("`")
+                    {
+                        raw_tail[1..].clone()
+                    } else {
+                        raw_tail.clone()
+                    };
+                    lower_tail.starts_with("off\"") || lower_tail.starts_with("off'")
+                        || lower_tail.starts_with("off`") || lower_tail.starts_with("off,")
+                        || lower_tail.starts_with("off]") || lower_tail.starts_with("off\n")
+                        || lower_tail.starts_with("off ")
+                };
+                if !disabled {
+                    return .Some(idx)
+                }
+            }
+        }
+        mut_pos = idx + 17
+    }
+    .None
+}
+
+fn jsp_eslint_config_files() -> Vec<str> {
+    "eslint.base.js eslint.config.js eslint.config.mjs eslint.config.cjs eslint.config.ts eslint.config.mts eslint.config.cts .eslintrc .eslintrc.json .eslintrc.jsonc .eslintrc.yaml .eslintrc.yml .eslintrc.js .eslintrc.cjs .eslintrc.mjs"
+        .split(" ")
+}
+
+fn jsp_prettier_config_files() -> Vec<str> {
+    ".prettierrc .prettierrc.json .prettierrc.json5 .prettierrc.yaml .prettierrc.yml .prettierrc.js .prettierrc.cjs .prettierrc.mjs .prettierrc.toml prettier.config.js prettier.config.cjs prettier.config.mjs"
+        .split(" ")
+}
+
+pub fn collect_avoid_eslint_plugin_prettier_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let evidence_checks: Vec<(str, str)> = Vec.new()
+    let tested_files: Vec<str> = Vec.new()
+    for name in jsp_eslint_config_files() {
+        if jsp_has(scan.clone(), name.clone()) {
+            tested_files.push(name.clone())
+        }
+    }
+    tested_files.push("package.json".clone());
+    let found_path = "".clone()
+    let found_line: u64 = 0
+    let found_column: u64 = 0
+    let recommended = false
+    let rule = false
+    let mut_index: u64 = 0
+    while mut_index < tested_files.len() {
+        let name = tested_files[mut_index].clone()
+        match jsp_cached(scan.clone(), name.clone()) {
+            .Some(text) => {
+                let blanked = jsp_blank_comments(text);
+                let rec_idx: Option<u64> = {
+                    let a = jsp_find_literal_ci(blanked.clone(), "plugin:prettier/recommended".clone())
+                    match a {
+                        .Some(v) => .Some(v),
+                        .None => jsp_find_literal_ci(blanked.clone(), "eslint-plugin-prettier/recommended".clone())
+                    }
+                }
+                if rec_idx is .Some(_) {
+                    recommended = true
+                }
+                if jsp_find_prettier_rule_enabled(blanked.clone()) is .Some(_) {
+                    rule = true
+                }
+            }
+            .None => {}
+        }
+        mut_index += 1
+    }
+    if recommended || rule {
+        let loc_index: u64 = 0
+        while loc_index < tested_files.len() {
+            let name = tested_files[loc_index].clone()
+            match jsp_cached(scan.clone(), name.clone()) {
+                .Some(text) => {
+                    let blanked = jsp_blank_comments(text);
+                    let located = false
+                    if recommended {
+                        let rec_idx: Option<u64> = {
+                            let a = jsp_find_literal_ci(blanked.clone(), "plugin:prettier/recommended".clone())
+                            match a {
+                                .Some(v) => .Some(v),
+                                .None => jsp_find_literal_ci(blanked.clone(), "eslint-plugin-prettier/recommended".clone())
+                            }
+                        }
+                        if rec_idx is .Some(_) {
+                            let idx = rec_idx ?? 0
+                            let lc = line_column_for_index(blanked.clone(), idx)
+                            found_path = name.clone()
+                            found_line = lc.0
+                            found_column = lc.1
+                            located = true
+                        }
+                    }
+                    if !located && rule {
+                        if jsp_find_prettier_rule_enabled(blanked.clone()) is .Some(_) {
+                            let idx = jsp_find_prettier_rule_enabled(blanked.clone()) ?? 0
+                            let lc = line_column_for_index(blanked.clone(), idx)
+                            found_path = name.clone()
+                            found_line = lc.0
+                            found_column = lc.1
+                            located = true
+                        }
+                    }
+                    if located {
+                        loc_index = tested_files.len()
+                    } else {
+                        loc_index += 1
+                    }
+                }
+                .None => { loc_index += 1 }
+            }
+        }
+    }
+    let _ = evidence_checks;
+    if !recommended && !rule {
+        return findings
+    }
+    let evidence: Vec<str> = Vec.new()
+    if recommended {
+        evidence.push("plugin:prettier/recommended".clone())
+    }
+    if rule {
+        evidence.push("prettier/prettier rule".clone())
+    }
+    let evidence_text = {
+        let out = "".clone()
+        let ei: u64 = 0
+        while ei < evidence.len() {
+            if ei > 0 { out.push(", ") }
+            out.push(evidence[ei].clone())
+            ei += 1
+        }
+        out
+    }
+    let path = if found_path.len() > 0 { found_path.clone() } else { "package.json".clone() }
+    let meta = RuleMeta.new(
+        "avoid-eslint-plugin-prettier",
+        .Warning,
+        .High,
+        "docs/rules/avoid-eslint-plugin-prettier.md",
+    )
+    let why = "eslint-plugin-prettier style integration runs Prettier through ESLint, which mixes formatting work into the lint path. That usually increases lint runtime and CI noise compared with running Prettier as a separate formatter step. Visible repo evidence: ${evidence_text}.".clone()
+    let diagnostic = rd_build_diagnostic(
+        context.clone(),
+        meta,
+        path.clone(),
+        "Repository config shows Prettier being wired into ESLint through eslint-plugin-prettier style integration.".clone(),
+        why,
+        "Consider removing eslint-plugin-prettier style integration, keep eslint-config-prettier if needed, and run Prettier as a separate formatter step or check.".clone(),
+        "Compare eslint wall-clock time and CI noise before and after removing Prettier-from-ESLint integration, and verify that formatting is still enforced separately.".clone(),
+        "Review repository ESLint config, package scripts, and CI entrypoints together, and remove Prettier-through-ESLint wiring only if formatting can run as an independent step without losing required checks.".clone(),
+        58,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = if found_line > 0 { found_line } else { 1 }
+    diagnostic.location.column = if found_column > 0 { found_column } else { 1 }
+    findings.push(diagnostic)
+    findings
+}
+
+pub fn collect_avoid_prettier_eslint_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    if !context.prettier.uses_prettier_eslint {
+        return findings
+    }
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let found_path = "".clone()
+    let found_line: u64 = 0
+    let found_column: u64 = 0
+    let mut_found = false
+    for name in jsp_prettier_config_files() {
+        if mut_found { break }
+        match jsp_cached(scan.clone(), name.clone()) {
+            .Some(text) => {
+                match jsp_find_literal_ci(text.clone(), "prettier-eslint".clone()) {
+                    .Some(idx) => {
+                        let lc = line_column_for_index(text, idx)
+                        found_path = name.clone()
+                        found_line = lc.0
+                        found_column = lc.1
+                        mut_found = true
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    if !mut_found {
+        match jsp_cached(scan.clone(), "package.json".clone()) {
+            .Some(text) => {
+                match jsp_find_literal_ci(text.clone(), "prettier-eslint".clone()) {
+                    .Some(idx) => {
+                        let lc = line_column_for_index(text, idx)
+                        found_path = "package.json".clone()
+                        found_line = lc.0
+                        found_column = lc.1
+                        mut_found = true
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    let path = if found_path.len() > 0 { found_path.clone() } else { "package.json".clone() }
+    let meta = RuleMeta.new(
+        "avoid-prettier-eslint",
+        .Warning,
+        .High,
+        "docs/rules/avoid-prettier-eslint.md",
+    )
+    let diagnostic = rd_build_diagnostic(
+        context.clone(),
+        meta,
+        path.clone(),
+        "Repository config or dependencies indicate prettier-eslint is still part of the formatting or linting path.".clone(),
+        "Chaining Prettier and ESLint fix behavior through prettier-eslint is usually slower and harder to reason about than keeping formatter and linter steps separate.".clone(),
+        "Consider removing prettier-eslint and running Prettier and ESLint as separate commands or CI steps.".clone(),
+        "Compare formatter and lint wall-clock time before and after splitting prettier-eslint into separate commands.".clone(),
+        "Review repository scripts, dependencies, and CI entrypoints together, and replace prettier-eslint-based formatting flows with separate Prettier and ESLint commands if the wrapper is still in use.".clone(),
+        56,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = if found_line > 0 { found_line } else { 1 }
+    diagnostic.location.column = if found_column > 0 { found_column } else { 1 }
+    findings.push(diagnostic)
+    findings
+}
+
+pub fn collect_prefer_bun_fmt_over_prettier_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let pm = context.npm.package_manager ?? ""
+    if pm != "bun" || !context.prettier.uses_prettier || context.prettier.uses_oxfmt
+        || context.prettier.uses_bun_fmt
+    {
+        return findings
+    }
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let found_path = "package.json".clone()
+    let found_line: u64 = 1
+    let found_column: u64 = 1
+    let mut_found = false
+    match jsp_cached(scan.clone(), "package.json".clone()) {
+        .Some(text) => {
+            let lower = ascii_lower(text.clone())
+            let mut_pos: u64 = 0
+            while mut_pos < lower.len() {
+                let rel = lower[mut_pos..].find("\"prettier\"") ?? lower.len()
+                if rel >= lower.len() { break }
+                let idx = mut_pos + rel
+                let mut_i = idx + 10
+                while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
+                    mut_i += 1
+                }
+                if mut_i < text.len() && text.byte(mut_i) == 58 {
+                    let lc = line_column_for_index(text.clone(), idx)
+                    found_path = "package.json".clone()
+                    found_line = lc.0
+                    found_column = lc.1
+                    mut_found = true
+                    break
+                }
+                mut_pos = idx + 10
+            }
+        }
+        .None => {}
+    }
+    if !mut_found {
+        for name in [".prettierrc", ".prettierrc.json", ".prettierrc.json5", ".prettierrc.yaml", ".prettierrc.yml", ".prettierrc.js", ".prettierrc.cjs", ".prettierrc.mjs", ".prettierrc.toml"] {
+            if jsp_has(scan.clone(), name.clone()) {
+                found_path = name.clone()
+                found_line = 1
+                found_column = 1
+                mut_found = true
+                break
+            }
+        }
+    }
+    let plugin_names = context.prettier.plugin_names.clone()
+    let plugin_note = if plugin_names.len() > 0 {
+        let joined = {
+            let out = "".clone()
+            let pi: u64 = 0
+            while pi < plugin_names.len() {
+                if pi > 0 { out.push(", ") }
+                out.push(plugin_names[pi].clone())
+                pi += 1
+            }
+            out
+        }
+        " Visible Prettier plugins may need a fallback review: ${joined}.".clone()
+    } else {
+        "".clone()
+    }
+    let meta = RuleMeta.new(
+        "prefer-bun-fmt-over-prettier",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-bun-fmt-over-prettier.md",
+    )
+    let why = "Bun 1.4+ ships a built-in formatter with Prettier-compatible output that reads an existing `.prettierrc` or `.oxfmtrc.json`, so a Bun repository can format without installing Prettier or Oxfmt. `bun fmt --check` works in CI, and `bun fmt --staged` formats staged files without lint-staged.${plugin_note}".clone()
+    let diagnostic = rd_build_diagnostic(
+        context.clone(),
+        meta,
+        found_path.clone(),
+        "Repository uses Bun and Prettier without visible `bun fmt` adoption.".clone(),
+        why,
+        "Replace the Prettier dependency and entrypoint with `bun fmt` (or `bun fmt --check` in CI) after confirming output parity on the repository's files.".clone(),
+        "Compare formatter step duration and diff output on the same file set before changing CI defaults.".clone(),
+        "Review the formatter scripts, CI steps, and hooks together. Confirm the repository runs Bun 1.4 or newer, verify `bun fmt` output against Prettier on the repository's files, then replace the Prettier dependency and entrypoint. If package.json defines a `fmt` script, use `bun fmt --no-script` or rename that script so `bun fmt` runs the built-in formatter.".clone(),
+        46,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = found_line
+    diagnostic.location.column = found_column
+    findings.push(diagnostic)
+    findings
+}
+
+fn jsp_package_dependency_count(pkg: YamlValue) -> u64 {
+    let count: u64 = 0
+    for section in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
+        match pkg.get(section) ?? .Null {
+            .Map(pairs) => {
+                count += pairs.len()
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+fn jsp_package_has_dep(pkg: YamlValue, name: str) -> bool {
+    for section in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
+        match pkg.clone().get(section) ?? .Null {
+            .Map(pairs) => {
+                for p in pairs {
+                    if p.key == name && p.value is .Str(_) {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub fn collect_prefer_unused_code_check_in_ci_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let pkg_text = jsp_cached(scan.clone(), "package.json".clone()) ?? return findings
+    let pkg_opt = parse_package_json_object_text(pkg_text.clone())
+    let pkg = match pkg_opt {
+        .Some(v) => v,
+        .None => return findings
+    }
+    if jsp_package_dependency_count(pkg.clone()) < 5 {
+        return findings
+    }
+    if jsp_package_has_dep(pkg.clone(), "knip".clone())
+        || jsp_package_has_dep(pkg.clone(), "fallow".clone())
+    {
+        return findings
+    }
+    // Inline package.json config: "knip": { ... } or "knip": true
+    let lower_pkg = ascii_lower(pkg_text.clone())
+    let mut_pos: u64 = 0
+    while mut_pos < lower_pkg.len() {
+        let rel = lower_pkg[mut_pos..].find("\"knip\"") ?? lower_pkg.len()
+        if rel >= lower_pkg.len() { break }
+        let idx = mut_pos + rel
+        let mut_i = idx + 6
+        while mut_i < lower_pkg.len() && (lower_pkg.byte(mut_i) == 32 || lower_pkg.byte(mut_i) == 9) {
+            mut_i += 1
+        }
+        if mut_i < lower_pkg.len() && lower_pkg.byte(mut_i) == 58 {
+            return findings
+        }
+        mut_pos = idx + 6
+    }
+    // scripts may reference knip/fallow.
+    match pkg.get("scripts") ?? .Null {
+        .Map(pairs) => {
+            for p in pairs {
+                match p.value {
+                    .Str(s) => {
+                        if jsp_find_word_ci(s, "knip".clone(), 0).is_some()
+                            || jsp_find_word_ci(s, "fallow".clone(), 0).is_some()
+                        {
+                            return findings
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    for workflow in workflows {
+        let src = ascii_lower(workflow.doc.src.clone())
+        if jsp_find_word_ci(src.clone(), "knip".clone(), 0).is_some()
+            || jsp_find_word_ci(src, "fallow".clone(), 0).is_some()
+        {
+            return findings
+        }
+    }
+    for name in ["knip.json", "knip.jsonc", ".knip.json", ".knip.jsonc", "knip.config.ts", "knip.config.js", "knip.config.mjs", "knip.config.cjs", "knip.ts", "knip.js", ".fallowrc.json", ".fallowrc.jsonc", "fallow.toml", ".fallow.toml"] {
+        if jsp_has(scan.clone(), name.clone()) {
+            return findings
+        }
+    }
+    let meta = RuleMeta.new(
+        "prefer-unused-code-check-in-ci",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-unused-code-check-in-ci.md",
+    )
+    let diagnostic = rd_build_diagnostic(
+        context.clone(),
+        meta,
+        "package.json".clone(),
+        "Repository has no visible knip or fallow unused-code/dependency check anywhere.".clone(),
+        "knip and fallow find unused files, exports, and dependencies across a JavaScript/TypeScript project. Unused dependencies still get installed and can slow install and type-checking, and unused files/exports add build and test work. Removing confirmed-unused code and dependencies can shrink installs and CI time.".clone(),
+        "Add knip or fallow to the repository and run it in CI, for example with an `npx knip` or `npx fallow dead-code` step. Start with the default config, review findings, and add ignore entries for intentional dynamic imports and entry points.".clone(),
+        "Compare dependency count, install time, type-check time, and CI wall-clock time before and after removing confirmed-unused code and dependencies.".clone(),
+        "Choose knip or fallow, add it to the project and CI, run it, review unused files/exports/dependencies, add ignore entries for intentional cases, remove the confirmed-unused dependencies and dead code, then compare install and type-check time and confirm the build and tests still pass.".clone(),
+        20,
+        .None,
+        .None,
+    )
+    findings.push(diagnostic)
+    findings
+}

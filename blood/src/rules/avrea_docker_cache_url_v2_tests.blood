@@ -1,0 +1,56 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of avrea-docker-cache-url-v2 in the TS suite.
+
+fn adc_wf(runs_on: str, cache_from: str, cache_to: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let with_block = ""
+    if !cache_from.is_empty() || !cache_to.is_empty() {
+        with_block = "        with:\n"
+        if !cache_from.is_empty() {
+            with_block.push("          cache-from: $cache_from\n")
+        }
+        if !cache_to.is_empty() {
+            with_block.push("          cache-to: $cache_to\n")
+        }
+    }
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: $runs_on\n    steps:\n      - uses: docker/build-push-action@v6\n$with_block",
+    )?
+}
+
+test "avrea-docker-cache-url-v2 flags type=gha without url_v2" {
+    let w = adc_wf("avrea-linux-x64", "type=gha", "")?
+    let findings = check_avrea_docker_cache_url_v2(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avrea-docker-cache-url-v2"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 92
+    assert findings[0].message.contains("`cache-from`")
+}
+
+test "avrea-docker-cache-url-v2 lists both missing keys" {
+    let w = adc_wf("avrea-linux-x64", "type=gha,mode=max", "type=gha")?
+    let findings = check_avrea_docker_cache_url_v2(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("`cache-from` and `cache-to`")
+}
+
+test "avrea-docker-cache-url-v2 accepts url_v2 and registry caches" {
+    let with_url = adc_wf(
+        "avrea-linux-x64",
+        "type=gha,url_v2=https://cache.avrea.com/",
+        "type=gha,mode=max,url_v2=https://cache.avrea.com/",
+    )?
+    assert check_avrea_docker_cache_url_v2(with_url).len() == 0
+
+    let registry = adc_wf("avrea-linux-x64", "type=registry,ref=ghcr.io/org/cache", "")?
+    assert check_avrea_docker_cache_url_v2(registry).len() == 0
+}
+
+test "avrea-docker-cache-url-v2 only applies to Avrea runners" {
+    let w = adc_wf("ubuntu-latest", "type=gha", "")?
+    assert check_avrea_docker_cache_url_v2(w).len() == 0
+}

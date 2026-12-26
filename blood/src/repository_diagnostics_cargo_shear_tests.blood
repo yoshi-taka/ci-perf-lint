@@ -1,0 +1,160 @@
+namespace actions_performance_lint
+
+fn cs_test_ctx(files: Vec<(str, str)>) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+    let scan = RepositoryScanContext.new(".")
+    for pair in files {
+        let _ = scan.known_paths.insert(pair.0.clone())
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+    }
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+fn cs_test_workflow(path: str, yaml_text: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(".github/workflows/ci.yml", "", yaml_text)?
+}
+
+test "prefer cargo shear repository diagnostic: member shear covers workspace, machete only directory" {
+    let root = [
+        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n".clone()),
+        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+    ].to_vec()
+    let shear_wf = cs_test_workflow(
+        "shear.yml",
+        "on: push\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo shear --deny-warnings\n        working-directory: a\n",
+    )?
+    let shear_wfs = Vec.new()
+    shear_wfs.push(shear_wf)
+    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(root.clone()), shear_wfs).len() == 0
+
+    let machete_wf = cs_test_workflow(
+        "machete.yml",
+        "on: push\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo machete\n        working-directory: a\n",
+    )?
+    let machete_wfs = Vec.new()
+    machete_wfs.push(machete_wf)
+    let f = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(root), machete_wfs)
+    assert f.len() == 1
+    assert f[0].rule_id == "prefer-cargo-shear-in-ci"
+    assert f[0].severity == .Warning
+    assert f[0].confidence == .Medium
+    assert f[0].score == 45
+    assert f[0].scope == .Some(.Repository)
+    assert f[0].location.path == "Cargo.toml"
+    assert f[0].location.line == 1
+    assert f[0].location.column == 1
+    assert f[0].docs_path == "docs/rules/prefer-cargo-shear-in-ci.md"
+    assert f[0].message == "Rust project \".\" has dependency declarations without a visible covering unused-dependency check (cargo-shear or cargo-machete) in CI."
+    assert f[0].ai_handoff.contains("b/Cargo.toml")
+    assert !f[0].ai_handoff.contains("a/Cargo.toml")
+}
+
+test "prefer cargo shear repository diagnostic: glob member resolution and exclusions" {
+    let files = [
+        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/excluded\"]\n".clone()),
+        ("crates/a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("crates/b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("crates/excluded/Cargo.toml".clone(), "[package]\nname = \"excluded\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+    ].to_vec()
+    let wf = cs_test_workflow(
+        "glob.yml",
+        "on: push\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo shear\n        working-directory: crates/b\n",
+    )?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(files), wfs).len() == 0
+}
+
+test "prefer cargo shear repository diagnostic: printed commands and member metadata do not suppress" {
+    let root = [
+        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n".clone()),
+        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n[package.metadata.cargo-shear]\nignored = [\"serde\"]\n".clone()),
+        ("b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+    ].to_vec()
+    let wf = cs_test_workflow(
+        "printed.yml",
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo 'cargo shear'\n",
+    )?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    let f = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(root), wfs)
+    assert f.len() == 1
+    assert f[0].ai_handoff.contains("b/Cargo.toml")
+    assert !f[0].ai_handoff.contains("a/Cargo.toml")
+}
+
+test "prefer cargo shear repository diagnostic: config and workspace metadata exemption" {
+    let configured = [
+        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.metadata.cargo-shear]\nignored = [\"serde\"]\n".clone()),
+        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+    ].to_vec()
+    let wf = cs_test_workflow(
+        "check.yml",
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo build\n",
+    )?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(configured), wfs.clone()).len() == 0
+
+    let member_config = [
+        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n".clone()),
+        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("a/shear.toml".clone(), "".clone()),
+    ].to_vec()
+    let f = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(member_config), wfs.clone())
+    assert f.len() == 1
+    assert f[0].ai_handoff.contains("b/Cargo.toml")
+    assert !f[0].ai_handoff.contains("a/Cargo.toml")
+
+    let workspace_dep = [
+        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\"]\n[workspace.dependencies]\nserde = \"1\"\n".clone()),
+        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n".clone()),
+    ].to_vec()
+    let machete_member_wf = cs_test_workflow(
+        "machete.yml",
+        "on: push\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo machete\n        working-directory: a\n",
+    )?
+    let machete_wfs = Vec.new()
+    machete_wfs.push(machete_member_wf)
+    let dep_f = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(workspace_dep.clone()), machete_wfs)
+    assert dep_f.len() == 1
+    assert dep_f[0].location.path == "Cargo.toml"
+    assert dep_f[0].ai_handoff.contains("at Cargo.toml")
+    let audit_wf = cs_test_workflow(
+        "audit.yml",
+        "on: push\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo shear\n",
+    )?
+    let audit_wfs = Vec.new()
+    audit_wfs.push(audit_wf)
+    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(workspace_dep), audit_wfs).len() == 0
+}
+
+test "prefer cargo shear repository diagnostic: invalid membership and unknown coverage abstain" {
+    let invalid = cs_test_ctx([
+        ("Cargo.toml".clone(), "[workspace]\nmembers = {a = true}\n".clone()),
+        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n".clone()),
+    ])
+    let wf = cs_test_workflow(
+        "check.yml",
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo test --workspace\n        working-directory: a\n",
+    )?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    assert collect_prefer_cargo_shear_in_ci_repository(invalid, wfs.clone()).len() == 0
+
+    let unknown = cs_test_ctx([
+        ("Cargo.toml".clone(), "[package]\nname = \"root\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+    ])
+    let unknown_wf = cs_test_workflow(
+        "unknown.yml",
+        "on: push\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo shear --manifest-path $$MANIFEST\n",
+    )?
+    let unknown_wfs = Vec.new()
+    unknown_wfs.push(unknown_wf)
+    assert collect_prefer_cargo_shear_in_ci_repository(unknown, unknown_wfs).len() == 0
+}

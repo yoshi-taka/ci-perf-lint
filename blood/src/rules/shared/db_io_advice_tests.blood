@@ -1,0 +1,15 @@
+namespace actions_performance_lint
+
+test "db-io-advice formats tmpfs and config guidance" {
+    assert dbio_postgres_tmpfs_advice("postgres:17", .None) == "--tmpfs /var/lib/postgresql/data"
+    let pairs: Vec<YamlPair> = Vec.new()
+    pairs.push(YamlPair { key: "PGDATA".clone(), value: .Str("/custom/data".clone()) })
+    let env = YamlValue.Map(pairs)
+    assert dbio_postgres_tmpfs_advice("postgres:17", .Some(env)) == "--tmpfs /custom/data"
+    assert dbio_mongodb_tmpfs_advice("--dbpath /data/db", "mongo:7") == "--tmpfs /data/db"
+    let names = dbio_server_names(.Postgres)
+    assert names[0] == "postgres"
+    assert dbio_mongodb_tmpfs_advice("", "mongo:7") == "--tmpfs /data/db"
+    assert dbio_config_advice(.Mysql).contains("innodb_flush_log_at_trx_commit")
+    assert dbio_handoff_service_note(.Postgres).contains("not postgres server arguments")
+}

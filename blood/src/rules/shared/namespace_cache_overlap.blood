@@ -1,0 +1,281 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/namespace-cache-overlap.ts.
+
+fn ncov_with_get(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn ncov_with_has(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> bool {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn ncov_is_literal_false(value: Option<YamlValue>) -> bool {
+    match value {
+        .Some(.Bool(b)) => !b,
+        .Some(.Str(s)) => s == "false",
+        _ => false
+    }
+}
+
+fn ncov_is_empty_string(value: Option<YamlValue>) -> bool {
+    match value {
+        .Some(.Str(s)) => s.is_empty(),
+        .Some(.Null) => true,
+        _ => false
+    }
+}
+
+/// Only a literal disabled built-in cache counts. Expressions may resolve to
+/// a disabled cache on Namespace runners, so they are left enabled here.
+pub fn ncov_setup_built_in_cache_disabled(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+) -> bool {
+    let action = get_setup_action_kind(workflow.doc, step)
+    let .Some(kind) = action else { return false }
+    match kind {
+        .Node => {
+            let package_cache = ncov_with_get(workflow, step, "package-manager-cache")
+            let legacy_cache = ncov_with_get(workflow, step, "cache")
+            if ncov_is_literal_false(package_cache) {
+                return ncov_with_has(workflow, step, "cache") == false
+                    || ncov_is_empty_string(legacy_cache)
+            }
+            ncov_is_literal_false(legacy_cache) || ncov_is_empty_string(legacy_cache)
+        }
+        .Ruby => ncov_is_literal_false(ncov_with_get(workflow, step, "bundler-cache")),
+        .Bun => false,
+        _ => {
+            let cache = ncov_with_get(workflow, step, "cache")
+            ncov_is_literal_false(cache) || ncov_is_empty_string(cache)
+        }
+    }
+}
+
+fn ncov_as_strings(value: Option<YamlValue>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match value {
+        .Some(.Str(s)) => {
+            let token = ""
+            let i: u64 = 0
+            while i <= s.len() {
+                let at_end = i == s.len()
+                let b = if at_end { 32 } else { s.byte(i) }
+                if at_end || b == 13 || b == 10 || b == 44 {
+                    let trimmed = token.trim().clone()
+                    if !trimmed.is_empty() {
+                        out.push(trimmed)
+                    }
+                    token = "".clone()
+                } else {
+                    token.push(s[i..i + 1].clone())
+                }
+                i += 1
+            }
+        }
+        .Some(.Seq(items)) => {
+            for item in items {
+                match item {
+                    .Str(s) => {
+                        if !s.trim().is_empty() {
+                            out.push(s.clone())
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn ncov_uses_pnpm_action_setup_with_cache(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+) -> bool {
+    let uses = step.uses ?? ""
+    if !starts_with_ci(uses, "pnpm/action-setup@") {
+        return false
+    }
+    ncov_with_has(workflow, step, "cache")
+        || ncov_with_has(workflow, step, "cache-dependency-path")
+}
+
+/// Families that the built-in cache of this setup step would cover.
+pub fn ncov_built_in_cache_families(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+) -> Vec<DependencyFamily> {
+    let empty: Vec<DependencyFamily> = Vec.new()
+    let action = get_setup_action_kind(workflow.doc, step)
+    if action is .Some(.Bun) {
+        return empty
+    }
+    if ncov_uses_pnpm_action_setup_with_cache(workflow, step) {
+        let only: Vec<DependencyFamily> = Vec.new()
+        only.push(.Pnpm)
+        return only
+    }
+    let .Some(kind) = action else { return empty }
+    let families = get_dependency_families_used_by_setup_action(kind)
+    match ncov_with_get(workflow, step, "cache") {
+        .Some(.Str(cache)) => {
+            let lower = ascii_lower(cache)
+            let i: u64 = 0
+            while i < families.len() {
+                let family = families[i]
+                if family.label() == lower {
+                    let only: Vec<DependencyFamily> = Vec.new()
+                    only.push(family)
+                    return only
+                }
+                i += 1
+            }
+            families
+        }
+        _ => families
+    }
+}
+
+fn ncov_namespace_names_for_family(family: DependencyFamily) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match family {
+        .Npm => out.push("npm".clone()),
+        .Pnpm => out.push("pnpm".clone()),
+        .Yarn => out.push("yarn".clone()),
+        .Bun => out.push("bun".clone()),
+        .Pip => {
+            out.push("python".clone())
+            out.push("poetry".clone())
+            out.push("uv".clone())
+        }
+        .Pipenv => {
+            out.push("python".clone())
+            out.push("poetry".clone())
+            out.push("uv".clone())
+        }
+        .Poetry => out.push("poetry".clone()),
+        .Uv => out.push("uv".clone()),
+        .Go => out.push("go".clone()),
+        .Maven => out.push("maven".clone()),
+        .Gradle => out.push("gradle".clone()),
+        .Bundler => out.push("ruby".clone()),
+        _ => {}
+    }
+    out
+}
+
+/// A Namespace cache preset that covers the same dependency family.
+pub fn ncov_namespace_cache_covers_family(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    family: DependencyFamily,
+) -> bool {
+    let names = ncov_namespace_names_for_family(family)
+    if names.len() == 0 {
+        return false
+    }
+    let values = ncov_as_strings(ncov_with_get(workflow, step, "cache"))
+    for value in values {
+        let lower = ascii_lower(value)
+        if names.contains(lower.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn ncov_strip_quotes(value: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b != 34 && b != 39 {
+            out.push(value[i..i + 1].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+fn ncov_normalize_path(value: str) -> str {
+    let path = ncov_strip_quotes(value.trim())
+    let adjusted = if path.starts_with("~/") {
+        "$$HOME/${path[2..]}"
+    } else {
+        path.clone()
+    }
+    let home = adjusted.starts_with("$$HOME/")
+    let absolute = adjusted.starts_with("/")
+    if !home && !absolute && !adjusted.contains("/") {
+        return ascii_lower(adjusted)
+    }
+    let mut_trimmed = adjusted
+    let mut_end = mut_trimmed.len()
+    while mut_end > 0 && mut_trimmed.byte(mut_end - 1) == 47 {
+        mut_end -= 1
+    }
+    ascii_lower(mut_trimmed[..mut_end].clone())
+}
+
+fn ncov_path_overlaps(a: str, b: str) -> bool {
+    let left = ncov_normalize_path(a)
+    let right = ncov_normalize_path(b)
+    if left == right {
+        return true
+    }
+    if left.is_empty() || right.is_empty() {
+        return false
+    }
+    left.starts_with("${right}/") || right.starts_with("${left}/")
+}
+
+/// Explicit path overlap between an actions/cache step and a Namespace cache action.
+pub fn ncov_namespace_paths_overlap(
+    workflow: WorkflowDocument,
+    cache_step: WorkflowStep,
+    namespace_step: WorkflowStep,
+) -> bool {
+    let actions_paths = ncov_as_strings(ncov_with_get(workflow, cache_step, "path"))
+    let namespace_paths = ncov_as_strings(ncov_with_get(workflow, namespace_step, "path"))
+    for from_actions in actions_paths {
+        for from_namespace in namespace_paths {
+            if ncov_path_overlaps(from_actions, from_namespace) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn ncov_uses_actions_cache_save_step(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            starts_with_ci(uses, "actions/cache@")
+                || starts_with_ci(uses, "actions/cache/save@")
+        }
+        .None => false
+    }
+}

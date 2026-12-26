@@ -1,0 +1,47 @@
+namespace actions_performance_lint
+
+// Tests for workflow-semantics.
+
+test "workflow semantics summarizes triggers, jobs and install evidence" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non:\n  push:\n  pull_request:\nconcurrency: ci\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n",
+    )?
+    let semantics = build_workflow_semantics(w)
+    assert semantics.job_count == 1
+    assert semantics.step_count == 3
+    assert semantics.has_concurrency
+    assert semantics.trigger.has_push
+    assert semantics.trigger.has_pull_request
+    assert !semantics.trigger.has_manual_only
+    assert semantics.jobs.len() == 1
+    let job = semantics.jobs[0]
+    assert job.id == "test"
+    assert job.has_checkout
+    assert job.has_install
+    assert job.install_manager == .Some("npm")
+    assert job.has_test
+    assert !job.has_lint
+    assert !job.has_build
+    assert !job.has_matrix
+    assert job.has_timeout
+    assert semantics.install_managers.contains("npm")
+}
+
+test "workflow semantics records manual-only triggers, matrices and lint tools" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: workflow_dispatch\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npx eslint .\n",
+    )?
+    let semantics = build_workflow_semantics(w)
+    assert semantics.trigger.has_manual_only
+    assert !semantics.trigger.has_push
+    assert semantics.has_matrix_job
+    let job = semantics.jobs[0]
+    assert job.has_matrix
+    assert job.has_lint
+    assert job.lint_tool == .Some("eslint")
+    assert semantics.lint_tools.contains("eslint")
+}

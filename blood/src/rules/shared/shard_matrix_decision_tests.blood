@@ -1,0 +1,11 @@
+namespace actions_performance_lint
+
+// Tests for shard-matrix-decision.
+
+test "shard denominator mismatches only when both values are known and differ" {
+    assert shard_denominator_mismatches(.Some(4), .Some(3))
+    assert !shard_denominator_mismatches(.Some(3), .Some(3))
+    assert !shard_denominator_mismatches(.None, .Some(3))
+    assert !shard_denominator_mismatches(.Some(4), .None)
+    assert !shard_denominator_mismatches(.None, .None)
+}

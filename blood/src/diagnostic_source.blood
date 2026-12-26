@@ -1,0 +1,83 @@
+namespace actions_performance_lint
+
+// Port of the type surface in src/diagnostic-source.ts.
+
+@derive(Copy, Eq, Show)
+pub enum DiagnosticSourceKind {
+    Workflow
+    Repository
+    Composite
+}
+
+pub fn DiagnosticSourceKind.label(k: DiagnosticSourceKind) -> str {
+    match k {
+        .Workflow => "workflow"
+        .Repository => "repository"
+        .Composite => "composite"
+    }
+}
+
+pub struct DiagnosticSourceRef {
+    pub kind: DiagnosticSourceKind
+    pub workflow_path: Option<str>
+    pub location: Option<SourceLocation>
+    pub sources: Vec<DiagnosticSourceRef>
+}
+
+pub fn DiagnosticSourceRef.new(kind: DiagnosticSourceKind) -> DiagnosticSourceRef {
+    DiagnosticSourceRef {
+        kind,
+        workflow_path: .None,
+        location: .None,
+        sources: Vec.new(),
+    }
+}
+
+// The recursive union is a struct with a kind tag; `composite` keeps children
+// in `sources`, the other kinds use workflow_path/location.
+pub struct DiagnosticSource {
+    pub kind: DiagnosticSourceKind
+    pub workflow_path: Option<str>
+    pub location: Option<SourceLocation>
+    pub sources: Vec<DiagnosticSource>
+}
+
+pub fn DiagnosticSource.workflow_source(path: str, location: SourceLocation) -> DiagnosticSource {
+    DiagnosticSource {
+        kind: .Workflow,
+        workflow_path: .Some(path.clone()),
+        location: .Some(location.clone()),
+        sources: Vec.new(),
+    }
+}
+
+pub fn DiagnosticSource.repository_source(path: str, location: SourceLocation) -> DiagnosticSource {
+    DiagnosticSource {
+        kind: .Repository,
+        workflow_path: .Some(path.clone()),
+        location: .Some(location.clone()),
+        sources: Vec.new(),
+    }
+}
+
+pub fn compose_diagnostic_sources(move sources: Vec<DiagnosticSource>) -> DiagnosticSource {
+    DiagnosticSource {
+        kind: .Composite,
+        workflow_path: .None,
+        location: .None,
+        sources,
+    }
+}
+
+pub fn diagnostic_source_to_ref(source: DiagnosticSource) -> DiagnosticSourceRef {
+    let sources = Vec.new()
+    for s in source.sources {
+        sources.push(diagnostic_source_to_ref(s))
+    }
+    DiagnosticSourceRef {
+        kind: source.kind,
+        workflow_path: source.workflow_path.clone(),
+        location: source.location.clone(),
+        sources,
+    }
+}

@@ -1,0 +1,28 @@
+namespace actions_performance_lint
+
+test "fingerprint is stable sha256 hex" {
+    let w = parse_workflow("wf.yml", "", "name: CI\non:\n  pull_request:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm test\n")?
+    let findings = evaluate_all_workflow_rules(mut w)
+    let fp = finding_fingerprint(findings[0])
+    assert fp.len() == 64
+    assert fp == finding_fingerprint(findings[0])
+    // Lowercase hex only.
+    for i in 0..64 {
+        let b = fp.byte(i)
+        assert (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+    }
+    let other = parse_workflow("other.yml", "", "name: CI\non:\n  pull_request:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm test\n")?
+    let other_findings = evaluate_all_workflow_rules(mut other)
+    assert finding_fingerprint(other_findings[0]) != fp
+}
+
+test "gitlab code quality entries" {
+    let w = parse_workflow("wf.yml", "", "name: CI\non:\n  pull_request:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm test\n")?
+    let findings = evaluate_all_workflow_rules(mut w)
+    let text = render_gitlab_code_quality(findings)
+    assert text.contains("\"check_name\": \"missing-concurrency\"")
+    assert text.contains("\"severity\": \"major\"")
+    assert text.contains("\"path\": \"wf.yml\"")
+    assert text.contains("\"lines\": { \"begin\": 3 }")
+    assert render_gitlab_code_quality(Vec.new()) == "[\n]\n"
+}

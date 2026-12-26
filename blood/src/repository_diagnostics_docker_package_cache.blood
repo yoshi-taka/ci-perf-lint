@@ -1,0 +1,1004 @@
+namespace actions_performance_lint
+
+// Port of src/repository-diagnostics/docker-package-cache-diagnostics.ts and
+// docker-package-cache-paths/helpers for Dockerfile dependency cache checks.
+
+struct RdpcSettings {
+    bun_cache: Option<str>
+    npm_cache: Option<str>
+    pnpm_store: Option<str>
+    yarn_cache: Option<str>
+    modern_yarn: bool
+    global_virtual_store: bool
+}
+
+struct RdpcState {
+    env: Map<str, str>
+    root_user: bool
+    workdir: str
+    modern_yarn: bool
+    settings: RdpcSettings
+}
+
+struct RdpcCommand {
+    tool: str
+    cache: str
+}
+
+fn rdpc_empty_settings() -> RdpcSettings {
+    RdpcSettings {
+        bun_cache: .None,
+        npm_cache: .None,
+        pnpm_store: .None,
+        yarn_cache: .None,
+        modern_yarn: false,
+        global_virtual_store: false,
+    }
+}
+
+fn rdpc_has(scan: RepositoryScanContext, name: str) -> bool {
+    scan.cached_has(name.clone()) || scan.cached_has_text(name.clone())
+}
+
+fn rdpc_read(scan: RepositoryScanContext, name: str) -> str {
+    scan.cached_text(name) ?? "".clone()
+}
+
+fn rdpc_setting(text: str, key: str) -> Option<str> {
+    let lower = ascii_lower(text.clone())
+    let key_lower = ascii_lower(key.clone())
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find(key_lower.clone()) ?? lower.len()
+        if rel >= lower.len() {
+            return .None
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || {
+            let b = lower.byte(idx - 1)
+            b == 10 || b == 13 || b == 32 || b == 9
+        }
+        let after = idx + key_lower.len()
+        let after_ok = after >= lower.len() || {
+            let b = lower.byte(after)
+            b == 32 || b == 9 || b == 61
+        }
+        if before_ok && after_ok {
+            let mut_j = after
+            while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9) {
+                mut_j += 1
+            }
+            if mut_j < lower.len() && lower.byte(mut_j) == 61 {
+                mut_j += 1
+                while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9) {
+                    mut_j += 1
+                }
+                let start = mut_j
+                while mut_j < lower.len() && lower.byte(mut_j) != 10 && lower.byte(mut_j) != 13 {
+                    mut_j += 1
+                }
+                let mut_v = text[start..mut_j].trim().clone()
+                if mut_v.len() >= 2 && ((mut_v.starts_with("\"") && mut_v.ends_with("\"")) || (mut_v.starts_with("'") && mut_v.ends_with("'"))) {
+                    mut_v = mut_v[1..mut_v.len() - 1].clone()
+                }
+                if mut_v.len() > 0 {
+                    return .Some(mut_v)
+                }
+            }
+        }
+        mut_pos = idx + key_lower.len()
+    }
+    .None
+}
+
+fn rdpc_load_settings(scan: RepositoryScanContext) -> RdpcSettings {
+    let settings = rdpc_empty_settings()
+    let bunfig = rdpc_read(scan.clone(), "bunfig.toml".clone())
+    if bunfig.len() > 0 {
+        let lower = ascii_lower(bunfig.clone())
+        let sec = lower.find("[install.cache]") ?? lower.len()
+        if sec < lower.len() {
+            let after = bunfig[sec..].clone()
+            let nl = after.find("\n") ?? after.len()
+            let mut_end = if nl < after.len() { nl + 1 } else { after.len() }
+            let close = after[mut_end..].find("[") ?? (after.len() - mut_end)
+            let section = after[mut_end..mut_end + close].clone()
+            settings.bun_cache = rdpc_setting(section, "dir".clone())
+        }
+    }
+    let npmrc = rdpc_read(scan.clone(), ".npmrc".clone())
+    settings.npm_cache = rdpc_setting(npmrc.clone(), "cache".clone())
+    let yarnrc = rdpc_read(scan.clone(), ".yarnrc".clone())
+    let mut_yarn = rdpc_setting(yarnrc.clone(), "cache-folder".clone())
+    if mut_yarn.is_none() {
+        mut_yarn = rdpc_setting(npmrc.clone(), "cache".clone())
+    }
+    settings.yarn_cache = mut_yarn
+    let pnpm_text = rdpc_read(scan.clone(), "pnpm-workspace.yaml".clone())
+    if pnpm_text.len() > 0 {
+        settings.pnpm_store = rdpc_setting(pnpm_text.clone(), "storeDir".clone())
+        let virt = rdpc_setting(pnpm_text, "enableGlobalVirtualStore".clone())
+        match virt {
+            .Some(v) => {
+                if ascii_lower(v) == "true" {
+                    settings.global_virtual_store = true
+                }
+            }
+            .None => {}
+        }
+    }
+    if rdpc_setting(npmrc.clone(), "store-dir".clone()) is .Some(s) && settings.pnpm_store.is_none() {
+        settings.pnpm_store = .Some(s)
+    }
+    if rdpc_setting(npmrc.clone(), "enable-global-virtual-store".clone()) is .Some(v) {
+        if ascii_lower(v) == "true" {
+            settings.global_virtual_store = true
+        }
+    }
+    let pkg_text = rdpc_read(scan.clone(), "package.json".clone())
+    let manager = {
+        let found = "".clone()
+        match parse_package_json_object_text(pkg_text) {
+            .Some(pkg) => {
+                match pkg.get("packageManager") {
+                    .Some(.Str(s)) => {
+                        found = s.clone()
+                    }
+                    _ => {}
+                }
+            }
+            .None => {}
+        }
+        found
+    }
+    if manager.starts_with("yarn@") {
+        let rest = manager[5..].clone()
+        let dot = rest.find(".") ?? rest.len()
+        let major_text = rest[..dot].clone()
+        let major = std.num.parse_u64(major_text) catch { _ => 0 }
+        if major >= 2 {
+            settings.modern_yarn = true
+        }
+    }
+    if rdpc_has(scan, ".yarnrc.yml".clone()) {
+        settings.modern_yarn = true
+    }
+    settings
+}
+
+fn rdpc_env_get(env: Map<str, str>, key: str) -> Option<str> {
+    if env.contains(key.clone()) {
+        let v = env.get(key) ?? ""
+        return .Some(v.clone())
+    }
+    .None
+}
+
+fn rdpc_env_set(env: Map<str, str>, key: str, value: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    env.for_each { k, v =>
+        if k == key {
+            let _ = out.insert(k.clone(), value.clone())
+        } else {
+            let _ = out.insert(k.clone(), v.clone())
+        }
+    }
+    let _ = out.insert(key.clone(), value.clone())
+    out
+}
+
+fn rdpc_resolve_cache(value: str, env: Map<str, str>, workdir: str) -> str {
+    let expanded = "".clone()
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 36 && i + 1 < value.len() {
+            let mut_name = "".clone()
+            let mut_next = i + 1
+            if value.byte(i + 1) == 123 {
+                let close = value[i + 2..].find("}") ?? value.len()
+                if i + 2 + close < value.len() {
+                    mut_name = value[i + 2..i + 2 + close].clone()
+                    mut_next = i + 2 + close + 1
+                }
+            } else {
+                let c = value.byte(i + 1)
+                if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 {
+                    let mut_j = i + 2
+                    while mut_j < value.len() {
+                        let d = value.byte(mut_j)
+                        if (d >= 48 && d <= 57) || (d >= 65 && d <= 90) || (d >= 97 && d <= 122) || d == 95 {
+                            mut_j += 1
+                        } else {
+                            break
+                        }
+                    }
+                    mut_name = value[i + 1..mut_j].clone()
+                    mut_next = mut_j
+                }
+            }
+            if mut_name.len() > 0 {
+                match rdpc_env_get(env.clone(), mut_name.clone()) {
+                    .Some(repl) => expanded.push(repl),
+                    .None => expanded.push(value[i..mut_next].clone())
+                }
+                i = mut_next
+                continue
+            }
+        }
+        expanded.push(value[i..i + 1].clone())
+        i += 1
+    }
+    let mut_expanded = expanded
+    if mut_expanded.starts_with("~") && (mut_expanded.len() == 1 || mut_expanded.byte(1) == 47) {
+        let home = rdpc_env_get(env.clone(), "HOME".clone()) ?? "~".clone()
+        mut_expanded = "${home}${mut_expanded[1..]}".clone()
+    }
+    if mut_expanded.len() == 0 || mut_expanded.contains("$") || mut_expanded.contains("`") || mut_expanded.contains("~") {
+        return mut_expanded
+    }
+    if mut_expanded.starts_with("/") {
+        return mbc_posix_normalize(mut_expanded)
+    }
+    mbc_posix_normalize(mbc_posix_join(workdir, mut_expanded))
+}
+
+fn rdpc_command_option(args: Vec<str>, name: str) -> Option<str> {
+    let value: Option<str> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let token = args[i].clone()
+        if token == "--" {
+            break
+        }
+        if token == name {
+            if i + 1 < args.len() {
+                value = .Some(args[i + 1].clone())
+            }
+            i += 1
+            continue
+        }
+        if token.starts_with("${name}=".clone()) {
+            value = .Some(token[name.len() + 1..].clone())
+        }
+        i += 1
+    }
+    value
+}
+
+fn rdpc_is_value_option(token: str) -> bool {
+    let names = "--cache --cache-dir --cache-folder --store-dir --cwd --dir --prefix -C --filter"
+        .split(" ")
+    names.contains(token)
+}
+
+fn rdpc_basename(token: str) -> str {
+    let normalized = token.replace("\\", "/")
+    if normalized.contains("/") {
+        let slash = normalized.rfind("/") ?? 0
+        normalized[slash + 1..].clone()
+    } else {
+        normalized
+    }
+}
+
+fn rdpc_package_cache_command(
+    tokens_in: Vec<str>,
+    state: RdpcState,
+) -> Option<RdpcCommand> {
+    let settings = state.settings.clone()
+    let env = state.env.clone()
+    // Default HOME for root when unset.
+    let mut_env = env.clone()
+    if !mut_env.contains("HOME".clone()) && state.root_user {
+        let _ = mut_env.insert("HOME".clone(), "/root".clone())
+    }
+    let mut_index: u64 = 0
+    if tokens_in.len() > 0 && tokens_in[0] == "env" {
+        mut_index = 1
+    }
+    while mut_index < tokens_in.len() {
+        let token = tokens_in[mut_index].clone()
+        let eq = token.find("=") ?? token.len()
+        if eq > 0 && eq < token.len() {
+            let name = token[..eq].clone()
+            let value = token[eq + 1..].clone()
+            let first = name.byte(0)
+            let ok_name = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95
+            if ok_name {
+                let mut_bad = false
+                let mut_k: u64 = 1
+                while mut_k < name.len() {
+                    let b = name.byte(mut_k)
+                    if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+                        mut_bad = true
+                    }
+                    mut_k += 1
+                }
+                if !mut_bad {
+                    let _ = mut_env.insert(name, value)
+                    mut_index += 1
+                    continue
+                }
+            }
+        }
+        break
+    }
+    let env = mut_env.clone()
+    if mut_index < tokens_in.len() && tokens_in[mut_index] == "corepack" {
+        mut_index += 1
+    }
+    if mut_index >= tokens_in.len() {
+        return .None
+    }
+    let tool = rdpc_basename(tokens_in[mut_index].clone())
+    let known_tools = "bun|npm|pnpm|uv|yarn".split("|")
+    if !known_tools.contains(tool.clone()) {
+        return .None
+    }
+    let args: Vec<str> = Vec.new()
+    let mut_i = mut_index + 1
+    while mut_i < tokens_in.len() {
+        args.push(tokens_in[mut_i].clone())
+        mut_i += 1
+    }
+    for a in args.clone() {
+        if a == "--help" || a == "-h" || a == "--version"
+            || (tool == "yarn" && a == "-v") || a == "--dry-run"
+            || a == "--lockfile-only" || a == "--package-lock-only"
+        {
+            return .None
+        }
+    }
+    let mut_action_index: u64 = 0
+    while mut_action_index < args.len() && args[mut_action_index].starts_with("-") {
+        if rdpc_is_value_option(args[mut_action_index].clone()) {
+            mut_action_index += 2
+        } else {
+            mut_action_index += 1
+        }
+    }
+    let action = if mut_action_index < args.len() {
+        args[mut_action_index].clone()
+    } else {
+        "".clone()
+    }
+    let next_arg = if mut_action_index + 1 < args.len() {
+        args[mut_action_index + 1].clone()
+    } else {
+        "".clone()
+    }
+    let install = if tool == "uv" {
+        action == "sync"
+            || (action == "pip" && (next_arg == "install" || next_arg == "sync"))
+            || (action == "tool" && next_arg == "install")
+    } else {
+        action == "install" || action == "i" || action == "add" || action == "ci"
+            || (tool == "pnpm" && action == "fetch")
+            || (tool == "yarn" && mut_action_index >= args.len())
+    };
+    if !install {
+        return .None
+    }
+    let home = rdpc_env_get(env.clone(), "HOME".clone()) ?? "".clone()
+    let xdg_cache = match rdpc_env_get(env.clone(), "XDG_CACHE_HOME".clone()) {
+        .Some(v) => v,
+        .None => if home.len() > 0 { "${home}/.cache".clone() } else { "".clone() }
+    }
+    let mut_cache = "".clone()
+    if tool == "uv" {
+        let link_mode = match rdpc_command_option(args.clone(), "--link-mode".clone()) {
+            .Some(v) => v,
+            .None => rdpc_env_get(env.clone(), "UV_LINK_MODE".clone()) ?? "".clone()
+        }
+        if link_mode == "symlink" {
+            return .None
+        }
+        let no_cache_env = rdpc_env_get(env.clone(), "UV_NO_CACHE".clone()) ?? "".clone()
+        if args.contains("--no-cache".clone()) || args.contains("-n".clone())
+            || (ascii_lower(no_cache_env) == "1" || ascii_lower(no_cache_env) == "true")
+        {
+            return .None
+        }
+        mut_cache = match rdpc_command_option(args.clone(), "--cache-dir".clone()) {
+            .Some(v) => v,
+            .None => match rdpc_env_get(env.clone(), "UV_CACHE_DIR".clone()) {
+                .Some(v) => v,
+                .None => if xdg_cache.len() > 0 { "${xdg_cache}/uv".clone() } else { "".clone() }
+            }
+        }
+    } else if tool == "npm" {
+        mut_cache = match rdpc_command_option(args.clone(), "--cache".clone()) {
+            .Some(v) => v,
+            .None => match rdpc_env_get(env.clone(), "npm_config_cache".clone()) {
+                .Some(v) => v,
+                .None => match rdpc_env_get(env.clone(), "NPM_CONFIG_CACHE".clone()) {
+                    .Some(v) => v,
+                    .None => match settings.npm_cache.clone() {
+                        .Some(v) => v,
+                        .None => if home.len() > 0 { "${home}/.npm".clone() } else { "".clone() }
+                    }
+                }
+            }
+        }
+    } else if tool == "pnpm" {
+        let gvs_env = rdpc_env_get(env.clone(), "npm_config_enable_global_virtual_store".clone()) ?? "".clone()
+        if settings.global_virtual_store || args.contains("--enable-global-virtual-store".clone())
+            || ascii_lower(gvs_env) == "true" || gvs_env == "1"
+        {
+            return .None
+        }
+        let pnpm_home = rdpc_env_get(env.clone(), "PNPM_HOME".clone())
+        let data = match rdpc_env_get(env.clone(), "XDG_DATA_HOME".clone()) {
+            .Some(v) => v,
+            .None => if home.len() > 0 { "${home}/.local/share".clone() } else { "".clone() }
+        }
+        mut_cache = match rdpc_command_option(args.clone(), "--store-dir".clone()) {
+            .Some(v) => v,
+            .None => match rdpc_env_get(env.clone(), "npm_config_store_dir".clone()) {
+                .Some(v) => v,
+                .None => match rdpc_env_get(env.clone(), "NPM_CONFIG_STORE_DIR".clone()) {
+                    .Some(v) => v,
+                    .None => match settings.pnpm_store.clone() {
+                        .Some(v) => v,
+                        .None => match pnpm_home {
+                            .Some(h) => "${h}/store".clone(),
+                            .None => if data.len() > 0 { "${data}/pnpm/store".clone() } else { "".clone() }
+                        }
+                    }
+                }
+            }
+        }
+    } else if tool == "bun" {
+        if rdpc_command_option(args.clone(), "--backend".clone()) == .Some("symlink".clone()) {
+            return .None
+        }
+        mut_cache = match rdpc_command_option(args.clone(), "--cache-dir".clone()) {
+            .Some(v) => v,
+            .None => match rdpc_env_get(env.clone(), "BUN_INSTALL_CACHE_DIR".clone()) {
+                .Some(v) => v,
+                .None => match settings.bun_cache.clone() {
+                    .Some(v) => v,
+                    .None => if home.len() > 0 { "${home}/.bun/install/cache".clone() } else { "".clone() }
+                }
+            }
+        }
+    } else {
+        let yv = rdpc_env_get(env.clone(), "YARN_VERSION".clone()) ?? "".clone()
+        let y_major_modern = {
+            let dot = yv.find(".") ?? yv.len()
+            let major = std.num.parse_u64(yv[..dot].clone()) catch { _ => 0 }
+            major >= 2
+        }
+        if settings.modern_yarn || state.modern_yarn || y_major_modern
+            || args.contains("--immutable".clone()) || args.contains("--immutable-cache".clone())
+            || env.contains("YARN_NODE_LINKER".clone()) || env.contains("YARN_ENABLE_GLOBAL_CACHE".clone())
+        {
+            return .None
+        }
+        mut_cache = match rdpc_command_option(args.clone(), "--cache-folder".clone()) {
+            .Some(v) => v,
+            .None => match rdpc_env_get(env.clone(), "YARN_CACHE_FOLDER".clone()) {
+                .Some(v) => v,
+                .None => match settings.yarn_cache.clone() {
+                    .Some(v) => v,
+                    .None => "".clone()
+                }
+            }
+        }
+    }
+    let workdir = match rdpc_command_option(args.clone(), "--cwd".clone()) {
+        .Some(v) => v,
+        .None => match rdpc_command_option(args.clone(), "--dir".clone()) {
+            .Some(v) => v,
+            .None => match rdpc_command_option(args.clone(), "-C".clone()) {
+                .Some(v) => v,
+                .None => state.workdir.clone()
+            }
+        }
+    }
+    .Some(RdpcCommand {
+        tool: tool.clone(),
+        cache: rdpc_resolve_cache(mut_cache, env, workdir),
+    })
+}
+
+fn rdpc_cache_is_mounted(cache: str, instr: RdrtInstr, allow_tmpfs: bool) -> bool {
+    if !cache.starts_with("/") || cache.contains("$") || cache.contains("`") {
+        return false
+    }
+    for flag in instr.flags.clone() {
+        if flag.0 != "mount" {
+            continue
+        }
+        let mut_mount_type = "".clone()
+        let mut_target = "".clone()
+        for part in flag.1.split(",") {
+            let eq = part.find("=") ?? part.len()
+            if eq < part.len() {
+                let key = part[..eq].clone()
+                let value = part[eq + 1..].clone()
+                if key == "type" {
+                    mut_mount_type = value.clone()
+                } else if key == "target" || key == "dst" || key == "destination" {
+                    mut_target = value.clone()
+                }
+            }
+        }
+        let type_ok = mut_mount_type == "cache" || (allow_tmpfs && mut_mount_type == "tmpfs")
+        if !type_ok || !mut_target.starts_with("/") || mut_target.contains("$") || mut_target.contains("`") {
+            continue
+        }
+        let mut_norm = mbc_posix_normalize(mut_target)
+        while mut_norm.len() > 1 && mut_norm.ends_with("/") {
+            mut_norm = mut_norm[..mut_norm.len() - 1].clone()
+        }
+        if cache == mut_norm || cache.starts_with("${mut_norm}/") {
+            return true
+        }
+    }
+    false
+}
+
+fn rdpc_cache_is_cleaned(cache: str, commands: Vec<Vec<str>>) -> bool {
+    if !cache.starts_with("/") || cache.contains("$") || cache.contains("`") {
+        return false
+    }
+    for tokens in commands {
+        if tokens.len() == 0 || tokens[0] != "rm" {
+            continue
+        }
+        let mut_end = tokens.len()
+        let mut_i: u64 = 1
+        while mut_i < tokens.len() {
+            if tokens[mut_i] == ">" || tokens[mut_i] == "<" {
+                mut_end = mut_i
+                break
+            }
+            mut_i += 1
+        }
+        let mut_has_recursive = false
+        let mut_match = false
+        mut_i = 1
+        while mut_i < mut_end {
+            let token = tokens[mut_i].clone()
+            if token == "--recursive" {
+                mut_has_recursive = true
+            } else if token.starts_with("-") && token.contains("r") {
+                let mut_bad = false
+                let mut_k: u64 = 1
+                while mut_k < token.len() {
+                    let b = token.byte(mut_k)
+                    if b < 97 || b > 122 {
+                        mut_bad = true
+                    }
+                    mut_k += 1
+                }
+                if !mut_bad {
+                    mut_has_recursive = true
+                }
+            }
+            if token.starts_with("/") && !token.contains("$") && !token.contains("`")
+                && !token.contains("*") && !token.contains("?")
+            {
+                let mut_dir = mbc_posix_normalize(token)
+                while mut_dir.len() > 1 && mut_dir.ends_with("/") {
+                    mut_dir = mut_dir[..mut_dir.len() - 1].clone()
+                }
+                if cache == mut_dir || cache.starts_with("${mut_dir}/") {
+                    mut_match = true
+                }
+            }
+            mut_i += 1
+        }
+        if mut_has_recursive && mut_match {
+            return true
+        }
+    }
+    false
+}
+
+fn rdpc_package_cache_command_simple(
+    tokens: Vec<str>,
+    state: RdpcState,
+) -> Option<RdpcCommand> {
+    rdpc_package_cache_command(tokens, state)
+}
+
+fn rdpc_native_cleanup(
+    tool: str,
+    cache: str,
+    commands: Vec<Vec<str>>,
+    state: RdpcState,
+) -> bool {
+    for tokens in commands.clone() {
+        if tokens.len() > 0 && (tokens[0] == "export" || tokens[0] == "unset") {
+            return false
+        }
+        if tokens.len() > 2 && tokens[1] == "config" && tokens[2] == "set" {
+            return false
+        }
+    }
+    for tokens in commands {
+        if tool == "yarn" && tokens.len() >= 3 && tokens[0] == "yarn" && tokens[1] == "cache" && tokens[2] == "clean" {
+            let mut_ok = true
+            let mut_k: u64 = 3
+            while mut_k < tokens.len() {
+                if tokens[mut_k] == "--cache-folder" {
+                    if mut_k + 1 >= tokens.len() || tokens[mut_k + 1].starts_with("-") {
+                        mut_ok = false
+                        break
+                    }
+                    mut_k += 2
+                    continue
+                }
+                if !tokens[mut_k].starts_with("--cache-folder=") {
+                    mut_ok = false
+                    break
+                }
+                mut_k += 1
+            }
+            if mut_ok {
+                let mut_install: Vec<str> = Vec.new()
+                mut_install.push("yarn".clone())
+                mut_install.push("install".clone())
+                let mut_k2: u64 = 3
+                while mut_k2 < tokens.len() {
+                    mut_install.push(tokens[mut_k2].clone())
+                    mut_k2 += 1
+                }
+                match rdpc_package_cache_command_simple(mut_install, state.clone()) {
+                    .Some(cmd) => {
+                        if cmd.cache == cache {
+                            return true
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        if tool == "uv" && tokens.len() == 3 && tokens[0] == "uv" && tokens[1] == "cache" && tokens[2] == "clean" {
+            let mut_sync: Vec<str> = Vec.new()
+            mut_sync.push("uv".clone())
+            mut_sync.push("sync".clone())
+            match rdpc_package_cache_command_simple(mut_sync, state.clone()) {
+                .Some(cmd) => {
+                    if cmd.cache == cache {
+                        return true
+                    }
+                }
+                .None => {}
+            }
+        }
+        if tool == "npm" && tokens.len() >= 4 && tokens[0] == "npm" && tokens[1] == "cache"
+            && tokens[2] == "clean" && tokens.contains("--force".clone())
+        {
+            let mut_ok = true
+            let mut_k: u64 = 3
+            while mut_k < tokens.len() {
+                let token = tokens[mut_k].clone()
+                if token == "--cache" {
+                    mut_k += 2
+                    continue
+                }
+                if token != "--force" && !token.starts_with("--cache=") {
+                    mut_ok = false
+                    break
+                }
+                mut_k += 1
+            }
+            if mut_ok {
+                let mut_args: Vec<str> = Vec.new()
+                mut_args.push("npm".clone())
+                mut_args.push("ci".clone())
+                let mut_k2: u64 = 3
+                while mut_k2 < tokens.len() {
+                    mut_args.push(tokens[mut_k2].clone())
+                    mut_k2 += 1
+                }
+                match rdpc_package_cache_command_simple(mut_args, state.clone()) {
+                    .Some(cmd) => {
+                        let cache_opt = rdpc_command_option(tokens.clone(), "--cache".clone())
+                        let cache_ok = match cache_opt {
+                            .Some(v) => v != "false",
+                            .None => true
+                        }
+                        if cmd.cache == cache && cache_ok {
+                            return true
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    false
+}
+
+fn rdpc_tokens_without_assignments(tokens: Vec<str>) -> (Vec<str>, Map<str, str>) {
+    let out: Vec<str> = Vec.new()
+    let env: Map<str, str> = Map.new()
+    let mut_i: u64 = 0
+    while mut_i < tokens.len() {
+        let token = tokens[mut_i].clone()
+        let eq = token.find("=") ?? token.len()
+        if eq > 0 && eq < token.len() {
+            let name = token[..eq].clone()
+            let value = token[eq + 1..].clone()
+            let first = name.byte(0)
+            let ok_name = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95
+            let mut_bad = false
+            let mut_k: u64 = 1
+            while mut_k < name.len() {
+                let b = name.byte(mut_k)
+                if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+                    mut_bad = true
+                }
+                mut_k += 1
+            }
+            if ok_name && !mut_bad {
+                let _ = env.insert(name, value)
+                mut_i += 1
+                continue
+            }
+        }
+        break
+    }
+    while mut_i < tokens.len() {
+        out.push(tokens[mut_i].clone())
+        mut_i += 1
+    }
+    (out, env)
+}
+
+fn rdpc_docker_run_commands(instr: RdrtInstr) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = Vec.new()
+    if instr.keyword != "run" {
+        return out
+    }
+    let content = instr.args.trim().clone()
+    if content.contains("<<") {
+        return out
+    }
+    if instr.json_strings.len() > 0 {
+        let cmd: Vec<str> = Vec.new()
+        for token in instr.json_strings.clone() {
+            cmd.push(token.clone())
+        }
+        out.push(cmd)
+        return out
+    }
+    for segment in shell_command_segments(content) {
+        match static_shell_words(segment) {
+            .Some(words) => {
+                out.push(words)
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+fn rdpc_apply_assignments(
+    tokens: Vec<str>,
+    env: Map<str, str>,
+) -> (Vec<str>, Map<str, str>) {
+    let mut_env = env.clone()
+    let mut_i: u64 = 0
+    while mut_i < tokens.len() {
+        let token = tokens[mut_i].clone()
+        let eq = token.find("=") ?? token.len()
+        if eq > 0 && eq < token.len() {
+            let name = token[..eq].clone()
+            let value = token[eq + 1..].clone()
+            let first = name.byte(0)
+            let ok_name = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95
+            if ok_name {
+                mut_env = rdpc_env_set(mut_env, name, value)
+                mut_i += 1
+                continue
+            }
+        }
+        break
+    }
+    let rest: Vec<str> = Vec.new()
+    while mut_i < tokens.len() {
+        rest.push(tokens[mut_i].clone())
+        mut_i += 1
+    }
+    (rest, mut_env)
+}
+
+fn rdpc_clean_message_rule(tool: str) -> (str, str) {
+    if tool == "bun" {
+        (
+            "dockerfile-bun-install-without-cleanup-or-cache-mount".clone(),
+            "Mount Bun's effective global download cache, or remove only that cache in the same RUN after a non-symlink install. Bun's --no-cache flag alone does not prove the cache stays out of the layer.".clone(),
+        )
+    } else if tool == "npm" {
+        (
+            "dockerfile-npm-install-without-cleanup-or-cache-mount".clone(),
+            "Mount npm's effective cache directory, or use npm cache clean --force in the same RUN after installation. Keep installed node_modules intact.".clone(),
+        )
+    } else if tool == "pnpm" {
+        (
+            "dockerfile-pnpm-install-without-cleanup-or-cache-mount".clone(),
+            "Mount pnpm's effective content-addressable store, or remove only the disposable store in the same RUN. Preserve node_modules/.pnpm and any runtime-linked global virtual store.".clone(),
+        )
+    } else if tool == "uv" {
+        (
+            "dockerfile-uv-install-without-no-cache-or-cache-mount".clone(),
+            "Use uv --no-cache, or mount the effective uv cache directory with BuildKit type=cache. Use UV_LINK_MODE=copy when mounting across filesystems, and preserve the installed virtual environment.".clone(),
+        )
+    } else {
+        (
+            "dockerfile-yarn-install-without-cleanup-or-cache-mount".clone(),
+            "For Yarn Classic, mount the explicit cache directory or run yarn cache clean in the same RUN after installation. Preserve installed dependencies; do not remove Yarn PnP or zero-install runtime archives.".clone(),
+        )
+    }
+}
+
+pub fn rd_docker_package_cache_collect(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let global_settings = rdpc_load_settings(scan.clone())
+    for path in rd_dockerfile_paths(scan.clone()) {
+        let text = scan.cached_text(path.clone()) ?? continue
+        let instructions = rdrt_parse_instructions(text)
+        let mut_state = RdpcState {
+            env: Map.new(),
+            root_user: true,
+            workdir: "/".clone(),
+            modern_yarn: false,
+            settings: global_settings.clone(),
+        }
+        let lines: Map<str, Vec<u64>> = Map.new()
+        let tools = "bun|npm|pnpm|uv|yarn".split("|")
+        for ins in instructions.clone() {
+            if ins.keyword == "from" {
+                let image = rdrt_from_image(ins.clone()) ?? "".clone()
+                let mut_norm = global_settings.clone()
+                mut_norm.modern_yarn = global_settings.modern_yarn
+                mut_state = RdpcState {
+                    env: Map.new(),
+                    root_user: true,
+                    workdir: "/".clone(),
+                    modern_yarn: false,
+                    settings: mut_norm,
+                }
+                let _ = image
+                continue
+            }
+            if ins.keyword == "env" {
+                let (_rest, assignments) = rdpc_apply_assignments(
+                    rdpc_docker_run_commands_for_env(ins.clone()),
+                    mut_state.env.clone(),
+                )
+                mut_state.env = assignments
+                continue
+            }
+            if ins.keyword == "user" {
+                let user = ins.args.trim().clone()
+                mut_state.root_user = user == "root" || user == "0" || user.starts_with("root:") || user.starts_with("0:")
+                continue
+            }
+            if ins.keyword == "workdir" {
+                let wd = ins.args.trim().clone()
+                mut_state.workdir = if wd.starts_with("/") {
+                    mbc_posix_normalize(wd)
+                } else {
+                    mbc_posix_normalize(mbc_posix_join(mut_state.workdir.clone(), wd))
+                }
+                continue
+            }
+            if ins.keyword != "run" || ins.args.contains("<<") {
+                continue
+            }
+            let commands = rdpc_docker_run_commands(ins.clone())
+            let mut_index: u64 = 0
+            for tokens in commands.clone() {
+                match rdpc_package_cache_command(tokens.clone(), mut_state.clone()) {
+                    .Some(command) => {
+                        let remaining: Vec<Vec<str>> = Vec.new()
+                        let mut_ri = mut_index + 1
+                        while mut_ri < commands.len() {
+                            remaining.push(commands[mut_ri].clone())
+                            mut_ri += 1
+                        }
+                        let mut_dirty = false
+                        for cmd in commands.clone() {
+                            if cmd.len() > 0 && (cmd[0] == "export" || cmd[0] == "unset") {
+                                mut_dirty = true
+                            }
+                            if cmd.len() > 2 && cmd[1] == "config" && cmd[2] == "set" {
+                                mut_dirty = true
+                            }
+                        }
+                        let cleaned = if !mut_dirty {
+                            rdpc_cache_is_cleaned(command.cache.clone(), remaining.clone())
+                                || rdpc_native_cleanup(
+                                    command.tool.clone(),
+                                    command.cache.clone(),
+                                    remaining,
+                                    mut_state.clone(),
+                                )
+                        } else {
+                            false
+                        }
+                        let allow_tmpfs = command.tool == "yarn"
+                        if !(cleaned || rdpc_cache_is_mounted(command.cache.clone(), ins.clone(), allow_tmpfs)) {
+                            let existing: Vec<u64> = lines.get(command.tool.clone()) ?? Vec.new()
+                            if !existing.contains(ins.start_line) {
+                                let updated: Vec<u64> = Vec.new()
+                                for line in existing {
+                                    updated.push(line.clone())
+                                }
+                                updated.push(ins.start_line)
+                                let _ = lines.insert(command.tool.clone(), updated)
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+                mut_index += 1
+            }
+        }
+        for tool in tools.clone() {
+            let affected = lines.get(tool.clone()) ?? Vec.new()
+            if affected.len() == 0 {
+                continue
+            }
+            let (rule_id, action) = rdpc_clean_message_rule(tool.clone())
+            let mut_lines = "".clone()
+            let mut_i: u64 = 0
+            while mut_i < affected.len() {
+                if mut_i > 0 {
+                    mut_lines.push(", ")
+                }
+                mut_lines.push("${affected[mut_i]}")
+                mut_i += 1
+            }
+            let meta = RuleMeta.new(
+                rule_id.clone(),
+                .Warning,
+                .Medium,
+                "docs/rules/${rule_id}.md",
+            )
+            let diagnostic = rd_build_diagnostic(
+                context.clone(),
+                meta,
+                path.clone(),
+                "Dockerfile ${path} performs ${tool} dependency installation without externalizing or cleaning its download cache at lines ${mut_lines}.".clone(),
+                "Dependency download caches can be stored in image layers, increasing build storage and transfer costs. BuildKit cache mounts retain rebuild reuse outside the layer; installed dependencies must remain available at runtime.".clone(),
+                action.clone(),
+                "Compare image layer sizes and cold and warm build times; verify runtime dependency resolution after moving or cleaning only the download cache.".clone(),
+                "Review ${tool} installs in ${path}. ${action} Verify tool version, effective cache settings, existing cleanup, and runtime dependency resolution before changing the Dockerfile.".clone(),
+                72,
+                .None,
+                .None,
+            )
+            diagnostic.location.line = affected[0]
+            findings.push(diagnostic)
+        }
+    }
+    findings
+}
+
+fn rdpc_docker_run_commands_for_env(instr: RdrtInstr) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let content = instr.args.trim().clone()
+    if content.contains("=") {
+        for segment in shell_command_segments(content) {
+            match static_shell_words(segment) {
+                .Some(words) => {
+                    for w in words {
+                        out.push(w.clone())
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    out
+}

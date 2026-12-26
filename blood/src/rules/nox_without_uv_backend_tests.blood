@@ -1,0 +1,107 @@
+namespace actions_performance_lint
+
+// Tests for nox-without-uv-backend (workflow path).
+
+fn nox_ctx() -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.python.uses_nox = true
+    ctx
+}
+
+test "nox commands without backend selection are flagged" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install nox\n      - run: nox -s tests\n",
+    )?
+    let findings = check_nox_without_uv_backend(w, nox_ctx())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "nox-without-uv-backend"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 42
+    assert findings[0].message.contains("Job \"test\"")
+    assert findings[0].suggestion.contains("--default-venv-backend=uv")
+}
+
+test "nox untuned forms remain detected across wrappers and option values" {
+    let commands = [
+        "pip install nox && nox -s tests",
+        "echo --uv && nox -s tests",
+        "nox -k \"tests --uv\"",
+        "nox -- --uv",
+        "python3.12 -m nox -s tests",
+    ]
+    for command in commands {
+        let source = "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          $command\n"
+        let w = parse_workflow("ci.yml", "", source)?
+        assert check_nox_without_uv_backend(w, nox_ctx()).len() == 1
+    }
+}
+
+test "nox explicit backend choices and non-session commands are not flagged" {
+    let commands = [
+        "nox --uv -s tests",
+        "nox --default-venv-backend=uv -s tests",
+        "nox --force-venv-backend=conda -s tests",
+        "nox --list-sessions",
+        "nox --no-venv",
+        "echo 'nox -s tests'",
+        "cd sub && nox -s tests",
+    ]
+    for command in commands {
+        let source = "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          $command\n"
+        let w = parse_workflow("ci.yml", "", source)?
+        assert check_nox_without_uv_backend(w, nox_ctx()).len() == 0
+    }
+}
+
+test "nox tuned command cannot hide an untuned command in the same step or job" {
+    let same_step = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: nox --uv -s lint && nox -s tests\n",
+    )?
+    assert check_nox_without_uv_backend(same_step, nox_ctx()).len() == 1
+
+    let different_job = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: nox --uv -s lint\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: nox -s tests\n",
+    )?
+    let findings = check_nox_without_uv_backend(different_job, nox_ctx())
+    assert findings.len() == 1
+    assert findings[0].message.contains("Job \"other\"")
+}
+
+test "nox rule honors workflow env and job env overrides" {
+    let workflow_env = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\nenv:\n  NOX_DEFAULT_VENV_BACKEND: uv\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: nox -s tests\n",
+    )?
+    assert check_nox_without_uv_backend(workflow_env, nox_ctx()).len() == 0
+
+    let job_override = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\nenv:\n  NOX_DEFAULT_VENV_BACKEND: uv\njobs:\n  test:\n    runs-on: ubuntu-latest\n    env:\n      NOX_DEFAULT_VENV_BACKEND: \"\"\n    steps:\n      - run: nox -s tests\n",
+    )?
+    assert check_nox_without_uv_backend(job_override, nox_ctx()).len() == 1
+}
+
+test "nox rule requires repository nox usage" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: nox -s tests\n",
+    )?
+    assert check_nox_without_uv_backend(w, RuleContext.new()).len() == 0
+
+    let absent = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pytest\n",
+    )?
+    assert check_nox_without_uv_backend(absent, nox_ctx()).len() == 0
+}

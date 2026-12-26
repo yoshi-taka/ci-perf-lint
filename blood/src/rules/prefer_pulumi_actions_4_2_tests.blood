@@ -1,0 +1,37 @@
+namespace actions_performance_lint
+
+test "old pulumi/actions on a persistent runner is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: [self-hosted, linux]\n    steps:\n      - uses: pulumi/actions@v4.1.0\n",
+    )?
+    let findings = check_prefer_pulumi_actions_4_2(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-pulumi-actions-4-2"
+}
+
+test "repeated CLI constraint on hosted runners is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: pulumi/actions@v4.1.0\n      - uses: pulumi/actions@v4.1.0\n",
+    )?
+    assert check_prefer_pulumi_actions_4_2(w).len() == 1
+}
+
+test "single hosted step and new versions are not flagged" {
+    let single = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: pulumi/actions@v4.1.0\n",
+    )?
+    assert check_prefer_pulumi_actions_4_2(single).len() == 0
+
+    let new_version = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: [self-hosted]\n    steps:\n      - uses: pulumi/actions@v4.2.0\n",
+    )?
+    assert check_prefer_pulumi_actions_4_2(new_version).len() == 0
+}

@@ -1,0 +1,84 @@
+namespace actions_performance_lint
+
+// Tests for wasteful-package-install-in-container.
+
+fn wpic_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("ci.yml", "", yaml)?
+}
+
+test "container job installing unused OS package is flagged" {
+    let w = wpic_workflow(
+        "on: push\njobs:\n  test:\n    container: node:20\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - name: Install jq\n        run: apt-get update && apt-get install -y jq\n      - name: Run tests\n        run: npm ci && npm test\n",
+    )?
+    let findings = check_wasteful_package_install_in_container(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "wasteful-package-install-in-container"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 62
+    assert findings[0].message.contains("jq")
+    assert findings[0].message.contains("container")
+    assert findings[0].suggestion.contains("jq")
+}
+
+test "container package referenced in a later executed step is not flagged" {
+    let w = wpic_workflow(
+        "on: push\njobs:\n  test:\n    container: node:20\n    runs-on: ubuntu-latest\n    steps:\n      - name: Install jq\n        run: apt-get update && apt-get install -y jq\n      - name: Parse config with jq\n        run: jq '.version' package.json\n",
+    )?
+    assert check_wasteful_package_install_in_container(w).len() == 0
+}
+
+test "container rule ignores jobs without a container" {
+    let w = wpic_workflow(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Install jq\n        run: sudo apt-get install -y jq\n      - name: Test\n        run: npm test\n",
+    )?
+    assert check_wasteful_package_install_in_container(w).len() == 0
+}
+
+test "container later display text does not count as using a package" {
+    let named = wpic_workflow(
+        "on: push\njobs:\n  test:\n    container: ubuntu:22.04\n    runs-on: ubuntu-latest\n    steps:\n      - name: Install jq\n        run: apt-get install -y jq\n      - name: Process config\n        run: cat config.jq\n",
+    )?
+    let found = check_wasteful_package_install_in_container(named)
+    assert found.len() == 1 && found[0].message.contains("jq")
+
+    let echoed = wpic_workflow(
+        "on: push\njobs:\n  test:\n    container: ubuntu:22.04\n    runs-on: ubuntu-latest\n    steps:\n      - run: apt-get install -y curl\n      - run: echo ' curl '\n",
+    )?
+    assert check_wasteful_package_install_in_container(echoed).len() == 1
+}
+
+test "container later executed command is evidence of package use" {
+    let w = wpic_workflow(
+        "on: push\njobs:\n  test:\n    container: ubuntu:22.04\n    runs-on: ubuntu-latest\n    steps:\n      - run: apt-get install -y curl\n      - run: /usr/bin/curl https://example.com\n",
+    )?
+    assert check_wasteful_package_install_in_container(w).len() == 0
+}
+
+test "container brew installs are checked and displayed installs ignored" {
+    let brew = wpic_workflow(
+        "on: push\njobs:\n  test:\n    container: ubuntu:22.04\n    runs-on: ubuntu-latest\n    steps:\n      - run: brew install wget\n",
+    )?
+    let found = check_wasteful_package_install_in_container(brew)
+    assert found.len() == 1 && found[0].message.contains("wget")
+
+    let help = wpic_workflow(
+        "on: push\njobs:\n  test:\n    container: ubuntu:22.04\n    runs-on: ubuntu-latest\n    steps:\n      - run: brew install --help wget\n",
+    )?
+    assert check_wasteful_package_install_in_container(help).len() == 0
+
+    let displayed = wpic_workflow(
+        "on: push\njobs:\n  test:\n    container: ubuntu:22.04\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo 'apt-get install -y curl'\n",
+    )?
+    assert check_wasteful_package_install_in_container(displayed).len() == 0
+}
+
+test "container package version pins are normalized and line continuations joined" {
+    let w = wpic_workflow(
+        "on: push\njobs:\n  test:\n    container: ubuntu:22.04\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          apt-get install -y \\\n            jq=1.6\n",
+    )?
+    let findings = check_wasteful_package_install_in_container(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("jq")
+    assert !findings[0].message.contains("1.6")
+}

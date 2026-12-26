@@ -1,0 +1,218 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/tox-commands.ts.
+
+fn tox_is_spec_prefix(value: str, prefix: str) -> bool {
+    if !starts_with_ci(value, prefix) {
+        return false
+    }
+    if value.len() == prefix.len() {
+        return true
+    }
+    let b = value.byte(prefix.len())
+    b == 60 || b == 62 || b == 61 || b == 33 || b == 126 || b == 59 || b == 91
+}
+
+fn tox_is_pip_tool(tool: str) -> bool {
+    if tool == "pip" || tool == "pip3" {
+        return true
+    }
+    if !tool.starts_with("pip3.") {
+        return false
+    }
+    let rest = tool[5..]
+    if rest.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn tox_is_install_value_option(arg: str) -> bool {
+    in_strs(
+        [
+            "-r",
+            "--requirement",
+            "-c",
+            "--constraint",
+            "--index-url",
+            "--extra-index-url",
+            "--target",
+            "--prefix",
+            "--cache-dir",
+            "--config-settings",
+            "--python",
+        ],
+        arg,
+    )
+}
+
+fn tox_is_info_arg(arg: str) -> bool {
+    in_strs(
+        ["--help", "-h", "--version", "--dry-run"],
+        arg,
+    )
+}
+
+fn tox_installs_uv_with_pip(args: Vec<str>) -> bool {
+    if args.len() == 0 || args[0] != "install" {
+        return false
+    }
+    for arg in args {
+        if tox_is_info_arg(arg) {
+            return false
+        }
+    }
+    let index: u64 = 1
+    let mut_i = index
+    while mut_i < args.len() {
+        let arg = args[mut_i]
+        if tox_is_install_value_option(arg) {
+            mut_i += 1
+        } else if tox_is_spec_prefix(arg, "tox-uv") {
+            return true
+        }
+        mut_i += 1
+    }
+    false
+}
+
+fn tox_uv_tool_args(args: Vec<str>) -> Option<Vec<str>> {
+    if args.len() < 2 || args[0] != "tool" || args[1] != "install" {
+        return .None
+    }
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 2
+    let mut_i = i
+    while mut_i < args.len() {
+        out.push(args[mut_i].clone())
+        mut_i += 1
+    }
+    .Some(out)
+}
+
+fn tox_installs_uv_with_uv_tool(args: Vec<str>) -> bool {
+    let tool_args = match tox_uv_tool_args(args) {
+        .Some(v) => v,
+        .None => return false
+    }
+    let has_tox = false
+    let has_tox_uv = false
+    let mut_i: u64 = 0
+    while mut_i < tool_args.len() {
+        let arg = tool_args[mut_i]
+        if arg == "--with" || arg == "-w" {
+            mut_i += 1
+            if mut_i < tool_args.len() {
+                let value = tool_args[mut_i]
+                if tox_is_spec_prefix(value, "tox-uv") {
+                    has_tox_uv = true
+                }
+            }
+            mut_i += 1
+            continue
+        }
+        if arg.starts_with("--with=") || arg.starts_with("-w=") {
+            let eq = arg.find("=") ?? 0
+            let value = arg[eq + 1..]
+            if tox_is_spec_prefix(value, "tox-uv") {
+                has_tox_uv = true
+            }
+            mut_i += 1
+            continue
+        }
+        if arg.starts_with("-") {
+            mut_i += 1
+            continue
+        }
+        if tox_is_spec_prefix(arg, "tox") {
+            has_tox = true
+        }
+        mut_i += 1
+    }
+    has_tox && has_tox_uv
+}
+
+fn tox_installs_uv_with_pipx(args: Vec<str>) -> bool {
+    if args.len() < 2 || args[0] != "inject" || !tox_is_spec_prefix(args[1], "tox") {
+        return false
+    }
+    let i: u64 = 2
+    let mut_i = i
+    while mut_i < args.len() {
+        if tox_is_spec_prefix(args[mut_i], "tox-uv") {
+            return true
+        }
+        mut_i += 1
+    }
+    false
+}
+
+fn tox_step_installs_uv_invocation(words: Vec<str>) -> bool {
+    let tool = if words.len() > 0 { words[0] } else { "" }
+    let args: Vec<str> = Vec.new()
+    let i: u64 = 1
+    let mut_i = i
+    while mut_i < words.len() {
+        args.push(words[mut_i].clone())
+        mut_i += 1
+    }
+    if tool == "uv" {
+        if args.len() > 0 && args[0] == "pip" {
+            let pip_args: Vec<str> = Vec.new()
+            let j: u64 = 1
+            let mut_j = j
+            while mut_j < args.len() {
+                pip_args.push(args[mut_j].clone())
+                mut_j += 1
+            }
+            return tox_installs_uv_with_pip(pip_args)
+        }
+        return tox_installs_uv_with_uv_tool(args)
+    }
+    if tool == "pipx" {
+        return tox_installs_uv_with_pipx(args)
+    }
+    if !tox_is_pip_tool(tool) {
+        return false
+    }
+    tox_installs_uv_with_pip(args)
+}
+
+pub fn step_is_tox_run(run: str) -> bool {
+    for words in shell_invocations(run, true) {
+        let tool = if words.len() > 0 { words[0] } else { "" }
+        if tool != "tox" {
+            continue
+        }
+        let has_help = false
+        let i: u64 = 1
+        let mut_i = i
+        while mut_i < words.len() {
+            if in_strs(["--help", "-h", "--version"], words[mut_i]) {
+                has_help = true
+            }
+            mut_i += 1
+        }
+        if !has_help {
+            return true
+        }
+    }
+    false
+}
+
+pub fn step_installs_tox_uv(run: str) -> bool {
+    for words in shell_invocations(run, true) {
+        if tox_step_installs_uv_invocation(words) {
+            return true
+        }
+    }
+    false
+}

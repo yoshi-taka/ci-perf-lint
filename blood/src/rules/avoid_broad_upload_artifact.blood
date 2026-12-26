@@ -1,0 +1,105 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avoid-broad-upload-artifact.ts.
+
+pub fn avoid_broad_upload_artifact_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avoid-broad-upload-artifact",
+        .Warning,
+        .High,
+        "docs/rules/avoid-broad-upload-artifact.md",
+    )
+}
+
+fn broad_path_names() -> Vec<str> {
+    ". ./ ** *".split(" ")
+}
+
+fn is_broad_path(value: Option<YamlValue>) -> bool {
+    match value {
+        .Some(.Str(s)) => in_strs(broad_path_names(), s.trim()),
+        .Some(.Seq(items)) => {
+            for v in items {
+                if v is .Str(s) {
+                    if in_strs(broad_path_names(), s.trim()) {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn is_error_guard(if_expression: Option<str>) -> bool {
+    let .Some(expr) = if_expression else { return false }
+    let normalized = ascii_lower(expr).replace("$${{", "").replace("}}", "").trim().clone()
+    if normalized.contains("failure()") || normalized.contains("cancelled()") {
+        return true
+    }
+    normalized.contains("!success()")
+}
+
+fn json_label(value: Option<YamlValue>) -> str {
+    match value {
+        .Some(.Str(s)) => "\"$s\"",
+        .Some(.Seq(items)) => {
+            let out = "["
+            let first = true
+            for v in items {
+                if !first {
+                    out.push(",")
+                }
+                match v {
+                    .Str(s) => out.push("\"$s\""),
+                    .Int(i) => out.push("$i"),
+                    .Bool(b) => out.push(if b { "true" } else { "false" }),
+                    _ => out.push("null")
+                }
+                first = false
+            }
+            out.push("]")
+            out
+        }
+        _ => "null".clone()
+    }
+}
+
+pub fn check_avoid_broad_upload_artifact(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        for step in job.steps {
+            let .Some(uses) = step.uses else { continue }
+            if !ascii_lower(uses).starts_with("actions/upload-artifact@") {
+                continue
+            }
+            let path_value: Option<YamlValue> = match step.with_node {
+                .Some(id) => workflow.doc.value(id).get("path"),
+                .None => .None
+            }
+            if !is_broad_path(path_value) {
+                continue
+            }
+            // Skip steps that are clearly debug/error-only uploads.
+            if is_error_guard(step.if_cond) {
+                continue
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "$uses uses a broad path (${json_label(path_value)}) without an error guard.",
+                "Uploading the entire working directory or a very broad glob unconditionally wastes artifact storage and slows uploads. Broad uploads are usually only justified when gathering debug artifacts after a failure.",
+                "Narrow the path to the specific files needed, or add an error guard such as `if: failure()` if this step is intended for debug artifacts.",
+                "Compare artifact size and upload duration before and after narrowing the path.",
+                "Narrow the upload-artifact path in ${workflow.relative_path} or add an error guard if the step is for debug artifacts. Preserve unrelated behavior.",
+                55,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                avoid_broad_upload_artifact_meta(),
+                .Some(step.uses_node ?? step.node),
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}

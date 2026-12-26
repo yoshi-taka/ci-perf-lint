@@ -1,0 +1,146 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-tailwind-v4-upgrade-tool.ts.
+
+fn tw_node_version_value(workflow: WorkflowDocument, step: WorkflowStep) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(v) => v.get("node-version"),
+        .None => .None
+    }
+}
+
+fn tw_parse_first_number_digits(text: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b >= 48 && b <= 57 {
+            break
+        }
+        i += 1
+    }
+    if i >= text.len() {
+        return .None
+    }
+    let value: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            break
+        }
+        value = value * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    .Some(value)
+}
+
+fn tw_parse_node_major(value: Option<YamlValue>) -> Option<u64> {
+    match value {
+        .Some(.Int(i)) => if i >= 0 { .Some(i.to_u64()) } else { .None },
+        .Some(.Float(f)) => {
+            if f < 0.0 {
+                .None
+            } else {
+                let text = "$f"
+                tw_parse_first_number_digits(text)
+            }
+        }
+        .Some(.Str(s)) => tw_parse_first_number_digits(s),
+        _ => .None
+    }
+}
+
+fn tw_format_node_version(value: Option<YamlValue>) -> str {
+    match value {
+        .Some(.Str(s)) => s.clone(),
+        .Some(.Int(i)) => "$i",
+        .Some(.Float(f)) => "$f",
+        _ => "20+".clone()
+    }
+}
+
+fn tw_setup_node20_step_index(workflow: WorkflowDocument, job: WorkflowJob) -> Option<u64> {
+    let i: u64 = 0
+    while i < job.steps.len() {
+        let step = job.steps[i]
+        match get_setup_action_kind(workflow.doc, step) {
+            .Some(.Node) => {
+                let value = tw_node_version_value(workflow, step)
+                match tw_parse_node_major(value) {
+                    .Some(major) => {
+                        if major >= 20 {
+                            return .Some(i)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    .None
+}
+
+fn tw_job_runs_tailwind_relevant_work(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if !job_fact_is_heavy_job(workflow, job) {
+        return false
+    }
+    for step in job.steps {
+        let run = step.run ?? ""
+        for words in tool_invocations(run) {
+            let head = repository_command_head(words)
+            let head0 = if head.len() > 0 { head[0] } else { "" }
+            if in_strs(["tailwindcss", "vite", "next", "astro", "svelte-kit"], head0) {
+                return true
+            }
+            if in_strs(["npm", "pnpm", "yarn", "bun"], head0)
+                && in_strs(["build", "test", "lint"], invocation_work_name(head))
+            {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn check_prefer_tailwind_v4_upgrade_tool(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let version_spec = match check_tailwind_v4_upgrade_candidate(context.tailwind) {
+        .Some(spec) => spec,
+        .None => return Vec.new()
+    }
+
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        let .Some(anchor_idx) = tw_setup_node20_step_index(workflow, job) else { continue }
+        if !tw_job_runs_tailwind_relevant_work(workflow, job) {
+            continue
+        }
+        let anchor = job.steps[anchor_idx]
+        let node_value = tw_node_version_value(workflow, anchor)
+        let node_version = tw_format_node_version(node_value)
+        let vite_note = tailwind_v4_vite_note(context.frameworks.uses_vite)
+        let why = "Tailwind's v4 guide says the upgrade tool handles most v3 to v4 migration work, including dependency updates, CSS-based config migration, and template class changes. This rule only fires when CI already shows Node 20+ and no obvious Tailwind config plugins or legacy browser targets were found.$vite_note"
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs Node $node_version while the repository is on Tailwind CSS $version_spec; this is a good candidate for trying the official v4 upgrade tool first.",
+            why,
+            tailwind_v4_suggestion(),
+            tailwind_v4_measurement_hint(),
+            "Review ${workflow.relative_path} job \"${job.id}\" and the Tailwind CSS $version_spec setup. If browser support allows modern Tailwind v4 targets, run `npx @tailwindcss/upgrade` on a branch, inspect dependency/config/template changes, and verify visual output in the browser. Official guide: https://tailwindcss.com/docs/upgrade-guide",
+            tailwind_v4_score(context.frameworks.uses_vite),
+        )
+        let node: Option<yaml.NodeId> = match anchor.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(anchor.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_tailwind_v4_upgrade_tool_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

@@ -1,0 +1,62 @@
+namespace actions_performance_lint
+
+// Tests for the avrea helper and the runs-on forms it uses.
+
+test "avrea-ci workflow paths are under .avrea/workflows" {
+    let avrea = parse_workflow("/repo/.avrea/workflows/ci.yml", "/repo", "on: push\njobs: {}\n")?
+    assert is_avrea_ci_workflow(avrea)
+
+    let github = parse_workflow("/repo/.github/workflows/ci.yml", "/repo", "on: push\njobs: {}\n")?
+    assert !is_avrea_ci_workflow(github)
+}
+
+test "avrea runner labels use the provider registry" {
+    assert is_avrea_runner_label("avrea-linux-x64")
+    assert !is_avrea_runner_label("ubuntu-latest")
+}
+
+test "avrea job runner evidence requires every matrix variant" {
+    let single = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: avrea-linux-x64\n    steps: []\n",
+    )?
+    assert job_runs_on_avrea_runner(single, single.jobs[0])
+
+    let all_matrix = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    strategy:\n      matrix:\n        os: [avrea-linux-x64, avrea-macos-arm64]\n    runs-on: $${{ matrix.os }}\n    steps: []\n",
+    )?
+    assert job_runs_on_avrea_runner(all_matrix, all_matrix.jobs[0])
+
+    let mixed = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    strategy:\n      matrix:\n        os: [avrea-linux-x64, ubuntu-latest]\n    runs-on: $${{ matrix.os }}\n    steps: []\n",
+    )?
+    assert !job_runs_on_avrea_runner(mixed, mixed.jobs[0])
+
+    let unknown = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: $${{ inputs.runner }}\n    steps: []\n",
+    )?
+    assert !job_runs_on_avrea_runner(unknown, unknown.jobs[0])
+}
+
+test "avrea runner-group objects are detected" {
+    let group = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on:\n      group: my-group\n      labels: [avrea-linux-x64]\n    steps: []\n",
+    )?
+    assert job_uses_runner_group(group, group.jobs[0])
+
+    let plain = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: avrea-linux-x64\n    steps: []\n",
+    )?
+    assert !job_uses_runner_group(plain, plain.jobs[0])
+}

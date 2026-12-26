@@ -1,0 +1,153 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-setup-uv-for-lightweight-python-tooling.ts.
+
+pub fn prefer_setup_uv_for_lightweight_python_tooling_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-setup-uv-for-lightweight-python-tooling",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-setup-uv-for-lightweight-python-tooling.md",
+    )
+}
+
+fn psu_step_looks_lightweight(d: YamlDoc, step: WorkflowStep) -> bool {
+    if detect_python_tool(d, step) is .Some(_) {
+        return true
+    }
+    let matcher = "ruff black isort flake8 pylint bandit yamllint markdownlint codespell textlint sphinx-build check verify quality repo-health static-analysis"
+        .split(" ")
+    for name in tooling_work_names(step.run ?? "") {
+        if wa_has_any_word(name, matcher) {
+            return true
+        }
+    }
+    false
+}
+
+fn psu_step_looks_non_lightweight(step: WorkflowStep) -> bool {
+    let run = step.run ?? ""
+    if has_native_or_opaque_tooling_work(run) {
+        return true
+    }
+    let matcher = "pytest tox nox test tests testing build compile package publish release deploy"
+        .split(" ")
+    for name in tooling_work_names(run) {
+        if wa_has_any_word(name, matcher) {
+            return true
+        }
+    }
+    false
+}
+
+fn psu_job_uses_python_setup(d: YamlDoc, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if get_setup_action_kind(d, step) == .Some(.Python) {
+            return true
+        }
+    }
+    false
+}
+
+fn psu_job_looks_like_lightweight_python_tooling(d: YamlDoc, job: WorkflowJob) -> bool {
+    let has_tooling_signals = false
+    let has_non_lightweight_signals = false
+    for step in job.steps {
+        if psu_step_looks_lightweight(d, step) {
+            has_tooling_signals = true
+        }
+        if psu_step_looks_non_lightweight(step) {
+            has_non_lightweight_signals = true
+        }
+    }
+    has_tooling_signals && !has_non_lightweight_signals
+}
+
+fn psu_python_package_manager(d: YamlDoc, job: WorkflowJob) -> Option<DependencyFamily> {
+    for step in job.steps {
+        match detect_install_command(d, step) {
+            .Some(family) => match family {
+                .Pip => return .Some(.Pip),
+                .Pipenv => return .Some(.Pipenv),
+                .Poetry => return .Some(.Poetry),
+                .Uv => return .Some(.Uv),
+                _ => {}
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+pub fn check_prefer_setup_uv_for_lightweight_python_tooling(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !psu_job_uses_python_setup(workflow.doc, job) {
+            continue
+        }
+        if job_fact_has_setup_uv_step(workflow, job) {
+            continue
+        }
+        if !psu_job_looks_like_lightweight_python_tooling(workflow.doc, job) {
+            continue
+        }
+
+        let package_manager = psu_python_package_manager(workflow.doc, job)
+        if package_manager == .Some(.Uv) {
+            continue
+        }
+        let package_manager_text = match package_manager {
+            .Some(family) => "${family.label()}-based",
+            .None => "python-based".clone()
+        }
+
+        let anchor_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if psu_step_looks_lightweight(workflow.doc, job.steps[i]) {
+                anchor_index = .Some(i)
+                i = job.steps.len()
+            } else {
+                i += 1
+            }
+        }
+        if anchor_index is .None {
+            let j: u64 = 0
+            while j < job.steps.len() {
+                if get_setup_action_kind(workflow.doc, job.steps[j]) == .Some(.Python) {
+                    anchor_index = .Some(j)
+                    j = job.steps.len()
+                } else {
+                    j += 1
+                }
+            }
+        }
+        let .Some(anchor_at) = anchor_index else { continue }
+
+        let anchor = job.steps[anchor_at]
+        let node: Option<yaml.NodeId> = match anchor.run_node {
+            .Some(n) => .Some(n),
+            .None => match anchor.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(anchor.node)
+            }
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" looks like a lightweight $package_manager_text tooling path and does not use setup-uv.",
+            "For lint, format, docs, and similar non-product Python tooling jobs, uv can reduce setup and command startup overhead compared with a plain setup-python plus pip/poetry/pipenv path.",
+            "If this job only runs lightweight tooling and does not rely on pip/poetry/pipenv-specific behavior, consider switching the job to astral-sh/setup-uv and uv-based commands.",
+            "Compare total job duration after replacing setup-python plus lightweight pip/poetry/pipenv commands with setup-uv plus uv-based equivalents.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and, if it only runs lightweight repository tooling, test replacing setup-python and pip/poetry/pipenv-based commands with setup-uv and uv equivalents without changing actual coverage.",
+            51,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_setup_uv_for_lightweight_python_tooling_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

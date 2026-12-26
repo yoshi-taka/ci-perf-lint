@@ -1,0 +1,118 @@
+namespace actions_performance_lint
+
+fn pdu_test_source(uses: str, with_body: str) -> str {
+    "name: CI\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: $uses\n        with:\n$with_body"
+}
+
+fn pdu_test_wf(uses: str, with_body: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", pdu_test_source(uses, with_body))?
+}
+
+test "direct upload flags old and v7 compressed uploads" {
+    let v4 = pdu_test_wf(
+        "actions/upload-artifact@v4",
+        "          name: app\n          path: dist/app.zip\n",
+    )?
+    let findings = check_prefer_direct_upload_for_compressed_artifacts(v4)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-direct-upload-for-compressed-artifacts"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 60
+    assert findings[0].message.contains("v4")
+    assert findings[0].message.contains("without direct upload support")
+    assert findings[0].suggestion.contains("archive: false")
+    assert findings[0].suggestion.contains("v7")
+
+    let v7 = pdu_test_wf(
+        "actions/upload-artifact@v7",
+        "          name: app\n          path: dist/app.zip\n",
+    )?
+    let v7_findings = check_prefer_direct_upload_for_compressed_artifacts(v7)
+    assert v7_findings.len() == 1
+    assert v7_findings[0].score == 50
+    assert v7_findings[0].message.contains("v7")
+    assert v7_findings[0].message.contains("without skipping the zip wrapper")
+    assert v7_findings[0].suggestion.contains("archive: false")
+}
+
+test "direct upload accepts archive false and non-compressed or broad paths" {
+    let ok = pdu_test_wf(
+        "actions/upload-artifact@v7",
+        "          path: dist/app.zip\n          archive: false\n",
+    )?
+    assert check_prefer_direct_upload_for_compressed_artifacts(ok).len() == 0
+
+    let quoted_false = pdu_test_wf(
+        "actions/upload-artifact@v7",
+        "          path: dist/app.zip\n          archive: 'false'\n",
+    )?
+    assert check_prefer_direct_upload_for_compressed_artifacts(quoted_false).len() == 0
+
+    for body in [
+        "          path: dist/app.txt\n",
+        "          path: dist/*\n",
+        "          path: dist/\n",
+        "          path: .\n",
+        "          path: dist/logo.svg\n",
+    ] {
+        let w = pdu_test_wf("actions/upload-artifact@v4", body)?
+        assert check_prefer_direct_upload_for_compressed_artifacts(w).len() == 0
+    }
+}
+
+test "direct upload flags single array paths and compression extensions" {
+    let array = pdu_test_wf(
+        "actions/upload-artifact@v4",
+        "          path:\n            - dist/app.zip\n",
+    )?
+    let array_findings = check_prefer_direct_upload_for_compressed_artifacts(array)
+    assert array_findings.len() == 1
+    assert array_findings[0].message.contains("dist/app.zip")
+
+    let png = pdu_test_wf(
+        "actions/upload-artifact@v7",
+        "          path: dist/photo.png\n",
+    )?
+    assert check_prefer_direct_upload_for_compressed_artifacts(png).len() == 1
+
+    let upper = pdu_test_wf(
+        "actions/upload-artifact@v7",
+        "          path: dist/app.ZIP\n",
+    )?
+    assert check_prefer_direct_upload_for_compressed_artifacts(upper).len() == 1
+}
+
+test "direct upload reads SHA and ratchet comments" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    let ratchet = pdu_test_wf(
+        "actions/upload-artifact@${sha} # ratchet:actions/upload-artifact@v4",
+        "          path: dist/app.zip\n",
+    )?
+    let ratchet_findings = check_prefer_direct_upload_for_compressed_artifacts(ratchet)
+    assert ratchet_findings.len() == 1
+    assert ratchet_findings[0].score == 60
+
+    let sha_v7 = pdu_test_wf(
+        "actions/upload-artifact@${sha} # v7.0.1",
+        "          path: dist/app.zip\n",
+    )?
+    let sha_findings = check_prefer_direct_upload_for_compressed_artifacts(sha_v7)
+    assert sha_findings.len() == 1
+    assert sha_findings[0].message.contains("without skipping the zip wrapper")
+
+    let moving = pdu_test_wf(
+        "actions/upload-artifact@main",
+        "          path: dist/app.zip\n",
+    )?
+    assert check_prefer_direct_upload_for_compressed_artifacts(moving).len() == 0
+}
+
+test "direct upload skips detailed namespace migration workflows" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n          path: dist/app.zip\n  publish:\n    needs: build\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n          path: dist\n",
+    )?
+    assert check_prefer_direct_upload_for_compressed_artifacts(w).len() == 0
+}

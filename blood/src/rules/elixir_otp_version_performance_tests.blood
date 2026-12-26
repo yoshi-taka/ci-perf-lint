@@ -1,0 +1,47 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of elixir-otp-version-performance in the TS suite.
+
+fn eovp_workflow(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n$steps",
+    )?
+}
+
+test "elixir-otp flags setup-beam OTP 25 and old Elixir" {
+    let w = eovp_workflow(
+        "      - uses: erlef/setup-beam@v1\n        with:\n          otp-version: 25.0\n          elixir-version: 1.14\n      - run: mix test\n",
+    )?
+    let findings = check_elixir_otp_version_performance(w)
+    assert findings.len() == 2
+    assert findings[0].rule_id == "elixir-otp-version-performance"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 58
+    assert findings[0].message.contains("OTP 25")
+    assert findings[1].message.contains("Elixir 1.14")
+}
+
+test "elixir-otp reads OTP from a container image" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    container:\n      image: elixir:1.15.7-otp-25.3.2\n    steps:\n      - run: mix test\n",
+    )?
+    let findings = check_elixir_otp_version_performance(w)
+    assert findings.len() == 2
+    assert findings[0].message.contains("OTP 25")
+    assert findings[1].message.contains("Elixir 1.15.7-otp-25.3.2")
+}
+
+test "elixir-otp accepts current versions and ignores non-Elixir jobs" {
+    let current = eovp_workflow(
+        "      - uses: erlef/setup-beam@v1\n        with:\n          otp-version: 27.0\n          elixir-version: 1.20\n      - run: mix test\n",
+    )?
+    assert check_elixir_otp_version_performance(current).len() == 0
+
+    let plain = eovp_workflow("      - run: make test\n")?
+    assert check_elixir_otp_version_performance(plain).len() == 0
+}

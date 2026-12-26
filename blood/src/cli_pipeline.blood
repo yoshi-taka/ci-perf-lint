@@ -1,0 +1,307 @@
+namespace actions_performance_lint
+
+// CLI filtering and exit-code helpers mirroring repo-finding-utils.ts.
+
+fn cli_severity_rank(s: Severity) -> u64 {
+    match s {
+        .Suggestion => 1,
+        .Warning => 2,
+        .Error => 3
+    }
+}
+
+pub fn cli_mode_included(f: Diagnostic, mode: str) -> bool {
+    mode == "exploratory" || f.severity != .Suggestion
+}
+
+pub fn cli_render_workflow_selection_with_root(paths: Vec<str>, repo_root: str) -> str {
+    let out = "Workflows selected:\n"
+    if paths.len() == 0 {
+        out.push("- No workflow files found.\n")
+    } else {
+        for path in paths {
+            let display = relative_workflow_path(path, repo_root)
+            out.push("- $display\n")
+        }
+    }
+    out.push("\n")
+    let label = if paths.len() == 1 { "workflow" } else { "workflows" }
+    out.push("Total: ${paths.len()} $label\n")
+    out
+}
+
+pub fn cli_render_workflow_selection(paths: Vec<str>) -> str {
+    cli_render_workflow_selection_with_root(paths, "")
+}
+
+pub fn cli_scope_included(f: Diagnostic, workflow_only: bool, repository_only: bool) -> bool {
+    if workflow_only {
+        return f.scope != .Some(.Repository)
+    }
+    if repository_only {
+        if f.scope != .Some(.Repository) {
+            return false
+        }
+        return match f.source {
+            .Some(src) => src.kind == .Repository,
+            .None => f.rule_id == "prefer-oxlint-over-eslint"
+                || f.rule_id == "prefer-lefthook-for-complex-git-hooks"
+        }
+    }
+    true
+}
+
+fn cli_strict_fallback_promotable(rule_id: str) -> bool {
+    "missing-paths-filter|missing-path-ignore-for-non-code|missing-concurrency|missing-timeout-minutes|missing-dependency-cache|deep-checkout-without-need|deep-checkout-excessive-depth|prefer-sparse-checkout-for-scoped-workflow"
+        .split("|")
+        .contains(rule_id)
+}
+
+/// Port of applySeverityPromotion(): in strict mode, promote fallback rule
+/// suggestions when no warning-or-higher finding exists.
+pub fn cli_apply_severity_promotion(findings: Vec<Diagnostic>, mode: str) -> Vec<Diagnostic> {
+    if mode != "strict" {
+        return findings.clone()
+    }
+    let has_warning_or_higher = false
+    for f in findings.clone() {
+        if f.severity.rank() >= 1 {
+            has_warning_or_higher = true
+            break
+        }
+    }
+    if has_warning_or_higher {
+        return findings.clone()
+    }
+    let out: Vec<Diagnostic> = Vec.new()
+    for f in findings {
+        let next = f.clone()
+        if next.severity == .Suggestion && cli_strict_fallback_promotable(next.rule_id.clone()) {
+            next.severity = .Warning
+        }
+        out.push(next)
+    }
+    out
+}
+
+pub fn cli_is_actions_finding(f: Diagnostic) -> bool {
+    f.scope != .Some(.Repository)
+}
+
+struct CliIndexedFinding {
+    index: u64
+    finding: Diagnostic
+}
+
+fn cli_compare_indexed_findings(a: CliIndexedFinding, b: CliIndexedFinding) -> Ordering {
+    cli_compare_findings_order(a.finding.clone(), b.finding.clone())
+}
+
+/// Port of applyLimitedActionsPriority(): add +30 to the top 3 non-repository
+/// findings (after mode filtering).
+pub fn cli_apply_limited_actions_priority(findings: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let candidates: Vec<CliIndexedFinding> = Vec.new()
+    let index: u64 = 0
+    for f in findings.clone() {
+        if cli_is_actions_finding(f.clone()) {
+            candidates.push(CliIndexedFinding {
+                index,
+                finding: f.clone(),
+            })
+        }
+        index += 1
+    }
+    candidates.sort_by { a, b => cli_compare_indexed_findings(a, b) }
+    let top: Vec<CliIndexedFinding> = Vec.new()
+    let ci: u64 = 0
+    while ci < candidates.len() && ci < 3 {
+        top.push(candidates[ci].clone())
+        ci += 1
+    }
+    let out: Vec<Diagnostic> = Vec.new()
+    index = 0
+    for f in findings {
+        let next = f.clone()
+        let prioritized = false
+        for c in top.clone() {
+            if c.index == index {
+                prioritized = true
+            }
+        }
+        if prioritized {
+            next.score += 30
+        }
+        out.push(next)
+        index += 1
+    }
+    out
+}
+
+pub fn cli_filter_findings(
+    findings: Vec<Diagnostic>,
+    mode: str,
+    workflow_only: bool,
+    repository_only: bool,
+) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = Vec.new()
+    for f in findings {
+        if cli_mode_included(f, mode) && cli_scope_included(f, workflow_only, repository_only) {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+
+pub fn cli_limit_top(findings: Vec<Diagnostic>, top: u64) -> Vec<Diagnostic> {
+    if top == 0 || findings.len() <= top {
+        return findings.clone()
+    }
+    let out: Vec<Diagnostic> = Vec.new()
+    let i: u64 = 0
+    while i < top {
+        out.push(findings[i].clone())
+        i += 1
+    }
+    out
+}
+
+pub fn cli_fails_on_findings(findings: Vec<Diagnostic>, fail_on: str) -> bool {
+    if fail_on == "none" {
+        return false
+    }
+    let threshold: u64 = if fail_on == "error" {
+        3
+    } else if fail_on == "warning" {
+        2
+    } else if fail_on == "suggestion" {
+        1
+    } else {
+        return false
+    }
+    for f in findings {
+        if cli_severity_rank(f.severity) >= threshold {
+            return true
+        }
+    }
+    false
+}
+
+fn cli_compare_findings_order(a: Diagnostic, b: Diagnostic) -> Ordering {
+    if a.score > b.score {
+        .Less
+    } else if a.score < b.score {
+        .Greater
+    } else {
+        let sa = cli_severity_rank(a.severity)
+        let sb = cli_severity_rank(b.severity)
+        if sa > sb {
+            .Less
+        } else if sa < sb {
+            .Greater
+        } else if a.workflow < b.workflow {
+            .Less
+        } else if a.workflow > b.workflow {
+            .Greater
+        } else if a.rule_id < b.rule_id {
+            .Less
+        } else if a.rule_id > b.rule_id {
+            .Greater
+        } else if a.location.path < b.location.path {
+            .Less
+        } else if a.location.path > b.location.path {
+            .Greater
+        } else if a.location.line < b.location.line {
+            .Less
+        } else if a.location.line > b.location.line {
+            .Greater
+        } else if a.location.column < b.location.column {
+            .Less
+        } else if a.location.column > b.location.column {
+            .Greater
+        } else if a.message < b.message {
+            .Less
+        } else if a.message > b.message {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+}
+
+pub fn cli_sort_findings(mut findings: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    findings.sort_by { a, b => cli_compare_findings_order(a, b) }
+    findings.clone()
+}
+
+fn cli_push_unique(mut items: Vec<str>, value: str) {
+    if !value.is_empty() && !items.contains(value) {
+        items.push(value.clone())
+    }
+}
+
+fn cli_diagnostic_location_text(f: Diagnostic) -> str {
+    "${f.location.path}:${f.location.line}:${f.location.column}"
+}
+
+/// Build the minimal ReportData consumed by markdown/handoff renderers.
+pub fn cli_build_report_data(
+    target_path: str,
+    workflow_count: u64,
+    findings: Vec<Diagnostic>,
+    display_findings: Vec<Diagnostic>,
+    mode: str,
+    show_all_locations: bool,
+) -> ReportData {
+    let aggregates: Vec<AggregatedFinding> = Vec.new()
+    let fix_first: Vec<str> = Vec.new()
+    let ai_handoffs: Vec<str> = Vec.new()
+    let idx: u64 = 0
+    for f in display_findings {
+        let messages: Vec<str> = Vec.new()
+        messages.push(f.message.clone())
+        let workflow_list: Vec<str> = Vec.new()
+        workflow_list.push(f.workflow.clone())
+        let locations: Vec<str> = Vec.new()
+        locations.push(cli_diagnostic_location_text(f))
+        let hands: Vec<str> = Vec.new()
+        hands.push(f.ai_handoff.clone())
+        aggregates.push(AggregatedFinding {
+            rule_id: f.rule_id.clone(),
+            workflow: f.workflow.clone(),
+            workflows: workflow_list,
+            docs_path: f.docs_path.clone(),
+            scope: f.scope,
+            source_kinds: Vec.new(),
+            messages,
+            ai_handoffs: hands,
+            locations,
+            jobs: Vec.new(),
+            why: f.why.clone(),
+            suggestion: f.suggestion.clone(),
+            measurement_hint: f.measurement_hint.clone(),
+            first_index: idx,
+            repair: .None,
+        })
+        cli_push_unique(mut fix_first, f.suggestion)
+        cli_push_unique(mut ai_handoffs, f.ai_handoff)
+        idx += 1
+    }
+    let _ = mode
+    ReportData {
+        target_path: target_path.clone(),
+        workflow_count,
+        scanned_at: "".clone(),
+        top_findings: display_findings.clone(),
+        top_aggregated_findings: aggregates,
+        findings: findings.clone(),
+        workflows: Vec.new(),
+        compatibility_findings: Vec.new(),
+        fix_first,
+        ai_handoff: ai_handoffs,
+        analysis_warnings: Vec.new(),
+        measure_completeness: .None,
+        propagation_clusters: Vec.new(),
+        shared_diagnostics: Vec.new(),
+        remediation_checks: Vec.new(),
+    }
+}

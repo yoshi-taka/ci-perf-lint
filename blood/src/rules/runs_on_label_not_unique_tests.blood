@@ -1,0 +1,39 @@
+namespace actions_performance_lint
+
+test "matrix with a fixed RunsOn label is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=$${{ inputs.pool }}\n    strategy:\n      matrix:\n        shard: [1, 2]\n    steps: []\n",
+    )?
+    let findings = check_runs_on_label_not_unique(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "runs-on-label-not-unique"
+}
+
+test "matrix reference in the label suppresses the finding" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=$${{ matrix.shard }}\n    strategy:\n      matrix:\n        shard: [1, 2]\n    steps: []\n",
+    )?
+    assert check_runs_on_label_not_unique(w).len() == 0
+}
+
+test "single-combination matrix is not flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=ubuntu\n    strategy:\n      matrix:\n        shard: [1]\n    steps: []\n",
+    )?
+    assert check_runs_on_label_not_unique(w).len() == 0
+}
+
+test "non RunsOn labels are ignored" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2]\n    steps: []\n",
+    )?
+    assert check_runs_on_label_not_unique(w).len() == 0
+}

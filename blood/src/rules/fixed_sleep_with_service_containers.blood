@@ -1,0 +1,269 @@
+namespace actions_performance_lint
+
+// Port of src/rules/fixed-sleep-with-service-containers.ts.
+
+pub fn fixed_sleep_with_service_containers_meta() -> RuleMeta {
+    RuleMeta.new(
+        "fixed-sleep-with-service-containers",
+        .Warning,
+        .Medium,
+        "docs/rules/fixed-sleep-with-service-containers.md",
+    )
+}
+
+struct SlpSleep {
+    step_index: u64
+    seconds: f64
+    display: str
+}
+
+fn slp_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn slp_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn slp_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn slp_count_word(line: str, words: Vec<str>) -> u64 {
+    let count: u64 = 0
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < line.len() {
+        let matched_len: u64 = 0
+        for word in words {
+            if matched_len == 0 && line[mut_i..].starts_with(word) {
+                let before_ok = mut_i == 0 || !slp_is_word_byte(line.byte(mut_i - 1))
+                let after = mut_i + word.len()
+                let after_ok = after >= line.len() || !slp_is_word_byte(line.byte(after))
+                if before_ok && after_ok {
+                    matched_len = word.len()
+                }
+            }
+        }
+        if matched_len > 0 {
+            count += 1
+            mut_i += matched_len
+        } else {
+            mut_i += 1
+        }
+    }
+    count
+}
+
+fn slp_parse_seconds(text: str, start: u64, end: u64) -> f64 {
+    let value: f64 = 0.0
+    let i: u64 = start
+    let mut_i = i
+    while mut_i < end && text.byte(mut_i) != 46 {
+        value = value * 10.0 + (text.byte(mut_i) - 48).to_f64()
+        mut_i += 1
+    }
+    if mut_i < end && text.byte(mut_i) == 46 {
+        let mut_i2 = mut_i + 1
+        let factor: f64 = 0.1
+        let mut_factor = factor
+        while mut_i2 < end {
+            value += (text.byte(mut_i2) - 48).to_f64() * mut_factor
+            mut_factor = mut_factor * 0.1
+            mut_i2 += 1
+        }
+    }
+    value
+}
+
+fn slp_find_sleep_matches(line: str) -> Vec<(f64, str)> {
+    let out: Vec<(f64, str)> = Vec.new()
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < line.len() {
+        if line[mut_i..].starts_with("sleep") {
+            let before_ok = mut_i == 0 || !slp_is_word_byte(line.byte(mut_i - 1))
+            let after_sleep = mut_i + 5
+            if before_ok && after_sleep < line.len() && slp_is_space(line.byte(after_sleep)) {
+                let mut_j = after_sleep
+                while mut_j < line.len() && slp_is_space(line.byte(mut_j)) {
+                    mut_j += 1
+                }
+                let num_start = mut_j
+                let digits_start = mut_j
+                while mut_j < line.len() && slp_is_digit(line.byte(mut_j)) {
+                    mut_j += 1
+                }
+                if mut_j > digits_start {
+                    if mut_j + 1 < line.len()
+                        && line.byte(mut_j) == 46
+                        && slp_is_digit(line.byte(mut_j + 1))
+                    {
+                        mut_j += 1
+                        while mut_j < line.len() && slp_is_digit(line.byte(mut_j)) {
+                            mut_j += 1
+                        }
+                    }
+                    let num_end = mut_j
+                    let after_ok = num_end >= line.len()
+                        || !slp_is_word_byte(line.byte(num_end))
+                    if after_ok {
+                        let seconds = slp_parse_seconds(line, num_start, num_end)
+                        let display = line[num_start..num_end].clone()
+                        out.push((seconds, display))
+                        mut_i = num_end
+                        continue
+                    }
+                }
+            }
+        }
+        mut_i += 1
+    }
+    out
+}
+
+fn slp_fixed_sleep_seconds(step: WorkflowStep) -> Option<(f64, str)> {
+    let run = match step.run {
+        .Some(r) => r,
+        .None => return .None
+    }
+    let longest: Option<(f64, str)> = .None
+    for raw in shell_execution_texts(run, 0) {
+        let text = strip_display_commands(raw)
+        let loop_depth: u64 = 0
+        for line in text.lines() {
+            let opens = slp_count_word(line, "while until for".split(" "))
+            let closes = slp_count_word(line, "done".split(" "))
+            let inside_loop = loop_depth > 0 || opens > 0
+            if !inside_loop {
+                let matches = slp_find_sleep_matches(line)
+                for found in matches {
+                    let seconds = found.0
+                    let display = found.1.clone()
+                    match longest {
+                        .Some(best) => {
+                            if seconds > best.0 {
+                                longest = .Some((seconds, display))
+                            }
+                        }
+                        .None => {
+                            longest = .Some((seconds, display))
+                        }
+                    }
+                }
+            }
+            let total = loop_depth + opens
+            if closes >= total {
+                loop_depth = 0
+            } else {
+                loop_depth = total - closes
+            }
+        }
+    }
+    longest
+}
+
+fn slp_service_names(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match job.raw(workflow).get("services") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                out.push(pair.key.clone())
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn check_fixed_sleep_with_service_containers(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let services = slp_service_names(workflow, job)
+        if services.len() == 0 {
+            continue
+        }
+
+        let sleeps: Vec<SlpSleep> = Vec.new()
+        let i: u64 = 0
+        let mut_i = i
+        while mut_i < job.steps.len() {
+            let step = job.steps[mut_i]
+            if !step_is_statically_disabled(workflow.doc, step) {
+                match slp_fixed_sleep_seconds(step) {
+                    .Some(found) => {
+                        if found.0 >= 5.0 {
+                            sleeps.push(SlpSleep {
+                                step_index: mut_i,
+                                seconds: found.0,
+                                display: found.1,
+                            })
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            mut_i += 1
+        }
+        if sleeps.len() == 0 {
+            continue
+        }
+
+        let longest = 0.0
+        for sleep in sleeps {
+            if sleep.seconds > longest {
+                longest = sleep.seconds
+            }
+        }
+        let severity = service_sleep_severity(ServiceSleepDecisionInput {
+            has_services: true,
+            has_fixed_sleep: true,
+            long_sleep: longest >= 30.0,
+        })
+        if severity == .None {
+            continue
+        }
+
+        let detail_items: Vec<str> = Vec.new()
+        for sleep in sleeps {
+            let display = sleep.display
+            let item = "${display}s"
+            if !detail_items.contains(item) {
+                detail_items.push(item)
+            }
+        }
+        let details_text = join_strs(detail_items, ", ")
+        let service_text = join_strs(services, ", ")
+        let is_warning = severity == .Warning
+        let score: u64 = if is_warning { 55 } else { 40 }
+        let severity_value: Severity = if is_warning { .Warning } else { .Suggestion }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs fixed sleep $details_text with service containers ($service_text).",
+            "GitHub Actions starts service containers before the steps and waits for them to be ready, including image health checks. A fixed sleep adds unconditional wall time and still does not prove that the application inside the container accepts connections.",
+            "Remove the fixed sleep and wait on the service instead: add `options: --health-cmd ...` so the runner gates on readiness, or poll the port or client with bounded retries.",
+            "Compare job duration and failure rate before and after; verify the readiness check covers the port the tests actually use.",
+            "Review ${workflow.relative_path} job \"${job.id}\". Replace the fixed sleep with a bounded readiness poll or a service health check, and keep the rest of the job unchanged. Do not remove retries that already bound the wait.",
+            score,
+        )
+        details.severity = .Some(severity_value)
+        let anchor = job.steps[sleeps[0].step_index]
+        let node: Option<yaml.NodeId> = match anchor.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(anchor.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            fixed_sleep_with_service_containers_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

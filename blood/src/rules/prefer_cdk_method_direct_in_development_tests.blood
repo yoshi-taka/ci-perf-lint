@@ -1,0 +1,144 @@
+namespace actions_performance_lint
+
+fn pcmd_test_wf(run: str, env_name: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let indented = run.replace("\n", "\n          ")
+    let env_line = if env_name.is_empty() {
+        "".clone()
+    } else {
+        "    environment: ${env_name}\n".clone()
+    }
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n${env_line}    steps:\n      - run: |\n          $indented\n",
+    )?
+}
+
+test "cdk method-direct command boundaries" {
+    assert pcdk_text_deploys_cdk_without_method_direct("cdk deploy")
+    assert pcdk_text_deploys_cdk_without_method_direct("npx cdk deploy --express")
+    assert pcdk_text_deploys_cdk_without_method_direct("cdk --profile sandbox deploy")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --method=direct")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --method direct")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy -m direct")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy -m=direct")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy -mdirect")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --method=change-set")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --method=prepare-change-set")
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --method=direct && cdk deploy",
+    )
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy && cdk deploy --method=direct",
+    )
+    assert pcdk_text_deploys_cdk_without_method_direct("cdk deploy && echo --method=direct")
+    assert pcdk_text_deploys_cdk_without_method_direct("cdk deploy # --method=direct")
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --app 'node app.js --method=direct'",
+    )
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --context 'note=value -m direct'",
+    )
+    assert pcdk_text_deploys_cdk_without_method_direct("cdk deploy -- --method=direct")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --change-set-name review")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --change-set-name=review")
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --app 'node app.js --change-set-name review'",
+    )
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --import-existing-resources")
+    assert !pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --import-existing-resources=true",
+    )
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --import-existing-resources=false",
+    )
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --import-existing-resources false",
+    )
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --no-import-existing-resources",
+    )
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --import-existing-resources --no-import-existing-resources",
+    )
+    assert !pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --no-import-existing-resources --import-existing-resources",
+    )
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --revert-drift")
+    assert pcdk_text_deploys_cdk_without_method_direct("cdk deploy --revert-drift=false")
+    assert pcdk_text_deploys_cdk_without_method_direct("cdk deploy --revert-drift false")
+    assert pcdk_text_deploys_cdk_without_method_direct("cdk deploy --no-revert-drift")
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy --app 'node app.js --revert-drift'",
+    )
+    assert pcdk_text_deploys_cdk_without_method_direct(
+        "cdk deploy && echo --import-existing-resources",
+    )
+    assert !pcdk_text_deploys_cdk_without_method_direct("echo 'cdk deploy'")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk synth --app 'cdk deploy'")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk bootstrap")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk destroy")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --help")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --method")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cdk deploy --method=$$METHOD")
+    assert !pcdk_text_deploys_cdk_without_method_direct("cat <<EOF\ncdk deploy\nEOF")
+}
+
+test "cdk method-direct rule flags development deploys without direct method" {
+    let old = pcmd_test_wf(
+        "npm install -g aws-cdk@2.118.0 && cdk deploy --express",
+        "development",
+    )?
+    let findings = check_prefer_cdk_method_direct_in_development(old, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-cdk-method-direct-in-development"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 32
+    assert findings[0].message.contains("without --method=direct")
+    assert findings[0].message.contains("aws-cdk 2.118.0")
+
+    let unknown = pcmd_test_wf("cdk deploy --express", "development")?
+    let unknown_findings = check_prefer_cdk_method_direct_in_development(unknown, RuleContext.new())
+    assert unknown_findings.len() == 1
+    assert unknown_findings[0].message.contains("without --method=direct")
+}
+
+test "cdk method-direct version gate and existing direct options stay silent" {
+    let old = pcmd_test_wf(
+        "npm install -g aws-cdk@2.117.0 && cdk deploy --express",
+        "development",
+    )?
+    assert check_prefer_cdk_method_direct_in_development(old, RuleContext.new()).len() == 0
+
+    let direct = pcmd_test_wf("cdk deploy --method=direct", "development")?
+    assert check_prefer_cdk_method_direct_in_development(direct, RuleContext.new()).len() == 0
+
+    let change_set = pcmd_test_wf("cdk deploy --change-set-name review", "development")?
+    assert check_prefer_cdk_method_direct_in_development(change_set, RuleContext.new()).len() == 0
+
+    let later_install = pcmd_test_wf(
+        "cdk deploy\nnpm install -g aws-cdk@2.1138.0",
+        "development",
+    )?
+    assert check_prefer_cdk_method_direct_in_development(later_install, RuleContext.new()).len() == 1
+}
+
+test "cdk method-direct skips production, release and non-development jobs" {
+    let production = pcmd_test_wf("cdk deploy --express", "production")?
+    assert check_prefer_cdk_method_direct_in_development(production, RuleContext.new()).len() == 0
+
+    let manual = parse_workflow(
+        "wf.yml",
+        "",
+        "on: workflow_dispatch\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cdk deploy --express\n",
+    )?
+    assert check_prefer_cdk_method_direct_in_development(manual, RuleContext.new()).len() == 0
+
+    let tag = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    tags:\n      - 'v*'\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    environment: development\n    steps:\n      - run: cdk deploy --express\n",
+    )?
+    assert check_prefer_cdk_method_direct_in_development(tag, RuleContext.new()).len() == 0
+}

@@ -1,0 +1,144 @@
+namespace actions_performance_lint
+
+// Tests for step-proximity.
+
+fn sp_test_wf(lint_steps: u64, build_steps: u64) -> WorkflowDocument fails { WorkflowParseError } {
+    let source = "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n"
+    let i: u64 = 0
+    while i < lint_steps {
+        source.push("      - run: echo lint-i\n")
+        i += 1
+    }
+    source.push("  build:\n    runs-on: ubuntu-latest\n    steps:\n")
+    let j: u64 = 0
+    while j < build_steps {
+        source.push("      - run: echo build-j\n")
+        j += 1
+    }
+    parse_workflow("ci.yml", "", source)?
+}
+
+fn sp_test_single(steps: u64) -> WorkflowDocument fails { WorkflowParseError } {
+    let source = "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n"
+    let i: u64 = 0
+    while i < steps {
+        source.push("      - run: echo step-i\n")
+        i += 1
+    }
+    parse_workflow("ci.yml", "", source)?
+}
+
+fn sp_close(a: f64, b: f64) -> bool {
+    let diff = a - b
+    if diff < 0.0 {
+        diff = -diff
+    }
+    diff < 0.000000001
+}
+
+test "step sequence positions and boundaries" {
+    let single = sp_test_single(1)?
+    let seq = build_step_sequence(single)
+    assert seq.positions.len() == 1
+    assert seq.positions[0].global_index == 0
+    assert seq.positions[0].job_id == "test"
+    assert seq.boundaries.len() == 0
+
+    let two = sp_test_wf(3, 2)?
+    let seq2 = build_step_sequence(two)
+    assert seq2.positions.len() == 5
+    assert seq2.step_count == 5
+    assert seq2.boundaries.len() == 1
+    assert seq2.boundaries[0].before_global_index == 2
+    assert seq2.boundaries[0].left_job_id == "lint"
+    assert seq2.boundaries[0].right_job_id == "build"
+
+    let three = sp_test_wf(1, 1)?
+    let _ = three
+    let one_each = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: echo a\n  b:\n    steps:\n      - run: echo b\n  c:\n    steps:\n      - run: echo c\n",
+    )?
+    assert build_step_sequence(one_each).boundaries.len() == 2
+
+    let empty = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps: []\n  b:\n    steps:\n      - run: echo b\n",
+    )?
+    assert build_step_sequence(empty).boundaries.len() == 0
+}
+
+test "cosine proximity itself and distance limits" {
+    let w = sp_test_single(30)?
+    let seq = build_step_sequence(w)
+    let p0 = seq.positions[0]
+    assert compute_pair_proximity_default(p0, p0, seq.boundaries) == 1.0
+    let adjacent = compute_pair_proximity_default(p0, seq.positions[1], seq.boundaries)
+    assert sp_close(adjacent, 0.5 * (1.0 + std.f64.cos(std.f64.PI / 15.0)))
+    assert compute_pair_proximity_default(p0, seq.positions[15], seq.boundaries) == 0.0
+    assert compute_pair_proximity_default(p0, seq.positions[20], seq.boundaries) == 0.0
+
+    let prev: f64 = 1.0
+    let i: u64 = 1
+    while i <= 10 {
+        let prox = compute_pair_proximity_default(p0, seq.positions[i], seq.boundaries)
+        assert prox <= prev
+        assert prox > 0.0
+        prev = prox
+        i += 1
+    }
+}
+
+test "cross job attenuation and edge cases" {
+    let w = sp_test_wf(3, 3)?
+    let seq = build_step_sequence(w)
+    let left_last = seq.positions[2]
+    let right_first = seq.positions[3]
+    let expected_atten = 0.5 * (1.0 - std.f64.cos(std.f64.PI / 2.0))
+    let expected_base = 0.5 * (1.0 + std.f64.cos(std.f64.PI / 15.0))
+    assert sp_close(
+        compute_pair_proximity_default(left_last, right_first, seq.boundaries),
+        expected_base * expected_atten,
+    )
+
+    let far = compute_pair_proximity_default(
+        seq.positions[0],
+        seq.positions[5],
+        seq.boundaries,
+    )
+    assert sp_close(far, 0.5 * (1.0 + std.f64.cos(5.0 * std.f64.PI / 15.0)))
+
+    let w8 = sp_test_wf(8, 8)?
+    let seq8 = build_step_sequence(w8)
+    let edge = compute_pair_proximity_default(seq8.positions[0], seq8.positions[15], seq8.boundaries)
+    assert sp_close(edge, 0.0)
+
+    let same_job = compute_pair_proximity_default(seq.positions[0], seq.positions[2], seq.boundaries)
+    assert sp_close(same_job, 0.5 * (1.0 + std.f64.cos(2.0 * std.f64.PI / 15.0)))
+}
+
+test "proximity is symmetric" {
+    let w = sp_test_wf(4, 4)?
+    let seq = build_step_sequence(w)
+    let i: u64 = 0
+    while i < seq.positions.len() {
+        let j: u64 = i + 1
+        while j < seq.positions.len() {
+            let p1 = compute_pair_proximity_default(
+                seq.positions[i],
+                seq.positions[j],
+                seq.boundaries,
+            )
+            let p2 = compute_pair_proximity_default(
+                seq.positions[j],
+                seq.positions[i],
+                seq.boundaries,
+            )
+            assert p1 == p2
+            j += 1
+        }
+        i += 1
+    }
+}

@@ -1,0 +1,166 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/go-build-commands.ts.
+
+pub struct GoBuildCommand {
+    pub targets: Vec<str>
+    pub variant: str
+    pub race: bool
+}
+
+fn gbbc_value_flags() -> Vec<str> {
+    "-o -p -tags -ldflags -gcflags -asmflags -compiler -buildmode -mod -modfile -overlay -pkgdir -installsuffix -covermode -coverpkg -pgo -toolexec -C"
+        .split(" ")
+}
+
+fn gbbc_boolean_flags() -> Vec<str> {
+    "-a -race -msan -asan -v -work -x -trimpath -cover -buildvcs -linkshared -json".split(" ")
+}
+
+fn gbbc_is_env_assignment(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let first = word.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let b = word.byte(i)
+        if b == 61 {
+            return true
+        }
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn gbbc_variant(environment: Vec<str>, flags: Vec<str>) -> str {
+    let out = "${environment.len()}|"
+    for item in environment {
+        out.push("${item.len()}:$item;")
+    }
+    out.push("|${flags.len()}|")
+    for item in flags {
+        out.push("${item.len()}:$item;")
+    }
+    out
+}
+
+/// Direct, statically visible Go builds; option values are not build targets.
+pub fn collect_go_build_commands(text: str) -> Vec<GoBuildCommand> {
+    let builds: Vec<GoBuildCommand> = Vec.new()
+    if text.contains("$(") || text.contains("`") || has_shell_input_document(text) {
+        return builds
+    }
+    let control = "if then else for while until case function cd export unset source .".split(" ")
+    for words in shell_commands(text) {
+        if words.len() > 0 && control.contains(words[0]) {
+            return builds
+        }
+    }
+    let value_flags = gbbc_value_flags()
+    let boolean_flags = gbbc_boolean_flags()
+    for segment in shell_command_segments(text) {
+        let .Some(words) = static_shell_words(segment) else { continue }
+        if words.len() == 0 {
+            continue
+        }
+        let index: u64 = if words[0] == "env" { 1 } else { 0 }
+        let environment: Vec<str> = Vec.new()
+        while index < words.len() && gbbc_is_env_assignment(words[index]) {
+            environment.push(words[index].clone())
+            index += 1
+        }
+        if index >= words.len() {
+            continue
+        }
+        let go_word = words[index]
+        index += 1
+        let basename = if go_word.contains("/") {
+            let slash = go_word.rfind("/") ?? 0
+            go_word[slash + 1..].clone()
+        } else {
+            go_word.clone()
+        }
+        if basename != "go" {
+            continue
+        }
+        let flags: Vec<str> = Vec.new()
+        if index < words.len() && words[index] == "-C" {
+            flags.push("-C".clone())
+            let value = if index + 1 < words.len() { words[index + 1].clone() } else { "".clone() }
+            flags.push(value)
+            index += 2
+        } else if index < words.len() && words[index].starts_with("-C=") {
+            flags.push("-C".clone())
+            flags.push(words[index][3..].clone())
+            index += 1
+        }
+        if index >= words.len() || words[index] != "build" {
+            continue
+        }
+        index += 1
+        let targets: Vec<str> = Vec.new()
+        let options = true
+        let opaque = false
+        let race = false
+        while index < words.len() {
+            let word = words[index]
+            index += 1
+            if options && word == "--" {
+                options = false
+                continue
+            }
+            let name = if word.contains("=") {
+                let eq = word.find("=") ?? 0
+                word[..eq].clone()
+            } else {
+                word.clone()
+            }
+            if options && value_flags.contains(name) {
+                let mut_value = "".clone()
+                if word.contains("=") {
+                    let eq = word.find("=") ?? 0
+                    mut_value = word[eq + 1..].clone()
+                } else if index < words.len() {
+                    mut_value = words[index].clone()
+                    index += 1
+                }
+                if mut_value.is_empty() {
+                    opaque = true
+                }
+                if name != "-o" {
+                    flags.push(name.clone())
+                    flags.push(mut_value)
+                }
+            } else if options && word.starts_with("-") {
+                if !boolean_flags.contains(name) {
+                    opaque = true
+                }
+                if name == "-race" {
+                    race = true
+                }
+                flags.push(word.clone())
+            } else {
+                targets.push(word.clone())
+            }
+        }
+        if !opaque {
+            builds.push(GoBuildCommand {
+                targets,
+                variant: gbbc_variant(environment, flags),
+                race,
+            })
+        }
+    }
+    builds
+}

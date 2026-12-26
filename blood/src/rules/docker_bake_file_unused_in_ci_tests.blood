@@ -1,0 +1,68 @@
+namespace actions_performance_lint
+
+// Tests for signal-selector and docker-bake-file-unused-in-ci.
+
+fn dbfui_parse(source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("ci.yml", "", source)?
+}
+
+fn dbfui_ctx(has_bake_file: bool) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.repository.docker.has_bake_file = has_bake_file
+    ctx
+}
+
+test "signal selector reads the docker bake signal" {
+    let signals = RepositorySignals.new()
+    assert !select_docker_has_bake_file(signals)
+    signals.docker.has_bake_file = true
+    assert select_docker_has_bake_file(signals)
+}
+
+test "docker build without bake action warns when a bake file exists" {
+    let w = dbfui_parse(
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - name: build\n        run: docker build .\n",
+    )?
+    let findings = check_docker_bake_file_unused_in_ci(w, dbfui_ctx(true))
+    assert findings.len() == 1
+    assert findings[0].rule_id == "docker-bake-file-unused-in-ci"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 70
+    assert findings[0].message.contains("ci.yml")
+    assert findings[0].message.contains("docker buildx bake")
+}
+
+test "missing bake file, bake action and actual bake invocation stay silent" {
+    let w = dbfui_parse(
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker build .\n",
+    )?
+    assert check_docker_bake_file_unused_in_ci(w, dbfui_ctx(false)).len() == 0
+
+    let bake_action = dbfui_parse(
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/bake-action@v6\n      - run: docker build .\n",
+    )?
+    assert check_docker_bake_file_unused_in_ci(bake_action, dbfui_ctx(true)).len() == 0
+
+    let bake_command = dbfui_parse(
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker build .\n      - run: docker buildx bake\n",
+    )?
+    assert check_docker_bake_file_unused_in_ci(bake_command, dbfui_ctx(true)).len() == 0
+
+    let no_build = dbfui_parse(
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hello\n",
+    )?
+    assert check_docker_bake_file_unused_in_ci(no_build, dbfui_ctx(true)).len() == 0
+}
+
+test "printed commands do not count as bake or build execution" {
+    let w = dbfui_parse(
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker build .\n      - run: echo 'docker buildx bake'\n",
+    )?
+    assert check_docker_bake_file_unused_in_ci(w, dbfui_ctx(true)).len() == 1
+
+    let printed_build = dbfui_parse(
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo 'docker build .'\n",
+    )?
+    assert check_docker_bake_file_unused_in_ci(printed_build, dbfui_ctx(true)).len() == 0
+}

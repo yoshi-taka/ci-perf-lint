@@ -1,0 +1,528 @@
+namespace actions_performance_lint
+
+// Repository-scoped bundler-external-subpath-leak diagnostic.
+
+struct RbdImportPackage {
+    name: str
+    paths: Vec<str>
+}
+
+fn rbd_is_word(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rbd_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn rbd_has_dependency(pkg: YamlValue, name: str) -> bool {
+    for section in ["dependencies", "peerDependencies", "devDependencies"] {
+        match pkg.get(section) ?? .Null {
+            .Map(pairs) => {
+                for pair in pairs {
+                    if pair.key == name {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn rbd_find_property_values(text: str, prop: str, open: u8, close: u8) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let mut_pos: u64 = 0
+    while mut_pos < text.len() {
+        let rel = text[mut_pos..].find(prop.clone()) ?? text.len()
+        if rel >= text.len() {
+            break
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !rbd_is_word(text.byte(idx - 1))
+        let after_name = idx + prop.len()
+        let after_ok = after_name >= text.len() || !rbd_is_word(text.byte(after_name))
+        if before_ok && after_ok {
+            let mut_i = after_name
+            while mut_i < text.len() && rbd_is_ws(text.byte(mut_i)) {
+                mut_i += 1
+            }
+            if mut_i < text.len() && text.byte(mut_i) == 58 {
+                mut_i += 1
+                while mut_i < text.len() && rbd_is_ws(text.byte(mut_i)) {
+                    mut_i += 1
+                }
+                if mut_i < text.len() && text.byte(mut_i) == open {
+                    let body_start = mut_i + 1
+                    let slice = text[body_start..].clone()
+                    let c = if close == 93 {
+                        slice.find("]") ?? slice.len()
+                    } else {
+                        slice.find("}") ?? slice.len()
+                    };
+                    if c < slice.len() {
+                        let body = slice[..c].clone()
+                        out.push(body)
+                        mut_pos = body_start + c + 1
+                        continue
+                    } else {
+                        mut_pos = body_start
+                        continue
+                    }
+                }
+            }
+        }
+        mut_pos = after_name
+    }
+    out
+}
+
+fn rbd_parse_array_body(body: str) -> Option<Vec<str>> {
+    let entries: Vec<str> = Vec.new()
+    let residual = "".clone()
+    let i: u64 = 0
+    while i < body.len() {
+        let b = body.byte(i)
+        if b == 34 || b == 39 {
+            let mut_j = i + 1
+            let mut_close: Option<u64> = .None
+            let mut_bad = false
+            while mut_j < body.len() {
+                let c = body.byte(mut_j)
+                if c == 34 || c == 39 {
+                    if c == b {
+                        mut_close = .Some(mut_j)
+                    } else {
+                        mut_bad = true
+                    }
+                    break
+                }
+                mut_j += 1
+            }
+            match mut_close {
+                .Some(c) => {
+                    if c > i + 1 {
+                        entries.push(body[i + 1..c].clone())
+                    } else {
+                        residual.push(body[i..i + 1].clone())
+                    }
+                    i = c + 1
+                    continue
+                }
+                .None => {
+                    let _ = mut_bad;
+                    residual.push(body[i..i + 1].clone())
+                    i += 1
+                    continue
+                }
+            }
+        }
+        if b != 44 && b != 32 && b != 9 && b != 10 && b != 13 {
+            residual.push(body[i..i + 1].clone())
+        }
+        i += 1
+    }
+    if residual.len() > 0 {
+        return .None
+    }
+    .Some(entries)
+}
+
+fn rbd_object_ident_char(b: u8) -> bool {
+    rbd_is_word(b) || b == 36
+}
+
+fn rbd_parse_object_pair(body: str, start: u64) -> Option<(str, u64)> {
+    let n = body.len()
+    if start >= n {
+        return .None
+    }
+    let key = "".clone()
+    let mut_i: u64 = 0
+    let first = body.byte(start)
+    if first == 34 || first == 39 {
+        // Locate the matching quote or a backslash.
+        let mut_j = start + 1
+        let mut_end: Option<u64> = .None
+        let mut_bad = false
+        while mut_j < n {
+            let c = body.byte(mut_j)
+            if c == 92 {
+                mut_bad = true
+                break
+            }
+            if c == first {
+                mut_end = .Some(mut_j)
+                break
+            }
+            mut_j += 1
+        }
+        if mut_bad {
+            return .None
+        }
+        let .Some(end) = mut_end else { return .None }
+        if end == start + 1 {
+            return .None
+        }
+        key = body[start + 1..end].clone()
+        mut_i = end + 1
+    } else {
+        let ident_start = (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+            || first == 95 || first == 36
+        if !ident_start {
+            return .None
+        }
+        let mut_j = start + 1
+        while mut_j < n && rbd_object_ident_char(body.byte(mut_j)) {
+            mut_j += 1
+        }
+        key = body[start..mut_j].clone()
+        mut_i = mut_j
+    }
+    while mut_i < n && rbd_is_ws(body.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= n || body.byte(mut_i) != 58 {
+        return .None
+    }
+    mut_i += 1
+    while mut_i < n && rbd_is_ws(body.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= n || (body.byte(mut_i) != 34 && body.byte(mut_i) != 39) {
+        return .None
+    }
+    let quote = body.byte(mut_i)
+    let mut_j = mut_i + 1
+    let mut_end: Option<u64> = .None
+    while mut_j < n {
+        let c = body.byte(mut_j)
+        if c == 92 {
+            return .None
+        }
+        if c == quote {
+            mut_end = .Some(mut_j)
+            break
+        }
+        mut_j += 1
+    }
+    let .Some(value_end) = mut_end else { return .None }
+    .Some((key.clone(), value_end + 1))
+}
+
+fn rbd_parse_object_body(body: str) -> Option<Vec<str>> {
+    let entries: Vec<str> = Vec.new()
+    let residual = "".clone()
+    let mut_pos: u64 = 0
+    while mut_pos < body.len() {
+        match rbd_parse_object_pair(body.clone(), mut_pos) {
+            .Some(hit) => {
+                let key = hit.0
+                let end = hit.1
+                if !entries.contains(key.clone()) {
+                    entries.push(key.clone())
+                }
+                mut_pos = end
+            }
+            .None => {
+                let b = body.byte(mut_pos)
+                if b != 44 && b != 32 && b != 9 && b != 10 && b != 13 {
+                    residual.push(body[mut_pos..mut_pos + 1].clone())
+                }
+                mut_pos += 1
+            }
+        }
+    }
+    if residual.len() > 0 {
+        return .None
+    }
+    .Some(entries)
+}
+
+fn rbd_literal_externals(text: str, webpack: bool) -> Option<Vec<str>> {
+    let name = if webpack { "externals".clone() } else { "external".clone() }
+    let arrays = rbd_find_property_values(text.clone(), name.clone(), 91, 93)
+    let objects = if webpack {
+        rbd_find_property_values(text, name, 123, 125)
+    } else {
+        Vec.new()
+    }
+    if arrays.len() == 0 && objects.len() == 0 {
+        return .None
+    }
+    let entries: Vec<str> = Vec.new()
+    for body in arrays {
+        match rbd_parse_array_body(body) {
+            .Some(items) => {
+                for item in items {
+                    if !entries.contains(item.clone()) {
+                        entries.push(item.clone())
+                    }
+                }
+            }
+            .None => return .None
+        }
+    }
+    for body in objects {
+        match rbd_parse_object_body(body) {
+            .Some(items) => {
+                for item in items {
+                    if !entries.contains(item.clone()) {
+                        entries.push(item.clone())
+                    }
+                }
+            }
+            .None => return .None
+        }
+    }
+    .Some(entries)
+}
+
+fn rbd_package_name(specifier: str) -> str {
+    if specifier.starts_with("@") {
+        let first = specifier.find("/") ?? specifier.len()
+        if first >= specifier.len() {
+            return specifier.clone()
+        }
+        let second_rel = specifier[first + 1..].find("/") ?? specifier.len()
+        if second_rel >= specifier.len() - first - 1 {
+            return specifier.clone()
+        }
+        return specifier[..first + 1 + second_rel].clone()
+    }
+    let slash = specifier.find("/") ?? specifier.len()
+    if slash >= specifier.len() {
+        return specifier.clone()
+    }
+    specifier[..slash].clone()
+}
+
+fn rbd_source_file(path: str) -> bool {
+    if path.starts_with(".") {
+        return false
+    }
+    for suffix in [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".mtsx", ".ctsx"] {
+        if path.ends_with(suffix) {
+            return true
+        }
+    }
+    false
+}
+
+fn rbd_match_import_at(text: str, pos: u64) -> Option<(str, u64)> {
+    let n = text.len()
+    let before_ok = pos == 0 || !rbd_is_word(text.byte(pos - 1))
+    if !before_ok {
+        return .None
+    }
+    // from "x"
+    if text[pos..].starts_with("from") {
+        let after = pos + 4
+        let after_ok = after >= n || !rbd_is_word(text.byte(after))
+        if after_ok {
+            let mut_i = after
+            while mut_i < n && rbd_is_ws(text.byte(mut_i)) {
+                mut_i += 1
+            }
+            if mut_i < n && (text.byte(mut_i) == 34 || text.byte(mut_i) == 39) {
+                let mut_j = mut_i + 1
+                while mut_j < n {
+                    let c = text.byte(mut_j)
+                    if c == 34 || c == 39 {
+                        if mut_j > mut_i + 1 {
+                            return .Some((text[mut_i + 1..mut_j].clone(), mut_j + 1))
+                        }
+                        return .None
+                    }
+                    mut_j += 1
+                }
+            }
+        }
+    }
+    let token_len: u64 = if text[pos..].starts_with("require") {
+        7
+    } else if text[pos..].starts_with("import") {
+        6
+    } else {
+        0
+    };
+    if token_len > 0 {
+        let after = pos + token_len
+        let after_ok = after >= n || !rbd_is_word(text.byte(after))
+        if after_ok {
+            let mut_i = after
+            while mut_i < n && rbd_is_ws(text.byte(mut_i)) {
+                mut_i += 1
+            }
+            if mut_i < n && text.byte(mut_i) == 40 {
+                mut_i += 1
+                while mut_i < n && rbd_is_ws(text.byte(mut_i)) {
+                    mut_i += 1
+                }
+                if mut_i < n && (text.byte(mut_i) == 34 || text.byte(mut_i) == 39) {
+                    let mut_j = mut_i + 1
+                    while mut_j < n {
+                        let c = text.byte(mut_j)
+                        if c == 34 || c == 39 {
+                            if mut_j > mut_i + 1 {
+                                return .Some((text[mut_i + 1..mut_j].clone(), mut_j + 1))
+                            }
+                            return .None
+                        }
+                        mut_j += 1
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn rbd_update_import(mut imports: Vec<RbdImportPackage>, base: str, specifier: str) {
+    let found: Option<u64> = {
+        let mut_idx: u64 = 0
+        let mut_res: Option<u64> = .None
+        while mut_idx < imports.len() {
+            if imports[mut_idx].name == base {
+                mut_res = .Some(mut_idx)
+                break
+            }
+            mut_idx += 1
+        }
+        mut_res
+    };
+    match found {
+        .Some(idx) => {
+            if !imports[idx].paths.contains(specifier.clone()) {
+                imports[idx].paths.push(specifier.clone())
+            }
+        }
+        .None => {
+            let paths: Vec<str> = Vec.new()
+            paths.push(specifier.clone())
+            imports.push(RbdImportPackage { name: base.clone(), paths: paths.clone() })
+        }
+    }
+}
+
+fn rbd_join(items: Vec<str>, sep: str) -> str {
+    let out = "".clone()
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 { out.push(sep.clone()) }
+        out.push(items[i].clone())
+        i += 1
+    }
+    out
+}
+
+pub fn collect_bundler_external_subpath_leak_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
+    let pkg_opt = parse_package_json_object_text(pkg_text)
+    let pkg = match pkg_opt {
+        .Some(v) => v,
+        .None => return findings
+    }
+    let configs: Vec<(str, Vec<str>)> = Vec.new()
+    for tool in ["vite", "rollup", "webpack"] {
+        for ext in ["js", "ts", "mjs", "cjs"] {
+            let file = "${tool}.config.${ext}".clone()
+            match scan.cached_text(file.clone()) {
+                .Some(text) => {
+                    let entries_opt = rbd_literal_externals(text, tool == "webpack")
+                    match entries_opt {
+                        .Some(entries) => configs.push((file.clone(), entries)),
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    if configs.len() == 0 {
+        return findings
+    }
+    let imports: Vec<RbdImportPackage> = Vec.new()
+    for path in scan.cached_paths() {
+        if !rbd_source_file(path.clone()) {
+            continue
+        }
+        let text = scan.cached_text(path.clone()) ?? continue
+        let pos: u64 = 0
+        while pos < text.len() {
+            match rbd_match_import_at(text.clone(), pos) {
+                .Some(hit) => {
+                    let specifier = hit.0
+                    let end = hit.1
+                    let base = rbd_package_name(specifier.clone())
+                    if base != specifier && rbd_has_dependency(pkg.clone(), base.clone()) {
+                        rbd_update_import(mut imports, base, specifier)
+                    }
+                    pos = end
+                }
+                .None => {
+                    pos += 1
+                }
+            }
+        }
+    }
+    let meta = RuleMeta.new(
+        "bundler-external-subpath-leak",
+        .Warning,
+        .Medium,
+        "docs/rules/bundler-external-subpath-leak.md",
+    )
+    for config in configs {
+        let file = config.0
+        let entries = config.1
+        for pkg_entry in imports.clone() {
+            if !entries.contains(pkg_entry.name.clone()) {
+                continue
+            }
+            let uncovered: Vec<str> = Vec.new()
+            for specifier in pkg_entry.paths.clone() {
+                if !entries.contains(specifier.clone()) {
+                    uncovered.push(specifier.clone())
+                }
+            }
+            uncovered.sort()
+            if uncovered.len() == 0 {
+                continue
+            }
+            let examples_list: Vec<str> = Vec.new()
+            let mut_i: u64 = 0
+            while mut_i < uncovered.len() && mut_i < 3 {
+                examples_list.push("\"${uncovered[mut_i]}\"".clone())
+                mut_i += 1
+            }
+            let examples = rbd_join(examples_list, ", ".clone())
+            let pkg_name = pkg_entry.name.clone()
+            let message = "External config in ${file} matches only package root \"${pkg_name}\", but this project imports uncovered subpath exports such as ${examples}.".clone()
+            let why = "Rollup/Vite and webpack literal external entries match exact module IDs. A package-root string does not cover other imported subpaths, which may add dependency code to build artifacts.".clone()
+            let suggestion = "Add explicit imported subpath entries or use the bundler's supported RegExp/predicate external API. Do not use glob strings with exact-ID external implementations.".clone()
+            let measurement = "Inspect the bundler's module graph and compare bundle size before and after adding subpath coverage.".clone()
+            let ai = "Review ${file} for \"${pkg_name}\" and cover ${examples} using the bundler's supported external API. Preserve intentional bundled subpaths.".clone()
+            let diagnostic = rd_build_diagnostic(
+                context.clone(),
+                meta.clone(),
+                file.clone(),
+                message,
+                why,
+                suggestion,
+                measurement,
+                ai,
+                60,
+                .None,
+                .None,
+            )
+            diagnostic.location.line = 1
+            diagnostic.location.column = 1
+            findings.push(diagnostic)
+        }
+    }
+    findings
+}

@@ -1,0 +1,34 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of the evidence helpers in the TS suite.
+
+test "evidence strength ranks strong above medium above weak" {
+    assert EvidenceStrength.Strong.rank() == 3
+    assert EvidenceStrength.Medium.rank() == 2
+    assert EvidenceStrength.Weak.rank() == 1
+    assert EvidenceStrength.Strong.label() == "strong"
+}
+
+test "evidence constructors carry value, strength and signals" {
+    let e = evidence_medium(move true, move ["has-build"])
+    assert e.value
+    assert e.strength == .Medium
+    assert e.signals.len() == 1 && e.signals[0] == "has-build"
+}
+
+test "meets-minimum requires the value and the minimum strength" {
+    let strong_true = evidence_strong(move true, Vec.new())
+    assert meets_minimum(move strong_true, .Medium).value
+
+    let weak_true = evidence_weak(move true, Vec.new())
+    assert !meets_minimum(move weak_true, .Medium).value
+
+    let strong_false = evidence_strong(move false, Vec.new())
+    assert !meets_minimum(move strong_false, .Weak).value
+}
+
+test "combine-strength keeps the strongest evidence" {
+    assert combine_strength([.Weak, .Strong, .Medium]) == .Strong
+    assert combine_strength([.Weak, .Medium]) == .Medium
+    assert combine_strength(Vec.new()) == .Weak
+}

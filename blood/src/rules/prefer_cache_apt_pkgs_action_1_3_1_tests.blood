@@ -1,0 +1,35 @@
+namespace actions_performance_lint
+
+test "old cache-apt-pkgs-action with static packages is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: awalsh128/cache-apt-pkgs-action@v1.2.0\n        with:\n          packages: jq curl\n",
+    )?
+    let findings = check_prefer_cache_apt_pkgs_action_1_3_1(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-cache-apt-pkgs-action-1-3-1"
+}
+
+test "new versions, dynamic packages and empty packages are not flagged" {
+    let v131 = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: awalsh128/cache-apt-pkgs-action@v1.3.1\n        with:\n          packages: jq\n",
+    )?
+    assert check_prefer_cache_apt_pkgs_action_1_3_1(v131).len() == 0
+
+    let dynamic = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: awalsh128/cache-apt-pkgs-action@v1.2.0\n        with:\n          packages: $${{ matrix.pkg }}\n",
+    )?
+    assert check_prefer_cache_apt_pkgs_action_1_3_1(dynamic).len() == 0
+
+    let empty = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: awalsh128/cache-apt-pkgs-action@v1.2.0\n        with:\n          packages: \"  \"\n",
+    )?
+    assert check_prefer_cache_apt_pkgs_action_1_3_1(empty).len() == 0
+}

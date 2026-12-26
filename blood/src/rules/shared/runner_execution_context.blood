@@ -1,0 +1,101 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/runner-execution-context.ts.
+// This is a bounded source-level check, not proof of what a CLI's hooks
+// execute. Unknown scripts, actions and dispatchers must not establish
+// job-wide portability.
+
+fn visible_command_names() -> Vec<str> {
+    "echo printf test true false set cd pwd mkdir cp mv rm chmod touch cat ls git curl wget jq oxlint oxfmt ruff biome @biomejs/biome actionlint shellcheck yamllint markdownlint markdownlint-cli markdownlint-cli2 cspell terraform cdk aws-cdk pulumi aws sam serverless sls sst kubectl helm cargo go docker mvn gradle jest vitest playwright cypress pytest tsc"
+        .split(" ")
+}
+
+fn runner_setup_action_names() -> Vec<str> {
+    "actions/checkout actions/setup-node actions/setup-python actions/setup-go actions/setup-java actions/cache actions/cache/restore actions/cache/save actions/upload-artifact actions/download-artifact astral-sh/setup-uv oven-sh/setup-bun pnpm/action-setup hashicorp/setup-terraform"
+        .split(" ")
+}
+
+fn defaults_shell_for_node(d: YamlDoc, id: yaml.NodeId) -> Option<YamlValue> {
+    let defaults = d.get(id, "defaults") ?? return .None
+    let run = d.get(defaults, "run") ?? return .None
+    match d.get(run, "shell") {
+        .Some(id) => .Some(d.value(id)),
+        .None => .None
+    }
+}
+
+pub fn step_has_known_runner_shell(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> bool {
+    let shell: Option<YamlValue> = match step.field_value(workflow, "shell") {
+        .Some(v) => .Some(v),
+        .None => match defaults_shell_for_node(workflow.doc, job.node) {
+            .Some(v) => .Some(v),
+            .None => defaults_shell_for_node(workflow.doc, workflow.root)
+        }
+    }
+    match shell {
+        .None => true,
+        .Some(.Str(s)) => s == "bash"
+            || s == "sh"
+            || s == "bash --noprofile --norc -e -o pipefail {0}"
+            || s == "bash -l {0}",
+        .Some(_) => false
+    }
+}
+
+fn first_at_part(uses: str) -> str {
+    if uses.contains("@") {
+        ascii_lower(uses[..(uses.find("@") ?? 0)].clone())
+    } else {
+        ascii_lower(uses)
+    }
+}
+
+fn invocation_is_unresolved(inv: Vec<str>) -> bool {
+    let tool = if inv.len() > 0 { inv[0] } else { "" }
+    let action = if inv.len() > 1 { inv[1] } else { "" }
+    if tool == "docker" && !in_strs(["build", "--version"], action) {
+        return true
+    }
+    if tool == "kubectl" && in_strs(["exec", "run", "debug"], action) {
+        return true
+    }
+    if tool == "cargo" && !in_strs(["build", "test", "check", "fmt", "clippy", "--version"], action) {
+        return true
+    }
+    if tool == "go" && !in_strs(["build", "test", "fmt", "vet", "version"], action) {
+        return true
+    }
+    if in_strs(["npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv"], tool) {
+        return !in_strs(["ci", "install", "add", "sync", "--version"], action)
+    }
+    !in_strs(visible_command_names(), tool)
+}
+
+pub fn job_has_unresolved_runner_execution(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> bool {
+    for step in job.steps {
+        if step.uses is .Some(uses) && !in_strs(runner_setup_action_names(), first_at_part(uses)) {
+            return true
+        }
+        let .Some(run) = step.run else { continue }
+        if !step_has_known_runner_shell(workflow, job, step)
+            || has_shell_input_document(run)
+            || run.contains("$(")
+            || run.contains("`")
+        {
+            return true
+        }
+        for inv in shell_invocations(run, true) {
+            if invocation_is_unresolved(inv) {
+                return true
+            }
+        }
+    }
+    false
+}

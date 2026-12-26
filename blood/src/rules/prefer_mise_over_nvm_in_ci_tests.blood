@@ -1,0 +1,58 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-mise-over-nvm-in-ci in the TS suite (no
+// dedicated TS test file exists): nvm install/use/exec/run is flagged, help
+// and version requests are not, and unmodeled shells are skipped.
+
+fn nvm_workflow(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+    )?
+}
+
+test "prefer-mise-over-nvm-in-ci flags nvm install and use" {
+    let install = nvm_workflow("nvm install 20")?
+    let findings = check_prefer_mise_over_nvm_in_ci(install)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-mise-over-nvm-in-ci"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 45
+    assert findings[0].message.contains("build")
+
+    let use = nvm_workflow("nvm use 20")?
+    assert check_prefer_mise_over_nvm_in_ci(use).len() == 1
+}
+
+test "prefer-mise-over-nvm-in-ci flags exec unless a nested flag asks for help" {
+    let exec = nvm_workflow("nvm exec 20 node app.js")?
+    assert check_prefer_mise_over_nvm_in_ci(exec).len() == 1
+
+    let help = nvm_workflow("nvm exec --help")?
+    assert check_prefer_mise_over_nvm_in_ci(help).len() == 0
+
+    let version = nvm_workflow("nvm --version")?
+    assert check_prefer_mise_over_nvm_in_ci(version).len() == 0
+}
+
+test "prefer-mise-over-nvm-in-ci looks through bash -c" {
+    let w = nvm_workflow("bash -c 'nvm install 20'")?
+    assert check_prefer_mise_over_nvm_in_ci(w).len() == 1
+}
+
+test "prefer-mise-over-nvm-in-ci ignores unmodeled shells" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: pwsh\n        run: nvm install 20\n",
+    )?
+    assert check_prefer_mise_over_nvm_in_ci(w).len() == 0
+}
+
+test "prefer-mise-over-nvm-in-ci meta carries id and all scope" {
+    let m = prefer_mise_over_nvm_in_ci_meta()
+    assert m.id == "prefer-mise-over-nvm-in-ci"
+    assert m.scope == .Some(.All)
+}

@@ -1,0 +1,552 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/lightweight-checks.ts, first slice:
+// action classification + side-effect-only jobs. The lightweight-check
+// classifier also needs workflowHasUnmodeledShell (runs-on facts), so it
+// follows with workflow-command-context.
+
+@derive(Copy, Eq, Show)
+pub enum ActionKind {
+    Setup
+    Check
+}
+
+// These are exclusions from the existing heavy heuristic, not a catalogue of
+// heavy commands.
+fn setup_action_names() -> Vec<str> {
+    "actions/checkout actions/setup-go actions/setup-node actions/setup-python hashicorp/setup-terraform actions/cache actions/cache/restore actions/cache/save namespacelabs/nscloud-cache-action"
+        .split(" ")
+}
+
+fn check_action_names() -> Vec<str> {
+    "crate-ci/typos reviewdog/action-shfmt psf/black".split(" ")
+}
+
+// External notification / change-event actions.
+fn side_effect_action_names() -> Vec<str> {
+    "slackapi/slack-github-action 8398a7/action-slack rjstone/discord-webhook-notify appleboy/telegram-action dawidd6/action-send-mail zulip/github-actions-zulip/send-message peter-evans/repository-dispatch peter-evans/create-or-update-comment"
+        .split(" ")
+}
+
+fn with_map(d: YamlDoc, step: WorkflowStep) -> Option<YamlValue> {
+    match step.with_node {
+        .Some(id) => .Some(d.value(id)),
+        .None => .None
+    }
+}
+
+fn with_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    let m = with_map(d, step) ?? .Null
+    m.get(key)
+}
+
+fn action_name(step: WorkflowStep) -> str {
+    match step.uses {
+        .Some(u) => {
+            if u.contains("@") {
+                ascii_lower(u[..(u.find("@") ?? 0)].clone())
+            } else {
+                ascii_lower(u)
+            }
+        }
+        .None => "".clone()
+    }
+}
+
+fn is_sh_checker_disable_key(key: str) -> bool {
+    if !key.starts_with("sh_checker_") {
+        return false
+    }
+    let rest = key[12..]
+    rest == "shellcheck_disable" || rest == "shfmt_disable"
+}
+
+fn value_is_true(v: YamlValue) -> bool {
+    match v {
+        .Bool(b) => b,
+        .Str(s) => s == "true",
+        _ => false
+    }
+}
+
+fn action_kind(d: YamlDoc, step: WorkflowStep) -> Option<ActionKind> {
+    let action = action_name(step)
+    if in_strs(setup_action_names(), action) {
+        // A replacement repository may add arbitrary setup/build work.
+        if action == "actions/checkout" {
+            if with_value(d, step, "repository") is .Some(_) {
+                return .None
+            }
+        }
+        return .Some(.Setup)
+    }
+    if in_strs(check_action_names(), action) {
+        return .Some(.Check)
+    }
+    if action == "luizm/action-sh-checker" {
+        let keys_ok = true
+        match with_map(d, step) {
+            .Some(.Map(pairs)) => {
+                for p in pairs {
+                    if !is_sh_checker_disable_key(p.key) {
+                        keys_ok = false
+                    }
+                }
+            }
+            _ => {}
+        }
+        let both_disabled = value_is_true(with_value(d, step, "sh_checker_shellcheck_disable") ?? .Null)
+            && value_is_true(with_value(d, step, "sh_checker_shfmt_disable") ?? .Null)
+        if keys_ok && !both_disabled {
+            return .Some(.Check)
+        }
+    }
+    .None
+}
+
+fn raw_truthy(d: YamlDoc, job: WorkflowJob, key: str) -> bool {
+    let _ = d
+    match job.raw_value.get(key) {
+        .Some(v) => value_truthy(v),
+        .None => false
+    }
+}
+
+fn value_truthy(v: YamlValue) -> bool {
+    match v {
+        .Null => false,
+        .Bool(b) => b,
+        .Int(i) => i != 0,
+        .Float(f) => f != 0.0,
+        .Str(s) => !s.is_empty(),
+        .Seq(items) => items.len() > 0,
+        .Map(pairs) => pairs.len() > 0
+    }
+}
+
+fn raw_matrix_truthy(d: YamlDoc, job: WorkflowJob) -> bool {
+    let _ = d
+    match job.raw_value.get("strategy") {
+        .Some(strategy) => match strategy.get("matrix") {
+            .Some(m) => value_truthy(m),
+            .None => false
+        },
+        .None => false
+    }
+}
+
+fn step_condition_is_false(d: YamlDoc, step: WorkflowStep) -> bool {
+    let condition: YamlValue = match step.if_node {
+        .Some(id) => d.value(id),
+        .None => .Null
+    }
+    match condition {
+        .Bool(b) => !b,
+        .Str(s) => s == "false",
+        _ => false
+    }
+}
+
+fn contains_word(s: str, keyword: str) -> bool {
+    let from: u64 = 0
+    let going = true
+    while going {
+        if from + keyword.len() > s.len() {
+            return false
+        }
+        let idx = find_ci(s, keyword, from) ?? s.len()
+        if idx + keyword.len() > s.len() {
+            return false
+        }
+        let prev_ok = idx == 0 || !is_word_byte(s.byte(idx - 1))
+        let after = idx + keyword.len()
+        let next_ok = after >= s.len() || !is_word_byte(s.byte(after))
+        if prev_ok && next_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+/// `/\$\{\{|\$\(|`|[<>]|\b(?:if|for|while|until|case|function|trap)\b/`
+fn has_shell_control(run: str) -> bool {
+    if run.contains("$${{") || run.contains("$$(") || run.contains("`") {
+        return true
+    }
+    if run.contains("<") || run.contains(">") {
+        return true
+    }
+    for kw in ["if", "for", "while", "until", "case", "function", "trap"] {
+        if contains_word(run, kw) {
+            return true
+        }
+    }
+    false
+}
+
+fn line_looks_like_output(line: str) -> bool {
+    let t = line.trim()
+    if t.is_empty() {
+        return false
+    }
+    if t.starts_with("#") {
+        return true
+    }
+    if t.starts_with("echo") && (t.len() == 4 || t.byte(4) == 32 || t.byte(4) == 9) {
+        return true
+    }
+    if t.starts_with("printf") && (t.len() == 6 || t.byte(6) == 32 || t.byte(6) == 9) {
+        return true
+    }
+    false
+}
+
+fn has_non_output_lines(run: str) -> bool {
+    for line in run.lines() {
+        if !line_looks_like_output(line) && !line.trim().is_empty() {
+            return true
+        }
+    }
+    false
+}
+
+/// True when every active step is a known side-effect action, a neutral setup
+/// action, or display-only output, and at least one side-effect action runs.
+pub fn job_is_known_side_effect_only(d: YamlDoc, job: WorkflowJob) -> bool {
+    if job.uses_reusable_workflow
+        || raw_truthy(d, job, "container")
+        || raw_truthy(d, job, "services")
+        || raw_matrix_truthy(d, job)
+    {
+        return false
+    }
+    let has_side_effect = false
+    for step in job.steps {
+        if step_condition_is_false(d, step) {
+            continue
+        }
+        if step.uses is .Some(_) {
+            let action = action_name(step)
+            if in_strs(side_effect_action_names(), action) {
+                has_side_effect = true
+                continue
+            }
+            if action_kind(d, step) == .Some(.Setup) {
+                continue
+            }
+            return false
+        }
+        let .Some(run) = step.run else { continue }
+        // Display-only run steps are neutral; any modeled execution is not.
+        if shell_non_display_invocations(run, false).len() > 0
+            || has_shell_input_document(run)
+            || has_shell_control(run)
+            || has_non_output_lines(run)
+        {
+            return false
+        }
+    }
+    has_side_effect
+}
+
+// ── lightweight check classifier ───────────
+
+fn format_command_names() -> Vec<str> {
+    "shfmt gofmt goimports typos codespell prettier oxfmt black".split(" ")
+}
+
+fn black_bootstrap_flags() -> Vec<str> {
+    "-q --quiet --disable-pip-version-check --no-cache-dir".split(" ")
+}
+
+fn word_at(words: Vec<str>, i: u64) -> str {
+    if i < words.len() { words[i].clone() } else { "".clone() }
+}
+
+fn is_check_command(words: Vec<str>) -> bool {
+    let tool = word_at(words, 0)
+    let action = word_at(words, 1)
+    if in_strs(format_command_names(), tool) {
+        return true
+    }
+    if tool == "cargo" && action == "fmt" {
+        return true
+    }
+    if tool == "ruff" && action == "format" {
+        return true
+    }
+    if tool == "addlicense" {
+        let i: u64 = 1
+        while i < words.len() {
+            if words[i] == "-check" {
+                return true
+            }
+            i += 1
+        }
+    }
+    if tool == "terraform" && action == "fmt" {
+        let i: u64 = 2
+        while i < words.len() {
+            let arg = words[i]
+            if arg == "-check" || arg == "--check" || arg.starts_with("-check=") {
+                return true
+            }
+            i += 1
+        }
+    }
+    false
+}
+
+/// `pip install black[==version]` alone, as the bootstrap for a black check.
+fn is_black_bootstrap_command(words: Vec<str>) -> bool {
+    let tool = word_at(words, 0)
+    let action = word_at(words, 1)
+    if (tool != "pip" && tool != "pip3") || action != "install" {
+        return false
+    }
+    let packages = Vec.new()
+    let i: u64 = 2
+    while i < words.len() {
+        let arg = words[i]
+        if arg.starts_with("-") {
+            if !in_strs(black_bootstrap_flags(), arg) {
+                return false
+            }
+        } else {
+            packages.push(arg.clone())
+        }
+        i += 1
+    }
+    packages.len() == 1 && is_black_package(packages[0])
+}
+
+fn is_black_package(pkg: str) -> bool {
+    if !pkg.starts_with("black") {
+        return false
+    }
+    let rest = pkg[5..]
+    if rest.starts_with("[") {
+        if !rest.contains("]") {
+            return false
+        }
+        let close = rest.find("]") ?? 0
+        rest = rest[close + 1..]
+    }
+    if rest.is_empty() {
+        return true
+    }
+    rest.starts_with("==") && !rest[2..].contains(" ")
+}
+
+fn directory_key(d: YamlDoc, job: WorkflowJob, step: WorkflowStep) -> str {
+    // Keep inherited and explicit directories distinct when workflow defaults
+    // aren't available here. This deliberately prefers missed exclusions.
+    let dir: Option<str> = match step.working_directory {
+        .Some(s) => .Some(s.clone()),
+        .None => match job_defaults_working_directory(d, job) {
+            .Some(s) => .Some(s),
+            .None => .None
+        }
+    }
+    match dir {
+        .Some(s) => "\"$s\"",
+        .None => "null".clone()
+    }
+}
+
+fn job_defaults_working_directory(d: YamlDoc, job: WorkflowJob) -> Option<str> {
+    let _ = d
+    let defaults = job.raw_value.get("defaults") ?? .Null
+    let run = defaults.get("run") ?? .Null
+    match run.get("working-directory") {
+        .Some(.Str(s)) => .Some(s.clone()),
+        _ => .None
+    }
+}
+
+/// Only a literal, single-package CLI build with a named local output is
+/// modeled.
+fn built_cli(words: Vec<str>) -> Option<str> {
+    if word_at(words, 0) != "go" || word_at(words, 1) != "build" {
+        return .None
+    }
+    let output: Option<str> = .None
+    let packages = Vec.new()
+    let index: u64 = 2
+    while index < words.len() {
+        let word = words[index]
+        if word == "-v" || word == "-trimpath" {
+            index += 1
+            continue
+        }
+        if word == "-o" && output.is_none() {
+            index += 1
+            if index < words.len() {
+                output = .Some(words[index].clone())
+            }
+        } else if !word.starts_with("-") {
+            packages.push(word.clone())
+        } else {
+            return .None
+        }
+        index += 1
+    }
+    let .Some(out) = output else { return .None }
+    if !is_cli_name(out) || packages.len() != 1 {
+        return .None
+    }
+    if packages[0] != "./cmd/$out" {
+        return .None
+    }
+    .Some(out)
+}
+
+fn is_cli_name(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let b0 = s.byte(0)
+    if !((b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) || b0 == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if !((b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 46
+            || b == 45)
+        {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn is_built_cli_check(words: Vec<str>) -> bool {
+    let args = words.slice(1, words.len())
+    if word_at(args, 0) == "fmt" && args.contains("--check") {
+        let i: u64 = 1
+        while i < args.len() {
+            if args[i] != "--all" && args[i] != "--check" {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+    args.len() == 3 && args[0] == "debug" && args[1] == "update-license" && args[2] == "--check"
+}
+
+/// Conditions that are the literal false are skipped entirely.
+fn step_condition_skip(d: YamlDoc, step: WorkflowStep) -> bool {
+    let condition: YamlValue = match step.if_node {
+        .Some(id) => d.value(id),
+        .None => .Null
+    }
+    match condition {
+        .Bool(b) => !b,
+        .Str(s) => s == "false",
+        _ => false
+    }
+}
+
+pub fn job_is_known_lightweight_check_only(
+    d: YamlDoc,
+    job: WorkflowJob,
+    workflow: WorkflowDocument,
+) -> bool {
+    if job.uses_reusable_workflow
+        || raw_truthy(d, job, "container")
+        || raw_truthy(d, job, "services")
+        || raw_matrix_truthy(d, job)
+    {
+        return false
+    }
+    let has_check = false
+    let bootstrapped_black = false
+    let has_black_check = false
+    let builds: Map<str, bool> = Map.new()
+    for step in job.steps {
+        if step_condition_skip(d, step) {
+            continue
+        }
+        if step.uses is .Some(_) {
+            // A later checkout/cache restore could replace the tracked binary.
+            if builds.len() > 0 {
+                return false
+            }
+            if action_kind(d, step).is_none() {
+                return false
+            }
+            if action_kind(d, step) == .Some(.Check) {
+                has_check = true
+            }
+        }
+        let .Some(run) = step.run else { continue }
+        if workflow_has_unmodeled_shell(workflow, job, step)
+            || has_shell_input_document(run)
+            || has_shell_control(run)
+        {
+            return false
+        }
+        // Keep package/task runners opaque.
+        let commands = shell_non_display_invocations(run, false)
+        if commands.len() == 0 && has_non_output_lines(run) {
+            return false
+        }
+        for words in commands {
+            let tool = word_at(words, 0)
+            if in_strs(["true", "false", ":", "set"], tool) {
+                continue
+            }
+            if is_check_command(words) {
+                has_check = true
+                if tool == "black" {
+                    has_black_check = true
+                }
+                continue
+            }
+            if is_black_bootstrap_command(words) {
+                bootstrapped_black = true
+                continue
+            }
+            let key = "${directory_key(d, job, step)}:${tool.replace("./", "")}"
+            if tool.starts_with("./") && builds.contains(key) && is_built_cli_check(words) {
+                let _ = builds.insert(key, true)
+                has_check = true
+                continue
+            }
+            match built_cli(words) {
+                .Some(output) => {
+                    if step.if_node.is_none() && !run.contains("&") && !run.contains("|") {
+                        let build_key = "${directory_key(d, job, step)}:$output"
+                        if builds.contains(build_key) {
+                            return false
+                        }
+                        let _ = builds.insert(build_key, false)
+                        continue
+                    }
+                    return false
+                }
+                .None => return false
+            }
+        }
+    }
+    if !has_check {
+        return false
+    }
+    let all_built = true
+    builds.for_each { _, built => if !built { all_built = false } }
+    if !all_built {
+        return false
+    }
+    if bootstrapped_black && !has_black_check {
+        return false
+    }
+    true
+}

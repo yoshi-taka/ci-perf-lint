@@ -1,0 +1,216 @@
+namespace actions_performance_lint
+
+// First slice of src/rules/shared/workflow-caches.ts: the actions cache-mode
+// policy. The dependency-cache classifiers follow with step facts.
+
+fn effective_actions_cache_mode(w: WorkflowDocument, job: WorkflowJob) -> Option<YamlValue> {
+    match w.doc.get(job.node, "cache-mode") {
+        .Some(id) => .Some(w.doc.value(id)),
+        .None => match w.doc.get(w.root, "cache-mode") {
+            .Some(id) => .Some(w.doc.value(id)),
+            .None => .None
+        }
+    }
+}
+
+/// Both event-dependent defaults allow restore. Unknown explicit modes
+/// abstain.
+pub fn job_allows_actions_cache_restore(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match effective_actions_cache_mode(workflow, job) {
+        .Some(.Str(s)) => s == "read" || s == "write",
+        .Some(_) => false,
+        .None => true
+    }
+}
+
+/// Preserve existing save analysis for unspecified modes; evaluate explicit
+/// restrictions only.
+pub fn job_allows_actions_cache_save(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match effective_actions_cache_mode(workflow, job) {
+        .Some(.Str(s)) => s == "write" || s == "write-only",
+        .Some(_) => false,
+        .None => true
+    }
+}
+
+// ── manual cache classifiers (step-facts backed) ──
+
+fn cache_path_text(d: YamlDoc, step: WorkflowStep) -> str {
+    let path_value: Option<YamlValue> = match step.with_node {
+        .Some(id) => d.value(id).get("path"),
+        .None => .None
+    }
+    let parts: Vec<str> = Vec.new()
+    match path_value {
+        .Some(.Str(s)) => parts.push(s.clone()),
+        .Some(.Seq(items)) => {
+            for item in items {
+                if item is .Str(s) {
+                    parts.push(s.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    ascii_lower(join_strs(parts, "\n"))
+}
+
+fn npm_path_matches(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, ".npm", from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let prev_ok = idx == 0 || text.byte(idx - 1) == 10 || text.byte(idx - 1) == 47
+        let end = idx + 4
+        let next_ok = end >= text.len() || text.byte(end) == 47
+        if prev_ok && next_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn contains_any(text: str, needles: Vec<str>) -> bool {
+    for n in needles {
+        if text.contains(n) {
+            return true
+        }
+    }
+    false
+}
+
+fn matches_manual_cache_family(path_text: str, family: DependencyFamily) -> bool {
+    match family {
+        .Npm => {
+            // (^|\n|\/)\.npm(\/|$)|npm-cache
+            npm_path_matches(path_text) || path_text.contains("npm-cache")
+        }
+        .Pnpm => contains_any(path_text, ".pnpm-store pnpm-store store/v3".split(" ")),
+        .Yarn => contains_any(path_text, ".yarn/cache .yarn/install-state yarn-cache".split(" ")),
+        .Bun => contains_any(path_text, ".bun bun/install/cache".split(" ")),
+        .Pip => contains_any(path_text, ".cache/pip pip-cache".split(" ")),
+        .Pipenv => contains_any(path_text, "pipenv virtualenvs".split(" ")),
+        .Poetry => contains_any(path_text, "poetry virtualenvs".split(" ")),
+        .Uv => contains_word(path_text, "uv") || path_text.contains(".cache/uv"),
+        .Go => contains_any(path_text, "go/pkg/mod .cache/go-build".split(" ")),
+        .Maven => path_text.contains(".m2/repository"),
+        .Gradle => contains_any(path_text, ".gradle/caches .gradle/wrapper".split(" ")),
+        .Sbt => contains_any(path_text, ".ivy2/cache coursier .sbt".split(" ")),
+        .Bundler => contains_any(path_text, "vendor/bundle .bundle rubygems gems".split(" ")),
+        .Nuget => path_text.contains(".nuget/packages")
+    }
+}
+
+pub fn has_dependency_cache_config(d: YamlDoc, step: WorkflowStep) -> bool {
+    get_step_has_dependency_cache_config(d, step)
+}
+
+pub fn is_manual_cache_step(d: YamlDoc, step: WorkflowStep) -> bool {
+    get_step_is_manual_cache_step(d, step)
+}
+
+pub fn manual_cache_step_matches_dependency_family(
+    d: YamlDoc,
+    step: WorkflowStep,
+    family: DependencyFamily,
+) -> bool {
+    if !is_manual_cache_step(d, step) {
+        return false
+    }
+    let path_text = cache_path_text(d, step)
+    if path_text.len() == 0 {
+        return false
+    }
+    matches_manual_cache_family(path_text, family)
+}
+
+fn with_normalized(d: YamlDoc, step: WorkflowStep, key: str) -> YamlValue {
+    match step.with_node {
+        .Some(id) => match d.value(id).get(key) ?? .Null {
+            .Str(s) => .Str(ascii_lower(s.trim())),
+            other => other
+        },
+        .None => .Null
+    }
+}
+
+/// Whether a setup action's built-in cache covers a dependency family.
+pub fn setup_action_has_built_in_cache_for_family(
+    d: YamlDoc,
+    step: WorkflowStep,
+    family: DependencyFamily,
+) -> bool {
+    let .Some(action) = get_setup_action_kind(d, step) else { return false }
+    if !is_setup_action_relevant_for_dependency_family(action, family) {
+        return false
+    }
+    let cache_value = with_normalized(d, step, "cache")
+    let bundler_cache_value = with_normalized(d, step, "bundler-cache")
+    let cache_is_family = match cache_value {
+        .Str(s) => s == family.label(),
+        _ => false
+    }
+    let cache_is_true = match cache_value {
+        .Bool(b) => b,
+        .Str(s) => s == "true",
+        _ => false
+    }
+    let bundler_is_true = match bundler_cache_value {
+        .Bool(b) => b,
+        .Str(s) => s == "true",
+        _ => false
+    }
+    match action {
+        .Node => cache_is_family,
+        .Python => cache_is_family,
+        .Go => true,
+        .Java => cache_is_family,
+        .Ruby => bundler_is_true,
+        .Dotnet => cache_is_true,
+        // setup-bun's cache input covers only the downloaded Bun executable,
+        // never bun's dependency install cache (~/.bun/install/cache).
+        .Bun => false
+    }
+}
+
+/// Any manual cache step whose path matches the dependency family, gated by
+/// the job's cache-mode policy. (The TS signature takes a RegExp; the port
+/// takes the family it is always derived from.)
+pub fn workflow_has_cache_path(workflow: WorkflowDocument, family: DependencyFamily) -> bool {
+    for job in workflow.jobs {
+        if !job_allows_actions_cache_restore(workflow, job) {
+            continue
+        }
+        for step in job.steps {
+            if !is_manual_cache_step(workflow.doc, step) {
+                continue
+            }
+            let path_text = cache_path_text(workflow.doc, step)
+            if matches_manual_cache_family(path_text, family) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Any manual cache step (restore-gated) whose path text contains `needle`.
+pub fn workflow_has_cache_path_containing(workflow: WorkflowDocument, needle: str) -> bool {
+    for job in workflow.jobs {
+        if !job_allows_actions_cache_restore(workflow, job) {
+            continue
+        }
+        for step in job.steps {
+            if !is_manual_cache_step(workflow.doc, step) {
+                continue
+            }
+            if contains_ci(cache_path_text(workflow.doc, step), needle) {
+                return true
+            }
+        }
+    }
+    false
+}

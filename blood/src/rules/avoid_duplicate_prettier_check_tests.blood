@@ -1,0 +1,35 @@
+namespace actions_performance_lint
+
+test "duplicate prettier check across script and step" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  fmt:\n    steps:\n      - run: npm run fmt\n      - run: prettier --check .\n",
+    )?
+    let ctx = RuleContext.new()
+    let _ = ctx.package_scripts.insert("fmt", "prettier --check .")
+    let findings = check_avoid_duplicate_prettier_check(w, ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avoid-duplicate-prettier-check"
+    assert findings[0].message.contains("more than once")
+}
+
+test "matrix jobs are skipped" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  fmt:\n    strategy:\n      matrix:\n        x: [1]\n    steps:\n      - run: npm run fmt\n      - run: prettier --check .\n",
+    )?
+    let ctx = RuleContext.new()
+    let _ = ctx.package_scripts.insert("fmt", "prettier --check .")
+    assert check_avoid_duplicate_prettier_check(w, ctx).len() == 0
+}
+
+test "no package scripts yields nothing" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  fmt:\n    steps:\n      - run: prettier --check .\n",
+    )?
+    assert check_avoid_duplicate_prettier_check(w, RuleContext.new()).len() == 0
+}

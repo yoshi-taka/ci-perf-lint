@@ -1,0 +1,31 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/cache-key-decision.ts.
+
+@derive(Copy, Eq, Show)
+pub enum OutputKeyResolution {
+    OsDiscriminating
+    MissingOs
+    Unknown
+}
+
+pub struct CacheKeyDecisionInput {
+    pub multi_os: bool
+    pub cache_allowed: bool
+    pub gated: bool
+    pub os_discriminating: bool
+    pub has_step_output_reference: bool
+    pub output_resolution: OutputKeyResolution
+}
+
+/// Pure step-level decision for cache-key-missing-runner-os.
+pub fn should_flag_cache_key(input: CacheKeyDecisionInput) -> bool {
+    if !input.multi_os
+        || !input.cache_allowed
+        || input.gated
+        || input.os_discriminating
+    {
+        return false
+    }
+    !input.has_step_output_reference || input.output_resolution == .MissingOs
+}

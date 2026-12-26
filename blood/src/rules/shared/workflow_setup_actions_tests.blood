@@ -1,0 +1,28 @@
+namespace actions_performance_lint
+
+test "setup action dependency families" {
+    assert get_dependency_families_used_by_setup_action(.Node).len() == 3
+    assert is_setup_action_relevant_for_dependency_family(.Node, .Pnpm)
+    assert !is_setup_action_relevant_for_dependency_family(.Node, .Pip)
+    assert is_setup_action_relevant_for_dependency_family(.Python, .Poetry)
+    assert is_setup_action_relevant_for_dependency_family(.Java, .Sbt)
+    assert is_setup_action_relevant_for_dependency_family(.Ruby, .Bundler)
+    assert is_setup_action_relevant_for_dependency_family(.Dotnet, .Nuget)
+    assert is_setup_action_relevant_for_dependency_family(.Bun, .Bun)
+}
+
+test "outdated setup actions" {
+    assert is_outdated_setup_action("actions/setup-node@v1")
+    assert is_outdated_setup_action("actions/setup-python@v2")
+    assert is_outdated_setup_action("Actions/Setup-Go@V2")
+    assert !is_outdated_setup_action("actions/setup-node@v4")
+    assert is_outdated_setup_action("actions/setup-node@v2.1.0")
+    assert !is_outdated_setup_action("actions/setup-ruby@v2")
+    assert !is_outdated_setup_action("actions/checkout@v2")
+}
+
+test "uses setup action prefix" {
+    assert uses_setup_action(.Some("actions/setup-node@v4"), "actions/setup-node@")
+    assert !uses_setup_action(.Some("actions/setup-go@v5"), "actions/setup-node@")
+    assert !uses_setup_action(.None, "actions/setup-node@")
+}

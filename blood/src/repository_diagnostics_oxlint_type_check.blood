@@ -1,0 +1,248 @@
+namespace actions_performance_lint
+
+// Repository-scoped prefer-oxlint-type-check-over-tsc diagnostic.
+
+fn otc_get_dep_spec(pkg: YamlValue, dep: str) -> Option<str> {
+    for section in ["devDependencies", "dependencies", "peerDependencies", "optionalDependencies"] {
+        match pkg.clone().get(section) ?? .Null {
+            .Map(pairs) => {
+                for p in pairs {
+                    if p.key == dep {
+                        match p.value {
+                            .Str(s) => {
+                                let trimmed = s.trim().clone()
+                                if trimmed.len() > 0 {
+                                    return .Some(trimmed)
+                                }
+                                return .None
+                            }
+                            _ => return .None
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+fn otc_parse_spec(spec: str) -> (Option<u64>, Option<u64>) {
+    let n = spec.len()
+    let i: u64 = 0
+    while i < n {
+        let b = spec.byte(i)
+        if b >= 48 && b <= 57 {
+            let start = i
+            let mut_i = i
+            while mut_i < n && spec.byte(mut_i) >= 48 && spec.byte(mut_i) <= 57 {
+                mut_i += 1
+            }
+            let major = std.num.parse_u64(spec[start..mut_i].clone()) catch { _ => return (.None, .None) }
+            if mut_i < n && spec.byte(mut_i) == 46 {
+                let ms = mut_i + 1
+                let mut_j = ms
+                while mut_j < n && spec.byte(mut_j) >= 48 && spec.byte(mut_j) <= 57 {
+                    mut_j += 1
+                }
+                if mut_j > ms {
+                    let minor = std.num.parse_u64(spec[ms..mut_j].clone()) catch { _ => return (.Some(major), .None) }
+                    return (.Some(major), .Some(minor))
+                }
+            }
+            return (.Some(major), .None)
+        }
+        i += 1
+    }
+    (.None, .None)
+}
+
+fn otc_at_least(spec: str, major: u64, minor: u64) -> bool {
+    let parsed = otc_parse_spec(spec)
+    let m = match parsed.0 { .Some(v) => v, .None => return false }
+    let mi = parsed.1 ?? 0
+    if m != major {
+        return m > major
+    }
+    mi >= minor
+}
+
+fn otc_below(spec: str, major: u64, minor: u64) -> bool {
+    let parsed = otc_parse_spec(spec)
+    let m = match parsed.0 { .Some(v) => v, .None => return false }
+    let mi = parsed.1 ?? 0
+    if m != major {
+        return m < major
+    }
+    mi < minor
+}
+
+fn otc_has_scope_flag(command: str) -> bool {
+    let lower = ascii_lower(command.clone())
+    for flag_name in ["--prefix", "--cwd", "--directory", "--filter", "--workspace", "--workspaces"] {
+        let idx = lower.find(flag_name) ?? lower.len()
+        if idx < lower.len() {
+            let after = idx + flag_name.len()
+            if after >= lower.len() {
+                return true
+            }
+            let b = lower.byte(after)
+            if b == 61 || b == 32 || b == 9 || b == 10 {
+                return true
+            }
+        }
+    }
+    for token in command.split(" ") {
+        if token == "-C" || token == "-w" {
+            return true
+        }
+    }
+    false
+}
+
+fn otc_tsc_skipped(script_command: str) -> bool {
+    for words in shell_non_display_invocations(script_command.clone(), false) {
+        if words.len() > 0 && (words[0] == "cd" || words[0] == "pushd" || words[0] == "popd"
+            || words[0] == "source" || words[0] == ".")
+        {
+            return true
+        }
+    }
+    if otc_has_scope_flag(script_command.clone()) {
+        return true
+    }
+    for words in tool_invocations(script_command) {
+        if words.len() == 0 { continue }
+        if words[0].starts_with("tsc@") {
+            return true
+        }
+        if words[0] != "tsc" {
+            continue
+        }
+        for option in invocation_options(words, Vec.new()) {
+            if option.name == "--project" || option.name == "-p" {
+                match option.value {
+                    .None => return true,
+                    .Some(v) => {
+                        if v.contains("$") || v.contains("`") || v.contains("\\") {
+                            return true
+                        }
+                        if v.split("/").contains("..".clone()) {
+                            return true
+                        }
+                        if v.starts_with("/") {
+                            return true
+                        }
+                        if v.len() >= 2 && v.byte(1) == 58 && {
+                            let c = v.byte(0)
+                            (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+                        } {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn otc_script_location(pkg_text: str, script_name: str) -> (u64, u64) {
+    let needle = "\"${script_name}\"".clone()
+    let idx = pkg_text.find(needle) ?? 0
+    line_column_for_index(pkg_text, idx)
+}
+
+pub fn collect_prefer_oxlint_type_check_over_tsc_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
+    let pkg_opt = parse_package_json_object_text(pkg_text.clone())
+    let pkg = match pkg_opt {
+        .Some(v) => v,
+        .None => return findings
+    }
+    match otc_get_dep_spec(pkg.clone(), "oxlint".clone()) {
+        .None => return findings,
+        .Some(oxlint_decl) => {
+            if oxlint_decl.starts_with("npm:") && !oxlint_decl.starts_with("npm:oxlint@") {
+                return findings
+            }
+        }
+    }
+    let scripts: Vec<(str, str)> = Vec.new()
+    match pkg.get("scripts") ?? .Null {
+        .Map(pairs) => {
+            for p in pairs {
+                match p.value {
+                    .Str(s) => scripts.push((p.key.clone(), s.clone())),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    if scripts.len() == 0 {
+        return findings
+    }
+    let oxlint_spec = otc_get_dep_spec(pkg.clone(), "oxlint".clone()) ?? "".clone()
+    let typescript_spec = otc_get_dep_spec(pkg.clone(), "typescript".clone()) ?? "".clone()
+    let tsgolint_spec_opt = otc_get_dep_spec(pkg.clone(), "oxlint-tsgolint".clone())
+    let tsrs_spec_opt = otc_get_dep_spec(pkg.clone(), "tsrs".clone())
+    let tsrs_present = tsrs_spec_opt.is_some()
+    let tsgolint7 = match tsgolint_spec_opt.clone() {
+        .Some(spec) => !otc_below(spec.clone(), 7, 0) && otc_below(spec, 8, 0),
+        .None => false
+    }
+    let needs_tsrs = tsrs_present && !tsgolint7
+    let min_minor: u64 = if needs_tsrs { 92 } else { 51 }
+    let minimum_oxlint = if needs_tsrs { "1.92.0".clone() } else { "1.51.0".clone() }
+    let oxlint_current = otc_at_least(oxlint_spec.clone(), 1, min_minor)
+    let backend_present = tsrs_present || tsgolint7
+    let typescript7 = typescript_spec.len() > 0 && otc_at_least(typescript_spec.clone(), 7, 0)
+    let suggestion = oxlint_type_check_suggestion_for_package(
+        oxlint_current,
+        backend_present,
+        typescript7,
+        .Some(minimum_oxlint),
+    )
+    let meta = RuleMeta.new(
+        "prefer-oxlint-type-check-over-tsc",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-oxlint-type-check-over-tsc.md",
+    )
+    for entry in scripts {
+        let script_name = entry.0
+        let script_command = entry.1
+        if !text_runs_tsc_type_check(script_command.clone()) {
+            continue
+        }
+        if otc_tsc_skipped(script_command.clone()) {
+            continue
+        }
+        let loc = otc_script_location(pkg_text.clone(), script_name.clone())
+        let message = "package.json script \"${script_name}\" runs a separate tsc type-check (\"${script_command}\") while this package declares oxlint.".clone()
+        let why = oxlint_type_check_why()
+        let measurement = oxlint_type_check_measurement_hint()
+        let ai = "Review package.json script \"${script_name}\". ${suggestion} These are this package's declaration/lockfile prerequisites, not proof of installed tool or config compatibility. Verify identical projects, source coverage, references and compiler diagnostics before replacing the standalone check; preserve compiler options and separate declaration/build emit. Do not borrow another workspace's oxlint, TypeScript or backend.".clone()
+        let diagnostic = rd_build_diagnostic(
+            context.clone(),
+            meta.clone(),
+            "package.json".clone(),
+            message,
+            why,
+            suggestion.clone(),
+            measurement,
+            ai,
+            45,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = loc.0
+        diagnostic.location.column = loc.1
+        findings.push(diagnostic)
+    }
+    findings
+}

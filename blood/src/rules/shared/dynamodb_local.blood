@@ -1,0 +1,206 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/dynamodb-local.ts (pure shell-command path).
+
+pub struct DynamoDbLocalRun {
+    pub image: str
+    pub args: Vec<str>
+    pub disposable: bool
+}
+
+fn ddbl_is_tag_char(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+        || b == 46
+        || b == 45
+}
+
+fn ddbl_is_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+/// `^(?:docker\.io\/)?amazon\/dynamodb-local(?::[\w.-]+)?(?:@sha256:[a-fA-F0-9]{64})?$`
+pub fn dynamodb_local_image(word: str) -> bool {
+    let i: u64 = 0
+    if word.starts_with("docker.io/") {
+        i = 10
+    }
+    let rest = word[i..]
+    if !rest.starts_with("amazon/dynamodb-local") {
+        return false
+    }
+    i += 21
+    if i < word.len() && word.byte(i) == 58 {
+        i += 1
+        let tag_start = i
+        while i < word.len() && ddbl_is_tag_char(word.byte(i)) {
+            i += 1
+        }
+        if i == tag_start {
+            return false
+        }
+    }
+    if i < word.len() && word.byte(i) == 64 {
+        let suffix = word[i..]
+        if suffix.len() != 72 || !suffix.starts_with("@sha256:") {
+            return false
+        }
+        let j: u64 = 8
+        while j < suffix.len() {
+            if !ddbl_is_hex(suffix.byte(j)) {
+                return false
+            }
+            j += 1
+        }
+        return true
+    }
+    i == word.len()
+}
+
+fn ddbl_value_option(option: str) -> bool {
+    in_strs(
+        [
+            "--name",
+            "--publish",
+            "-p",
+            "--network",
+            "--workdir",
+            "-w",
+            "--cpus",
+            "--memory",
+            "-m",
+            "--env",
+            "-e",
+        ],
+        option,
+    )
+}
+
+fn ddbl_has_dynamic_word(words: Vec<str>) -> bool {
+    for word in words {
+        let i: u64 = 0
+        while i < word.len() {
+            let b = word.byte(i)
+            if b == 36 || b == 96 {
+                return true
+            }
+            i += 1
+        }
+    }
+    false
+}
+
+/// `dynamodbLocalRuns(text)`: docker run invocations for the DynamoDB Local image.
+pub fn dynamodb_local_runs(text: str) -> Vec<DynamoDbLocalRun> {
+    let runs: Vec<DynamoDbLocalRun> = Vec.new()
+    if has_shell_input_document(text) {
+        return runs
+    }
+    for raw_words in shell_commands(text) {
+        if ddbl_has_dynamic_word(raw_words) {
+            continue
+        }
+        let words: Vec<str> = if raw_words.len() > 0 && raw_words[0] == "sudo" {
+            if raw_words.len() > 1 {
+                raw_words.slice(1, raw_words.len())
+            } else {
+                Vec.new()
+            }
+        } else {
+            raw_words.slice(0, raw_words.len())
+        }
+        if words.len() < 2 || words[0] != "docker" || words[1] != "run" {
+            continue
+        }
+        let disposable = false
+        let index: u64 = 2
+        while index < words.len() {
+            let word = words[index].clone()
+            if !word.starts_with("-") {
+                break
+            }
+            if word == "--rm" || word == "--rm=true" {
+                disposable = true
+            } else if word == "-d" || word == "--detach" || word == "--init" {
+                index += 1
+                continue
+            } else {
+                let option = if word.contains("=") {
+                    word[..(word.find("=") ?? 0)].clone()
+                } else {
+                    word.clone()
+                }
+                if !ddbl_value_option(option) {
+                    break
+                }
+                if !word.contains("=") {
+                    if index + 1 >= words.len() || words[index + 1].starts_with("-") {
+                        break
+                    }
+                    index += 1
+                }
+            }
+            index += 1
+        }
+        if index >= words.len() {
+            continue
+        }
+        let image = words[index].clone()
+        if dynamodb_local_image(image) {
+            let args: Vec<str> = if index + 1 < words.len() {
+                words.slice(index + 1, words.len())
+            } else {
+                Vec.new()
+            }
+            runs.push(DynamoDbLocalRun {
+                image,
+                args,
+                disposable,
+            })
+        }
+    }
+    runs
+}
+
+fn ddbl_digits(text: str) -> bool {
+    if text.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn is_disposable_disk_backed_shared_run(run: DynamoDbLocalRun) -> bool {
+    if !run.disposable || !run.args.contains("-sharedDb") {
+        return false
+    }
+    let has_jar = false
+    let index: u64 = 0
+    while index < run.args.len() {
+        let arg = run.args[index].clone()
+        if arg == "-sharedDb" || arg == "-disableTelemetry" {
+            index += 1
+            continue
+        }
+        if arg == "-jar" && index + 1 < run.args.len() && run.args[index + 1] == "DynamoDBLocal.jar" {
+            has_jar = true
+            index += 2
+            continue
+        }
+        if arg == "-port" && index + 1 < run.args.len() && ddbl_digits(run.args[index + 1]) {
+            index += 2
+            continue
+        }
+        return false
+    }
+    has_jar
+}

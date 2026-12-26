@@ -1,0 +1,285 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/setup-cache-readiness.ts.
+
+fn scr_unconditional(d: YamlDoc, step: WorkflowStep) -> bool {
+    let .Some(if_id) = d.get(step.node, "if") else { return true }
+    let value = d.value(if_id)
+    match value {
+        .Bool(true) => true,
+        .Str(s) => {
+            let trimmed = s.trim()
+            let inner = if trimmed.starts_with("$${{") && trimmed.ends_with("}}") && trimmed.len() >= 6 {
+                trimmed[3..trimmed.len() - 2].trim().clone()
+            } else {
+                trimmed.clone()
+            }
+            inner == "true" || inner == "success()"
+        }
+        _ => false
+    }
+}
+
+fn scr_literal_path(value: str) -> Option<str> {
+    let trimmed = value.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let i: u64 = 0
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 36 || b == 96 || b == 92 || b == 33 || b == 13 || b == 10 {
+            return .None
+        }
+        i += 1
+    }
+    if trimmed.starts_with("/") || trimmed.starts_with("~") {
+        return .None
+    }
+    if trimmed.len() >= 2 && trimmed.byte(1) == 58 {
+        let first = trimmed.byte(0)
+        if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) {
+            return .None
+        }
+    }
+    for part in trimmed.split("/") {
+        if part == ".." {
+            return .None
+        }
+    }
+    let out = trimmed.clone()
+    while out.starts_with("./") {
+        let next = out[2..].clone()
+        out = next
+    }
+    while out.ends_with("/") {
+        let next = out[..out.len() - 1].clone()
+        out = next
+    }
+    if out.is_empty() {
+        return .Some(".".clone())
+    }
+    .Some(out)
+}
+
+fn scr_with_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_node {
+        .Some(with_id) => d.value(with_id).get(key),
+        .None => .None
+    }
+}
+
+fn scr_setup_go_major(uses: str) -> Option<u64> {
+    let prefix = "actions/setup-go@v"
+    if !starts_with_ci(uses, prefix) {
+        return .None
+    }
+    let rest = uses[prefix.len()..]
+    let i: u64 = 0
+    let major: u64 = 0
+    while i < rest.len() && rest.byte(i) >= 48 && rest.byte(i) <= 57 {
+        major = major * 10 + (rest.byte(i) - 48).to_u64()
+        i += 1
+    }
+    if i == 0 {
+        return .None
+    }
+    if i < rest.len() {
+        let b = rest.byte(i)
+        if b != 46 && b != 32 && b != 9 && b != 10 && b != 13 {
+            return .None
+        }
+    }
+    .Some(major)
+}
+
+fn scr_go_cache_enabled(d: YamlDoc, step: WorkflowStep) -> bool {
+    let major = scr_setup_go_major(step.uses ?? "")
+    match major {
+        .Some(m) => {
+            if m < 3 {
+                return false
+            }
+        }
+        .None => {}
+    }
+    match scr_with_value(d, step, "cache") {
+        .Some(.Bool(true)) => true,
+        .Some(.Str(s)) => s == "true",
+        .Some(_) => false,
+        .None => match major {
+            .Some(m) => m >= 4,
+            .None => false
+        }
+    }
+}
+
+fn scr_split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= text.len() {
+        if i == text.len() || text.byte(i) == 10 {
+            let end = if i > start && text.byte(i - 1) == 13 { i - 1 } else { i }
+            out.push(text[start..end].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+fn scr_dependency_paths(d: YamlDoc, step: WorkflowStep) -> Option<Vec<str>> {
+    if get_setup_action_kind(d, step) is .Some(.Ruby) {
+        let raw_dir: Option<str> = match scr_with_value(d, step, "working-directory") {
+            .None => .Some(".".clone()),
+            .Some(.Str(s)) => .Some(s.clone()),
+            .Some(_) => .None
+        }
+        let .Some(directory) = raw_dir else { return .None }
+        match scr_literal_path(directory) {
+            .Some(path) => {
+                let out: Vec<str> = Vec.new()
+                out.push(path)
+                return .Some(out)
+            }
+            .None => return .None
+        }
+    }
+    match scr_with_value(d, step, "cache-dependency-path") {
+        .None => {
+            let out: Vec<str> = Vec.new()
+            out.push(".".clone())
+            .Some(out)
+        }
+        .Some(.Str(s)) => {
+            let out: Vec<str> = Vec.new()
+            for line in scr_split_lines(s.trim()) {
+                match scr_literal_path(line) {
+                    .Some(path) => out.push(path),
+                    .None => return .None
+                }
+            }
+            .Some(out)
+        }
+        .Some(_) => .None
+    }
+}
+
+fn scr_has_glob_char(path: str) -> bool {
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == 42 || b == 63 || b == 91 || b == 93 || b == 123 || b == 125 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn scr_checkout_directory(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    let uses = step.uses ?? ""
+    if !starts_with_ci(uses, "actions/checkout@") || !scr_unconditional(d, step) {
+        return .None
+    }
+    if scr_with_value(d, step, "sparse-checkout") is .Some(_) {
+        return .None
+    }
+    match d.get(step.node, "continue-on-error") {
+        .Some(id) => {
+            let value = d.value(id)
+            let allowed = match value {
+                .Bool(false) => true,
+                .Str(s) => s == "false",
+                _ => false
+            }
+            if !allowed {
+                return .None
+            }
+        }
+        .None => {}
+    }
+    let raw_path: Option<str> = match scr_with_value(d, step, "path") {
+        .None => .Some(".".clone()),
+        .Some(.Str(s)) => .Some(s.clone()),
+        .Some(_) => .None
+    }
+    let .Some(path_value) = raw_path else { return .None }
+    let .Some(directory) = scr_literal_path(path_value) else { return .None }
+    if scr_has_glob_char(directory) {
+        return .None
+    }
+    .Some(directory)
+}
+
+fn scr_is_actions_cache_uses(uses: str) -> bool {
+    starts_with_ci(uses, "actions/cache@")
+        || starts_with_ci(uses, "actions/cache/restore@")
+        || starts_with_ci(uses, "actions/cache/save@")
+}
+
+pub fn setup_cache_has_checkout_inputs(d: YamlDoc, job: WorkflowJob, setup_index: u64) -> bool {
+    let setup = job.steps[setup_index]
+    if !scr_unconditional(d, setup) {
+        return false
+    }
+    if get_setup_action_kind(d, setup) is .Some(.Go) && !scr_go_cache_enabled(d, setup) {
+        return false
+    }
+    let .Some(paths) = scr_dependency_paths(d, setup) else { return false }
+    let checkout: Option<str> = .None
+    let i: u64 = 0
+    while i < setup_index {
+        let step = job.steps[i]
+        let uses = step.uses ?? ""
+        if starts_with_ci(uses, "actions/checkout@") {
+            if checkout is .Some(_) {
+                return false
+            }
+            checkout = scr_checkout_directory(d, step)
+            if checkout is .None {
+                return false
+            }
+        } else if checkout is .Some(_) {
+            if step.run is .Some(_)
+                || (get_setup_action_kind(d, step) is .None && !scr_is_actions_cache_uses(uses))
+            {
+                return false
+            }
+        }
+        i += 1
+    }
+    let .Some(checkout_dir) = checkout else { return false }
+    for entry in paths {
+        if !(checkout_dir == "."
+            || entry == checkout_dir
+            || entry.starts_with("${checkout_dir}/"))
+        {
+            return false
+        }
+    }
+    true
+}
+
+pub fn manual_cache_can_overlap(
+    d: YamlDoc,
+    job: WorkflowJob,
+    setup_index: u64,
+    manual_index: u64,
+) -> bool {
+    if !scr_unconditional(d, job.steps[manual_index]) {
+        return false
+    }
+    let start = if setup_index < manual_index { setup_index } else { manual_index }
+    let end = if setup_index > manual_index { setup_index } else { manual_index }
+    let i = start + 1
+    while i < end {
+        let uses = job.steps[i].uses ?? ""
+        if starts_with_ci(uses, "actions/checkout@") {
+            return false
+        }
+        i += 1
+    }
+    true
+}

@@ -1,0 +1,28 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of semantic-adapter in the TS suite.
+
+fn sem_workflow() -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install\n      - run: eslint .\n      - run: npm test\n      - run: npm run build\n      - run: echo hi\n        working-directory: sub\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: kubectl apply -f x\n",
+    )?
+}
+
+test "semantic-adapter classifies commands" {
+    let steps = extract_semantic_steps(sem_workflow()?)
+    assert steps.len() == 6
+    assert steps[0].command_type == .Install
+    assert steps[1].command_type == .Lint
+    assert steps[2].command_type == .Test
+    assert steps[3].command_type == .Build
+    assert steps[4].command_type == .Other
+    assert steps[4].working_directory == .Some("sub")
+}
+
+test "semantic-adapter groups steps by job" {
+    let groups = group_steps_by_job(extract_semantic_steps(sem_workflow()?))
+    assert (groups.get("build") ?? Vec.new()).len() == 5
+    assert (groups.get("deploy") ?? Vec.new()).len() == 1
+}

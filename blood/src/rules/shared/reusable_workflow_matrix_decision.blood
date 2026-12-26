@@ -1,0 +1,13 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/reusable-workflow-matrix-decision.ts.
+
+pub struct ReusableMatrixDecisionInput {
+    pub matrix_present: bool
+    pub multi_leg: bool
+    pub matrix_referenced: bool
+}
+
+pub fn should_flag_reusable_matrix(input: ReusableMatrixDecisionInput) -> bool {
+    input.matrix_present && input.multi_leg && !input.matrix_referenced
+}

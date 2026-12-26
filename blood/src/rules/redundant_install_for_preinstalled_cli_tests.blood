@@ -1,0 +1,264 @@
+namespace actions_performance_lint
+
+// Tests for redundant-install-for-preinstalled-cli.
+
+fn pcli_wf(runner: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  check:\n    runs-on: $runner\n    steps:\n$steps",
+    )?
+}
+
+test "preinstalled CLI installed and then used on hosted runners is flagged" {
+    let w = pcli_wf(
+        "ubuntu-latest",
+        "      - run: pip install awscli\n      - run: aws sts get-caller-identity\n",
+    )?
+    let findings = check_redundant_install_for_preinstalled_cli(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "redundant-install-for-preinstalled-cli"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 55
+    assert findings[0].message.contains("Job \"check\"")
+    assert findings[0].message.contains("AWS CLI")
+    assert findings[0].message.contains("GitHub-hosted Ubuntu")
+    assert findings[0].suggestion.contains("preinstalled aws")
+
+    let macos = pcli_wf(
+        "macos-latest",
+        "      - run: brew install jq\n      - run: jq '.name' package.json\n",
+    )?
+    let mac_findings = check_redundant_install_for_preinstalled_cli(macos)
+    assert mac_findings.len() == 1
+    assert mac_findings[0].message.contains("macOS")
+
+    let windows = pcli_wf(
+        "windows-latest",
+        "      - run: choco install azure-cli -y\n      - run: az version\n",
+    )?
+    let win_findings = check_redundant_install_for_preinstalled_cli(windows)
+    assert win_findings.len() == 1
+    assert win_findings[0].message.contains("Windows")
+}
+
+test "preinstalled CLI rule respects per-OS support, containers and self-hosted runners" {
+    let azcopy_ubuntu = pcli_wf(
+        "ubuntu-latest",
+        "      - run: apt-get install azcopy10\n      - run: azcopy --help\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(azcopy_ubuntu).len() == 0
+
+    let yq_windows = pcli_wf(
+        "windows-latest",
+        "      - run: choco install yq -y\n      - run: yq '.name' config.yaml\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(yq_windows).len() == 0
+
+    let azcopy_windows = pcli_wf(
+        "windows-2025",
+        "      - run: choco install azcopy10 -y\n      - run: azcopy --help\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(azcopy_windows).len() == 1
+
+    let yq_ubuntu = pcli_wf(
+        "ubuntu-latest",
+        "      - run: snap install yq\n      - run: yq '.name' config.yaml\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(yq_ubuntu).len() == 1
+
+    let container = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    container:\n      image: ubuntu:24.04\n    steps:\n      - run: apt-get install gh\n      - run: gh issue list\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(container).len() == 0
+
+    let self_hosted = pcli_wf(
+        "[self-hosted, windows]",
+        "      - run: choco install jq -y\n      - run: jq '.name' package.json\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(self_hosted).len() == 0
+}
+
+test "preinstalled CLI installs with pinned versions are not flagged" {
+    let pinned_commands = Vec.new()
+    pinned_commands.push(
+        pcli_wf(
+            "ubuntu-latest",
+            "      - run: curl -sSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.17.40.zip -o awscliv2.zip\n      - run: aws sts get-caller-identity\n",
+        )?,
+    )
+    pinned_commands.push(
+        pcli_wf(
+            "ubuntu-latest",
+            "      - run: curl -LO https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl\n      - run: kubectl version --client\n",
+        )?,
+    )
+    pinned_commands.push(
+        pcli_wf(
+            "ubuntu-latest",
+            "      - run: brew install helm@3.14\n      - run: helm version\n",
+        )?,
+    )
+    pinned_commands.push(
+        pcli_wf(
+            "ubuntu-latest",
+            "      - run: pip install awscli==1.2.3\n      - run: aws sts get-caller-identity\n",
+        )?,
+    )
+    pinned_commands.push(
+        pcli_wf(
+            "ubuntu-latest",
+            "      - run: apt-get install jq=1.7\n      - run: jq . file.json\n",
+        )?,
+    )
+    pinned_commands.push(
+        pcli_wf(
+            "windows-latest",
+            "      - run: choco install gh --version 2.89.0 -y\n      - run: gh issue list\n",
+        )?,
+    )
+    for w in pinned_commands {
+        assert check_redundant_install_for_preinstalled_cli(w).len() == 0
+    }
+}
+
+test "preinstalled CLI environment pins are scoped to real env declarations" {
+    let workflow_env = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\nenv:\n  HELM_VERSION: \"3.14.0\"\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: brew install helm\n      - run: helm version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(workflow_env).len() == 0
+
+    let exported = pcli_wf(
+        "ubuntu-latest",
+        "      - run: export HELM_VERSION=3.14.0\n      - run: brew install helm\n      - run: helm version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(exported).len() == 0
+
+    let github_env = pcli_wf(
+        "ubuntu-latest",
+        "      - run: echo \"HELM_VERSION=3.14.0\" >> \"$$GITHUB_ENV\"\n      - run: brew install helm\n      - run: helm version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(github_env).len() == 0
+
+    let echoed = pcli_wf(
+        "ubuntu-latest",
+        "      - run: echo HELM_VERSION=3.14.0\n      - run: brew install helm\n      - run: helm version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(echoed).len() == 1
+
+    let commented = pcli_wf(
+        "ubuntu-latest",
+        "      - run: \"# HELM_VERSION=3.14.0\"\n      - run: brew install helm\n      - run: helm version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(commented).len() == 1
+
+    let unrelated = pcli_wf(
+        "ubuntu-latest",
+        "      - run: export JQ_VERSION=1.7\n      - run: brew install helm\n      - run: helm version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(unrelated).len() == 1
+
+    let output = pcli_wf(
+        "ubuntu-latest",
+        "      - run: echo \"HELM_VERSION=3.14.0\" >> \"$$GITHUB_OUTPUT\"\n      - run: brew install helm\n      - run: helm version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(output).len() == 1
+}
+
+test "preinstalled CLI install and use evidence ignores displayed commands" {
+    let display_cases = Vec.new()
+    display_cases.push(
+        pcli_wf(
+            "ubuntu-latest",
+            "      - run: echo 'brew install helm'\n      - run: helm version\n",
+        )?,
+    )
+    display_cases.push(
+        pcli_wf(
+            "ubuntu-latest",
+            "      - run: brew install helm\n      - run: printf '%s' 'helm version'\n",
+        )?,
+    )
+    display_cases.push(
+        pcli_wf(
+            "ubuntu-latest",
+            "      - run: \"# brew install helm\"\n      - run: helm version\n",
+        )?,
+    )
+    display_cases.push(
+        pcli_wf(
+            "ubuntu-latest",
+            "      - run: brew install helm\n      - run: echo 'helm version'\n",
+        )?,
+    )
+    for w in display_cases {
+        assert check_redundant_install_for_preinstalled_cli(w).len() == 0
+    }
+
+    let substituted = pcli_wf(
+        "ubuntu-latest",
+        "      - run: brew install helm\n      - run: echo \"$$(helm version)\"\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(substituted).len() == 1
+
+    let install_after_use = pcli_wf(
+        "ubuntu-latest",
+        "      - run: helm version\n      - run: brew install helm\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(install_after_use).len() == 0
+
+    let option_value = pcli_wf(
+        "ubuntu-latest",
+        "      - run: apt-get install other --log jq\n      - run: jq . file.json\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(option_value).len() == 0
+}
+
+test "preinstalled CLI download installers and command wrappers are recognized" {
+    let helm_curl = pcli_wf(
+        "ubuntu-latest",
+        "      - run: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash\n      - run: helm version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(helm_curl).len() == 1
+
+    let data_url = pcli_wf(
+        "ubuntu-latest",
+        "      - run: curl --data https://example.invalid/v1.2.3 https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash\n      - run: helm version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(data_url).len() == 1
+
+    let header_pin = pcli_wf(
+        "ubuntu-latest",
+        "      - run: curl -H helm@3.14 https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash\n      - run: helm version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(header_pin).len() == 1
+
+    let kubectl_stable = pcli_wf(
+        "ubuntu-latest",
+        "      - run: curl -LO https://dl.k8s.io/release/stable/bin/linux/amd64/kubectl\n      - run: kubectl version --client\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(kubectl_stable).len() == 1
+
+    let az_installer = pcli_wf(
+        "ubuntu-latest",
+        "      - run: ./aws/install\n      - run: aws --version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(az_installer).len() == 1
+
+    let az_upgrade = pcli_wf(
+        "ubuntu-latest",
+        "      - run: az upgrade\n      - run: az version\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(az_upgrade).len() == 1
+
+    let winget = pcli_wf(
+        "windows-latest",
+        "      - run: winget install --id GitHub.cli -e\n      - run: gh issue list\n",
+    )?
+    assert check_redundant_install_for_preinstalled_cli(winget).len() == 1
+}

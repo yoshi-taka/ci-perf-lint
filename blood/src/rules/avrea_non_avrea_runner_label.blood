@@ -1,0 +1,119 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avrea-non-avrea-runner-label.ts.
+
+pub fn avrea_non_avrea_runner_label_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avrea-non-avrea-runner-label",
+        .Warning,
+        .High,
+        "docs/rules/avrea-non-avrea-runner-label.md",
+    )
+}
+
+fn anr_offending_labels(workflow: WorkflowDocument, job: WorkflowJob) -> Option<Vec<str>> {
+    let variants = runs_on_label_variants(workflow, job)
+    if variants.len() == 0 {
+        return .None
+    }
+
+    let labels = Vec.new()
+    for variant in variants {
+        for label in variant {
+            if !labels.contains(label) {
+                labels.push(label.clone())
+            }
+        }
+    }
+
+    for label in labels {
+        if label.contains("$${{") {
+            return .None
+        }
+    }
+
+    let every_variant_avrea = true
+    for variant in variants {
+        let has_avrea = false
+        for label in variant {
+            if is_avrea_runner_label(label) {
+                has_avrea = true
+            }
+        }
+        if !has_avrea {
+            every_variant_avrea = false
+        }
+    }
+    if every_variant_avrea {
+        return .None
+    }
+
+    let offenders = Vec.new()
+    for label in labels {
+        if !is_avrea_runner_label(label) {
+            offenders.push(label.clone())
+        }
+    }
+    if offenders.len() > 0 { .Some(offenders) } else { .None }
+}
+
+pub fn check_avrea_non_avrea_runner_label(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    if !is_avrea_ci_workflow(workflow) {
+        return Vec.new()
+    }
+
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        if job_uses_runner_group(workflow, job) {
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" uses a runner-group object, which Avrea CI does not support.",
+                "Avrea CI resolves every `runs-on` value to an Avrea Linux, macOS, or Windows runner label. GitHub runner groups have no Avrea equivalent, so the job fails before a VM starts.",
+                "Replace the runner-group object with an Avrea runner label that matches the job's operating system and size.",
+                "Start an Avrea CI run and confirm the job is assigned to the intended runner instead of failing during workflow validation.",
+                "Review ${workflow.relative_path} job \"${job.id}\" and replace only the runner-group object with a supported Avrea runner label. Preserve the job's OS, architecture, and capacity requirements.",
+                88,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                avrea_non_avrea_runner_label_meta(),
+                node,
+                .Legacy(details),
+            ))
+            continue
+        }
+
+        let labels = match anr_offending_labels(workflow, job) {
+            .Some(l) => l,
+            .None => continue
+        }
+        let labels_text = ""
+        for label in labels {
+            if !labels_text.is_empty() {
+                labels_text.push(", ")
+            }
+            labels_text.push("`$label`")
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" requests $labels_text, which is not an Avrea runner label.",
+            "Avrea CI requires every static `runs-on` label to resolve to an Avrea Linux, macOS, or Windows runner. GitHub-hosted and self-hosted labels do not execute on Avrea, and a job can fail before its first step.",
+            "Change `runs-on` to a supported Avrea runner label with the same operating system, architecture, and approximate size.",
+            "Start an Avrea CI run and verify the job leaves the queue and starts on the intended runner.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and change only its runner label to an Avrea runner. Preserve the OS, architecture, container, and size requirements.",
+            88,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            avrea_non_avrea_runner_label_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

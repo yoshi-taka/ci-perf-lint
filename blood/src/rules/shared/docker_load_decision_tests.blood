@@ -1,0 +1,24 @@
+namespace actions_performance_lint
+
+test "docker load decision" {
+    assert should_flag_unused_loaded_image(DockerLoadDecisionInput {
+        loads_image: true,
+        resolved_tags: true,
+        used_later: false,
+    })
+    assert !should_flag_unused_loaded_image(DockerLoadDecisionInput {
+        loads_image: true,
+        resolved_tags: true,
+        used_later: true,
+    })
+    assert !should_flag_unused_loaded_image(DockerLoadDecisionInput {
+        loads_image: false,
+        resolved_tags: true,
+        used_later: false,
+    })
+    assert !should_flag_unused_loaded_image(DockerLoadDecisionInput {
+        loads_image: true,
+        resolved_tags: false,
+        used_later: false,
+    })
+}

@@ -1,0 +1,181 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-make-j-flag.ts. Makefile recipe chain scanning
+// waits for the Makefile parser port; direct make/cmake invocations match TS
+// without a scan context.
+
+pub fn missing_make_j_flag_meta() -> RuleMeta {
+    RuleMeta.new(
+        "missing-make-j-flag",
+        .Warning,
+        .High,
+        "docs/rules/missing-make-j-flag.md",
+    )
+}
+
+struct MmjDelinquent {
+    step_index: u64
+    kind: str
+}
+
+fn mmj_env(workflow: WorkflowDocument, job: WorkflowJob, step: WorkflowStep) -> Map<str, YamlValue> {
+    workflow_step_env(workflow, job, step)
+}
+
+fn mmj_format_suggestion(delinquent: Vec<MmjDelinquent>) -> str {
+    let has_make = false
+    let has_cmake = false
+    for d in delinquent {
+        if d.kind == "make" {
+            has_make = true
+        }
+        if d.kind == "cmake" {
+            has_cmake = true
+        }
+    }
+    let parts: Vec<str> = Vec.new()
+    if has_make {
+        parts.push("Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in workflow/job/step env.".clone())
+    }
+    if has_cmake {
+        parts.push("Add -j$(nproc) or --parallel to cmake --build, or set CMAKE_BUILD_PARALLEL_LEVEL in workflow/job/step env.".clone())
+    }
+    let out = ""
+    let first = true
+    for part in parts {
+        if !first {
+            out.push(" ")
+        }
+        out.push(part)
+        first = false
+    }
+    out
+}
+
+pub fn check_missing_make_j_flag(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = missing_make_j_flag_meta()
+    for job in workflow.jobs {
+        let generators: Map<str, Option<str>> = Map.new()
+        let delinquent: Vec<MmjDelinquent> = Vec.new()
+        let si: u64 = 0
+        while si < job.steps.len() {
+            let step = job.steps[si]
+            let env = mmj_env(workflow, job, step)
+            let cwd = workflow_working_directory(workflow, job, step)
+            let commands = collect_make_build_commands(step.run ?? "", env, .Some(cwd))
+            let job_make = false
+            let job_cmake = false
+            for command in commands {
+                if command.kind == "cmake-configure" {
+                    match command.directory {
+                        .Some(dir) => {
+                            let _ = generators.insert(dir.clone(), command.generator.clone())
+                        }
+                        .None => {
+                            let _ = generators.insert("__none__".clone(), command.generator.clone())
+                        }
+                    }
+                    continue
+                }
+                if !command.needs_parallel {
+                    continue
+                }
+                if command.kind == "make" {
+                    // Makefile recipe chain evidence is unavailable without the parser.
+                }
+                let generator: Option<str> = match command.directory {
+                    .Some(dir) => generators.get(dir.clone()) ?? .None,
+                    .None => generators.get("__none__".clone()) ?? .None
+                }
+                if command.kind == "cmake" {
+                    match generator {
+                        .Some(g) => {
+                            if g == "Ninja" || g == "Ninja Multi-Config" {
+                                continue
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                if command.kind == "make" {
+                    job_make = true
+                } else if command.kind == "cmake" {
+                    job_cmake = true
+                }
+            }
+            if job_make && !delinquent_has(delinquent, si, "make") {
+                delinquent.push(MmjDelinquent { step_index: si, kind: "make".clone() })
+            }
+            if job_cmake && !delinquent_has(delinquent, si, "cmake") {
+                delinquent.push(MmjDelinquent { step_index: si, kind: "cmake".clone() })
+            }
+            si += 1
+        }
+        if delinquent.len() == 0 {
+            continue
+        }
+        let first_index = delinquent[0].step_index
+        let step_numbers: Vec<u64> = Vec.new()
+        for d in delinquent {
+            if !step_numbers.contains(d.step_index) {
+                step_numbers.push(d.step_index)
+            }
+        }
+        let step_list = if step_numbers.len() == 1 {
+            "step #${step_numbers[0] + 1}"
+        } else {
+            let list = ""
+            let idx = 0
+            while idx < step_numbers.len() {
+                if idx > 0 {
+                    list.push(", #")
+                }
+                list.push("${step_numbers[idx] + 1}")
+                idx += 1
+            }
+            "steps #$list"
+        }
+        let has_make = false
+        let has_cmake = false
+        for d in delinquent {
+            if d.kind == "make" {
+                has_make = true
+            }
+            if d.kind == "cmake" {
+                has_cmake = true
+            }
+        }
+        let tool_label = if has_make && has_cmake {
+            "make/gmake and cmake --build"
+        } else if has_cmake {
+            "cmake --build"
+        } else {
+            "make/gmake"
+        }
+        let step = job.steps[first_index]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs $tool_label without visible parallel controls in $step_list.",
+            "No applicable command or environment parallel settings are visible for this build path. Make normally runs serially unless its build configuration supplies parallelism; CMake defaults depend on the native generator. Matching available CPUs can reduce wall time for independent build work.",
+            mmj_format_suggestion(delinquent.clone()),
+            "Compare build step duration before and after adding parallel flags.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and add parallelization flags to $tool_label commands.",
+            55,
+        )
+        let node: Option<yaml.NodeId> = match step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}
+
+fn delinquent_has(items: Vec<MmjDelinquent>, step_index: u64, kind: str) -> bool {
+    for item in items {
+        if item.step_index == step_index && item.kind == kind {
+            return true
+        }
+    }
+    false
+}

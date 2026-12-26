@@ -1,0 +1,52 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-dorny-paths-filter-for-scoped-jobs in the TS suite.
+
+test "dorny flags two ungated heavy component jobs" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  pull_request:\njobs:\n  backend:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n        working-directory: apps/api\n  frontend:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n        working-directory: apps/web\n",
+    )?
+    let findings = check_prefer_dorny_paths_filter_for_scoped_jobs(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-dorny-paths-filter-for-scoped-jobs"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 66
+    assert findings[0].message.contains("\"backend\" (apps/api)")
+    assert findings[0].message.contains("\"frontend\" (apps/web)")
+    assert findings[0].suggestion.contains("dorny/paths-filter@v3")
+}
+
+test "dorny skips jobs that already use output gates" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  pull_request:\njobs:\n  changes:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: dorny/paths-filter@v3\n  backend:\n    needs: changes\n    if: needs.changes.outputs.backend == 'true'\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n        working-directory: apps/api\n  frontend:\n    needs: changes\n    if: needs.changes.outputs.frontend == 'true'\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n        working-directory: apps/web\n",
+    )?
+    assert check_prefer_dorny_paths_filter_for_scoped_jobs(w).len() == 0
+}
+
+test "dorny requires distinct scopes and a PR/branch trigger" {
+    let same = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n        working-directory: apps/api\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n        working-directory: apps/api\n",
+    )?
+    assert check_prefer_dorny_paths_filter_for_scoped_jobs(same).len() == 0
+
+    let tags = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    tags:\n      - 'v*'\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n        working-directory: apps/api\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n        working-directory: apps/web\n",
+    )?
+    assert check_prefer_dorny_paths_filter_for_scoped_jobs(tags).len() == 0
+
+    let manual = parse_workflow(
+        "wf.yml",
+        "",
+        "on: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n        working-directory: apps/api\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n        working-directory: apps/web\n",
+    )?
+    assert check_prefer_dorny_paths_filter_for_scoped_jobs(manual).len() == 0
+}

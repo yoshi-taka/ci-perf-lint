@@ -1,0 +1,261 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-paths-filter.ts. Repository precedent/consensus
+// and stacked-diff enrichment are deferred with the repository signals port.
+
+pub fn missing_paths_filter_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "missing-paths-filter",
+        .Warning,
+        .High,
+        "docs/rules/missing-paths-filter.md",
+    )
+    m.skip_if = .Some(pred_or([
+        workflow_fact(.IsHeavyWorkflow, false),
+        workflow_fact(.LooksMetaCheckLike, true),
+    ]))
+    m
+}
+
+fn mpf_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn mpf_starts_at(text: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > text.len() {
+        return false
+    }
+    let k: u64 = 0
+    while k < needle.len() {
+        if text.byte(at + k) != needle.byte(k) {
+            return false
+        }
+        k += 1
+    }
+    true
+}
+
+fn mpf_find_from(text: str, needle: str, from: u64) -> Option<u64> {
+    if needle.is_empty() || from >= text.len() {
+        return .None
+    }
+    let i = from
+    while i + needle.len() <= text.len() {
+        if mpf_starts_at(text, i, needle) {
+            return .Some(i)
+        }
+        i = utf8_char_end(text, i)
+    }
+    .None
+}
+
+fn mpf_has_gate_operator(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 61 || b == 33 || b == 60 || b == 62 {
+            return true
+        }
+        i += 1
+    }
+    if text.contains("&&") || text.contains("||") {
+        return true
+    }
+    for name in "contains startsWith endsWith".split(" ") {
+        let needle = "$name("
+        let mut_from: u64 = 0
+        while mut_from < text.len() {
+            let .Some(idx) = mpf_find_from(text, needle, mut_from) else { break }
+            let before_ok = idx == 0 || !mpf_is_word_byte(text.byte(idx - 1))
+            if before_ok {
+                return true
+            }
+            mut_from = idx + 1
+        }
+    }
+    false
+}
+
+fn mpf_references_producer_as_gate(text: str, producer_id: str) -> bool {
+    let needle = "needs.$producer_id.outputs."
+    let i: u64 = 0
+    while i < text.len() {
+        if mpf_starts_at(text, i, "$${{") {
+            let inner_start = i + 3
+            let j = inner_start
+            let closed = false
+            while j < text.len() {
+                let b = text.byte(j)
+                if b == 125 {
+                    if j + 1 < text.len() && text.byte(j + 1) == 125 {
+                        closed = true
+                    }
+                    break
+                }
+                j = utf8_char_end(text, j)
+            }
+            if closed {
+                if text[i..j + 2].contains(needle) && mpf_has_gate_operator(text[i..j + 2]) {
+                    return true
+                }
+                i = j + 2
+                continue
+            }
+        }
+        i = utf8_char_end(text, i)
+    }
+    text.contains(needle) && mpf_has_gate_operator(text)
+}
+
+fn mpf_append_with_values(mut out: str, value: YamlValue) {
+    match value {
+        .Str(s) => out.push(s),
+        .Seq(items) => {
+            for item in items {
+                if item is .Str(s) {
+                    out.push(" ")
+                    out.push(s)
+                }
+            }
+        }
+        .Map(pairs) => {
+            for p in pairs {
+                match p.value {
+                    .Str(s) => {
+                        out.push(" ")
+                        out.push(s)
+                    }
+                    .Seq(items) => {
+                        for item in items {
+                            if item is .Str(s) {
+                                out.push(" ")
+                                out.push(s)
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn mpf_job_condition_text(workflow: WorkflowDocument, job: WorkflowJob) -> str {
+    let out = ""
+    match job.raw(workflow).get("if") {
+        .Some(.Str(s)) => out.push(s),
+        _ => {}
+    }
+    if job.uses_reusable_workflow {
+        match job.raw(workflow).get("with") {
+            .Some(v) => mpf_append_with_values(mut out, v),
+            .None => {}
+        }
+    }
+    for step in job.steps {
+        match step.if_cond {
+            .Some(cond) => {
+                out.push(" ")
+                out.push(cond)
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+fn mpf_job_has_outputs(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.raw(workflow).get("outputs") {
+        .Some(.Map(pairs)) => {
+            if pairs.len() > 0 {
+                return true
+            }
+        }
+        _ => {}
+    }
+    job.uses_reusable_workflow
+}
+
+fn mpf_workflow_has_change_based_job_selection(workflow: WorkflowDocument) -> bool {
+    for producer in workflow.jobs {
+        if !mpf_job_has_outputs(workflow, producer) {
+            continue
+        }
+        let consumers: u64 = 0
+        for job in workflow.jobs {
+            if job.id != producer.id
+                && mpf_references_producer_as_gate(
+                    mpf_job_condition_text(workflow, job),
+                    producer.id,
+                )
+            {
+                consumers += 1
+            }
+        }
+        if consumers >= 3 && consumers * 5 >= workflow.jobs.len() * 2 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_missing_paths_filter(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let ts = get_trigger_semantics(workflow)
+
+    if !ts.has_pull_request && !ts.has_branch_push {
+        return Vec.new()
+    }
+
+    if workflow_pull_request_triggers_only_on_closed(workflow) {
+        return Vec.new()
+    }
+
+    if ts.has_trigger_path_filter {
+        return Vec.new()
+    }
+
+    if mpf_workflow_has_change_based_job_selection(workflow) {
+        return Vec.new()
+    }
+
+    let message = if ts.has_tag_only_push {
+        "This workflow looks heavy, and its pull_request trigger does not narrow execution with paths or paths-ignore."
+    } else {
+        "This workflow looks heavy, but push/pull_request do not narrow execution with paths or paths-ignore."
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        message,
+        "Docs-only and unrelated changes are more likely to trigger the same expensive workflow. As pull requests increasingly come from automation and AI-assisted tools, unfiltered triggers scale that waste with the volume of machine-generated PRs.",
+        "Add paths or paths-ignore to focus runs on code changes that actually need this workflow. If branch protection requires this workflow check, prefer keeping the workflow runnable and gating only the heavy jobs inside it.",
+        "Open a docs-only PR and confirm either the workflow no longer runs unnecessarily or the heavy jobs skip without leaving required checks pending.",
+        "Review trigger filters in ${workflow.relative_path}. If required checks would become pending, keep the workflow runnable and gate only the heavy jobs that do not need docs-only changes.",
+        95,
+    )
+
+    let node: Option<yaml.NodeId> = match workflow.on_node {
+        .Some(n) => .Some(n),
+        .None => workflow.name_node
+    }
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        missing_paths_filter_meta(),
+        node,
+        .Legacy(details),
+    ))
+    findings
+}
+
+
+pub fn check_missing_paths_filter_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let base = check_missing_paths_filter(workflow)
+    let out: Vec<Diagnostic> = Vec.new()
+    for d in base {
+        out.push(enrich_missing_paths_filter(d, context.clone(), workflow))
+    }
+    out
+}

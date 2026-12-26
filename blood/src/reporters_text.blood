@@ -1,0 +1,33 @@
+namespace actions_performance_lint
+
+// First slice of src/reporters-render.ts: a plain text report. One block per
+// finding in the order given, then a severity summary. Colors and grouping
+// are not modeled yet.
+
+pub fn render_text(findings: Vec<Diagnostic>, workflow_count: u64) -> str {
+    let out = ""
+    for f in findings {
+        out.push("${f.location.path}:${f.location.line}:${f.location.column}  ${f.severity.label()}  ${f.rule_id}  ${f.message}\n")
+        if !f.why.is_empty() {
+            out.push("  why: ${f.why}\n")
+        }
+        if !f.suggestion.is_empty() {
+            out.push("  fix: ${f.suggestion}\n")
+        }
+        if !f.measurement_hint.is_empty() {
+            out.push("  measure: ${f.measurement_hint}\n")
+        }
+    }
+    let errors: u64 = 0
+    let warnings: u64 = 0
+    let suggestions: u64 = 0
+    for f in findings {
+        match f.severity {
+            .Error => errors += 1,
+            .Warning => warnings += 1,
+            .Suggestion => suggestions += 1
+        }
+    }
+    out.push("\n$workflow_count workflow(s), ${findings.len()} finding(s) ($errors error, $warnings warning, $suggestions suggestion)\n")
+    out
+}

@@ -1,0 +1,108 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-command-context.ts.
+
+fn defaults_run_node(d: YamlDoc, id: yaml.NodeId) -> Option<yaml.NodeId> {
+    let defaults = match d.get(id, "defaults") {
+        .Some(id) => id,
+        .None => return .None
+    }
+    d.get(defaults, "run")
+}
+
+fn default_directory_for_node(d: YamlDoc, id: yaml.NodeId) -> Option<str> {
+    let run_section = defaults_run_node(d, id) ?? return .None
+    let id = d.get(run_section, "working-directory") ?? return .None
+    match d.value(id) {
+        .Str(s) => .Some(s.clone()),
+        _ => .None
+    }
+}
+
+fn shell_default_for_node(d: YamlDoc, id: yaml.NodeId) -> Option<YamlValue> {
+    let run_section = defaults_run_node(d, id) ?? return .None
+    match d.get(run_section, "shell") {
+        .Some(id) => .Some(d.value(id)),
+        .None => .None
+    }
+}
+
+pub fn workflow_working_directory(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> str {
+    match step.working_directory {
+        .Some(dir) => dir.clone(),
+        .None => match default_directory_for_node(workflow.doc, job.node) {
+            .Some(dir) => dir,
+            .None => match default_directory_for_node(workflow.doc, workflow.root) {
+                .Some(dir) => dir,
+                .None => ".".clone()
+            }
+        }
+    }
+}
+
+fn merge_env(mut env: Map<str, YamlValue>, parent: Option<yaml.NodeId>, d: YamlDoc) {
+    match parent {
+        .Some(id) => match d.get(id, "env") {
+            .Some(env_id) => match d.value(env_id) {
+                .Map(pairs) => {
+                    for p in pairs {
+                        let _ = env.insert(p.key.clone(), YamlValue.dupe(p.value))
+                    }
+                }
+                _ => {}
+            },
+            .None => {}
+        },
+        .None => {}
+    }
+}
+
+pub fn workflow_step_env(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> Map<str, YamlValue> {
+    let env = Map.new()
+    merge_env(mut env, .Some(workflow.root), workflow.doc)
+    merge_env(mut env, .Some(job.node), workflow.doc)
+    merge_env(mut env, .Some(step.node), workflow.doc)
+    env
+}
+
+
+
+/// Only the default POSIX shell and explicit bash/sh are modeled by shell
+/// evidence.
+pub fn workflow_has_unmodeled_shell(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> bool {
+    if step.run is .None {
+        return false
+    }
+    let shell: Option<YamlValue> = match step.node_shell(workflow) {
+        .Some(v) => .Some(v),
+        .None => match shell_default_for_node(workflow.doc, job.node) {
+            .Some(v) => .Some(v),
+            .None => shell_default_for_node(workflow.doc, workflow.root)
+        }
+    }
+    match shell {
+        .None => get_runs_on_spec(workflow.doc, job).is_windows,
+        .Some(.Str(s)) => s != "bash" && s != "sh",
+        .Some(_) => true
+    }
+}
+
+pub fn WorkflowStep.node_shell(s: WorkflowStep, w: WorkflowDocument) -> Option<YamlValue> {
+    s.field_value(w, "shell")
+}
+
+pub fn WorkflowStep.node_map(s: WorkflowStep, w: WorkflowDocument) -> YamlValue {
+    w.doc.value(s.node)
+}

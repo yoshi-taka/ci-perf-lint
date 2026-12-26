@@ -1,0 +1,297 @@
+namespace actions_performance_lint
+
+// Port of src/rules/cache-key-per-run-value.ts.
+
+pub fn cache_key_per_run_value_meta() -> RuleMeta {
+    RuleMeta.new(
+        "cache-key-per-run-value",
+        .Warning,
+        .High,
+        "docs/rules/cache-key-per-run-value.md",
+    )
+}
+
+struct PrcOffender {
+    step_index: u64
+    key: str
+    path: str
+    warning: bool
+}
+
+fn prc_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn prc_boundary_at(text: str, pos: u64) -> bool {
+    let left = pos > 0 && prc_is_word_byte(text.byte(pos - 1))
+    let right = pos < text.len() && prc_is_word_byte(text.byte(pos))
+    left != right
+}
+
+fn prc_with_value(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(v) => v.get(key),
+        .None => .None
+    }
+}
+
+fn prc_cache_key(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
+    match prc_with_value(workflow, step, "key") {
+        .Some(.Str(s)) => .Some(s.clone()),
+        _ => .None
+    }
+}
+
+fn prc_has_restore_keys(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    match prc_with_value(workflow, step, "restore-keys") {
+        .Some(.Str(s)) => !s.trim().is_empty(),
+        .Some(.Seq(items)) => {
+            for item in items {
+                if item is .Str(_) {
+                    let .Str(s) = item else { continue }
+                    if !s.trim().is_empty() {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn prc_cache_path_entries(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match prc_with_value(workflow, step, "path") {
+        .Some(.Str(s)) => {
+            for line in s.lines() {
+                let trimmed = line.trim()
+                if !trimmed.is_empty() {
+                    out.push(trimmed.clone())
+                }
+            }
+        }
+        .Some(.Seq(items)) => {
+            for item in items {
+                match item {
+                    .Str(s) => out.push(s.clone()),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn prc_dependency_families() -> Vec<DependencyFamily> {
+    let out: Vec<DependencyFamily> = Vec.new()
+    out.push(.Npm)
+    out.push(.Pnpm)
+    out.push(.Yarn)
+    out.push(.Bun)
+    out.push(.Pip)
+    out.push(.Pipenv)
+    out.push(.Poetry)
+    out.push(.Uv)
+    out.push(.Go)
+    out.push(.Maven)
+    out.push(.Gradle)
+    out.push(.Sbt)
+    out.push(.Bundler)
+    out.push(.Nuget)
+    out
+}
+
+fn prc_normalize_slashes(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 92 {
+            out.push("/")
+        } else {
+            out.push(text[i..i + 1])
+        }
+        i += 1
+    }
+    out
+}
+
+fn prc_extra_dependency_path(entry: str) -> bool {
+    let normalized = prc_normalize_slashes(entry)
+    for alt in "node_modules ccache sccache .ccache vcpkg bazel bazel-disk-cache .turbo .nx/cache ms-playwright .cache/pre-commit .cache/prek .cache/hatch .m2 .gitlibs .cargo .gradle .ivy2"
+        .split(" ")
+    {
+        let from: u64 = 0
+        while from < normalized.len() {
+            let idx = find_ci(normalized, alt, from) ?? normalized.len()
+            if idx >= normalized.len() {
+                break
+            }
+            let before_ok = idx == 0 || normalized.byte(idx - 1) == 47
+            let after = idx + alt.len()
+            let after_ok = after >= normalized.len() || normalized.byte(after) == 47
+            if before_ok && after_ok {
+                return true
+            }
+            from = idx + 1
+        }
+    }
+    false
+}
+
+fn prc_is_dependency_cache(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    for family in prc_dependency_families() {
+        if manual_cache_step_matches_dependency_family(workflow.doc, step, family) {
+            return true
+        }
+    }
+    let entries = prc_cache_path_entries(workflow, step)
+    for entry in entries {
+        if prc_extra_dependency_path(entry) {
+            return true
+        }
+    }
+    false
+}
+
+fn prc_has_per_run_value(key: str) -> bool {
+    let alternatives = "github.sha github.run_id github.run_number github.run_attempt github.event.pull_request.head.sha github.event.merge_group.head_sha"
+        .split(" ")
+    for alt in alternatives {
+        let from: u64 = 0
+        while from < key.len() {
+            let idx = find_ci(key, alt, from) ?? key.len()
+            if idx >= key.len() {
+                break
+            }
+            if prc_boundary_at(key, idx) && prc_boundary_at(key, idx + alt.len()) {
+                return true
+            }
+            from = idx + 1
+        }
+    }
+    false
+}
+
+fn prc_offender_path(workflow: WorkflowDocument, step: WorkflowStep) -> str {
+    let paths = prc_cache_path_entries(workflow, step)
+    let text = join_strs(paths, ", ")
+    if text.is_empty() {
+        "dependency cache".clone()
+    } else {
+        text
+    }
+}
+
+pub fn check_cache_key_per_run_value(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+
+        let offenders: Vec<PrcOffender> = Vec.new()
+        let i: u64 = 0
+        let mut_i = i
+        while mut_i < job.steps.len() {
+            let step = job.steps[mut_i]
+            if !step_is_statically_disabled(workflow.doc, step) {
+                match prc_cache_key(workflow, step) {
+                    .Some(key) => {
+                        if prc_has_per_run_value(key)
+                            && prc_is_dependency_cache(workflow, step)
+                        {
+                            let severity = per_run_cache_key_severity(
+                                PerRunCacheKeyDecisionInput {
+                                    dependency_cache: true,
+                                    per_run_key: true,
+                                    has_restore_keys: prc_has_restore_keys(workflow, step),
+                                },
+                            )
+                            match severity {
+                                .Warning => {
+                                    offenders.push(PrcOffender {
+                                        step_index: mut_i,
+                                        key: key.clone(),
+                                        path: prc_offender_path(workflow, step),
+                                        warning: true,
+                                    })
+                                }
+                                .Suggestion => {
+                                    offenders.push(PrcOffender {
+                                        step_index: mut_i,
+                                        key: key.clone(),
+                                        path: prc_offender_path(workflow, step),
+                                        warning: false,
+                                    })
+                                }
+                                .None => {}
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            mut_i += 1
+        }
+
+        if offenders.len() == 0 {
+            continue
+        }
+
+        let has_warning = false
+        for offender in offenders {
+            if offender.warning {
+                has_warning = true
+            }
+        }
+        // Build unique path and key lists from the stored offenders again
+        // below; they are recomputed to avoid keeping mutable copies.
+        let paths_vec: Vec<str> = Vec.new()
+        let keys_vec: Vec<str> = Vec.new()
+        for offender in offenders {
+            if !paths_vec.contains(offender.path) {
+                paths_vec.push(offender.path.clone())
+            }
+            if !keys_vec.contains(offender.key) {
+                keys_vec.push(offender.key.clone())
+            }
+        }
+        let paths = join_strs(paths_vec, "; ")
+        let keys = join_strs(keys_vec, "; ")
+        let anchor = job.steps[offenders[0].step_index]
+        let suggestion = if has_warning {
+            "Key dependency caches on stable inputs (lockfile hash, runner OS, tool version) instead of per-run values, and add restore-keys with the stable prefix when a fallback is useful."
+        } else {
+            "restore-keys can still hit an older entry, but the exact key changes every run: remove the per-run value from the key and keep the stable prefix."
+        }
+        let score: u64 = if has_warning { 60 } else { 45 }
+        let severity: Severity = if has_warning { .Warning } else { .Suggestion }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" keys the $paths cache with a per-run value ($keys), so an entry cannot be restored by a later run.",
+            "A cache key containing github.sha, run_id, run_number or run_attempt changes on every run. Dependency and compiler caches are meant to be reused across runs, so the exact entry is never read again while each run uploads a new copy and evicts older useful entries.",
+            suggestion,
+            "Compare cache hit rate, uploaded bytes and evictions before and after; a per-run key shows an exact-hit rate near zero.",
+            "Review ${workflow.relative_path} job \"${job.id}\". Replace github.sha/run_id/run_number/run_attempt in the cache key with the stable lockfile or toolchain hash, keep restore-keys aligned to the same prefix, and do not change the cache path.",
+            score,
+        )
+        details.severity = .Some(severity)
+        let node: Option<yaml.NodeId> = match anchor.with_node {
+            .Some(n) => .Some(n),
+            .None => match anchor.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(anchor.node)
+            }
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            cache_key_per_run_value_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

@@ -1,0 +1,878 @@
+namespace actions_performance_lint
+
+// Repository-scoped Elixir diagnostics: .tool-versions / Dockerfile version
+// warnings and CircleCI Elixir parallel dependency compilation advice.
+
+struct RdeToolVersions {
+    otp: Option<str>
+    otp_line: u64
+    elixir: Option<str>
+    elixir_line: u64
+}
+
+struct RdeCircleDoc {
+    doc: CircleCiDocument
+    source: str
+}
+
+struct RdeMakeTarget {
+    name: str
+    recipe: str
+    prereqs: Vec<str>
+}
+
+fn rde_first_token_after(trimmed: str, keyword: str) -> Option<str> {
+    if !trimmed.starts_with(keyword.clone()) {
+        return .None
+    }
+    if trimmed.len() <= keyword.len() {
+        return .None
+    }
+    let b = trimmed.byte(keyword.len())
+    if b != 32 && b != 9 {
+        return .None
+    }
+    let rest = trimmed[keyword.len()..].trim().clone()
+    if rest.len() == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < rest.len() {
+        let c = rest.byte(i)
+        if c == 32 || c == 9 || c == 13 {
+            return .Some(rest[..i].clone())
+        }
+        i += 1
+    }
+    .Some(rest)
+}
+
+fn rde_parse_tool_versions(text: str) -> RdeToolVersions {
+    let otp: Option<str> = .None
+    let elixir: Option<str> = .None
+    let otp_line: u64 = 1
+    let elixir_line: u64 = 1
+    let line_no: u64 = 0
+    for line in text.split("\n") {
+        line_no += 1
+        let trimmed = line.trim().clone()
+        match rde_first_token_after(trimmed.clone(), "erlang".clone()) {
+            .Some(token) => {
+                otp = .Some(token)
+                otp_line = line_no
+            }
+            .None => {}
+        }
+        match rde_first_token_after(trimmed, "elixir".clone()) {
+            .Some(token) => {
+                elixir = .Some(token)
+                elixir_line = line_no
+            }
+            .None => {}
+        }
+    }
+    RdeToolVersions {
+        otp: otp.clone(),
+        otp_line,
+        elixir: elixir.clone(),
+        elixir_line,
+    }
+}
+
+fn rde_dockerfile_from_image(args: str) -> Option<str> {
+    let trimmed = args.trim().clone()
+    let tokens: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < trimmed.len() {
+        while i < trimmed.len() && (trimmed.byte(i) == 32 || trimmed.byte(i) == 9) {
+            i += 1
+        }
+        if i >= trimmed.len() {
+            break
+        }
+        let start = i
+        let quote: u8 = if trimmed.byte(i) == 34 || trimmed.byte(i) == 39 {
+            let q = trimmed.byte(i)
+            i += 1
+            q
+        } else {
+            0
+        }
+        while i < trimmed.len() {
+            let b = trimmed.byte(i)
+            if quote == 0 && (b == 32 || b == 9) {
+                break
+            }
+            if quote != 0 && b == quote {
+                i += 1
+                break
+            }
+            i += 1
+        }
+        let raw = if quote != 0 && i > start + 1 && trimmed.byte(i - 1) == quote {
+            trimmed[start + 1..i - 1].clone()
+        } else {
+            trimmed[start..i].clone()
+        }
+        tokens.push(raw)
+    }
+    for token in tokens {
+        if !token.starts_with("--") && token.len() > 0 {
+            return .Some(token.clone())
+        }
+    }
+    .None
+}
+
+fn rde_dockerfile_source_paths(scan: RepositoryScanContext) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for path in scan.cached_paths() {
+        let lower = ascii_lower(path.clone())
+        if lower == "dockerfile" || lower.ends_with(".dockerfile")
+            || lower.ends_with("/dockerfile")
+        {
+            out.push(path.clone())
+        }
+    }
+    out
+}
+
+fn rde_otp_meta() -> RuleMeta {
+    RuleMeta.new(
+        "elixir-otp-version-performance",
+        .Warning,
+        .Medium,
+        "docs/rules/elixir-otp-version-performance.md",
+    )
+}
+
+fn rde_parallel_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-elixir-parallel-deps-compile",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-elixir-parallel-deps-compile.md",
+    )
+}
+
+fn rde_push_otp_finding(
+    mut findings: Vec<Diagnostic>,
+    context: RuleContext,
+    meta: RuleMeta,
+    location_path: str,
+    line: u64,
+    finding: ElixirVersionFinding,
+    measurement: str,
+    ai: str,
+    score: u64,
+) {
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        location_path.clone(),
+        finding.message.clone(),
+        finding.why.clone(),
+        finding.suggestion.clone(),
+        measurement,
+        ai,
+        score,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = line
+    diagnostic.location.column = 1
+    findings.push(diagnostic)
+}
+
+pub fn collect_elixir_otp_version_performance_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let meta = rde_otp_meta()
+
+    let docker_sources: Vec<(str, u64, Option<str>, Option<str>)> = Vec.new()
+    for path in rde_dockerfile_source_paths(scan.clone()) {
+        let text = scan.cached_text(path.clone()) ?? continue
+        let instructions = rd_docker_parse_instructions(text)
+        for ins in instructions {
+            if ins.keyword != "from" {
+                continue
+            }
+            let image_opt = rde_dockerfile_from_image(ins.args.clone())
+            let .Some(raw_image) = image_opt else { continue }
+            let image = ascii_lower(raw_image)
+            if !image.starts_with("elixir:") {
+                continue
+            }
+            let elixir_version = image[7..].clone()
+            let otp_from_image = elixir_extract_otp_from_container_image(image)
+            let otp_text: Option<str> = match otp_from_image {
+                .Some(v) => .Some("$v".clone()),
+                .None => .None
+            }
+            docker_sources.push((path.clone(), ins.start_line, otp_text, .Some(elixir_version)))
+        }
+    }
+
+    for source in docker_sources {
+        let path = source.0
+        let line = source.1
+        match source.2 {
+            .Some(otp_text) => {
+                match elixir_parse_otp_version(otp_text) {
+                    .Some(otp) => {
+                        match elixir_check_otp_version(otp) {
+                            .Some(finding) => {
+                                let ai = "Review ${path}:${line} for OTP version.".clone()
+                                rde_push_otp_finding(
+                                    mut findings,
+                                    context.clone(),
+                                    meta.clone(),
+                                    path.clone(),
+                                    line,
+                                    finding,
+                                    "Check the elixir version used in your CI pipeline.".clone(),
+                                    ai,
+                                    58,
+                                )
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+        match source.3 {
+            .Some(elixir_version) => {
+                match elixir_check_elixir_version(elixir_version) {
+                    .Some(finding) => {
+                        let ai = "Review ${path}:${line} for Elixir version.".clone()
+                        rde_push_otp_finding(
+                            mut findings,
+                            context.clone(),
+                            meta.clone(),
+                            path.clone(),
+                            line,
+                            finding,
+                            "Check the elixir version used in your CI pipeline.".clone(),
+                            ai,
+                            58,
+                        )
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+
+    let tool_versions_opt = scan.cached_text(".tool-versions".clone())
+    match tool_versions_opt {
+        .Some(tv_text) => {
+            let tv = rde_parse_tool_versions(tv_text)
+            if tv.otp.is_some() || tv.elixir.is_some() {
+                let location_line = if tv.otp.is_some() { tv.otp_line } else { tv.elixir_line }
+                match tv.otp.clone() {
+                    .Some(otp_text) => {
+                        match elixir_parse_otp_version(otp_text) {
+                            .Some(otp) => {
+                                match elixir_check_otp_version(otp) {
+                                    .Some(finding) => {
+                                        rde_push_otp_finding(
+                                            mut findings,
+                                            context.clone(),
+                                            meta.clone(),
+                                            ".tool-versions".clone(),
+                                            location_line,
+                                            finding,
+                                            "Check the erlang version in .tool-versions.".clone(),
+                                            "Review .tool-versions for OTP version.".clone(),
+                                            48,
+                                        )
+                                    }
+                                    .None => {}
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+                match tv.elixir {
+                    .Some(elixir_version) => {
+                        match elixir_check_elixir_version(elixir_version) {
+                            .Some(finding) => {
+                                rde_push_otp_finding(
+                                    mut findings,
+                                    context,
+                                    meta,
+                                    ".tool-versions".clone(),
+                                    location_line,
+                                    finding,
+                                    "Check the elixir version in .tool-versions.".clone(),
+                                    "Review .tool-versions for Elixir version.".clone(),
+                                    48,
+                                )
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        .None => {}
+    }
+    findings
+}
+
+fn rde_cached_circleci_sources(scan: RepositoryScanContext) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    for path in [".circleci/config.yml", ".circleci/config.yaml"] {
+        match scan.cached_text(path.clone()) {
+            .Some(text) => out.push((path.clone(), text)),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn rde_circleci_has_elixir_orb_source(source: str) -> bool {
+    let lower = ascii_lower(source)
+    let idx = lower.find("orbs:") ?? lower.len()
+    if idx >= lower.len() {
+        return false
+    }
+    let after = lower[idx..].clone()
+    after.contains("erlef/") || after.contains("elixir") || after.contains("beam")
+}
+
+fn rde_circleci_elixir_docs(scan: RepositoryScanContext) -> Vec<RdeCircleDoc> {
+    let out: Vec<RdeCircleDoc> = Vec.new()
+    for pair in rde_cached_circleci_sources(scan) {
+        let path = pair.0.clone()
+        let source = pair.1.clone()
+        let parsed = try parse_circleci(path.clone(), "".clone(), source.clone())
+        match parsed {
+            .Ok(doc) => {
+                let d = doc
+                d.relative_path = path.clone()
+                out.push(RdeCircleDoc { doc: d, source })
+            }
+            .Err(_) => {}
+        }
+    }
+    out
+}
+
+fn rde_circleci_elixir_orb_compiles_deps(doc: CircleCiDocument) -> bool {
+    for job in doc.jobs {
+        for step in job.steps {
+            let lower = ascii_lower(step.step_type.clone())
+            let has_compile = lower.contains("mix_get_and_compile_deps")
+                || lower.contains("/compile") || lower.contains("/test")
+            let has_elixir = lower.contains("elixir") || lower.contains("mix")
+                || lower.contains("beam")
+            if has_compile && has_elixir {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn rde_circleci_configure_parallel(source: str) -> bool {
+    let lower = ascii_lower(source)
+    let needle = "mix_os_deps_compile_partition_count"
+    let mut_from: u64 = 0
+    while mut_from < lower.len() {
+        let rel = lower[mut_from..].find(needle.clone()) ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let mut_i = mut_from + rel + needle.len()
+        while mut_i < lower.len() && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
+            mut_i += 1
+        }
+        if mut_i < lower.len() && (lower.byte(mut_i) == 58 || lower.byte(mut_i) == 61) {
+            mut_i += 1
+            while mut_i < lower.len() && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
+                mut_i += 1
+            }
+            let start = mut_i
+            while mut_i < lower.len() && lower.byte(mut_i) >= 48 && lower.byte(mut_i) <= 57 {
+                mut_i += 1
+            }
+            if mut_i > start {
+                let value = std.num.parse_u64(lower[start..mut_i].clone()) catch { _ => 0 }
+                if value >= 2 {
+                    return true
+                }
+            }
+        }
+        mut_from = mut_i
+    }
+    false
+}
+
+fn rde_has_word_char(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rde_contains_mix_compile(text: str) -> bool {
+    let lower = ascii_lower(text)
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find("mix") ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !rde_has_word_char(lower.byte(idx - 1))
+        let after = idx + 3
+        if before_ok && after <= lower.len() {
+            let mut_i = after
+            while mut_i < lower.len() && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
+                mut_i += 1
+            }
+            if mut_i > after {
+                for command in ["deps.compile", "compile", "test", "release"] {
+                    if lower[mut_i..].starts_with(command.clone()) {
+                        let end = mut_i + command.len()
+                        if end >= lower.len() || !rde_has_word_char(lower.byte(end)) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        mut_pos = after
+    }
+    false
+}
+
+fn rde_extract_make_targets(recipe: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let mut_pos: u64 = 0
+    while mut_pos < recipe.len() {
+        let rel = recipe[mut_pos..].find("make") ?? recipe.len()
+        if rel >= recipe.len() {
+            break
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !rde_has_word_char(recipe.byte(idx - 1))
+        let after = idx + 4
+        let mut_i = after
+        while mut_i < recipe.len() && (recipe.byte(mut_i) == 32 || recipe.byte(mut_i) == 9) {
+            mut_i += 1
+        }
+        if before_ok && mut_i > after {
+            let start = mut_i
+            while mut_i < recipe.len() {
+                let c = recipe.byte(mut_i)
+                let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+                    || c == 95 || c == 46 || c == 58 || c == 45
+                if !ok {
+                    break
+                }
+                mut_i += 1
+            }
+            if mut_i > start {
+                out.push(recipe[start..mut_i].clone())
+            }
+        }
+        mut_pos = after
+    }
+    out
+}
+
+fn rde_has_continuation(line: str) -> bool {
+    let n = line.len()
+    if n == 0 || line.byte(n - 1) != 92 {
+        return false
+    }
+    let mut_count: u64 = 0
+    let mut_i = n
+    while mut_i > 0 && line.byte(mut_i - 1) == 92 {
+        mut_count += 1
+        mut_i -= 1
+    }
+    mut_count % 2 == 1
+}
+
+fn rde_parse_makefile(source: str) -> Vec<RdeMakeTarget> {
+    let physical: Vec<str> = Vec.new()
+    for line in source.split("\n") {
+        physical.push(line.clone())
+    }
+    let lines: Vec<str> = Vec.new()
+    let pi: u64 = 0
+    while pi < physical.len() {
+        let line = physical[pi].clone()
+        let combined = line.clone()
+        while rde_has_continuation(combined.clone()) && pi + 1 < physical.len() {
+            let prefix = combined[..combined.len() - 1].clone()
+            let next = physical[pi + 1].trim().clone()
+            combined = "${prefix} ${next}".clone()
+            pi += 1
+        }
+        lines.push(combined)
+        pi += 1
+    }
+    let targets: Vec<RdeMakeTarget> = Vec.new()
+    let current_name = "".clone()
+    let current_prereqs: Vec<str> = Vec.new()
+    let recipe_lines: Vec<str> = Vec.new()
+    let in_recipe = false
+    let has_target = false
+    for raw_line in lines {
+        let trimmed = raw_line.trim().clone()
+        if trimmed.len() == 0 || trimmed.starts_with("#") {
+            continue
+        }
+        let is_tab = raw_line.starts_with("\t")
+        if !is_tab && trimmed.starts_with("include") {
+            if has_target {
+                if recipe_lines.len() > 0 {
+                    targets.push(RdeMakeTarget {
+                        name: current_name.clone(),
+                        recipe: {
+                            let joined = "".clone()
+                            let ri: u64 = 0
+                            while ri < recipe_lines.len() {
+                                if ri > 0 { joined.push("\n") }
+                                joined.push(recipe_lines[ri].clone())
+                                ri += 1
+                            }
+                            joined
+                        },
+                        prereqs: current_prereqs.clone(),
+                    })
+                } else {
+                    targets.push(RdeMakeTarget {
+                        name: current_name.clone(),
+                        recipe: "".clone(),
+                        prereqs: current_prereqs.clone(),
+                    })
+                }
+            }
+            current_name = "".clone()
+            current_prereqs = Vec.new()
+            recipe_lines = Vec.new()
+            in_recipe = false
+            has_target = false
+            continue
+        }
+        if is_tab && in_recipe {
+            recipe_lines.push(raw_line.clone())
+            continue
+        }
+        // Variable assignment or target definition: flush previous recipe.
+        let colon = trimmed.find(":") ?? trimmed.len()
+        let has_eq_before_colon = {
+            let eq = trimmed.find("=") ?? trimmed.len()
+            eq < colon
+        }
+        if has_eq_before_colon && !is_tab {
+            if has_target {
+                if recipe_lines.len() > 0 {
+                    let joined = "".clone()
+                    let ri: u64 = 0
+                    while ri < recipe_lines.len() {
+                        if ri > 0 { joined.push("\n") }
+                        joined.push(recipe_lines[ri].clone())
+                        ri += 1
+                    }
+                    targets.push(RdeMakeTarget {
+                        name: current_name.clone(),
+                        recipe: joined,
+                        prereqs: current_prereqs.clone(),
+                    })
+                } else {
+                    targets.push(RdeMakeTarget {
+                        name: current_name.clone(),
+                        recipe: "".clone(),
+                        prereqs: current_prereqs.clone(),
+                    })
+                }
+            }
+            current_name = "".clone()
+            current_prereqs = Vec.new()
+            recipe_lines = Vec.new()
+            in_recipe = false
+            has_target = false
+            continue
+        }
+        if colon < trimmed.len() && !is_tab {
+            let name_part = trimmed[..colon].trim().clone()
+            let first = name_part.byte(0)
+            if name_part.len() > 0 && first != 35 && first != 58 && first != 61
+            {
+                let rest_raw = trimmed[colon + 1..].trim().clone()
+                let hash_idx = rest_raw.find("#") ?? rest_raw.len()
+                let rest = rest_raw[..hash_idx].trim().clone().replace("\\", "/")
+                let prereqs: Vec<str> = Vec.new()
+                if rest.len() > 0 {
+                    for token in rest.split(" ") {
+                        let t = token.trim().clone()
+                        if t.len() > 0 {
+                            prereqs.push(t)
+                        }
+                    }
+                }
+                if has_target {
+                    if recipe_lines.len() > 0 {
+                        let joined = "".clone()
+                        let ri: u64 = 0
+                        while ri < recipe_lines.len() {
+                            if ri > 0 { joined.push("\n") }
+                            joined.push(recipe_lines[ri].clone())
+                            ri += 1
+                        }
+                        targets.push(RdeMakeTarget {
+                            name: current_name.clone(),
+                            recipe: joined,
+                            prereqs: current_prereqs.clone(),
+                        })
+                    } else {
+                        targets.push(RdeMakeTarget {
+                            name: current_name.clone(),
+                            recipe: "".clone(),
+                            prereqs: current_prereqs.clone(),
+                        })
+                    }
+                }
+                current_name = name_part.replace("\\", "/")
+                current_prereqs = prereqs
+                recipe_lines = Vec.new()
+                in_recipe = true
+                has_target = true
+                continue
+            }
+        }
+        if has_target {
+            if recipe_lines.len() > 0 {
+                let joined = "".clone()
+                let ri: u64 = 0
+                while ri < recipe_lines.len() {
+                    if ri > 0 { joined.push("\n") }
+                    joined.push(recipe_lines[ri].clone())
+                    ri += 1
+                }
+                targets.push(RdeMakeTarget {
+                    name: current_name.clone(),
+                    recipe: joined,
+                    prereqs: current_prereqs.clone(),
+                })
+            } else {
+                targets.push(RdeMakeTarget {
+                    name: current_name.clone(),
+                    recipe: "".clone(),
+                    prereqs: current_prereqs.clone(),
+                })
+            }
+        }
+        current_name = "".clone()
+        current_prereqs = Vec.new()
+        recipe_lines = Vec.new()
+        in_recipe = false
+        has_target = false
+    }
+    if has_target {
+        if recipe_lines.len() > 0 {
+            let joined = "".clone()
+            let ri: u64 = 0
+            while ri < recipe_lines.len() {
+                if ri > 0 { joined.push("\n") }
+                joined.push(recipe_lines[ri].clone())
+                ri += 1
+            }
+            targets.push(RdeMakeTarget {
+                name: current_name.clone(),
+                recipe: joined,
+                prereqs: current_prereqs,
+            })
+        } else {
+            targets.push(RdeMakeTarget {
+                name: current_name,
+                recipe: "".clone(),
+                prereqs: current_prereqs,
+            })
+        }
+    }
+    targets
+}
+
+fn rde_make_find(targets: Vec<RdeMakeTarget>, name: str) -> Option<RdeMakeTarget> {
+    for t in targets {
+        if t.name == name {
+            return .Some(t.clone())
+        }
+    }
+    .None
+}
+
+fn rde_make_target_compiles(
+    targets: Vec<RdeMakeTarget>,
+    target: str,
+    seen: Vec<str>,
+    depth: u64,
+) -> bool {
+    if depth > 4 || seen.contains(target.clone()) {
+        return false
+    }
+    let next_seen = seen.clone()
+    next_seen.push(target.clone())
+    let entry = rde_make_find(targets.clone(), target.clone())
+    let .Some(entry) = entry else { return false }
+    if rde_contains_mix_compile(entry.recipe.clone()) {
+        return true
+    }
+    for prereq in entry.prereqs.clone() {
+        if rde_make_target_compiles(targets.clone(), prereq, next_seen.clone(), depth + 1) {
+            return true
+        }
+    }
+    for make_target in rde_extract_make_targets(entry.recipe.clone()) {
+        if rde_make_target_compiles(targets.clone(), make_target, next_seen.clone(), depth + 1) {
+            return true
+        }
+    }
+    false
+}
+
+fn rde_entry_compiles(targets: Vec<RdeMakeTarget>, text: str) -> bool {
+    if rde_contains_mix_compile(text.clone()) {
+        return true
+    }
+    for make_target in rde_extract_make_targets(text) {
+        if rde_make_target_compiles(targets.clone(), make_target, Vec.new(), 0) {
+            return true
+        }
+    }
+    false
+}
+
+fn rde_tool_versions_elixir_line(scan: RepositoryScanContext) -> u64 {
+    match scan.cached_text(".tool-versions".clone()) {
+        .Some(text) => {
+            let line_no: u64 = 0
+            for line in text.split("\n") {
+                line_no += 1
+                let trimmed = line.trim().clone()
+                if rde_first_token_after(trimmed, "elixir".clone()).is_some() {
+                    return line_no
+                }
+            }
+            1
+        }
+        .None => 1
+    }
+}
+
+pub fn collect_prefer_elixir_parallel_deps_compile_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let tv_text = scan.cached_text(".tool-versions".clone()) ?? return findings
+    let tv = rde_parse_tool_versions(tv_text)
+    let elixir_version_opt = tv.elixir
+    let .Some(elixir_version) = elixir_version_opt else { return findings }
+    if !elixir_has_parallel_deps_compile(elixir_version.clone()) {
+        return findings
+    }
+    let docs = rde_circleci_elixir_docs(scan.clone())
+    let mut_orb_doc: Option<RdeCircleDoc> = .None
+    let mut_configured = false
+    for entry in docs.clone() {
+        if rde_circleci_configure_parallel(entry.source.clone()) {
+            mut_configured = true
+        }
+        if mut_orb_doc.is_none() && rde_circleci_has_elixir_orb_source(entry.source.clone()) {
+            mut_orb_doc = .Some(entry.clone())
+        }
+    }
+    let .Some(orb_doc) = mut_orb_doc else { return findings }
+    if mut_configured {
+        return findings
+    }
+    let targets: Vec<RdeMakeTarget> = Vec.new()
+    for name in ["Makefile", "makefile", "GNUmakefile"] {
+        match scan.cached_text(name.clone()) {
+            .Some(text) => {
+                let parsed = rde_parse_makefile(text)
+                for t in parsed {
+                    targets.push(t.clone())
+                }
+                break
+            }
+            .None => {}
+        }
+    }
+    let mut_compiles = false
+    for entry in docs {
+        if rde_circleci_elixir_orb_compiles_deps(entry.doc.clone()) {
+            mut_compiles = true
+        }
+        for job in entry.doc.jobs {
+            for step in job.steps {
+                if step.command.len() > 0 && rde_entry_compiles(targets.clone(), step.command.clone()) {
+                    mut_compiles = true
+                }
+            }
+        }
+    }
+    if !mut_compiles {
+        return findings
+    }
+    let partition = "MIX_OS_DEPS_COMPILE_PARTITION_COUNT".clone()
+    let meta = rde_parallel_meta()
+    let location_line = rde_tool_versions_elixir_line(scan)
+    let message = ".tool-versions declares Elixir ${elixir_version} but ${partition} is not visible in the CircleCI Elixir compile path.".clone()
+    let why = "Elixir 1.19 can compile dependency graphs across multiple OS processes, which the Elixir team reports as up to 4x faster on dependency-heavy projects. The setting is opt-in. The CircleCI orb may configure it internally, so this is a prompt to verify rather than a confirmed miss.".clone()
+    let suggestion = "If the orb does not already set ${partition}, add it to the CircleCI job or workflow env (start with 4, roughly half the available cores).".clone()
+    let measurement = "Compare `mix deps.compile` wall-clock time with and without the variable, and watch runner memory as the count grows.".clone()
+    let ai = "Inspect the CircleCI Elixir orb referenced by ${orb_doc.doc.relative_path}. If it does not set ${partition}, add the variable to the job env and re-run the compile step to confirm output is unchanged.".clone()
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        ".tool-versions".clone(),
+        message,
+        why,
+        suggestion,
+        measurement,
+        ai,
+        50,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = location_line
+    diagnostic.location.column = 1
+    findings.push(diagnostic)
+    findings
+}
+
+pub fn rd_elixir_diagnostics_gate(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> bool {
+    for wf in workflows {
+        let facts = get_workflow_facts_gha_pub(wf)
+        if facts.tool_presence.get("hasElixirSignal") ?? false {
+            return true
+        }
+    }
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return false }
+    if scan.known_paths.contains("mix.exs") || scan.known_paths.contains(".tool-versions") {
+        return true
+    }
+    for pair in rde_cached_circleci_sources(scan) {
+        if rde_circleci_has_elixir_orb_source(pair.1) {
+            return true
+        }
+    }
+    false
+}

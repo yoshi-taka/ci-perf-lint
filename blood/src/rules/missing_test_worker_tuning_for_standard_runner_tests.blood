@@ -1,0 +1,43 @@
+namespace actions_performance_lint
+
+fn mtw_test_wf(run: str, runs_on: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: $runs_on\n    steps:\n      - run: $run\n",
+    )?
+}
+
+test "worker tuning flags untuned tests on standard hosted runners" {
+    let w = mtw_test_wf("jest", "ubuntu-latest")?
+    let findings = check_missing_test_worker_tuning_for_standard_runner(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-test-worker-tuning-for-standard-runner"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].score == 31
+    assert findings[0].message.contains("runs jest on a standard GitHub-hosted runner")
+    assert findings[0].suggestion.contains("--maxWorkers")
+}
+
+test "worker tuning accepts explicit flags, custom runners and tuned configs" {
+    assert check_missing_test_worker_tuning_for_standard_runner(
+        mtw_test_wf("jest --maxWorkers=2", "ubuntu-latest")?,
+        RuleContext.new(),
+    ).len() == 0
+    assert check_missing_test_worker_tuning_for_standard_runner(
+        mtw_test_wf("jest", "[self-hosted]")?,
+        RuleContext.new(),
+    ).len() == 0
+    let ctx = RuleContext.new()
+    ctx.frameworks.test_worker_tuning_configured.insert("jest".clone(), "jest.config.js".split("|"))
+    assert check_missing_test_worker_tuning_for_standard_runner(
+        mtw_test_wf("jest", "ubuntu-latest")?,
+        ctx,
+    ).len() == 0
+    let playwright = mtw_test_wf("playwright test", "ubuntu-latest")?
+    let pctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("playwright.config.ts".clone(), "export default { workers: 2 }".clone())
+    pctx.scan_context = .Some(scan)
+    assert check_missing_test_worker_tuning_for_standard_runner(playwright, pctx).len() == 0
+}

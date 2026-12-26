@@ -1,0 +1,59 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/moto-versions.ts.
+
+pub fn prefer_moto_5121_meta() -> RuleMeta {
+    RuleMeta.new("prefer-moto-5-1-21", .Warning, .Medium, "docs/rules/prefer-moto-5-1-21.md")
+}
+
+/// `^(\d+)\.(\d+)\.(\d+)$`
+fn parse_semver3(version: str) -> Option<(u64, u64, u64)> {
+    let parts = version.split(".")
+    if parts.len() != 3 {
+        return .None
+    }
+    let major = std.num.parse_u64(parts[0]) catch { _ => return .None }
+    let minor = std.num.parse_u64(parts[1]) catch { _ => return .None }
+    let patch = std.num.parse_u64(parts[2]) catch { _ => return .None }
+    // Reject signs or spaces that parse_u64 might accept.
+    for p in parts {
+        let i: u64 = 0
+        while i < p.len() {
+            let b = p.byte(i)
+            if b < 48 || b > 57 {
+                return .None
+            }
+            i += 1
+        }
+    }
+    .Some((major, minor, patch))
+}
+
+pub fn moto_version_is_below_5121(version: str) -> bool {
+    let .Some(v) = parse_semver3(version) else { return false }
+    let (major, minor, patch) = v
+    if major < 5 {
+        return true
+    }
+    if major == 5 {
+        if minor < 1 {
+            return true
+        }
+        if minor == 1 {
+            return patch < 21
+        }
+    }
+    false
+}
+
+pub fn prefer_moto_5121_why() -> str {
+    "Moto 5.1.21 includes a DynamoDB Query deepcopy optimization while preserving result isolation; the author's local benchmarks report 57.2 to 15.7 ms/query and 56.4 to 17.1 ms/query. Earlier releases also improved server startup/reset through lazy service loading (2.2.7), region loading (2.3.0), Lambda image reuse (4.1.8), and URL matching (4.1.13, with a related memory-leak fix in 4.2.3). These are cumulative, workload-specific improvements, not a claim that 5.1.21 speeds up every service or the whole CI suite."
+}
+
+pub fn prefer_moto_5121_suggestion() -> str {
+    "Upgrade Moto to 5.1.21 or a later compatible stable release and update the relevant lockfile or image pin. When crossing major versions, migrate individual mock decorators to mock_aws, remove MotoServer's service argument, and review IAM managed-policy loading and test-state isolation. Preserve test coverage and supported Python versions."
+}
+
+pub fn prefer_moto_5121_measurement_hint() -> str {
+    "Compare server startup, first request, reset time, peak memory, and complete AWS test-suite duration. For DynamoDB-heavy tests, also compare Query latency; verify returned-item isolation and AWS response assertions remain intact."
+}

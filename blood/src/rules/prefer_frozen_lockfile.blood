@@ -1,0 +1,451 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-frozen-lockfile.ts. The async scan-context
+// branches (.npmrc / package.json / .yarnrc.yml reads) are not ported; like the
+// TS rule without a scan, pnpm's npmrc check is skipped and Yarn assumes an
+// unknown version with no config file.
+
+pub fn prefer_frozen_lockfile_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "prefer-frozen-lockfile",
+        .Warning,
+        .High,
+        "docs/rules/prefer-frozen-lockfile.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn pfl_boolean_flag(words: Vec<str>, name: str) -> Option<bool> {
+    let value: Option<bool> = .None
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i]
+        if word == "--no-$name" || word == "--$name=false" {
+            value = .Some(false)
+        } else if word == "--$name=true" {
+            value = .Some(true)
+        } else if word == "--$name" {
+            let next = i + 1
+            let next_word = if next < words.len() { words[next] } else { "" }
+            value = .Some(next_word != "false")
+        }
+        i += 1
+    }
+    value
+}
+
+fn pfl_disabled(value: YamlValue) -> bool {
+    match value {
+        .Bool(b) => !b,
+        .Str(s) => s == "false" || s == "0",
+        _ => false
+    }
+}
+
+fn pfl_ci_enabled(env: Map<str, YamlValue>) -> bool {
+    match env.get("CI") ?? .Null {
+        .Bool(false) => false,
+        .Str(s) => !(s == "false" || s == "0" || s == ""),
+        _ => true
+    }
+}
+
+fn pfl_is_assignment(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let b = word.byte(0)
+    if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let c = word.byte(i)
+        if c == 61 {
+            return true
+        }
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn pfl_temp_dir_vars(text: str) -> Vec<str> {
+    let names = Vec.new()
+    for line in text.lines() {
+        let rest = line
+        let k: u64 = 0
+        while k < rest.len() && (rest.byte(k) == 32 || rest.byte(k) == 9) {
+            k += 1
+        }
+        if rest[k..].starts_with("export") {
+            let after = k + 6
+            if after < rest.len() && (rest.byte(after) == 32 || rest.byte(after) == 9) {
+                k = after
+                while k < rest.len() && (rest.byte(k) == 32 || rest.byte(k) == 9) {
+                    k += 1
+                }
+            }
+        }
+        let name_start = k
+        while k < rest.len() {
+            let b = rest.byte(k)
+            let ok = (b >= 48 && b <= 57)
+                || (b >= 65 && b <= 90)
+                || (b >= 97 && b <= 122)
+                || b == 95
+            if !ok {
+                break
+            }
+            k += 1
+        }
+        if k == name_start || k >= rest.len() || rest.byte(k) != 61 {
+            continue
+        }
+        let name = rest[name_start..k].clone()
+        if wa_has_word(rest[k..], "mktemp") {
+            names.push(name)
+        }
+    }
+    names
+}
+
+fn pfl_var_reference(text: str, name: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 36 {
+            let k = i + 1
+            let brace = k < text.len() && text.byte(k) == 123
+            let name_start = if brace { k + 1 } else { k }
+            if text[name_start..].starts_with(name) {
+                let after = name_start + name.len()
+                let after_brace = if brace && after < text.len() && text.byte(after) == 125 {
+                    after + 1
+                } else {
+                    after
+                }
+                let next_ok = after_brace >= text.len() || !wa_is_word_byte(text.byte(after_brace))
+                if next_ok {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn pfl_cd_enters_throwaway(destination: str, temp_dir_vars: Vec<str>) -> bool {
+    if wa_has_word(destination, "mktemp")
+        || destination.contains("runner.temp")
+        || wa_has_word(destination, "RUNNER_TEMP")
+        || wa_has_word(destination, "TMPDIR")
+    {
+        return true
+    }
+    for name in temp_dir_vars {
+        if pfl_var_reference(destination, name) {
+            return true
+        }
+    }
+    false
+}
+
+fn pfl_can_track_directory(text: str) -> bool {
+    if text.contains("||") || text.contains("(") || text.contains(")") {
+        return false
+    }
+    for words in shell_commands(text) {
+        let head = if words.len() > 0 { words[0] } else { "" }
+        if in_strs("if then else for while until case function".split(" "), head) {
+            return false
+        }
+    }
+    true
+}
+
+fn pfl_env_clone(env: Map<str, YamlValue>) -> Map<str, YamlValue> {
+    let out: Map<str, YamlValue> = Map.new()
+    env.for_each { key, value =>
+        let _ = out.insert(key.clone(), YamlValue.dupe(value))
+    }
+    out
+}
+
+fn pfl_npmrc_frozen(text: str) -> Option<bool> {
+    let result: Option<bool> = .None
+    for raw_line in text.split("\n") {
+        let trimmed = raw_line.trim().clone()
+        if trimmed.starts_with("frozen-lockfile") {
+            let rest = trimmed["frozen-lockfile".len()..].trim().clone()
+            if rest.starts_with("=") {
+                let value = rest[1..].trim().clone()
+                if value == "true" {
+                    result = .Some(true)
+                } else if value == "false" {
+                    result = .Some(false)
+                }
+            }
+        }
+    }
+    result
+}
+
+pub fn check_prefer_frozen_lockfile(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    check_prefer_frozen_lockfile_inner(workflow, .None)
+}
+
+pub fn check_prefer_frozen_lockfile_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    check_prefer_frozen_lockfile_inner(workflow, .Some(context.clone()))
+}
+
+fn check_prefer_frozen_lockfile_inner(
+    workflow: WorkflowDocument,
+    context: Option<RuleContext>,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for step in extract_semantic_steps(workflow) {
+        // Heredoc bodies are data, not separate executable command lines.
+        if has_shell_input_document(step.text) {
+            continue
+        }
+
+        let env: Map<str, YamlValue> = Map.new()
+        let cwd: Option<str> = match step.working_directory {
+            .Some(dir) => .Some(dir.clone()),
+            .None => .Some(".".clone())
+        }
+        let job_index: Option<u64> = .None
+        let j: u64 = 0
+        while j < workflow.jobs.len() {
+            if workflow.jobs[j].id == step.job_name {
+                job_index = .Some(j)
+            }
+            j += 1
+        }
+        match job_index {
+            .Some(ji) => {
+                let job = workflow.jobs[ji]
+                let step_index: Option<u64> = .None
+                let k: u64 = 0
+                while k < job.steps.len() {
+                    if job.steps[k].run_node == step.node {
+                        step_index = .Some(k)
+                    }
+                    k += 1
+                }
+                match step_index {
+                    .Some(si) => {
+                        env = workflow_step_env(workflow, job, job.steps[si])
+                        cwd = .Some(workflow_working_directory(workflow, job, job.steps[si]))
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+        match cwd {
+            .Some(dir) => {
+                if dir.contains("$${{") {
+                    continue
+                }
+            }
+            .None => {}
+        }
+
+        let temp_dir_vars = pfl_temp_dir_vars(step.text)
+        let entered_throwaway_dir = false
+        let can_track = pfl_can_track_directory(step.text)
+
+        for command in shell_command_segments(step.text) {
+            let words_option = static_shell_words(command)
+            if words_option is .None {
+                for words in shell_commands(command) {
+                    let head = if words.len() > 0 { words[0] } else { "" }
+                    if head == "cd" {
+                        cwd = .None
+                        if pfl_cd_enters_throwaway(command, temp_dir_vars) {
+                            entered_throwaway_dir = true
+                        }
+                    }
+                }
+                continue
+            }
+            let words = words_option ?? Vec.new()
+            if words.len() == 0 {
+                continue
+            }
+            if words[0] == "cd" {
+                let args = if words.len() > 1 && words[1] == "--" {
+                    words.slice(2, words.len())
+                } else {
+                    words.slice(1, words.len())
+                }
+                if args.len() == 1 {
+                    let destination = args[0]
+                    let tracked = can_track && cwd is .Some(_) && !destination.starts_with("-")
+                    if tracked {
+                        let current = cwd ?? "."
+                        cwd = .Some(tu_resolve_from(current, destination))
+                    } else {
+                        cwd = .None
+                    }
+                    match cwd {
+                        .Some(value) => {
+                            if value == ".." || value.starts_with("../") {
+                                cwd = .None
+                            }
+                        }
+                        .None => {}
+                    }
+                    if destination.starts_with("/") {
+                        cwd = .None
+                    }
+                    if pfl_cd_enters_throwaway(destination, temp_dir_vars) {
+                        entered_throwaway_dir = true
+                    }
+                } else {
+                    cwd = .None
+                }
+                continue
+            }
+            if words[0] == "pushd" || words[0] == "popd" || words[0] == "source" || words[0] == "." {
+                cwd = .None
+                continue
+            }
+
+            let command_env = pfl_env_clone(env)
+            let wi: u64 = 0
+            while wi < words.len() && pfl_is_assignment(words[wi]) {
+                let assignment = words[wi]
+                let equal = assignment.find("=") ?? assignment.len()
+                let _ = command_env.insert(
+                    assignment[..equal].clone(),
+                    .Str(assignment[equal + 1..].clone()),
+                )
+                wi += 1
+            }
+            let manager = if wi < words.len() { words[wi] } else { "" }
+            let second = if wi + 1 < words.len() { words[wi + 1] } else { "" }
+            if !in_strs("pnpm yarn bun".split(" "), manager)
+                || !in_strs("install i".split(" "), second)
+            {
+                continue
+            }
+            let frozen = pfl_boolean_flag(words, "frozen-lockfile")
+            let immutable: Option<bool> = if manager == "yarn" {
+                pfl_boolean_flag(words, "immutable")
+            } else {
+                .None
+            }
+            if frozen == .Some(true) || immutable == .Some(true) {
+                continue
+            }
+            if entered_throwaway_dir {
+                continue
+            }
+            let ci_enabled = pfl_ci_enabled(command_env)
+            let pnpm_suppressed = false
+            if manager == "pnpm" && frozen is .None && ci_enabled
+                && !pfl_disabled(command_env.get("npm_config_frozen_lockfile") ?? .Null)
+            {
+                match context.clone() {
+                    .Some(ctx) => {
+                        match ctx.scan_context.clone() {
+                            .Some(scan) => {
+                                match cwd {
+                                    .Some(dir) => {
+                                        let in_cwd = dir == "." || dir.len() == 0
+                                        let npmrc_path = if in_cwd { ".npmrc".clone() } else { "${dir}/.npmrc".clone() };
+                                        let npmrc_text: Option<str> = if scan.cached_has(npmrc_path.clone())
+                                            || scan.cached_text(npmrc_path.clone()).is_some()
+                                        {
+                                            scan.cached_text(npmrc_path.clone())
+                                        } else {
+                                            .None
+                                        };
+                                        let root_text: Option<str> = if in_cwd {
+                                            .None
+                                        } else if scan.cached_has(".npmrc".clone())
+                                            || scan.cached_text(".npmrc".clone()).is_some()
+                                        {
+                                            scan.cached_text(".npmrc".clone())
+                                        } else {
+                                            .None
+                                        };
+                                        let configured: Option<bool> = match npmrc_text {
+                                            .Some(t) => pfl_npmrc_frozen(t),
+                                            .None => match root_text {
+                                                .Some(t) => pfl_npmrc_frozen(t),
+                                                .None => .None
+                                            }
+                                        };
+                                        let lock_path = if in_cwd { "pnpm-lock.yaml".clone() } else { "${dir}/pnpm-lock.yaml".clone() };
+                                        let lock_in_cwd = scan.cached_has(lock_path.clone())
+                                            || scan.cached_text(lock_path.clone()).is_some();
+                                        let root_workspace = scan.cached_has("pnpm-workspace.yaml".clone())
+                                            || scan.cached_text("pnpm-workspace.yaml".clone()).is_some();
+                                        let root_lock = scan.cached_has("pnpm-lock.yaml".clone())
+                                            || scan.cached_text("pnpm-lock.yaml".clone()).is_some();
+                                        let has_lock = lock_in_cwd || (root_workspace && root_lock);
+                                        if configured != .Some(false) && has_lock {
+                                            pnpm_suppressed = true
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            if pnpm_suppressed {
+                continue
+            }
+
+            if manager == "yarn" && frozen is .None && immutable is .None {
+                let major: Option<str> = .None
+                let yarnrc_present = false
+                let immutable_disabled = pfl_disabled(
+                    command_env.get("YARN_ENABLE_IMMUTABLE_INSTALLS") ?? .Null,
+                ) || yarnrc_present
+                // With a scan, a modern Yarn or a .yarnrc.yml would suppress
+                // here; without one, only an unknown major remains.
+                if major is .None && !immutable_disabled {
+                    continue
+                }
+            }
+
+            let suggestion = if manager == "pnpm" {
+                "Commit a current lockfile and use pnpm install --frozen-lockfile."
+            } else if manager == "yarn" {
+                "Commit a current lockfile and use yarn install --immutable (modern) or --frozen-lockfile (classic)."
+            } else {
+                "Commit a current lockfile and use bun ci or bun install --frozen-lockfile."
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${step.job_name}\" uses $manager without an effective frozen lockfile setting.",
+                "This $manager install does not show an enabled frozen lockfile flag or applicable CI default, so dependency resolution may change the committed lockfile.",
+                suggestion,
+                "Compare install step duration before and after enabling frozen lockfile behavior.",
+                "Review ${workflow.relative_path} job \"${step.job_name}\" and enable frozen lockfile behavior for $manager while preserving intentional dependency-update workflows.",
+                55,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                prefer_frozen_lockfile_meta(),
+                step.node,
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}

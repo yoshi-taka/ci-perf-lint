@@ -1,0 +1,227 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/runs-on-forms.ts.
+
+pub struct RunsOnForm {
+    pub labels: Vec<str>
+    pub group: Option<str>
+}
+
+/// Find `${{ matrix.<key> }}` (case-insensitive) and return its span and key.
+fn ron_matrix_ref(label: str) -> Option<(u64, u64, str)> {
+    let from: u64 = 0
+    while from < label.len() {
+        let start = find_ci(label, "$${{", from) ?? label.len()
+        if start >= label.len() {
+            return .None
+        }
+        let mut_k = start + 3
+        while mut_k < label.len() && wa_is_space(label.byte(mut_k)) {
+            mut_k += 1
+        }
+        if !starts_with_ci(label[mut_k..], "matrix.") {
+            from = start + 1
+            continue
+        }
+        mut_k += 7
+        while mut_k < label.len() && wa_is_space(label.byte(mut_k)) {
+            mut_k += 1
+        }
+        let key_start = mut_k
+        if key_start >= label.len() {
+            from = start + 1
+            continue
+        }
+        let b = label.byte(key_start)
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+            from = start + 1
+            continue
+        }
+        mut_k += 1
+        while mut_k < label.len() {
+            let c = label.byte(mut_k)
+            let ok = (c >= 65 && c <= 90)
+                || (c >= 97 && c <= 122)
+                || (c >= 48 && c <= 57)
+                || c == 95
+                || c == 45
+            if !ok {
+                break
+            }
+            mut_k += 1
+        }
+        let key = label[key_start..mut_k].clone()
+        while mut_k < label.len() && wa_is_space(label.byte(mut_k)) {
+            mut_k += 1
+        }
+        if mut_k + 1 < label.len() && label.byte(mut_k) == 125 && label.byte(mut_k + 1) == 125 {
+            return .Some((start, mut_k + 2, key))
+        }
+        from = start + 1
+    }
+    .None
+}
+
+fn ron_scalar_text(value: YamlValue) -> Option<str> {
+    match value {
+        .Str(s) => .Some(ascii_lower(s)),
+        .Int(n) => .Some("$n"),
+        .Bool(b) => .Some(if b { "true".clone() } else { "false".clone() }),
+        .Float(f) => .Some("$f"),
+        _ => .None
+    }
+}
+
+fn ron_matrix_values(workflow: WorkflowDocument, job: WorkflowJob, key: str) -> Vec<str> {
+    let matrix: Option<YamlValue> = match job.raw(workflow).get("strategy") {
+        .Some(strategy) => strategy.get("matrix"),
+        .None => .None
+    };
+    let combos = match expand_matrix_combinations(matrix) {
+        .Some(c) => c,
+        .None => return Vec.new()
+    };
+    let lower_key = ascii_lower(key)
+    let values: Vec<str> = Vec.new()
+    for combo in combos {
+        combo.for_each { candidate, value =>
+            if ascii_lower(candidate) == lower_key {
+                match ron_scalar_text(value) {
+                    .Some(text) => values.push(text),
+                    .None => {}
+                }
+            }
+        }
+    }
+    let unique: Vec<str> = Vec.new()
+    for value in values {
+        if !unique.contains(value) {
+            unique.push(value.clone())
+        }
+    }
+    unique
+}
+
+fn ron_expand_matrix_label(workflow: WorkflowDocument, job: WorkflowJob, label: str) -> Vec<str> {
+    let out = Vec.new()
+    match ron_matrix_ref(label) {
+        .Some((start, end, key)) => {
+            let values = ron_matrix_values(workflow, job, key)
+            if values.len() == 0 {
+                out.push(label.clone())
+                return out
+            }
+            let prefix = label[..start].clone()
+            let suffix = label[end..].clone()
+            for value in values {
+                let replaced = "$prefix$value$suffix"
+                for expanded in ron_expand_matrix_label(workflow, job, replaced) {
+                    out.push(expanded.clone())
+                }
+            }
+        }
+        .None => out.push(label.clone())
+    }
+    out
+}
+
+fn ron_expand_form(workflow: WorkflowDocument, job: WorkflowJob, form: RunsOnForm) -> Vec<RunsOnForm> {
+    let variants: Vec<Vec<str>> = Vec.new()
+    variants.push(Vec.new())
+    for label in form.labels {
+        let expanded = ron_expand_matrix_label(workflow, job, label)
+        let next: Vec<Vec<str>> = Vec.new()
+        for prefix in variants {
+            for value in expanded {
+                let item = Vec.new()
+                for part in prefix {
+                    item.push(part.clone())
+                }
+                item.push(value.clone())
+                next.push(item)
+            }
+        }
+        variants = next
+    }
+    let forms = Vec.new()
+    for labels in variants {
+        forms.push(RunsOnForm { labels: labels.clone(), group: form.group.clone() })
+    }
+    forms
+}
+
+fn ron_string_entries(value: Option<YamlValue>) -> Vec<str> {
+    let out = Vec.new()
+    match value {
+        .Some(.Str(s)) => out.push(s.clone()),
+        .Some(.Seq(items)) => {
+            for item in items {
+                if item is .Str(s) {
+                    out.push(s.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Static `runs-on` forms: a string, a label array, or a GitHub runner-group
+/// object with `group` and/or `labels`. Matrix expressions are expanded when
+/// the matrix values are statically known.
+pub fn runs_on_forms(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<RunsOnForm> {
+    match job.raw(workflow).get("runs-on") {
+        .Some(.Str(_)) => {
+            let labels = ron_string_entries(.Some(YamlValue.dupe(job.raw(workflow).get("runs-on") ?? .Null)))
+            ron_expand_form(workflow, job, RunsOnForm { labels, group: .None })
+        }
+        .Some(.Seq(_)) => {
+            let labels = ron_string_entries(.Some(YamlValue.dupe(job.raw(workflow).get("runs-on") ?? .Null)))
+            ron_expand_form(workflow, job, RunsOnForm { labels, group: .None })
+        }
+        .Some(.Map(pairs)) => {
+            let labels = Vec.new()
+            let group: Option<str> = .None
+            for pair in pairs {
+                if pair.key == "labels" {
+                    for label in ron_string_entries(.Some(YamlValue.dupe(pair.value))) {
+                        labels.push(label.clone())
+                    }
+                }
+                if pair.key == "group" {
+                    match pair.value {
+                        .Str(s) => group = .Some(s.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            if labels.len() == 0 {
+                match group.clone() {
+                    .Some(g) => {
+                        let forms = Vec.new()
+                        forms.push(RunsOnForm { labels: Vec.new(), group: .Some(g) })
+                        return forms
+                    }
+                    .None => return Vec.new()
+                }
+            }
+            ron_expand_form(workflow, job, RunsOnForm { labels, group })
+        }
+        _ => Vec.new()
+    }
+}
+
+/// Static `runs-on` label variants for string and array forms. Runner-group
+/// objects are handled separately by `runs_on_forms`.
+pub fn runs_on_label_variants(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<Vec<str>> {
+    let labels = ron_string_entries(job.raw(workflow).get("runs-on"))
+    if labels.len() == 0 {
+        return Vec.new()
+    }
+    let form = ron_expand_form(workflow, job, RunsOnForm { labels, group: .None })
+    let out = Vec.new()
+    for entry in form {
+        out.push(entry.labels.clone())
+    }
+    out
+}

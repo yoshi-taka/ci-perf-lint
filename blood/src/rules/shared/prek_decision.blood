@@ -1,0 +1,17 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/prek-decision.ts.
+
+pub struct PrekDecisionInput {
+    pub uses_pre_commit_action: bool
+    pub runs_pre_commit: bool
+    pub uses_prek_action: bool
+    pub runs_prek: bool
+}
+
+/// Pure per-job decision for prefer-prek-over-pre-commit.
+pub fn should_prefer_prek(input: PrekDecisionInput) -> bool {
+    let uses_pre_commit = input.uses_pre_commit_action || input.runs_pre_commit
+    let uses_prek = input.uses_prek_action || input.runs_prek
+    uses_pre_commit && !uses_prek
+}

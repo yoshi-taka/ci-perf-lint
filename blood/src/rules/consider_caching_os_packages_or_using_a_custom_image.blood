@@ -1,0 +1,290 @@
+namespace actions_performance_lint
+
+// Port of src/rules/consider-caching-os-packages-or-using-a-custom-image.ts
+// (GitHub Actions path; Buildkite/CircleCI branches wait for those document
+// models).
+
+pub fn consider_caching_os_packages_or_using_a_custom_image_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "consider-caching-os-packages-or-using-a-custom-image",
+        .Suggestion,
+        .Medium,
+        "docs/rules/consider-caching-os-packages-or-using-a-custom-image.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn oco_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn oco_boundary_at(text: str, pos: u64) -> bool {
+    let left = pos > 0 && oco_is_word_byte(text.byte(pos - 1))
+    let right = pos < text.len() && oco_is_word_byte(text.byte(pos))
+    left != right
+}
+
+fn oco_has_bounded_ci(text: str, needle: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, needle, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        if oco_boundary_at(text, idx) && oco_boundary_at(text, idx + needle.len()) {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn oco_has_word_char(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        if oco_is_word_byte(text.byte(i)) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn oco_has_word_prefix_rest(text: str, prefix: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, prefix, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        if oco_boundary_at(text, idx) {
+            let rest_start = idx + prefix.len()
+            if rest_start < text.len() && oco_has_word_char(text[rest_start..]) {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+/// `\b(build-essential|clang(?:-\d+)?|llvm(?:-\d+)?|webkit2gtk|...|cargo)\b`
+pub fn oco_heavy_package(name: str) -> bool {
+    for token in "build-essential clang llvm webkit2gtk protobuf-compiler ninja-build musl-tools gcc g++ libssl-dev libxml2-dev libxslt-dev rustc cargo"
+        .split(" ")
+    {
+        if oco_has_bounded_ci(name, token) {
+            return true
+        }
+    }
+    oco_has_word_prefix_rest(name, "libgtk-")
+        || oco_has_word_prefix_rest(name, "libayatana-")
+}
+
+fn oco_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn oco_split_ws(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < text.len() {
+        while i < text.len() && oco_is_ws(text.byte(i)) {
+            i += 1
+        }
+        if i >= text.len() {
+            break
+        }
+        let start = i
+        while i < text.len() && !oco_is_ws(text.byte(i)) {
+            i += 1
+        }
+        out.push(text[start..i].clone())
+    }
+    out
+}
+
+/// Port of the legacy regex estimate:
+/// `\b(?:apt|apt-get)\s+install\b(?:\s+-[\w-]+(?:[= ][^\s]+)?)*\s+(.+)/i`
+fn oco_legacy_package_estimate(command: str) -> u64 {
+    let tokens = oco_split_ws(command)
+    if tokens.len() < 2 {
+        return 0
+    }
+    let tool = ascii_lower(tokens[0])
+    if tool != "apt" && tool != "apt-get" {
+        return 0
+    }
+    if ascii_lower(tokens[1]) != "install" {
+        return 0
+    }
+    if tokens.len() == 2 {
+        return 0
+    }
+
+    let mut_i: u64 = 2
+    while mut_i < tokens.len() {
+        let token = tokens[mut_i]
+        if !token.starts_with("-") || token.len() < 2 {
+            break
+        }
+        let k: u64 = 1
+        while k < token.len() {
+            let b = token.byte(k)
+            if oco_is_word_byte(b) || b == 45 {
+                k += 1
+            } else {
+                break
+            }
+        }
+        if k == 1 {
+            break
+        }
+        if k < token.len() {
+            if token.byte(k) == 61 && k + 1 < token.len() {
+                mut_i += 1
+                continue
+            }
+            break
+        }
+        if mut_i + 1 < tokens.len() {
+            mut_i += 2
+        } else {
+            mut_i += 1
+        }
+    }
+
+    let start = if mut_i >= tokens.len() {
+        tokens.len() - 1
+    } else {
+        mut_i
+    }
+    let count: u64 = 0
+    let j = start
+    while j < tokens.len() {
+        let token = tokens[j]
+        if !token.starts_with("-") && !token.contains("=") {
+            count += 1
+        }
+        j += 1
+    }
+    count
+}
+
+fn oco_has_visible_os_package_cache(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        let uses = match step.uses {
+            .Some(u) => ascii_lower(u),
+            .None => "".clone()
+        }
+        if uses.starts_with("awalsh128/cache-apt-pkgs-action@") {
+            return true
+        }
+        if !uses.starts_with("actions/cache@")
+            && !uses.starts_with("actions/cache/restore@")
+            && !uses.starts_with("actions/cache/save@")
+        {
+            continue
+        }
+        let path_value: Option<YamlValue> = match step.with_value(workflow) {
+            .Some(v) => v.get("path"),
+            .None => .None
+        }
+        let path_text: str = match path_value {
+            .Some(.Str(s)) => s.clone(),
+            .Some(.Seq(items)) => {
+                let parts: Vec<str> = Vec.new()
+                for item in items {
+                    match item {
+                        .Str(s) => parts.push(s.clone()),
+                        _ => {}
+                    }
+                }
+                join_strs(parts, "\n")
+            }
+            _ => "".clone()
+        }
+        if contains_ci(path_text, "/var/cache/apt/archives")
+            || contains_ci(path_text, "/var/lib/apt/lists")
+        {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_consider_caching_os_packages_or_using_a_custom_image(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        let install_commands: Vec<AptInstallCommand> = Vec.new()
+        for step in job.steps {
+            let step_commands = collect_apt_install_commands(step.run ?? "")
+            for cmd in step_commands {
+                install_commands.push(opc_copy_apt_command(cmd))
+            }
+        }
+        if install_commands.len() == 0 {
+            continue
+        }
+
+        if !job_allows_actions_cache_restore(workflow, job)
+            || job_runs_on_avrea_runner(workflow, job)
+            || !job_runs_on_hosted_ubuntu(workflow.doc, job)
+            || job_uses_container(workflow.doc, job)
+            || oco_has_visible_os_package_cache(workflow, job)
+        {
+            continue
+        }
+
+        let packages: Vec<str> = Vec.new()
+        let package_count: u64 = 0
+        for command in install_commands {
+            for pkg in command.packages {
+                packages.push(pkg.clone())
+            }
+            let estimate = oco_legacy_package_estimate(command.command)
+            let actual: u64 = command.packages.len()
+            package_count += if actual < estimate { actual } else { estimate }
+        }
+        let heavy_package_set = false
+        for pkg in packages {
+            if oco_heavy_package(pkg) {
+                heavy_package_set = true
+            }
+        }
+        let heavy_job = job_fact_is_heavy_job(workflow, job)
+        let is_warning = heavy_package_set && heavy_job && package_count >= 2
+        let severity: Severity = if is_warning { .Warning } else { .Suggestion }
+        let why = if is_warning {
+            "This job appears to install a heavier OS package set during execution, which can become a repeat CI bottleneck when the same environment is rebuilt every run."
+        } else {
+            "Runtime OS package installs can add avoidable setup time on repeated CI paths, especially when the same package set is rebuilt often."
+        }
+        let score: u64 = if is_warning { 44 } else { 27 }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" installs OS packages at runtime without visible package caching or a prebuilt image strategy.",
+            why,
+            "If this install path is slow enough to matter, consider caching OS package artifacts or moving the package set into a custom or prebuilt image, and keep the change only if total job time improves.",
+            "Compare package-install wall-clock time, cache restore/save time if added, and total job duration before and after introducing OS package caching or a custom image.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and measure whether repeated OS package installs are a meaningful cost. If they are, test package-archive caching or a custom image and keep the change only when total CI time improves.",
+            score,
+        )
+        details.severity = .Some(severity)
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            consider_caching_os_packages_or_using_a_custom_image_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

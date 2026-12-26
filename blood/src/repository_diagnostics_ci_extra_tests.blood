@@ -1,0 +1,47 @@
+namespace actions_performance_lint
+
+test "package.json node run repository diagnostic reports script delegation" {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
+    let scan = RepositoryScanContext.new(".")
+    let text = "{\n  \"scripts\": {\n    \"lint\": \"eslint .\",\n    \"check\": \"npm run lint\"\n  }\n}"
+    let _ = scan.text_cache.insert("package.json".clone(), text.clone())
+    let _ = scan.known_paths.insert("package.json".clone())
+    ctx.scan_context = .Some(scan)
+    let findings = collect_package_json_node_run_repository(ctx.clone(), Vec.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-node-run-over-npm-run"
+    assert findings[0].scope == .Some(.Repository)
+    assert findings[0].location.path == "package.json"
+    assert findings[0].location.line == 4
+    assert findings[0].location.column == 5
+    assert findings[0].message == "package.json script \"check\" invokes package script \"lint\" through npm run."
+    assert findings[0].ai_handoff.contains("`node --run lint`")
+
+    let old_ctx = RuleContext.new()
+    old_ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
+    let old_scan = RepositoryScanContext.new(".")
+    let old_text = "{\"engines\":{\"node\":\">=20\"},\"scripts\":{\"check\":\"npm run lint\",\"lint\":\"eslint .\"}}"
+    let _ = old_scan.text_cache.insert("package.json".clone(), old_text.clone())
+    let _ = old_scan.known_paths.insert("package.json".clone())
+    old_ctx.scan_context = .Some(old_scan)
+    assert collect_package_json_node_run_repository(old_ctx, Vec.new()).len() == 0
+}
+
+test "CircleCI consider-faster-python-type-checker cross-CI diagnostic" {
+    let source = "version: 2.1\njobs:\n  lint:\n    docker: [{image: cimg/python:3.12}]\n    steps:\n      - checkout\n      - run: mypy .\nworkflows:\n  ci:\n    jobs: [lint]\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
+    ctx.scan_context = .Some(RepositoryScanContext.new("."))
+    let findings = collect_consider_faster_python_type_checker_circleci(docs, ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "consider-faster-python-type-checker"
+    assert findings[0].scope == .Some(.Repository)
+    assert findings[0].location.path == ".circleci/config.yml"
+    assert findings[0].location.line == 7
+    assert findings[0].location.column == 14
+    assert findings[0].score == 35
+}

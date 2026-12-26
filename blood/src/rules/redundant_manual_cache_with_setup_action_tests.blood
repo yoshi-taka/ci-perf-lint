@@ -1,0 +1,77 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of redundant-manual-cache-with-setup-action in the TS suite.
+
+fn rmcs_workflow(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n$steps",
+    )?
+}
+
+fn rmcs_checkout() -> str {
+    "      - uses: actions/checkout@v4\n".clone()
+}
+
+fn rmcs_setup() -> str {
+    "      - uses: actions/setup-go@v5\n        with:\n          go-version: '1.22'\n".clone()
+}
+
+fn rmcs_manual() -> str {
+    "      - uses: actions/cache@v4\n        with:\n          path: ~/go/pkg/mod\n          key: go\n".clone()
+}
+
+test "redundant-manual-cache flags overlapping go manual cache" {
+    let w = rmcs_workflow("${rmcs_checkout()}${rmcs_setup()}${rmcs_manual()}")?
+    let findings = check_redundant_manual_cache_with_setup_action(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "redundant-manual-cache-with-setup-action"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 61
+    assert findings[0].message.contains("after checkout")
+    assert findings[0].message.contains("go")
+}
+
+test "redundant-manual-cache allows setup before checkout and non-overlap" {
+    let before = rmcs_workflow("${rmcs_setup()}${rmcs_checkout()}${rmcs_manual()}")?
+    assert check_redundant_manual_cache_with_setup_action(before).len() == 0
+
+    let no_cache = rmcs_workflow(
+        "${rmcs_checkout()}      - uses: actions/setup-go@v5\n        with:\n          cache: false\n${rmcs_manual()}",
+    )?
+    assert check_redundant_manual_cache_with_setup_action(no_cache).len() == 0
+
+    let conditional = rmcs_workflow(
+        "${rmcs_checkout()}      - uses: actions/setup-go@v5\n        if: inputs.setup\n        with:\n          go-version: '1.22'\n${rmcs_manual()}",
+    )?
+    assert check_redundant_manual_cache_with_setup_action(conditional).len() == 0
+
+    let mutation = rmcs_workflow("${rmcs_checkout()}      - run: rm go.sum\n${rmcs_setup()}${rmcs_manual()}")?
+    assert check_redundant_manual_cache_with_setup_action(mutation).len() == 0
+}
+
+test "redundant-manual-cache honors nested dependency path and ruby working directory" {
+    let nested = rmcs_workflow(
+        "      - uses: actions/checkout@v4\n        with:\n          path: source\n      - uses: actions/setup-go@v5\n        with:\n          cache-dependency-path: source/go.sum\n${rmcs_manual()}",
+    )?
+    assert check_redundant_manual_cache_with_setup_action(nested).len() == 1
+
+    let mismatch = rmcs_workflow(
+        "      - uses: actions/checkout@v4\n        with:\n          path: source\n      - uses: actions/setup-go@v5\n        with:\n          cache-dependency-path: other/go.sum\n${rmcs_manual()}",
+    )?
+    assert check_redundant_manual_cache_with_setup_action(mismatch).len() == 0
+
+    let ruby = rmcs_workflow(
+        "      - uses: actions/checkout@v4\n        with:\n          path: app\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: true\n          working-directory: app\n      - uses: actions/cache@v4\n        with:\n          path: vendor/bundle\n          key: bundler\n",
+    )?
+    assert check_redundant_manual_cache_with_setup_action(ruby).len() == 1
+}
+
+test "redundant-manual-cache handles manual save gating" {
+    let w = rmcs_workflow(
+        "${rmcs_checkout()}${rmcs_setup()}      - uses: actions/cache/save@v4\n        with:\n          path: ~/go/pkg/mod\n          key: go\n",
+    )?
+    assert check_redundant_manual_cache_with_setup_action(w).len() == 1
+}

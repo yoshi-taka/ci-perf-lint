@@ -1,0 +1,436 @@
+namespace actions_performance_lint
+
+// Port of src/rules/reusable-workflow-redundant-matrix.ts.
+
+pub fn reusable_workflow_redundant_matrix_meta() -> RuleMeta {
+    RuleMeta.new(
+        "reusable-workflow-redundant-matrix",
+        .Warning,
+        .Medium,
+        "docs/rules/reusable-workflow-redundant-matrix.md",
+    )
+}
+
+struct RwrmAxis {
+    name: str
+    values: Vec<str>
+}
+
+fn rwrm_yaml_get(value: YamlValue, key: str) -> Option<YamlValue> {
+    match value {
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn rwrm_scalar_key(value: YamlValue) -> Option<str> {
+    match value {
+        .Str(s) => .Some("s${s.len()}:$s"),
+        .Int(v) => .Some("i$v"),
+        .Float(v) => .Some("f$v"),
+        .Bool(b) => .Some(if b { "b:true".clone() } else { "b:false".clone() }),
+        _ => .None
+    }
+}
+
+fn rwrm_parse_entries(value: YamlValue) -> Option<Vec<Map<str, str>>> {
+    let items = match value {
+        .Seq(items) => items,
+        _ => return .None
+    }
+    let entries: Vec<Map<str, str>> = Vec.new()
+    for item in items {
+        match item {
+            .Map(pairs) => {
+                let map: Map<str, str> = Map.new()
+                for pair in pairs {
+                    let key = rwrm_scalar_key(YamlValue.dupe(pair.value)) ?? return .None
+                    let _ = map.insert(pair.key.clone(), key)
+                }
+                entries.push(map)
+            }
+            _ => return .None
+        }
+    }
+    .Some(entries)
+}
+
+fn rwrm_entry_matches(entry: Map<str, str>, combination: Map<str, str>) -> bool {
+    let matches = true
+    entry.for_each { key, value =>
+        if matches {
+            if !combination.contains(key.clone()) {
+                matches = false
+            } else if (combination.get(key.clone()) ?? "") != value {
+                matches = false
+            }
+        }
+    }
+    matches
+}
+
+fn rwrm_merges(entry: Map<str, str>, target: Map<str, str>) -> bool {
+    let merges = true
+    entry.for_each { key, value =>
+        if merges && target.contains(key.clone()) {
+            if (target.get(key.clone()) ?? "") != value {
+                merges = false
+            }
+        }
+    }
+    merges
+}
+
+fn rwrm_copy_map(source: Map<str, str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    source.for_each { key, value =>
+        let _ = out.insert(key.clone(), value.clone())
+    }
+    out
+}
+
+fn rwrm_literal_leg_count(matrix: Option<YamlValue>) -> Option<u64> {
+    let pairs = match matrix {
+        .Some(.Map(pairs)) => pairs,
+        _ => return .None
+    }
+
+    let axes: Vec<RwrmAxis> = Vec.new()
+    let include_entries: Option<Vec<Map<str, str>>> = .None
+    let exclude_entries: Option<Vec<Map<str, str>>> = .None
+
+    for pair in pairs {
+        if pair.key == "include" {
+            match rwrm_parse_entries(YamlValue.dupe(pair.value)) {
+                .Some(entries) => include_entries = .Some(entries),
+                .None => return .None
+            }
+            continue
+        }
+        if pair.key == "exclude" {
+            match rwrm_parse_entries(YamlValue.dupe(pair.value)) {
+                .Some(entries) => exclude_entries = .Some(entries),
+                .None => return .None
+            }
+            continue
+        }
+        let items = match pair.value {
+            .Seq(items) => items,
+            _ => return .None
+        }
+        let values: Vec<str> = Vec.new()
+        for item in items {
+            match rwrm_scalar_key(YamlValue.dupe(item)) {
+                .Some(key) => values.push(key),
+                .None => return .None
+            }
+        }
+        axes.push(RwrmAxis {
+            name: pair.key.clone(),
+            values,
+        })
+    }
+
+    let combinations: Vec<Map<str, str>> = Vec.new()
+    if axes.len() > 0 {
+        combinations.push(Map.new())
+    }
+    for axis in axes {
+        if combinations.len() * axis.values.len() > 4096 {
+            return .None
+        }
+        let next: Vec<Map<str, str>> = Vec.new()
+        for combo in combinations {
+            for value in axis.values {
+                let merged = rwrm_copy_map(combo)
+                let _ = merged.insert(axis.name.clone(), value.clone())
+                next.push(merged)
+            }
+        }
+        combinations = next
+    }
+
+    match exclude_entries {
+        .Some(entries) => {
+            for entry in entries {
+                let filtered: Vec<Map<str, str>> = Vec.new()
+                for combo in combinations {
+                    if !rwrm_entry_matches(entry, combo) {
+                        filtered.push(combo.clone())
+                    }
+                }
+                combinations = filtered
+            }
+        }
+        .None => {}
+    }
+
+    let merged_entries: Vec<Map<str, str>> = Vec.new()
+    match include_entries {
+        .Some(entries) => {
+            for entry in entries {
+                let matched = false
+                for combo in combinations {
+                    if rwrm_merges(entry, combo) {
+                        matched = true
+                    }
+                }
+                if !matched {
+                    for prior in merged_entries {
+                        if rwrm_merges(entry, prior) {
+                            matched = true
+                        }
+                    }
+                }
+                if !matched {
+                    merged_entries.push(rwrm_copy_map(entry))
+                }
+            }
+        }
+        .None => {}
+    }
+
+    .Some(combinations.len() + merged_entries.len())
+}
+
+fn rwrm_repetition_axis(name: str) -> bool {
+    let lower = ascii_lower(name)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= lower.len() {
+        let at_end = i == lower.len()
+        let sep = !at_end && (lower.byte(i) == 45 || lower.byte(i) == 95)
+        if at_end || sep {
+            let token = lower[start..i]
+            if token == "run"
+                || token == "repeat"
+                || token == "iteration"
+                || token == "attempt"
+                || token == "retry"
+                || token == "sample"
+            {
+                return true
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    false
+}
+
+fn rwrm_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rwrm_has_matrix_word(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, "matrix", from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !rwrm_is_word_byte(text.byte(idx - 1))
+        let end = idx + 6
+        let after_ok = end >= text.len() || !rwrm_is_word_byte(text.byte(end))
+        if before_ok && after_ok && text[idx..end] == "matrix" {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn rwrm_references_matrix(value: YamlValue, allow_bare: bool) -> bool {
+    match value {
+        .Str(s) => {
+            rwrm_has_matrix_word(s) && (allow_bare || s.contains("$${{"))
+        }
+        .Seq(items) => {
+            for item in items {
+                if rwrm_references_matrix(YamlValue.dupe(item), allow_bare) {
+                    return true
+                }
+            }
+            false
+        }
+        .Map(pairs) => {
+            for pair in pairs {
+                if rwrm_references_matrix(YamlValue.dupe(pair.value), allow_bare) {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn rwrm_job_matrix(workflow: WorkflowDocument, job: WorkflowJob) -> Option<YamlValue> {
+    let raw = job.raw(workflow)
+    let strategy = match rwrm_yaml_get(raw, "strategy") {
+        .Some(value) => value,
+        .None => return .None
+    }
+    match strategy {
+        .Map(_) => rwrm_yaml_get(strategy, "matrix"),
+        _ => .None
+    }
+}
+
+fn rwrm_axis_names(matrix: Option<YamlValue>) -> Vec<str> {
+    let names: Vec<str> = Vec.new()
+    match matrix {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key != "include" && pair.key != "exclude" {
+                    names.push(pair.key.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    names
+}
+
+pub fn check_reusable_workflow_redundant_matrix(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let .Some(graph) = context.reusable_workflow_graph else {
+        return Vec.new()
+    }
+    let findings: Vec<Diagnostic> = Vec.new()
+    let emitted: Set<str> = Set.new()
+    let workflow_path = reusable_normalize_workflow_path(workflow.relative_path)
+
+    for edge in graph.calls {
+        if edge.status != .Resolved || edge.resolved_document_index is .None {
+            continue
+        }
+        if edge.caller_path != workflow_path {
+            continue
+        }
+        if emitted.contains(edge.caller_job_id.clone()) {
+            continue
+        }
+        let job_index: Option<u64> = .None
+        let ji: u64 = 0
+        while ji < workflow.jobs.len() {
+            let candidate = workflow.jobs[ji]
+            if candidate.id == edge.caller_job_id {
+                job_index = .Some(ji)
+                break
+            }
+            ji += 1
+        }
+        let .Some(job_index) = job_index else { continue }
+        let job = workflow.jobs[job_index]
+        if !job.uses_reusable_workflow {
+            continue
+        }
+
+        let matrix_record = rwrm_job_matrix(workflow, job)
+        let literal_legs = rwrm_literal_leg_count(matrix_record)
+        let matrix_kind: u64 = match matrix_record {
+            .Some(.Str(_)) => 1,
+            .Some(.Map(_)) => 2,
+            .Some(_) => 3,
+            .None => 0
+        }
+        let multi_leg = if matrix_kind == 1 {
+            true
+        } else if literal_legs is .Some(_) {
+            let legs = match literal_legs {
+                .Some(v) => v,
+                .None => 0
+            }
+            legs > 1
+        } else if matrix_kind == 0 {
+            if edge.matrix.axes.len() == 0 {
+                true
+            } else {
+                let any_multi = false
+                for axis in edge.matrix.axes {
+                    if axis.count > 1 {
+                        any_multi = true
+                    }
+                }
+                any_multi
+            }
+        } else {
+            false
+        }
+
+        let axis_names = rwrm_axis_names(matrix_record)
+        if axis_names.len() > 0 {
+            let all_repeat = true
+            for name in axis_names {
+                if !rwrm_repetition_axis(name) {
+                    all_repeat = false
+                }
+            }
+            if all_repeat {
+                continue
+            }
+        }
+
+        let raw = job.raw(workflow)
+        let with_ref = match rwrm_yaml_get(raw, "with") {
+            .Some(value) => rwrm_references_matrix(value, false),
+            .None => false
+        }
+        let secrets_ref = match rwrm_yaml_get(YamlValue.dupe(raw), "secrets") {
+            .Some(value) => rwrm_references_matrix(value, false),
+            .None => false
+        }
+        let if_ref = match rwrm_yaml_get(raw, "if") {
+            .Some(value) => rwrm_references_matrix(value, true),
+            .None => false
+        }
+        let matrix_referenced = with_ref || secrets_ref || if_ref
+
+        if !should_flag_reusable_matrix(ReusableMatrixDecisionInput {
+            matrix_present: edge.matrix.present,
+            multi_leg,
+            matrix_referenced,
+        }) {
+            continue
+        }
+
+        let legs_text = match literal_legs {
+            .Some(count) => "$count",
+            .None => "multiple".clone()
+        }
+        let anchor = match workflow.doc.get(job.node, "strategy") {
+            .Some(node) => node,
+            .None => match workflow.doc.get(job.node, "uses") {
+                .Some(node) => node,
+                .None => job.node
+            }
+        }
+        let message = "Job \"${job.id}\" fans out into $legs_text matrix legs but none of its inputs, secrets or conditions use matrix values, so every leg calls \"${edge.callee_path}\" identically."
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            "Each matrix leg is a separate invocation of the reusable workflow and is billed as its own set of jobs. With identical arguments the legs repeat exactly the same build and test work.",
+            "Reference a matrix value in `with:`, `secrets:` or the job condition, or remove the matrix and run the reusable workflow once.",
+            "Compare the number of runs and total runner minutes for the same commit before and after, and confirm every intended matrix variation is still covered.",
+            "Review ${workflow.relative_path} job \"${job.id}\". Either pass the matrix value into the called workflow, use it in the job condition, or drop the matrix. Do not change the callee workflow or its inputs.",
+            58,
+        )
+        emitted.insert(edge.caller_job_id.clone())
+        findings.push(build_diagnostic(
+            workflow,
+            reusable_workflow_redundant_matrix_meta(),
+            .Some(anchor),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

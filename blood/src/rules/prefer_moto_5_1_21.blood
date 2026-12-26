@@ -1,0 +1,90 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-moto-5-1-21.ts.
+
+/// `^(?:(?:docker\.io\/)?motoserver\/moto|ghcr\.io\/getmoto\/motoserver):(\d+\.\d+\.\d+)$`
+fn moto_image_version(image: str) -> Option<str> {
+    let rest = ""
+    if image.starts_with("motoserver/moto:") {
+        rest = image[16..].clone()
+    } else if image.starts_with("docker.io/motoserver/moto:") {
+        rest = image[26..].clone()
+    } else if image.starts_with("ghcr.io/getmoto/motoserver:") {
+        rest = image[28..].clone()
+    } else {
+        return .None
+    }
+    let parts = rest.split(".")
+    if parts.len() != 3 || !all_digits(parts[0]) || !all_digits(parts[1]) || !all_digits(parts[2]) {
+        return .None
+    }
+    .Some(rest)
+}
+
+fn moto_add(
+    mut findings: Vec<Diagnostic>,
+    workflow: WorkflowDocument,
+    image: str,
+    node: Option<yaml.NodeId>,
+    message: str,
+) {
+    let .Some(version) = moto_image_version(image) else { return }
+    if !moto_version_is_below_5121(version) {
+        return
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        message,
+        prefer_moto_5121_why(),
+        prefer_moto_5121_suggestion(),
+        prefer_moto_5121_measurement_hint(),
+        "Review ${workflow.relative_path} and upgrade Moto image $image to 5.1.21 or later. Keep the registry, readiness checks, endpoints, and test coverage; review major-version migration requirements and compare the complete AWS test suite.",
+        50,
+    )
+    findings.push(build_diagnostic(workflow, prefer_moto_5121_meta(), node, .Legacy(details)))
+}
+
+pub fn check_prefer_moto_5_1_21(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let .Some(services) = workflow.doc.get(job.node, "services") else { continue }
+        if workflow.doc.kind(services) != .Map {
+            continue
+        }
+        let i: u64 = 0
+        while i < workflow.doc.len(services) {
+            let key = workflow.doc.pair_key(services, i) ?? services
+            match workflow.doc.pair_value(services, i) {
+                .Some(value) => {
+                    if workflow.doc.kind(value) == .Map {
+                        if workflow.doc.get(value, "image") is .Some(image_node) {
+                            if workflow.doc.scalar_text(image_node) is .Some(image) {
+                                moto_add(
+                                    mut findings,
+                                    workflow,
+                                    image,
+                                    .Some(image_node),
+                                    "Job \"${job.id}\" service \"${workflow.doc.scalar_text(key) ?? ""}\" pins $image, below the Moto 5.1.21 performance milestone.",
+                                )
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+            i += 1
+        }
+    }
+    for run in docker_image_runs(workflow, { image => moto_image_version(image).is_some() }) {
+        moto_add(
+            mut findings,
+            workflow,
+            run.image,
+            run.node,
+            "Job \"${run.job_name}\" runs ${run.image}, below the Moto 5.1.21 performance milestone.",
+        )
+    }
+    findings
+}

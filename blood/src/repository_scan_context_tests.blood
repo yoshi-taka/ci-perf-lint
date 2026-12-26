@@ -1,0 +1,74 @@
+namespace actions_performance_lint
+
+test "repository scan context resolves paths and parses package json" {
+    let scan = RepositoryScanContext.new("./repo/")
+    assert scan.repo_root == "./repo"
+    assert scan.resolve("package.json") == "./repo/package.json"
+    assert scan.resolve("/tmp/x") == "/tmp/x"
+    let parsed = parse_package_json_object_text("{\"name\":\"app\",\"dependencies\":{\"next\":\"^14.1.0\",\"typescript\":\"5.4.2\"},\"scripts\":{\"test\":\"bun test\"}}")
+    assert parsed.is_some()
+    let value = parsed ?? .Null
+    match value.get("name") {
+        .Some(.Str(s)) => assert s == "app",
+        _ => assert false
+    }
+    assert value.get("dependencies") is .Some(.Map(_))
+    assert value.get("array") is .None
+    let bad = parse_package_json_object_text("[1,2]")
+    assert bad.is_none()
+}
+
+test "effective dependency spec prefers package-lock resolved version" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "package-lock.json".clone(),
+        "{\"lockfileVersion\":3,\"packages\":{\"node_modules/eslint\":{\"version\":\"9.34.0\"}}}".clone(),
+    )
+    let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    let resolved = effective_dependency_version_spec(scan.clone(), pkg.clone(), "eslint".split("|"))
+    assert resolved == .Some("9.34.0".clone())
+    let fallback_scan = RepositoryScanContext.new(".")
+    let declared = effective_dependency_version_spec(fallback_scan, pkg.clone(), "eslint".split("|"))
+    assert declared == .Some("^9.0.0".clone())
+    let workspace_pkg = parse_package_json_object_text("{\"dependencies\":{\"eslint\":\"workspace:*\"}}") ?? .Null
+    assert effective_dependency_version_spec(scan, workspace_pkg, "eslint".split("|")).is_none()
+}
+
+fn pnr_lock_scan(lockfile: str, text: str) -> RepositoryScanContext {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(lockfile.clone(), text.clone())
+    scan
+}
+
+test "effective dependency spec reads pnpm lockfile importers" {
+    let scan = pnr_lock_scan(
+        "pnpm-lock.yaml".clone(),
+        "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      eslint:\n        specifier: ^9.0.0\n        version: 9.34.0\n".clone(),
+    )
+    let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+}
+
+test "effective dependency spec reads yarn classic and berry lockfiles" {
+    let classic = pnr_lock_scan(
+        "yarn.lock".clone(),
+        "# yarn lockfile v1\n\neslint@^9.0.0:\n  version \"9.34.0\"\n".clone(),
+    )
+    let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    assert effective_dependency_version_spec(classic, pkg.clone(), "eslint".split("|")) == .Some("9.34.0".clone())
+
+    let berry = pnr_lock_scan(
+        "yarn.lock".clone(),
+        "__metadata:\n  version: 8\n\"eslint@npm:^9.0.0\":\n  version: 9.34.0\n  resolution: \"eslint@npm:9.34.0\"\n".clone(),
+    )
+    assert effective_dependency_version_spec(berry, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+}
+
+test "effective dependency spec reads bun lockfile with comments" {
+    let scan = pnr_lock_scan(
+        "bun.lock".clone(),
+        "{\n  // lockfile comment\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\"\": {\"dependencies\": {\"eslint\": \"^9.0.0\"}}},\n  \"packages\": {\"eslint\": [\"eslint@9.34.0\", \"\", {}, \"sha512-x\"],},\n}\n".clone(),
+    )
+    let pkg = parse_package_json_object_text("{\"dependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+}

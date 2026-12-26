@@ -1,0 +1,25 @@
+namespace actions_performance_lint
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    run(std.os.args())
+}
+
+// Smoke: the yaml package reads a workflow document the way the port needs.
+test "yaml smoke: reads a workflow document" {
+    let doc = yaml.parse(
+        "name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo hi\n",
+    )?
+    let .Some(root) = doc.root_id() else { assert false; return }
+    assert doc.kind(root) == .Map
+    let .Some(name) = doc.get(root, "name") else { assert false; return }
+    assert doc.as_str(name) == .Some("CI")
+    let .Some(jobs) = doc.get(root, "jobs") else { assert false; return }
+    assert doc.kind(jobs) == .Map
+    let .Some(build) = doc.get(jobs, "build") else { assert false; return }
+    let .Some(steps) = doc.get(build, "steps") else { assert false; return }
+    assert doc.kind(steps) == .Seq
+    assert doc.child_count(steps) == 2
+    let .Some(step) = doc.at(steps, 0) else { assert false; return }
+    let .Some(uses) = doc.get(step, "uses") else { assert false; return }
+    assert doc.as_str(uses) == .Some("actions/checkout@v4")
+}

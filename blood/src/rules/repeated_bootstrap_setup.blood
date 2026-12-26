@@ -1,0 +1,271 @@
+namespace actions_performance_lint
+
+// Port of src/rules/repeated-bootstrap-setup.ts.
+
+pub fn repeated_bootstrap_setup_meta() -> RuleMeta {
+    let meta = RuleMeta.new(
+        "repeated-bootstrap-setup",
+        .Warning,
+        .High,
+        "docs/rules/repeated-bootstrap-setup.md",
+    )
+    meta.max_findings = .Some(3)
+    meta
+}
+
+// ── canonical bootstrap fingerprint ───────────
+
+fn rbs_canon_str(text: str) -> str {
+    "s${text.len()}:$text"
+}
+
+fn rbs_canon_opt_str(value: Option<str>) -> str {
+    match value {
+        .Some(text) => rbs_canon_str(text),
+        .None => "n".clone()
+    }
+}
+
+fn rbs_map_lookup(pairs: Vec<YamlPair>, key: str) -> Option<YamlValue> {
+    for pair in pairs {
+        if pair.key == key {
+            return .Some(YamlValue.dupe(pair.value))
+        }
+    }
+    .None
+}
+
+fn rbs_canon_value(value: YamlValue) -> str {
+    match value {
+        .Null => "n".clone(),
+        .Bool(b) => if b { "t".clone() } else { "f".clone() },
+        .Int(v) => "i$v",
+        .Float(v) => "f$v",
+        .Str(s) => rbs_canon_str(s),
+        .Seq(items) => {
+            let out = "["
+            for item in items {
+                out.push(rbs_canon_value(YamlValue.dupe(item)))
+            }
+            out.push("]")
+            out
+        }
+        .Map(pairs) => {
+            let keys: Vec<str> = Vec.new()
+            for pair in pairs {
+                keys.push(pair.key.clone())
+            }
+            keys.sort()
+            let out = "{"
+            for key in keys {
+                out.push(rbs_canon_str(key))
+                out.push(":")
+                let value = rbs_map_lookup(pairs, key) ?? .Null
+                out.push(rbs_canon_value(value))
+            }
+            out.push("}")
+            out
+        }
+    }
+}
+
+fn rbs_canon_opt_value(value: Option<YamlValue>) -> str {
+    match value {
+        .Some(v) => rbs_canon_value(v),
+        .None => "n".clone()
+    }
+}
+
+fn rbs_canon_env(env: Map<str, YamlValue>) -> str {
+    let keys: Vec<str> = Vec.new()
+    env.for_each { key, _ =>
+        keys.push(key.clone())
+    }
+    keys.sort()
+    let out = "{"
+    for key in keys {
+        out.push(rbs_canon_str(key))
+        out.push(":")
+        let value: YamlValue = env.get(key) ?? .Null
+        out.push(rbs_canon_value(value))
+    }
+    out.push("}")
+    out
+}
+
+fn rbs_is_setup_uses(uses: str) -> bool {
+    let u = ascii_lower(uses)
+    u.starts_with("actions/checkout")
+        || u.starts_with("actions/setup-")
+        || u.starts_with("actions/cache")
+        || u.starts_with("pnpm/action-setup")
+        || u.starts_with("astral-sh/setup-uv")
+        || u.starts_with("gradle/actions/setup-gradle")
+}
+
+fn rbs_is_setup_step(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            if rbs_is_setup_uses(uses) {
+                return true
+            }
+        }
+        .None => {}
+    }
+    let run = step.run ?? ""
+    if detect_install_command_from_text(run) is .Some(_) {
+        return true
+    }
+    for inv in shell_invocations(run, false) {
+        if inv.len() > 0 && inv[0] == "corepack" {
+            return true
+        }
+        if inv.len() > 1 && inv[0] == "npm" && (inv[1] == "i" || inv[1] == "install") {
+            let i: u64 = 2
+            while i < inv.len() {
+                if inv[i] == "-g" || inv[i] == "--global" {
+                    return true
+                }
+                i += 1
+            }
+        }
+    }
+    false
+}
+
+fn rbs_bootstrap_identity(workflow: WorkflowDocument, job: WorkflowJob) -> str {
+    let raw = job.raw(workflow)
+    let out = "c"
+    out.push(rbs_canon_opt_value(raw.get("container")))
+    out.push("e")
+    out.push(rbs_canon_opt_value(raw.get("environment")))
+    out.push("r")
+    out.push(rbs_canon_opt_value(raw.get("runs-on")))
+    out.push("s")
+    out.push(rbs_canon_opt_value(raw.get("services")))
+    out.push("[")
+    for step in job.steps {
+        if !rbs_is_setup_step(step) {
+            continue
+        }
+        out.push("|c")
+        out.push(rbs_canon_str(workflow_working_directory(workflow, job, step)))
+        out.push("e")
+        out.push(rbs_canon_env(effective_step_environment(workflow, job, step)))
+        out.push("r")
+        out.push(rbs_canon_opt_str(step.run))
+        out.push("u")
+        out.push(rbs_canon_opt_str(step.uses))
+        out.push("w")
+        let with_value: Option<YamlValue> = match step.with_node {
+            .Some(id) => .Some(workflow.doc.value(id)),
+            .None => .None
+        }
+        out.push(rbs_canon_opt_value(with_value))
+    }
+    out.push("]")
+    out
+}
+
+struct BootstrapGroup {
+    jobs: Vec<str>
+    has_lint: bool
+    has_test: bool
+    has_build: bool
+}
+
+pub fn check_repeated_bootstrap_setup(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let semantics = build_workflow_semantics(workflow)
+    let groups: Vec<BootstrapGroup> = Vec.new()
+    let group_index: Map<str, u64> = Map.new()
+
+    let i: u64 = 0
+    while i < workflow.jobs.len() {
+        let job = workflow.jobs[i]
+        let job_meta = semantics.jobs[i]
+        i += 1
+        if job.uses_reusable_workflow || job.has_if {
+            continue
+        }
+        let has_needs = match job.raw(workflow).get("needs") {
+            .None => false,
+            .Some(.Null) => false,
+            .Some(.Str(s)) => !s.is_empty(),
+            .Some(_) => true
+        }
+        if has_needs || job_meta.has_matrix || !job_meta.has_install {
+            continue
+        }
+
+        let fp = rbs_bootstrap_identity(workflow, job)
+        let idx: u64 = 0
+        if group_index.contains(fp) {
+            idx = group_index.get(fp) ?? 0
+        } else {
+            idx = groups.len()
+            groups.push(BootstrapGroup {
+                jobs: Vec.new(),
+                has_lint: false,
+                has_test: false,
+                has_build: false,
+            })
+            let _ = group_index.insert(fp, idx)
+        }
+        groups[idx].jobs.push(job.id.clone())
+        if job_meta.has_lint {
+            groups[idx].has_lint = true
+        }
+        if job_meta.has_test {
+            groups[idx].has_test = true
+        }
+        if job_meta.has_build {
+            groups[idx].has_build = true
+        }
+    }
+
+    let findings = Vec.new()
+    for group in groups {
+        if group.jobs.len() < 2 {
+            continue
+        }
+        let sorted_job_ids: Vec<str> = Vec.new()
+        for id in group.jobs {
+            sorted_job_ids.push(id.clone())
+        }
+        sorted_job_ids.sort()
+        let total_jobs = sorted_job_ids.len()
+        let job_list = join_strs(sorted_job_ids, ", ")
+
+        let step_types: Vec<str> = Vec.new()
+        if group.has_lint {
+            step_types.push("lint".clone())
+        }
+        if group.has_test {
+            step_types.push("test".clone())
+        }
+        if group.has_build {
+            step_types.push("build".clone())
+        }
+        let step_desc = if step_types.len() > 0 {
+            " — they run ${join_strs(step_types, ", ")} respectively"
+        } else {
+            "".clone()
+        }
+        let message = "$total_jobs jobs share the same bootstrap setup: $job_list$step_desc."
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            "Each job repeats checkout, dependency installation, and cache restore independently. When jobs share the same bootstrap pattern, the setup cost is multiplied without adding proportional value.",
+            "Consider sharing a dependency artifact between jobs. If independent tasks can share the same execution environment and workspace, GitHub Actions `parallel` steps can also share one bootstrap setup, but compete for the same runner CPU and memory; keep separate jobs when resource isolation matters.",
+            "Compare total workflow duration, runner minutes, and peak memory after consolidating one pair of jobs. Sharing setup can reduce runner time without reducing workflow duration.",
+            "Review ${workflow.relative_path} jobs $job_list for shared bootstrap setup. Consider a shared dependency artifact or native parallel steps if execution environments are compatible. Before combining jobs, check shared-file writes, CPU/memory contention, permissions, and required checks. Measure workflow duration and runner minutes before retaining the change.",
+            56,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            repeated_bootstrap_setup_meta(),
+            workflow.jobs_node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

@@ -1,0 +1,164 @@
+namespace actions_performance_lint
+
+// Tests for cache-key-per-run-value.
+
+fn prc_wf(path: str, key: str, extra: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: $path\n          key: $key\n$extra",
+    )?
+}
+
+test "dependency cache keys with per-run values are flagged" {
+    let w = prc_wf(
+        "~/.npm",
+        "npm-$${{ github.sha }}",
+        "",
+    )?
+    let findings = check_cache_key_per_run_value(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "cache-key-per-run-value"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 60
+    assert findings[0].message.contains("Job \"test\"")
+    assert findings[0].message.contains("~/.npm")
+    assert findings[0].message.contains("per-run value")
+    assert findings[0].suggestion.contains("stable inputs")
+
+    assert check_cache_key_per_run_value(prc_wf("~/.npm", "npm-$${{ github.SHA }}", "")?).len() == 1
+    assert check_cache_key_per_run_value(prc_wf("~/.cache/pip", "pip-$${{ github.run_id }}", "")?).len() == 1
+    assert check_cache_key_per_run_value(
+        prc_wf("~/.cache/pip", "pip-$${{ github.event.pull_request.head.sha }}", "")?,
+    ).len() == 1
+    assert check_cache_key_per_run_value(
+        prc_wf("~/.cache/ccache", "ccache-$${{ github.run_number }}", "")?,
+    ).len() == 1
+    assert check_cache_key_per_run_value(
+        prc_wf("~/.npm", "npm-$${{ github.event.merge_group.head_sha }}", "")?,
+    ).len() == 1
+}
+
+test "restore-keys provide a fallback suggestion" {
+    let w = prc_wf(
+        "~/.npm",
+        "npm-$${{ github.sha }}",
+        "          restore-keys: npm-\n",
+    )?
+    let findings = check_cache_key_per_run_value(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Suggestion
+    assert findings[0].score == 45
+    assert findings[0].suggestion.contains("restore-keys can still hit")
+
+    let array_restore = prc_wf(
+        "~/.npm",
+        "npm-$${{ github.sha }}",
+        "          restore-keys:\n            - npm-\n",
+    )?
+    assert check_cache_key_per_run_value(array_restore)[0].severity == .Suggestion
+
+    let blank_restore = prc_wf(
+        "~/.npm",
+        "npm-$${{ github.sha }}",
+        "          restore-keys: \"   \"\n",
+    )?
+    assert check_cache_key_per_run_value(blank_restore)[0].severity == .Warning
+}
+
+test "non-dependency paths and stable keys are not flagged" {
+    assert check_cache_key_per_run_value(prc_wf("dist", "dist-$${{ github.sha }}", "")?).len() == 0
+    assert check_cache_key_per_run_value(
+        prc_wf(
+            "~/.npm",
+            "npm-$${{ runner.os }}-$${{ hashFiles('package-lock.json') }}",
+            "",
+        )?,
+    ).len() == 0
+    assert check_cache_key_per_run_value(prc_wf("dist", "dist-$${{ github.sha }}", "")?).len() == 0
+}
+
+test "per-run key matching respects word boundaries" {
+    assert check_cache_key_per_run_value(
+        prc_wf("~/.npm", "npm-$${{ github.sha256 }}", "")?,
+    ).len() == 0
+    assert check_cache_key_per_run_value(
+        prc_wf("~/.npm", "npm-$${{ mygithub.sha }}", "")?,
+    ).len() == 0
+    assert check_cache_key_per_run_value(
+        prc_wf("~/.npm", "npm-$${{ github.sha }}-extra", "")?,
+    ).len() == 1
+}
+
+test "extra dependency cache path patterns are recognized" {
+    let paths = [
+        "node_modules",
+        "frontend/node_modules",
+        "~/.cache/ccache",
+        "~/.cache/sccache",
+        "~/.ccache",
+        "vcpkg",
+        "bazel",
+        "bazel-disk-cache",
+        ".turbo",
+        ".nx/cache",
+        "ms-playwright",
+        ".cache/pre-commit",
+        ".cache/prek",
+        ".cache/hatch",
+        ".m2",
+        ".gitlibs",
+        ".cargo",
+        ".gradle",
+        ".ivy2",
+    ]
+    for path in paths {
+        let w = prc_wf(path, "cache-$${{ github.run_id }}", "")?
+        assert check_cache_key_per_run_value(w).len() == 1
+    }
+
+    assert check_cache_key_per_run_value(
+        prc_wf("my-node_modules", "cache-$${{ github.sha }}", "")?,
+    ).len() == 0
+}
+
+test "multiple offenders in one job emit one diagnostic with the worst severity" {
+    let mixed = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ github.sha }}\n      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/pip\n          key: pip-$${{ github.run_id }}\n          restore-keys: pip-\n",
+    )?
+    let findings = check_cache_key_per_run_value(mixed)
+    assert findings.len() == 1
+    assert findings[0].severity == .Warning
+    assert findings[0].message.contains("~/.npm")
+    assert findings[0].message.contains("~/.cache/pip")
+    assert findings[0].message.contains("; ")
+
+    let all_suggest = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ github.sha }}\n          restore-keys: npm-\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ github.sha }}\n          restore-keys: npm-\n",
+    )?
+    let suggest = check_cache_key_per_run_value(all_suggest)
+    assert suggest.len() == 1
+    assert suggest[0].severity == .Suggestion
+    assert suggest[0].message.contains("~/.npm")
+}
+
+test "disabled steps and jobs are ignored" {
+    let disabled_job = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ github.sha }}\n",
+    )?
+    assert check_cache_key_per_run_value(disabled_job).len() == 0
+
+    let disabled_step = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n        if: false\n        with:\n          path: ~/.npm\n          key: npm-$${{ github.sha }}\n",
+    )?
+    assert check_cache_key_per_run_value(disabled_step).len() == 0
+}

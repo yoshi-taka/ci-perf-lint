@@ -1,0 +1,116 @@
+namespace actions_performance_lint
+
+// Port of src/rules/redundant-manual-cache-with-setup-action.ts. The optional
+// repository precedent transform waits for repository signal precedence data.
+
+pub fn redundant_manual_cache_with_setup_action_meta() -> RuleMeta {
+    RuleMeta.new(
+        "redundant-manual-cache-with-setup-action",
+        .Warning,
+        .Medium,
+        "docs/rules/redundant-manual-cache-with-setup-action.md",
+    )
+}
+
+pub fn check_redundant_manual_cache_with_setup_action(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    check_redundant_manual_cache_with_setup_action_inner(workflow, .None)
+}
+
+pub fn check_redundant_manual_cache_with_setup_action_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    check_redundant_manual_cache_with_setup_action_inner(workflow, .Some(context.clone()))
+}
+
+fn check_redundant_manual_cache_with_setup_action_inner(
+    workflow: WorkflowDocument,
+    context: Option<RuleContext>,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = redundant_manual_cache_with_setup_action_meta()
+    let d = workflow.doc
+
+    for job in workflow.jobs {
+        if !job_allows_actions_cache_restore(workflow, job) {
+            continue
+        }
+        let setup_index: u64 = 0
+        while setup_index < job.steps.len() {
+            let step = job.steps[setup_index]
+            let action = get_setup_action_kind(d, step)
+            if action is .None || !setup_cache_has_checkout_inputs(d, job, setup_index) {
+                setup_index += 1
+                continue
+            }
+            let .Some(action_kind) = action else {
+                setup_index += 1
+                continue
+            }
+            let families = get_dependency_families_used_by_setup_action(action_kind)
+            let overlapping: Vec<DependencyFamily> = Vec.new()
+            for family in families {
+                if !setup_action_has_built_in_cache_for_family(d, step, family) {
+                    continue
+                }
+                let match_found = false
+                let manual_index: u64 = 0
+                while manual_index < job.steps.len() {
+                    let candidate = job.steps[manual_index]
+                    if manual_cache_step_matches_dependency_family(d, candidate, family)
+                        && manual_cache_can_overlap(d, job, setup_index, manual_index)
+                    {
+                        let candidate_uses = candidate.uses ?? ""
+                        if !starts_with_ci(candidate_uses, "actions/cache/save@")
+                            || job_allows_actions_cache_save(workflow, job)
+                        {
+                            match_found = true
+                        }
+                    }
+                    manual_index += 1
+                }
+                if match_found {
+                    overlapping.push(family)
+                }
+            }
+            if overlapping.len() == 0 {
+                setup_index += 1
+                continue
+            }
+            let family_labels: Vec<str> = Vec.new()
+            for family in overlapping {
+                family_labels.push(family.label())
+            }
+            let families_text = join_strs(family_labels, ", ")
+            let uses_text = step.uses ?? ""
+            let job_label = "job \"${job.id}\""
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "$uses_text configures $families_text caching after checkout in $job_label, which also defines a matching manual cache step.",
+                "Layering built-in cache and manual cache for the same dependency family can add maintenance cost and duplicate restore/save work.",
+                "Keep one cache strategy for the same dependency family unless the manual cache is covering something extra that the setup action does not.",
+                "Compare restore/save time and cache hit behavior after removing the overlapping manual cache layer.",
+                "Review ${workflow.relative_path} job \"${job.id}\". Verify dependency-file availability and actual cache paths before removing manual cache steps that overlap $uses_text.",
+                61,
+            )
+            let node: Option<yaml.NodeId> = match step.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(step.node)
+            }
+            let diagnostic = build_diagnostic(
+                workflow,
+                meta,
+                node,
+                .Legacy(details),
+            )
+            match context.clone() {
+                .Some(ctx) => findings.push(enrich_single_cache_precedent(diagnostic, ctx, workflow, job)),
+                .None => findings.push(diagnostic)
+            }
+            setup_index += 1
+        }
+    }
+
+    findings
+}

@@ -1,0 +1,47 @@
+namespace actions_performance_lint
+
+// Tests for tailwind-versions.
+
+fn tv_signals(
+    version: Option<str>,
+    major: Option<u64>,
+    plugins: bool,
+    legacy: bool,
+) -> TailwindSignals {
+    let t = TailwindSignals.new()
+    t.version_spec = match version {
+        .Some(v) => .Some(v.clone()),
+        .None => .None
+    }
+    t.major = major
+    t.uses_config_plugins = plugins
+    t.has_legacy_browser_targets = legacy
+    t
+}
+
+test "tailwind v4 candidate requires a v3 version without plugins or legacy targets" {
+    assert check_tailwind_v4_upgrade_candidate(
+        tv_signals(.Some("^3.4.17"), .Some(3), false, false),
+    ) == .Some("^3.4.17")
+    assert check_tailwind_v4_upgrade_candidate(tv_signals(.None, .Some(3), false, false)) == .None
+    assert check_tailwind_v4_upgrade_candidate(tv_signals(.Some(""), .Some(3), false, false)) == .None
+    assert check_tailwind_v4_upgrade_candidate(tv_signals(.Some("^2.0.0"), .Some(2), false, false)) == .None
+    assert check_tailwind_v4_upgrade_candidate(tv_signals(.Some("^4.0.0"), .Some(4), false, false)) == .None
+    assert check_tailwind_v4_upgrade_candidate(tv_signals(.Some("^3.4.17"), .None, false, false)) == .None
+    assert check_tailwind_v4_upgrade_candidate(tv_signals(.Some("^3.4.17"), .Some(3), true, false)) == .None
+    assert check_tailwind_v4_upgrade_candidate(tv_signals(.Some("^3.4.17"), .Some(3), false, true)) == .None
+}
+
+test "tailwind v4 helper messages, note and score follow vite signal" {
+    assert tailwind_v4_suggestion().contains("npx @tailwindcss/upgrade")
+    assert tailwind_v4_measurement_hint().contains("Tailwind v4")
+    assert tailwind_v4_score(true) == 56
+    assert tailwind_v4_score(false) == 50
+    assert tailwind_v4_vite_note(true).contains("@tailwindcss/vite")
+    assert tailwind_v4_vite_note(false) == ""
+
+    let meta = prefer_tailwind_v4_upgrade_tool_meta()
+    assert meta.id == "prefer-tailwind-v4-upgrade-tool"
+    assert meta.severity == .Warning
+    assert meta.confidence == .Medium
+}

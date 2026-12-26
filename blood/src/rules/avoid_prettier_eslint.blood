@@ -1,0 +1,49 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avoid-prettier-eslint.ts.
+
+pub fn avoid_prettier_eslint_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avoid-prettier-eslint",
+        .Warning,
+        .High,
+        "docs/rules/avoid-prettier-eslint.md",
+    )
+}
+
+pub fn check_avoid_prettier_eslint(workflow: WorkflowDocument, context: RuleContext) -> Vec<Diagnostic> {
+    let repo_uses_prettier_eslint = context.prettier.uses_prettier_eslint
+    let workflow_uses_prettier_eslint = workflow_step_text_matches_any(workflow, "prettier-eslint".split(" "))
+    if !repo_uses_prettier_eslint && !workflow_uses_prettier_eslint {
+        return Vec.new()
+    }
+    if repo_uses_prettier_eslint && context.primary_workflow_path is .Some(primary) {
+        if workflow.relative_path != primary {
+            return Vec.new()
+        }
+    }
+
+    let message = if repo_uses_prettier_eslint {
+        "Repository config or dependencies indicate prettier-eslint is still part of the formatting or linting path."
+    } else {
+        "Workflow text suggests prettier-eslint is still part of the formatting or linting path."
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        message,
+        "Chaining Prettier and ESLint fix behavior through prettier-eslint is usually slower and harder to reason about than keeping formatter and linter steps separate.",
+        "Consider removing prettier-eslint and running Prettier and ESLint as separate commands or CI steps.",
+        "Compare formatter and lint wall-clock time before and after splitting prettier-eslint into separate commands.",
+        "Review repository scripts, dependencies, and CI entrypoints together, and replace prettier-eslint-based formatting flows with separate Prettier and ESLint commands if the wrapper is still in use.",
+        56,
+    )
+    details.scope = .Some(if repo_uses_prettier_eslint { .Repository } else { .Workflow })
+
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        avoid_prettier_eslint_meta(),
+        .Some(workflow.root),
+        .Legacy(details),
+    ))
+    findings
+}

@@ -1,0 +1,86 @@
+namespace actions_performance_lint
+
+fn wf(text: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", text)?
+}
+
+test "trigger facts: simple push" {
+    let w = wf("on: push\njobs: {}\n")?
+    let tf = get_trigger_facts(w)
+    assert tf.has_push && !tf.has_pull_request
+    assert tf.activation_surface == .Push
+    assert tf.events.len() == 1 && tf.events.contains("push")
+}
+
+test "trigger facts: push and pull_request" {
+    let w = wf("on: [push, pull_request]\njobs: {}\n")?
+    let tf = get_trigger_facts(w)
+    assert tf.has_push && tf.has_pull_request
+    assert tf.activation_surface == .PushAndPr
+    assert !tf.is_manual_only
+}
+
+test "trigger facts: manual only" {
+    let w = wf("on: workflow_dispatch\njobs: {}\n")?
+    let tf = get_trigger_facts(w)
+    assert tf.is_manual_only
+    assert tf.activation_surface == .Manual
+    let w2 = wf("on:\n  workflow_dispatch:\n  repository_dispatch:\njobs: {}\n")?
+    assert get_trigger_facts(w2).activation_surface == .Composite
+}
+
+test "trigger facts: schedule crons" {
+    let w = wf("on:\n  schedule:\n    - cron: \"0 0 * * *\"\n    - cron: \" 30 1 * * 1 \"\n    - cron: \"\"\njobs: {}\n")?
+    let tf = get_trigger_facts(w)
+    assert tf.has_schedule
+    assert tf.schedule_crons.len() == 2
+    assert tf.schedule_crons[0] == "0 0 * * *"
+    assert tf.schedule_crons[1] == "30 1 * * 1"
+}
+
+test "trigger facts: tag-only and branch push" {
+    let tag = wf("on:\n  push:\n    tags: [\"v*\"]\njobs: {}\n")?
+    let tf = get_trigger_facts(tag)
+    assert tf.push.has_tag_only
+    assert tf.activation_surface == .TagPush
+
+    let branch = wf("on:\n  push:\n    branches: [main]\njobs: {}\n")?
+    let tf2 = get_trigger_facts(branch)
+    assert tf2.push.has_branch_push && !tf2.push.has_tag_only
+}
+
+test "trigger facts: path filters and non-code ignores" {
+    let w = wf("on:\n  push:\n    paths: [src/**]\njobs: {}\n")?
+    assert get_trigger_facts(w).has_trigger_path_filter
+    assert !get_trigger_facts(w).has_non_code_ignore
+
+    let w2 = wf("on:\n  push:\n    paths-ignore: [\"docs/**\", \"**/*.md\"]\njobs: {}\n")?
+    let tf2 = get_trigger_facts(w2)
+    assert tf2.has_trigger_path_filter
+    assert tf2.has_non_code_ignore
+
+    let w3 = wf("on:\n  pull_request:\n    paths-ignore: [README.md]\njobs: {}\n")?
+    assert get_trigger_facts(w3).has_non_code_ignore
+}
+
+test "trigger semantics: pull_request closed-only" {
+    let closed = wf("on:\n  pull_request:\n    types: [closed]\njobs: {}\n")?
+    assert pull_request_triggers_only_on_closed(closed)
+    assert workflow_pull_request_triggers_only_on_closed(closed)
+
+    let opened = wf("on:\n  pull_request:\n    types: [opened, closed]\njobs: {}\n")?
+    assert !pull_request_triggers_only_on_closed(opened)
+
+    let with_push = wf("on:\n  push:\n  pull_request:\n    types: [closed]\njobs: {}\n")?
+    assert pull_request_triggers_only_on_closed(with_push)
+    assert !workflow_pull_request_triggers_only_on_closed(with_push)
+}
+
+test "trigger semantics mirror facts" {
+    let w = wf("on:\n  push:\n    branches: [main]\n  workflow_call:\njobs: {}\n")?
+    let ts = get_trigger_semantics(w)
+    assert ts.has_push && ts.has_workflow_call && !ts.has_pull_request
+    assert ts.has_branch_push
+    assert !ts.is_manual_only
+    assert ts.activation_surface == .Composite
+}

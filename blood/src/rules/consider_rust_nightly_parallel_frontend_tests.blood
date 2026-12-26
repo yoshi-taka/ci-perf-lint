@@ -1,0 +1,60 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of consider-rust-nightly-parallel-frontend in the TS
+// suite. The .cargo/config scan branch is not ported.
+
+fn crn_wf(toolchain_step: str, env: str, run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n$env    steps:\n$toolchain_step      - run: $run\n",
+    )?
+}
+
+fn crn_nightly_step() -> str {
+    "      - uses: dtolnay/rust-toolchain@nightly\n".clone()
+}
+
+test "consider-rust-nightly flags nightly compilation without frontend parallelism" {
+    let w = crn_wf(crn_nightly_step(), "", "cargo build")?
+    let findings = check_consider_rust_nightly_parallel_frontend(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "consider-rust-nightly-parallel-frontend"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 25
+    assert findings[0].message.contains("1 step(s)")
+}
+
+test "consider-rust-nightly accepts a frontend setting in RUSTFLAGS" {
+    let w = crn_wf(
+        crn_nightly_step(),
+        "    env:\n      RUSTFLAGS: \"-Zthreads=0\"\n",
+        "cargo test",
+    )?
+    assert check_consider_rust_nightly_parallel_frontend(w, RuleContext.new()).len() == 0
+}
+
+test "consider-rust-nightly ignores non-nightly, non-build and config commands" {
+    let stable = crn_wf("      - uses: dtolnay/rust-toolchain@stable\n", "", "cargo build")?
+    assert check_consider_rust_nightly_parallel_frontend(stable, RuleContext.new()).len() == 0
+
+    let fmt = crn_wf(crn_nightly_step(), "", "cargo fmt")?
+    assert check_consider_rust_nightly_parallel_frontend(fmt, RuleContext.new()).len() == 0
+
+    let config = crn_wf(crn_nightly_step(), "", "cargo --config net.git-fetch-with-cli=true build")?
+    assert check_consider_rust_nightly_parallel_frontend(config, RuleContext.new()).len() == 0
+}
+
+test "consider-rust-nightly honors explicit +nightly and cd segments" {
+    let explicit = crn_wf("      - uses: dtolnay/rust-toolchain@stable\n", "", "cargo +nightly test")?
+    assert check_consider_rust_nightly_parallel_frontend(explicit, RuleContext.new()).len() == 1
+
+    let cd = crn_wf(crn_nightly_step(), "", "cd crates/app && cargo build")?
+    assert check_consider_rust_nightly_parallel_frontend(cd, RuleContext.new()).len() == 0
+}
+
+test "consider-rust-nightly abstains when shell configuration is written" {
+    let w = crn_wf(crn_nightly_step(), "", "echo RUSTFLAGS=1; cargo build")?
+    assert check_consider_rust_nightly_parallel_frontend(w, RuleContext.new()).len() == 0
+}

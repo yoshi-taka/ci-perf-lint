@@ -1,0 +1,125 @@
+namespace actions_performance_lint
+
+// Tests for consider-caching-os-packages-or-using-a-custom-image.
+
+test "runtime OS package installs warn on heavy jobs and suggest otherwise" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build_linux:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sudo apt-get update && sudo apt-get install -y build-essential clang protobuf-compiler ninja-build\n      - run: npm run build\n  light_tooling:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sudo apt-get update && sudo apt-get install -y jq tree\n      - run: echo done\n",
+    )?
+    let findings = check_consider_caching_os_packages_or_using_a_custom_image(w)
+    assert findings.len() == 2
+    assert findings[0].rule_id == "consider-caching-os-packages-or-using-a-custom-image"
+    assert findings[0].severity == .Warning
+    assert findings[0].score == 44
+    assert findings[0].message.contains("Job \"build_linux\"")
+    assert findings[0].why.contains("repeat CI bottleneck")
+    assert findings[1].severity == .Suggestion
+    assert findings[1].score == 27
+    assert findings[1].message.contains("Job \"light_tooling\"")
+    assert findings[1].why.contains("avoidable setup time")
+}
+
+test "OS package rule skips jobs with visible apt cache" {
+    let actions_cache = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build_linux:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: /var/cache/apt/archives\n          key: apt-key\n      - run: sudo apt-get install -y build-essential clang\n      - run: npm run build\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(actions_cache).len() == 0
+
+    let restore_paths = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build_linux:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache/restore@v4\n        with:\n          path:\n            - /tmp/foo\n            - /var/lib/apt/lists\n          key: apt-key\n      - run: sudo apt-get install -y build-essential clang\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(restore_paths).len() == 0
+
+    let apt_action = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build_linux:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: awalsh128/cache-apt-pkgs-action@v1\n      - run: sudo apt-get install -y build-essential clang\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(apt_action).len() == 0
+}
+
+test "OS package rule respects runner, container, cache-mode and Avrea gating" {
+    let windows = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: windows-latest\n    steps:\n      - run: apt-get install -y clang\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(windows).len() == 0
+
+    let container = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    container: ubuntu:24.04\n    steps:\n      - run: apt-get install -y clang\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(container).len() == 0
+
+    let mode_none = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\ncache-mode: none\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: apt-get install -y clang ninja-build\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(mode_none).len() == 0
+
+    let mode_read = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\ncache-mode: read\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: apt-get install -y clang ninja-build\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(mode_read).len() == 1
+
+    let avrea = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: avrea-linux-x64\n    steps:\n      - run: apt-get install -y clang\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(avrea).len() == 0
+}
+
+test "OS package rule distinguishes executed commands and package arguments" {
+    let displayed = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo 'apt-get install -y clang'\n      - run: printf '%s' 'apt-get install -y clang'\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(displayed).len() == 0
+
+    let sudo_env = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y jq\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(sudo_env).len() == 1
+
+    let option_value = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: apt install -o clang\n      - run: apt install --simulate clang\n",
+    )?
+    assert check_consider_caching_os_packages_or_using_a_custom_image(option_value).len() == 0
+}
+
+test "OS package rule ignores later output and invalid package tokens" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          sudo apt-get install jq\n          echo clang ninja-build\n      - run: npm run build\n",
+    )?
+    let findings = check_consider_caching_os_packages_or_using_a_custom_image(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Suggestion
+
+    let invalid = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: apt-get install -y jq BadUpper bad_pkg\n",
+    )?
+    let invalid_findings = check_consider_caching_os_packages_or_using_a_custom_image(invalid)
+    assert invalid_findings.len() == 1
+    assert invalid_findings[0].message.contains("Job \"build\"")
+}

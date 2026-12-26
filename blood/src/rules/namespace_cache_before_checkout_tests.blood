@@ -1,0 +1,43 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of namespace-cache-before-checkout in the TS suite.
+
+fn ncc_wf(steps: str, runs_on: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n    runs-on: $runs_on\n    steps:\n$steps")?
+}
+
+test "namespace-cache-before-checkout flags a cache before checkout" {
+    let w = ncc_wf(
+        "      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: src/cache\n      - uses: actions/checkout@v4\n",
+        "namespace-profile-foo",
+    )?
+    let findings = check_namespace_cache_before_checkout(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "namespace-cache-before-checkout"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 58
+    assert findings[0].message.contains("build")
+}
+
+test "namespace-cache-before-checkout accepts checkout first and non-workspace paths" {
+    let checkout_first = ncc_wf(
+        "      - uses: actions/checkout@v4\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: src/cache\n",
+        "namespace-profile-foo",
+    )?
+    assert check_namespace_cache_before_checkout(checkout_first).len() == 0
+
+    let outside = ncc_wf(
+        "      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: ~/.cache\n      - uses: actions/checkout@v4\n",
+        "namespace-profile-foo",
+    )?
+    assert check_namespace_cache_before_checkout(outside).len() == 0
+}
+
+test "namespace-cache-before-checkout only applies to Namespace runners" {
+    let w = ncc_wf(
+        "      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: src/cache\n      - uses: actions/checkout@v4\n",
+        "ubuntu-latest",
+    )?
+    assert check_namespace_cache_before_checkout(w).len() == 0
+}

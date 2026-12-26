@@ -1,0 +1,129 @@
+namespace actions_performance_lint
+
+test "sarif renders results with linked rules and relative locations" {
+    let w = parse_workflow("wf.yml", "", "name: CI\non:\n  pull_request:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm test\n")?
+    let findings = evaluate_all_workflow_rules(mut w)
+    assert findings.len() == 1
+    let text = render_sarif(findings)
+    assert text.contains("\"$$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\"")
+    assert text.contains("\"version\": \"2.1.0\"")
+    assert text.contains("\"name\": \"ci-perf-lint\"")
+    assert text.contains("\"version\": \"1.7.0\"")
+    assert text.contains("\"informationUri\": \"https://ci-perf-lint.veritycost.com\"")
+    assert text.contains("\"id\": \"missing-concurrency\"")
+    assert text.contains("\"name\": \"missing-concurrency\"")
+    assert text.contains("\"helpUri\": \"https://ci-perf-lint.veritycost.com/rules/missing-concurrency\"")
+    assert text.contains("Rule documentation: https://ci-perf-lint.veritycost.com/rules/missing-concurrency")
+    assert text.contains("[Rule documentation](https://ci-perf-lint.veritycost.com/rules/missing-concurrency)")
+    assert text.contains("\"shortDescription\": {")
+    assert text.contains("\"fullDescription\": {")
+    assert text.contains("\"precision\": \"high\"")
+    assert text.contains("\"problem.severity\": \"warning\"")
+    assert text.contains("\"defaultConfiguration\": {")
+    assert text.contains("\"level\": \"warning\"")
+    assert text.contains("\"ruleId\": \"missing-concurrency\"")
+    assert text.contains("\"ruleIndex\": 0")
+    assert text.contains("\"uri\": \"wf.yml\"")
+    assert text.contains("\"startLine\": 3")
+    assert text.contains("\"startColumn\": 3")
+    assert text.contains("\"primaryLocationLineHash\": \"")
+    assert text.contains(":1\"")
+    assert text.contains("Why it matters:")
+    assert text.contains("Suggested action:")
+    assert text.contains("Measurement hint:")
+    assert render_sarif(findings) == text
+}
+
+test "sarif emits empty rules and results" {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let text = render_sarif(findings)
+    assert text.contains("\"$$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\"")
+    assert text.contains("\"version\": \"2.1.0\"")
+    assert text.contains("\"rules\": []")
+    assert text.contains("\"results\": []")
+}
+
+test "sarif severities and confidence map to spec labels" {
+    assert sarif_level(.Error) == "error"
+    assert sarif_level(.Warning) == "warning"
+    assert sarif_level(.Suggestion) == "note"
+    assert sarif_problem_severity(.Error) == "error"
+    assert sarif_problem_severity(.Warning) == "warning"
+    assert sarif_problem_severity(.Suggestion) == "recommendation"
+    assert sarif_precision(.High) == "high"
+    assert sarif_precision(.Medium) == "medium"
+    assert sarif_precision(.Low) == "low"
+}
+
+test "sarif result uses finding fields, clamps locations and falls back for non-rule docs" {
+    let f = Diagnostic.new(
+        "custom-rule",
+        .Suggestion,
+        "wf.yml",
+        SourceLocation.new("dir\\a b.yml", 0, 0),
+        "custom message",
+    )
+    f.confidence = .Low
+    f.docs_path = "README.md"
+    f.why = "why"
+    f.suggestion = "fix"
+    f.measurement_hint = "measure"
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(f)
+    let text = render_sarif(findings)
+    assert text.contains("\"id\": \"custom-rule\"")
+    assert text.contains("\"ruleId\": \"custom-rule\"")
+    assert text.contains("\"level\": \"note\"")
+    assert text.contains("\"precision\": \"low\"")
+    assert text.contains("\"problem.severity\": \"recommendation\"")
+    assert !text.contains("\"helpUri\"")
+    assert !text.contains("\"markdown\"")
+    assert text.contains("Rule documentation: README.md")
+    assert text.contains("\"uri\": \"dir/a%20b.yml\"")
+    assert text.contains("\"startLine\": 1")
+    assert text.contains("\"startColumn\": 1")
+    assert text.contains("custom message")
+    assert text.contains("Why it matters: why")
+    assert text.contains("Suggested action: fix")
+    assert text.contains("Measurement hint: measure")
+}
+
+test "sarif deduplicates rules by id" {
+    let a = Diagnostic.new(
+        "dup-rule",
+        .Warning,
+        "a.yml",
+        SourceLocation.new("a.yml", 1, 1),
+        "first",
+    )
+    let b = Diagnostic.new(
+        "dup-rule",
+        .Warning,
+        "b.yml",
+        SourceLocation.new("b.yml", 2, 2),
+        "second",
+    )
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(a)
+    findings.push(b)
+    let text = render_sarif(findings)
+    assert text.contains("\"ruleIndex\": 0")
+    assert !text.contains("\"ruleIndex\": 1")
+    assert text.contains("\"uri\": \"a.yml\"")
+    assert text.contains("\"uri\": \"b.yml\"")
+    assert text.contains("\"startLine\": 2")
+}
+
+test "sarif docs urls require a rule slug" {
+    assert sarif_rule_docs_url("docs/rules/missing-concurrency.md") == .Some("https://ci-perf-lint.veritycost.com/rules/missing-concurrency")
+    assert sarif_rule_docs_url("docs/rules/.md") == .None
+    assert sarif_rule_docs_url("README.md") == .None
+    assert sarif_rule_docs_url("docs/rules/x.txt") == .None
+}
+
+test "sarif artifact uris percent-encode segments" {
+    assert sarif_artifact_uri("./.github/workflows/ci.yml") == ".github/workflows/ci.yml"
+    assert sarif_artifact_uri("dir\\a b#c.yml") == "dir/a%20b%23c.yml"
+    assert sarif_artifact_uri("a'b(c)!*~_.yml") == "a'b(c)!*~_.yml"
+    assert sarif_uri_component("a+b") == "a%2Bb"
+}

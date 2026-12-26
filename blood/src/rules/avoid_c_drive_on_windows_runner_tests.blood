@@ -1,0 +1,30 @@
+namespace actions_performance_lint
+
+test "c-drive paths on hosted windows runners are flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: windows-latest\n    env:\n      OUT: \"C:\\\\build\"\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          path: C:/out\n      - run: x\n",
+    )?
+    let findings = check_avoid_c_drive_on_windows_runner(w)
+    assert findings.len() == 2
+    assert findings[0].rule_id == "avoid-c-drive-on-windows-runner"
+}
+
+test "c-drive paths are ignored on non-windows runners" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      OUT: \"C:\\\\build\"\n    steps:\n      - run: x\n",
+    )?
+    assert check_avoid_c_drive_on_windows_runner(w).len() == 0
+}
+
+test "d-drive paths are fine on windows" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: windows-latest\n    steps:\n      - run: x\n        working-directory: D:\\\\work\n",
+    )?
+    assert check_avoid_c_drive_on_windows_runner(w).len() == 0
+}

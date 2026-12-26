@@ -1,0 +1,22 @@
+namespace actions_performance_lint
+
+test "broad upload-artifact paths are flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          path: .\n      - uses: actions/upload-artifact@v4\n        with:\n          path: [dist, \"**\"]\n",
+    )?
+    let findings = check_avoid_broad_upload_artifact(w)
+    assert findings.len() == 2
+    assert findings[0].rule_id == "avoid-broad-upload-artifact"
+    assert findings[0].message.contains("broad path")
+}
+
+test "narrow paths and error guards are not flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          path: dist/app.js\n      - uses: actions/upload-artifact@v4\n        if: failure()\n        with:\n          path: .\n      - uses: actions/upload-artifact@v4\n        if: $${{ !success() }}\n        with:\n          path: .\n",
+    )?
+    assert check_avoid_broad_upload_artifact(w).len() == 0
+}

@@ -1,0 +1,48 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of avoid-prisma-migrate-dev-in-ci in the TS suite (no
+// dedicated TS test file exists).
+
+fn prisma_workflow(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  db:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+    )?
+}
+
+test "avoid-prisma-migrate-dev-in-ci flags prisma migrate dev" {
+    let w = prisma_workflow("npx prisma migrate dev")?
+    let findings = check_avoid_prisma_migrate_dev_in_ci(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avoid-prisma-migrate-dev-in-ci"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 60
+    assert findings[0].message.contains("db")
+}
+
+test "avoid-prisma-migrate-dev-in-ci matches a versioned prisma CLI" {
+    let w = prisma_workflow("npx prisma@5.20.0 migrate dev")?
+    assert check_avoid_prisma_migrate_dev_in_ci(w).len() == 1
+}
+
+test "avoid-prisma-migrate-dev-in-ci exempts create-only, echoes and other subcommands" {
+    let create_only = prisma_workflow("prisma migrate dev --create-only")?
+    assert check_avoid_prisma_migrate_dev_in_ci(create_only).len() == 0
+
+    let echoed = prisma_workflow("echo prisma migrate dev")?
+    assert check_avoid_prisma_migrate_dev_in_ci(echoed).len() == 0
+
+    let deploy = prisma_workflow("prisma migrate deploy")?
+    assert check_avoid_prisma_migrate_dev_in_ci(deploy).len() == 0
+}
+
+test "avoid-prisma-migrate-dev-in-ci reports one finding per job" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  db:\n    runs-on: ubuntu-latest\n    steps:\n      - run: prisma migrate dev\n      - run: npx prisma migrate dev\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: prisma migrate dev\n",
+    )?
+    assert check_avoid_prisma_migrate_dev_in_ci(w).len() == 2
+}

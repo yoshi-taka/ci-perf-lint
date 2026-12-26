@@ -1,0 +1,270 @@
+namespace actions_performance_lint
+
+// Port of src/rules/repeated-install-in-same-job.ts. JSON.stringify keys are
+// approximated with newline-joined text.
+
+pub fn repeated_install_in_same_job_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "repeated-install-in-same-job",
+        .Warning,
+        .High,
+        "docs/rules/repeated-install-in-same-job.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn ris_option_value(args: Vec<str>, names: Vec<str>) -> Option<str> {
+    let index: u64 = 0
+    while index < args.len() {
+        let arg = args[index]
+        if in_strs(names, arg) {
+            let next = index + 1
+            if next < args.len() {
+                return .Some(args[next].clone())
+            }
+        }
+        for name in names {
+            if arg.starts_with("${name}=") {
+                return .Some(arg[name.len() + 1..].clone())
+            }
+        }
+        index += 1
+    }
+    .None
+}
+
+pub fn ris_scope_key(manager: str, words: Vec<str>) -> str {
+    let end_index = words.len()
+    let end = words.index_of("--") ?? words.len()
+    if end > 2 {
+        end_index = end
+    }
+    let args = words.slice(2, end_index)
+
+    if manager == "pnpm" {
+        if args.contains("--ignore-workspace") {
+            return "ignore-workspace".clone()
+        }
+        match ris_option_value(args, "--filter".split(" ")) {
+            .Some(filter) => return "filter:$filter",
+            .None => {}
+        }
+        if args.contains("--prod") || args.contains("--production") {
+            return "production".clone()
+        }
+    }
+    if manager == "npm" {
+        if args.contains("--global") || args.contains("-g") || args.contains("--global=true") {
+            return "global".clone()
+        }
+        match ris_option_value(args, "--workspace -w".split(" ")) {
+            .Some(workspace) => return "workspace:$workspace",
+            .None => {}
+        }
+        if args.contains("--production")
+            || ris_option_value(args, "--omit --include --only".split(" ")) is .Some(_)
+        {
+            return "filtered".clone()
+        }
+        if words.len() > 1 && words[1] == "ci" {
+            return "frozen".clone()
+        }
+    }
+    if args.contains("--frozen-lockfile") {
+        return "frozen".clone()
+    }
+    "".clone()
+}
+
+pub fn ris_target_key(manager: str, scope: str, args: Vec<str>) -> str {
+    if manager != "npm" || scope != "global" {
+        return wa_join(args, "\n")
+    }
+    let target = Vec.new()
+    let index: u64 = 0
+    while index < args.len() {
+        let arg = args[index]
+        if arg == "--" {
+            for rest in args.slice(index, args.len()) {
+                target.push(rest.clone())
+            }
+            index = args.len()
+            continue
+        }
+        if arg == "--registry" {
+            index += 2
+            continue
+        }
+        if !arg.starts_with("--registry=") {
+            target.push(arg.clone())
+        }
+        index += 1
+    }
+    wa_join(target, "\n")
+}
+
+fn ris_env_value_text(value: YamlValue) -> str {
+    match value {
+        .Str(s) => s.clone(),
+        .Int(n) => "$n",
+        .Float(f) => "$f",
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        _ => "".clone()
+    }
+}
+
+fn ris_env_key(env: Map<str, YamlValue>) -> str {
+    let entries: Vec<str> = Vec.new()
+    env.for_each { key, value =>
+        entries.push("${key}=${ris_env_value_text(value)}")
+    }
+    entries.sort()
+    wa_join(entries, ",")
+}
+
+pub fn check_repeated_install_in_same_job(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let job_groups = group_steps_by_job(extract_semantic_steps(workflow))
+
+    job_groups.for_each { job_name, job_steps =>
+        let seen: Map<str, Vec<u64>> = Map.new()
+        let i: u64 = 0
+        while i < job_steps.len() {
+            let step = job_steps[i]
+            i += 1
+            if step.command_type != .Install {
+                continue
+            }
+            let manager_family = match detect_install_command_from_text(step.text) {
+                .Some(f) => f,
+                .None => continue
+            }
+            let manager = manager_family.label()
+            if manager == "maven" || manager == "gradle" || manager == "sbt" {
+                continue
+            }
+            let .Some(words) = static_shell_words(step.text.trim()) else { continue }
+            let executable = if manager == "bundler" { "bundle" } else { manager }
+            if words.len() == 0 || words[0] != executable {
+                continue
+            }
+            let second = if words.len() > 1 { words[1] } else { "" }
+            let is_install = in_strs("install ci sync".split(" "), second)
+                || (manager == "go" && words.len() > 2 && second == "mod" && words[2] == "download")
+            if !is_install {
+                continue
+            }
+            let scope_key = ris_scope_key(manager, words)
+            let target_key = ris_target_key(manager, scope_key, words.slice(2, words.len()))
+
+            let env_key = ""
+            let checkout_generation: u64 = 0
+            let job_index: Option<u64> = .None
+            let j: u64 = 0
+            while j < workflow.jobs.len() {
+                if workflow.jobs[j].id == job_name {
+                    job_index = .Some(j)
+                }
+                j += 1
+            }
+            match job_index {
+                .Some(ji) => {
+                    let job = workflow.jobs[ji]
+                    let step_index: Option<u64> = .None
+                    let k: u64 = 0
+                    while k < job.steps.len() {
+                        if job.steps[k].run_node == step.node {
+                            step_index = .Some(k)
+                        }
+                        k += 1
+                    }
+                    match step_index {
+                        .Some(si) => {
+                            let m: u64 = 0
+                            while m < si {
+                                match job.steps[m].uses {
+                                    .Some(uses) => {
+                                        if starts_with_ci(uses, "actions/checkout@") {
+                                            checkout_generation += 1
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                                m += 1
+                            }
+                            env_key = ris_env_key(workflow_step_env(workflow, job, job.steps[si]))
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+
+            let working_directory = match step.working_directory {
+                .Some(dir) => dir.clone(),
+                .None => ".".clone()
+            }
+            let composite_key = "$manager:$scope_key:$target_key:$working_directory:$env_key:$checkout_generation"
+            let entries: Vec<u64> = seen.get(composite_key) ?? Vec.new()
+            entries.push(i - 1)
+            let _ = seen.insert(composite_key.clone(), entries)
+        }
+
+        let keys = Vec.new()
+        seen.for_each { key, _ =>
+            keys.push(key.clone())
+        }
+        for key in keys {
+            let entries: Vec<u64> = seen.get(key) ?? Vec.new()
+            if entries.len() < 2 {
+                continue
+            }
+            let first_entry = entries[0]
+            let first_dir = match job_steps[first_entry].working_directory {
+                .Some(dir) => dir.clone(),
+                .None => "".clone()
+            }
+            let mixed_dirs = false
+            for entry_index in entries {
+                let dir = match job_steps[entry_index].working_directory {
+                    .Some(dir) => dir.clone(),
+                    .None => "".clone()
+                }
+                if dir != first_dir {
+                    mixed_dirs = true
+                }
+            }
+            if mixed_dirs {
+                continue
+            }
+
+            let key_parts = key.split(":")
+            let manager = key_parts[0]
+            let first = job_steps[first_entry]
+            let indices = ""
+            for entry_index in entries {
+                if !indices.is_empty() {
+                    indices.push(", ")
+                }
+                indices.push("#${entry_index + 1}")
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"$job_name\" runs $manager install ${entries.len()} times across steps $indices.",
+                "Each install re-resolves dependencies, restores or rebuilds the dependency tree, and writes lock files or metadata. If the install output is not consumed between calls, later installs repeat the same work without adding value.",
+                "Remove duplicate install commands that do not consume different lock files or target different environments, or consolidate them into a single install step before the steps that actually use the dependencies.",
+                "Compare total job wall-clock time and runner minutes before and after removing one of the duplicate install steps.",
+                "Review ${workflow.relative_path} job \"$job_name\" which runs $manager install ${entries.len()} times. Remove extra installs that serve no separate dependency set.",
+                74,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                repeated_install_in_same_job_meta(),
+                first.node,
+                .Legacy(details),
+            ))
+        }
+    }
+
+    findings
+}

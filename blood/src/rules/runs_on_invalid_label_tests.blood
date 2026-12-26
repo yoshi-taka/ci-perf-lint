@@ -1,0 +1,33 @@
+namespace actions_performance_lint
+
+test "unknown RunsOn labels are flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=$${{ inputs.pool }},bogus=1\n    steps: []\n",
+    )?
+    let findings = check_runs_on_invalid_label(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "runs-on-invalid-label"
+    assert findings[0].message.contains("unknown \"bogus\"")
+}
+
+test "pool combined with fleet is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=x,pool=1,fleet=2\n    steps: []\n",
+    )?
+    let findings = check_runs_on_invalid_label(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("pool")
+}
+
+test "valid RunsOn labels pass" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=$${{ inputs.pool }},image=ubuntu\n    steps: []\n  b:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    assert check_runs_on_invalid_label(w).len() == 0
+}

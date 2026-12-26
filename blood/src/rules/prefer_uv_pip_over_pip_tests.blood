@@ -1,0 +1,25 @@
+namespace actions_performance_lint
+
+test "pip install after setup-uv is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: astral-sh/setup-uv@v5\n      - run: pip install requests\n",
+    )?
+    let findings = check_prefer_uv_pip_over_pip(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-uv-pip-over-pip"
+    assert findings[0].suggestion.contains("uv pip install requests")
+}
+
+test "pip before setup-uv or without it is not flagged" {
+    let before = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: pip install requests\n      - uses: astral-sh/setup-uv@v5\n",
+    )?
+    assert check_prefer_uv_pip_over_pip(before).len() == 0
+
+    let absent = parse_workflow("wf.yml", "", "on: push\njobs:\n  a:\n    steps:\n      - run: pip install requests\n")?
+    assert check_prefer_uv_pip_over_pip(absent).len() == 0
+}

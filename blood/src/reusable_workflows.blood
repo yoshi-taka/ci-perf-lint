@@ -1,0 +1,810 @@
+namespace actions_performance_lint
+
+// Port of src/reusable-workflows.ts. Blood has no generators or object
+// identity, so:
+// - documents are stored in `all_documents` and referenced by index;
+// - traversal materializes the depth-first context list instead of lazily
+//   yielding (the max depth is still 4 and chains remain local).
+
+pub const RW_MAX_DEPTH: u64 = 4
+
+pub struct ReusableWorkflowInput {
+    pub raw: YamlValue
+    pub literal: bool
+}
+
+pub enum ReusableWorkflowSecrets {
+    Inherit
+    Explicit(Vec<str>)
+    Absent
+}
+
+pub struct ReusableWorkflowMatrixAxis {
+    pub name: str
+    pub count: u64
+}
+
+pub struct ReusableWorkflowMatrixSummary {
+    pub present: bool
+    pub axes: Vec<ReusableWorkflowMatrixAxis>
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReusableWorkflowReferenceKind {
+    Local
+    Remote
+    InvalidLocalReference
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReusableWorkflowUnresolvedReason {
+    InvalidLocalReference
+    MissingTarget
+    NotCallable
+    AmbiguousTarget
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReusableWorkflowEdgeStatus {
+    Resolved
+    Unresolved
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReusableWorkflowExpansionBlockedReason {
+    MissingTarget
+    NotCallable
+    AmbiguousTarget
+    Cycle
+    MaxDepth
+}
+
+pub struct ReusableWorkflowEdge {
+    pub caller_document_index: u64
+    pub caller_path: str
+    pub caller_job_id: str
+    pub callee_path: str
+    pub callee_raw: str
+    pub status: ReusableWorkflowEdgeStatus
+    pub unresolved_reason: Option<ReusableWorkflowUnresolvedReason>
+    pub resolved_document_index: Option<u64>
+    pub inputs: Map<str, ReusableWorkflowInput>
+    pub secrets: ReusableWorkflowSecrets
+    pub matrix: ReusableWorkflowMatrixSummary
+}
+
+pub struct ReusableWorkflowCallContext {
+    pub root_path: str
+    pub root_document_index: u64
+    pub caller_path: str
+    pub caller_job_id: str
+    pub callee_path: str
+    pub resolved_document_index: Option<u64>
+    pub edge_index: u64
+    pub depth: u64
+    pub chain: Vec<str>
+    pub expanded: bool
+    pub expansion_blocked_reason: Option<ReusableWorkflowExpansionBlockedReason>
+}
+
+pub struct ReusableWorkflowGraph {
+    pub all_documents: Vec<WorkflowDocument>
+    /// Indexes into `all_documents`, sorted by normalized path.
+    pub documents: Vec<u64>
+    /// Normalized path -> index into `all_documents`.
+    pub by_path: Map<str, u64>
+    pub ambiguous_paths: Vec<str>
+    pub roots: Vec<u64>
+    pub calls: Vec<ReusableWorkflowEdge>
+    pub max_depth: u64
+}
+
+// ── path/graph helpers ──────────────────────
+
+fn rw_compare_str(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        let ab = a.byte(i)
+        let bb = b.byte(i)
+        if ab < bb {
+            return .Less
+        }
+        if ab > bb {
+            return .Greater
+        }
+        i += 1
+    }
+    if a.len() < b.len() {
+        return .Less
+    }
+    if a.len() > b.len() {
+        return .Greater
+    }
+    .Equal
+}
+
+fn rw_posix_normalize(value: str) -> str {
+    let trimmed = value.trim()
+    if trimmed.is_empty() {
+        return "".clone()
+    }
+    let absolute = trimmed.starts_with("/")
+    let stack: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i <= trimmed.len() {
+        let start = i
+        while i < trimmed.len() && trimmed.byte(i) != 47 {
+            i += 1
+        }
+        let segment = trimmed[start..i]
+        if !segment.is_empty() && segment != "." {
+            if segment == ".." {
+                if stack.len() > 0 && stack[stack.len() - 1] != ".." {
+                    let _ = stack.try_pop()
+                } else if !absolute {
+                    stack.push("..".clone())
+                }
+            } else {
+                stack.push(segment.clone())
+            }
+        }
+        if i >= trimmed.len() {
+            break
+        }
+        i += 1
+    }
+    let out = if absolute { "/".clone() } else { "".clone() }
+    let k: u64 = 0
+    while k < stack.len() {
+        if k > 0 || absolute {
+            if !(absolute && k == 0) {
+                out.push("/")
+            }
+        }
+        out.push(stack[k])
+        k += 1
+    }
+    if out.is_empty() {
+        ".".clone()
+    } else {
+        out
+    }
+}
+
+pub fn reusable_normalize_workflow_path(value: str) -> str {
+    let slashed = ""
+    let i: u64 = 0
+    while i < value.trim().len() {
+        let b = value.trim().byte(i)
+        if b == 92 {
+            slashed.push("/")
+            i += 1
+        } else {
+            let end = utf8_char_end(value.trim(), i)
+            slashed.push(value.trim()[i..end].clone())
+            i = end
+        }
+    }
+    let trimmed = slashed.trim()
+    if trimmed.is_empty() {
+        return "".clone()
+    }
+    let mut_norm = rw_posix_normalize(trimmed)
+    let stripped = true
+    while stripped && mut_norm.starts_with("./") {
+        mut_norm = mut_norm[2..].clone()
+    }
+    if mut_norm == "." {
+        return "".clone()
+    }
+    if mut_norm.len() > 1 {
+        let end = mut_norm.len()
+        let mut_cut = end
+        while mut_cut > 0 && mut_norm.byte(mut_cut - 1) == 47 {
+            mut_cut -= 1
+        }
+        if mut_cut != end {
+            mut_norm = mut_norm[..mut_cut].clone()
+        }
+    }
+    mut_norm
+}
+
+pub fn reusable_workflow_repository_path(workflow: WorkflowDocument) -> str {
+    let rel = reusable_normalize_workflow_path(workflow.relative_path)
+    if !rel.is_empty() {
+        rel
+    } else {
+        reusable_normalize_workflow_path(workflow.path)
+    }
+}
+
+// ── YAML helpers ────────────────────────────
+
+fn rw_yaml_get(value: YamlValue, key: str) -> Option<YamlValue> {
+    match value {
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn rw_yaml_map_has(value: YamlValue, key: str) -> bool {
+    match value {
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn rw_is_literal_input(value: YamlValue) -> bool {
+    match value {
+        .Str(s) => !s.contains("$${{"),
+        .Int(_) => true,
+        .Float(_) => true,
+        .Bool(_) => true,
+        _ => false
+    }
+}
+
+fn rw_is_literal_scalar(value: YamlValue) -> bool {
+    match value {
+        .Str(_) => true,
+        .Int(_) => true,
+        .Float(_) => true,
+        .Bool(_) => true,
+        _ => false
+    }
+}
+
+fn rw_is_literal_value(value: YamlValue, depth: u64) -> bool {
+    if rw_is_literal_input(value) || value is .Null {
+        return true
+    }
+    if depth >= 64 {
+        return false
+    }
+    match value {
+        .Seq(items) => {
+            for item in items {
+                if !rw_is_literal_value(YamlValue.dupe(item), depth + 1) {
+                    return false
+                }
+            }
+            true
+        }
+        .Map(pairs) => {
+            for pair in pairs {
+                if !rw_is_literal_value(YamlValue.dupe(pair.value), depth + 1) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+fn rw_scalar_key(value: YamlValue) -> Option<str> {
+    match value {
+        .Str(s) => .Some("s${s.len()}:$s"),
+        .Int(v) => .Some("i$v"),
+        .Float(v) => .Some("f$v"),
+        .Bool(b) => .Some(if b { "b:true".clone() } else { "b:false".clone() }),
+        _ => .None
+    }
+}
+
+fn rw_map_set_keys(pairs: Vec<YamlPair>) -> bool {
+    for pair in pairs {
+        if rw_scalar_key(YamlValue.dupe(pair.value)) is .None {
+            return false
+        }
+    }
+    true
+}
+
+// ── uses classification ─────────────────────
+
+struct RwUsesClass {
+    kind: ReusableWorkflowReferenceKind
+    callee_path: str
+}
+
+fn rw_is_scheme(uses: str) -> bool {
+    if uses.len() < 4 {
+        return false
+    }
+    let b0 = uses.byte(0)
+    if !((b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122)) {
+        return false
+    }
+    let i: u64 = 1
+    while i < uses.len() {
+        let b = uses.byte(i)
+        if b == 58 {
+            return i + 2 < uses.len() && uses.byte(i + 1) == 47 && uses.byte(i + 2) == 47
+        }
+        let ok = (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || (b >= 48 && b <= 57)
+            || b == 43
+            || b == 46
+            || b == 45
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn rw_is_drive_path(uses: str) -> bool {
+    if uses.len() < 3 {
+        return false
+    }
+    let b0 = uses.byte(0)
+    if !((b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122)) {
+        return false
+    }
+    if uses.byte(1) != 58 {
+        return false
+    }
+    uses.byte(2) == 47 || uses.byte(2) == 92
+}
+
+fn rw_has_parent_segment(uses: str) -> bool {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= uses.len() {
+        let at_end = i == uses.len()
+        let sep = !at_end && (uses.byte(i) == 47 || uses.byte(i) == 92)
+        if at_end || sep {
+            if uses[start..i] == ".." {
+                return true
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    false
+}
+
+fn rw_classify_uses(raw: str) -> RwUsesClass {
+    let uses = raw.trim()
+    if uses.is_empty() || uses.contains("$${{") {
+        return RwUsesClass {
+            kind: .InvalidLocalReference,
+            callee_path: uses.clone(),
+        }
+    }
+    if rw_is_scheme(uses) {
+        return RwUsesClass {
+            kind: .Remote,
+            callee_path: uses.clone(),
+        }
+    }
+    if rw_is_drive_path(uses) || uses.starts_with("/") || uses.starts_with("\\") {
+        return RwUsesClass {
+            kind: .InvalidLocalReference,
+            callee_path: uses.clone(),
+        }
+    }
+    if uses.starts_with("./") {
+        if !uses.contains("\\") {
+            let rest = uses[2..]
+            if rest.starts_with(".github/workflows/") {
+                let filename = rest[18..]
+                if !filename.is_empty() && !filename.contains("/") {
+                    let lower = ascii_lower(filename)
+                    let ext_len: u64 = if lower.ends_with(".yaml") {
+                        5
+                    } else if lower.ends_with(".yml") {
+                        4
+                    } else {
+                        0
+                    }
+                    if ext_len > 0 && filename.len() > ext_len {
+                        let stem = filename[..filename.len() - ext_len]
+                        if stem != "." && stem != ".." {
+                            return RwUsesClass {
+                                kind: .Local,
+                                callee_path: ".github/workflows/$filename",
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return RwUsesClass {
+            kind: .InvalidLocalReference,
+            callee_path: uses.clone(),
+        }
+    }
+    if rw_has_parent_segment(uses) || uses.starts_with(".github/") {
+        return RwUsesClass {
+            kind: .InvalidLocalReference,
+            callee_path: uses.clone(),
+        }
+    }
+    RwUsesClass {
+        kind: .Remote,
+        callee_path: uses.clone(),
+    }
+}
+
+// ── edge payload summaries ──────────────────
+
+fn rw_input_entries(job_raw: YamlValue) -> Map<str, ReusableWorkflowInput> {
+    let inputs: Map<str, ReusableWorkflowInput> = Map.new()
+    let with_value = match rw_yaml_get(job_raw, "with") {
+        .Some(v) => v,
+        .None => return inputs
+    }
+    let pairs = match with_value {
+        .Map(pairs) => pairs,
+        _ => return inputs
+    }
+    let keys: Vec<str> = Vec.new()
+    for pair in pairs {
+        keys.push(pair.key.clone())
+    }
+    keys.sort()
+    for key in keys {
+        let value = rw_yaml_get(YamlValue.Map(pairs.clone()), key) ?? .Null
+        let literal = rw_is_literal_input(YamlValue.dupe(value))
+        let _ = inputs.insert(key.clone(), ReusableWorkflowInput {
+            raw: value,
+            literal,
+        })
+    }
+    inputs
+}
+
+fn rw_secrets_summary(job_raw: YamlValue) -> ReusableWorkflowSecrets {
+    match rw_yaml_get(job_raw, "secrets") {
+        .Some(.Str(s)) => {
+            if s.trim() == "inherit" {
+                ReusableWorkflowSecrets.Inherit
+            } else {
+                ReusableWorkflowSecrets.Absent
+            }
+        }
+        .Some(.Map(pairs)) => {
+            let keys: Vec<str> = Vec.new()
+            for pair in pairs {
+                keys.push(pair.key.clone())
+            }
+            keys.sort()
+            ReusableWorkflowSecrets.Explicit(keys)
+        }
+        _ => ReusableWorkflowSecrets.Absent
+    }
+}
+
+fn rw_matrix_summary(job_raw: YamlValue) -> ReusableWorkflowMatrixSummary {
+    let absent = ReusableWorkflowMatrixSummary {
+        present: false,
+        axes: Vec.new(),
+    }
+    let strategy = match rw_yaml_get(job_raw, "strategy") {
+        .Some(v) => v,
+        .None => return absent
+    }
+    if !rw_yaml_map_has(YamlValue.dupe(strategy), "matrix") {
+        return absent
+    }
+    let matrix = match rw_yaml_get(strategy, "matrix") {
+        .Some(v) => v,
+        .None => YamlValue.Null
+    }
+    let pairs = match matrix {
+        .Map(pairs) => pairs,
+        _ => {
+            return ReusableWorkflowMatrixSummary {
+                present: true,
+                axes: Vec.new(),
+            }
+        }
+    }
+    let names: Vec<str> = Vec.new()
+    for pair in pairs {
+        names.push(pair.key.clone())
+    }
+    names.sort()
+    let axes: Vec<ReusableWorkflowMatrixAxis> = Vec.new()
+    for name in names {
+        if name == "include" || name == "exclude" {
+            continue
+        }
+        let values = rw_yaml_get(YamlValue.Map(pairs.clone()), name) ?? .Null
+        match values {
+            .Seq(items) => {
+                let all_literal = true
+                for item in items {
+                    if !rw_is_literal_value(YamlValue.dupe(item), 0) {
+                        all_literal = false
+                    }
+                }
+                if all_literal {
+                    axes.push(ReusableWorkflowMatrixAxis {
+                        name: name.clone(),
+                        count: items.len(),
+                    })
+                }
+            }
+            _ => {}
+        }
+    }
+    ReusableWorkflowMatrixSummary {
+        present: true,
+        axes,
+    }
+}
+
+fn rw_compare_edges(a: ReusableWorkflowEdge, b: ReusableWorkflowEdge) -> Ordering {
+    let c = rw_compare_str(a.caller_path, b.caller_path)
+    if c != .Equal {
+        return c
+    }
+    let c = rw_compare_str(a.caller_job_id, b.caller_job_id)
+    if c != .Equal {
+        return c
+    }
+    let c = rw_compare_str(a.callee_raw, b.callee_raw)
+    if c != .Equal {
+        return c
+    }
+    rw_compare_str(a.callee_path, b.callee_path)
+}
+
+// ── graph builder ───────────────────────────
+
+pub fn build_reusable_workflow_graph(move workflows: Vec<WorkflowDocument>) -> ReusableWorkflowGraph {
+    let path_groups: Map<str, Vec<u64>> = Map.new()
+    let paths: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < workflows.len() {
+        let path = reusable_workflow_repository_path(workflows[i])
+        if !path.is_empty() {
+            if !path_groups.contains(path.clone()) {
+                paths.push(path.clone())
+            }
+            let group: Vec<u64> = path_groups.get(path.clone()) ?? Vec.new()
+            group.push(i)
+            let _ = path_groups.insert(path, group)
+        }
+        i += 1
+    }
+    paths.sort()
+
+    let ambiguous_paths: Vec<str> = Vec.new()
+    let document_indexes: Vec<u64> = Vec.new()
+    let by_path: Map<str, u64> = Map.new()
+    for path in paths {
+        let group: Vec<u64> = path_groups.get(path.clone()) ?? Vec.new()
+        if group.len() > 1 {
+            ambiguous_paths.push(path.clone())
+        } else if group.len() == 1 {
+            let doc_index = group[0]
+            document_indexes.push(doc_index)
+            let _ = by_path.insert(path.clone(), doc_index)
+        }
+    }
+
+    let calls: Vec<ReusableWorkflowEdge> = Vec.new()
+    let di: u64 = 0
+    while di < document_indexes.len() {
+        let caller_index = document_indexes[di]
+        di += 1
+        let caller_doc = workflows[caller_index]
+        let caller_path = reusable_workflow_repository_path(caller_doc)
+        let mut_job_idx: u64 = 0
+        while mut_job_idx < caller_doc.jobs.len() {
+            let job = caller_doc.jobs[mut_job_idx]
+            mut_job_idx += 1
+            let job_raw = job.raw(caller_doc)
+            let raw_uses = match job_raw.get("uses") {
+                .Some(.Str(s)) => s.clone(),
+                _ => continue
+            }
+            let callee_raw = raw_uses.trim().clone()
+            if callee_raw.is_empty() {
+                continue
+            }
+            let classified = rw_classify_uses(callee_raw.clone())
+            if classified.kind == .Remote {
+                continue
+            }
+            let callee_path = classified.callee_path
+            let status = false
+            let unresolved_reason: Option<ReusableWorkflowUnresolvedReason> = .None
+            let resolved_document_index: Option<u64> = .None
+            if classified.kind == .InvalidLocalReference {
+                unresolved_reason = .Some(.InvalidLocalReference)
+            } else if ambiguous_paths.contains(callee_path) {
+                unresolved_reason = .Some(.AmbiguousTarget)
+            } else if !by_path.contains(callee_path) {
+                unresolved_reason = .Some(.MissingTarget)
+            } else {
+                let target_index = by_path.get(callee_path.clone()) ?? 0
+                let target_doc = workflows[target_index]
+                if !get_trigger_facts(target_doc).has_workflow_call {
+                    unresolved_reason = .Some(.NotCallable)
+                } else {
+                    status = true
+                    resolved_document_index = .Some(target_index)
+                }
+            }
+            calls.push(ReusableWorkflowEdge {
+                caller_document_index: caller_index,
+                caller_path: caller_path.clone(),
+                caller_job_id: job.id.clone(),
+                callee_path,
+                callee_raw,
+                status: if status { .Resolved } else { .Unresolved },
+                unresolved_reason,
+                resolved_document_index,
+                inputs: rw_input_entries(YamlValue.dupe(job_raw)),
+                secrets: rw_secrets_summary(YamlValue.dupe(job_raw)),
+                matrix: rw_matrix_summary(job_raw),
+            })
+        }
+    }
+    calls.sort_by { a, b => rw_compare_edges(a, b) }
+
+    ReusableWorkflowGraph {
+        all_documents: workflows,
+        documents: document_indexes.clone(),
+        by_path,
+        ambiguous_paths,
+        roots: document_indexes,
+        calls,
+        max_depth: RW_MAX_DEPTH,
+    }
+}
+
+// ── lazily-equivalent materialized traversal ─
+
+fn rw_edge_is_local(edge: ReusableWorkflowEdge) -> bool {
+    if edge.status == .Resolved {
+        return true
+    }
+    match edge.unresolved_reason {
+        .Some(.MissingTarget) => true,
+        .Some(.NotCallable) => true,
+        .Some(.AmbiguousTarget) => true,
+        _ => false
+    }
+}
+
+fn rw_adjacency(graph: ReusableWorkflowGraph) -> Map<str, Vec<u64>> {
+    let adjacency: Map<str, Vec<u64>> = Map.new()
+    let i: u64 = 0
+    while i < graph.calls.len() {
+        let edge = graph.calls[i]
+        if rw_edge_is_local(edge) {
+            let outgoing: Vec<u64> = adjacency.get(edge.caller_path) ?? Vec.new()
+            outgoing.push(i)
+            let _ = adjacency.insert(edge.caller_path.clone(), outgoing)
+        }
+        i += 1
+    }
+    adjacency
+}
+
+fn rw_traverse_visit(
+    graph: ReusableWorkflowGraph,
+    adjacency: Map<str, Vec<u64>>,
+    root_path: str,
+    root_document_index: u64,
+    path: str,
+    depth: u64,
+    chain: Vec<str>,
+    max_depth: u64,
+    mut out: Vec<ReusableWorkflowCallContext>,
+) {
+    let edge_indexes: Vec<u64> = adjacency.get(path.clone()) ?? Vec.new()
+    let idx: u64 = 0
+    while idx < edge_indexes.len() {
+        let edge_index = edge_indexes[idx]
+        idx += 1
+        let edge = graph.calls[edge_index]
+        let next_depth = depth + 1
+        if next_depth > max_depth {
+            continue
+        }
+        let blocked: Option<ReusableWorkflowExpansionBlockedReason> = .None
+        if edge.status != .Resolved {
+            blocked = match edge.unresolved_reason {
+                .Some(.NotCallable) => .Some(.NotCallable),
+                .Some(.AmbiguousTarget) => .Some(.AmbiguousTarget),
+                _ => .Some(.MissingTarget)
+            }
+        } else if chain.contains(edge.callee_path) {
+            blocked = .Some(.Cycle)
+        } else if next_depth >= max_depth {
+            blocked = .Some(.MaxDepth)
+        }
+        let mut_chain = chain.clone()
+        mut_chain.push(edge.callee_path.clone())
+        let expanded = blocked is .None
+        out.push(ReusableWorkflowCallContext {
+            root_path: root_path.clone(),
+            root_document_index,
+            caller_path: edge.caller_path.clone(),
+            caller_job_id: edge.caller_job_id.clone(),
+            callee_path: edge.callee_path.clone(),
+            resolved_document_index: edge.resolved_document_index,
+            edge_index,
+            depth: next_depth,
+            chain: mut_chain.clone(),
+            expanded,
+            expansion_blocked_reason: blocked,
+        })
+        if expanded && edge.resolved_document_index is .Some(_) {
+            rw_traverse_visit(
+                graph,
+                adjacency,
+                root_path.clone(),
+                root_document_index,
+                edge.callee_path.clone(),
+                next_depth,
+                mut_chain,
+                max_depth,
+                mut out,
+            )
+        }
+    }
+}
+
+pub fn traverse_reusable_workflow_calls(
+    graph: ReusableWorkflowGraph,
+    root_path: str,
+    max_depth: Option<u64>,
+) -> Vec<ReusableWorkflowCallContext> {
+    let out: Vec<ReusableWorkflowCallContext> = Vec.new()
+    let normalized = reusable_normalize_workflow_path(root_path)
+    if !graph.by_path.contains(normalized.clone()) {
+        return out
+    }
+    let root_document_index = graph.by_path.get(normalized.clone()) ?? 0
+    let limit = match max_depth {
+        .Some(v) => if v < 1 { 1 } else if v > RW_MAX_DEPTH { RW_MAX_DEPTH } else { v },
+        .None => RW_MAX_DEPTH
+    }
+    let adjacency = rw_adjacency(graph)
+    let chain: Vec<str> = Vec.new()
+    chain.push(normalized.clone())
+    rw_traverse_visit(
+        graph,
+        adjacency,
+        normalized.clone(),
+        root_document_index,
+        normalized,
+        1,
+        chain,
+        limit,
+        mut out,
+    )
+    out
+}
+
+pub fn traverse_reusable_workflow_calls_default(
+    graph: ReusableWorkflowGraph,
+    root_path: str,
+) -> Vec<ReusableWorkflowCallContext> {
+    traverse_reusable_workflow_calls(graph, root_path, .None)
+}

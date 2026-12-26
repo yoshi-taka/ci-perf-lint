@@ -1,0 +1,38 @@
+namespace actions_performance_lint
+
+test "old moto service images are flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    services:\n      moto:\n        image: motoserver/moto:5.1.20\n    steps:\n      - run: echo hi\n",
+    )?
+    let findings = check_prefer_moto_5_1_21(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-moto-5-1-21"
+    assert findings[0].message.contains("moto:5.1.20")
+}
+
+test "new moto and other images are not flagged" {
+    let new_version = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    services:\n      moto:\n        image: ghcr.io/getmoto/motoserver:5.1.21\n    steps:\n      - run: echo hi\n",
+    )?
+    assert check_prefer_moto_5_1_21(new_version).len() == 0
+
+    let other = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    services:\n      db:\n        image: postgres:16\n    steps:\n      - run: echo hi\n",
+    )?
+    assert check_prefer_moto_5_1_21(other).len() == 0
+}
+
+test "old moto docker run is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: docker run motoserver/moto:5.1.0 server\n",
+    )?
+    assert check_prefer_moto_5_1_21(w).len() == 1
+}

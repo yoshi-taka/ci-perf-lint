@@ -1,0 +1,21 @@
+namespace actions_performance_lint
+
+test "severity ranks and joins like the TS original" {
+    assert Severity.Suggestion.rank() == 0
+    assert Severity.Warning.rank() == 1
+    assert Severity.Error.rank() == 2
+    assert join_severity(.Warning, .Error) == .Error
+    assert join_severity(.Error, .Warning) == .Error
+    assert join_severity(.Suggestion, .Warning) == .Warning
+    assert join_severity(.Suggestion, .Suggestion) == .Suggestion
+    assert severity_compare(.Error, .Suggestion) == 2
+    assert severity_compare(.Warning, .Warning) == 0
+    assert severity_compare(.Suggestion, .Error) == -2
+}
+
+test "severity labels round-trip" {
+    for s in [Severity.Suggestion, Severity.Warning, Severity.Error] {
+        assert Severity.parse(s.label()) == .Some(s)
+    }
+    assert Severity.parse("fatal") == .None
+}

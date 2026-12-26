@@ -1,0 +1,171 @@
+namespace actions_performance_lint
+
+// First slice of src/rules/shared/docker-image-runs.ts: parsing `docker run`
+// invocations. `docker_image_runs` (document walking) joins later.
+
+pub struct ParsedDockerRun {
+    pub image: str
+    pub words: Vec<str>
+    pub options: Map<str, str>
+    pub arguments: Vec<str>
+}
+
+fn command_wrappers() -> Vec<str> {
+    "command exec nohup sudo time".split(" ")
+}
+
+fn docker_flag_options() -> Vec<str> {
+    "--detach --init --interactive --no-healthcheck --privileged --read-only --rm --tty -d -i -t"
+        .split(" ")
+}
+
+fn docker_run_value_options() -> Vec<str> {
+    "--add-host --cpus --cpuset-cpus --device --entrypoint --env --env-file --expose --gpus --health-cmd --health-interval --health-retries --health-start-interval --health-start-period --health-timeout --hostname --ipc --label --log-driver --log-opt --memory --mount --name --network --pid --platform --publish --pull --restart --runtime --security-opt --shm-size --stop-signal --stop-timeout --tmpfs --ulimit --user --uts --volume --workdir -e -h -m -p -u -v -w"
+        .split(" ")
+}
+
+pub fn docker_run_image(words: Vec<str>) -> Option<ParsedDockerRun> {
+    let start: u64 = 0
+    while start < words.len() && in_strs(command_wrappers(), words[start]) {
+        start += 1
+    }
+    while start < words.len() && is_env_assignment(words[start]) {
+        start += 1
+    }
+    let command = words.slice(start, words.len())
+    if command.len() < 2 || command[0] != "docker" || command[1] != "run" {
+        return .None
+    }
+    let index: u64 = 2
+    let options: Map<str, str> = Map.new()
+    while index < command.len() {
+        let word = command[index]
+        if word == "--" {
+            index += 1
+            break
+        }
+        if !word.starts_with("-") {
+            break
+        }
+        if word.contains("=") {
+            let eq = word.find("=") ?? 0
+            let _ = options.insert(word[..eq].clone(), word[eq + 1..].clone())
+            index += 1
+            continue
+        }
+        if in_strs(docker_flag_options(), word) {
+            let _ = options.insert(word.clone(), "true".clone())
+            index += 1
+            continue
+        }
+        if !in_strs(docker_run_value_options(), word) {
+            // Unknown option: do not guess whether the next token is a value.
+            return .None
+        }
+        index += 1
+        let value = if index < command.len() { command[index].clone() } else { "".clone() }
+        let _ = options.insert(word.clone(), value)
+        index += 1
+    }
+    if index >= command.len() {
+        return .None
+    }
+    Option<ParsedDockerRun>.Some(ParsedDockerRun {
+        image: command[index].clone(),
+        words: command.slice(0, command.len()),
+        options,
+        arguments: command.slice(index + 1, command.len()),
+    })
+}
+
+/// Reuse image/option ownership without confusing display arguments with
+/// Docker runs.
+pub fn docker_run_commands(text: str) -> Vec<ParsedDockerRun> {
+    let out = Vec.new()
+    for words in shell_invocations(text, false) {
+        match docker_run_image(words) {
+            .Some(run) => out.push(run),
+            .None => {}
+        }
+    }
+    out
+}
+
+pub struct DockerImageRun {
+    pub image: str
+    pub node: Option<yaml.NodeId>
+    pub job_name: str
+    pub words: Vec<str>
+}
+
+fn active_command_entries(workflow: WorkflowDocument) -> Vec<CommandEntry> {
+    let entries = collect_command_entries(workflow)
+    let active_nodes: Set<u32> = Set.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        for step in job.steps {
+            if !step_is_statically_disabled(workflow.doc, step) {
+                if step.run_node is .Some(node) {
+                    let _ = active_nodes.insert(node.idx)
+                }
+            }
+        }
+    }
+    let out = Vec.new()
+    for entry in entries {
+        if entry.node is .Some(node) && active_nodes.contains(node.idx) {
+            out.push(CommandEntry {
+                text: entry.text.clone(),
+                node: entry.node,
+                job_name: entry.job_name.clone(),
+                job_identity: entry.job_identity.clone(),
+                step_name: entry.step_name.clone(),
+                working_directory: match entry.working_directory {
+                    .Some(d) => .Some(d.clone()),
+                    .None => .None
+                },
+            })
+        }
+    }
+    out
+}
+
+/// Find `docker run <image>` commands matching the predicate in a workflow.
+pub fn docker_image_runs(
+    workflow: WorkflowDocument,
+    image_pattern: (str) -> bool,
+) -> Vec<DockerImageRun> {
+    let results = Vec.new()
+    for entry in active_command_entries(workflow) {
+        if has_shell_input_document(entry.text) {
+            continue
+        }
+        for raw_words in shell_commands(entry.text) {
+            let mut_dynamic = false
+            for word in raw_words {
+                if word.contains("$") || word.contains("`") {
+                    mut_dynamic = true
+                }
+            }
+            if mut_dynamic {
+                continue
+            }
+            match docker_run_image(raw_words) {
+                .Some(run) => {
+                    if image_pattern(run.image) {
+                        results.push(DockerImageRun {
+                            image: run.image.clone(),
+                            node: entry.node,
+                            job_name: entry.job_name.clone(),
+                            words: run.words,
+                        })
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    results
+}

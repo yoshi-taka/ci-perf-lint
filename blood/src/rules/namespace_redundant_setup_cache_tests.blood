@@ -1,0 +1,118 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of namespace-redundant-setup-cache in the TS suite.
+
+fn nrs_wf(runs_on: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: $runs_on\n    steps:\n$steps",
+    )?
+}
+
+test "namespace-redundant-setup-cache flags overlapping node, go and ruby caches" {
+    let node = nrs_wf(
+        "namespace-profile-builds",
+        "      - uses: actions/setup-node@v6\n        with:\n          node-version: 22\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: npm\n",
+    )?
+    let findings = check_namespace_redundant_setup_cache(node)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "namespace-redundant-setup-cache"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 44
+    assert findings[0].message.contains("Job \"build\"")
+    assert findings[0].message.contains("actions/setup-node@v6")
+    assert findings[0].suggestion.contains("Disable the redundant built-in cache")
+
+    let go = nrs_wf(
+        "namespace-profile-builds",
+        "      - uses: actions/setup-go@v6\n        with:\n          go-version: 1.24\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: go\n",
+    )?
+    assert check_namespace_redundant_setup_cache(go).len() == 1
+
+    let ruby = nrs_wf(
+        "namespace-profile-builds",
+        "      - uses: ruby/setup-ruby@v1\n        with:\n          ruby-version: 3.2\n          bundler-cache: true\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: ruby\n",
+    )?
+    assert check_namespace_redundant_setup_cache(ruby).len() == 1
+}
+
+test "namespace-redundant-setup-cache respects family overlap" {
+    let matching = [
+        "      - uses: actions/setup-node@v6\n        with:\n          cache: yarn\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: yarn\n",
+        "      - uses: actions/setup-java@v5\n        with:\n          cache: gradle\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: gradle\n",
+        "      - uses: actions/setup-python@v6\n        with:\n          cache: pip\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: python\n",
+        "      - uses: pnpm/action-setup@v4\n        with:\n          cache-dependency-path: pnpm-lock.yaml\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: pnpm\n",
+    ]
+    for steps in matching {
+        let w = nrs_wf("namespace-profile-builds", steps)?
+        assert check_namespace_redundant_setup_cache(w).len() == 1
+    }
+
+    let mismatched = [
+        "      - uses: actions/setup-node@v6\n        with:\n          cache: yarn\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: npm\n",
+        "      - uses: actions/setup-go@v6\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: npm\n",
+        "      - uses: actions/setup-java@v5\n        with:\n          cache: gradle\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: maven\n",
+    ]
+    for steps in mismatched {
+        let w = nrs_wf("namespace-profile-builds", steps)?
+        assert check_namespace_redundant_setup_cache(w).len() == 0
+    }
+}
+
+test "namespace-redundant-setup-cache honors disabled built-in caches" {
+    let disabled = [
+        "      - uses: actions/setup-node@v6\n        with:\n          package-manager-cache: false\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: npm\n",
+        "      - uses: actions/setup-node@v6\n        with:\n          cache: ''\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: npm\n",
+        "      - uses: actions/setup-go@v6\n        with:\n          cache: false\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: go\n",
+        "      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: false\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: ruby\n",
+        "      - uses: oven-sh/setup-bun@v2\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: bun\n",
+        "      - uses: actions/setup-node@v6\n        with:\n          package-manager-cache: false\n          cache: yarn\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: npm\n",
+    ]
+    for steps in disabled {
+        let w = nrs_wf("namespace-profile-builds", steps)?
+        assert check_namespace_redundant_setup_cache(w).len() == 0
+    }
+}
+
+test "namespace-redundant-setup-cache flags overlapping actions cache saves" {
+    let steps = "      - uses: actions/cache@v6\n        with:\n          path: node_modules\n          key: deps\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: node_modules\n"
+    let w = nrs_wf("namespace-profile-builds", steps)?
+    let findings = check_namespace_redundant_setup_cache(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("actions/cache@v6")
+
+    let nested = "      - uses: actions/cache/save@v6\n        with:\n          path: .yarn/cache/v3\n          key: yarn\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: .yarn/cache\n"
+    let w2 = nrs_wf("namespace-profile-builds", nested)?
+    assert check_namespace_redundant_setup_cache(w2).len() == 1
+
+    let unrelated = "      - uses: actions/cache@v6\n        with:\n          path: .next/cache\n          key: next\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: node_modules\n"
+    let w3 = nrs_wf("namespace-profile-builds", unrelated)?
+    assert check_namespace_redundant_setup_cache(w3).len() == 0
+
+    let restore_only = "      - uses: actions/cache/restore@v6\n        with:\n          path: node_modules\n          key: deps\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: node_modules\n"
+    let w4 = nrs_wf("namespace-profile-builds", restore_only)?
+    assert check_namespace_redundant_setup_cache(w4).len() == 0
+}
+
+test "namespace-redundant-setup-cache skips non-Namespace runners and reusable jobs" {
+    let hosted = nrs_wf(
+        "ubuntu-latest",
+        "      - uses: actions/setup-node@v6\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: npm\n",
+    )?
+    assert check_namespace_redundant_setup_cache(hosted).len() == 0
+
+    let expression = nrs_wf(
+        "$${{ matrix.runner }}",
+        "      - uses: actions/setup-node@v6\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: npm\n",
+    )?
+    assert check_namespace_redundant_setup_cache(expression).len() == 0
+
+    let reusable = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    uses: ./.github/workflows/reusable.yml\n    steps:\n      - uses: actions/setup-node@v6\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: npm\n",
+    )?
+    assert check_namespace_redundant_setup_cache(reusable).len() == 0
+}

@@ -1,0 +1,263 @@
+namespace actions_performance_lint
+
+fn dummy_facts() -> WorkflowFacts {
+    let f = WorkflowFacts.new()
+    f.is_heavy_workflow = true
+    f.has_concurrency = false
+    f.looks_meta_check_like = false
+    f.looks_agentic_like = false
+    f.looks_release_like = false
+    let _ = f.tool_presence.insert("hasNpmRun", true)
+    let _ = f.tool_presence.insert("hasPython", false)
+    f
+}
+
+fn dummy_workflow() -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "name: x\non: push\njobs: {}\n")?
+}
+
+fn dummy_ctx() -> EvalContext fails { WorkflowParseError } {
+    EvalContext {
+        workflow: .GithubActions(dummy_workflow()?),
+        workflow_facts: dummy_facts(),
+        source: "npm ci\nnpm test",
+        workflows: Vec.new(),
+    }
+}
+
+fn ctx_with_source(source: str) -> EvalContext fails { WorkflowParseError } {
+    EvalContext {
+        workflow: .GithubActions(dummy_workflow()?),
+        workflow_facts: dummy_facts(),
+        source: source.clone(),
+        workflows: Vec.new(),
+    }
+}
+
+fn labels(xs: Vec<Predicate>) -> str {
+    let out = ""
+    let first = true
+    for x in xs {
+        if !first {
+            out.push(",")
+        }
+        out.push(pred_label(x))
+        first = false
+    }
+    out
+}
+
+fn pred_label(p: Predicate) -> str {
+    match p {
+        .True => "true",
+        .False => "false",
+        .Not(o) => "not(${pred_label(o)})",
+        .And(xs) => "and(${labels(xs)})",
+        .Or(xs) => "or(${labels(xs)})",
+        .WorkflowFact(k, e) => "fact:${k.label()}=$e",
+        .ToolPresent(k) => "tool:$k",
+        .ToolAbsent(k) => "~tool:$k",
+        .HasNodeType(k) => "node:${k.label()}",
+        .ScopeIs(k) => "scope:${k.label()}",
+        .SourceContains(p) => "src:$p",
+        .AllWorkflows(o) => "all(${pred_label(o)})",
+        .AnyWorkflows(o) => "any(${pred_label(o)})"
+    }
+}
+
+test "predicate construction and labels" {
+    assert pred_label(predicate_true()) == "true"
+    assert pred_label(predicate_false()) == "false"
+    assert pred_label(workflow_fact(.IsHeavyWorkflow, true)) == "fact:isHeavyWorkflow=true"
+    assert pred_label(tool_present("hasNpmRun")) == "tool:hasNpmRun"
+    assert pred_label(tool_absent("hasPython")) == "~tool:hasPython"
+    assert pred_label(has_node_type(.Trigger)) == "node:trigger"
+    assert pred_label(source_contains("npm ci")) == "src:npm ci"
+}
+
+test "boolean algebra simplification" {
+    let x = workflow_fact(.IsHeavyWorkflow, true)
+    assert pred_label(simplify(pred_not(predicate_true()))) == "false"
+    assert pred_label(simplify(pred_not(predicate_false()))) == "true"
+    assert pred_label(simplify(pred_not(pred_not(x)))) == "fact:isHeavyWorkflow=true"
+    assert pred_label(simplify(pred_and([dupe_predicate(x), predicate_true()]))) == "fact:isHeavyWorkflow=true"
+    assert pred_label(simplify(pred_and([dupe_predicate(x), predicate_false()]))) == "false"
+    assert pred_label(simplify(pred_or([dupe_predicate(x), predicate_false()]))) == "fact:isHeavyWorkflow=true"
+    assert pred_label(simplify(pred_or([dupe_predicate(x), predicate_true()]))) == "true"
+
+    let a = workflow_fact(.IsHeavyWorkflow, true)
+    let b = workflow_fact(.HasConcurrency, false)
+    let c = tool_present("hasNpmRun")
+    assert pred_label(simplify(pred_and([a, pred_and([b, c])])))
+        == "and(fact:isHeavyWorkflow=true,fact:hasConcurrency=false,tool:hasNpmRun)"
+}
+
+test "evaluator" {
+    let ctx = dummy_ctx()?
+    assert evaluate(predicate_true(), ctx)
+    assert !evaluate(predicate_false(), ctx)
+    assert evaluate(workflow_fact(.IsHeavyWorkflow, true), ctx)
+    assert !evaluate(workflow_fact(.IsHeavyWorkflow, false), ctx)
+    assert evaluate(workflow_fact(.LooksMetaCheckLike, false), ctx)
+    assert evaluate(tool_present("hasNpmRun"), ctx)
+    assert !evaluate(tool_present("hasPython"), ctx)
+    assert evaluate(tool_absent("hasPython"), ctx)
+    assert !evaluate(tool_absent("hasNpmRun"), ctx)
+    assert evaluate(source_contains("npm ci"), ctx)
+    assert !evaluate(source_contains("docker build"), ctx)
+    assert evaluate(pred_and([workflow_fact(.IsHeavyWorkflow, true), tool_present("hasNpmRun")]), ctx)
+    assert !evaluate(pred_and([workflow_fact(.IsHeavyWorkflow, true), tool_present("hasPython")]), ctx)
+    assert evaluate(pred_or([workflow_fact(.LooksMetaCheckLike, true), tool_present("hasNpmRun")]), ctx)
+    assert !evaluate(
+        pred_or([workflow_fact(.LooksMetaCheckLike, true), tool_present("hasPython")]),
+        ctx,
+    )
+    assert evaluate(pred_not(workflow_fact(.IsHeavyWorkflow, false)), ctx)
+    assert !evaluate(pred_not(tool_present("hasNpmRun")), ctx)
+}
+
+test "has-node-type reads the document" {
+    let ctx = dummy_ctx()?
+    assert evaluate(has_node_type(.Trigger), ctx)
+    assert !evaluate(has_node_type(.Concurrency), ctx)
+}
+
+test "dnf conversion" {
+    let dnf = to_dnf(workflow_fact(.IsHeavyWorkflow, true))
+    assert dnf.clauses.len() == 1
+    assert dnf.clauses[0].contains("fact:isHeavyWorkflow=true")
+
+    let dnf2 = to_dnf(pred_and([workflow_fact(.IsHeavyWorkflow, true), tool_present("hasNpmRun")]))
+    assert dnf2.clauses.len() == 1
+    assert dnf2.clauses[0].len() == 2
+
+    let dnf3 = to_dnf(pred_or([workflow_fact(.IsHeavyWorkflow, true), workflow_fact(.HasConcurrency, true)]))
+    assert dnf3.clauses.len() == 2
+
+    let dnf4 = to_dnf(predicate_true())
+    assert dnf4.clauses.len() == 1
+    assert dnf4.clauses[0].len() == 0
+
+    assert to_dnf(predicate_false()).clauses.len() == 0
+
+    let neg_and = to_dnf(pred_not(pred_and([source_contains("a"), source_contains("b")])))
+    assert neg_and.clauses.len() == 2
+    assert neg_and.clauses[0].contains("~source:a")
+    assert neg_and.clauses[1].contains("~source:b")
+
+    let neg_or = to_dnf(pred_not(pred_or([source_contains("a"), source_contains("b")])))
+    assert neg_or.clauses.len() == 1
+    assert neg_or.clauses[0].contains("~source:a")
+    assert neg_or.clauses[0].contains("~source:b")
+}
+
+test "negation preserves evaluator semantics" {
+    let a = source_contains("a")
+    let b = source_contains("b")
+    let c = source_contains("c")
+    let predicates = [
+        pred_not(predicate_true()),
+        pred_not(predicate_false()),
+        pred_not(pred_and([])),
+        pred_not(pred_or([])),
+        pred_not(pred_not(dupe_predicate(a))),
+        pred_not(pred_and([dupe_predicate(a), dupe_predicate(b)])),
+        pred_not(pred_or([dupe_predicate(a), dupe_predicate(b)])),
+        pred_not(pred_and([dupe_predicate(a), pred_or([dupe_predicate(b), dupe_predicate(c)])])),
+        pred_not(pred_or([pred_and([dupe_predicate(a), dupe_predicate(b)]), dupe_predicate(c)])),
+        pred_not(pred_and([dupe_predicate(a), pred_not(dupe_predicate(b))])),
+        pred_not(pred_or([dupe_predicate(a), pred_not(dupe_predicate(a))])),
+        pred_not(pred_and([dupe_predicate(a), pred_not(dupe_predicate(a))])),
+    ]
+    for pred in predicates {
+        let dnf = to_dnf(pred)
+        let mask: u64 = 0
+        while mask < 8 {
+            let source = ""
+            if mask & 1 != 0 { source.push("a") }
+            if mask & 2 != 0 { source.push("b") }
+            if mask & 4 != 0 { source.push("c") }
+            let actual = false
+            for clause in dnf.clauses {
+                let clause_true = true
+                clause.for_each { literal =>
+                    let negated = literal.starts_with("~")
+                    let key = if negated { literal[1..].clone() } else { literal.clone() }
+                    let present = source.contains(key[7..])
+                    if present == negated {
+                        clause_true = false
+                    }
+                }
+                if clause_true {
+                    actual = true
+                }
+            }
+            assert actual == evaluate(pred, ctx_with_source(source)?)
+            mask += 1
+        }
+    }
+}
+
+test "contradiction and unreachable detection" {
+    let dnf = to_dnf(pred_and([
+        workflow_fact(.IsHeavyWorkflow, true),
+        pred_not(workflow_fact(.IsHeavyWorkflow, true)),
+    ]))
+    assert dnf.clauses.len() == 0
+    let unreachable = find_unreachable(dnf)
+    assert unreachable.len() > 0
+    assert unreachable[0].reason.contains("no satisfiable clauses")
+
+    let consistent = to_dnf(pred_and([
+        workflow_fact(.IsHeavyWorkflow, true),
+        workflow_fact(.HasConcurrency, false),
+    ]))
+    assert find_contradictions(consistent).len() == 0
+    assert find_unreachable(consistent).len() == 0
+}
+
+test "implication and overlap detection" {
+    let dnf = to_dnf(pred_or([workflow_fact(.IsHeavyWorkflow, true), tool_present("hasNpmRun")]))
+    assert find_implications(dnf).len() == 0
+
+    let dnf2 = to_dnf(pred_or([
+        pred_and([workflow_fact(.IsHeavyWorkflow, true), tool_present("hasNpmRun")]),
+        pred_and([workflow_fact(.IsHeavyWorkflow, true), tool_absent("hasPython")]),
+    ]))
+    assert find_overlaps(dnf2).len() > 0
+}
+
+test "decision table generation" {
+    let dt = generate_decision_table(workflow_fact(.IsHeavyWorkflow, true))
+    assert dt.condition_names.len() == 1
+    assert dt.rows.len() == 2
+
+    let dt2 = generate_decision_table(pred_and([
+        workflow_fact(.IsHeavyWorkflow, true),
+        tool_present("hasNpmRun"),
+    ]))
+    assert dt2.condition_names.len() == 2
+    assert dt2.rows.len() == 4
+    assert dt2.rows.any { r => r.expected }
+}
+
+test "realistic skip predicates" {
+    let skip_pred = pred_and([
+        workflow_fact(.IsHeavyWorkflow, false),
+        workflow_fact(.HasConcurrency, true),
+    ])
+    let workflow = dummy_workflow()?
+    let facts = WorkflowFacts.new()
+    facts.is_heavy_workflow = false
+    facts.has_concurrency = true
+    let ctx = EvalContext {
+        workflow: .GithubActions(workflow),
+        workflow_facts: facts,
+        source: "npm ci\nnpm test",
+        workflows: Vec.new(),
+    }
+    assert evaluate(skip_pred, ctx)
+
+    let no_fp = pred_and([tool_absent("hasPython"), source_contains("pytest")])
+    assert !evaluate(no_fp, dummy_ctx()?)
+}

@@ -1,0 +1,35 @@
+namespace actions_performance_lint
+
+test "old sccache-action on self-hosted is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: [self-hosted, linux]\n    steps:\n      - uses: mozilla-actions/sccache-action@v0.0.5\n",
+    )?
+    let findings = check_prefer_sccache_action_0_0_6(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-sccache-action-0-0-6"
+}
+
+test "new sccache-action, hosted runners and container jobs are not flagged" {
+    let new_version = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: [self-hosted, linux]\n    steps:\n      - uses: mozilla-actions/sccache-action@v0.0.6\n",
+    )?
+    assert check_prefer_sccache_action_0_0_6(new_version).len() == 0
+
+    let hosted = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: mozilla-actions/sccache-action@v0.0.5\n",
+    )?
+    assert check_prefer_sccache_action_0_0_6(hosted).len() == 0
+
+    let container = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: [self-hosted, linux]\n    container: node:22\n    steps:\n      - uses: mozilla-actions/sccache-action@v0.0.5\n",
+    )?
+    assert check_prefer_sccache_action_0_0_6(container).len() == 0
+}

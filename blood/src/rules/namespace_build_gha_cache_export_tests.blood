@@ -1,0 +1,66 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of namespace-build-gha-cache-export in the TS suite.
+
+test "namespace-build-gha-cache-export flags type=gha exports on Namespace" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          cache-from: type=gha\n          cache-to: type=gha,mode=max\n",
+    )?
+    let findings = check_namespace_build_gha_cache_export(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "namespace-build-gha-cache-export"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 66
+    assert findings[0].message.contains("build")
+}
+
+test "namespace-build-gha-cache-export reads command cache options" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: nscloud-ubuntu-22.04\n    steps:\n      - run: docker build --cache-to type=gha,mode=max -t app .\n",
+    )?
+    assert check_namespace_build_gha_cache_export(w).len() == 1
+}
+
+test "namespace-build-gha-cache-export ignores non-gha and dynamic backends" {
+    let registry = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=registry,ref=ghcr.io/org/cache\n",
+    )?
+    assert check_namespace_build_gha_cache_export(registry).len() == 0
+
+    let dynamic = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=$${{ inputs.backend }}\n",
+    )?
+    assert check_namespace_build_gha_cache_export(dynamic).len() == 0
+}
+
+test "namespace-build-gha-cache-export skips non-Namespace, opt-outs and default builders" {
+    let plain = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=gha\n",
+    )?
+    assert check_namespace_build_gha_cache_export(plain).len() == 0
+
+    let opt_out = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: [namespace-profile-foo, nscloud-no-remote-builders]\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=gha\n",
+    )?
+    assert check_namespace_build_gha_cache_export(opt_out).len() == 0
+
+    let default_builder = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - run: docker buildx use default\n      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=gha\n",
+    )?
+    assert check_namespace_build_gha_cache_export(default_builder).len() == 0
+}

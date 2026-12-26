@@ -1,0 +1,84 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of avrea-missing-github-token in the TS suite.
+
+fn amg_wf(env: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "/repo/.avrea/workflows/ci.yml",
+        "/repo",
+        "on: push\njobs:\n  deploy:\n    runs-on: avrea-linux-x64\n$env    steps:\n$steps",
+    )?
+}
+
+fn amg_github_token_env() -> str {
+    "    env:\n      GH_TOKEN: $${{ secrets.GITHUB_TOKEN }}\n".clone()
+}
+
+test "avrea-missing-github-token flags gh release commands" {
+    let w = amg_wf("", "      - run: gh release create v1 dist/*\n")?
+    let findings = check_avrea_missing_github_token(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avrea-missing-github-token"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 85
+    assert findings[0].message.contains("`a run step`")
+}
+
+test "avrea-missing-github-token flags write actions without a custom token" {
+    let w = amg_wf("", "      - uses: softprops/action-gh-release@v2\n")?
+    assert check_avrea_missing_github_token(w).len() == 1
+
+    let custom = amg_wf(
+        "",
+        "      - uses: softprops/action-gh-release@v2\n        with:\n          token: $${{ secrets.MY_TOKEN }}\n",
+    )?
+    assert check_avrea_missing_github_token(custom).len() == 0
+
+    let default_token = amg_wf("", "      - uses: softprops/action-gh-release@v2\n        with:\n          token: $${{ secrets.GITHUB_TOKEN }}\n")?
+    assert check_avrea_missing_github_token(default_token).len() == 1
+}
+
+test "avrea-missing-github-token accepts an explicit job token" {
+    let custom_env = "    env:\n      GH_TOKEN: $${{ secrets.MY_TOKEN }}\n"
+    let w = amg_wf(custom_env, "      - run: gh pr comment 1 --body hi\n")?
+    assert check_avrea_missing_github_token(w).len() == 0
+
+    let default_token = amg_wf(
+        amg_github_token_env(),
+        "      - run: gh release create v1\n",
+    )?
+    // The default GITHUB_TOKEN is not a custom token.
+    assert check_avrea_missing_github_token(default_token).len() == 1
+}
+
+test "avrea-missing-github-token flags ghcr logins with the default token" {
+    let w = amg_wf(
+        "",
+        "      - uses: docker/login-action@v3\n        with:\n          registry: ghcr.io\n          password: $${{ secrets.GITHUB_TOKEN }}\n",
+    )?
+    assert check_avrea_missing_github_token(w).len() == 1
+
+    let custom = amg_wf(
+        "",
+        "      - uses: docker/login-action@v3\n        with:\n          registry: ghcr.io\n          password: $${{ secrets.REGISTRY_TOKEN }}\n",
+    )?
+    assert check_avrea_missing_github_token(custom).len() == 0
+}
+
+test "avrea-missing-github-token distinguishes read and write gh commands" {
+    let write = amg_wf("", "      - run: gh api repos/o/r --method POST\n")?
+    assert check_avrea_missing_github_token(write).len() == 1
+
+    let read = amg_wf("", "      - run: gh pr view 1\n")?
+    assert check_avrea_missing_github_token(read).len() == 0
+}
+
+test "avrea-missing-github-token only applies to Avrea CI workflows" {
+    let w = parse_workflow(
+        "/repo/.github/workflows/ci.yml",
+        "/repo",
+        "on: push\njobs:\n  deploy:\n    steps:\n      - run: gh release create v1\n",
+    )?
+    assert check_avrea_missing_github_token(w).len() == 0
+}

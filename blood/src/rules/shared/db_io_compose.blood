@@ -1,0 +1,708 @@
+namespace actions_performance_lint
+
+// Slice of src/rules/shared/db-io-compose.ts: compose invocation parsing and
+// the DB hint fallback. File-backed service inspection waits for repository
+// scan context.
+
+pub struct DbioComposeInvocation {
+    pub args: Vec<str>
+    pub files: Vec<str>
+    pub command: str
+    pub requested: Vec<str>
+    pub profiles: Vec<str>
+    pub no_deps: bool
+    pub working_directory: str
+}
+
+fn dbio_compose_value_flags() -> Vec<str> {
+    "--exit-code-from --attach --no-attach --scale --pull --wait-timeout --timeout -e --env -l --label -p --publish -v --volume -w --workdir -u --user --name --entrypoint --tmpfs --mount --platform --memory -m --cap-add --cap-drop --device --dns --expose --hostname --network"
+        .split(" ")
+}
+
+fn dbio_compose_has_prefix(arg: str, prefix: str) -> bool {
+    arg.starts_with(prefix) && arg.len() > prefix.len() && arg.byte(prefix.len()) == 61
+}
+
+fn dbio_compose_parse_args(args: Vec<str>) -> Option<DbioComposeInvocation> {
+    let files: Vec<str> = Vec.new()
+    let profiles: Vec<str> = Vec.new()
+    let index: u64 = 0
+    while index < args.len() && args[index].starts_with("-") {
+        let arg = args[index]
+        index += 1
+        if arg == "-f" || arg == "--file" {
+            if index >= args.len() {
+                return .None
+            }
+            files.push(args[index].clone())
+            index += 1
+            continue
+        }
+        if arg.starts_with("--file=") {
+            files.push(arg[7..].clone())
+            continue
+        }
+        if arg == "--profile" {
+            if index < args.len() {
+                profiles.push(args[index].clone())
+                index += 1
+            }
+            continue
+        }
+        if arg.starts_with("--profile=") {
+            profiles.push(arg[10..].clone())
+            continue
+        }
+        if in_strs(["-p", "--project-name", "--project-directory", "--env-file"], arg) {
+            index += 1
+            continue
+        }
+        if arg != "--compatibility"
+            && !(dbio_compose_has_prefix(arg, "--project-name")
+                || dbio_compose_has_prefix(arg, "--project-directory")
+                || dbio_compose_has_prefix(arg, "--env-file")
+                || dbio_compose_has_prefix(arg, "--profile"))
+        {
+            return .None
+        }
+    }
+    if index >= args.len() {
+        return .None
+    }
+    let command = args[index]
+    if !in_strs(["up", "start", "run"], command) {
+        return .None
+    }
+    index += 1
+    let requested: Vec<str> = Vec.new()
+    let value_flags = dbio_compose_value_flags()
+    let mut_pos = index
+    while mut_pos < args.len() {
+        let arg = args[mut_pos]
+        if value_flags.contains(arg) {
+            mut_pos += 2
+            continue
+        }
+        if !arg.starts_with("-") {
+            requested.push(arg.clone())
+        }
+        mut_pos += 1
+    }
+    let no_deps = args.contains("--no-deps")
+    .Some(DbioComposeInvocation {
+        args: args.clone(),
+        files,
+        command: command.clone(),
+        requested,
+        profiles,
+        no_deps,
+        working_directory: "".clone(),
+    })
+}
+
+fn dbio_posix_normalize(path: str) -> str {
+    let absolute = path.starts_with("/")
+    let parts: Vec<str> = Vec.new()
+    for part in path.split("/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            if parts.len() > 0 && parts[parts.len() - 1] != ".." {
+                let _ = parts.try_pop()
+            } else if !absolute {
+                parts.push("..".clone())
+            }
+        } else {
+            parts.push(part.clone())
+        }
+    }
+    let joined = join_strs(parts, "/")
+    if absolute {
+        if joined.is_empty() {
+            return "/".clone()
+        }
+        return "/$joined".clone()
+    }
+    if joined.is_empty() {
+        return ".".clone()
+    }
+    joined
+}
+
+fn dbio_posix_join(base: str, next: str) -> str {
+    if base.is_empty() {
+        return next.clone()
+    }
+    if next.starts_with("/") {
+        return next.clone()
+    }
+    "$base/$next".clone()
+}
+
+pub fn parse_compose_invocations(step: WorkflowStep) -> Vec<DbioComposeInvocation> {
+    let invocations: Vec<DbioComposeInvocation> = Vec.new()
+    let working_directory = "".clone()
+    for segment in shell_command_segments(step.run ?? "") {
+        for words in shell_invocations(segment, false) {
+            if words.len() == 0 {
+                continue
+            }
+            let tool = words[0]
+            let action = if words.len() > 1 { words[1] } else { "" }
+            if (tool == "cd" || tool == "pushd") && !action.is_empty() && !action.starts_with("-") {
+                working_directory = dbio_posix_normalize(dbio_posix_join(working_directory, action))
+                continue
+            }
+            if tool != "docker" || action != "compose" {
+                continue
+            }
+            let args: Vec<str> = Vec.new()
+            let arg_i: u64 = 2
+            while arg_i < words.len() {
+                args.push(words[arg_i].clone())
+                arg_i += 1
+            }
+            match dbio_compose_parse_args(args) {
+                .Some(invocation) => {
+                    let mut_inv = invocation
+                    mut_inv.working_directory = working_directory.clone()
+                    invocations.push(mut_inv)
+                }
+                .None => {}
+            }
+        }
+    }
+    invocations
+}
+
+fn dbio_compose_text_has_db_hint(text: str) -> bool {
+    let lower = ascii_lower(text)
+    let i: u64 = 0
+    while i < lower.len() {
+        for word in "mysql postgres mongo mongodb".split(" ") {
+            if lower[i..].starts_with(word) {
+                let before_ok = i == 0 || !dbio_is_word_byte(lower.byte(i - 1))
+                let end = i + word.len()
+                let after_ok = end >= lower.len() || !dbio_is_word_byte(lower.byte(end))
+                let not_dash = end >= lower.len() || lower.byte(end) != 45
+                if before_ok && after_ok && not_dash {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn compose_has_db_hint(step: WorkflowStep, invocation: DbioComposeInvocation) -> bool {
+    let args_text = join_strs(invocation.args, " ")
+    let text = "$args_text ${step.name ?? ""}"
+    dbio_compose_text_has_db_hint(text)
+}
+
+
+pub struct DbioComposeService {
+    pub name: str
+    pub image: Option<str>
+    pub file: str
+    pub tmpfs_paths: Vec<str>
+    pub command: str
+    pub profiles: Vec<str>
+    pub depends_on: Vec<str>
+    pub unresolved: bool
+    pub unresolved_image: bool
+    pub env: Option<YamlValue>
+}
+
+fn dbio_compose_value_strings(value: YamlValue) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match value {
+        .Str(s) => {
+            for part in s.split(" ") {
+                let t = part.trim().clone()
+                if t.len() > 0 {
+                    out.push(t)
+                }
+            }
+        }
+        .Seq(items) => {
+            for item in items {
+                match item {
+                    .Str(s) => {
+                        for part in s.split(" ") {
+                            let t = part.trim().clone()
+                            if t.len() > 0 {
+                                out.push(t)
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn dbio_compose_field_value(value: YamlValue, key: str) -> Option<YamlValue> {
+    match value.get(key) {
+        .Some(v) => .Some(v),
+        .None => .None
+    }
+}
+
+fn dbio_compose_normalize_env(value: YamlValue) -> Option<YamlValue> {
+    match value {
+        .Map(_) => .Some(YamlValue.dupe(value)),
+        .Seq(items) => {
+            let pairs: Vec<YamlPair> = Vec.new()
+            for item in items {
+                match item {
+                    .Str(s) => {
+                        let eq = s.find("=") ?? s.len()
+                        if eq > 0 && eq < s.len() {
+                            pairs.push(YamlPair {
+                                key: s[..eq].clone(),
+                                value: .Str(s[eq + 1..].clone()),
+                            })
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            .Some(.Map(pairs))
+        }
+        _ => .None
+    }
+}
+
+fn dbio_compose_service_index(services: Vec<DbioComposeService>, name: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < services.len() {
+        if services[i].name == name {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn dbio_compose_parse_profiles(value: YamlValue) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match value {
+        .Str(s) => {
+            for part in s.split(",") {
+                let t = part.trim().clone()
+                if t.len() > 0 {
+                    out.push(t)
+                }
+            }
+        }
+        .Seq(items) => {
+            for item in items {
+                match item {
+                    .Str(s) => {
+                        for part in s.split(",") {
+                            let t = part.trim().clone()
+                            if t.len() > 0 {
+                                out.push(t)
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn dbio_compose_parse_depends(value: YamlValue) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match value {
+        .Seq(items) => {
+            for item in items {
+                match item {
+                    .Str(s) => out.push(s.clone()),
+                    _ => {}
+                }
+            }
+        }
+        .Map(pairs) => {
+            for pair in pairs {
+                out.push(pair.key.clone())
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn dbio_compose_read_services(
+    scan: RepositoryScanContext,
+    files: Vec<str>,
+) -> Option<Vec<DbioComposeService>> {
+    let services: Vec<DbioComposeService> = Vec.new()
+    let readable: u64 = 0
+    for file in files {
+        let text = match scan.cached_text(file.clone()) {
+            .Some(t) => t,
+            .None => continue
+        }
+        readable += 1
+        let doc = YamlDoc.parse(text) catch { _ => return .None }
+        let root = match doc.root() {
+            .Some(r) => r,
+            .None => return .None
+        }
+        let value = doc.value(root)
+        if value.get("include").is_some() {
+            return .None
+        }
+        let services_val = match value.get("services") {
+            .Some(v) => v,
+            .None => continue
+        }
+        match services_val {
+            .Map(service_pairs) => {
+                for pair in service_pairs {
+                    let name = pair.key.clone()
+                    let definition = pair.value
+                    match definition {
+                        .Map(_) => {}
+                        _ => continue
+                    }
+                    let def_value = YamlValue.dupe(definition)
+                    let mut_index = dbio_compose_service_index(services.clone(), name.clone())
+                    let existing = match mut_index {
+                        .Some(i) => services[i].clone(),
+                        .None => DbioComposeService {
+                            name: name.clone(),
+                            image: .None,
+                            file: file.clone(),
+                            tmpfs_paths: Vec.new(),
+                            command: "".clone(),
+                            profiles: Vec.new(),
+                            depends_on: Vec.new(),
+                            unresolved: false,
+                            unresolved_image: false,
+                            env: .None,
+                        }
+                    }
+                    let state = existing
+                    state.file = file.clone()
+                    match dbio_compose_field_value(def_value.clone(), "image".clone()) {
+                        .Some(.Str(image)) => {
+                            state.image = .Some(image.clone())
+                            if image.contains("$") {
+                                state.unresolved_image = true
+                            }
+                        }
+                        _ => {}
+                    }
+                    match dbio_compose_field_value(def_value.clone(), "tmpfs".clone()) {
+                        .Some(v) => {
+                            for p in dbio_compose_value_strings(v) {
+                                state.tmpfs_paths.push(p.clone())
+                            }
+                        }
+                        .None => {}
+                    }
+                    match dbio_compose_field_value(def_value.clone(), "volumes".clone()) {
+                        .Some(.Seq(items)) => {
+                            for item in items {
+                                match item {
+                                    .Map(pairs) => {
+                                        let mut_kind = ""
+                                        let mut_target = ""
+                                        for p in pairs {
+                                            if p.key == "type" {
+                                                if p.value is .Str(s) {
+                                                    mut_kind = s.clone()
+                                                }
+                                            }
+                                            if p.key == "target" {
+                                                if p.value is .Str(s) {
+                                                    mut_target = s.clone()
+                                                }
+                                            }
+                                        }
+                                        if mut_kind == "tmpfs" && mut_target.len() > 0 {
+                                            state.tmpfs_paths.push(mut_target)
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    match dbio_compose_field_value(def_value.clone(), "command".clone()) {
+                        .Some(.Str(s)) => {
+                            state.command = "${state.command} $s".clone()
+                        }
+                        .Some(.Seq(items)) => {
+                            let mut_cmd = ""
+                            for item in items {
+                                match item {
+                                    .Str(s) => {
+                                        mut_cmd.push(" ")
+                                        mut_cmd.push(s)
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            state.command = "${state.command}$mut_cmd".clone()
+                        }
+                        _ => {}
+                    }
+                    if dbio_compose_field_value(def_value.clone(), "extends".clone()).is_some() {
+                        state.unresolved = true
+                    }
+                    match dbio_compose_field_value(def_value.clone(), "profiles".clone()) {
+                        .Some(v) => {
+                            for p in dbio_compose_parse_profiles(v) {
+                                if !state.profiles.contains(p.clone()) {
+                                    state.profiles.push(p.clone())
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                    match dbio_compose_field_value(def_value.clone(), "environment".clone()) {
+                        .Some(v) => {
+                            match dbio_compose_normalize_env(v) {
+                                .Some(env) => state.env = .Some(env),
+                                .None => {}
+                            }
+                        }
+                        .None => {}
+                    }
+                    match dbio_compose_field_value(def_value.clone(), "depends_on".clone()) {
+                        .Some(v) => {
+                            for d in dbio_compose_parse_depends(v) {
+                                state.depends_on.push(d.clone())
+                            }
+                        }
+                        .None => {}
+                    }
+                    match mut_index {
+                        .Some(i) => services[i] = state,
+                        .None => services.push(state)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if readable == 0 {
+        return .None
+    }
+    .Some(services)
+}
+
+fn dbio_compose_env_files(env: Map<str, YamlValue>) -> Vec<str> {
+    match env.get("COMPOSE_FILE") ?? .Null {
+        .Str(s) => {
+            let parts = s.split(":")
+            let out: Vec<str> = Vec.new()
+            for p in parts {
+                let t = p.trim().clone()
+                if t.len() > 0 {
+                    out.push(t)
+                }
+            }
+            out
+        }
+        .Seq(items) => {
+            let out: Vec<str> = Vec.new()
+            for it in items {
+                match it {
+                    .Str(s) => {
+                        let t = s.trim().clone()
+                        if t.len() > 0 {
+                            out.push(t)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out
+        }
+        _ => Vec.new()
+    }
+}
+
+pub fn dbio_compose_file_groups(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    invocation: DbioComposeInvocation,
+) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = Vec.new()
+    let step_env = workflow_step_env(workflow.clone(), job.clone(), step.clone())
+    let mut_names: Vec<str> = invocation.files.clone()
+    if mut_names.len() == 0 {
+        mut_names = dbio_compose_env_files(step_env)
+    }
+    if mut_names.len() == 0 {
+        mut_names = "compose.yml|compose.yaml|docker-compose.yml|docker-compose.yaml".split("|")
+    }
+    for name in mut_names.clone() {
+        if name.starts_with("/") {
+            return Vec.new()
+        }
+    }
+    let base = workflow_working_directory(workflow, job, step)
+    let dir = if invocation.working_directory.len() == 0 {
+        dbio_posix_normalize(base)
+    } else {
+        dbio_posix_normalize(dbio_posix_join(base, invocation.working_directory.clone()))
+    }
+    let resolved: Vec<str> = Vec.new()
+    for name in mut_names {
+        let joined = dbio_posix_normalize(dbio_posix_join(dir.clone(), name))
+        if joined == ".." || joined.starts_with("../") {
+            continue
+        }
+        if !resolved.contains(joined.clone()) {
+            resolved.push(joined)
+        }
+        if resolved.len() >= 8 {
+            break
+        }
+    }
+    if resolved.len() > 0 {
+        out.push(resolved)
+    }
+    out
+}
+
+pub fn dbio_compose_profiles_for_step(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> Vec<str> {
+    let env = workflow_step_env(workflow, job, step)
+    match env.get("COMPOSE_PROFILES") ?? .Null {
+        .Str(s) => {
+            let out: Vec<str> = Vec.new()
+            for part in s.split(",") {
+                let t = part.trim().clone()
+                if t.len() > 0 {
+                    out.push(t)
+                }
+            }
+            out
+        }
+        .Seq(items) => {
+            let out: Vec<str> = Vec.new()
+            for it in items {
+                match it {
+                    .Str(s) => {
+                        for part in s.split(",") {
+                            let t = part.trim().clone()
+                            if t.len() > 0 {
+                                out.push(t)
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out
+        }
+        _ => Vec.new()
+    }
+}
+
+pub fn dbio_compose_started_services(
+    invocation: DbioComposeInvocation,
+    services: Vec<DbioComposeService>,
+    env_profiles: Vec<str>,
+) -> Vec<str> {
+    let active: Vec<str> = Vec.new()
+    for p in invocation.profiles {
+        if !active.contains(p.clone()) {
+            active.push(p.clone())
+        }
+    }
+    for p in env_profiles {
+        if !active.contains(p.clone()) {
+            active.push(p.clone())
+        }
+    }
+    let known: Vec<str> = Vec.new()
+    for svc in services.clone() {
+        known.push(svc.name.clone())
+    }
+    let explicit: Vec<str> = Vec.new()
+    for name in invocation.requested {
+        if known.contains(name.clone()) && !explicit.contains(name.clone()) {
+            explicit.push(name.clone())
+        }
+    }
+    let started: Vec<str> = Vec.new()
+    let mut_started = started
+    if explicit.len() > 0 {
+        for name in explicit {
+            mut_started.push(name.clone())
+        }
+    } else {
+        for svc in services.clone() {
+            let allowed = svc.profiles.len() == 0 || {
+                let any = false
+                for p in svc.profiles {
+                    if active.contains(p.clone()) {
+                        any = true
+                    }
+                }
+                any
+            }
+            if allowed && !mut_started.contains(svc.name.clone()) {
+                mut_started.push(svc.name.clone())
+            }
+        }
+    }
+    if !invocation.no_deps {
+        let cursor: u64 = 0
+        while cursor < mut_started.len() {
+            let current = mut_started[cursor].clone()
+            cursor += 1
+            for svc in services.clone() {
+                if svc.name == current {
+                    for dep in svc.depends_on {
+                        if known.contains(dep.clone()) && !mut_started.contains(dep.clone()) {
+                            mut_started.push(dep.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    mut_started
+}
+
+pub fn dbio_compose_tmpfs_advice(db_type: DbType, image: str, command: str) -> str {
+    if db_type is .Postgres {
+        match dbio_postgres_tmpfs_path(image.clone(), .None) {
+            .Some(path) => return "tmpfs: $path".clone(),
+            .None => return "a tmpfs mount at the verified PostgreSQL data directory (check PGDATA overrides)".clone()
+        }
+    }
+    if db_type is .Mongodb {
+        match dbio_mongodb_data_path(command.clone()) {
+            .Some(path) => return "tmpfs: $path".clone(),
+            .None => {}
+        }
+        if command.contains("--dbpath") {
+            return "a tmpfs mount at the resolved --dbpath directory".clone()
+        }
+        return "tmpfs: ${dbio_default_data_dir(.Mongodb, image)}".clone()
+    }
+    "tmpfs: ${dbio_default_data_dir(db_type, image)}".clone()
+}

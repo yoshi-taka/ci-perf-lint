@@ -1,0 +1,77 @@
+namespace actions_performance_lint
+
+fn steps(text: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  a:\n    steps:\n$text")?
+}
+
+test "setup action kind and cache config" {
+    let w = steps("      - uses: actions/setup-node@v4\n        with:\n          cache: npm\n          cache-dependency-path: package-lock.json\n")?
+    let facts = get_step_facts(w.doc, w.jobs[0].steps[0])
+    assert facts.setup_action_kind == .Some(.Node)
+    assert facts.has_dependency_cache_config
+    assert facts.setup_cache_param == .Some("npm")
+    assert facts.setup_cache_dependency_path == .Some("package-lock.json")
+}
+
+test "checkout facts" {
+    let w = steps("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n          sparse-checkout: src\n          filter: blob:none\n")?
+    let facts = get_step_facts(w.doc, w.jobs[0].steps[0])
+    assert facts.is_checkout
+    assert facts.checkout_depth == .Some(0)
+    assert facts.checkout_sparse_checkout == .Some("src")
+    assert facts.checkout_filter == .Some("blob:none")
+
+    let w2 = steps("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 5\n")?
+    assert get_step_facts(w2.doc, w2.jobs[0].steps[0]).checkout_depth == .Some(5)
+    let w3 = steps("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 1\n")?
+    assert get_step_facts(w3.doc, w3.jobs[0].steps[0]).checkout_depth.is_none()
+}
+
+test "manual cache step and docker build inputs" {
+    let w = steps("      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n      - uses: docker/build-push-action@v6\n        with:\n          load: true\n          no-cache: true\n          platforms: linux/amd64\n")?
+    let cache = get_step_facts(w.doc, w.jobs[0].steps[0])
+    assert cache.is_manual_cache_step
+    let docker = get_step_facts(w.doc, w.jobs[0].steps[1])
+    assert docker.is_docker_build
+    assert docker.docker_load == .Some(true)
+    assert docker.docker_no_cache == .Some(true)
+    assert docker.docker_platforms == .Some("linux/amd64")
+}
+
+test "lint and build tools come from name and run text" {
+    let w = steps("      - name: lint\n        run: npx eslint .\n      - run: cargo build\n")?
+    assert get_step_facts(w.doc, w.jobs[0].steps[0]).lint_tool == .Some("eslint")
+    assert get_step_facts(w.doc, w.jobs[0].steps[1]).build_tool == .Some("cargo-build")
+}
+
+test "docker run build facts" {
+    let w = steps("      - run: docker build --load --no-cache .\n")?
+    let facts = get_step_facts(w.doc, w.jobs[0].steps[0])
+    assert facts.is_docker_build
+    assert facts.docker_load == .Some(true)
+    assert facts.docker_no_cache == .Some(true)
+
+    let w2 = steps("      - run: docker build .\n")?
+    let facts2 = get_step_facts(w2.doc, w2.jobs[0].steps[0])
+    assert facts2.is_docker_build
+    assert facts2.docker_load == .Some(false)
+    assert facts2.docker_no_cache == .Some(false)
+}
+
+test "docker option values and bake detection" {
+    let args = "build --tag a:1 -o type=docker --load".split(" ")
+    assert docker_build_flag(args, "--load")
+    assert !docker_build_flag(args, "--no-cache")
+    assert docker_build_option_values(args, "-o") == ["type=docker"]
+    assert docker_build_option_values(args, "--output") == ["type=docker"]
+    assert text_runs_docker_bake("docker buildx bake -f docker-bake.hcl")
+    assert !text_runs_docker_bake("docker build .")
+}
+
+test "install command and redundant bootstrap come from text" {
+    let w = steps("      - run: npm ci\n      - run: npx eslint .\n")?
+    let install = get_step_facts(w.doc, w.jobs[0].steps[0])
+    assert install.install_command == .Some("npm")
+    let bootstrap = get_step_facts(w.doc, w.jobs[0].steps[1])
+    assert bootstrap.redundant_bootstrap_tool == .Some("eslint")
+}

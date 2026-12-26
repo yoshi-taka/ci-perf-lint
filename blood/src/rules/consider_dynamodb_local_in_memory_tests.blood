@@ -1,0 +1,104 @@
+namespace actions_performance_lint
+
+// Tests for consider-dynamodb-local-in-memory.
+
+fn cdlm_indent(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 10 {
+            out.push("          ")
+            out.push(text[start..i])
+            out.push("\n")
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push("          ")
+    out.push(text[start..])
+    out.push("\n")
+    out
+}
+
+fn cdlm_wf(run: str, job_disabled: bool, step_disabled: bool) -> WorkflowDocument fails { WorkflowParseError } {
+    let job_line = if job_disabled { "    if: false\n" } else { "    timeout-minutes: 10\n" }
+    let step_if = if step_disabled { "      - if: false\n        run: |\n" } else { "      - run: |\n" }
+    let indented = cdlm_indent(run)
+    let source = "name: DynamoDB Local\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n$job_line    steps:\n$step_if$indented"
+    parse_workflow("ci.yml", "", source)?
+}
+
+test "conditional storage suggestion for disposable shared disk-backed runs" {
+    let image = "amazon/dynamodb-local"
+    let latest = "docker run --rm -d -p 8000:8000 ${image}:latest -jar DynamoDBLocal.jar -sharedDb"
+    let flagged = [
+        "docker run --rm ${image}:3.0.0 -jar DynamoDBLocal.jar -sharedDb",
+        latest,
+        "docker run --rm ${image} -jar DynamoDBLocal.jar -sharedDb",
+        "sudo docker run --rm=true --name db --publish=8000:8000 docker.io/${image}:latest -jar DynamoDBLocal.jar -sharedDb -port 8000 -disableTelemetry",
+        "docker run --rm ${image}@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm ${image}:3.1.0 -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm '${image}:latest' -jar 'DynamoDBLocal.jar' -sharedDb",
+        "docker run --rm \\\n  ${image}:latest -jar DynamoDBLocal.jar -sharedDb",
+    ]
+    for run in flagged {
+        let w = cdlm_wf(run, false, false)?
+        let findings = check_consider_dynamodb_local_in_memory(w)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "consider-dynamodb-local-in-memory"
+        assert findings[0].severity == .Suggestion
+        assert findings[0].confidence == .Medium
+        assert findings[0].score == 35
+        assert findings[0].suggestion.contains("sufficient memory")
+        assert findings[0].suggestion.contains("retaining -sharedDb")
+        assert findings[0].why.contains("restart persistence")
+    }
+}
+
+test "no storage change recommendation for other storage or command shapes" {
+    let image = "amazon/dynamodb-local"
+    let latest = "docker run --rm -d -p 8000:8000 ${image}:latest -jar DynamoDBLocal.jar -sharedDb"
+    let silent = [
+        "docker run ${image}:2.6.0",
+        "${latest} -inMemory",
+        "${latest} -dbPath ./data",
+        "${latest} -optimizeDbBeforeStartup",
+        "${latest} -delayTransientStatuses",
+        "${latest} -unknown",
+        "docker run --rm ${image}:latest -jar DynamoDBLocal.jar",
+        "docker run --rm ${image}:latest -sharedDb",
+        "docker run -d ${image}:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm=false ${image}:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm -v db:/data ${image}:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm --mount=type=tmpfs,destination=/data ${image}:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm --entrypoint=java ${image}:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm --unknown ${image}:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm ${image}:$$VERSION -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm example.com/${image}:3.0.0 -jar DynamoDBLocal.jar -sharedDb",
+        "echo '${latest}'",
+        "# ${latest}",
+        "cat <<'EOF'\n${latest}\nEOF",
+        "some-wrapper ${latest}",
+    ]
+    for run in silent {
+        let w = cdlm_wf(run, false, false)?
+        assert check_consider_dynamodb_local_in_memory(w).len() == 0
+    }
+}
+
+test "statically disabled jobs and steps and service images stay silent" {
+    let run = "docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb"
+    let disabled_job = cdlm_wf(run, true, false)?
+    assert check_consider_dynamodb_local_in_memory(disabled_job).len() == 0
+
+    let disabled_step = cdlm_wf(run, false, true)?
+    assert check_consider_dynamodb_local_in_memory(disabled_step).len() == 0
+
+    let service = parse_workflow(
+        "ci.yml",
+        "",
+        "name: DynamoDB Local\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    services:\n      db:\n        image: amazon/dynamodb-local:latest\n    steps:\n      - run: echo test\n",
+    )?
+    assert check_consider_dynamodb_local_in_memory(service).len() == 0
+}

@@ -1,0 +1,77 @@
+namespace actions_performance_lint
+
+// Port of src/rules/docker-bake-file-unused-in-ci.ts (GitHub Actions
+// workflow path; non-GitHub CIDocument paths are deferred).
+
+pub fn docker_bake_file_unused_in_ci_meta() -> RuleMeta {
+    RuleMeta.new(
+        "docker-bake-file-unused-in-ci",
+        .Warning,
+        .Medium,
+        "docs/rules/docker-bake-file-unused-in-ci.md",
+    )
+}
+
+fn dbfui_doc_uses_bake_action(workflow: WorkflowDocument) -> bool {
+    for job in workflow.jobs {
+        for step in job.steps {
+            match step.uses {
+                .Some(uses) => {
+                    if ascii_lower(uses).starts_with("docker/bake-action@") {
+                        return true
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    false
+}
+
+pub fn check_docker_bake_file_unused_in_ci(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if !select_docker_has_bake_file(context.repository) {
+        return Vec.new()
+    }
+    if dbfui_doc_uses_bake_action(workflow) {
+        return Vec.new()
+    }
+
+    let steps = extract_semantic_steps(workflow)
+    for step in steps {
+        if text_runs_docker_bake(step.text) {
+            return Vec.new()
+        }
+    }
+
+    let docker_build_node: Option<yaml.NodeId> = .None
+    let found = false
+    for step in steps {
+        if !found && text_runs_docker_build(step.text) {
+            docker_build_node = step.node
+            found = true
+        }
+    }
+    if !found {
+        return Vec.new()
+    }
+
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Repository has a Docker bake file, but ${workflow.relative_path} builds Docker images without invoking `docker buildx bake`.",
+        "A checked-in bake file usually captures shared Docker build targets, tags, platforms, and dependencies. Bypassing it in CI can duplicate build configuration and miss BuildKit's target graph scheduling.",
+        "Use `docker buildx bake` in CI for Docker image builds that are already represented by the repository bake file.",
+        "Compare build output, target coverage, and Docker build wall-clock time before and after switching this workload to buildx bake.",
+        "Review ${workflow.relative_path} and switch Docker image builds to the repository's bake file with `docker buildx bake` if the existing bake targets cover this workload's images.",
+        70,
+    )
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        docker_bake_file_unused_in_ci_meta(),
+        docker_build_node,
+        .Legacy(details),
+    ))
+    findings
+}

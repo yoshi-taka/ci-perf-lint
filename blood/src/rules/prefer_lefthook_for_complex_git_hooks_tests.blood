@@ -1,0 +1,68 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-lefthook-for-complex-git-hooks in the TS suite.
+
+fn lefthook_ctx() -> RuleContext {
+    RuleContext.new()
+}
+
+fn lefthook_complex() -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.husky.uses_husky = true
+    ctx.husky.uses_lint_staged = true
+    ctx.husky.hook_file_count = 2
+    ctx.husky.non_pre_commit_hook_count = 1
+    ctx.husky.multi_command_hook_count = 1
+    ctx.husky.total_hook_command_count = 4
+    ctx.husky.lint_staged_pattern_count = 2
+    ctx.husky.lint_staged_command_count = 3
+    ctx
+}
+
+test "prefer-lefthook flags moderately complex hook setups" {
+    let w = parse_workflow("wf.yml", "", "on: push\njobs: {}\n")?
+    let ctx = lefthook_complex()
+    let findings = check_prefer_lefthook_for_complex_git_hooks(w, ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-lefthook-for-complex-git-hooks"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 39
+    assert findings[0].scope == .Some(.Repository)
+    assert findings[0].message.contains("Lefthook")
+}
+
+test "prefer-lefthook keeps simple single-hook setups quiet" {
+    let w = parse_workflow("wf.yml", "", "on: push\njobs: {}\n")?
+    let ctx = lefthook_ctx()
+    ctx.husky.uses_husky = true
+    ctx.husky.hook_file_count = 1
+    ctx.husky.total_hook_command_count = 1
+    assert check_prefer_lefthook_for_complex_git_hooks(w, ctx).len() == 0
+}
+
+test "prefer-lefthook needs a husky or lint-staged signal" {
+    let w = parse_workflow("wf.yml", "", "on: push\njobs: {}\n")?
+    let ctx = lefthook_ctx()
+    ctx.husky.hook_file_count = 5
+    ctx.husky.lint_staged_pattern_count = 5
+    assert check_prefer_lefthook_for_complex_git_hooks(w, ctx).len() == 0
+}
+
+test "prefer-lefthook requires complexity of at least four" {
+    let w = parse_workflow("wf.yml", "", "on: push\njobs: {}\n")?
+    let ctx = lefthook_ctx()
+    ctx.husky.uses_husky = true
+    ctx.husky.hook_file_count = 2
+    ctx.husky.total_hook_command_count = 4
+    assert check_prefer_lefthook_for_complex_git_hooks(w, ctx).len() == 0
+}
+
+test "prefer-lefthook only reports the primary workflow" {
+    let ctx = lefthook_complex()
+    ctx.primary_workflow_path = .Some("primary.yml")
+    let other = parse_workflow("other.yml", "", "on: push\njobs: {}\n")?
+    assert check_prefer_lefthook_for_complex_git_hooks(other, ctx).len() == 0
+    let primary = parse_workflow("primary.yml", "", "on: push\njobs: {}\n")?
+    assert check_prefer_lefthook_for_complex_git_hooks(primary, ctx).len() == 1
+}

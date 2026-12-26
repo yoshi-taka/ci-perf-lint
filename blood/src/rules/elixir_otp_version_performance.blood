@@ -1,0 +1,124 @@
+namespace actions_performance_lint
+
+// Port of src/rules/elixir-otp-version-performance.ts.
+
+pub fn elixir_otp_version_performance_meta() -> RuleMeta {
+    RuleMeta.new(
+        "elixir-otp-version-performance",
+        .Warning,
+        .High,
+        "docs/rules/elixir-otp-version-performance.md",
+    )
+}
+
+pub fn check_elixir_otp_version_performance(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = elixir_otp_version_performance_meta()
+
+    for job in workflow.jobs {
+        let setup_beam = elixir_detect_setup_beam(workflow, job)
+        let container = elixir_detect_elixir_container(workflow, job)
+        let has_setup = setup_beam is .Some(_)
+
+        if !has_setup && container is .None {
+            continue
+        }
+
+        let effective_otp: Option<u64> = .None
+        let effective_elixir_version: Option<str> = .None
+        let used_node: Option<yaml.NodeId> = .None
+
+        match setup_beam {
+            .Some(sb) => {
+                let step = job.steps[sb.step_index]
+                used_node = match step.uses_node {
+                    .Some(n) => .Some(n),
+                    .None => .Some(step.node)
+                }
+                match sb.otp_version {
+                    .Some(version) => {
+                        effective_otp = elixir_parse_otp_version(version)
+                    }
+                    .None => {}
+                }
+                match sb.elixir_version {
+                    .Some(version) => {
+                        effective_elixir_version = .Some(version.clone())
+                        if effective_otp is .None {
+                            effective_otp = elixir_extract_otp_from_elixir_version(version)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+
+        if !has_setup {
+            match container {
+                .Some(c) => {
+                    used_node = .Some(job.node)
+                    let image = c.image
+                    effective_elixir_version = .Some(if image.starts_with("elixir:") {
+                        image[7..].clone()
+                    } else {
+                        image.clone()
+                    })
+                    effective_otp = elixir_extract_otp_from_container_image(image)
+                }
+                .None => {}
+            }
+        }
+
+        if effective_otp is .Some(otp) {
+            match elixir_check_otp_version(otp) {
+                .Some(finding) => {
+                    let job_label = "job \"${job.id}\""
+                    let details = LegacyWorkflowDiagnosticDetails.new(
+                        "${finding.message} (detected OTP $otp in $job_label).",
+                        "OTP 25 has known performance regressions in CI test and runtime execution.",
+                        finding.suggestion,
+                        "Benchmark test suite runtime on OTP 26 vs 25.",
+                        "Review job \"${job.id}\" in ${workflow.relative_path} for OTP version configuration.",
+                        58,
+                    )
+                    findings.push(build_diagnostic(
+                        workflow,
+                        meta,
+                        used_node,
+                        .Legacy(details),
+                    ))
+                }
+                .None => {}
+            }
+        }
+
+        match effective_elixir_version {
+            .Some(version) => {
+                match elixir_check_elixir_version(version) {
+                    .Some(finding) => {
+                        let job_label = "job \"${job.id}\""
+                        let details = LegacyWorkflowDiagnosticDetails.new(
+                            "${finding.message} (detected Elixir $version in $job_label).",
+                            "Elixir version impacts compilation and boot times in CI.",
+                            finding.suggestion,
+                            "Benchmark compile times on the recommended Elixir version.",
+                            "Review job \"${job.id}\" in ${workflow.relative_path} for Elixir version configuration.",
+                            58,
+                        )
+                        findings.push(build_diagnostic(
+                            workflow,
+                            meta,
+                            used_node,
+                            .Legacy(details),
+                        ))
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+
+    findings
+}

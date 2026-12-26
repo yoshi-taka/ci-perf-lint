@@ -1,0 +1,93 @@
+namespace actions_performance_lint
+
+// Focused tests for the workflow-analysis facts port.
+
+fn wa_wf(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+test "workflow-analysis classifies a heavy build workflow" {
+    let w = wa_wf(
+        "name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install\n      - run: npm test\n",
+    )?
+    let facts = get_workflow_facts_gha_pub(w)
+    assert facts.is_heavy_workflow
+    assert !facts.looks_meta_check_like
+    assert !facts.looks_agentic_like
+}
+
+test "workflow-analysis detects meta, agentic and release workflows" {
+    let meta = wa_wf(
+        "name: Labeler\non: pull_request\njobs:\n  label:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/labeler@v5\n",
+    )?
+    assert get_workflow_facts_gha_pub(meta).looks_meta_check_like
+
+    let agentic = wa_wf(
+        "name: AI Review\non: pull_request\njobs:\n  review:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: anthropic/claude-code-action@v1\n",
+    )?
+    assert get_workflow_facts_gha_pub(agentic).looks_agentic_like
+
+    let release = wa_wf("name: Release\non: push\njobs: {}\n")?
+    assert get_workflow_facts_gha_pub(release).looks_release_like
+
+    let tagged = wa_wf("name: CI\non:\n  push:\n    tags: [v*]\njobs: {}\n")?
+    assert get_workflow_facts_gha_pub(tagged).looks_release_like
+}
+
+test "workflow-analysis sees workflow and job concurrency" {
+    let workflow_level = wa_wf("on: push\nconcurrency: ci\njobs: {}\n")?
+    assert get_workflow_facts_gha_pub(workflow_level).has_concurrency
+
+    let job_level = wa_wf(
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    concurrency: a\n    steps: []\n",
+    )?
+    assert get_workflow_facts_gha_pub(job_level).has_concurrency
+}
+
+test "workflow-analysis fills tool presence from step text" {
+    let w = wa_wf(
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n      - run: npm install\n",
+    )?
+    let presence = get_workflow_facts_gha_pub(w).tool_presence
+    assert presence.get("hasNpmOrPnpmOrYarnOrBun") ?? false
+    assert presence.get("hasNpmEcosystem") ?? false
+}
+
+test "workflow-analysis job facts carry install, test, timeout and docker" {
+    let w = wa_wf(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm install\n      - run: npm test\n      - run: docker build -t app .\n",
+    )?
+    let jf = get_job_facts(w, w.jobs[0])
+    assert jf.is_heavy_job
+    assert jf.has_test
+    assert jf.has_install
+    assert jf.install_manager == .Some("npm")
+    assert jf.has_timeout
+    assert jf.docker_usage
+    assert jf.has_direct_heavy_signals
+}
+
+test "workflow-analysis job facts detect history-dependent and opaque work" {
+    let w = wa_wf(
+        "on: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: semantic-release/semantic-release@v24\n      - shell: pwsh\n        run: ./script.ps1\n",
+    )?
+    let jf = get_job_facts(w, w.jobs[0])
+    assert jf.has_history_dependent_command
+    assert jf.has_opaque_repo_script_execution
+}
+
+test "workflow-analysis fills the per-job maps and trigger facts" {
+    let w = wa_wf(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: actions/setup-node@v4\n      - run: npm install\n      - run: docker build -t app .\n  release:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    let facts = get_workflow_facts_gha_pub(w)
+    assert facts.trigger_facts.has_push
+    assert (facts.checkout_depths_by_job.get("build") ?? .None) == .Some(0)
+    assert facts.docker_usage_by_job.get("build") ?? false
+    assert facts.timeout_presence_by_job.get("build") ?? false
+    let setup = facts.setup_actions_by_job.get("build") ?? Vec.new()
+    assert setup.contains(SetupActionKind.Node)
+    let installs = facts.install_families_by_job.get("build") ?? Vec.new()
+    assert installs.contains("npm")
+    assert facts.release_like_job_ids.contains("release")
+}

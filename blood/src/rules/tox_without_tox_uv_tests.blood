@@ -1,0 +1,82 @@
+namespace actions_performance_lint
+
+// Tests for tox-without-tox-uv.
+
+test "tox jobs without tox-uv are flagged per tox run step" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install tox\n      - run: tox\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install tox\n      - run: python -m tox -e lint\n",
+    )?
+    let findings = check_tox_without_tox_uv(w)
+    assert findings.len() == 2
+    assert findings[0].rule_id == "tox-without-tox-uv"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 42
+    assert findings[0].message.contains("Job \"test\"")
+    assert findings[0].suggestion.contains("tox-uv")
+    assert findings[1].message.contains("Job \"lint\"")
+}
+
+test "tox-uv installation forms suppress the job finding" {
+    let pip = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install tox tox-uv\n      - run: tox\n",
+    )?
+    assert check_tox_without_tox_uv(pip).len() == 0
+
+    let uv_tool = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv tool install tox --with tox-uv\n      - run: tox\n",
+    )?
+    assert check_tox_without_tox_uv(uv_tool).len() == 0
+
+    let pipx = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pipx inject tox tox-uv\n      - run: tox\n",
+    )?
+    assert check_tox_without_tox_uv(pipx).len() == 0
+
+    let python_m = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: python -m pip install tox-uv\n      - run: tox\n",
+    )?
+    assert check_tox_without_tox_uv(python_m).len() == 0
+}
+
+test "tox rule skips jobs without tox and ignores displayed installs" {
+    let no_tox = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install pytest\n      - run: pytest\n",
+    )?
+    assert check_tox_without_tox_uv(no_tox).len() == 0
+
+    let displayed = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo 'pip install tox-uv'\n      - run: tox\n",
+    )?
+    assert check_tox_without_tox_uv(displayed).len() == 1
+}
+
+test "tox-uv installed after tox still suppresses and multiple tox steps each report" {
+    let after = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tox\n      - run: pip install tox-uv\n",
+    )?
+    assert check_tox_without_tox_uv(after).len() == 0
+
+    let twice = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install tox\n      - run: tox\n      - run: tox -e docs\n",
+    )?
+    assert check_tox_without_tox_uv(twice).len() == 2
+}

@@ -1,0 +1,256 @@
+namespace actions_performance_lint
+
+// Workflow branch of prefer-uv-0-12: pinned uv versions in setup-uv inputs
+// and pip/pipx installs. The repository-scoped config check lives in
+// collect_prefer_uv_0_12.
+
+pub fn prefer_uv_0_12_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-uv-0-12",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-uv-0-12.md",
+    )
+}
+
+fn uv012_scalar_value(value: YamlValue) -> Option<str> {
+    match value {
+        .Str(s) => .Some(s.clone()),
+        .Int(n) => .Some("$n"),
+        .Float(f) => .Some("$f"),
+        _ => .None
+    }
+}
+
+fn uv012_with_scalar(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<str> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return uv012_scalar_value(pair.value.clone())
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn uv012_read_version_input(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
+    match uv012_with_scalar(workflow.clone(), step.clone(), "version".clone()) {
+        .Some(v) => .Some(v),
+        .None => uv012_with_scalar(workflow, step, "uv-version".clone())
+    }
+}
+
+fn uv012_has_word_char(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn uv012_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn uv012_prefix_at(lower: str, pos: u64, words: Vec<str>) -> Option<u64> {
+    let mut_i = pos
+    for word in words {
+        if mut_i > 0 && word.len() > 0 {
+            let prev = lower.byte(mut_i - 1)
+            if uv012_has_word_char(prev) {
+                return .None
+            }
+        }
+        if mut_i + word.len() > lower.len() {
+            return .None
+        }
+        let mut_k: u64 = 0
+        while mut_k < word.len() {
+            if lower.byte(mut_i + mut_k) != word.byte(mut_k) {
+                return .None
+            }
+            mut_k += 1
+        }
+        mut_i += word.len()
+        if mut_i < lower.len() {
+            let b = lower.byte(mut_i)
+            if !uv012_is_space(b) {
+                return .None
+            }
+            while mut_i < lower.len() && uv012_is_space(lower.byte(mut_i)) {
+                mut_i += 1
+            }
+        }
+    }
+    .Some(mut_i)
+}
+
+fn uv012_extract_install_spec(run: str) -> Option<str> {
+    let lower = ascii_lower(run.clone())
+    let segment_starts: Vec<u64> = Vec.new()
+    // Scan segment by segment splitting at newline, ;, &, |.
+    let mut_start: u64 = 0
+    let mut_i: u64 = 0
+    while mut_i <= lower.len() {
+        let at_end = mut_i == lower.len()
+        let cut = at_end || {
+            let b = lower.byte(mut_i)
+            b == 10 || b == 13 || b == 59 || b == 38 || b == 124
+        }
+        if cut {
+            if mut_i > mut_start {
+                let segment = lower[mut_start..mut_i].clone()
+                let prefix_end = uv012_prefix_in_segment(segment.clone())
+                match prefix_end {
+                    .Some(start_after) => {
+                        match uv012_find_uv_spec(segment, start_after) {
+                            .Some(spec) => return .Some(spec),
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            mut_start = mut_i + 1
+        }
+        mut_i += 1
+    }
+    .None
+}
+
+fn uv012_prefix_in_segment(segment: str) -> Option<u64> {
+    let candidates: Vec<Vec<str>> = Vec.new()
+    candidates.push("pip install".split(" "))
+    candidates.push("pip3 install".split(" "))
+    candidates.push("pipx install".split(" "))
+    candidates.push("python -m pip install".split(" "))
+    let mut_pos: u64 = 0
+    while mut_pos < segment.len() {
+        for words in candidates.clone() {
+            match uv012_prefix_at(segment.clone(), mut_pos, words) {
+                .Some(end) => return .Some(end),
+                .None => {}
+            }
+        }
+        mut_pos += 1
+    }
+    .None
+}
+
+fn uv012_find_uv_spec(segment: str, start: u64) -> Option<str> {
+    let mut_pos = start
+    while mut_pos < segment.len() {
+        let rel = segment[mut_pos..].find("uv") ?? segment.len()
+        if rel >= segment.len() {
+            return .None
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || {
+            let b = segment.byte(idx - 1)
+            !uv012_has_word_char(b)
+        }
+        let after = idx + 2
+        let after_ok = after >= segment.len() || {
+            let b = segment.byte(after)
+            !uv012_has_word_char(b) && b != 45
+        }
+        if before_ok && after_ok {
+            let mut_end = after
+            while mut_end < segment.len() {
+                let b = segment.byte(mut_end)
+                if uv012_is_space(b) || b == 34 || b == 39 {
+                    break
+                }
+                mut_end += 1
+            }
+            let spec = segment[after..mut_end].clone()
+            if spec.len() > 0 && uv012_spec_has_operator(spec.clone()) {
+                return .Some(spec)
+            }
+        }
+        mut_pos = idx + 2
+    }
+    .None
+}
+
+fn uv012_spec_has_operator(spec: str) -> bool {
+    let i: u64 = 0
+    while i < spec.len() {
+        let b = spec.byte(i)
+        if b == 60 || b == 62 || b == 61 || b == 33 || b == 126 || b == 94 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn check_prefer_uv_0_12_workflow(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let suggestion = "Raise the uv floor to at least 0.12.x so CI installs a current uv. Update setup-uv version inputs, pip or pipx uv pins, and pyproject/uv.toml required-version constraints together.".clone()
+    let measurement = "Compare Python dependency resolution and install wall-clock time before and after moving uv to 0.12.x or newer.".clone()
+    for job in workflow.jobs.clone() {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let details: Vec<str> = Vec.new()
+        let anchor: Option<yaml.NodeId> = .None
+        for step in job.steps.clone() {
+            let uses = match step.uses.clone() {
+                .Some(u) => ascii_lower(u),
+                .None => "".clone()
+            }
+            if starts_with_ci(uses, "astral-sh/setup-uv@") {
+                match uv012_read_version_input(workflow.clone(), step.clone()) {
+                    .Some(declared) => {
+                        if declared.len() > 0 && rd_uv_spec_below_modern(declared.clone()) {
+                            details.push("setup-uv pins uv ${declared}".clone())
+                            if anchor.is_none() {
+                                anchor = match step.uses_node {
+                                    .Some(n) => .Some(n),
+                                    .None => .Some(step.node)
+                                }
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            match uv012_extract_install_spec(step.run ?? "") {
+                .Some(pinned) => {
+                    if rd_uv_spec_below_modern(pinned.clone()) {
+                        details.push("a uv install pins uv ${pinned}".clone())
+                        if anchor.is_none() {
+                            anchor = match step.run_node {
+                                .Some(n) => .Some(n),
+                                .None => .Some(step.node)
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        if details.len() == 0 {
+            continue
+        }
+        let detail_text = join_strs(details, "; ".clone())
+        let message = "Job \"${job.id}\" installs uv below 0.12 (${detail_text}).".clone()
+        let why = "uv 0.11 and 0.12 shipped large performance batches: a reworked resolver (IDs-only PubGrub, reused resolver work, compact lazy-version indexes), SIMD-accelerated TOML parsing, faster local and cold wheel extraction, cache-write batching, and profile-guided optimization builds. Pinning uv below 0.12 keeps CI on the slower resolver and installer, so dependency resolution and installs take longer than necessary.".clone()
+        let ai = "Review ${workflow.relative_path} job \"${job.id}\" and raise the uv version to at least 0.12.x. Update the astral-sh/setup-uv version input and any pinned pip/pipx uv installs together, then re-run the job to confirm dependency resolution and installs are unchanged.".clone()
+        let legacy = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            suggestion.clone(),
+            measurement.clone(),
+            ai,
+            52,
+        )
+        findings.push(build_diagnostic(
+            workflow.clone(),
+            prefer_uv_0_12_meta(),
+            anchor,
+            .Legacy(legacy),
+        ))
+    }
+    findings
+}

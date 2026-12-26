@@ -1,0 +1,71 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avoid-docker-image-via-uses.ts.
+
+fn uses_is_bare_repo_reference(uses: str) -> bool {
+    if uses.starts_with("docker://") {
+        return false
+    }
+    if uses.starts_with("./") {
+        return false
+    }
+    if uses.contains("@") {
+        return false
+    }
+    if !uses.contains("/") {
+        return false
+    }
+    let slash = uses.find("/") ?? 0
+    let owner = uses[..slash]
+    let repo = uses[slash + 1..]
+    if owner.is_empty() || repo.is_empty() {
+        return false
+    }
+    if repo.contains("/") {
+        return false
+    }
+    true
+}
+
+pub fn avoid_docker_image_via_uses_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avoid-docker-image-via-uses",
+        .Warning,
+        .High,
+        "docs/rules/avoid-docker-image-via-uses.md",
+    )
+}
+
+pub fn check_avoid_docker_image_via_uses(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        for step in job.steps {
+            let .Some(uses) = step.uses else { continue }
+            if !uses_is_bare_repo_reference(uses) {
+                continue
+            }
+
+            let node: Option<yaml.NodeId> = .Some(step.uses_node ?? step.node)
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Step uses \"uses: $uses\" without `@ref`, `docker://`, or `./` qualifier. If the referenced repo contains a Dockerfile but no action.yml, GitHub Actions builds the Docker image from source every run instead of pulling a pre-built image. Missing @ref also means the action version is unpinned.",
+                "The uses field syntax can trigger an automatic Docker image build from a repo's Dockerfile. Without the docker:// prefix, GitHub Actions checks the referenced repo for an action.yml or a Dockerfile. If it finds only a Dockerfile, it builds the image, which is significantly slower than pulling a pre-built image. Missing @ref also bypasses version pinning, creating a security and reproducibility risk.",
+                "If the repo is a GitHub Action, add @ref to pin a version (e.g. `uses: actions/checkout@v4`). If the repo is meant as a Docker image, use the docker:// prefix to pull a pre-built image (e.g. `uses: docker://ghcr.io/owner/repo:tag`).",
+                "Compare workflow run time before and after switching from bare repo reference to docker:// pull or pinned action reference.",
+                "Review job \"${job.id}\" in ${workflow.relative_path} and update the \"uses: $uses\" reference. If the referenced repo publishes a Docker image, use docker://. If the repo is a GitHub Action, add @ref to pin the version.",
+                65,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                avoid_docker_image_via_uses_meta(),
+                node,
+                .Legacy(details),
+            ))
+        }
+    }
+
+    findings
+}

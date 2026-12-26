@@ -1,0 +1,237 @@
+namespace actions_performance_lint
+
+// Port of src/rules/docker-cache-export-without-import.ts.
+
+pub fn docker_cache_export_without_import_meta() -> RuleMeta {
+    RuleMeta.new(
+        "docker-cache-export-without-import",
+        .Warning,
+        .Medium,
+        "docs/rules/docker-cache-export-without-import.md",
+    )
+}
+
+struct DceiExport {
+    job_index: u64
+    step_index: u64
+    scope: str
+    key: str
+    has_backend_identity: bool
+}
+
+fn dcei_is_build_action(step: WorkflowStep) -> bool {
+    let uses = step.uses ?? ""
+    starts_with_ci(uses, "docker/build-push-action@")
+        || starts_with_ci(uses, "useblacksmith/build-push-action@")
+}
+
+pub fn check_docker_cache_export_without_import(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = docker_cache_export_without_import_meta()
+    let exports: Vec<DceiExport> = Vec.new()
+    let imports: Set<str> = Set.new()
+
+    let ji: u64 = 0
+    while ji < workflow.jobs.len() {
+        let job = workflow.jobs[ji]
+        if job_is_statically_disabled(workflow, job) {
+            ji += 1
+            continue
+        }
+        let si: u64 = 0
+        while si < job.steps.len() {
+            let step = job.steps[si]
+            if !dcei_is_build_action(step) || step_is_statically_disabled(workflow.doc, step) {
+                si += 1
+                continue
+            }
+            match step.with_value(workflow) {
+                .Some(with_value) => {
+                    let cache_from = with_value.get("cache-from")
+                    for entry in gha_cache_entries(cache_from) {
+                        let _ = imports.insert(entry.key.clone())
+                    }
+                    let cache_to = with_value.get("cache-to")
+                    for entry in gha_cache_entries(cache_to) {
+                        exports.push(DceiExport {
+                            job_index: ji,
+                            step_index: si,
+                            scope: entry.scope.clone(),
+                            key: entry.key.clone(),
+                            has_backend_identity: entry.has_backend_identity,
+                        })
+                    }
+                }
+                .None => {}
+            }
+            si += 1
+        }
+        ji += 1
+    }
+
+    let unmatched: Vec<u64> = Vec.new()
+    let ei: u64 = 0
+    while ei < exports.len() {
+        let entry = exports[ei]
+        if should_flag_unmatched_cache_export(CacheExportImportInput {
+            exported: true,
+            imported: imports.contains(entry.key),
+        }) {
+            unmatched.push(ei)
+        }
+        ei += 1
+    }
+    if unmatched.len() == 0 {
+        return findings
+    }
+
+    let scopes: Vec<str> = Vec.new()
+    let jobs: Vec<str> = Vec.new()
+    for index in unmatched {
+        let entry = exports[index]
+        if !scopes.contains(entry.scope) {
+            scopes.push(entry.scope.clone())
+        }
+        let job_id = workflow.jobs[entry.job_index].id.clone()
+        if !jobs.contains(job_id) {
+            jobs.push(job_id)
+        }
+    }
+
+    let first_index = unmatched[0]
+    let first = exports[first_index]
+    let first_step = workflow.jobs[first.job_index].steps[first.step_index]
+    let edits: Vec<SuggestedEdit> = Vec.new()
+
+    if unmatched.len() == 1 && !first.has_backend_identity && first_step.with_node is .Some(_) {
+        let text = workflow.doc.src.clone()
+        match first_step.with_node {
+            .Some(with_id) => {
+                let items = workflow.doc.len(with_id)
+                let has_cache_from = false
+                let k: u64 = 0
+                while k < items {
+                    match workflow.doc.pair_key(with_id, k) {
+                        .Some(key_id) => {
+                            let key_text = workflow.doc.scalar_text(key_id) ?? ""
+                            if key_text == "cache-from" {
+                                has_cache_from = true
+                            }
+                        }
+                        .None => {}
+                    }
+                    k += 1
+                }
+                let start_offset: Option<u64> = if has_cache_from {
+                    .None
+                } else if items > 0 {
+                    match workflow.doc.pair_key(with_id, 0) {
+                        .Some(key_id) => .Some(se_node_range(workflow.doc, key_id).0),
+                        .None => .None
+                    }
+                } else {
+                    .None
+                }
+                let end_offset: Option<u64> = if items > 0 {
+                    let last = items - 1
+                    match workflow.doc.pair_value(with_id, last) {
+                        .Some(value_id) => .Some(se_node_range(workflow.doc, value_id).1),
+                        .None => match workflow.doc.pair_key(with_id, last) {
+                            .Some(key_id) => .Some(se_node_range(workflow.doc, key_id).1),
+                            .None => .None
+                        }
+                    }
+                } else {
+                    .None
+                }
+                let flow_style = match start_offset {
+                    .Some(start) => {
+                        let line_start = se_line_indent_start_offset(text, start)
+                        let prefix = text[line_start..start]
+                        prefix.contains("[") || prefix.contains("{")
+                    }
+                    .None => false
+                }
+                match start_offset {
+                    .Some(start) => {
+                        match end_offset {
+                            .Some(end) => {
+                                if !flow_style {
+                                    let indent = se_line_indent(text, start)
+                                    let content = "cache-from: type=gha,scope=${first.scope}"
+                                    match se_insert_after_line(
+                                        text,
+                                        end,
+                                        indent,
+                                        content,
+                                        workflow.relative_path,
+                                    ) {
+                                        .Some(edit) => edits.push(edit),
+                                        .None => {}
+                                    }
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+
+    let quoted_scopes: Vec<str> = Vec.new()
+    for scope in scopes {
+        quoted_scopes.push("\"${scope}\"")
+    }
+    let scopes_text = join_strs(quoted_scopes, ", ")
+    let jobs_text = join_strs(jobs, ", ")
+    let node: Option<yaml.NodeId> = match first_step.with_node {
+        .Some(n) => .Some(n),
+        .None => match first_step.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(first_step.node)
+        }
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Docker cache is exported to GHA scope $scopes_text but never imported in this workflow ($jobs_text).",
+        "A cache-to export uploads layers that this workflow never reads back, because no cache-from entry matches the same backend namespace and scope. Every run pays the upload cost without a cache hit.",
+        "Add a matching `cache-from: type=gha,scope=<name>` to the build, or remove `cache-to` when the cache is not shared with another workflow.",
+        "Compare build time and cache upload volume with and without the export; an unmatched export shows upload cost and no restored layers.",
+        "Review ${workflow.relative_path}. Match every cache-to GHA scope with a cache-from entry using the same scope and backend namespace, or drop the export. Do not change Dockerfile layers while fixing the cache wiring.",
+        55,
+    )
+    let diagnostic = build_diagnostic(
+        workflow,
+        meta,
+        node,
+        .Legacy(details),
+    )
+    if edits.len() > 0 {
+        diagnostic.edits = edits
+    }
+    findings.push(diagnostic)
+    findings
+}
+
+fn se_line_indent_start_offset(text: str, offset: u64) -> u64 {
+    let search = if offset > 0 { offset - 1 } else { 0 }
+    if text.len() == 0 {
+        return 0
+    }
+    let limit = if search < text.len() { search } else { text.len() - 1 }
+    let i = limit
+    let going = true
+    while going {
+        if text.byte(i) == 10 {
+            return i + 1
+        }
+        if i == 0 {
+            going = false
+        } else {
+            i -= 1
+        }
+    }
+    0
+}

@@ -1,0 +1,38 @@
+namespace actions_performance_lint
+
+test "two checkout+install jobs are flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n  b:\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n",
+    )?
+    let findings = check_duplicate_checkout_in_same_workflow(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "duplicate-checkout-in-same-workflow"
+    assert findings[0].message.contains("Multiple jobs (a, b)")
+}
+
+test "single job or no install is not flagged" {
+    let single = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n",
+    )?
+    assert check_duplicate_checkout_in_same_workflow(single).len() == 0
+
+    let no_install = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo hi\n  b:\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo hi\n",
+    )?
+    assert check_duplicate_checkout_in_same_workflow(no_install).len() == 0
+}
+
+test "matrix jobs are skipped for duplicate checkout" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n  b:\n    strategy:\n      matrix:\n        os: [a, b]\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n",
+    )?
+    assert check_duplicate_checkout_in_same_workflow(w).len() == 0
+}

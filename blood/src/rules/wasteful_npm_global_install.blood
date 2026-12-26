@@ -1,0 +1,282 @@
+namespace actions_performance_lint
+
+// Port of src/rules/wasteful-npm-global-install.ts (GitHub Actions document
+// path).
+
+pub fn wasteful_npm_global_install_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "wasteful-npm-global-install",
+        .Warning,
+        .High,
+        "docs/rules/wasteful-npm-global-install.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn wng_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn wng_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn wng_json_text(v: YamlValue) -> str {
+    match v {
+        .Null => "null".clone(),
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Int(i) => "$i",
+        .Float(f) => "$f",
+        .Str(s) => {
+            let out = "\""
+            out.push(s)
+            out.push("\"")
+            out
+        }
+        .Seq(items) => {
+            let out = "["
+            let i: u64 = 0
+            for item in items {
+                if i > 0 {
+                    out.push(",")
+                }
+                out.push(wng_json_text(item))
+                i += 1
+            }
+            out.push("]")
+            out
+        }
+        .Map(pairs) => {
+            let out = "{"
+            let i: u64 = 0
+            for pair in pairs {
+                if i > 0 {
+                    out.push(",")
+                }
+                out.push("\"")
+                out.push(pair.key)
+                out.push("\":")
+                out.push(wng_json_text(pair.value))
+                i += 1
+            }
+            out.push("}")
+            out
+        }
+    }
+}
+
+/// `envText(map)`: JSON of an object-valued env mapping, else empty.
+fn wng_env_text(container: YamlValue) -> str {
+    let v = container.get("env") ?? .Null
+    wng_env_value_text(v)
+}
+
+fn wng_env_value_text(v: YamlValue) -> str {
+    let is_object = (v is .Map(_)) || (v is .Seq(_))
+    if is_object {
+        wng_json_text(v)
+    } else {
+        "".clone()
+    }
+}
+
+fn wng_permissions_text(value: Option<YamlValue>) -> str {
+    match value {
+        .Some(v) => wng_json_text(v),
+        .None => "".clone()
+    }
+}
+
+fn wng_contains_ci(text: str, needle: str) -> bool {
+    let idx = find_ci(text, needle, 0) ?? text.len()
+    idx < text.len()
+}
+
+fn wng_has_id_token_write(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, "id-token", from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let mut_i = idx + 8
+        if mut_i < text.len() {
+            let b = text.byte(mut_i)
+            if b == 34 || b == 39 {
+                mut_i += 1
+            }
+        }
+        while mut_i < text.len() && wng_is_space(text.byte(mut_i)) {
+            mut_i += 1
+        }
+        if mut_i < text.len() && text.byte(mut_i) == 58 {
+            mut_i += 1
+            while mut_i < text.len() && wng_is_space(text.byte(mut_i)) {
+                mut_i += 1
+            }
+            if mut_i < text.len() {
+                let b = text.byte(mut_i)
+                if b == 34 || b == 39 {
+                    mut_i += 1
+                }
+            }
+            if mut_i < text.len() && starts_with_ci(text[mut_i..], "write") {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn wng_has_provenance_flag(text: str) -> bool {
+    let needle = "--provenance"
+    let i: u64 = 0
+    while i < text.len() {
+        if text[i..].starts_with(needle) {
+            let end = i + needle.len()
+            if end >= text.len() || !wng_is_word_byte(text.byte(end)) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn wng_step_sets_registry_url(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let uses = match step.uses {
+        .Some(u) => ascii_lower(u),
+        .None => return false
+    }
+    if !uses.starts_with("actions/setup-node@") {
+        return false
+    }
+    let with = match step.with_value(workflow) {
+        .Some(v) => v,
+        .None => return false
+    }
+    match with.get("registry-url") {
+        .Some(.Str(s)) => !s.trim().is_empty(),
+        _ => false
+    }
+}
+
+fn wng_job_has_trusted_publishing_evidence(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> bool {
+    let job_raw = job.raw(workflow)
+    if wng_contains_ci(wng_env_text(job_raw), "NPM_CONFIG_PROVENANCE") {
+        return true
+    }
+    let root_env = workflow.field_value("env") ?? .Null
+    if wng_contains_ci(wng_env_value_text(root_env), "NPM_CONFIG_PROVENANCE") {
+        return true
+    }
+
+    let job_permissions: Option<YamlValue> = job_raw.get("permissions")
+    let workflow_permissions: Option<YamlValue> = workflow.field_value("permissions")
+    if wng_has_id_token_write(wng_permissions_text(job_permissions))
+        || wng_has_id_token_write(wng_permissions_text(workflow_permissions))
+    {
+        return true
+    }
+
+    for step in job.steps {
+        if wng_step_sets_registry_url(workflow, step) {
+            return true
+        }
+        let step_env = step.field_value(workflow, "env") ?? .Null
+        if wng_contains_ci(wng_env_value_text(step_env), "NPM_CONFIG_PROVENANCE") {
+            return true
+        }
+        let run = step.run ?? ""
+        if wng_has_provenance_flag(run) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_wasteful_npm_global_install(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let groups = group_steps_by_job(extract_semantic_steps(workflow))
+
+    for job in workflow.jobs {
+        let steps: Vec<SemanticStep> = groups.get(job.id) ?? Vec.new()
+        let commands: Vec<Vec<str>> = Vec.new()
+        for step in steps {
+            let invocations = shell_invocations(step.text, false)
+            for inv in invocations {
+                commands.push(inv.slice(0, inv.len()))
+            }
+        }
+
+        let has_alternative = false
+        for inv in commands {
+            if ngc_is_alternative_package_install(inv) {
+                has_alternative = true
+            }
+        }
+        if !has_alternative {
+            continue
+        }
+
+        // npm can be a compatibility-test client or tool installer even when
+        // root deps use Yarn.
+        let npm_without_upgrade = false
+        for inv in commands {
+            let tool = if inv.len() > 0 { inv[0] } else { "" }
+            if tool == "npm" && !ngc_is_npm_global_upgrade(inv) {
+                npm_without_upgrade = true
+            }
+        }
+        if npm_without_upgrade {
+            continue
+        }
+
+        let has_global_upgrade = false
+        for inv in commands {
+            if ngc_is_npm_global_upgrade(inv) {
+                has_global_upgrade = true
+            }
+        }
+        if has_global_upgrade
+            && wng_job_has_trusted_publishing_evidence(workflow, job)
+        {
+            continue
+        }
+
+        for step in steps {
+            let matches = false
+            let invocations = shell_invocations(step.text, false)
+            for inv in invocations {
+                if ngc_is_npm_global_upgrade(inv) {
+                    matches = true
+                }
+            }
+            if !matches {
+                continue
+            }
+
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Step \"${step.step_name}\" uses yarn/pnpm/bun but also upgrades npm globally.",
+                "Upgrading npm globally adds unnecessary CI overhead when the project uses yarn, pnpm, or bun as its package manager. The npm version on the runner does not affect project dependency resolution or build scripts managed by these tools.",
+                "Remove the npm global upgrade step. yarn, pnpm, and bun manage their own dependency resolution and do not rely on the npm CLI version.",
+                "Compare the step wall-clock time before and after removing the npm global upgrade step.",
+                "Review ${workflow.relative_path} step \"${step.step_name}\" and remove the npm global upgrade step since the workflow already uses yarn/pnpm/bun for package management.",
+                65,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                wasteful_npm_global_install_meta(),
+                step.node,
+                .Legacy(details),
+            ))
+        }
+    }
+
+    findings
+}

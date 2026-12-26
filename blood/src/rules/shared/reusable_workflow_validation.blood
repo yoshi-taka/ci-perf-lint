@@ -1,0 +1,922 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/reusable-workflow-validation.ts.
+// Package manifests come from RuleContext.package_scripts (root package.json);
+// per-directory package.json loading waits for the repository scan-context port.
+
+@derive(Copy, Eq, Show)
+pub enum ReusableWorkflowSafety {
+    Safe
+    Unsafe
+    Unknown
+}
+
+pub fn ReusableWorkflowSafety.label(s: ReusableWorkflowSafety) -> str {
+    match s {
+        .Safe => "safe",
+        .Unsafe => "unsafe",
+        .Unknown => "unknown"
+    }
+}
+
+pub struct ReusableWorkflowVerdict {
+    pub safety: ReusableWorkflowSafety
+    pub heavy: bool
+    pub detail: Option<str>
+}
+
+pub struct ReusableWorkflowValidationAssessment {
+    pub heavy: bool
+    pub safe: bool
+    pub reason: Option<str>
+}
+
+struct RwvCtx {
+    dir: Option<str>
+    depth: u64
+}
+
+fn rwv_rank(s: ReusableWorkflowSafety) -> u64 {
+    match s {
+        .Unsafe => 2,
+        .Unknown => 1,
+        .Safe => 0
+    }
+}
+
+fn rwv_safe(heavy: bool) -> ReusableWorkflowVerdict {
+    ReusableWorkflowVerdict { safety: .Safe, heavy, detail: .None }
+}
+
+fn rwv_unsafe(detail: str, heavy: bool) -> ReusableWorkflowVerdict {
+    ReusableWorkflowVerdict { safety: .Unsafe, heavy, detail: .Some(detail.clone()) }
+}
+
+fn rwv_unknown(detail: str, heavy: bool) -> ReusableWorkflowVerdict {
+    ReusableWorkflowVerdict { safety: .Unknown, heavy, detail: .Some(detail.clone()) }
+}
+
+fn rwv_worst(a: ReusableWorkflowVerdict, b: ReusableWorkflowVerdict) -> ReusableWorkflowVerdict {
+    let rank_a = rwv_rank(a.safety)
+    let rank_b = rwv_rank(b.safety)
+    let safety = if rank_b > rank_a { b.safety } else { a.safety }
+    let detail = if rank_b > rank_a { b.detail.clone() } else { a.detail.clone() }
+    ReusableWorkflowVerdict { safety, heavy: a.heavy || b.heavy, detail }
+}
+
+fn rwv_quote(text: str) -> str {
+    let out = ""
+    out.push("\"")
+    out.push(text)
+    out.push("\"")
+    out
+}
+
+fn rwv_quote_ids(ids: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for id in ids {
+        if !first {
+            out.push(", ")
+        }
+        out.push("\"")
+        out.push(id)
+        out.push("\"")
+        first = false
+    }
+    out
+}
+
+fn rwv_join(items: Vec<str>, sep: str) -> str {
+    let out = ""
+    for item in items {
+        if !out.is_empty() {
+            out.push(sep)
+        }
+        out.push(item)
+    }
+    out
+}
+
+fn rwv_has_environment(value: Option<YamlValue>) -> bool {
+    match value {
+        .None => false,
+        .Some(.Null) => false,
+        .Some(.Map(pairs)) => pairs.len() > 0,
+        .Some(_) => true
+    }
+}
+
+fn rwv_run_default(value: Option<YamlValue>, key: str) -> Option<YamlValue> {
+    let .Some(v) = value else { return .None }
+    match v {
+        .Map(_) => {
+            let run_opt = v.get("run")
+            let .Some(run_value) = run_opt else {
+                return .Some(.Str("$${{ unknown }}".clone()))
+            }
+            match run_value {
+                .Map(_) => run_value.get(key),
+                _ => .Some(.Str("$${{ unknown }}".clone()))
+            }
+        }
+        _ => .Some(.Str("$${{ unknown }}".clone()))
+    }
+}
+
+fn rwv_step_scalar(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match workflow.doc.get(step.node, key) {
+        .Some(id) => {
+            if workflow.doc.kind(id) == .Scalar {
+                let value = workflow.doc.scalar_value(id)
+                if value is .Null {
+                    return .None
+                }
+                return .Some(value)
+            }
+            .None
+        }
+        .None => .None
+    }
+}
+
+fn rwv_custom_shell(shell: Option<YamlValue>) -> bool {
+    match shell {
+        .None => false,
+        .Some(.Str(s)) => s != "bash" && s != "sh",
+        .Some(_) => true
+    }
+}
+
+fn rwv_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+fn rwv_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn rwv_drive_path(text: str) -> bool {
+    if text.len() < 2 {
+        return false
+    }
+    let b0 = text.byte(0)
+    let alpha = (b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122)
+    alpha && text.byte(1) == 58
+}
+
+fn rwv_normalize_dir(value: Option<YamlValue>, base: str) -> Option<str> {
+    let is_text = false
+    let is_null = false
+    let raw = ""
+    match value {
+        .None => is_null = true,
+        .Some(.Null) => is_null = true,
+        .Some(.Str(s)) => {
+            is_text = true
+            raw = s.trim().replace("\\", "/")
+        }
+        .Some(_) => {}
+    }
+    if raw.is_empty() {
+        if is_text || is_null {
+            return .Some(base.clone())
+        }
+        return .None
+    }
+    if raw.contains("$") || raw.contains("~") || raw.starts_with("/") || rwv_drive_path(raw) {
+        return .None
+    }
+    let segments: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let index: u64 = 0
+    while index <= raw.len() {
+        let at_end = index == raw.len()
+        let slash = !at_end && raw.byte(index) == 47
+        if at_end || slash {
+            let segment = raw[start..index]
+            if !segment.is_empty() && segment != "." {
+                if segment == ".." {
+                    return .None
+                }
+                segments.push(segment.clone())
+            }
+            start = index + 1
+        }
+        index += 1
+    }
+    let out = if base.is_empty() { "".clone() } else { base.clone() }
+    for segment in segments {
+        if !out.is_empty() {
+            out.push("/")
+        }
+        out.push(segment)
+    }
+    .Some(out)
+}
+
+fn rwv_basename(tool: str) -> str {
+    let lower = ascii_lower(tool)
+    let mut_s = lower.clone()
+    let index: u64 = 0
+    while index < mut_s.len() {
+        let b = mut_s.byte(index)
+        if b == 47 || b == 92 {
+            mut_s = mut_s[index + 1..].clone()
+            index = 0
+        } else {
+            index += 1
+        }
+    }
+    mut_s
+}
+
+fn rwv_has_task_word(value: Option<str>) -> bool {
+    let .Some(raw) = value else { return false }
+    let lower = ascii_lower(raw)
+    let words = "build test lint e2e check typecheck verify compile".split(" ")
+    let token = ""
+    let index: u64 = 0
+    while index <= lower.len() {
+        let at_end = index == lower.len()
+        let b = if at_end { 32 } else { lower.byte(index) }
+        let sep = !at_end && !(b >= 97 && b <= 122)
+        if at_end || sep {
+            if !token.is_empty() && words.contains(token.clone()) {
+                return true
+            }
+            token = "".clone()
+        } else if b >= 97 && b <= 122 {
+            token.push(lower[index..index + 1].clone())
+        }
+        index += 1
+    }
+    false
+}
+
+fn rwv_starts_word(text: str, word: str) -> bool {
+    if !text.starts_with(word) {
+        return false
+    }
+    let after = word.len()
+    after >= text.len() || !rwv_is_word_byte(text.byte(after))
+}
+
+fn rwv_starts_env_override(trimmed: str) -> bool {
+    if rwv_starts_word(trimmed, "export")
+        || rwv_starts_word(trimmed, "env")
+        || rwv_starts_word(trimmed, "sudo")
+    {
+        return true
+    }
+    if trimmed.is_empty() {
+        return false
+    }
+    let first = trimmed.byte(0)
+    let first_ok = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95
+    if !first_ok {
+        return false
+    }
+    let i: u64 = 1
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 61 {
+            return true
+        }
+        if !rwv_is_word_byte(b) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn rwv_printf_assign(trimmed: str) -> bool {
+    if trimmed.starts_with("printf") {
+        let after = 6
+        if after >= trimmed.len() || !rwv_is_word_byte(trimmed.byte(after)) {
+            if trimmed.contains("%n") {
+                return true
+            }
+            let i = after
+            if i < trimmed.len() && rwv_is_space(trimmed.byte(i)) {
+                while i < trimmed.len() && rwv_is_space(trimmed.byte(i)) {
+                    i += 1
+                }
+                if i + 1 < trimmed.len() && trimmed.byte(i) == 45 && trimmed.byte(i + 1) == 118 {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn rwv_is_control_skip(trimmed: str) -> bool {
+    if rwv_starts_word(trimmed, "echo") || rwv_starts_word(trimmed, "printf") {
+        return true
+    }
+    if trimmed == "if"
+        || trimmed == "then"
+        || trimmed == "elif"
+        || trimmed == "else"
+        || trimmed == "fi"
+        || trimmed == "do"
+        || trimmed == "done"
+        || trimmed == "esac"
+        || trimmed == "{"
+        || trimmed == "}"
+        || trimmed == "!"
+        || trimmed == "("
+        || trimmed == ")"
+    {
+        return true
+    }
+    for prefix in ["if", "then", "elif", "else", "do", "!", "{"] {
+        if trimmed.starts_with(prefix) && trimmed.len() > prefix.len()
+            && rwv_is_space(trimmed.byte(prefix.len()))
+        {
+            let rest = trimmed[prefix.len()..].trim()
+            if rwv_starts_word(rest, "echo") || rwv_starts_word(rest, "printf") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn rwv_script_candidates(name: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out.push("pre$name")
+    out.push(name.clone())
+    out.push("post$name")
+    out
+}
+
+fn rwv_scripts_for(
+    context: RuleContext,
+    dir: Option<str>,
+) -> Option<Map<str, str>> {
+    let .Some(d) = dir else { return .None }
+    if d != "" && d != "." {
+        return .None
+    }
+    if context.package_scripts.len() == 0 {
+        return .None
+    }
+    .Some(context.package_scripts.clone())
+}
+
+fn rwv_word(vec: Vec<str>, index: u64) -> str {
+    if index < vec.len() { vec[index].clone() } else { "".clone() }
+}
+
+fn rwv_pass(words: Vec<str>, from: u64) -> str {
+    if words.len() <= from {
+        return "".clone()
+    }
+    let out = ""
+    let i = from
+    while i < words.len() {
+        if i > from {
+            out.push(" ")
+        }
+        out.push(words[i].clone())
+        i += 1
+    }
+    out
+}
+
+fn rwv_find_word_index(words: Vec<str>, target: str) -> u64 {
+    let i: u64 = 1
+    while i < words.len() {
+        if words[i] == target {
+            return i
+        }
+        i += 1
+    }
+    0
+}
+
+fn rwv_package_context_override(word: str) -> bool {
+    for prefix in [
+        "--prefix", "--workspace", "--workspaces", "--cwd", "--dir", "--directory",
+        "--filter", "--global",
+    ] {
+        if word.starts_with(prefix) {
+            let rest = word[prefix.len()..]
+            if rest.is_empty() || rest.starts_with("=") {
+                return true
+            }
+        }
+    }
+    for flag in ["-w", "-C", "-g"] {
+        if word == flag || word.starts_with("${flag}=") {
+            return true
+        }
+    }
+    false
+}
+
+fn rwv_is_pm(tool: str) -> bool {
+    tool == "npm" || tool == "pnpm" || tool == "yarn" || tool == "bun"
+}
+
+fn rwv_pm_commands() -> Vec<str> {
+    "ci install i add publish exec dlx x run run-script test t start stop view list ls audit init create pack prune rebuild version"
+        .split(" ")
+}
+
+fn rwv_is_help_word(word: str) -> bool {
+    word == "--help" || word == "-h" || word == "--version" || word == "-V"
+}
+
+fn rwv_is_heavy_tool(tool: str) -> bool {
+    tool == "jest" || tool == "vitest" || tool == "mocha" || tool == "eslint"
+        || tool == "biome" || tool == "oxlint" || tool == "ruff" || tool == "mypy"
+        || tool == "tsc" || tool == "tsup" || tool == "pytest"
+}
+
+fn rwv_safe_setup_action(action: str) -> bool {
+    action == "actions/checkout" || action == "actions/setup-node"
+        || action == "oven-sh/setup-bun" || action == "astral-sh/setup-uv"
+}
+
+fn rwv_classify_invocation(words: Vec<str>) -> ReusableWorkflowVerdict {
+    let raw_tool = rwv_word(words, 0)
+    let tool = rwv_basename(raw_tool)
+    let args: Vec<str> = if words.len() > 1 {
+        words.slice(1, words.len())
+    } else {
+        Vec.new()
+    }
+    if tool.is_empty() || tool.starts_with("-") || tool.starts_with("$") {
+        let quoted = rwv_quote(raw_tool)
+        return rwv_unknown("unmodeled command $quoted", false)
+    }
+    if raw_tool.contains("\\") || raw_tool.contains("/") {
+        return rwv_unknown("local or absolute executable is opaque", false)
+    }
+    for word in args {
+        if rwv_is_help_word(word) {
+            return rwv_safe(false)
+        }
+    }
+    let action = rwv_word(args, 0)
+    if rwv_is_pm(tool) {
+        if action == "publish" {
+            return rwv_unsafe("package publish", false)
+        }
+        if action == "ci" || action == "install" || action == "i" || action == "add" {
+            return rwv_safe(action != "add")
+        }
+        if tool == "bun" && (action == "test" || action == "build") {
+            return rwv_safe(true)
+        }
+        let quoted = rwv_quote("$tool $action")
+        return rwv_unknown("$quoted not modeled", false)
+    }
+    if tool == "rm" {
+        for word in args {
+            if word.starts_with("-") {
+                continue
+            }
+            let drive = false
+            let k: u64 = 0
+            while k + 1 < word.len() {
+                let b = word.byte(k)
+                let alpha = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+                if alpha && word.byte(k + 1) == 58 {
+                    drive = true
+                }
+                k += 1
+            }
+            if word.starts_with("/") || word.starts_with("~") || drive || word.contains("..")
+                || word.contains("$") || word.contains("`")
+            {
+                let quoted = rwv_quote(word)
+                return rwv_unsafe("rm target $quoted not scoped", false)
+            }
+        }
+        return rwv_safe(false)
+    }
+    if tool == "prettier" {
+        for word in args {
+            if word == "--check" {
+                return rwv_safe(false)
+            }
+        }
+        return rwv_unknown("prettier without --check", false)
+    }
+    if rwv_is_heavy_tool(tool) {
+        return rwv_safe(true)
+    }
+    let quoted = rwv_quote(tool)
+    rwv_unknown("command $quoted not modeled", false)
+}
+
+fn rwv_classify_script(
+    name: str,
+    ctx: RwvCtx,
+    pass: str,
+    context: RuleContext,
+    mut calls: u64,
+) -> ReusableWorkflowVerdict {
+    let scripts_opt = rwv_scripts_for(context, ctx.dir.clone())
+    let .Some(scripts) = scripts_opt else {
+        let quoted = rwv_quote(name)
+        return rwv_unknown("script $quoted not resolved", rwv_has_task_word(.Some(name.clone())))
+    }
+    if !scripts.contains(name) {
+        let quoted = rwv_quote(name)
+        return rwv_unknown("script $quoted not resolved", rwv_has_task_word(.Some(name.clone())))
+    }
+    let verdict = rwv_safe(false)
+    for candidate in rwv_script_candidates(name) {
+        if !scripts.contains(candidate.clone()) {
+            continue
+        }
+        let body = scripts.get(candidate.clone()) ?? ""
+        let text = body.clone()
+        if candidate == name {
+            text.push(pass)
+        }
+        let child_ctx = RwvCtx { dir: ctx.dir.clone(), depth: ctx.depth + 1 }
+        let child = rwv_classify_shell_text(text, mut child_ctx, context, mut calls)
+        verdict = rwv_worst(verdict, child)
+    }
+    verdict
+}
+
+fn rwv_classify_pm(
+    words: Vec<str>,
+    ctx: RwvCtx,
+    context: RuleContext,
+    mut calls: u64,
+) -> Option<ReusableWorkflowVerdict> {
+    let tool = rwv_basename(rwv_word(words, 0))
+    if !rwv_is_pm(tool) {
+        return .None
+    }
+    for word in words {
+        if rwv_package_context_override(word) {
+            return .Some(rwv_unknown("package context override", false))
+        }
+    }
+    let head = repository_command_head(words)
+    let action = rwv_word(head, 1)
+    let task = rwv_word(head, 2)
+    if action.is_empty() {
+        return .None
+    }
+    let index = rwv_find_word_index(words, action.clone())
+    if action == "run" || action == "run-script" {
+        if task.is_empty() {
+            return .Some(rwv_unknown("script without a name", false))
+        }
+        return .Some(rwv_classify_script(
+            task,
+            ctx,
+            rwv_pass(words, index + 2),
+            context,
+            mut calls,
+        ))
+    }
+    if tool == "npm" && (action == "test" || action == "t" || action == "start") {
+        let script_name = if action == "t" { "test".clone() } else { action.clone() }
+        return .Some(rwv_classify_script(
+            script_name,
+            ctx,
+            rwv_pass(words, index + 1),
+            context,
+            mut calls,
+        ))
+    }
+    if action == "ci" || action == "install" || action == "i" || action == "add" {
+        if tool != "npm" {
+            return .Some(rwv_unknown("$tool install not modeled", false))
+        }
+        let verdict = rwv_classify_invocation(words)
+        let scripts_opt = rwv_scripts_for(context, ctx.dir.clone())
+        let .Some(scripts) = scripts_opt else {
+            return .Some(rwv_worst(verdict, rwv_unknown("install package.json not resolved", false)))
+        }
+        let out = verdict
+        for hook in "preinstall install postinstall prepublish preprepare prepare postprepare"
+            .split(" ")
+        {
+            if scripts.contains(hook) {
+                let body = scripts.get(hook.clone()) ?? ""
+                let child_ctx = RwvCtx { dir: ctx.dir.clone(), depth: ctx.depth + 1 }
+                let child = rwv_classify_shell_text(body, mut child_ctx, context, mut calls)
+                out = rwv_worst(out, child)
+            }
+        }
+        return .Some(out)
+    }
+    let commands = rwv_pm_commands()
+    let shorthand = (tool == "pnpm" || tool == "yarn") && !commands.contains(action.clone())
+    let bun_shorthand = tool == "bun" && !commands.contains(action.clone())
+        && action != "build" && action != "test"
+    if shorthand || bun_shorthand {
+        return .Some(rwv_classify_script(
+            action,
+            ctx,
+            rwv_pass(words, index + 1),
+            context,
+            mut calls,
+        ))
+    }
+    .None
+}
+
+fn rwv_classify_shell_text(
+    text: str,
+    mut ctx: RwvCtx,
+    context: RuleContext,
+    mut calls: u64,
+) -> ReusableWorkflowVerdict {
+    calls += 1
+    if ctx.depth > 4 || calls > 300 {
+        return rwv_unknown("script nesting too deep", false)
+    }
+    if text.contains("$$(") || text.contains("`") {
+        return rwv_unknown("shell substitution not modeled", false)
+    }
+    if has_shell_input_document(text) {
+        return rwv_unknown("heredoc not modeled", false)
+    }
+    let verdict = rwv_safe(false)
+    for segment in shell_command_segments(text) {
+        let trimmed = segment.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            continue
+        }
+        if segment.contains("<") || segment.contains(">") {
+            verdict = rwv_worst(verdict, rwv_unknown("redirection not modeled", false))
+            continue
+        }
+        if rwv_starts_env_override(trimmed) {
+            verdict = rwv_worst(
+                verdict,
+                rwv_unknown("environment or execution context override", false),
+            )
+            continue
+        }
+        if rwv_printf_assign(trimmed) {
+            verdict = rwv_worst(
+                verdict,
+                rwv_unknown("printf variable assignment not modeled", false),
+            )
+            continue
+        }
+        if rwv_is_control_skip(trimmed) {
+            continue
+        }
+        let invocations = shell_non_display_invocations(segment, false)
+        if invocations.len() == 0 {
+            verdict = rwv_worst(verdict, rwv_unknown("unmodeled shell segment", false))
+            continue
+        }
+        for words in invocations {
+            if words.len() > 0 && rwv_basename(words[0]) == "cd" {
+                match ctx.dir.clone() {
+                    .Some(base) => {
+                        let arg = rwv_word(words, 1)
+                        ctx.dir = rwv_normalize_dir(.Some(.Str(arg)), base)
+                    }
+                    .None => {}
+                }
+                continue
+            }
+            let packet = rwv_classify_pm(words, ctx, context, mut calls)
+            match packet {
+                .Some(packet_verdict) => {
+                    verdict = rwv_worst(verdict, packet_verdict)
+                }
+                .None => {
+                    verdict = rwv_worst(verdict, rwv_classify_invocation(words))
+                }
+            }
+        }
+    }
+    verdict
+}
+
+fn rwv_classify_uses(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+) -> ReusableWorkflowVerdict {
+    let action = match step.uses {
+        .Some(uses) => {
+            let before = if uses.contains("@") {
+                uses[..(uses.find("@") ?? 0)].clone()
+            } else {
+                uses.clone()
+            }
+            ascii_lower(before)
+        }
+        .None => "".clone()
+    }
+    let override = false
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == "repository" || pair.key == "ref" || pair.key == "path" {
+                    override = true
+                }
+            }
+        }
+        _ => {}
+    }
+    if action == "actions/checkout" && override {
+        return rwv_unknown("checkout repository/ref/path override", false)
+    }
+    if rwv_safe_setup_action(action.clone()) {
+        return rwv_safe(false)
+    }
+    let quoted = rwv_quote(action)
+    rwv_unknown("unknown action $quoted", false)
+}
+
+fn rwv_classify_step(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    directory: Option<YamlValue>,
+    context: RuleContext,
+    mut calls: u64,
+) -> ReusableWorkflowVerdict {
+    let verdict = rwv_safe(false)
+    let run_text = step.run ?? ""
+    let wd_text = step.working_directory ?? ""
+    let with_owned: Option<YamlValue> = match step.with_value(workflow) {
+        .Some(v) => .Some(YamlValue.dupe(v))
+        .None => .None
+    }
+    let with_text = reusable_workflow_text_of(with_owned)
+    let env_value: Option<YamlValue> = match workflow.doc.get(step.node, "env") {
+        .Some(id) => .Some(workflow.doc.value(id)),
+        .None => .None
+    }
+    let env_text = reusable_workflow_text_of(env_value)
+    let step_text = "$run_text $wd_text $with_text $env_text"
+    if rwv_has_environment(env_value) || rww_identity_dependent(step_text) {
+        verdict = rwv_worst(verdict, rwv_unknown("step config unresolved", false))
+    }
+    match step.uses {
+        .Some(_) => {
+            verdict = rwv_worst(verdict, rwv_classify_uses(workflow, step))
+        }
+        .None => {
+            match step.run {
+                .Some(run) => {
+                    let ctx = RwvCtx { dir: rwv_normalize_dir(directory, ""), depth: 0 }
+                    verdict = rwv_worst(
+                        verdict,
+                        rwv_classify_shell_text(run, mut ctx, context, mut calls),
+                    )
+                }
+                .None => {}
+            }
+        }
+    }
+    verdict
+}
+
+fn rwv_is_unconditional(value: Option<YamlValue>) -> bool {
+    match value {
+        .None => true,
+        .Some(v) => is_literal_true(.Some(v.clone()))
+    }
+}
+
+fn rwv_step_is_unconditional(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let condition: Option<YamlValue> = match rwv_step_scalar(workflow, step, "if") {
+        .Some(v) => .Some(v),
+        .None => match step.if_cond {
+            .Some(s) => .Some(.Str(s.clone())),
+            .None => .None
+        }
+    }
+    rwv_is_unconditional(condition)
+}
+
+/// Narrow direct-job evidence for one reusable-workflow callee.
+pub fn assess_reusable_workflow_validation(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> ReusableWorkflowValidationAssessment {
+    let mut_calls: u64 = 0
+    let heavy_ids: Vec<str> = Vec.new()
+    let nested_ids: Vec<str> = Vec.new()
+    let bad_detail: Option<str> = .None
+    let parsed = workflow.parsed()
+    let root_env_text = reusable_workflow_text_of(parsed.get("env"))
+    let root_defaults_text = reusable_workflow_text_of(parsed.get("defaults"))
+    let root_config = "$root_env_text$root_defaults_text"
+    for job in workflow.jobs {
+        let job_raw = job.raw(workflow)
+        let job_cond: Option<str> = match job_raw.get("if") {
+            .Some(.Str(s)) => .Some(s.clone()),
+            _ => .None
+        }
+        let scalar_false = match job_raw.get("if") {
+            .Some(.Bool(b)) => !b,
+            _ => false
+        }
+        let job_disabled = job_is_statically_disabled(workflow, job)
+            || step_condition_is_statically_disabled(scalar_false, job_cond)
+        if job_disabled {
+            continue
+        }
+        if job.uses_reusable_workflow {
+            nested_ids.push(job.id.clone())
+            continue
+        }
+        let verdict = rwv_safe(false)
+        let step_heavy = false
+        if !job_runs_on_standard_hosted_runner(workflow.doc, job)
+            || job_raw.get("container") is .Some(_)
+            || job_raw.get("services") is .Some(_)
+            || job_raw.get("environment") is .Some(_)
+        {
+            verdict = rwv_worst(
+                verdict,
+                rwv_unknown("runner/container/service/environment context not modeled", false),
+            )
+        }
+        let job_env_text = reusable_workflow_text_of(job_raw.get("env"))
+        let job_defaults_text = reusable_workflow_text_of(job_raw.get("defaults"))
+        let job_config = "$root_config$job_env_text$job_defaults_text"
+        if rwv_has_environment(parsed.get("env"))
+            || rwv_has_environment(job_raw.get("env"))
+            || rww_identity_dependent(job_config)
+        {
+            verdict = rwv_worst(verdict, rwv_unknown("job config unresolved", false))
+        }
+        for step in job.steps {
+            if step_is_statically_disabled(workflow.doc, step) {
+                continue
+            }
+            let directory: Option<YamlValue> = match step.working_directory {
+                .Some(s) => .Some(.Str(s.clone())),
+                .None => {
+                    match rwv_run_default(job_raw.get("defaults"), "working-directory") {
+                        .Some(v) => .Some(v),
+                        .None => rwv_run_default(parsed.get("defaults"), "working-directory")
+                    }
+                }
+            }
+            let shell: Option<YamlValue> = match rwv_step_scalar(workflow, step, "shell") {
+                .Some(v) => .Some(v),
+                .None => {
+                    match rwv_run_default(job_raw.get("defaults"), "shell") {
+                        .Some(v) => .Some(v),
+                        .None => rwv_run_default(parsed.get("defaults"), "shell")
+                    }
+                }
+            }
+            let step_verdict = if rwv_custom_shell(shell) {
+                rwv_unknown("custom shell not modeled", false)
+            } else {
+                rwv_classify_step(workflow, step, directory, context, mut mut_calls)
+            }
+            verdict = rwv_worst(verdict, step_verdict)
+            if step_verdict.heavy && rwv_step_is_unconditional(workflow, step) {
+                step_heavy = true
+            }
+        }
+        if rwv_is_unconditional(job_raw.get("if")) && step_heavy && job.concurrency_node.is_none() {
+            heavy_ids.push(job.id.clone())
+        }
+        if verdict.safety != .Safe && bad_detail.is_none() {
+            let detail_text = match verdict.detail {
+                .Some(d) => d.clone(),
+                .None => verdict.safety.label()
+            }
+            let quoted = rwv_quote(job.id.clone())
+            bad_detail = .Some("job $quoted: $detail_text")
+        }
+    }
+    let parts: Vec<str> = Vec.new()
+    if heavy_ids.len() > 0 {
+        parts.push("heavy direct job(s) ${rwv_quote_ids(heavy_ids)} lack job concurrency")
+    }
+    let safe = bad_detail.is_none()
+    match bad_detail {
+        .Some(detail) => parts.push("not safe: $detail"),
+        .None => parts.push("direct jobs modeled read-only/local")
+    }
+    if nested_ids.len() > 0 {
+        parts.push("nested call job(s) ${rwv_quote_ids(nested_ids)} excluded")
+    }
+    let reason = rwv_join(parts, "; ")
+    ReusableWorkflowValidationAssessment {
+        heavy: heavy_ids.len() > 0,
+        safe,
+        reason: .Some(reason)
+    }
+}

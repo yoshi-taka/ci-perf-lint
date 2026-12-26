@@ -1,0 +1,90 @@
+namespace actions_performance_lint
+
+// Mirrors test/boundary-cron.test.ts and the scheduled-heavy-workflow tests.
+
+test "scheduled-heavy-workflow-without-throttling estimates cron intervals" {
+    assert estimate_schedule_minutes("") is .None
+    assert estimate_schedule_minutes("* * * *") is .None
+    assert estimate_schedule_minutes("  * * * *") is .None
+    assert estimate_schedule_minutes("*/1 * * * *") == .Some(1)
+    assert estimate_schedule_minutes("*/5 * * * *") == .Some(5)
+    assert estimate_schedule_minutes("*/59 * * * *") == .Some(59)
+    assert estimate_schedule_minutes("*/60 * * * *") == .Some(60)
+    assert estimate_schedule_minutes("* * * * *") == .Some(1)
+    assert estimate_schedule_minutes("0 * * * *") == .Some(60)
+    assert estimate_schedule_minutes("30 * * * *") == .Some(60)
+    assert estimate_schedule_minutes("0 */1 * * *") == .Some(60)
+    assert estimate_schedule_minutes("0 */2 * * *") == .Some(120)
+    assert estimate_schedule_minutes("0 */3 * * *") == .Some(180)
+    assert estimate_schedule_minutes("0 */6 * * *") == .Some(360)
+    assert estimate_schedule_minutes("0 0,6 * * *") == .Some(360)
+    assert estimate_schedule_minutes("0 9,17 * * *") == .Some(480)
+    assert estimate_schedule_minutes("0 0,3,6 * * *") == .Some(180)
+    assert estimate_schedule_minutes("0 0,2,4 * * *") == .Some(120)
+    assert estimate_schedule_minutes("0 0 * * *") == .Some(1440)
+    assert estimate_schedule_minutes("30 6 * * *") == .Some(1440)
+    assert estimate_schedule_minutes("* 1-5 * * *") == .Some(1)
+    assert estimate_schedule_minutes("* 0 * * 0") == .Some(1)
+    assert estimate_schedule_minutes("* 1-2 1 * *") == .Some(1)
+}
+
+test "scheduled-heavy-workflow-without-throttling flags hourly heavy schedule" {
+    let w = parse_workflow(
+        ".github/workflows/nightly.yml",
+        "",
+        "name: nightly release\non:\n  schedule:\n    - cron: '0 * * * *'\njobs:\n  benchmark:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run build\n",
+    )?
+    let findings = check_scheduled_heavy_workflow_without_throttling(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "scheduled-heavy-workflow-without-throttling"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 32
+    assert findings[0].message.contains("runs more often than every 3 hours")
+    assert findings[0].why.contains("Heavy scheduled release, nightly, or benchmarking paths")
+}
+
+test "scheduled-heavy-workflow-without-throttling accepts a slower cadence" {
+    let w = parse_workflow(
+        ".github/workflows/nightly.yml",
+        "",
+        "name: nightly release\non:\n  schedule:\n    - cron: '0 */6 * * *'\njobs:\n  benchmark:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run build\n",
+    )?
+    assert check_scheduled_heavy_workflow_without_throttling(w).len() == 0
+}
+
+test "scheduled-heavy-workflow-without-throttling flags harmonic overlap across schedules" {
+    let w = parse_workflow(
+        ".github/workflows/nightly.yml",
+        "",
+        "name: benchmark\non:\n  schedule:\n    - cron: '0 */4 * * *'\n    - cron: '0 */4 * * *'\njobs:\n  benchmark:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    let findings = check_scheduled_heavy_workflow_without_throttling(w)
+    assert findings.len() == 1
+    assert findings[0].score == 40
+    assert findings[0].message.contains("has harmonic schedule overlap")
+    assert findings[0].message.contains("6.0 overlapping triggers per day across 2 schedules.")
+}
+
+test "scheduled-heavy-workflow-without-throttling skips workflows without schedule" {
+    let dispatch = parse_workflow(
+        "wf.yml",
+        "",
+        "on: workflow_dispatch\njobs:\n  build:\n    steps:\n      - run: npm run build\n",
+    )?
+    assert check_scheduled_heavy_workflow_without_throttling(dispatch).len() == 0
+
+    let push = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: npm run build\n",
+    )?
+    assert check_scheduled_heavy_workflow_without_throttling(push).len() == 0
+}
+
+test "scheduled-heavy-workflow-without-throttling meta requires heavy workflow" {
+    let m = scheduled_heavy_workflow_without_throttling_meta()
+    assert m.id == "scheduled-heavy-workflow-without-throttling"
+    assert m.severity == .Suggestion && m.confidence == .Medium
+    assert m.required_features.is_some()
+}

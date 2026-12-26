@@ -1,0 +1,34 @@
+namespace actions_performance_lint
+
+test "isort without ruff is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: isort --check .\n",
+    )?
+    let findings = check_prefer_ruff_import_sorting_over_isort(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-ruff-import-sorting-over-isort"
+    assert findings[0].scope == .Some(.Workflow)
+}
+
+test "repository isort reports only the primary workflow" {
+    let ctx = RuleContext.new()
+    ctx.python.uses_isort = true
+    ctx.primary_workflow_path = .Some("primary.yml")
+    let other = parse_workflow("other.yml", "", "on: push\njobs: {}\n")?
+    assert check_prefer_ruff_import_sorting_over_isort(other, ctx).len() == 0
+    let primary = parse_workflow("primary.yml", "", "on: push\njobs: {}\n")?
+    let findings = check_prefer_ruff_import_sorting_over_isort(primary, ctx)
+    assert findings.len() == 1
+    assert findings[0].scope == .Some(.Repository)
+}
+
+test "ruff adoption suppresses the finding" {
+    let w = parse_workflow("wf.yml", "", "on: push\njobs:\n  a:\n    steps:\n      - run: isort .\n      - run: ruff check .\n")?
+    assert check_prefer_ruff_import_sorting_over_isort(w, RuleContext.new()).len() == 0
+    let ctx = RuleContext.new()
+    ctx.python.uses_ruff = true
+    let w2 = parse_workflow("wf.yml", "", "on: push\njobs: {}\n")?
+    assert check_prefer_ruff_import_sorting_over_isort(w2, ctx).len() == 0
+}

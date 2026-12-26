@@ -1,0 +1,68 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/tailwind-versions.ts.
+
+pub struct TailwindSignals {
+    pub version_spec: Option<str>
+    pub major: Option<u64>
+    pub uses_config_plugins: bool
+    pub has_legacy_browser_targets: bool
+    pub uses_tailwind: bool
+}
+
+pub fn TailwindSignals.new() -> TailwindSignals {
+    TailwindSignals {
+        version_spec: .None,
+        major: .None,
+        uses_config_plugins: false,
+        has_legacy_browser_targets: false,
+        uses_tailwind: false,
+    }
+}
+
+pub fn prefer_tailwind_v4_upgrade_tool_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-tailwind-v4-upgrade-tool",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-tailwind-v4-upgrade-tool.md",
+    )
+}
+
+pub fn tailwind_v4_suggestion() -> str {
+    "Run `npx @tailwindcss/upgrade` on a branch, review the diff carefully, and verify the app in a browser. Keep Tailwind v3.4 if the project must support browsers older than Safari 16.4, Chrome 111, or Firefox 128.".clone()
+}
+
+pub fn tailwind_v4_measurement_hint() -> str {
+    "Compare frontend build time, CSS rebuild time, and representative page rendering before and after the Tailwind v4 migration.".clone()
+}
+
+pub fn tailwind_v4_score(uses_vite: bool) -> u64 {
+    if uses_vite { 56 } else { 50 }
+}
+
+pub fn check_tailwind_v4_upgrade_candidate(tailwind: TailwindSignals) -> Option<str> {
+    let version_spec = match tailwind.version_spec {
+        .Some(spec) => spec.clone(),
+        .None => return .None
+    }
+    if version_spec.is_empty() {
+        return .None
+    }
+    match tailwind.major {
+        .Some(3) => {}
+        _ => return .None
+    }
+    if tailwind.uses_config_plugins || tailwind.has_legacy_browser_targets {
+        return .None
+    }
+    .Some(version_spec)
+}
+
+pub fn tailwind_v4_vite_note(uses_vite: bool) -> str {
+    if uses_vite {
+        " This repository also appears to use Vite, where Tailwind recommends the dedicated @tailwindcss/vite plugin for v4.".clone()
+    } else {
+        "".clone()
+    }
+}

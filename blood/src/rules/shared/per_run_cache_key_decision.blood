@@ -1,0 +1,28 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/per-run-cache-key-decision.ts.
+
+@derive(Copy, Eq, Show)
+pub enum PerRunCacheSeverity {
+    Warning
+    Suggestion
+    None
+}
+
+pub struct PerRunCacheKeyDecisionInput {
+    pub dependency_cache: bool
+    pub per_run_key: bool
+    pub has_restore_keys: bool
+}
+
+/// Pure severity decision for cache-key-per-run-value.
+pub fn per_run_cache_key_severity(input: PerRunCacheKeyDecisionInput) -> PerRunCacheSeverity {
+    if !input.dependency_cache || !input.per_run_key {
+        return .None
+    }
+    if input.has_restore_keys {
+        .Suggestion
+    } else {
+        .Warning
+    }
+}

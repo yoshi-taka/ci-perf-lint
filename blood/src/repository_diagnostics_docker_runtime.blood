@@ -1,0 +1,708 @@
+namespace actions_performance_lint
+
+// Repository-scoped dockerfile-runtime-inherits-build-environment diagnostic.
+// Includes a focused Dockerfile instruction parser with flags/JSON arrays and
+// compiler-artifact tracking for direct go/rustc invocations.
+
+struct RdrtInstr {
+    keyword: str
+    args: str
+    text: str
+    start_line: u64
+    flags: Vec<(str, str)>
+    json_strings: Vec<str>
+}
+
+struct RdrtArtifact {
+    path: str
+    line: u64
+}
+
+struct RdrtStage {
+    from_line: u64
+    alias: Option<str>
+    compiler: str
+    workdir: Option<str>
+    artifacts: Vec<RdrtArtifact>
+    entrypoint: Option<Vec<str>>
+    cmd: Option<Vec<str>>
+}
+
+struct RdrtEvidence {
+    from_line: u64
+    alias: Option<str>
+    compiler: str
+    artifact_path: str
+    artifact_line: u64
+}
+
+fn rdrt_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn rdrt_split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for line in text.split("\n") {
+        out.push(line.clone())
+    }
+    out
+}
+
+fn rdrt_parse_json_string_array(raw: str) -> Option<Vec<str>> {
+    let trimmed = raw.trim().clone()
+    if !trimmed.starts_with("[") || !trimmed.ends_with("]") {
+        return .None
+    }
+    let inner = trimmed[1..trimmed.len() - 1].clone()
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    let n = inner.len()
+    while i < n {
+        while i < n && (inner.byte(i) == 32 || inner.byte(i) == 9 || inner.byte(i) == 10 || inner.byte(i) == 13 || inner.byte(i) == 44) {
+            i += 1
+        }
+        if i >= n {
+            break
+        }
+        if inner.byte(i) != 34 {
+            return .None
+        }
+        i += 1
+        let value = "".clone()
+        let closed = false
+        while i < n {
+            let b = inner.byte(i)
+            if b == 92 {
+                if i + 1 >= n {
+                    return .None
+                }
+                value.push(inner[i + 1..i + 2].clone())
+                i += 2
+                continue
+            }
+            if b == 34 {
+                closed = true
+                i += 1
+                break
+            }
+            value.push(inner[i..i + 1].clone())
+            i += 1
+        }
+        if !closed {
+            return .None
+        }
+        out.push(value.clone())
+        while i < n && (inner.byte(i) == 32 || inner.byte(i) == 9 || inner.byte(i) == 10 || inner.byte(i) == 13) {
+            i += 1
+        }
+        if i < n {
+            if inner.byte(i) != 44 {
+                return .None
+            }
+            i += 1
+        }
+    }
+    .Some(out)
+}
+
+fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
+    let out: Vec<RdrtInstr> = Vec.new()
+    let lines = rdrt_split_lines(text)
+    let i: u64 = 0
+    while i < lines.len() {
+        let line_no = i + 1
+        let combined = lines[i].trim().clone()
+        i += 1
+        if combined.len() == 0 || combined.starts_with("#") {
+            continue
+        }
+        while combined.ends_with("\\") && i < lines.len() {
+            combined = combined[..combined.len() - 1].trim().clone()
+            let next = lines[i].trim().clone()
+            i += 1
+            if next.starts_with("#") {
+                continue
+            }
+            combined.push(" ")
+            combined.push(next)
+        }
+        let space = combined.find(" ") ?? combined.find("\t") ?? combined.len()
+        let keyword = ascii_lower(combined[..space].trim().clone())
+        let raw = if space < combined.len() { combined[space..].trim().clone() } else { "".clone() }
+        let text_value = if raw.len() > 0 { "${keyword} ${raw}".clone() } else { keyword.clone() }
+        let flags: Vec<(str, str)> = Vec.new()
+        let mut_rest = raw.clone()
+        if keyword == "from" || keyword == "run" || keyword == "cmd" || keyword == "entrypoint"
+            || keyword == "copy" || keyword == "add" || keyword == "shell" || keyword == "volume"
+            || keyword == "healthcheck"
+        {
+            while mut_rest.starts_with("--") {
+                let sp = mut_rest.find(" ") ?? mut_rest.find("\t") ?? mut_rest.len()
+                let flag_token = mut_rest[..sp].clone()
+                if flag_token == "--" {
+                    mut_rest = if sp < mut_rest.len() { mut_rest[sp..].trim().clone() } else { "".clone() }
+                    break
+                }
+                let eq = flag_token.find("=") ?? flag_token.len()
+                let name = flag_token[2..eq].clone()
+                let value = if eq < flag_token.len() { flag_token[eq + 1..].clone() } else { "".clone() }
+                flags.push((ascii_lower(name), value))
+                mut_rest = if sp < mut_rest.len() { mut_rest[sp..].trim().clone() } else { "".clone() }
+            }
+        }
+        let json_strings: Vec<str> = Vec.new()
+        if mut_rest.starts_with("[") {
+            match rdrt_parse_json_string_array(mut_rest.clone()) {
+                .Some(values) => {
+                    for v in values {
+                        json_strings.push(v.clone())
+                    }
+                }
+                .None => {
+                    // Keep raw arguments for non-command instructions; command
+                    // parsing will treat malformed JSON as opaque.
+                }
+            }
+        }
+        out.push(RdrtInstr {
+            keyword: keyword.clone(),
+            args: mut_rest.clone(),
+            text: text_value,
+            start_line: line_no,
+            flags,
+            json_strings: json_strings.clone(),
+        })
+    }
+    out
+}
+
+fn rdrt_from_image(instr: RdrtInstr) -> Option<str> {
+    if instr.keyword != "from" {
+        return .None
+    }
+    let trimmed = instr.args.trim().clone()
+    let tokens = rdrt_tokens(trimmed)
+    for token in tokens {
+        if !token.starts_with("--") && token.len() > 0 {
+            return .Some(token.clone())
+        }
+    }
+    .None
+}
+
+fn rdrt_tokens(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 13 {
+            i += 1
+            continue
+        }
+        if b == 10 {
+            out.push("\n".clone())
+            i += 1
+            continue
+        }
+        if b == 38 && i + 1 < n && text.byte(i + 1) == 38 {
+            out.push("&&".clone())
+            i += 2
+            continue
+        }
+        if b == 124 && i + 1 < n && text.byte(i + 1) == 124 {
+            out.push("||".clone())
+            i += 2
+            continue
+        }
+        if b == 59 || b == 124 {
+            out.push(text[i..i + 1].clone())
+            i += 1
+            continue
+        }
+        if b == 34 || b == 39 {
+            let quote = b
+            let mut_j = i + 1
+            while mut_j < n {
+                let c = text.byte(mut_j)
+                if c == 10 {
+                    break
+                }
+                if c == quote {
+                    break
+                }
+                mut_j += 1
+            }
+            let end = if mut_j < n && text.byte(mut_j) == quote { mut_j } else { mut_j }
+            out.push(text[i + 1..end].clone())
+            i = if mut_j < n && text.byte(mut_j) == quote { mut_j + 1 } else { mut_j }
+            continue
+        }
+        let start = i
+        while i < n {
+            let c = text.byte(i)
+            if c == 32 || c == 9 || c == 10 || c == 13 || c == 59 || c == 124 {
+                break
+            }
+            i += 1
+        }
+        out.push(text[start..i].clone())
+    }
+    out
+}
+
+fn rdrt_absolute_path(value: str, workdir: Option<str>) -> Option<str> {
+    if value.len() == 0 {
+        return .None
+    }
+    let lower = value.clone()
+    for bad in ["$", "`", "*", "?", "[", "]", "{", "}", "\\", " ", "\t", "\n"] {
+        if lower.contains(bad) {
+            return .None
+        }
+    }
+    if lower.starts_with("/") {
+        return .Some(mbc_posix_normalize(lower))
+    }
+    match workdir {
+        .Some(wd) => .Some(mbc_posix_normalize("${wd}/${lower}".clone())),
+        .None => .None
+    }
+}
+
+fn rdrt_command_arguments(instr: RdrtInstr) -> Option<Vec<str>> {
+    let text = instr.args.trim().clone()
+    let json: Vec<str> = if text.starts_with("[") {
+        match rdrt_parse_json_string_array(text.clone()) {
+            .Some(values) => values,
+            .None => return .None
+        }
+    } else {
+        instr.json_strings.clone()
+    }
+    if json.len() > 0 {
+        if json[0] == "sh" || json[0] == "bash" || json[0] == "/bin/sh" || json[0] == "/bin/bash" {
+            if json.len() > 2 && json[1] == "-c" {
+                return .Some(rdrt_tokens(json[2].clone()))
+            }
+        }
+        return .Some(json)
+    }
+    if text.starts_with("[") {
+        return .None
+    }
+    .Some(rdrt_tokens(text))
+}
+
+fn rdrt_compiler_for_image(image: str) -> str {
+    let lower = ascii_lower(image)
+    let reference = {
+        let at = lower.find("@") ?? lower.len()
+        let no_digest = if at < lower.len() { lower[..at].clone() } else { lower.clone() }
+        if no_digest.starts_with("docker.io/") {
+            no_digest[10..].clone()
+        } else if no_digest.starts_with("index.docker.io/") {
+            no_digest[16..].clone()
+        } else {
+            no_digest
+        }
+    }
+    let ref2 = if reference.starts_with("library/") { reference[8..].clone() } else { reference }
+    if ref2.len() == 0 || ref2.contains("$") {
+        return "".clone()
+    }
+    if ref2 == "golang" || ref2.starts_with("golang:") {
+        return "go".clone()
+    }
+    if ref2 == "rust" || ref2.starts_with("rust:") {
+        return "rustc".clone()
+    }
+    "".clone()
+}
+
+fn rdrt_compiled_artifacts(instr: RdrtInstr, stage: RdrtStage) -> Vec<RdrtArtifact> {
+    let out: Vec<RdrtArtifact> = Vec.new()
+    if stage.compiler.len() == 0 {
+        return out
+    }
+    let args_opt = rdrt_command_arguments(instr.clone())
+    let .Some(args) = args_opt else { return out }
+    for arg in args.clone() {
+        if arg == "if" || arg == "then" || arg == "else" || arg == "fi" || arg == "for"
+            || arg == "while" || arg == "case" || arg == "cd" || arg == "#"
+        {
+            return out
+        }
+    }
+    let commands: Vec<Vec<str>> = Vec.new()
+    let current: Vec<str> = Vec.new()
+    commands.push(current.clone())
+    for arg in args {
+        if arg == "&&" || arg == ";" || arg == "\n" {
+            let next: Vec<str> = Vec.new()
+            commands.push(next)
+        } else if arg == "||" || arg == "|" {
+            return out
+        } else {
+            let last = commands.len() - 1
+            commands[last].push(arg.clone())
+        }
+    }
+    for command_orig in commands {
+        let command = command_orig.clone()
+        let mut_start: u64 = 0
+        while mut_start < command.len() {
+            let first = command[mut_start].clone()
+            let is_mount = first.starts_with("--mount=")
+            let is_env_assign = {
+                let eq = first.find("=") ?? first.len()
+                if eq > 0 && eq < first.len() {
+                    let head = first[..eq].clone()
+                    let b0 = head.byte(0)
+                    let mut_ok = (b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) || b0 == 95
+                    let mut_k: u64 = 1
+                    while mut_ok && mut_k < head.len() {
+                        let c = head.byte(mut_k)
+                        let good = (c >= 48 && c <= 57) || (c >= 65 && c <= 90)
+                            || (c >= 97 && c <= 122) || c == 95
+                        if !good {
+                            mut_ok = false
+                        }
+                        mut_k += 1
+                    }
+                    mut_ok
+                } else {
+                    false
+                }
+            }
+            if is_mount || is_env_assign {
+                mut_start += 1
+                continue
+            }
+            break
+        }
+        if mut_start >= command.len() {
+            continue
+        }
+        let exe = command[mut_start].clone()
+        if exe != stage.compiler {
+            continue
+        }
+        if stage.compiler == "go" {
+            if mut_start + 1 >= command.len() || command[mut_start + 1] != "build" {
+                continue
+            }
+        }
+        let output_index: Option<u64> = {
+            let k: u64 = mut_start + 1
+            let found: Option<u64> = .None
+            while k < command.len() {
+                if command[k] == "-o" {
+                    found = .Some(k)
+                    break
+                }
+                k += 1
+            }
+            found
+        };
+        let output = match output_index {
+            .Some(oi) => {
+                if oi + 1 < command.len() { command[oi + 1].clone() } else { "".clone() }
+            }
+            .None => {
+                let mut_found = "".clone()
+                let k: u64 = mut_start + 1
+                while k < command.len() {
+                    if command[k].starts_with("-o=") {
+                        mut_found = command[k][3..].clone()
+                        break
+                    }
+                    k += 1
+                }
+                mut_found
+            }
+        };
+        if output.len() == 0 || output.ends_with("/") {
+            continue
+        }
+        match rdrt_absolute_path(output.clone(), stage.workdir.clone()) {
+            .Some(path) => out.push(RdrtArtifact { path: path.clone(), line: instr.start_line }),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn rdrt_alias_from_args(instr: RdrtInstr) -> Option<str> {
+    let tokens = rdrt_tokens(instr.args.clone())
+    if tokens.len() >= 3 && ascii_lower(tokens[tokens.len() - 2].clone()) == "as" {
+        let alias = ascii_lower(tokens[tokens.len() - 1].clone())
+        if alias.len() > 0 {
+            return .Some(alias)
+        }
+    }
+    .None
+}
+
+fn rdrt_find_stage_index(stages: Vec<RdrtStage>, alias: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < stages.len() {
+        match stages[i].alias.clone() {
+            .Some(a) => {
+                if a == alias {
+                    return .Some(i)
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    .None
+}
+
+fn rdrt_stage_matches_image(stage: RdrtStage, image: str) -> bool {
+    match stage.alias.clone() {
+        .Some(a) => a == image,
+        .None => false
+    }
+}
+
+fn rdrt_find_runtime_evidence(instructions: Vec<RdrtInstr>) -> Option<RdrtEvidence> {
+    let stages: Vec<RdrtStage> = Vec.new()
+    let current: Option<u64> = .None
+    for instr in instructions {
+        if instr.keyword == "from" {
+            let image_opt = rdrt_from_image(instr.clone())
+            let .Some(image) = image_opt else {
+                current = .None
+                continue
+            }
+            let lower_image = ascii_lower(image.clone())
+            let parent_index: Option<u64> = {
+                let k: u64 = 0
+                let found: Option<u64> = .None
+                while k < stages.len() {
+                    if rdrt_stage_matches_image(stages[k].clone(), lower_image.clone()) {
+                        found = .Some(k)
+                        break
+                    }
+                    k += 1
+                }
+                found
+            }
+            let alias = rdrt_alias_from_args(instr.clone())
+            let compiler = "".clone()
+            let workdir: Option<str> = .None
+            let artifacts: Vec<RdrtArtifact> = Vec.new()
+            let entrypoint: Option<Vec<str>> = .None
+            let cmd: Option<Vec<str>> = .None
+            match parent_index {
+                .Some(pi) => {
+                    let p = stages[pi].clone()
+                    compiler = if p.compiler.len() > 0 { p.compiler } else { rdrt_compiler_for_image(image.clone()) }
+                    workdir = p.workdir
+                    for a in p.artifacts {
+                        artifacts.push(a.clone())
+                    }
+                    entrypoint = p.entrypoint
+                    cmd = p.cmd
+                }
+                .None => {
+                    compiler = rdrt_compiler_for_image(image.clone())
+                    workdir = .None
+                }
+            }
+            stages.push(RdrtStage {
+                from_line: instr.start_line,
+                alias,
+                compiler,
+                workdir,
+                artifacts: artifacts.clone(),
+                entrypoint,
+                cmd,
+            })
+            current = .Some(stages.len() - 1)
+            continue
+        }
+        let .Some(ci) = current else { continue }
+        let mut_stage = stages[ci].clone()
+        if instr.keyword == "workdir" {
+            let wd = rdrt_absolute_path(instr.args.trim().clone(), mut_stage.workdir.clone())
+            stages[ci].workdir = wd
+            continue
+        }
+        if instr.keyword == "run" {
+            let found = rdrt_compiled_artifacts(instr.clone(), stages[ci].clone())
+            for a in found {
+                stages[ci].artifacts.push(a.clone())
+            }
+            continue
+        }
+        if instr.keyword == "cmd" {
+            stages[ci].cmd = rdrt_command_arguments(instr.clone())
+            continue
+        }
+        if instr.keyword == "entrypoint" {
+            stages[ci].entrypoint = rdrt_command_arguments(instr.clone())
+            stages[ci].cmd = .None
+            continue
+        }
+    }
+    if stages.len() == 0 {
+        return .None
+    }
+    let last = stages[stages.len() - 1].clone()
+    let command: Option<Vec<str>> = match last.entrypoint.clone() {
+        .Some(ep) => if ep.len() > 0 { .Some(ep) } else { last.cmd.clone() },
+        .None => last.cmd.clone()
+    }
+    let .Some(cmd) = command else { return .None }
+    if cmd.len() == 0 {
+        return .None
+    }
+    for arg in cmd.clone() {
+        if arg == "&&" || arg == "||" || arg == ";" || arg == "|" || arg == "\n" {
+            return .None
+        }
+    }
+    let executable = if cmd[0] == "exec" {
+        if cmd.len() > 1 { cmd[1].clone() } else { "".clone() }
+    } else {
+        cmd[0].clone()
+    }
+    if !executable.contains("/") {
+        return .None
+    }
+    let executable_path = match rdrt_absolute_path(executable.clone(), last.workdir.clone()) {
+        .Some(p) => p,
+        .None => return .None
+    }
+    for artifact in last.artifacts {
+        if artifact.path == executable_path {
+            return .Some(RdrtEvidence {
+                from_line: last.from_line,
+                alias: last.alias,
+                compiler: last.compiler,
+                artifact_path: artifact.path.clone(),
+                artifact_line: artifact.line,
+            })
+        }
+    }
+    .None
+}
+
+fn rdrt_is_non_production_alias(alias: str) -> bool {
+    let lower = ascii_lower(alias)
+    let mut_pos: u64 = 0
+    let mut_start: u64 = 0
+    while mut_pos <= lower.len() {
+        let at_end = mut_pos == lower.len()
+        let b = if at_end { 0 } else { lower.byte(mut_pos) }
+        let boundary = at_end || !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        if boundary {
+            if mut_pos > mut_start {
+                let token = lower[mut_start..mut_pos].clone()
+                if token == "dev" || token == "development" || token == "test" || token == "tests"
+                    || token == "ci" || token == "debug" || token == "tool" || token == "tools"
+                    || token == "bench" || token == "benchmark"
+                {
+                    return true
+                }
+            }
+            mut_start = mut_pos + 1
+        }
+        mut_pos += 1
+    }
+    false
+}
+
+fn rdrt_is_non_production_path(path: str) -> bool {
+    let lower = ascii_lower(path)
+    let mut_pos: u64 = 0
+    let mut_start: u64 = 0
+    while mut_pos <= lower.len() {
+        let at_end = mut_pos == lower.len()
+        let b = if at_end { 0 } else { lower.byte(mut_pos) }
+        let boundary = at_end || !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        if boundary {
+            if mut_pos > mut_start {
+                let token = lower[mut_start..mut_pos].clone()
+                if token == "dev" || token == "development" || token == "test" || token == "tests"
+                    || token == "ci" || token == "debug" || token == "tool" || token == "tools"
+                    || token == "bench" || token == "benchmark"
+                {
+                    return true
+                }
+            }
+            mut_start = mut_pos + 1
+        }
+        mut_pos += 1
+    }
+    false
+}
+
+fn rdrt_meta() -> RuleMeta {
+    RuleMeta.new(
+        "dockerfile-runtime-inherits-build-environment",
+        .Warning,
+        .Medium,
+        "docs/rules/dockerfile-runtime-inherits-build-environment.md",
+    )
+}
+
+fn rdrt_find_for_path(scan: RepositoryScanContext, path: str) -> Option<RdrtEvidence> {
+    if rdrt_is_non_production_path(path.clone()) {
+        return .None
+    }
+    let text = scan.cached_text(path.clone()) ?? return .None
+    let instructions = rdrt_parse_instructions(text)
+    let evidence_opt = rdrt_find_runtime_evidence(instructions)
+    let .Some(evidence) = evidence_opt else { return .None }
+    match evidence.alias.clone() {
+        .Some(alias) => {
+            if rdrt_is_non_production_alias(alias) {
+                return .None
+            }
+        }
+        .None => {}
+    }
+    .Some(evidence)
+}
+
+pub fn rdrt_has_runtime_separation(scan: RepositoryScanContext, path: str) -> bool {
+    rdrt_find_for_path(scan, path).is_some()
+}
+
+pub fn collect_dockerfile_runtime_inherits_build_environment_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let meta = rdrt_meta()
+    for path in rd_dockerfile_paths(scan.clone()) {
+        let evidence_opt = rdrt_find_for_path(scan.clone(), path.clone())
+        let .Some(evidence) = evidence_opt else { continue }
+        let compiler_label = if evidence.compiler == "go" { "Go".clone() } else { "Rust".clone() }
+        let message = "The final runtime stage in ${path} executes ${evidence.artifact_path}, compiled at line ${evidence.artifact_line}, while retaining its ${compiler_label} build environment.".clone()
+        let why = "Compiling and running an artifact in the same stage ancestry retains the compiler base and build layers in the shipped image. A separate runtime stage can reduce image size, transfer, and extraction costs.".clone()
+        let suggestion = "Compile in a builder stage, then start an independent compatible runtime stage and COPY --from=<builder> only the executable and required runtime assets. FROM <builder> inherits the build environment rather than separating it.".clone()
+        let measurement = "Compare final image size and cold pull, extraction, and push times. Verify startup, dynamic libraries, CA certificates, timezone data, and application behavior; use scratch only for a verified static executable.".clone()
+        let ai = "Review ${path}: ${evidence.artifact_path} is compiled at line ${evidence.artifact_line} and executed by the final stage. Keep compilation in a builder, create an independent runtime FROM, and copy the executable plus required assets. Preserve ABI compatibility and runtime behavior; do not assume static linkage or remove tools needed by the application.".clone()
+        let diagnostic = rd_build_diagnostic(
+            context.clone(),
+            meta.clone(),
+            path.clone(),
+            message,
+            why,
+            suggestion,
+            measurement,
+            ai,
+            65,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = evidence.from_line
+        diagnostic.location.column = 1
+        findings.push(diagnostic)
+    }
+    findings
+}

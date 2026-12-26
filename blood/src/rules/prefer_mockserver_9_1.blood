@@ -1,0 +1,128 @@
+namespace actions_performance_lint
+
+// Port of prefer-mockserver-9-1 in
+// src/rules/mock-server-performance-milestones.ts.
+
+pub fn prefer_mockserver_9_1_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-mockserver-9-1",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-mockserver-9-1.md",
+    )
+}
+
+/// `^(?:docker\.io\/)?mockserver\/mockserver:(\d+\.\d+\.\d+)(?:-\d+)?$`
+fn pms91_image_version(image: str) -> Option<str> {
+    let rest = image.clone()
+    if rest.starts_with("docker.io/") {
+        rest = rest[10..].clone()
+    }
+    let prefix = "mockserver/mockserver:"
+    if !rest.starts_with(prefix) {
+        return .None
+    }
+    rest = rest[prefix.len()..].clone()
+    if !rest.contains(".") {
+        return .None
+    }
+    let dot1 = rest.find(".") ?? rest.len()
+    if dot1 >= rest.len() {
+        return .None
+    }
+    let first = rest[..dot1].clone()
+    let after1 = rest[dot1 + 1..].clone()
+    if !after1.contains(".") {
+        return .None
+    }
+    let dot2 = after1.find(".") ?? after1.len()
+    if dot2 >= after1.len() {
+        return .None
+    }
+    let second = after1[..dot2].clone()
+    let after2 = after1[dot2 + 1..].clone()
+    let patch = ""
+    let suffix = ""
+    if after2.contains("-") {
+        let dash = after2.find("-") ?? after2.len()
+        patch = after2[..dash].clone()
+        suffix = after2[dash + 1..].clone()
+    } else {
+        patch = after2.clone()
+    }
+    if !all_digits(first) || !all_digits(second) || !all_digits(patch) {
+        return .None
+    }
+    if !suffix.is_empty() && !all_digits(suffix) {
+        return .None
+    }
+    .Some("${first}.${second}.${patch}")
+}
+
+fn pms91_add(
+    mut findings: Vec<Diagnostic>,
+    workflow: WorkflowDocument,
+    image: str,
+    node: Option<yaml.NodeId>,
+    message: str,
+) {
+    let .Some(version) = pms91_image_version(image) else { return }
+    if version_spec_is_below(version, (9, 1, 0)) != .Some(true) {
+        return
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        message,
+        "MockServer 9.0 reduced retained event-log memory, shrank image downloads, and changed the Docker GC/runtime configuration as part of a throughput and latency improvement programme. Version 9.1 reduces log-message formatting CPU and allocation costs and lowers the default INFO event-log memory budget. Upstream measurements combine runtime, GC, and implementation changes and do not predict CI speedups; retained request history is shorter by default.",
+        "Upgrade MockServer to 9.1.0 or a later compatible stable release. Preserve image variant, stub mappings, extensions, readiness checks, request verification, and test isolation. Review the 9.x migration guide, client/server compatibility, TLS and browser-origin requirements, JVM flags, and event-log retention. Explicitly size history if request verification relies on older entries; do not bypass security or weaken assertions for performance.",
+        "Compare cold image-pull time, service readiness, peak memory, request-matching latency, and total integration-test duration on equivalent runners. Keep response and request-verification assertions unchanged; upstream microbenchmarks are not predicted whole-job savings.",
+        "Review ${workflow.relative_path} and upgrade MockServer image $image to at least 9.1.0, review migration and runtime requirements, and preserve mappings, extensions, journal/verification behavior, readiness, and test coverage. Review the 9.x migration guide, client/server compatibility, TLS and browser-origin requirements, JVM flags, and event-log retention. Explicitly size history if request verification relies on older entries; do not bypass security or weaken assertions for performance.",
+        50,
+    )
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_mockserver_9_1_meta(),
+        node,
+        .Legacy(details),
+    ))
+}
+
+pub fn check_prefer_mockserver_9_1(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let .Some(services) = workflow.doc.get(job.node, "services") else { continue }
+        if workflow.doc.kind(services) != .Map {
+            continue
+        }
+        let i: u64 = 0
+        while i < workflow.doc.len(services) {
+            match workflow.doc.pair_value(services, i) {
+                .Some(service) => {
+                    if workflow.doc.kind(service) == .Map {
+                        match workflow.doc.get(service, "image") {
+                            .Some(image_node) => match workflow.doc.scalar_text(image_node) {
+                                .Some(image) => {
+                                    let key_node = workflow.doc.pair_key(services, i) ?? services
+                                    let key_text = workflow.doc.scalar_text(key_node) ?? ""
+                                    let message = "Job \"${job.id}\" service \"$key_text\" pins $image, below the MockServer 9.1.0 performance milestone."
+                                    pms91_add(mut findings, workflow, image, .Some(image_node), message)
+                                }
+                                .None => {}
+                            },
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+            i += 1
+        }
+    }
+    for run in docker_image_runs(workflow, { image => pms91_image_version(image).is_some() }) {
+        let message = "Job \"${run.job_name}\" runs ${run.image}, below the MockServer 9.1.0 performance milestone."
+        pms91_add(mut findings, workflow, run.image, run.node, message)
+    }
+    findings
+}

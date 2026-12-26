@@ -1,0 +1,621 @@
+namespace actions_performance_lint
+
+// Repository-scoped Python tooling/settings diagnostics: mise vs asdf and
+// pytest testpaths/norecursedirs configuration.
+
+fn rdt_cached(scan: RepositoryScanContext, relative: str) -> Option<str> {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_text(key)
+}
+
+fn rdt_has(scan: RepositoryScanContext, relative: str) -> bool {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_has(key) || scan.cached_has_text(key)
+}
+
+fn rdt_workflow_runs(workflows: Vec<WorkflowDocument>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for workflow in workflows {
+        for job in workflow.jobs {
+            for step in job.steps {
+                match step.run {
+                    .Some(r) => out.push(r.clone()),
+                    .None => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+fn rdt_run_uses_tool(run: str, tool: str, actions: Vec<str>) -> bool {
+    for tokens in shell_invocations(run.clone(), false) {
+        if tokens.len() >= 2 && tokens[0] == tool && actions.contains(tokens[1].clone()) {
+            return true
+        }
+    }
+    for tokens in shell_invocations(run, true) {
+        if tokens.len() >= 2 && tokens[0] == tool && actions.contains(tokens[1].clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn rdt_run_uses_asdf_plugin_add(run: str) -> bool {
+    for tokens in shell_invocations(run.clone(), false) {
+        if tokens.len() >= 3 && tokens[0] == "asdf" && tokens[1] == "plugin"
+            && tokens[2] == "add"
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn rdt_doc_mentions_asdf(text: str) -> bool {
+    let lower = ascii_lower(text.clone())
+    lower.contains("asdf install") || lower.contains("asdf plugin add")
+        || lower.contains("asdf exec") || lower.contains("asdf reshim")
+}
+
+pub fn collect_prefer_mise_over_asdf_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    if !rdt_has(scan.clone(), ".tool-versions".clone()) {
+        return findings
+    }
+    // Mise evidence suppresses the finding.
+    let mut_has_mise = false
+    for name in ["mise.toml", ".mise.toml", "mise.lock", ".config/mise/config.toml"] {
+        if rdt_has(scan.clone(), name.clone()) {
+            mut_has_mise = true
+            break
+        }
+    }
+    let runs = rdt_workflow_runs(workflows);
+    if !mut_has_mise {
+        for run in runs.clone() {
+            if rdt_run_uses_tool(run, "mise".clone(), "install use exec run".split(" ")) {
+                mut_has_mise = true
+                break
+            }
+        }
+    }
+    if mut_has_mise {
+        return findings
+    }
+    let mut_has_asdf = rdt_has(scan.clone(), ".asdfrc".clone());
+    if !mut_has_asdf {
+        for run in runs.clone() {
+            if rdt_run_uses_tool(run.clone(), "asdf".clone(), "install exec reshim".split(" "))
+                || rdt_run_uses_asdf_plugin_add(run)
+            {
+                mut_has_asdf = true
+                break
+            }
+        }
+    }
+    if !mut_has_asdf {
+        for name in ["README.md", "DEVELOPMENT.md", "CONTRIBUTING.md", "SETUP.md", "GETTING_STARTED.md"] {
+            match rdt_cached(scan.clone(), name.clone()) {
+                .Some(text) => {
+                    if rdt_doc_mentions_asdf(text) {
+                        mut_has_asdf = true
+                        break
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    if !mut_has_asdf {
+        return findings
+    }
+    let meta = RuleMeta.new(
+        "prefer-mise-over-asdf",
+        .Suggestion,
+        .Medium,
+        "docs/rules/prefer-mise-over-asdf.md",
+    )
+    let diagnostic = rd_build_diagnostic(
+        context.clone(),
+        meta,
+        ".tool-versions".clone(),
+        "Repository appears to rely on asdf for tool version setup.".clone(),
+        "asdf shim and plugin setup can add avoidable command overhead and bootstrap friction in CI and developer setup. mise can read .tool-versions and usually provides a faster, simpler migration path.".clone(),
+        "Evaluate replacing asdf bootstrap steps with mise while keeping the existing .tool-versions initially.".clone(),
+        "Compare shell startup or setup time and CI bootstrap duration before and after replacing asdf setup with mise.".clone(),
+        "Replace only asdf bootstrap and setup commands with mise equivalents. Preserve existing tool versions, package manager behavior, workflow triggers, cache keys, and unrelated CI behavior. Do not migrate .tool-versions to mise.toml unless documentation or tests explicitly require it.".clone(),
+        40,
+        .None,
+        .None,
+    )
+    findings.push(diagnostic);
+    findings
+}
+
+fn rdt_parse_ini_section(text: str, section_header: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    let in_section = false
+    let wanted = ascii_lower(section_header)
+    for line in text.split("\n") {
+        let trimmed = line.trim().clone()
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            let inner = ascii_lower(trimmed[1..trimmed.len() - 1].trim().clone())
+            in_section = inner == wanted
+            continue
+        }
+        if !in_section {
+            continue
+        }
+        let eq = trimmed.find("=") ?? trimmed.len()
+        if eq < trimmed.len() {
+            let key = trimmed[..eq].trim().clone()
+            let value = trimmed[eq + 1..].trim().clone()
+            if key.len() > 0 {
+                out.push((key, value))
+            }
+        }
+    }
+    out
+}
+
+fn rdt_parse_toml_pytest_section(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    let in_section = false
+    for line in text.split("\n") {
+        let trimmed = line.trim().clone()
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            in_section = ascii_lower(trimmed.clone()) == "[tool.pytest.ini_options]"
+            continue
+        }
+        if !in_section {
+            continue
+        }
+        let eq = trimmed.find("=") ?? trimmed.len()
+        if eq < trimmed.len() {
+            let key = trimmed[..eq].trim().clone()
+            let value = trimmed[eq + 1..].trim().clone()
+            if key.len() > 0 {
+                out.push((key, value))
+            }
+        }
+    }
+    out
+}
+
+fn rdt_find_key_line(text: str, key: str) -> u64 {
+    let lines: Vec<str> = Vec.new()
+    for line in text.split("\n") {
+        lines.push(line.clone())
+    }
+    let i: u64 = 0
+    while i < lines.len() {
+        let trimmed = lines[i].trim().clone()
+        if trimmed.starts_with("${key}=") || trimmed.starts_with("${key} =") {
+            return i + 1
+        }
+        i += 1
+    }
+    1
+}
+
+struct RdtPytestConfig {
+    file_path: str
+    testpaths_configured: bool
+    norecursedirs_configured: bool
+    norecursedirs_raw: Option<str>
+    norecursedirs_line: u64
+}
+
+fn rdt_config_from_entries(
+    file_path: str,
+    text: str,
+    entries: Vec<(str, str)>,
+) -> Option<RdtPytestConfig> {
+    if entries.len() == 0 {
+        return .None
+    }
+    let testpaths = false
+    let norecursedirs = false
+    let mut_raw: Option<str> = .None
+    for e in entries {
+        if e.0 == "testpaths" {
+            testpaths = true
+        }
+        if e.0 == "norecursedirs" {
+            norecursedirs = true
+            mut_raw = .Some(e.1.clone())
+        }
+    }
+    let line = if norecursedirs {
+        rdt_find_key_line(text.clone(), "norecursedirs".clone())
+    } else {
+        1
+    }
+    .Some(RdtPytestConfig {
+        file_path: file_path.clone(),
+        testpaths_configured: testpaths,
+        norecursedirs_configured: norecursedirs,
+        norecursedirs_raw: mut_raw,
+        norecursedirs_line: line,
+    })
+}
+
+fn rdt_read_pytest_config(scan: RepositoryScanContext) -> Option<RdtPytestConfig> {
+    if rdt_has(scan.clone(), "pytest.ini".clone()) {
+        match rdt_cached(scan.clone(), "pytest.ini".clone()) {
+            .Some(text) => {
+                let entries = rdt_parse_ini_section(text.clone(), "pytest".clone())
+                match rdt_config_from_entries("pytest.ini".clone(), text, entries) {
+                    .Some(c) => return .Some(c),
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    for pair in [("setup.cfg", "tool:pytest"), ("tox.ini", "pytest")] {
+        if !rdt_has(scan.clone(), pair.0.clone()) {
+            continue
+        }
+        match rdt_cached(scan.clone(), pair.0.clone()) {
+            .Some(text) => {
+                let entries = rdt_parse_ini_section(text.clone(), pair.1.clone())
+                match rdt_config_from_entries(pair.0.clone(), text, entries) {
+                    .Some(c) => return .Some(c),
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    if rdt_has(scan.clone(), "pyproject.toml".clone()) {
+        match rdt_cached(scan.clone(), "pyproject.toml".clone()) {
+            .Some(text) => {
+                let entries = rdt_parse_toml_pytest_section(text.clone())
+                match rdt_config_from_entries("pyproject.toml".clone(), text, entries) {
+                    .Some(c) => return .Some(c),
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn rdt_has_pytest_path_arg(text: str) -> bool {
+    // Approximate `\bpytest (?:-\S+ )*[^-]\S` and `python -m pytest ...`.
+    let lower = ascii_lower(text)
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find("pytest") ?? lower.len()
+        if rel >= lower.len() {
+            break
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !{
+            let b = lower.byte(idx - 1)
+            (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        }
+        let after = idx + 6
+        let after_ok = after < lower.len() && {
+            let b = lower.byte(after)
+            b == 32 || b == 9
+        }
+        if before_ok && after_ok {
+            let mut_i = after
+            let n = lower.len()
+            let matched = false
+            while mut_i < n {
+                let mut_saw_ws = false
+                while mut_i < n && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
+                    mut_i += 1
+                    mut_saw_ws = true
+                }
+                if mut_i >= n || !mut_saw_ws {
+                    break
+                }
+                let b = lower.byte(mut_i)
+                if b == 10 || b == 13 {
+                    break
+                }
+                if b == 45 {
+                    while mut_i < n && lower.byte(mut_i) != 32 && lower.byte(mut_i) != 9
+                        && lower.byte(mut_i) != 10 && lower.byte(mut_i) != 13
+                    {
+                        mut_i += 1
+                    }
+                    if mut_i >= n || lower.byte(mut_i) == 10 || lower.byte(mut_i) == 13 {
+                        break
+                    }
+                    continue
+                }
+                if mut_i + 1 < n {
+                    let next_b = lower.byte(mut_i + 1)
+                    if next_b != 32 && next_b != 9 && next_b != 10 && next_b != 13 {
+                        matched = true
+                    }
+                }
+                break
+            }
+            if matched {
+                return true
+            }
+        }
+        mut_pos = idx + 6
+    }
+    false
+}
+
+fn rdt_workflows_have_pytest_paths(workflows: Vec<WorkflowDocument>) -> bool {
+    for workflow in workflows {
+        let blob = workflow_fact_lowered_step_text(workflow)
+        if rdt_has_pytest_path_arg(blob) {
+            return true
+        }
+    }
+    false
+}
+
+fn rdt_parse_norecursedirs_values(raw: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let trimmed = raw.trim().clone()
+    if trimmed.starts_with("[") {
+        let end = if trimmed.ends_with("]") {
+            trimmed.len() - 1
+        } else {
+            trimmed.len()
+        }
+        let inner = trimmed[1..end].clone()
+        for part in inner.split(",") {
+            let mut_v = part.trim().clone()
+            if mut_v.starts_with("\"") || mut_v.starts_with("'") {
+                mut_v = mut_v[1..].clone()
+            }
+            if mut_v.ends_with("\"") || mut_v.ends_with("'") {
+                mut_v = mut_v[..mut_v.len() - 1].clone()
+            }
+            let mut_v = mut_v.trim().clone()
+            if mut_v.len() > 0 {
+                out.push(mut_v)
+            }
+        }
+    } else {
+        for part in raw.split(" ") {
+            let p = part.trim().clone()
+            if p.len() > 0 {
+                out.push(p)
+            }
+        }
+    }
+    out
+}
+
+fn rdt_entry_matches_dirname(entry: str, dirname: str) -> bool {
+    if entry == ".*" && dirname.starts_with(".") {
+        return true
+    }
+    if entry == dirname {
+        return true
+    }
+    if entry.contains("*") {
+        let star = entry.find("*") ?? entry.len()
+        let prefix = entry[..star].clone()
+        let suffix = entry[star + 1..].clone()
+        return dirname.starts_with(prefix.clone()) && dirname.ends_with(suffix)
+    }
+    false
+}
+
+fn rdt_dir_exists(scan: RepositoryScanContext, name: str) -> bool {
+    if scan.known_dirs.contains(name.clone()) {
+        return true
+    }
+    for path in scan.cached_paths() {
+        if path == name || path.starts_with("${name}/") {
+            return true
+        }
+    }
+    false
+}
+
+fn rdt_has_egg_dir(scan: RepositoryScanContext) -> bool {
+    if scan.known_dirs.contains("*.egg".clone()) {
+        return true
+    }
+    for path in scan.cached_paths() {
+        let slash = path.find("/") ?? path.len()
+        if slash < path.len() {
+            let first = path[..slash].clone()
+            if first.ends_with(".egg") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn collect_pytest_diagnostics_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let config_opt = rdt_read_pytest_config(scan.clone())
+    let has_ci_path_args = rdt_workflows_have_pytest_paths(workflows);
+    let config_path = match config_opt.clone() {
+        .Some(c) => c.file_path.clone(),
+        .None => ".github/workflows/ci.yml".clone()
+    }
+    let testpaths_configured = match config_opt.clone() {
+        .Some(c) => c.testpaths_configured,
+        .None => false
+    }
+    if testpaths_configured {
+        return findings
+    }
+    if !has_ci_path_args {
+        let meta = RuleMeta.new(
+            "pytest-testpaths-unconfigured",
+            .Warning,
+            .High,
+            "docs/rules/pytest-testpaths-unconfigured.md",
+        )
+        let diagnostic = rd_build_diagnostic(
+            context.clone(),
+            meta,
+            config_path.clone(),
+            "pytest testpaths is not configured.".clone(),
+            "Without testpaths, pytest scans the entire repository tree for test files, which is slow in large projects.".clone(),
+            "Set testpaths in pytest.ini, pyproject.toml ([tool.pytest.ini_options]), setup.cfg, or tox.ini to limit the search scope.".clone(),
+            "Run pytest --collect-only before and after to compare collection time.".clone(),
+            "Add testpaths to the existing pytest config file. Use the most specific path, e.g. tests/.".clone(),
+            45,
+            .None,
+            .None,
+        )
+        findings.push(diagnostic)
+    }
+    match config_opt {
+        .Some(cfg) => {
+            if cfg.norecursedirs_configured {
+                match cfg.norecursedirs_raw.clone() {
+                    .Some(raw) => {
+                        if raw.trim().len() > 0 {
+                            let user_entries = rdt_parse_norecursedirs_values(raw)
+                            let defaults = ".git|.hg|.svn|CVS|_darcs|{arch}|*.egg|node_modules".split("|")
+                            let missing: Vec<str> = Vec.new()
+                            for d in defaults {
+                                let covered = false
+                                for u in user_entries.clone() {
+                                    if rdt_entry_matches_dirname(u, d.clone()) {
+                                        covered = true
+                                        break
+                                    }
+                                }
+                                if covered {
+                                    continue
+                                }
+                                if d == "*.egg" {
+                                    if rdt_has_egg_dir(scan.clone()) {
+                                        missing.push(d.clone())
+                                    }
+                                    continue
+                                }
+                                if rdt_dir_exists(scan.clone(), d.clone()) {
+                                    missing.push(d.clone())
+                                }
+                            }
+                            if missing.len() > 0 {
+                                let missing_text = {
+                                    let out = "".clone()
+                                    let mi: u64 = 0
+                                    while mi < missing.len() {
+                                        if mi > 0 { out.push(", ") }
+                                        out.push(missing[mi].clone())
+                                        mi += 1
+                                    }
+                                    out
+                                }
+                                let message = "pytest norecursedirs overrides defaults but is missing directories that exist in the repo: ${missing_text}.".clone()
+                                let meta = RuleMeta.new(
+                                    "pytest-norecursedirs-override",
+                                    .Warning,
+                                    .High,
+                                    "docs/rules/pytest-norecursedirs-override.md",
+                                )
+                                let diagnostic = rd_build_diagnostic(
+                                    context.clone(),
+                                    meta,
+                                    cfg.file_path.clone(),
+                                    message,
+                                    "Setting norecursedirs replaces pytest's built-in default list instead of extending it. Missing entries like node_modules, .git, etc. will now be scanned, slowing test collection.".clone(),
+                                    "Add the missing entries to norecursedirs: ${missing_text}.".clone(),
+                                    "Run pytest --collect-only and check which directories are scanned.".clone(),
+                                    "Add the missing default directories to the norecursedirs list in the pytest config file.".clone(),
+                                    35,
+                                    .None,
+                                    .None,
+                                )
+                                diagnostic.location.line = cfg.norecursedirs_line
+                                diagnostic.location.column = 1
+                                findings.push(diagnostic)
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        .None => {}
+    }
+    findings
+}
+
+fn rdt_word_in_text_ci(text: str, word: str) -> bool {
+    let lower = ascii_lower(text.clone())
+    let wlen = word.len()
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find(word.clone()) ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !{
+            let b = lower.byte(idx - 1)
+            (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        }
+        let after = idx + wlen
+        let after_ok = after >= lower.len() || !{
+            let b = lower.byte(after)
+            (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        }
+        if before_ok && after_ok {
+            return true
+        }
+        mut_pos = idx + wlen
+    }
+    false
+}
+
+pub fn rdt_pytest_gate(scan: RepositoryScanContext, workflows: Vec<WorkflowDocument>) -> bool {
+    if rdt_has(scan.clone(), "pytest.ini".clone()) {
+        return true
+    }
+    for name in ["pyproject.toml", "setup.cfg", "tox.ini"] {
+        if !rdt_has(scan.clone(), name.clone()) {
+            continue
+        }
+        match rdt_cached(scan.clone(), name.clone()) {
+            .Some(text) => {
+                if rdt_word_in_text_ci(text, "pytest".clone()) {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    for run in rdt_workflow_runs(workflows) {
+        if rdt_word_in_text_ci(run, "pytest".clone()) {
+            return true
+        }
+    }
+    false
+}

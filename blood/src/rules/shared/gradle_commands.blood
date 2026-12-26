@@ -1,0 +1,458 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/gradle-commands.ts (filesystem helpers read the
+// preloaded repository scan cache).
+
+pub struct GradleCommand {
+    pub directory: Option<str>
+    pub lifecycle: bool
+    pub tasks: Vec<str>
+    pub parallel_configured: bool
+    pub user_home: Option<str>
+}
+
+fn gc_value_options() -> Vec<str> {
+    "-p|--project-dir|-g|--gradle-user-home|-I|--init-script|--project-cache-dir|--max-workers|--console|--warning-mode|--priority|--configuration-cache-problems|-x|--exclude-task|--include-build|--update-locks|--dependency-verification|-F|--write-verification-metadata|-M|--tests|--args|--task|--group|--property|--type|-D|--system-prop|-P|--project-prop"
+        .split("|")
+}
+
+fn gc_boolean_options() -> Vec<str> {
+    "--build-cache|--no-build-cache|--configuration-cache|--no-configuration-cache|--daemon|--no-daemon|--offline|--continue|--rerun-tasks|--scan|--no-scan|--profile|-q|--quiet|-i|--info|-d|--debug|-w|--warn|-s|--stacktrace|-S|--full-stacktrace|-V|--show-version|-t|--continuous|--refresh-dependencies|-U|--watch-fs|--no-watch-fs|--configure-on-demand|--no-configure-on-demand|--isolated-projects|--no-isolated-projects|--non-interactive|--write-locks|--refresh-keys|--export-keys|--problems-report|--no-problems-report|--rerun|--test-dry-run"
+        .split("|")
+}
+
+fn gc_info_options() -> Vec<str> {
+    "--help|-h|-?|--version|-v|--dry-run|-m|--task-graph|--status|--stop|--foreground".split("|")
+}
+
+fn gc_relative_directory(base: Option<str>, value: str) -> Option<str> {
+    let base_owned = base.clone()
+    let .Some(b) = base_owned else { return .None }
+    let dir = mbc_resolve_directory(.Some(b.clone()), value) ?? return .None
+    if dir == ".." || dir.starts_with("../") {
+        return .None
+    }
+    .Some(dir)
+}
+
+fn gc_starts_with_parallel_property(prop: str) -> bool {
+    prop.starts_with("org.gradle.parallel=")
+}
+
+struct GradleJvmOptions {
+    parallel_configured: bool
+    user_home: Option<Option<str>>
+}
+
+fn gc_configured_jvm_options(
+    env: Map<str, YamlValue>,
+    directory: Option<str>,
+) -> GradleJvmOptions {
+    let out = GradleJvmOptions { parallel_configured: false, user_home: .None }
+    let names = "JAVA_OPTS|GRADLE_OPTS".split("|")
+    for name in names {
+        let value = match env.get(name) ?? .Null {
+            .Str(s) => s.clone(),
+            .Null => continue,
+            _ => "".clone()
+        }
+        if value.len() == 0 {
+            continue
+        }
+        let words = match static_shell_words(value.clone()) {
+            .Some(ws) => ws,
+            .None => {
+                out.parallel_configured = true
+                continue
+            }
+        }
+        let i: u64 = 0
+        let mut_i = i
+        while mut_i < words.len() {
+            let word = words[mut_i]
+            let prop = if word == "-D" {
+                if mut_i + 1 < words.len() {
+                    mut_i += 1
+                    words[mut_i].clone()
+                } else {
+                    "".clone()
+                }
+            } else if word.starts_with("-D") {
+                word[2..].clone()
+            } else {
+                "".clone()
+            }
+            if prop.len() > 0 {
+                if gc_starts_with_parallel_property(prop.clone()) {
+                    out.parallel_configured = true
+                }
+                if prop.starts_with("gradle.user.home=") {
+                    let value = prop[17..].clone()
+                    out.user_home = .Some(gc_relative_directory(directory, value))
+                }
+            }
+            mut_i += 1
+        }
+    }
+    out
+}
+
+fn gc_words_env(env: Map<str, YamlValue>, key: str) -> Option<str> {
+    match env.get(key) ?? .Null {
+        .Str(s) => .Some(s.clone()),
+        _ => .None
+    }
+}
+
+fn gc_is_env_assignment(token: str) -> bool {
+    mbc_is_env_assignment(token)
+}
+
+pub fn collect_gradle_commands(
+    text: str,
+    environment: Map<str, YamlValue>,
+    directory_in: Option<str>,
+) -> Vec<GradleCommand> {
+    let out: Vec<GradleCommand> = Vec.new()
+    let sequences = shell_commands(text)
+    for words in sequences {
+        let i: u64 = 0
+        while i + 1 < words.len() {
+            if words[i] == "<" && words[i + 1] == "<" {
+                return out
+            }
+            i += 1
+        }
+        if words.len() > 0 {
+            let first = words[0]
+            if first == "if" || first == "then" || first == "else" || first == "for"
+                || first == "while" || first == "until" || first == "case" || first == "function"
+            {
+                return out
+            }
+        }
+    }
+    let directory: Option<str> = match directory_in.clone() {
+        .Some(d) => {
+            if d.len() == 0 {
+                .None
+            } else {
+                gc_relative_directory(.Some(".".clone()), d.clone())
+            }
+        }
+        .None => .None
+    }
+    let env: Map<str, YamlValue> = Map.new()
+    environment.for_each { key, value =>
+        let _ = env.insert(key.clone(), value.clone())
+    }
+    for segment in shell_command_segments(text) {
+        if segment.contains("$(") || segment.contains("`") {
+            return out
+        }
+        let cmds = shell_commands(segment)
+        let words: Vec<str> = if cmds.len() > 0 { cmds[0].clone() } else { Vec.new() }
+        let w0 = if words.len() > 0 { words[0] } else { "" }
+        if w0 == "cd" {
+            let args: Vec<str> = if words.len() > 1 && words[1] == "--" {
+                words.slice(2, words.len())
+            } else if words.len() > 1 {
+                words.slice(1, words.len())
+            } else {
+                Vec.new()
+            }
+            if args.len() == 1 {
+                directory = gc_relative_directory(directory.clone(), args[0].clone())
+            } else {
+                directory = .None
+            }
+            continue
+        }
+        if w0 == "pushd" || w0 == "popd" || w0 == "source" || w0 == "." {
+            directory = .None
+            continue
+        }
+        if w0 == "export" {
+            let j: u64 = 1
+            while j < words.len() {
+                let assignment = words[j]
+                if mbc_is_env_assignment(assignment) {
+                    let eq = assignment.find("=") ?? assignment.len()
+                    let _ = env.insert(assignment[..eq].clone(), .Str(assignment[eq + 1..].clone()))
+                }
+                j += 1
+            }
+            continue
+        }
+        if w0 == "unset" {
+            let j: u64 = 1
+            while j < words.len() {
+                let _ = env.remove(words[j])
+                j += 1
+            }
+            continue
+        }
+        let local_env: Map<str, YamlValue> = Map.new()
+        env.for_each { key, value =>
+            let _ = local_env.insert(key.clone(), value.clone())
+        }
+        let index: u64 = if words.len() > 0 && words[0] == "env" { 1 } else { 0 }
+        let mut_index = index
+        while mut_index < words.len() && gc_is_env_assignment(words[mut_index]) {
+            let assignment = words[mut_index]
+            let eq = assignment.find("=") ?? assignment.len()
+            let _ = local_env.insert(assignment[..eq].clone(), .Str(assignment[eq + 1..].clone()))
+            mut_index += 1
+        }
+        while mut_index < words.len()
+            && (words[mut_index] == "sudo" || words[mut_index] == "command"
+                || words[mut_index] == "exec" || words[mut_index] == "time"
+                || words[mut_index] == "nohup")
+        {
+            let wrapper = words[mut_index]
+            mut_index += 1
+            if wrapper == "sudo" && mut_index < words.len() && words[mut_index] == "-n" {
+                mut_index += 1
+            }
+            while mut_index < words.len() && gc_is_env_assignment(words[mut_index]) {
+                let assignment = words[mut_index]
+                let eq = assignment.find("=") ?? assignment.len()
+                let _ = local_env.insert(assignment[..eq].clone(), .Str(assignment[eq + 1..].clone()))
+                mut_index += 1
+            }
+        }
+        if mut_index >= words.len() {
+            continue
+        }
+        let executable = mbc_posix_basename(words[mut_index].replace("\\", "/"))
+        mut_index += 1
+        if executable != "gradle" && executable != "gradlew" && executable != "gradlew.bat" {
+            continue
+        }
+        let mut_project_directory = directory.clone()
+        let jvm = gc_configured_jvm_options(local_env.clone(), directory.clone())
+        let mut_user_home: Option<Option<str>> = jvm.user_home.clone()
+        if mut_user_home.is_none() {
+            match gc_words_env(local_env.clone(), "GRADLE_USER_HOME") {
+                .Some(uh) => {
+                    if uh.len() > 0 {
+                        mut_user_home = .Some(gc_relative_directory(directory.clone(), uh))
+                    }
+                }
+                .None => {}
+            }
+        }
+        let mut_cli_user_home: Option<Option<str>> = .None
+        let mut_parallel = jvm.parallel_configured
+        let mut_lifecycle = false
+        let tasks: Vec<str> = Vec.new()
+        let mut_inactive = false
+        let mut_opaque = false
+        let mut_global_options = true
+        let value_opts = gc_value_options()
+        let bool_opts = gc_boolean_options()
+        let info_opts = gc_info_options()
+        while mut_index < words.len() {
+            let word = words[mut_index]
+            if word == "--" {
+                mut_global_options = false
+                mut_index += 1
+                continue
+            }
+            let equal = if word.contains("=") { word.find("=") ?? word.len() } else { 0 }
+            let name = if equal > 0 { word[..equal].clone() } else { word.clone() }
+            if mut_global_options && (word == "--parallel" || word == "--no-parallel") {
+                mut_parallel = true
+            } else if !mut_global_options && (word == "--parallel" || word == "--no-parallel") {
+                // task option
+            } else if mut_global_options && info_opts.contains(word) {
+                mut_inactive = true
+            } else if value_opts.contains(name) {
+                let value = if equal > 0 {
+                    word[equal + 1..].clone()
+                } else if mut_index + 1 < words.len() {
+                    mut_index += 1
+                    words[mut_index].clone()
+                } else {
+                    "".clone()
+                }
+                if value.len() == 0 {
+                    mut_opaque = true
+                } else if mut_global_options && (name == "-p" || name == "--project-dir") {
+                    mut_project_directory = gc_relative_directory(directory.clone(), value)
+                } else if mut_global_options && (name == "-g" || name == "--gradle-user-home") {
+                    mut_cli_user_home = .Some(gc_relative_directory(directory.clone(), value))
+                } else if mut_global_options && (name == "-D" || name == "--system-prop") {
+                    if gc_starts_with_parallel_property(value.clone()) {
+                        mut_parallel = true
+                    }
+                    if value.starts_with("gradle.user.home=") {
+                        mut_user_home = .Some(gc_relative_directory(directory.clone(), value[17..].clone()))
+                    }
+                } else if mut_global_options && (name == "-I" || name == "--init-script") {
+                    mut_opaque = true
+                }
+            } else if mut_global_options && word.starts_with("-D") && word.len() > 2 {
+                let prop = word[2..].clone()
+                if gc_starts_with_parallel_property(prop.clone()) {
+                    mut_parallel = true
+                }
+                if prop.starts_with("gradle.user.home=") {
+                    mut_user_home = .Some(gc_relative_directory(directory.clone(), prop[17..].clone()))
+                }
+            } else if mut_global_options && word.starts_with("-p") && word.len() > 2 {
+                mut_project_directory = gc_relative_directory(directory.clone(), word[2..].clone())
+            } else if mut_global_options && word.starts_with("-g") && word.len() > 2 {
+                mut_cli_user_home = .Some(gc_relative_directory(directory.clone(), word[2..].clone()))
+            } else if word.starts_with("-") && !bool_opts.contains(word) {
+                mut_opaque = true
+            } else if !word.starts_with("-") {
+                let task = if word.contains(":") {
+                    let colon = word.rfind(":") ?? 0
+                    word[colon + 1..].clone()
+                } else {
+                    word.clone()
+                }
+                if task == "build" || task == "check" || task == "test" || task == "assemble"
+                    || task == "publish" || task.starts_with("build") || task.starts_with("check")
+                    || task.starts_with("test") || task.starts_with("assemble")
+                    || task.starts_with("publish")
+                {
+                    mut_lifecycle = true
+                }
+                if word.contains("$") || word.contains("`") {
+                    mut_opaque = true
+                }
+                tasks.push(task)
+            }
+            mut_index += 1
+        }
+        let final_user_home: Option<str> = match mut_cli_user_home.clone() {
+            .Some(v) => v.clone(),
+            .None => match mut_user_home.clone() {
+                .Some(v) => v.clone(),
+                .None => .None
+            }
+        }
+        out.push(GradleCommand {
+            directory: mut_project_directory.clone(),
+            lifecycle: mut_lifecycle && !mut_inactive && !mut_opaque,
+            tasks: tasks.clone(),
+            parallel_configured: mut_parallel,
+            user_home: final_user_home.clone(),
+        })
+    }
+    out
+}
+
+pub fn gradle_build_cache_configured_at(
+    scan: RepositoryScanContext,
+    root: str,
+) -> bool {
+    let settings = "settings.gradle|settings.gradle.kts".split("|")
+    for name in settings {
+        let p = mbc_posix_join(root.clone(), name.clone())
+        match scan.cached_text(p) {
+            .Some(text) => {
+                if ascii_lower(text).contains("buildcache") {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    let props_path = mbc_posix_join(root, "gradle.properties".clone())
+    match scan.cached_text(props_path) {
+        .Some(props) => {
+            for line in props.split("\n") {
+                let trimmed = line.trim()
+                if trimmed.starts_with("org.gradle.caching") {
+                    let rest = trimmed[18..].trim()
+                    if rest.starts_with("=") {
+                        let v = rest[1..].trim()
+                        if v == "true" {
+                            return true
+                        }
+                    }
+                }
+            }
+            false
+        }
+        .None => false
+    }
+}
+
+pub fn find_gradle_build_root(
+    scan: RepositoryScanContext,
+    directory: Option<str>,
+) -> Option<str> {
+    let .Some(dir) = directory else { return .None }
+    if dir.starts_with("/") || dir == ".." || dir.starts_with("../")
+        || dir.contains("$") || dir.contains("`")
+    {
+        return .None
+    }
+    let current = mbc_posix_normalize(dir)
+    if current == ".." || current.starts_with("../") {
+        return .None
+    }
+    let mut_current = current.clone()
+    let fallback: Option<str> = .None
+    let depth: u64 = 0
+    while depth < 256 {
+        let settings = "settings.gradle|settings.gradle.kts".split("|")
+        for name in settings {
+            if scan.cached_has(mbc_posix_join(mut_current.clone(), name)) {
+                return .Some(mut_current.clone())
+            }
+        }
+        if fallback.is_none() {
+            let fallback_files = "build.gradle|build.gradle.kts|gradlew|gradlew.bat".split("|")
+            for name in fallback_files {
+                if scan.cached_has(mbc_posix_join(mut_current.clone(), name)) {
+                    fallback = .Some(mut_current.clone())
+                }
+            }
+        }
+        if mut_current == "." {
+            break
+        }
+        let slash = mut_current.rfind("/") ?? mut_current.len()
+        if slash >= mut_current.len() {
+            mut_current = ".".clone()
+        } else {
+            mut_current = mut_current[..slash].clone()
+        }
+    }
+    fallback
+}
+
+pub fn gradle_parallel_property(text: str) -> str {
+    let state = "absent".clone()
+    let lines = text.replace("\\\n", "").split("\n")
+    for raw in lines {
+        let trimmed = raw.trim().clone()
+        if trimmed.starts_with("org.gradle.parallel") || trimmed.starts_with("systemProp.org.gradle.parallel") {
+            let is_system = trimmed.starts_with("systemProp.")
+            let rest = if is_system { trimmed[11..].clone() } else { trimmed.clone() }
+            let body = rest[19..].clone() // after "org.gradle.parallel"
+            let b0 = if body.len() > 0 { body.byte(0) } else { 0 }
+            // accept end, whitespace, ':' or '='
+            if body.len() == 0 || b0 == 32 || b0 == 9 || b0 == 58 || b0 == 61 {
+                let mut_value = body.trim().clone()
+                if mut_value.starts_with(":") || mut_value.starts_with("=") {
+                    mut_value = mut_value[1..].trim().clone()
+                }
+                let lower = ascii_lower(mut_value)
+                if lower == "true" {
+                    state = "enabled".clone()
+                } else if lower == "false" {
+                    state = "disabled".clone()
+                } else {
+                    state = "unknown".clone()
+                }
+            }
+        }
+    }
+    state
+}

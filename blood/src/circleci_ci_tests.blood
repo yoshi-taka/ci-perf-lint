@@ -1,0 +1,273 @@
+namespace actions_performance_lint
+
+test "CircleCI legacy convenience image diagnostic" {
+    let source = "version: 2.1\njobs:\n  build:\n    docker:\n      - image: circleci/node:18\n    steps:\n      - checkout\n  test:\n    docker:\n      - image: cimg/node:18.20\n    steps:\n      - run: npm test\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert doc.relative_path == ".circleci/config.yml"
+    assert doc.version == "2.1"
+    assert doc.jobs.len() == 2
+    assert doc.jobs[0].docker_images.len() == 1
+    assert doc.jobs[0].docker_images[0].image == "circleci/node:18"
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_legacy_convenience_image(docs.clone())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "circleci-legacy-convenience-image"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 52
+    assert findings[0].workflow == ".circleci/config.yml"
+    assert findings[0].location.path == ".circleci/config.yml"
+    assert findings[0].location.line == 5
+    assert findings[0].message.contains("circleci/node:18")
+    assert findings[0].message.contains("job \"build\"")
+    assert findings[0].message.contains("cimg/node:18.20")
+    assert findings[0].docs_path == "docs/rules/circleci-legacy-convenience-image.md"
+    assert collect_circleci_checkout_uses_full_clone(docs.clone()).len() == 0
+    assert collect_circleci_unnecessary_setup_remote_docker(docs).len() == 0
+}
+
+test "CircleCI checkout full clone diagnostic and unresolved skip" {
+    let source = "version: 2.1\njobs:\n  build:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - checkout:\n          method: full\n      - run: npm ci\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_checkout_uses_full_clone(docs.clone())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "circleci-checkout-uses-full-clone"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 60
+    assert findings[0].location.line == 8
+    assert findings[0].location.column == 19
+    assert findings[0].message == "Job \"build\" explicitly requests a full checkout without a visible need for eager historical file blobs."
+    assert findings[0].docs_path == "docs/rules/circleci-checkout-uses-full-clone.md"
+
+    let unresolved = "version: 2.1\njobs:\n  build:\n    executor: node\n    steps:\n      - checkout:\n          method: full\n      - run: npm ci\n"
+    let u = parse_circleci("/repo/.circleci/config.yml", "/repo", unresolved)?
+    assert u.jobs[0].executor_name == "node"
+    let udocs = Vec.new()
+    udocs.push(u)
+    assert collect_circleci_checkout_uses_full_clone(udocs).len() == 0
+}
+
+test "CircleCI unnecessary setup_remote_docker diagnostic" {
+    let source = "version: 2.1\njobs:\n  build:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - setup_remote_docker\n      - run: npm test\n  dockerjob:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - setup_remote_docker\n      - run: docker build .\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_unnecessary_setup_remote_docker(docs)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "circleci-unnecessary-setup-remote-docker"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 24
+    assert findings[0].location.line == 7
+    assert findings[0].message == "Job \"build\" runs setup_remote_docker but no Docker command is visible."
+    assert findings[0].docs_path == "docs/rules/circleci-unnecessary-setup-remote-docker.md"
+}
+
+test "CircleCI node_modules cache with npm ci diagnostic" {
+    let source = "version: 2.1\njobs:\n  build:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - restore_cache:\n          keys:\n            - v1-deps-{{ checksum \"package-lock.json\" }}\n      - run: npm ci\n      - save_cache:\n          key: v1-deps-{{ checksum \"package-lock.json\" }}\n          paths:\n            - node_modules\nworkflows:\n  build:\n    jobs:\n      - build\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert doc.invocations.len() == 1
+    assert doc.invocations[0].job_name == "build"
+    assert doc.invocations[0].alias == "build"
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_node_modules_cache_with_npm_ci(docs.clone())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "circleci-node-modules-cache-with-npm-ci"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 58
+    assert findings[0].location.path == ".circleci/config.yml"
+    assert findings[0].location.line == 9
+    assert findings[0].message == "\"build\" restore a node_modules cache and then run npm ci, which deletes node_modules before installing."
+    assert findings[0].docs_path == "docs/rules/circleci-node-modules-cache-with-npm-ci.md"
+    assert collect_circleci_parallelism_without_test_splitting(docs).len() == 0
+
+    let with_npm_cache = "version: 2.1\njobs:\n  build:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - restore_cache:\n          keys:\n            - v1-deps-{{ checksum \"package-lock.json\" }}\n      - run: npm ci\n      - save_cache:\n          key: v1-deps-{{ checksum \"package-lock.json\" }}\n          paths:\n            - node_modules\n      - save_cache:\n          key: v1-npm-{{ checksum \"package-lock.json\" }}\n          paths:\n            - ~/.npm\nworkflows:\n  build:\n    jobs:\n      - build\n"
+    let d2 = parse_circleci("/repo/.circleci/config.yml", "/repo", with_npm_cache)?
+    let docs2 = Vec.new()
+    docs2.push(d2)
+    let f2 = collect_circleci_node_modules_cache_with_npm_ci(docs2)
+    assert f2.len() == 1
+    assert f2[0].severity == .Suggestion
+    assert f2[0].score == 42
+    assert f2[0].why.contains("A ~/.npm cache is already present")
+
+    let guarded = "version: 2.1\njobs:\n  build:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - restore_cache:\n          keys:\n            - v1-deps-{{ checksum \"package-lock.json\" }}\n      - run: \"[ ! -d node_modules ] && npm ci\"\n      - save_cache:\n          key: v1-deps-{{ checksum \"package-lock.json\" }}\n          paths:\n            - node_modules\nworkflows:\n  build:\n    jobs:\n      - build\n"
+    let d3 = parse_circleci("/repo/.circleci/config.yml", "/repo", guarded)?
+    let docs3 = Vec.new()
+    docs3.push(d3)
+    assert collect_circleci_node_modules_cache_with_npm_ci(docs3).len() == 0
+}
+
+test "CircleCI parallelism without test splitting diagnostic" {
+    let source = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    parallelism: 4\n    resource_class: large\n    steps:\n      - run: npm test\nworkflows:\n  ci:\n    jobs:\n      - test\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_parallelism_without_test_splitting(docs.clone())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "circleci-parallelism-without-test-splitting"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 64
+    assert findings[0].location.line == 6
+    assert findings[0].message == "Job \"test\" uses parallelism: 4 on large. Each of the 4 nodes repeats the same work."
+    assert findings[0].why.contains("Without a split signal")
+    assert findings[0].docs_path == "docs/rules/circleci-parallelism-without-test-splitting.md"
+    assert collect_circleci_node_modules_cache_with_npm_ci(docs).len() == 0
+
+    let split = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    parallelism: 4\n    steps:\n      - run: circleci tests run --command=\"npm test\"\nworkflows:\n  ci:\n    jobs:\n      - test\n"
+    let ds = parse_circleci("/repo/.circleci/config.yml", "/repo", split)?
+    let dss = Vec.new()
+    dss.push(ds)
+    assert collect_circleci_parallelism_without_test_splitting(dss).len() == 0
+
+    let matrix = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    parallelism: 4\n    steps:\n      - run: npm test\nworkflows:\n  ci:\n    jobs:\n      - test:\n          matrix:\n            parameters:\n              version: [18, 20]\n"
+    let dm = parse_circleci("/repo/.circleci/config.yml", "/repo", matrix)?
+    let dms = Vec.new()
+    dms.push(dm)
+    assert collect_circleci_parallelism_without_test_splitting(dms).len() == 0
+}
+
+test "CircleCI consider faster CI provider diagnostic" {
+    let source = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    resource_class: large\n    steps:\n      - run: npm test\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_consider_faster_ci_provider(docs)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "consider-faster-ci-provider"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 30
+    assert findings[0].location.line == 3
+    assert findings[0].location.column == 3
+    assert findings[0].message == "CircleCI job \"test\" uses resource class \"large\". Consider alternative CI providers for better performance and cost efficiency. Compare runner performance and pricing at https://runnersbench.com/."
+    assert findings[0].docs_path == "docs/rules/consider-faster-ci-provider.md"
+}
+
+test "CircleCI checkout with full workspace diagnostic" {
+    let source = "version: 2.1\njobs:\n  build:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - checkout\n      - run: npm run build\n      - persist_to_workspace:\n          root: .\n          paths:\n            - .\n  deploy:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - checkout\n      - attach_workspace:\n          at: .\n      - run: echo deploy\nworkflows:\n  ci:\n    jobs:\n      - build\n      - deploy:\n          requires:\n            - build\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert doc.invocations.len() == 2
+    assert doc.invocations[1].requires_jobs.len() == 1
+    assert doc.invocations[1].requires_jobs[0] == "build"
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_checkout_with_full_workspace(docs.clone())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "circleci-checkout-with-full-workspace"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 68
+    assert findings[0].location.line == 18
+    assert findings[0].location.column == 9
+    assert findings[0].message == "Job \"deploy\" checks out the repository and then attaches a workspace that already contains the whole project from job \"build\"."
+    assert findings[0].docs_path == "docs/rules/circleci-checkout-with-full-workspace.md"
+
+    let narrow = "version: 2.1\njobs:\n  build:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - persist_to_workspace:\n          root: .\n          paths:\n            - dist\n  deploy:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - checkout\n      - attach_workspace:\n          at: .\nworkflows:\n  ci:\n    jobs:\n      - build\n      - deploy:\n          requires:\n            - build\n"
+    let dn = parse_circleci("/repo/.circleci/config.yml", "/repo", narrow)?
+    let dns = Vec.new()
+    dns.push(dn)
+    assert collect_circleci_checkout_with_full_workspace(dns).len() == 0
+
+    let release = "version: 2.1\njobs:\n  build:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - persist_to_workspace:\n          root: .\n          paths:\n            - .\n  release:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - checkout\n      - attach_workspace:\n          at: .\n      - run: git push origin main\nworkflows:\n  ci:\n    jobs:\n      - build\n      - release:\n          requires:\n            - build\n"
+    let dr = parse_circleci("/repo/.circleci/config.yml", "/repo", release)?
+    let drs = Vec.new()
+    drs.push(dr)
+    assert collect_circleci_checkout_with_full_workspace(drs).len() == 0
+}
+
+test "CircleCI jest without max workers diagnostic" {
+    let source = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    resource_class: large\n    steps:\n      - run: npx jest\nworkflows:\n  ci:\n    jobs:\n      - test\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_jest_without_max_workers(docs.clone(), .None)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "circleci-jest-without-max-workers"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 56
+    assert findings[0].location.line == 8
+    assert findings[0].location.column == 14
+    assert findings[0].message == "Job \"test\" runs Jest on the Docker executor (large, 4 vCPU) without a worker limit; Jest sizes its worker pool from the host VM's CPUs, not the container's."
+    assert findings[0].suggestion.contains("--maxWorkers=4")
+    assert findings[0].docs_path == "docs/rules/circleci-jest-without-max-workers.md"
+
+    let flagged = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - run: npx jest --maxWorkers=2\nworkflows:\n  ci:\n    jobs:\n      - test\n"
+    let df = parse_circleci("/repo/.circleci/config.yml", "/repo", flagged)?
+    let dfs = Vec.new()
+    dfs.push(df)
+    assert collect_circleci_jest_without_max_workers(dfs, .None).len() == 0
+
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "jest.config.js".clone(),
+        "module.exports = { maxWorkers: \"50%\" };\n".clone(),
+    )
+    let percent = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - run: npx jest\nworkflows:\n  ci:\n    jobs:\n      - test\n"
+    let dp = parse_circleci("/repo/.circleci/config.yml", "/repo", percent)?
+    let dps = Vec.new()
+    dps.push(dp)
+    let pf = collect_circleci_jest_without_max_workers(dps, .Some(scan))
+    assert pf.len() == 1
+    assert pf[0].confidence == .Medium
+    assert pf[0].score == 48
+    assert pf[0].message.contains("configured percentage is computed from the host VM's CPUs")
+
+    let scan_pkg = RepositoryScanContext.new(".")
+    let _ = scan_pkg.text_cache.insert(
+        "package.json".clone(),
+        "{\"scripts\":{\"test\":\"jest --maxWorkers=2\"}}\n".clone(),
+    )
+    let indirect = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - run: npm test\nworkflows:\n  ci:\n    jobs:\n      - test\n"
+    let di = parse_circleci("/repo/.circleci/config.yml", "/repo", indirect)?
+    let dis = Vec.new()
+    dis.push(di)
+    assert collect_circleci_jest_without_max_workers(dis, .Some(scan_pkg)).len() == 0
+}
+
+test "CircleCI duplicate test across jobs diagnostic" {
+    let source = "version: 2.1\njobs:\n  unit:\n    docker:\n      - image: cimg/python:3.12\n    steps:\n      - run: pytest tests/unit\n  integration:\n    docker:\n      - image: cimg/python:3.12\n    steps:\n      - run: pytest tests/unit\nworkflows:\n  ci:\n    jobs:\n      - unit\n      - integration\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_duplicate_test_across_jobs(docs.clone())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "circleci-duplicate-test-across-jobs"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 66
+    assert findings[0].location.line == 4
+    assert findings[0].location.column == 5
+    assert findings[0].message == "Jobs \"unit\", \"integration\" run the same test command on the same scope; the suite runs 2 times per pipeline."
+    assert findings[0].ai_handoff.contains("ci::pytest:tests/unit|dir=unresolved:[]|runtime=docker:cimg/python:3.12")
+    assert findings[0].docs_path == "docs/rules/circleci-duplicate-test-across-jobs.md"
+
+    let scoped = "version: 2.1\njobs:\n  unit:\n    docker:\n      - image: cimg/python:3.12\n    steps:\n      - run: pytest tests/unit\n  integration:\n    docker:\n      - image: cimg/python:3.12\n    steps:\n      - run: pytest tests/integration\nworkflows:\n  ci:\n    jobs:\n      - unit\n      - integration\n"
+    let ds = parse_circleci("/repo/.circleci/config.yml", "/repo", scoped)?
+    let dss = Vec.new()
+    dss.push(ds)
+    assert collect_circleci_duplicate_test_across_jobs(dss).len() == 0
+
+    let split = "version: 2.1\njobs:\n  unit:\n    docker:\n      - image: cimg/python:3.12\n    parallelism: 2\n    steps:\n      - run: circleci tests run --command=\"pytest tests/unit\"\n  integration:\n    docker:\n      - image: cimg/python:3.12\n    steps:\n      - run: pytest tests/unit\nworkflows:\n  ci:\n    jobs:\n      - unit\n      - integration\n"
+    let dsp = parse_circleci("/repo/.circleci/config.yml", "/repo", split)?
+    let dsps = Vec.new()
+    dsps.push(dsp)
+    assert collect_circleci_duplicate_test_across_jobs(dsps).len() == 0
+
+    let implied = "version: 2.1\njobs:\n  a:\n    docker:\n      - image: cimg/openjdk:21\n    steps:\n      - run: gradle build\n  b:\n    docker:\n      - image: cimg/openjdk:21\n    steps:\n      - run: ./gradlew test\nworkflows:\n  ci:\n    jobs:\n      - a\n      - b\n"
+    let di = parse_circleci("/repo/.circleci/config.yml", "/repo", implied)?
+    let dis = Vec.new()
+    dis.push(di)
+    let fi = collect_circleci_duplicate_test_across_jobs(dis)
+    assert fi.len() == 1
+    assert fi[0].confidence == .Medium
+    assert fi[0].score == 54
+}

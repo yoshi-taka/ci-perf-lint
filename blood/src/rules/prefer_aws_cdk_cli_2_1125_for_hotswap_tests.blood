@@ -1,0 +1,112 @@
+namespace actions_performance_lint
+
+fn pacd_test_wf(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let indented = run.replace("\n", "\n          ")
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          $indented\n",
+    )?
+}
+
+test "cdk hotswap command boundaries" {
+    assert pcdk_text_uses_cdk_hotswap("cdk watch")
+    assert pcdk_text_uses_cdk_hotswap("aws-cdk watch")
+    assert pcdk_text_uses_cdk_hotswap("npx aws-cdk@2.1100.0 watch")
+    assert pcdk_text_uses_cdk_hotswap("cdk deploy --hotswap")
+    assert pcdk_text_uses_cdk_hotswap("cdk deploy --hotswap-fallback")
+    assert !pcdk_text_uses_cdk_hotswap("cdk deploy --hotswap=false")
+    assert !pcdk_text_uses_cdk_hotswap("cdk deploy --hotswap false")
+    assert !pcdk_text_uses_cdk_hotswap("cdk deploy -- --hotswap")
+    assert !pcdk_text_uses_cdk_hotswap("cdk deploy --context '--hotswap'")
+    assert !pcdk_text_uses_cdk_hotswap("cdk deploy --app 'node app.js --hotswap'")
+    assert !pcdk_text_uses_cdk_hotswap("echo 'cdk watch'")
+    assert !pcdk_text_uses_cdk_hotswap("cdk watch --help")
+    assert !pcdk_text_uses_cdk_hotswap("cdk synth --app 'cdk watch'")
+    assert !pcdk_text_uses_cdk_hotswap("cdk deploy && echo --hotswap")
+}
+
+test "cdk hotswap rule resolves CLI versions from workflow commands" {
+    let old = pacd_test_wf("npx aws-cdk@2.1100.0 watch")?
+    let findings = check_prefer_aws_cdk_cli_2_1125_for_hotswap(old, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-aws-cdk-cli-2-1125-for-hotswap"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 34
+    assert findings[0].message.contains("aws-cdk 2.1100.0")
+    assert findings[0].suggestion.contains("2.1125.0")
+    assert findings[0].why.contains("25%")
+
+    let installed = pacd_test_wf("npm install -g aws-cdk@2.1100.0 && cdk watch")?
+    assert check_prefer_aws_cdk_cli_2_1125_for_hotswap(installed, RuleContext.new()).len() == 1
+
+    let current = pacd_test_wf("npm install -g aws-cdk@2.1125.0 && cdk watch")?
+    assert check_prefer_aws_cdk_cli_2_1125_for_hotswap(current, RuleContext.new()).len() == 0
+
+    let disabled_option = pacd_test_wf("npm install -g aws-cdk@2.1100.0 && cdk deploy --hotswap=false")?
+    assert check_prefer_aws_cdk_cli_2_1125_for_hotswap(disabled_option, RuleContext.new()).len() == 0
+
+    let unknown_version = pacd_test_wf("cdk watch")?
+    assert check_prefer_aws_cdk_cli_2_1125_for_hotswap(unknown_version, RuleContext.new()).len() == 0
+}
+
+test "cdk hotswap groups commands by the visible CLI version" {
+    let changed = pacd_test_wf(
+        "npm install -g aws-cdk@2.1100.0 && cdk watch && npm install -g aws-cdk@2.1138.0 && cdk watch",
+    )?
+    let changed_findings = check_prefer_aws_cdk_cli_2_1125_for_hotswap(changed, RuleContext.new())
+    assert changed_findings.len() == 1
+    assert changed_findings[0].message.contains("2.1100.0")
+
+    let repeated = pacd_test_wf(
+        "npm install -g aws-cdk@2.1100.0 && cdk watch && cdk deploy --hotswap",
+    )?
+    let repeated_findings = check_prefer_aws_cdk_cli_2_1125_for_hotswap(repeated, RuleContext.new())
+    assert repeated_findings.len() == 1
+    assert repeated_findings[0].message.contains("cdk watch")
+    assert repeated_findings[0].message.contains("cdk deploy --hotswap")
+}
+
+test "cdk hotswap ignores printed installs and registry values" {
+    let printed = pacd_test_wf(
+        "npm install -g aws-cdk@2.1100.0 && echo 'npm install -g aws-cdk@2.1138.0' && cdk watch",
+    )?
+    let findings = check_prefer_aws_cdk_cli_2_1125_for_hotswap(printed, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].message.contains("2.1100.0")
+
+    let printed_only = pacd_test_wf("echo 'npm install -g aws-cdk@2.1138.0' && cdk watch")?
+    assert check_prefer_aws_cdk_cli_2_1125_for_hotswap(printed_only, RuleContext.new()).len() == 0
+
+    let registry = pacd_test_wf("npm install --registry aws-cdk@2.1100.0 other && cdk watch")?
+    assert check_prefer_aws_cdk_cli_2_1125_for_hotswap(registry, RuleContext.new()).len() == 0
+}
+
+test "cdk hotswap resolves commands in substitution and multiline shells" {
+    let substitution = pacd_test_wf(
+        "npm install -g aws-cdk@2.1100.0 && echo \"$$(cdk watch)\"",
+    )?
+    assert check_prefer_aws_cdk_cli_2_1125_for_hotswap(substitution, RuleContext.new()).len() == 1
+
+    let multiline = pacd_test_wf("npm install -g aws-cdk@2.1100.0\ncdk watch")?
+    let findings = check_prefer_aws_cdk_cli_2_1125_for_hotswap(multiline, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].message.contains("2.1100.0")
+}
+
+test "cdk hotswap skips disabled and reusable-workflow jobs" {
+    let disabled = parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  deploy:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g aws-cdk@2.1100.0 && cdk watch\n",
+    )?
+    assert check_prefer_aws_cdk_cli_2_1125_for_hotswap(disabled, RuleContext.new()).len() == 1
+
+    let reusable = parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  deploy:\n    uses: ./.github/workflows/reusable.yml\n",
+    )?
+    assert check_prefer_aws_cdk_cli_2_1125_for_hotswap(reusable, RuleContext.new()).len() == 0
+}

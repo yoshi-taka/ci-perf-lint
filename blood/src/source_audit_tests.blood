@@ -1,0 +1,190 @@
+namespace actions_performance_lint
+
+test "source audit parser extracts static imports and wildcard exports" {
+    let audit = source_audit_parse(
+        "src/a.ts",
+        "import { foo, bar as baz } from \"./b\";\nimport * as ns from \"pkg\";\nexport * from \"./c\";\n",
+    )
+    assert audit.imports.len() == 3
+    assert audit.imports[0].source == "./b"
+    assert audit.imports[0].line == 1
+    assert audit.imports[0].column == 1
+    assert audit.imports[0].names.contains("foo".clone())
+    assert audit.imports[0].names.contains("bar".clone())
+    assert audit.imports[0].extensions
+    assert audit.imports[1].source == "pkg"
+    assert audit.imports[1].is_namespace
+    assert audit.imports[1].line == 2
+    assert audit.imports[2].source == "./c"
+    assert audit.imports[2].is_namespace
+    assert !audit.imports[2].restricted
+    assert audit.wildcard_exports.len() == 1
+    assert audit.wildcard_exports[0].source == "./c"
+    assert audit.wildcard_exports[0].line == 3
+}
+
+fn sa_test_barrel_text(prefix: str, count: u64) -> str {
+    let text = prefix.clone()
+    let i: u64 = 0
+    while i < count {
+        text.push("export * from \"./mod$i\";\n")
+        i += 1
+    }
+    text
+}
+
+test "source audit detects large wildcard barrel files" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("src/index.ts".clone())
+    let _ = scan.text_cache.insert("src/index.ts".clone(), sa_test_barrel_text("", 101))
+    let audit = collect_source_audit(scan)
+    assert audit.wildcard_exports.len() == 101
+    assert audit.barrels.len() == 1
+    assert audit.barrels[0].relative_path == "src/index.ts"
+    assert audit.barrels[0].source_count == 101
+    let small = RepositoryScanContext.new(".")
+    let _ = small.known_paths.insert("src/index.ts".clone())
+    let _ = small.text_cache.insert("src/index.ts".clone(), sa_test_barrel_text("", 100))
+    assert collect_source_audit(small).barrels.len() == 0
+}
+
+test "source audit distinguishes extensionless from explicit relative imports" {
+    let audit = source_audit_parse("src/a.ts", "import a from \"./a\";\nimport b from \"./b.ts\";\n")
+    assert audit.imports.len() == 2
+    assert audit.imports[0].extensions
+    assert !audit.imports[1].extensions
+}
+
+test "source audit marks named imports restricted and side-effect imports not" {
+    let audit = source_audit_parse(
+        "src/a.ts",
+        "import { format } from \"date-fns\";\nimport \"./side-effect\";\nimport * as R from \"ramda\";\n",
+    )
+    assert audit.imports.len() == 3
+    assert audit.imports[0].restricted
+    assert audit.imports[0].names.contains("format".clone())
+    assert !audit.imports[1].restricted
+    assert audit.imports[2].restricted
+    assert audit.imports[2].is_namespace
+}
+
+fn sa_test_snapshot_json(lines: u64) -> str {
+    let source = "expect(value).toMatchInlineSnapshot(\""
+    let i: u64 = 0
+    while i < lines {
+        if i > 0 {
+            source.push("\\n")
+        }
+        source.push("line")
+        i += 1
+    }
+    source.push("\");")
+    source
+}
+
+fn sa_test_snapshot_template(lines: u64) -> str {
+    let source = "expect(value).toMatchInlineSnapshot(`\n"
+    let i: u64 = 0
+    while i < lines {
+        source.push("line$i\n")
+        i += 1
+    }
+    source.push("`);")
+    source
+}
+
+test "source audit threshold and escapes for inline Jest snapshots" {
+    let at_limit = source_audit_parse("src/a.test.ts", sa_test_snapshot_json(50))
+    assert at_limit.snapshots.len() == 0
+    let over = source_audit_parse("src/a.test.ts", sa_test_snapshot_json(51))
+    assert over.snapshots.len() == 1
+    assert over.snapshots[0].relative_path == "src/a.test.ts"
+    assert over.snapshots[0].line == 1
+    assert over.snapshots[0].column == 1
+    assert over.snapshots[0].line_count == 51
+    let tmpl = source_audit_parse("src/a.test.ts", sa_test_snapshot_template(60))
+    assert tmpl.snapshots.len() == 1
+    assert tmpl.snapshots[0].line_count > 50
+}
+
+test "inline snapshot suppression and dynamic templates" {
+    let large = sa_test_snapshot_json(51)
+    let suppressed = "// eslint-disable-next-line jest/no-large-snapshots\n$large"
+    assert source_audit_parse("src/a.test.ts", suppressed).snapshots.len() == 0
+    let wrong_rule = "// oxlint-disable-next-line no-restricted-imports\n$large"
+    assert source_audit_parse("src/a.test.ts", wrong_rule).snapshots.len() == 1
+    let dynamic = source_audit_parse(
+        "src/a.test.ts",
+        "expect(value).toMatchInlineSnapshot(`line\nline$${value}\nline`);",
+    )
+    assert dynamic.snapshots.len() == 0
+}
+
+test "inline snapshot aliases, modifiers, and computed method" {
+    let source = "import {expect as check} from \"@jest/globals\";\ncheck(value).not.resolves.toMatchInlineSnapshot(\"line"
+    let i: u64 = 0
+    while i < 50 {
+        source.push("\\n")
+        source.push("line")
+        i += 1
+    }
+    source.push("\");\n")
+    source.push("expect(value)[\"toMatchInlineSnapshot\"](\"")
+    let j: u64 = 0
+    while j < 51 {
+        if j > 0 {
+            source.push("\\n")
+        }
+        source.push("line")
+        j += 1
+    }
+    source.push("\");\n")
+    let audit = source_audit_parse("src/a.test.ts", source)
+    assert audit.snapshots.len() == 2
+    assert audit.snapshots[0].line == 2
+    assert audit.snapshots[1].line == 3
+}
+
+test "external snapshot parser reports oversized snapshot assignments" {
+    let text = "// header\rexports[`large external snapshot 1`] = `\n"
+    let i: u64 = 0
+    while i < 305 {
+        text.push("line$i\n")
+        i += 1
+    }
+    text.push("`;")
+    let snaps = source_audit_parse_external_snapshots("__snapshots__/a.test.js.snap", text)
+    assert snaps.len() == 1
+    assert snaps[0].line == 2
+    assert snaps[0].column == 1
+    assert snaps[0].name == "large external snapshot 1"
+    assert snaps[0].line_count == 307
+    let small = source_audit_parse_external_snapshots(
+        "__snapshots__/a.test.js.snap",
+        "exports[`small`] = `line1\nline2`;",
+    )
+    assert small.len() == 0
+}
+
+test "source audit imports cover defaults, re-exports, and type-only imports" {
+    let audit = source_audit_parse(
+        "src/a.ts",
+        "import Button from \"antd\";\nimport logo, { x } from \"./logo\";\nimport type { Foo } from \"effect\";\nexport { y } from \"./re\";\nexport * from \"./star\";\n",
+    )
+    assert audit.imports.len() == 5
+    assert audit.imports[0].source == "antd"
+    assert audit.imports[0].restricted
+    assert audit.imports[0].names.contains("default".clone())
+    assert audit.imports[1].names.contains("default".clone())
+    assert audit.imports[1].names.contains("x".clone())
+    assert audit.imports[2].source == "effect"
+    assert !audit.imports[2].restricted
+    assert audit.imports[2].names.contains("Foo".clone())
+    assert audit.imports[3].source == "./re"
+    assert audit.imports[3].restricted
+    assert audit.imports[3].names.contains("y".clone())
+    assert audit.imports[4].source == "./star"
+    assert audit.imports[4].is_namespace
+    assert !audit.imports[4].restricted
+    assert audit.wildcard_exports.len() == 1
+}

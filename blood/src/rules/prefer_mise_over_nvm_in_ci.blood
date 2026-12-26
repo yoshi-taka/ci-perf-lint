@@ -1,0 +1,122 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-mise-over-nvm-in-ci.ts. The GHA-only command entry
+// collector stands in for the multi-CI CIDocument. The TS meta `precheck`
+// (source contains "nvm") has no RuleMeta field in the Blood port yet.
+
+pub fn prefer_mise_over_nvm_in_ci_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "prefer-mise-over-nvm-in-ci",
+        .Warning,
+        .High,
+        "docs/rules/prefer-mise-over-nvm-in-ci.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn nvm_is_c_flag(s: str) -> bool {
+    if !s.starts_with("-") || s.len() < 2 {
+        return false
+    }
+    let has_c = false
+    let i: u64 = 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 99 {
+            has_c = true
+        } else if b < 97 || b > 122 {
+            return false
+        }
+        i += 1
+    }
+    has_c
+}
+
+pub fn runs_nvm(text: str, depth: u64) -> bool {
+    if depth >= 4 {
+        return false
+    }
+    for words in tool_invocations(text) {
+        let flag = if words.len() > 1 { words[1] } else { "" }
+        if words.len() > 0 && nvm_is_c_flag(flag) {
+            let shell = words[0]
+            if shell == "bash" || shell == "sh" || shell == "/bin/bash" || shell == "/bin/sh" {
+                let nested = if words.len() > 2 { words[2] } else { "" }
+                if runs_nvm(nested, depth + 1) {
+                    return true
+                }
+                continue
+            }
+        }
+        let head = repository_command_head(words)
+        if head.len() < 2 {
+            continue
+        }
+        let tool = head[0]
+        let task = head[1]
+        if tool != "nvm" {
+            continue
+        }
+        if task != "install" && task != "use" && task != "exec" && task != "run" {
+            continue
+        }
+        let arguments_start = (words.index_of(task) ?? 0) + 1
+        let keep = true
+        for argument in words.slice(arguments_start, words.len()) {
+            // Flags for the nested Node command are not nvm help/version requests.
+            if (task == "exec" || task == "run") && !argument.starts_with("-") {
+                break
+            }
+            if argument == "--help" || argument == "-h" || argument == "--version" || argument == "-V" {
+                keep = false
+            }
+        }
+        if keep {
+            return true
+        }
+    }
+    false
+}
+
+fn node_is_unsupported(node: Option<yaml.NodeId>, unsupported: Vec<yaml.NodeId>) -> bool {
+    match node {
+        .Some(id) => unsupported.contains(id),
+        .None => false
+    }
+}
+
+pub fn check_prefer_mise_over_nvm_in_ci(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let unsupported_nodes = Vec.new()
+    for job in workflow.jobs {
+        for step in job.steps {
+            if workflow_has_unmodeled_shell(workflow, job, step) {
+                if step.run_node is .Some(node) {
+                    unsupported_nodes.push(node)
+                }
+            }
+        }
+    }
+
+    let findings = Vec.new()
+    for entry in collect_command_entries(workflow) {
+        if node_is_unsupported(entry.node, unsupported_nodes) || !runs_nvm(entry.text, 0) {
+            continue
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${entry.job_name}\" uses nvm to install, select, or execute Node.js in CI.",
+            "nvm shell initialization and Node setup add CI bootstrap work. GitHub Actions measurements on Ubuntu x64 and arm64 found mise faster for fresh setup and installed-tool cache reuse. This reduces environment setup overhead, not the execution time of Node.js itself.",
+            "Replace CI nvm setup with mise, using jdx/mise-action on GitHub Actions or mise install plus mise exec on other CI platforms. Preserve the selected Node version, matrix coverage, npm configuration, and required global packages; cache the installed tools rather than unnecessary download archives.",
+            "Compare setup duration with both an empty cache and a cache hit, including manager installation and cache restore time. Confirm the same Node/npm versions and passing builds and tests.",
+            "Replace nvm setup in ${workflow.relative_path} job \"${entry.job_name}\" step \"${entry.step_name}\" with mise. Keep the same resolved Node version and matrix entries. Translate .nvmrc aliases explicitly or enable and verify mise's Node idiomatic-version-file support; do not assume .nvmrc is read by default. Preserve npm settings and required global packages, export the tool PATH for later steps, and verify cold/cache-hit setup time and test results.",
+            45,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_mise_over_nvm_in_ci_meta(),
+            entry.node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

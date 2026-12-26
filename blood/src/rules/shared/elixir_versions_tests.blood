@@ -1,0 +1,59 @@
+namespace actions_performance_lint
+
+test "elixir-versions parses OTP and Elixir versions" {
+    assert elixir_parse_otp_version(" 25.3.2 ") == .Some(25)
+    assert elixir_parse_otp_version("abc") == .None
+    assert elixir_extract_otp_from_elixir_version("1.15.7-otp-25.3.2") == .Some(25)
+    assert elixir_extract_otp_from_elixir_version("1.14-erlang.26") == .Some(26)
+    assert elixir_extract_otp_from_container_image("elixir:1.15.7-otp-25.3.2") == .Some(25)
+    assert elixir_extract_otp_from_container_image("postgres:17") == .None
+}
+
+test "elixir-versions checks parallel deps compile threshold" {
+    assert elixir_has_parallel_deps_compile("1.19.0")
+    assert elixir_has_parallel_deps_compile("2.0")
+    assert !elixir_has_parallel_deps_compile("1.18.4")
+    assert !elixir_has_parallel_deps_compile("unknown")
+}
+
+test "elixir-versions detects setup-beam and container" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: erlef/setup-beam@v1\n        with:\n          otp-version: 25.0\n          elixir-version: 1.14\n  b:\n    container:\n      image: elixir:1.15.7-otp-25.3.2\n    steps:\n      - run: mix test\n",
+    )?
+    let setup = elixir_detect_setup_beam(w, w.jobs[0])
+    match setup {
+        .Some(s) => {
+            assert s.otp_version == .Some("25.0")
+            assert s.elixir_version == .Some("1.14")
+        }
+        .None => assert false
+    }
+    let container = elixir_detect_elixir_container(w, w.jobs[1])
+    match container {
+        .Some(c) => assert c.image == "elixir:1.15.7-otp-25.3.2",
+        .None => assert false
+    }
+}
+
+test "elixir-versions reports outdated OTP and Elixir findings" {
+    match elixir_check_otp_version(25) {
+        .Some(f) => assert f.message.contains("OTP 25"),
+        .None => assert false
+    }
+    assert elixir_check_otp_version(26) is .None
+    match elixir_check_elixir_version("1.14.0") {
+        .Some(f) => assert f.suggestion.contains("1.15"),
+        .None => assert false
+    }
+    match elixir_check_elixir_version("1.18.4") {
+        .Some(f) => assert f.suggestion.contains("1.19"),
+        .None => assert false
+    }
+    match elixir_check_elixir_version("1.19.0") {
+        .Some(f) => assert f.suggestion.contains("1.20"),
+        .None => assert false
+    }
+    assert elixir_check_elixir_version("1.20.0") is .None
+}

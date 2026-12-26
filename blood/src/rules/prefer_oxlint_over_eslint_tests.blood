@@ -1,0 +1,45 @@
+namespace actions_performance_lint
+
+test "oxlint over eslint uses repository plugin compatibility" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx eslint src\n",
+    )?
+    let ctx = RuleContext.new()
+    let findings = check_prefer_oxlint_over_eslint(w, ctx)
+    assert findings.len() == 1
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 49
+    assert findings[0].message.contains("Workflow appears to use ESLint")
+    assert findings[0].why.contains("No visible unsupported ESLint plugin")
+    assert findings[0].scope == .Some(.Workflow)
+
+    let repo = RuleContext.new()
+    repo.eslint.uses_eslint = true
+    repo.eslint.plugin_names.push("react".clone())
+    let repo_findings = check_prefer_oxlint_over_eslint(w, repo)
+    assert repo_findings.len() == 1
+    assert repo_findings[0].message.contains("Repository appears")
+    assert repo_findings[0].why.contains("react")
+    assert repo_findings[0].scope == .Some(.Repository)
+    assert repo_findings[0].score == 49
+
+    let incompatible = RuleContext.new()
+    incompatible.eslint.uses_eslint = true
+    incompatible.eslint.plugin_names.push("custom".clone())
+    incompatible.eslint.unsupported_plugin_names.push("custom".clone())
+    let bad = check_prefer_oxlint_over_eslint(w, incompatible)
+    assert bad.len() == 1
+    assert bad[0].severity == .Suggestion
+    assert bad[0].score == 34
+    assert bad[0].why.contains("custom")
+
+    let oxlint = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx oxlint src\n",
+    )?
+    assert check_prefer_oxlint_over_eslint(oxlint, RuleContext.new()).len() == 0
+}

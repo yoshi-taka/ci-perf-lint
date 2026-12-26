@@ -1,0 +1,109 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-triggers.ts.
+
+pub struct TriggerSemantics {
+    pub activation_surface: ActivationSurface
+    pub has_push: bool
+    pub has_pull_request: bool
+    pub has_schedule: bool
+    pub is_manual_only: bool
+    pub has_tag_only_push: bool
+    pub has_branch_push: bool
+    pub has_trigger_path_filter: bool
+    pub has_non_code_ignore: bool
+    pub has_workflow_dispatch: bool
+    pub has_workflow_call: bool
+    pub has_workflow_run: bool
+    pub schedule_crons: Vec<str>
+}
+
+pub fn get_trigger_semantics(workflow: WorkflowDocument) -> TriggerSemantics {
+    let tf = get_trigger_facts(workflow)
+    TriggerSemantics {
+        activation_surface: tf.activation_surface,
+        has_push: tf.has_push,
+        has_pull_request: tf.has_pull_request,
+        has_schedule: tf.has_schedule,
+        is_manual_only: tf.is_manual_only,
+        has_tag_only_push: tf.push.has_tag_only,
+        has_branch_push: tf.push.has_branch_push,
+        has_trigger_path_filter: tf.has_trigger_path_filter,
+        has_non_code_ignore: tf.has_non_code_ignore,
+        has_workflow_dispatch: tf.has_workflow_dispatch,
+        has_workflow_call: tf.has_workflow_call,
+        has_workflow_run: tf.has_workflow_run,
+        schedule_crons: tf.schedule_crons,
+    }
+}
+
+/// `pull_request` is configured only for the `closed` type, so it fires once
+/// when a PR is closed or merged rather than on every push to the PR branch.
+pub fn pull_request_triggers_only_on_closed(workflow: WorkflowDocument) -> bool {
+    let .Some(config) = on_value(workflow, "pull_request") else { return false }
+    let .Some(types) = config.get("types") else { return false }
+    match types {
+        .Seq(entries) => {
+            if entries.len() == 0 {
+                return false
+            }
+            let all_closed = true
+            for entry in entries {
+                match entry {
+                    .Str(s) => {
+                        if s != "closed" {
+                            all_closed = false
+                        }
+                    }
+                    _ => all_closed = false
+                }
+            }
+            all_closed
+        }
+        _ => false
+    }
+}
+
+pub fn workflow_pull_request_triggers_only_on_closed(workflow: WorkflowDocument) -> bool {
+    let tf = get_trigger_facts(workflow)
+    if !tf.has_pull_request || tf.has_push {
+        return false
+    }
+    pull_request_triggers_only_on_closed(workflow)
+}
+
+pub fn workflow_has_manual_only_trigger(workflow: WorkflowDocument) -> bool {
+    get_trigger_facts(workflow).is_manual_only
+}
+
+pub fn workflow_has_schedule_trigger(workflow: WorkflowDocument) -> bool {
+    get_trigger_facts(workflow).has_schedule
+}
+
+pub fn get_workflow_schedule_crons(workflow: WorkflowDocument) -> Vec<str> {
+    get_trigger_facts(workflow).schedule_crons
+}
+
+pub fn workflow_has_trigger_path_filter(workflow: WorkflowDocument) -> bool {
+    get_trigger_facts(workflow).has_trigger_path_filter
+}
+
+pub fn workflow_has_push_trigger(workflow: WorkflowDocument) -> bool {
+    get_trigger_facts(workflow).has_push
+}
+
+pub fn workflow_has_pull_request_trigger(workflow: WorkflowDocument) -> bool {
+    get_trigger_facts(workflow).has_pull_request
+}
+
+pub fn workflow_has_tag_only_push_trigger(workflow: WorkflowDocument) -> bool {
+    get_trigger_facts(workflow).push.has_tag_only
+}
+
+pub fn workflow_has_branch_push_trigger(workflow: WorkflowDocument) -> bool {
+    get_trigger_facts(workflow).push.has_branch_push
+}
+
+pub fn workflow_has_non_code_ignore(workflow: WorkflowDocument) -> bool {
+    get_trigger_facts(workflow).has_non_code_ignore
+}

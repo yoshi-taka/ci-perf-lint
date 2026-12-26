@@ -1,0 +1,34 @@
+namespace actions_performance_lint
+
+// Partial port of src/rules/shared/python-versions.ts for the workflow rule.
+// Repository constraint parsing waits for repository signals/diagnostics.
+
+pub fn prefer_python_3_11_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-python-3-11",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-python-3-11.md",
+    )
+}
+
+pub fn pyver_python_version_is_below_311(major: Option<u64>, minor: Option<u64>) -> bool {
+    let .Some(ma) = major else { return false }
+    let .Some(mi) = minor else { return false }
+    if ma < 3 {
+        return true
+    }
+    ma == 3 && mi < 11
+}
+
+pub fn prefer_python_311_why() -> str {
+    "Python 3.11 is the Faster CPython milestone: the pyperformance suite reports 10-60% faster execution than 3.10 (about 1.25x on average), with 10-15% faster interpreter startup. Total CI savings depend on the workload; downloads, native tools, and compatibility tests may not benefit. Older-runtime support and lifecycle policy must be evaluated separately."
+}
+
+pub fn prefer_python_311_suggestion() -> str {
+    "Try Python 3.11+ for tooling jobs that do not require an older runtime. Preserve supported-version compatibility tests and package support declarations; do not raise requires-python solely to speed up CI. Keep the runtime change only if tests pass and total job time improves."
+}
+
+pub fn prefer_python_311_measurement_hint() -> str {
+    "Compare Python job wall-clock time, import/startup time, and test duration before and after moving the runtime to 3.11 or newer."
+}

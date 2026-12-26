@@ -1,0 +1,25 @@
+namespace actions_performance_lint
+
+test "suggested-edits computes indentation and line insertion" {
+    let text = "with:\n  cache-to: type=gha\nnext: true\n"
+    assert se_line_indent(text, 8) == "  "
+    let edit = se_insert_after_line(text, 26, "  ", "cache-from: type=gha", "wf.yml")
+    match edit {
+        .Some(e) => {
+            assert e.path == "wf.yml"
+            assert e.replacement == "  cache-from: type=gha\n"
+            assert e.start == 27
+            assert e.end == 27
+        }
+        .None => assert false
+    }
+    assert se_insert_after_line("no newline", 0, "", "x", "wf.yml") is .None
+}
+
+test "suggested-edits uses CRLF when present" {
+    let edit = se_insert_after_line("a: b\r\n", 4, "", "c: d", "wf.yml")
+    match edit {
+        .Some(e) => assert e.replacement == "c: d\r\n",
+        .None => assert false
+    }
+}

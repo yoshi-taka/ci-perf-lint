@@ -1,0 +1,693 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-workflow-dispatch-run-details.ts. Regex checks are
+// hand-written matchers (Blood has no regex).
+
+pub fn prefer_workflow_dispatch_run_details_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-workflow-dispatch-run-details",
+        .Suggestion,
+        .Medium,
+        "docs/rules/prefer-workflow-dispatch-run-details.md",
+    )
+}
+
+@derive(Copy, Eq, Show)
+pub enum WdDispatchKind {
+    Api
+    Cli
+}
+
+pub struct WdDiscoveryLoop {
+    pub after_dispatch: Option<WdDispatchKind>
+    pub sleeps: bool
+    pub lists_run_ids: bool
+}
+
+fn wd_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn wd_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn wd_is_ident_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn wd_at_eq(text: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > text.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < needle.len() {
+        if text.byte(at + i) != needle.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn wd_find(text: str, needle: str, from: u64) -> Option<u64> {
+    if needle.len() == 0 {
+        return .None
+    }
+    let start = from
+    while start + needle.len() <= text.len() {
+        if wd_at_eq(text, start, needle) {
+            return .Some(start)
+        }
+        start += 1
+    }
+    .None
+}
+
+/// `(^|\n)(\s*[A-Za-z_]\w*=)"(\$\([\s\S]*?\))"(?=\s*(?:#.*)?(?:\n|$))` -> drop
+/// the quotes around the command substitution.
+fn wd_unquote_assignments(text: str) -> str {
+    let out = text.clone()
+    let search_from: u64 = 0
+    let mut_from = search_from
+    while mut_from < out.len() {
+        let quote_pos = wd_find(out, "=\"$(", mut_from) ?? out.len()
+        if quote_pos >= out.len() {
+            break
+        }
+        let eq = quote_pos
+        // Identifier before '=', preceded only by whitespace back to line start.
+        let ident_end = eq
+        let k = eq
+        while k > 0 && wd_is_ident_byte(out.byte(k - 1)) {
+            k -= 1
+        }
+        let ident_start = k
+        if ident_start == ident_end {
+            mut_from = quote_pos + 1
+            continue
+        }
+        let line_ok = {
+            let m = ident_start
+            let ok = true
+            while m > 0 && out.byte(m - 1) != 10 {
+                if !wd_is_space(out.byte(m - 1)) {
+                    ok = false
+                }
+                m -= 1
+            }
+            ok
+        }
+        if !line_ok {
+            mut_from = quote_pos + 1
+            continue
+        }
+        let content_start = quote_pos + 2
+        let close = wd_find(out, ")\"", content_start) ?? out.len()
+        if close >= out.len() {
+            break
+        }
+        // Only whitespace or a comment may follow the closing quote on the line.
+        let mut_tail = close + 2
+        while mut_tail < out.len() && (out.byte(mut_tail) == 32 || out.byte(mut_tail) == 9) {
+            mut_tail += 1
+        }
+        if mut_tail < out.len() && out.byte(mut_tail) == 35 {
+            while mut_tail < out.len() && out.byte(mut_tail) != 10 {
+                mut_tail += 1
+            }
+        }
+        if mut_tail < out.len() && out.byte(mut_tail) != 10 {
+            mut_from = quote_pos + 1
+            continue
+        }
+        let prefix = out[..quote_pos + 1].clone()
+        let inner = out[content_start..close + 1].clone()
+        let suffix = out[close + 2..].clone()
+        out = "$prefix$inner$suffix"
+        mut_from = quote_pos + 1 + inner.len()
+    }
+    out
+}
+
+fn wd_has_word_seq(text: str, seq: Vec<str>) -> bool {
+    if seq.len() == 0 {
+        return false
+    }
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = wd_find(text, seq[0], from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !wd_is_word_byte(text.byte(idx - 1))
+        if before_ok {
+            let mut_k = idx + seq[0].len()
+            let matched = true
+            let j: u64 = 1
+            while j < seq.len() {
+                while mut_k < text.len() && wd_is_space(text.byte(mut_k)) {
+                    mut_k += 1
+                }
+                if mut_k + seq[j].len() > text.len() || !wd_at_eq(text, mut_k, seq[j]) {
+                    matched = false
+                    break
+                }
+                mut_k += seq[j].len()
+                if mut_k < text.len() && wd_is_word_byte(text.byte(mut_k)) {
+                    matched = false
+                    break
+                }
+                j += 1
+            }
+            if matched {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn wd_starts_seq(text: str, seq: Vec<str>) -> bool {
+    if seq.len() == 0 {
+        return false
+    }
+    let mut_k: u64 = 0
+    let j: u64 = 0
+    while j < seq.len() {
+        if j > 0 {
+            if mut_k >= text.len() || !wd_is_space(text.byte(mut_k)) {
+                return false
+            }
+            while mut_k < text.len() && wd_is_space(text.byte(mut_k)) {
+                mut_k += 1
+            }
+        }
+        let word = seq[j]
+        if mut_k + word.len() > text.len() || !wd_at_eq(text, mut_k, word) {
+            return false
+        }
+        mut_k += word.len()
+        if j == seq.len() - 1 {
+            if mut_k < text.len() && wd_is_word_byte(text.byte(mut_k)) {
+                return false
+            }
+        }
+        j += 1
+    }
+    true
+}
+
+/// `^(?:[A-Za-z_][\w]*=["']?\$\(\s*)?gh\s+`
+fn wd_gh_command(command: str) -> bool {
+    let prefix_len: u64 = 0
+    let i: u64 = 0
+    while i < command.len() && wd_is_ident_byte(command.byte(i)) {
+        i += 1
+    }
+    if i > 0 && i < command.len() && command.byte(i) == 61 {
+        let mut_k = i + 1
+        if mut_k < command.len() && (command.byte(mut_k) == 39 || command.byte(mut_k) == 34) {
+            mut_k += 1
+        }
+        if mut_k + 1 < command.len()
+            && command.byte(mut_k) == 36
+            && command.byte(mut_k + 1) == 40
+        {
+            mut_k += 2
+            while mut_k < command.len() && wd_is_space(command.byte(mut_k)) {
+                mut_k += 1
+            }
+            if mut_k + 1 < command.len()
+                && wd_at_eq(command, mut_k, "gh")
+                && (mut_k + 2 >= command.len() || wd_is_space(command.byte(mut_k + 2)))
+            {
+                prefix_len = mut_k
+            }
+        }
+    }
+    let rest = command[prefix_len..]
+    rest == "gh" || rest.starts_with("gh ")
+}
+
+fn wd_has_dispatch_endpoint(command: str) -> bool {
+    let from: u64 = 0
+    while from < command.len() {
+        let idx = wd_find(command, "/actions/workflows/", from) ?? command.len()
+        if idx >= command.len() {
+            return false
+        }
+        let k = idx + 19
+        let mut_end = k
+        let bad = false
+        while mut_end < command.len() {
+            let b = command.byte(mut_end)
+            if wd_is_space(b) || b == 34 || b == 39 {
+                break
+            }
+            mut_end += 1
+        }
+        if mut_end > k && command[k..mut_end].contains("/dispatches") {
+            let after = mut_end
+            if after >= command.len() || !wd_is_word_byte(command.byte(after)) {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+/// `/actions/(?:workflows/[^\s"'?]+/)?runs(?=[?"'\s]|$)`
+fn wd_run_list_endpoint(command: str) -> bool {
+    let from: u64 = 0
+    while from < command.len() {
+        let idx = wd_find(command, "/actions/", from) ?? command.len()
+        if idx >= command.len() {
+            return false
+        }
+        let mut_k = idx + 9
+        if command[mut_k..].starts_with("workflows/") {
+            mut_k += 10
+            while mut_k < command.len() {
+                let b = command.byte(mut_k)
+                if wd_is_space(b) || b == 34 || b == 39 || b == 63 {
+                    break
+                }
+                if b == 47 {
+                    mut_k += 1
+                    break
+                }
+                mut_k += 1
+            }
+        }
+        if command[mut_k..].starts_with("runs") {
+            let after = mut_k + 4
+            if after >= command.len() {
+                return true
+            }
+            let b = command.byte(after)
+            if b == 63 || b == 34 || b == 39 || wd_is_space(b) {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+/// `\.id\b|\bdatabaseId\b`
+fn wd_run_id(command: str) -> bool {
+    let from: u64 = 0
+    while from < command.len() {
+        let idx = wd_find(command, ".id", from) ?? command.len()
+        if idx >= command.len() {
+            break
+        }
+        let after = idx + 3
+        if after >= command.len() || !wd_is_word_byte(command.byte(after)) {
+            return true
+        }
+        from = idx + 1
+    }
+    let from2: u64 = 0
+    while from2 < command.len() {
+        let idx = wd_find(command, "databaseId", from2) ?? command.len()
+        if idx >= command.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !wd_is_word_byte(command.byte(idx - 1))
+        let after = idx + 10
+        let after_ok = after >= command.len() || !wd_is_word_byte(command.byte(after))
+        if before_ok && after_ok {
+            return true
+        }
+        from2 = idx + 1
+    }
+    false
+}
+
+/// `return_run_details["']?\s*(?:=|:)\s*(?:true|["']true["'])`
+fn wd_requests_details(command: str) -> bool {
+    let from: u64 = 0
+    while from < command.len() {
+        let idx = wd_find(command, "return_run_details", from) ?? command.len()
+        if idx >= command.len() {
+            return false
+        }
+        let k = idx + 18
+        let mut_k = k
+        if mut_k < command.len() && (command.byte(mut_k) == 39 || command.byte(mut_k) == 34) {
+            mut_k += 1
+        }
+        while mut_k < command.len() && wd_is_space(command.byte(mut_k)) {
+            mut_k += 1
+        }
+        if mut_k < command.len() && (command.byte(mut_k) == 61 || command.byte(mut_k) == 58) {
+            mut_k += 1
+            while mut_k < command.len() && wd_is_space(command.byte(mut_k)) {
+                mut_k += 1
+            }
+            if command[mut_k..].starts_with("true") {
+                return true
+            }
+            if mut_k < command.len() && (command.byte(mut_k) == 39 || command.byte(mut_k) == 34) {
+                let quote = command.byte(mut_k)
+                mut_k += 1
+                if command[mut_k..].starts_with("true")
+                    && mut_k + 4 < command.len()
+                    && command.byte(mut_k + 4) == quote
+                {
+                    return true
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn wd_strip_prefix_ws(text: str, word: str) -> str {
+    if text == word {
+        return "".clone()
+    }
+    if text.starts_with(word) {
+        let k = word.len()
+        if k < text.len() && wd_is_space(text.byte(k)) {
+            while k < text.len() && wd_is_space(text.byte(k)) {
+                k += 1
+            }
+            return text[k..].clone()
+        }
+    }
+    text.clone()
+}
+
+fn wd_strip_bang(text: str) -> str {
+    if text.starts_with("!") {
+        let k: u64 = 1
+        while k < text.len() && wd_is_space(text.byte(k)) {
+            k += 1
+        }
+        return text[k..].clone()
+    }
+    text.clone()
+}
+
+fn wd_strip_leading_words(text: str, words: Vec<str>) -> str {
+    let current = text.clone()
+    let changed = true
+    while changed {
+        changed = false
+        for word in words {
+            let next = wd_strip_prefix_ws(current, word)
+            if next.len() != current.len() {
+                current = next
+                changed = true
+            }
+        }
+    }
+    current
+}
+
+fn wd_strip_assignment_prefixes(text: str) -> str {
+    let current = text.clone()
+    let changed = true
+    while changed {
+        changed = false
+        let token_end: u64 = 0
+        while token_end < current.len() && !wd_is_space(current.byte(token_end)) {
+            token_end += 1
+        }
+        if token_end == 0 || token_end >= current.len() {
+            break
+        }
+        let token = current[..token_end]
+        let eq = wd_find(token, "=", 0) ?? token.len()
+        if eq == 0 || eq >= token.len() {
+            break
+        }
+        // Name must be [A-Za-z_]\w*.
+        let name_ok = {
+            let b = token.byte(0)
+            let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+            let i: u64 = 1
+            while ok && i < eq {
+                if !wd_is_ident_byte(token.byte(i)) {
+                    ok = false
+                }
+                i += 1
+            }
+            ok
+        }
+        if !name_ok {
+            break
+        }
+        let value = token[eq + 1..]
+        let mut_value: u64 = 0
+        if value.len() > 0 && (value.byte(0) == 39 || value.byte(0) == 34) {
+            mut_value = 1
+        }
+        if value.len() > mut_value
+            && value.byte(mut_value) == 36
+            && value.len() > mut_value + 1
+            && value.byte(mut_value + 1) == 40
+        {
+            break
+        }
+        let mut_k = token_end
+        while mut_k < current.len() && wd_is_space(current.byte(mut_k)) {
+            mut_k += 1
+        }
+        current = current[mut_k..].clone()
+        changed = true
+    }
+    current
+}
+
+fn wd_normalize_command(segment: str) -> str {
+    let command = segment.clone()
+    command = wd_strip_prefix_ws(command, "do")
+    command = wd_strip_prefix_ws(command, "if")
+    command = wd_strip_bang(command)
+    command = wd_strip_leading_words(command, "sudo command exec nohup time".split(" "))
+    wd_strip_assignment_prefixes(command)
+}
+
+fn wd_starts_loop(command: str) -> bool {
+    command.starts_with("for ")
+        || command == "for"
+        || command.starts_with("while ")
+        || command == "while"
+        || command.starts_with("until ")
+        || command == "until"
+}
+
+fn wd_starts_done(command: str) -> bool {
+    if command == "done" {
+        return true
+    }
+    command.starts_with("done ") || command.starts_with("done;")
+}
+
+fn wd_polls_for_dispatched_run(text: str) -> Option<WdDispatchKind> {
+    let after_dispatch: Option<WdDispatchKind> = .None
+    let loops: Vec<WdDiscoveryLoop> = Vec.new()
+    let commands = wd_unquote_assignments(text)
+
+    for segment in shell_command_segments(commands) {
+        let command = segment
+        if wd_starts_loop(command) {
+            loops.push(WdDiscoveryLoop {
+                after_dispatch,
+                sleeps: false,
+                lists_run_ids: false,
+            })
+        }
+        if wd_starts_done(command) {
+            match loops.try_pop() {
+                .Some(entry) => {
+                    if entry.after_dispatch is .Some(kind) && entry.sleeps && entry.lists_run_ids {
+                        return .Some(kind)
+                    }
+                }
+                .None => {}
+            }
+            continue
+        }
+
+        let normalized = wd_normalize_command(command)
+        let is_gh = wd_gh_command(normalized)
+        let has_gh_api = wd_has_word_seq(normalized, "gh api".split(" "))
+        if is_gh && has_gh_api && wd_has_dispatch_endpoint(normalized) {
+            // Keep compatibility fallbacks when the dispatcher already requests details.
+            after_dispatch = if wd_requests_details(normalized) {
+                .None
+            } else {
+                .Some(.Api)
+            }
+        } else if is_gh && wd_has_word_seq(normalized, "gh workflow run".split(" ")) {
+            // A captured URL may be followed by an intentional compatibility fallback.
+            after_dispatch = if wd_starts_seq(normalized, "gh workflow run".split(" ")) {
+                .Some(.Cli)
+            } else {
+                .None
+            }
+        }
+
+        if loops.len() == 0 {
+            continue
+        }
+        let last = loops.try_pop() ?? WdDiscoveryLoop {
+            after_dispatch: .None,
+            sleeps: false,
+            lists_run_ids: false,
+        }
+        if wd_starts_prefix(normalized, "sleep") {
+            last.sleeps = true
+        }
+        if is_gh
+            && wd_run_id(normalized)
+            && (wd_has_word_seq(normalized, "gh run list".split(" "))
+                || (has_gh_api && wd_run_list_endpoint(normalized)))
+        {
+            last.lists_run_ids = true
+        }
+        loops.push(last)
+    }
+    .None
+}
+
+fn wd_starts_prefix(text: str, word: str) -> bool {
+    text == word || (text.starts_with(word) && text.len() > word.len() && wd_is_space(text.byte(word.len())))
+}
+
+fn wd_is_legacy_lasith_version(uses: str) -> bool {
+    let lowered = ascii_lower(uses)
+    let prefix = "lasith-kg/dispatch-workflow@v2"
+    if !lowered.starts_with(prefix) {
+        return false
+    }
+    let rest = lowered[prefix.len()..]
+    if rest.is_empty() {
+        return true
+    }
+    if !rest.starts_with(".") {
+        return false
+    }
+    let groups: u64 = 0
+    let digits: u64 = 0
+    let all_digits = true
+    let i: u64 = 1
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == 46 {
+            if digits == 0 {
+                all_digits = false
+            }
+            groups += 1
+            digits = 0
+        } else if b >= 48 && b <= 57 {
+            digits += 1
+        } else {
+            all_digits = false
+        }
+        i += 1
+    }
+    if digits == 0 {
+        all_digits = false
+    }
+    groups += 1
+    all_digits && groups <= 2
+}
+
+fn wd_uses_legacy_lasith_discovery(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let uses = step.uses ?? ""
+    if !wd_is_legacy_lasith_version(uses) {
+        return false
+    }
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            let dispatch_method = ""
+            let discover = false
+            for pair in pairs {
+                if pair.key == "dispatch-method" {
+                    match pair.value {
+                        .Str(s) => dispatch_method = s.clone(),
+                        _ => {}
+                    }
+                }
+                if pair.key == "discover" {
+                    match pair.value {
+                        .Bool(b) => discover = b,
+                        .Str(s) => discover = s == "true",
+                        _ => {}
+                    }
+                }
+            }
+            dispatch_method == "workflow_dispatch" && discover
+        }
+        _ => false
+    }
+}
+
+pub fn check_prefer_workflow_dispatch_run_details(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        for step in job.steps {
+            if wd_uses_legacy_lasith_discovery(workflow, step) {
+                let uses = step.uses ?? ""
+                let node: Option<yaml.NodeId> = match step.uses_node {
+                    .Some(n) => .Some(n),
+                    .None => .Some(step.node)
+                }
+                let details = LegacyWorkflowDiagnosticDetails.new(
+                    "$uses discovers a workflow_dispatch run ID using legacy polling in job \"${job.id}\".",
+                    "lasith-kg/dispatch-workflow v3 reads workflow_dispatch run details directly from the API response instead of injecting a distinct ID and polling run listings. This removes discovery delays and API requests.",
+                    "Upgrade lasith-kg/dispatch-workflow to v3, preserving discover: true and downstream run-id/run-url consumers. Verify Node 24 action support on self-hosted runners and run-details support on the target GitHub host. Upgrade the parent first, then review whether the child's distinct_id input and run-name workaround are still needed by other callers.",
+                    "Compare dispatch-to-run-ID latency and discovery API requests before and after the action upgrade; retain completion waiting.",
+                    "Review ${workflow.relative_path} job \"${job.id}\" and upgrade only its workflow_dispatch discovery action from lasith v2 to v3 after compatibility checks. Preserve inputs, ref, token, step ID, discover setting, and output consumers; keep repository_dispatch discovery unchanged.",
+                    45,
+                )
+                findings.push(build_diagnostic(
+                    workflow,
+                    prefer_workflow_dispatch_run_details_meta(),
+                    node,
+                    .Legacy(details),
+                ))
+                continue
+            }
+
+            let dispatch_kind: Option<WdDispatchKind> = .None
+            if step.run is .Some(run) {
+                dispatch_kind = wd_polls_for_dispatched_run(run)
+            }
+            let .Some(kind) = dispatch_kind else { continue }
+            let node: Option<yaml.NodeId> = match step.run_node {
+                .Some(n) => .Some(n),
+                .None => .Some(step.node)
+            }
+            let suggestion = if kind == .Cli {
+                "Use gh 2.87.0 or later and capture the URL returned by gh workflow run in non-interactive execution, then derive the run ID from that URL instead of searching run listings. Alternatively use gh api .../dispatches -F return_run_details=true --jq '.workflow_run_id'. Verify host compatibility and preserve completion waiting."
+            } else {
+                "Request return_run_details with the dispatch and read workflow_run_id from its response, for example gh api .../dispatches -F return_run_details=true --jq '.workflow_run_id'. Verify the target GitHub host supports run details; preserve polling that waits for the known run to complete."
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" polls run listings with sleep after a workflow dispatch to discover a run ID.",
+                "The workflow dispatch API can return the created run ID directly. Sleeping and searching run listings to identify it adds avoidable discovery latency and API requests, and can select an unrelated concurrent run.",
+                suggestion,
+                "Compare time and API request count from dispatch to obtaining the run ID. Completion waiting and downstream execution time are separate costs.",
+                "Review ${workflow.relative_path} job \"${job.id}\" and replace only the run-ID discovery loop with the workflow dispatch response. Preserve the dispatched ref, inputs, authentication, failure handling, and completion wait. Check GitHub Enterprise Server compatibility before removing a fallback.",
+                45,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                prefer_workflow_dispatch_run_details_meta(),
+                node,
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}

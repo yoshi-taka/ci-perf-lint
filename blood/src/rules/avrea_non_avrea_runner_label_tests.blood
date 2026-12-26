@@ -1,0 +1,54 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of avrea-non-avrea-runner-label in the TS suite.
+
+fn anr_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("/repo/.avrea/workflows/ci.yml", "/repo", yaml)?
+}
+
+fn anr_single(runs_on: str) -> WorkflowDocument fails { WorkflowParseError } {
+    anr_workflow("on: push\njobs:\n  build:\n    runs-on: $runs_on\n    steps: []\n")?
+}
+
+test "avrea-runner-label flags non-Avrea labels" {
+    let w = anr_single("ubuntu-latest")?
+    let findings = check_avrea_non_avrea_runner_label(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avrea-non-avrea-runner-label"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 88
+    assert findings[0].message.contains("`ubuntu-latest`")
+}
+
+test "avrea-runner-label accepts Avrea labels and unresolved expressions" {
+    assert check_avrea_non_avrea_runner_label(anr_single("avrea-linux-x64")?).len() == 0
+    assert check_avrea_non_avrea_runner_label(anr_single("$${{ inputs.runner }}")?).len() == 0
+}
+
+test "avrea-runner-label flags mixed matrix variants" {
+    let w = anr_workflow(
+        "on: push\njobs:\n  build:\n    strategy:\n      matrix:\n        os: [avrea-linux-x64, ubuntu-latest]\n    runs-on: $${{ matrix.os }}\n    steps: []\n",
+    )?
+    let findings = check_avrea_non_avrea_runner_label(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("`ubuntu-latest`")
+}
+
+test "avrea-runner-label flags runner-group objects" {
+    let w = anr_workflow(
+        "on: push\njobs:\n  build:\n    runs-on:\n      group: my-group\n      labels: [avrea-linux-x64]\n    steps: []\n",
+    )?
+    let findings = check_avrea_non_avrea_runner_label(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("runner-group")
+}
+
+test "avrea-runner-label only applies to Avrea CI workflows" {
+    let w = parse_workflow(
+        "/repo/.github/workflows/ci.yml",
+        "/repo",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    assert check_avrea_non_avrea_runner_label(w).len() == 0
+}

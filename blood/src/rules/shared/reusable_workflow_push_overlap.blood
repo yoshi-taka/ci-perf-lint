@@ -1,0 +1,222 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/reusable-workflow-push-overlap.ts.
+
+pub struct ReusablePushBranches {
+    pub unrestricted: bool
+    pub branches: Vec<str>
+}
+
+fn rwpo_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rwpo_first_literal_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rwpo_literal_byte(b: u8) -> bool {
+    rwpo_first_literal_byte(b) || b == 46 || b == 47 || b == 45
+}
+
+fn rwpo_is_literal_branch(value: str) -> bool {
+    if value.is_empty() || value != value.trim() {
+        return false
+    }
+    if !rwpo_first_literal_byte(value.byte(0)) {
+        return false
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        if !rwpo_literal_byte(value.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    if value.contains("..") || value.contains("@{") {
+        return false
+    }
+    let start: u64 = 0
+    let index: u64 = 0
+    while index <= value.len() {
+        let at_end = index == value.len()
+        let slash = !at_end && value.byte(index) == 47
+        if at_end || slash {
+            let segment = value[start..index]
+            if segment.is_empty()
+                || segment.starts_with(".")
+                || segment.starts_with("-")
+                || segment.ends_with(".lock")
+                || segment.ends_with(".")
+            {
+                return false
+            }
+            start = index + 1
+        }
+        index += 1
+    }
+    true
+}
+
+fn rwpo_unrestricted() -> ReusablePushBranches {
+    ReusablePushBranches { unrestricted: true, branches: Vec.new() }
+}
+
+fn rwpo_classify_push_branches(workflow: WorkflowDocument) -> Option<ReusablePushBranches> {
+    match workflow.on() {
+        .Some(.Str(s)) => {
+            if s.trim() == "push" {
+                .Some(rwpo_unrestricted())
+            } else {
+                .None
+            }
+        }
+        .Some(.Seq(items)) => {
+            let all_strings = true
+            let has_push = false
+            for item in items {
+                match item {
+                    .Str(s) => {
+                        if s == "push" {
+                            has_push = true
+                        }
+                    }
+                    _ => all_strings = false
+                }
+            }
+            if all_strings && has_push {
+                .Some(rwpo_unrestricted())
+            } else {
+                .None
+            }
+        }
+        .Some(.Map(pairs)) => {
+            let found = false
+            let config: Option<YamlValue> = .None
+            for pair in pairs {
+                if pair.key == "push" {
+                    found = true
+                    config = .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            if !found {
+                return .None
+            }
+            let .Some(value) = config else { return .None }
+            match value {
+                .Null => .Some(rwpo_unrestricted()),
+                .Map(config_pairs) => {
+                    if config_pairs.len() == 0 {
+                        return .Some(rwpo_unrestricted())
+                    }
+                    let only_branches = true
+                    for pair in config_pairs {
+                        if pair.key != "branches" {
+                            only_branches = false
+                        }
+                    }
+                    if !only_branches {
+                        return .None
+                    }
+                    let branches_value: Option<YamlValue> = .None
+                    for pair in config_pairs {
+                        if pair.key == "branches" {
+                            branches_value = .Some(YamlValue.dupe(pair.value))
+                        }
+                    }
+                    let .Some(branches_raw) = branches_value else { return .None }
+                    match branches_raw {
+                        .Seq(items) => {
+                            if items.len() == 0 {
+                                return .None
+                            }
+                            let branches: Vec<str> = Vec.new()
+                            for item in items {
+                                match item {
+                                    .Str(s) => {
+                                        if !rwpo_is_literal_branch(s) {
+                                            return .None
+                                        }
+                                        if !branches.contains(s.clone()) {
+                                            branches.push(s.clone())
+                                        }
+                                    }
+                                    _ => return .None
+                                }
+                            }
+                            .Some(ReusablePushBranches { unrestricted: false, branches })
+                        }
+                        _ => .None
+                    }
+                }
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+fn rwpo_compare_str(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        let ab = a.byte(i)
+        let bb = b.byte(i)
+        if ab < bb {
+            return .Less
+        }
+        if ab > bb {
+            return .Greater
+        }
+        i += 1
+    }
+    if a.len() < b.len() {
+        return .Less
+    }
+    if a.len() > b.len() {
+        return .Greater
+    }
+    .Equal
+}
+
+fn rwpo_minimum_branch(branches: Vec<str>) -> Option<str> {
+    if branches.len() == 0 {
+        return .None
+    }
+    let best = branches[0].clone()
+    let i: u64 = 1
+    while i < branches.len() {
+        let candidate = branches[i]
+        if rwpo_compare_str(candidate, best) == .Less {
+            best = candidate.clone()
+        }
+        i += 1
+    }
+    .Some(best)
+}
+
+/// Guaranteed syntactic push-branch overlap between caller and callee. Returns
+/// the lexicographically minimum concrete witness branch, or `*` when both
+/// sides are unrestricted.
+pub fn find_reusable_workflow_push_overlap(
+    caller: WorkflowDocument,
+    callee: WorkflowDocument,
+) -> Option<str> {
+    let .Some(caller_branches) = rwpo_classify_push_branches(caller) else { return .None }
+    let .Some(callee_branches) = rwpo_classify_push_branches(callee) else { return .None }
+    if caller_branches.unrestricted {
+        if callee_branches.unrestricted {
+            return .Some("*".clone())
+        }
+        return rwpo_minimum_branch(callee_branches.branches)
+    }
+    if callee_branches.unrestricted {
+        return rwpo_minimum_branch(caller_branches.branches)
+    }
+    let intersection: Vec<str> = Vec.new()
+    for branch in caller_branches.branches {
+        if callee_branches.branches.contains(branch.clone()) {
+            intersection.push(branch.clone())
+        }
+    }
+    rwpo_minimum_branch(intersection)
+}

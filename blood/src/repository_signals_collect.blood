@@ -1,0 +1,2235 @@
+namespace actions_performance_lint
+
+// Lean synchronous repository signals collector. Covers the signals consumed
+// by the ported workflow rules; source-audit-specific collectors remain in TS.
+
+fn rsc_pkg_sections() -> Vec<str> {
+    "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|")
+}
+
+fn rsc_dep_spec_in(pkg: YamlValue, name: str) -> Option<str> {
+    for section in rsc_pkg_sections() {
+        match pkg.get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    if pair.key == name {
+                        match pair.value {
+                            .Str(s) => return .Some(s.clone()),
+                            _ => return .None
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+fn rsc_dep_has(pkg: YamlValue, name: str) -> bool {
+    rsc_dep_spec_in(pkg, name).is_some()
+}
+
+fn rsc_read_root(scan: RepositoryScanContext, name: str) -> Option<str> needs { std.sys.Fs } {
+    let path = scan.resolve(name)
+    if !scan.path_exists(path.clone()) {
+        return .None
+    }
+    scan.read_text_file_or_warn(path)
+}
+
+fn rsc_any_root_file(scan: RepositoryScanContext, names: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for name in names {
+        if scan.path_exists(scan.resolve(name)) {
+            return .Some(name.clone())
+        }
+    }
+    .None
+}
+
+fn rsc_parse_spec(spec: str) -> (Option<u64>, Option<u64>) {
+    let text = spec.trim()
+    let mut_index: u64 = 0
+    while mut_index < text.len() {
+        let b = text.byte(mut_index)
+        if b >= 48 && b <= 57 {
+            break
+        }
+        mut_index += 1
+    }
+    if mut_index >= text.len() {
+        return (.None, .None)
+    }
+    let major_start = mut_index
+    while mut_index < text.len() {
+        let b = text.byte(mut_index)
+        if b < 48 || b > 57 {
+            break
+        }
+        mut_index += 1
+    }
+    let major_str = text[major_start..mut_index].clone()
+    let major = std.num.parse_u64(major_str) catch { _ => return (.None, .None) }
+    if mut_index >= text.len() || text.byte(mut_index) != 46 {
+        return (.Some(major), .None)
+    }
+    mut_index += 1
+    let minor_start = mut_index
+    while mut_index < text.len() {
+        let b = text.byte(mut_index)
+        if b < 48 || b > 57 {
+            break
+        }
+        mut_index += 1
+    }
+    if minor_start == mut_index {
+        return (.Some(major), .None)
+    }
+    let minor_str = text[minor_start..mut_index].clone()
+    let minor = std.num.parse_u64(minor_str) catch { _ => return (.Some(major), .None) }
+    (.Some(major), .Some(minor))
+}
+
+fn rsc_contains_ci(text: str, needle: str) -> bool {
+    contains_ci(text, needle)
+}
+
+fn rsc_detect_package_manager(scan: RepositoryScanContext, pkg: YamlValue) -> Option<str> needs { std.sys.Fs } {
+    match pkg.get("packageManager") {
+        .Some(.Str(s)) => {
+            let lower = ascii_lower(s)
+            if lower.starts_with("pnpm") {
+                return .Some("pnpm".clone())
+            }
+            if lower.starts_with("yarn") {
+                return .Some("yarn".clone())
+            }
+            if lower.starts_with("bun") {
+                return .Some("bun".clone())
+            }
+            if lower.starts_with("npm") {
+                return .Some("npm".clone())
+            }
+        }
+        _ => {}
+    }
+    if scan.path_exists(scan.resolve("pnpm-lock.yaml")) {
+        return .Some("pnpm".clone())
+    }
+    if scan.path_exists(scan.resolve("bun.lockb")) || scan.path_exists(scan.resolve("bun.lock")) {
+        return .Some("bun".clone())
+    }
+    if scan.path_exists(scan.resolve("yarn.lock")) {
+        return .Some("yarn".clone())
+    }
+    if scan.path_exists(scan.resolve("package-lock.json")) {
+        return .Some("npm".clone())
+    }
+    .None
+}
+
+fn rsc_collect_lifecycle_hooks(pkg: YamlValue) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let names: Vec<str> = Vec.new()
+    match pkg.get("scripts") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if !names.contains(pair.key.clone()) {
+                    names.push(pair.key.clone())
+                }
+            }
+            for pair in pairs {
+                let key = pair.key
+                if key.starts_with("pre") && key.len() > 3 {
+                    let base = key[3..].clone()
+                    if names.contains(base) && !out.contains(key.clone()) {
+                        out.push(key.clone())
+                    }
+                }
+                if key.starts_with("post") && key.len() > 4 {
+                    let base = key[4..].clone()
+                    if names.contains(base) && !out.contains(key.clone()) {
+                        out.push(key.clone())
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out.sort()
+    out
+}
+
+fn rsc_collect_script_env_refs(pkg: YamlValue) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match pkg.get("scripts") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                match pair.value {
+                    .Str(cmd) => {
+                        if cmd.contains("npm_") || cmd.contains("NPM_CONFIG_")
+                            || cmd.contains("NODE_AUTH_TOKEN")
+                        {
+                            out.push(pair.key.clone())
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out.sort()
+    out
+}
+
+fn rsc_collect_package_scripts(pkg: YamlValue) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    match pkg.get("scripts") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                match pair.value {
+                    .Str(s) => {
+                        let _ = out.insert(pair.key.clone(), s.clone())
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn rsc_lock_registry_range(spec: str) -> bool {
+    if spec.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < spec.len() {
+        let b = spec.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 95 || b == 46 || b == 42 || b == 43 || b == 126 || b == 94
+            || b == 60 || b == 62 || b == 61 || b == 124 || b == 32 || b == 9
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn rsc_lock_registry_spec(spec: str, name: str) -> bool {
+    let trimmed = spec.trim().clone()
+    let prefix = "npm:$name@"
+    if trimmed.starts_with(prefix.clone()) {
+        return rsc_lock_registry_range(trimmed[prefix.len()..].clone())
+    }
+    if trimmed.starts_with("catalog:") {
+        return true
+    }
+    rsc_lock_registry_range(trimmed)
+}
+
+fn rsc_exact_version(value: str) -> Option<str> {
+    let v = value.trim().clone()
+    let parts = v.split(".")
+    if parts.len() < 3 {
+        return .None
+    }
+    if !all_digits(parts[0]) || !all_digits(parts[1]) {
+        return .None
+    }
+    let patch_plus = parts[2].clone()
+    let patch = if patch_plus.contains("+") {
+        let i = patch_plus.find("+") ?? patch_plus.len()
+        patch_plus[..i].clone()
+    } else {
+        patch_plus.clone()
+    }
+    if !all_digits(patch) {
+        return .None
+    }
+    // Allow optional build metadata after +.
+    .Some(v)
+}
+
+fn rsc_package_lock_version(scan: RepositoryScanContext, name: str) -> Option<str> {
+    let text = scan.cached_text("package-lock.json".clone()) ?? return .None
+    let root = parse_package_json_object_text(text) ?? return .None
+    match root.get("packages") {
+        .Some(.Map(pairs)) => {
+            let direct = "node_modules/$name"
+            for pair in pairs {
+                if pair.key == direct {
+                    match pair.value.get("version") {
+                        .Some(.Str(s)) => return rsc_exact_version(s.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            let suffix = "/node_modules/$name"
+            for pair in pairs {
+                if pair.key.ends_with(suffix.clone()) {
+                    match pair.value.get("version") {
+                        .Some(.Str(s)) => return rsc_exact_version(s.clone()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    match root.get("dependencies") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == name {
+                    match pair.value.get("version") {
+                        .Some(.Str(s)) => return rsc_exact_version(s.clone()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+fn rsc_pnpm_project_text(text: str) -> str {
+    // Keep the last YAML document (skip boot document).
+    let docs: Vec<str> = Vec.new()
+    let mut_start: u64 = 0
+    let i: u64 = 0
+    while i + 3 < text.len() {
+        if i == 0 || text.byte(i - 1) == 10 {
+            if text.byte(i) == 45 && text.byte(i + 1) == 45 && text.byte(i + 2) == 45 && (i + 3 >= text.len() || text.byte(i + 3) == 10 || text.byte(i + 3) == 13 || text.byte(i + 3) == 32 || text.byte(i + 3) == 9) {
+                docs.push(text[mut_start..i].clone())
+                mut_start = i + 3
+                while mut_start < text.len() && (text.byte(mut_start) == 10 || text.byte(mut_start) == 13 || text.byte(mut_start) == 32 || text.byte(mut_start) == 9) {
+                    mut_start += 1
+                }
+                i = mut_start
+                continue
+            }
+        }
+        i += 1
+    }
+    docs.push(text[mut_start..].clone())
+    let source = docs[docs.len() - 1].clone()
+    let out = ""
+    let quote: u8 = 0
+    let j: u64 = 0
+    while j < source.len() {
+        let c = source.byte(j)
+        if quote == 39 {
+            out.push(source[j..j + 1].clone())
+            if c == 39 {
+                if j + 1 < source.len() && source.byte(j + 1) == 39 {
+                    j += 1
+                    out.push("'".clone())
+                } else {
+                    quote = 0
+                }
+            }
+        } else if quote == 34 {
+            out.push(source[j..j + 1].clone())
+            if c == 92 && j + 1 < source.len() {
+                j += 1
+                out.push(source[j..j + 1].clone())
+            } else if c == 34 {
+                quote = 0
+            }
+        } else if c == 39 || c == 34 {
+            quote = c
+            out.push(source[j..j + 1].clone())
+        } else if c == 9 {
+            out.push("  ")
+        } else {
+            out.push(source[j..j + 1].clone())
+        }
+        j += 1
+    }
+    out
+}
+
+fn rsc_pnpm_version_value(value: YamlValue) -> Option<str> {
+    let raw = match value {
+        .Str(s) => s.clone(),
+        .Map(_) => match value.get("version") {
+            .Some(.Str(s)) => s.clone(),
+            _ => return .None
+        },
+        _ => return .None
+    }
+    let trimmed = raw.trim().clone()
+    let parts = trimmed.split(".")
+    if parts.len() < 3 {
+        return .None
+    }
+    let patch_full = parts[2].clone()
+    let mut_patch = patch_full.clone()
+    let suffix = ""
+    // Stop patch at '(' or '+'? '+' is allowed build metadata; '(' starts peer suffix.
+    let mut_i: u64 = 0
+    while mut_i < patch_full.len() {
+        let b = patch_full.byte(mut_i)
+        if b == 40 {
+            mut_patch = patch_full[..mut_i].clone()
+            let rest = patch_full[mut_i..].clone()
+            // Validate balanced parentheses without whitespace.
+            let depth: i64 = 0
+            let k: u64 = 0
+            let mut_k = k
+            while mut_k < rest.len() {
+                let c = rest.byte(mut_k)
+                if c == 40 {
+                    depth += 1
+                } else if c == 41 {
+                    if depth <= 0 || (mut_k > 0 && rest.byte(mut_k - 1) == 40) {
+                        return .None
+                    }
+                    depth -= 1
+                } else if c == 32 || c == 9 || c == 10 || c == 13 {
+                    return .None
+                }
+                mut_k += 1
+            }
+            if depth != 0 {
+                return .None
+            }
+            let _ = suffix
+            break
+        }
+        mut_i += 1
+    }
+    let patch_base = if mut_patch.contains("+") {
+        let plus = mut_patch.find("+") ?? mut_patch.len()
+        mut_patch[..plus].clone()
+    } else {
+        mut_patch.clone()
+    }
+    if !all_digits(parts[0]) || !all_digits(parts[1]) || !all_digits(patch_base) {
+        return .None
+    }
+    let out = "${parts[0]}.${parts[1]}.$mut_patch"
+    .Some(out)
+}
+
+fn rsc_pnpm_find_importer(root: YamlValue, name: str) -> Option<YamlValue> {
+    let projects: Option<YamlValue> = match root.get("projects") {
+        .Some(v) => .Some(v),
+        .None => root.get("importers")
+    }
+    let importer = match projects {
+        .Some(projs) => match projs.get(".") {
+            .Some(v) => v,
+            .None => projs
+        },
+        .None => root
+    }
+    for section in rsc_pkg_sections() {
+        match importer.get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    if pair.key == name {
+                        return .Some(YamlValue.dupe(pair.value))
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+fn rsc_pnpm_lock_version(scan: RepositoryScanContext, name: str) -> Option<str> {
+    let text = scan.cached_text("pnpm-lock.yaml".clone()) ?? return .None
+    let normalized = rsc_pnpm_project_text(text)
+    let doc = YamlDoc.parse(normalized) catch { _ => return .None }
+    let root_id = doc.root() ?? return .None
+    let root = doc.value(root_id)
+    let entry = rsc_pnpm_find_importer(root, name) ?? return .None
+    rsc_pnpm_version_value(entry)
+}
+
+fn rsc_yarn_header_selectors(header: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let rest = header.trim().clone()
+    let i: u64 = 0
+    let mut_start: u64 = 0
+    let quote: u8 = 0
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if quote != 0 {
+            if b == quote {
+                quote = 0
+            } else if b == 92 && i + 1 < rest.len() {
+                i += 1
+            }
+        } else if b == 34 {
+            quote = 34
+        } else if b == 44 {
+            let token = rest[mut_start..i].trim().clone()
+            if token.len() > 0 {
+                let unquoted = if token.starts_with("\"") && token.ends_with("\"") && token.len() >= 2 {
+                    token[1..token.len() - 1].clone()
+                } else {
+                    token
+                }
+                out.push(unquoted)
+            }
+            mut_start = i + 1
+        }
+        i += 1
+    }
+    if mut_start < rest.len() {
+        let token = rest[mut_start..].trim().clone()
+        if token.len() > 0 {
+            let unquoted = if token.starts_with("\"") && token.ends_with("\"") && token.len() >= 2 {
+                token[1..token.len() - 1].clone()
+            } else {
+                token
+            }
+            out.push(unquoted)
+        }
+    }
+    out
+}
+
+fn rsc_yarn_flush_versions(
+    out_in: Vec<(str, Option<str>)>,
+    selectors: Vec<str>,
+    version: Option<str>,
+    count: u64,
+) -> Vec<(str, Option<str>)> {
+    let out = out_in.clone()
+    let i: u64 = 0
+    while i < selectors.len() {
+        let sel = selectors[i].clone()
+        let mut_existing = false
+        let j: u64 = 0
+        let mut_j = j
+        while mut_j < out.len() {
+            if out[mut_j].0 == sel {
+                mut_existing = true
+            }
+            mut_j += 1
+        }
+        if !mut_existing {
+            let v: Option<str> = if count == 1 { version.clone() } else { .None }
+            out.push((sel, v))
+        }
+        i += 1
+    }
+    out
+}
+
+fn rsc_yarn_classic_versions(text: str) -> Vec<(str, Option<str>)> {
+    let out: Vec<(str, Option<str>)> = Vec.new()
+    let selectors: Vec<str> = Vec.new()
+    let version: Option<str> = .None
+    let count: u64 = 0
+    for raw in text.split("\n") {
+        let mut_line = raw.clone()
+        if mut_line.len() > 0 && mut_line.byte(mut_line.len() - 1) == 13 {
+            mut_line = mut_line[..mut_line.len() - 1].clone()
+        }
+        let line = mut_line
+        if line.trim().len() == 0 || line.trim().starts_with("#") {
+            continue
+        }
+        let first = line.byte(0)
+        if first != 32 && first != 9 {
+            out = rsc_yarn_flush_versions(out.clone(), selectors.clone(), version.clone(), count)
+            let new_sel: Vec<str> = Vec.new()
+            selectors = new_sel
+            version = .None
+            count = 0
+            if line.ends_with(":") {
+                let header = line[..line.len() - 1].clone()
+                for sel in rsc_yarn_header_selectors(header) {
+                    selectors.push(sel.clone())
+                }
+            }
+            continue
+        }
+        let trimmed = line.trim().clone()
+        if trimmed.starts_with("version ") || trimmed.starts_with("version:") {
+            let raw_val = if trimmed.starts_with("version:") {
+                trimmed[8..].trim().clone()
+            } else {
+                trimmed[8..].trim().clone()
+            }
+            let value = if raw_val.starts_with("\"") && raw_val.ends_with("\"") && raw_val.len() >= 2 {
+                raw_val[1..raw_val.len() - 1].clone()
+            } else {
+                raw_val
+            }
+            count += 1
+            version = rsc_exact_version(value)
+        }
+    }
+    rsc_yarn_flush_versions(out, selectors, version, count)
+}
+
+fn rsc_yarn_lock_version(scan: RepositoryScanContext, name: str, spec: str) -> Option<str> {
+    let text = scan.cached_text("yarn.lock".clone()) ?? return .None
+    let trimmed = spec.trim().clone()
+    let selector_classic = "$name@$trimmed"
+    let selector_berry = "$name@npm:$trimmed"
+    let classic = ascii_lower(text.clone()).contains("# yarn lockfile v1")
+    if classic {
+        let versions = rsc_yarn_classic_versions(text)
+        for item in versions {
+            if item.0 == selector_classic {
+                return item.1.clone()
+            }
+        }
+        return .None
+    }
+    let doc = YamlDoc.parse(text) catch { _ => return .None }
+    let root_id = doc.root() ?? return .None
+    let root = doc.value(root_id)
+    match root {
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == "__metadata" {
+                    continue
+                }
+                let key_selectors = pair.key.split(",")
+                let matched = false
+                for raw_sel in key_selectors {
+                    let sel = raw_sel.trim().clone()
+                    let unquoted = if sel.starts_with("\"") && sel.ends_with("\"") {
+                        sel[1..sel.len() - 1].clone()
+                    } else {
+                        sel
+                    }
+                    if unquoted == selector_berry || unquoted == selector_classic {
+                        matched = true
+                    }
+                }
+                let _ = matched
+                if matched {
+                    match pair.value {
+                        .Map(_) => match pair.value.get("version") {
+                            .Some(.Str(v)) => return rsc_exact_version(v.clone()),
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+fn rsc_strip_json_comments(text: str) -> str {
+    let out = ""
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if quote != 0 {
+            out.push(text[i..i + 1].clone())
+            if c == 92 && i + 1 < text.len() {
+                i += 1
+                out.push(text[i..i + 1].clone())
+            } else if c == quote {
+                quote = 0
+            }
+            i += 1
+            continue
+        }
+        if c == 34 {
+            quote = c
+            out.push(text[i..i + 1].clone())
+            i += 1
+            continue
+        }
+        if c == 47 && i + 1 < text.len() && text.byte(i + 1) == 47 {
+            while i < text.len() && text.byte(i) != 10 && text.byte(i) != 13 {
+                i += 1
+            }
+            out.push(" ".clone())
+            continue
+        }
+        if c == 47 && i + 1 < text.len() && text.byte(i + 1) == 42 {
+            let end = text.find("*/") ?? text.len()
+            let stop = if end >= text.len() { text.len() } else { end + 2 }
+            i = stop
+            out.push(" ".clone())
+            continue
+        }
+        out.push(text[i..i + 1].clone())
+        i += 1
+    }
+    // Remove trailing commas before } or ] outside strings.
+    let cleaned = ""
+    let q2: u8 = 0
+    let j: u64 = 0
+    while j < out.len() {
+        let c = out.byte(j)
+        if q2 != 0 {
+            cleaned.push(out[j..j + 1].clone())
+            if c == 92 && j + 1 < out.len() {
+                j += 1
+                cleaned.push(out[j..j + 1].clone())
+            } else if c == q2 {
+                q2 = 0
+            }
+            j += 1
+            continue
+        }
+        if c == 34 {
+            q2 = c
+            cleaned.push(out[j..j + 1].clone())
+            j += 1
+            continue
+        }
+        if c == 44 {
+            let mut_k = j + 1
+            while mut_k < out.len() {
+                let b = out.byte(mut_k)
+                if b == 32 || b == 9 || b == 10 || b == 13 {
+                    mut_k += 1
+                } else {
+                    break
+                }
+            }
+            if mut_k < out.len() && (out.byte(mut_k) == 125 || out.byte(mut_k) == 93) {
+                j += 1
+                continue
+            }
+        }
+        cleaned.push(out[j..j + 1].clone())
+        j += 1
+    }
+    cleaned
+}
+
+fn rsc_bun_lock_version(scan: RepositoryScanContext, name: str, spec: str) -> Option<str> {
+    let text = scan.cached_text("bun.lock".clone()) ?? return .None
+    let cleaned = rsc_strip_json_comments(text)
+    let root = parse_package_json_object_text(cleaned) ?? return .None
+    let workspaces = root.get("workspaces") ?? .Null
+    let root_ws = match workspaces.get("") {
+        .Some(v) => v,
+        .None => workspaces
+    }
+    match root_ws.get("dependencies") {
+        .Some(.Map(pairs)) => {
+            let mut_found = false
+            for pair in pairs {
+                if pair.key == name {
+                    mut_found = rsc_lock_registry_spec(spec.clone(), name.clone())
+                }
+            }
+            if !mut_found {
+                return .None
+            }
+        }
+        _ => {}
+    }
+    let packages = root.get("packages") ?? .Null
+    match packages.get(name) {
+        .Some(.Seq(items)) => {
+            if items.len() == 0 {
+                return .None
+            }
+            match items[0] {
+                .Str(first) => {
+                    let prefix = "$name@"
+                    if first.starts_with(prefix.clone()) {
+                        let v = first[prefix.len()..].clone()
+                        return rsc_exact_version(v)
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+fn rsc_locked_version(scan: RepositoryScanContext, name: str, spec: str) -> Option<str> {
+    let packaged = rsc_package_lock_version(scan.clone(), name.clone())
+    if packaged.is_some() {
+        return packaged
+    }
+    let pnpm = rsc_pnpm_lock_version(scan.clone(), name.clone())
+    if pnpm.is_some() {
+        return pnpm
+    }
+    let yarn = rsc_yarn_lock_version(scan.clone(), name.clone(), spec.clone())
+    if yarn.is_some() {
+        return yarn
+    }
+    rsc_bun_lock_version(scan, name, spec)
+}
+
+pub fn effective_dependency_version_spec(
+    scan: RepositoryScanContext,
+    pkg: YamlValue,
+    names: Vec<str>,
+) -> Option<str> {
+    let declared = rsc_version_spec_or_default(pkg, names.clone()) ?? return .None
+    let trimmed = declared.trim().clone()
+    if trimmed.starts_with("file:") || trimmed.starts_with("link:")
+        || trimmed.starts_with("workspace:") || trimmed.starts_with("http:")
+        || trimmed.starts_with("https:") || trimmed.starts_with("git")
+        || trimmed.starts_with("github:")
+    {
+        return .None
+    }
+    for name in names {
+        match rsc_locked_version(scan.clone(), name, trimmed.clone()) {
+            .Some(v) => return .Some(v),
+            .None => {}
+        }
+    }
+    .Some(trimmed)
+}
+
+fn rsc_locked_spec(scan: RepositoryScanContext, pkg: YamlValue, names: Vec<str>) -> Option<str> {
+    effective_dependency_version_spec(scan, pkg, names)
+}
+
+fn rsc_stacked_diffs(scan: RepositoryScanContext, pkg_text: str) -> StackedDiffSignals {
+    let out = StackedDiffSignals.new()
+    let lower = ascii_lower(pkg_text)
+    let graphite = scan.cached_has(".graphite".clone())
+    let mut_graphite = graphite
+    let mut_github = false
+    let mut_ghstack = false
+    if !mut_graphite && (lower.contains("@withgraphite") || lower.contains("graphite-cli")
+        || lower.contains("\"gt\""))
+    {
+        mut_graphite = true
+        out.evidence.push("package.json mentions Graphite tooling".clone())
+    }
+    if lower.contains("github/gh-stack") || wa_has_word(lower.clone(), "gh") && lower.contains("gh stack") {
+        mut_github = true
+        out.evidence.push("package.json mentions GitHub gh-stack tooling".clone())
+    }
+    if wa_has_word(lower.clone(), "ghstack") || lower.contains(".ghstackrc") {
+        mut_ghstack = true
+        out.evidence.push("package.json mentions ghstack tooling".clone())
+    }
+    if mut_graphite && out.evidence.len() == 0 {
+        out.evidence.push(".graphite directory is present".clone())
+    }
+    let templates = ".github/pull_request_template.md|.github/PULL_REQUEST_TEMPLATE.md|pull_request_template.md|PULL_REQUEST_TEMPLATE.md"
+        .split("|")
+    let mut_generic: u64 = 0
+    for t in templates {
+        if !scan.cached_has_text(t.clone()) {
+            continue
+        }
+        let ttext = ascii_lower(scan.cached_text(t.clone()) ?? "")
+        if !mut_github && (ttext.contains("github/gh-stack") || ttext.contains("gh stack")) {
+            mut_github = true
+            out.evidence.push("$t mentions GitHub gh-stack workflow".clone())
+        } else if !mut_ghstack && (wa_has_word(ttext.clone(), "ghstack")
+            || ttext.contains(".ghstackrc") || ttext.contains("/base") || ttext.contains("/head"))
+        {
+            mut_ghstack = true
+            out.evidence.push("$t mentions ghstack workflow".clone())
+        } else if mut_generic < 2 && (ttext.contains("stacked diff") || ttext.contains("stacked pr")
+            || ttext.contains("upstack") || ttext.contains("downstack")
+            || ttext.contains("graphite"))
+        {
+            mut_generic += 1
+            out.evidence.push("$t mentions stacked PR workflow".clone())
+        }
+    }
+    out.likely_used = mut_graphite || mut_github || mut_ghstack || mut_generic >= 2
+    out.provider = if mut_graphite {
+        .Some("graphite".clone())
+    } else if mut_github {
+        .Some("github".clone())
+    } else if mut_ghstack {
+        .Some("ghstack".clone())
+    } else {
+        .None
+    }
+    out
+}
+
+fn rsc_collect_eslint(
+    scan: RepositoryScanContext,
+    pkg: YamlValue,
+    pkg_text: str,
+) -> EslintSignals needs { std.sys.Fs } {
+    let s = EslintSignals {
+        has_config: false,
+        uses_eslint: false,
+        uses_oxlint: false,
+        oxlint_major: .None,
+        oxlint_minor: .None,
+        has_oxlint_type_aware_backend: false,
+        plugin_names: Vec.new(),
+        unsupported_plugin_names: Vec.new(),
+        uses_custom_extensions: false,
+        eslint_version_spec: .None,
+        eslint_major: .None,
+        eslint_minor: .None,
+        uses_no_barrel_files_plugin: false,
+        uses_barrel_files_plugin: false,
+    }
+    let config_files = "eslint.config.js|eslint.config.mjs|eslint.config.cjs|eslint.config.ts|eslint.config.mts|eslint.config.cts|.eslintrc|.eslintrc.json|.eslintrc.jsonc|.eslintrc.yaml|.eslintrc.yml|.eslintrc.js|.eslintrc.cjs|.eslintrc.mjs"
+        .split("|")
+    let config_file = rsc_any_root_file(scan, config_files.clone())
+    s.has_config = config_file.is_some()
+    let text_lower = ascii_lower(pkg_text.clone())
+    s.uses_eslint = rsc_dep_has(pkg.clone(), "eslint")
+        || text_lower.contains("eslint")
+        || s.has_config
+    s.uses_oxlint = rsc_dep_has(pkg.clone(), "oxlint")
+        || text_lower.contains("oxlint")
+    s.has_oxlint_type_aware_backend = rsc_dep_has(pkg.clone(), "oxlint-tsgolint")
+        || rsc_dep_has(pkg.clone(), "tsrs")
+    let eslint_spec = rsc_locked_spec(scan, pkg.clone(), "eslint".split("|"))
+    match eslint_spec {
+        .Some(spec) => {
+            s.eslint_version_spec = .Some(spec.clone())
+            let (major, minor) = rsc_parse_spec(spec)
+            s.eslint_major = major
+            s.eslint_minor = minor
+        }
+        .None => {}
+    }
+    match rsc_locked_spec(scan, pkg.clone(), "oxlint".split("|")) {
+        .Some(spec) => {
+            let (major, minor) = rsc_parse_spec(spec)
+            s.oxlint_major = major
+            s.oxlint_minor = minor
+        }
+        .None => {}
+    }
+    let known = "eslint|typescript|unicorn|react|react-perf|nextjs|import|jsdoc|jsx-a11y|node|promise|jest|vitest|vue"
+        .split("|")
+    for section in rsc_pkg_sections() {
+        match pkg.clone().get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    let dep = pair.key
+                    if dep.contains("eslint-plugin") || dep == "@typescript-eslint/eslint-plugin" {
+                        let normalized = if dep == "@typescript-eslint/eslint-plugin" {
+                            "typescript".clone()
+                        } else if dep.starts_with("eslint-plugin-") {
+                            dep[14..].clone()
+                        } else {
+                            dep.clone()
+                        }
+                        if !s.plugin_names.contains(normalized.clone()) {
+                            s.plugin_names.push(normalized.clone())
+                        }
+                        if !known.contains(normalized.clone()) {
+                            s.unsupported_plugin_names.push(normalized.clone())
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Existing config files mark custom extension use only when local plugins appear.
+    s.uses_no_barrel_files_plugin = rsc_dep_has(pkg.clone(), "eslint-plugin-no-barrel-files")
+        || rsc_dep_has(pkg.clone(), "eslint-plugin-barrel-files")
+    s.uses_barrel_files_plugin = rsc_dep_has(pkg.clone(), "eslint-plugin-barrel-files")
+    match config_file {
+        .Some(name) => {
+            match rsc_read_root(scan, name) {
+                .Some(content) => {
+                    let lower = ascii_lower(content)
+                    if lower.contains("eslint-plugin-") || lower.contains("require(") {
+                        // Conservative: only explicit local rule wiring counts.
+                        if lower.contains("local rules") || lower.contains("eslint-plugin-local") {
+                            s.uses_custom_extensions = true
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    s
+}
+
+fn rsc_collect_prettier(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: str) -> PrettierSignals needs { std.sys.Fs } {
+    let p = PrettierSignals {
+        uses_prettier_eslint: false,
+        uses_prettier: false,
+        uses_oxfmt: false,
+        uses_bun_fmt: false,
+        plugin_names: Vec.new(),
+    }
+    let config_files = ".prettierrc|.prettierrc.json|.prettierrc.json5|.prettierrc.yaml|.prettierrc.yml|.prettierrc.js|.prettierrc.cjs|.prettierrc.mjs|.prettierrc.toml|prettier.config.js|prettier.config.cjs|prettier.config.mjs|prettier.config.ts|prettier.config.cts|prettier.config.mts"
+        .split("|")
+    let text_lower = ascii_lower(pkg_text)
+    p.uses_prettier = rsc_dep_has(pkg.clone(), "prettier")
+        || text_lower.contains("prettier")
+        || rsc_any_root_file(scan, config_files).is_some()
+    p.uses_oxfmt = rsc_dep_has(pkg.clone(), "oxfmt") || text_lower.contains("oxfmt")
+    p.uses_bun_fmt = false
+    match pkg.clone().get("scripts") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                match pair.value {
+                    .Str(cmd) => {
+                        let lower = ascii_lower(cmd.clone())
+                        let mut_pos: u64 = 0
+                        while mut_pos < lower.len() {
+                            let rel = lower[mut_pos..].find("bun".clone()) ?? lower.len()
+                            if rel >= lower.len() {
+                                break
+                            }
+                            let idx = mut_pos + rel
+                            let before_ok = idx == 0 || {
+                                let b = lower.byte(idx - 1)
+                                !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+                            }
+                            let after = idx + 3
+                            if before_ok && after < lower.len() && (lower.byte(after) == 32 || lower.byte(after) == 9) {
+                                let mut_j = after
+                                while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9) {
+                                    mut_j += 1
+                                }
+                                if lower[mut_j..].starts_with("fmt") {
+                                    let end = mut_j + 3
+                                    let end_ok = end >= lower.len() || {
+                                        let b = lower.byte(end)
+                                        !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+                                    }
+                                    if end_ok {
+                                        p.uses_bun_fmt = true
+                                    }
+                                }
+                            }
+                            mut_pos = idx + 3
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    p.uses_prettier_eslint = rsc_dep_has(pkg.clone(), "prettier-eslint")
+        || text_lower.contains("prettier-eslint")
+    for section in rsc_pkg_sections() {
+        match pkg.clone().get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    let dep = pair.key
+                    if dep.contains("prettier-plugin-") {
+                        p.plugin_names.push(dep.clone())
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    p
+}
+
+fn rsc_collect_python(scan: RepositoryScanContext, pkg_text: str) -> PythonSignals needs { std.sys.Fs } {
+    let py = PythonSignals { uses_black: false, uses_ruff: false, uses_isort: false, uses_nox: false }
+    let mut_text = ascii_lower(pkg_text)
+    let signal_files = "pyproject.toml|requirements.txt|requirements-dev.txt|dev-requirements.txt|setup.cfg|tox.ini|.pre-commit-config.yaml|.pre-commit-config.yml"
+        .split("|")
+    for name in signal_files {
+        match rsc_read_root(scan.clone(), name) {
+            .Some(text) => {
+                mut_text.push(ascii_lower(text))
+            }
+            .None => {}
+        }
+    }
+    py.uses_black = rsc_text_has_word(mut_text.clone(), "black".clone())
+        || mut_text.contains("[tool.black]")
+    py.uses_ruff = rsc_text_has_word(mut_text.clone(), "ruff".clone())
+    py.uses_isort = rsc_text_has_word(mut_text.clone(), "isort".clone())
+    py.uses_nox = rsc_text_has_word(mut_text, "nox".clone())
+        || scan.cached_has("noxfile.py".clone())
+        || scan.cached_has_text("noxfile.py".clone())
+        || scan.path_exists(scan.resolve("noxfile.py"))
+    py
+}
+
+fn rsc_parse_u64_slice(text: str, start: u64, end: u64) -> Option<u64> {
+    if start >= end {
+        return .None
+    }
+    let value = std.num.parse_u64(text[start..end].clone()) catch { _ => return .None }
+    .Some(value)
+}
+
+fn rsc_parse_spec3(spec: str) -> (Option<u64>, Option<u64>, Option<u64>) {
+    let text = spec.trim()
+    let mut_index: u64 = 0
+    while mut_index < text.len() {
+        let b = text.byte(mut_index)
+        if b >= 48 && b <= 57 {
+            break
+        }
+        mut_index += 1
+    }
+    if mut_index >= text.len() {
+        return (.None, .None, .None)
+    }
+    let major_start = mut_index
+    while mut_index < text.len() && text.byte(mut_index) >= 48 && text.byte(mut_index) <= 57 {
+        mut_index += 1
+    }
+    let major = match rsc_parse_u64_slice(text.clone(), major_start, mut_index) {
+        .Some(v) => v,
+        .None => return (.None, .None, .None)
+    }
+    if mut_index >= text.len() || text.byte(mut_index) != 46 {
+        return (.Some(major), .None, .None)
+    }
+    mut_index += 1
+    let minor_start = mut_index
+    while mut_index < text.len() && text.byte(mut_index) >= 48 && text.byte(mut_index) <= 57 {
+        mut_index += 1
+    }
+    let minor_opt = rsc_parse_u64_slice(text.clone(), minor_start, mut_index)
+    let minor = match minor_opt {
+        .Some(v) => v,
+        .None => return (.Some(major), .None, .None)
+    }
+    if mut_index >= text.len() || text.byte(mut_index) != 46 {
+        return (.Some(major), .Some(minor), .None)
+    }
+    mut_index += 1
+    let patch_start = mut_index
+    while mut_index < text.len() && text.byte(mut_index) >= 48 && text.byte(mut_index) <= 57 {
+        mut_index += 1
+    }
+    let patch_opt = rsc_parse_u64_slice(text.clone(), patch_start, mut_index)
+    (.Some(major), .Some(minor), patch_opt)
+}
+
+fn rsc_count_shell_commands(script: str) -> u64 {
+    let count: u64 = 0
+    for raw_line in script.split("\n") {
+        let line = raw_line.replace("\r", "").trim().clone()
+        if line.len() == 0 {
+            continue
+        }
+        for and_part in line.split("&&") {
+            for or_part in and_part.split("||") {
+                if or_part.trim().len() > 0 {
+                    count += 1
+                }
+            }
+        }
+    }
+    count
+}
+
+fn rsc_collect_husky(scan: RepositoryScanContext, pkg_text: str) -> HuskySignals needs { std.sys.Fs } {
+    let h = HuskySignals {
+        uses_husky: false,
+        uses_lint_staged: false,
+        hook_file_count: 0,
+        non_pre_commit_hook_count: 0,
+        total_hook_command_count: 0,
+        multi_command_hook_count: 0,
+        lint_staged_pattern_count: 0,
+        lint_staged_command_count: 0,
+        version_spec: .None,
+        version_major: .None,
+        version_minor: .None,
+        version_patch: .None,
+        version_line: 1,
+        version_column: 1,
+        hook_files: Vec.new(),
+    }
+    let text_lower = ascii_lower(pkg_text.clone())
+    h.uses_husky = text_lower.contains("husky") || scan.path_exists(scan.resolve(".husky"))
+    h.uses_lint_staged = text_lower.contains("lint-staged")
+    match parse_package_json_object_text(pkg_text.clone()) {
+        .Some(pkg) => {
+            match rsc_dep_spec_in(pkg.clone(), "husky".clone()) {
+                .Some(spec) => {
+                    h.version_spec = .Some(spec.clone())
+                    let parsed = rsc_parse_spec3(spec)
+                    h.version_major = parsed.0
+                    h.version_minor = parsed.1
+                    h.version_patch = parsed.2
+                    let needle = "\"husky\":"
+                    let idx = pkg_text.find(needle) ?? pkg_text.len()
+                    if idx < pkg_text.len() {
+                        let (ln, col) = line_column_for_index(pkg_text.clone(), idx)
+                        h.version_line = ln
+                        h.version_column = col
+                    }
+                }
+                .None => {}
+            }
+            match pkg.get("lint-staged") {
+                .Some(v) => match v {
+                    .Str(s) => {
+                        h.lint_staged_pattern_count = 1
+                        h.lint_staged_command_count = 1
+                    }
+                    .Seq(items) => {
+                        h.lint_staged_pattern_count = 1
+                        let count: u64 = 0
+                        for it in items {
+                            match it {
+                                .Str(c) => if c.trim().len() > 0 { count += 1 },
+                                _ => {}
+                            }
+                        }
+                        h.lint_staged_command_count = count
+                    }
+                    .Map(pairs) => {
+                        h.lint_staged_pattern_count = pairs.len()
+                        let count: u64 = 0
+                        for pair in pairs {
+                            match pair.value {
+                                .Str(s) => { count += 1 }
+                                .Seq(items) => {
+                                    for it in items {
+                                        match it {
+                                            .Str(c) => if c.trim().len() > 0 { count += 1 },
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        h.lint_staged_command_count = count
+                    }
+                    _ => {}
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    if scan.path_exists(scan.resolve(".husky")) {
+        let entries = std.sys.Fs.list(scan.resolve(".husky")) catch { _ => Vec.new() }
+        for entry in entries {
+            if entry.kind == .File && entry.name != ".gitignore" {
+                h.hook_file_count += 1
+                if entry.name != "pre-commit" {
+                    h.non_pre_commit_hook_count += 1
+                }
+                let p = scan.resolve(".husky/${entry.name}")
+                match scan.read_text_file_or_warn(p) {
+                    .Some(content) => {
+                        h.hook_files.push(HuskyHookFile {
+                            path: ".husky/${entry.name}".clone(),
+                            content: content.clone(),
+                        })
+                        let count = rsc_count_shell_commands(content.clone())
+                        h.total_hook_command_count += count
+                        if count > 1 {
+                            h.multi_command_hook_count += 1
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    h
+}
+
+fn rsc_version_spec_or_default(pkg: YamlValue, names: Vec<str>) -> Option<str> {
+    for name in names {
+        match rsc_dep_spec_in(pkg.clone(), name) {
+            .Some(spec) => return .Some(spec.clone()),
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn rsc_root_has(scan: RepositoryScanContext, names: Vec<str>) -> bool needs { std.sys.Fs } {
+    rsc_any_root_file(scan, names).is_some()
+}
+
+fn rsc_find_manifest_spec(
+    scan: RepositoryScanContext,
+    manifests: Vec<str>,
+    root_pkg: YamlValue,
+    names: Vec<str>,
+) -> Option<str> needs { std.sys.Fs } {
+    let idx: u64 = 0
+    while idx < manifests.len() {
+        let entry = scan.load_package_json(manifests[idx])
+        match entry.value {
+            .Some(pkg) => {
+                match rsc_locked_spec(scan.clone(), pkg, names.clone()) {
+                    .Some(spec) => return .Some(spec.clone()),
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+        idx += 1
+    }
+    rsc_locked_spec(scan, root_pkg, names)
+}
+
+fn rsc_collect_jest(scan: RepositoryScanContext, root_pkg: YamlValue) -> JestSignals needs { std.sys.Fs } {
+    let manifests = scan.workspace_package_json_paths()
+    let spec = rsc_find_manifest_spec(scan, manifests.clone(), root_pkg.clone(), "jest|@jest/core".split("|"))
+    let jsdom = rsc_find_manifest_spec(scan, manifests.clone(), root_pkg.clone(), "jsdom".split("|"))
+    let jsdom_env = rsc_find_manifest_spec(scan, manifests.clone(), root_pkg.clone(), "jest-environment-jsdom".split("|"))
+    let j = JestSignals.new()
+    match spec {
+        .Some(s) => {
+            j.version_spec = .Some(s.clone())
+            let (major, minor) = rsc_parse_spec(s)
+            j.major = major
+            j.minor = minor
+        }
+        .None => {}
+    }
+    match jsdom {
+        .Some(s) => {
+            j.jsdom_version_spec = .Some(s.clone())
+            let (major, _) = rsc_parse_spec(s)
+            j.jsdom_major = major
+        }
+        .None => {}
+    }
+    match jsdom_env {
+        .Some(s) => {
+            j.jsdom_environment_version_spec = .Some(s.clone())
+            let (major, _) = rsc_parse_spec(s)
+            j.jsdom_environment_major = major
+        }
+        .None => {}
+    }
+    j
+}
+
+fn rsc_configured_worker_file(name: str, text: str) -> bool {
+    let lower = ascii_lower(text)
+    if name.starts_with("jest.config") {
+        return lower.contains("maxworkers") || lower.contains("minworkers")
+            || lower.contains("pooloptions")
+    }
+    if name.starts_with("vitest.config") || name.starts_with("vite.config") {
+        return lower.contains("maxworkers") || lower.contains("minworkers")
+            || lower.contains("pooloptions")
+    }
+    if name.starts_with("playwright.config") {
+        return lower.contains("workers") && (lower.contains("process.env") || lower.contains("ci"))
+    }
+    if name == "pytest.ini" || name == "setup.cfg" || name == "tox.ini" || name == "pyproject.toml" {
+        return lower.contains("-n ") || lower.contains("-n=") || lower.contains("--numprocesses")
+            || lower.contains("addopts")
+    }
+    false
+}
+
+fn rsc_text_has_word(lower: str, word: str) -> bool {
+    let wlen = word.len()
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find(word.clone()) ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || {
+            let b = lower.byte(idx - 1)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        let after = idx + wlen
+        let after_ok = after >= lower.len() || {
+            let b = lower.byte(after)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        if before_ok && after_ok {
+            return true
+        }
+        mut_pos = idx + wlen
+    }
+    false
+}
+
+fn rsc_pkg_quoted_value_mentions_word(pkg_text: str, word: str) -> bool {
+    let lower = ascii_lower(pkg_text)
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find(":") ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let mut_j = idx + 1
+        while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9 || lower.byte(mut_j) == 10 || lower.byte(mut_j) == 13) {
+            mut_j += 1
+        }
+        if mut_j < lower.len() {
+            let q = lower.byte(mut_j)
+            if q == 34 || q == 39 || q == 96 {
+                let mut_k = mut_j + 1
+                while mut_k < lower.len() && lower.byte(mut_k) != q {
+                    mut_k += 1
+                }
+                if mut_k < lower.len() {
+                    let value = lower[mut_j + 1..mut_k].clone()
+                    if rsc_text_has_word(value, word.clone()) {
+                        return true
+                    }
+                }
+            }
+        }
+        mut_pos = idx + 1
+    }
+    false
+}
+
+fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: str) -> FrameworksSignals needs { std.sys.Fs } {
+    let f = FrameworksSignals {
+        uses_nextjs: false,
+        nextjs_version_spec: .None,
+        nextjs_major: .None,
+        nextjs_minor: .None,
+        uses_angular_cli: false,
+        angular_cli_cache_enabled_for_ci: false,
+        uses_rails: false,
+        rails_version_spec: .None,
+        rails_major: .None,
+        rails_minor: .None,
+        ruby_major: .None,
+        ruby_minor: .None,
+        ruby_version_spec: .None,
+        uses_vite: false,
+        uses_turbo: false,
+        uses_nx: false,
+        uses_lerna: false,
+        storybook_version_spec: .None,
+        storybook_major: .None,
+        storybook_minor: .None,
+        uses_gradle: false,
+        gradle_build_cache_configured: false,
+        test_worker_tuning_configured: Map.new(),
+    }
+    let text_lower = ascii_lower(pkg_text)
+    f.uses_nextjs = rsc_dep_has(pkg.clone(), "next")
+        || rsc_root_has(scan, "next.config.js|next.config.mjs|next.config.cjs|next.config.ts|next.config.mts|next.config.cts".split("|"))
+    match rsc_locked_spec(scan, pkg.clone(), "next".split("|")) {
+        .Some(spec) => {
+            f.nextjs_version_spec = .Some(spec.clone())
+            let (major, minor) = rsc_parse_spec(spec)
+            f.nextjs_major = major
+            f.nextjs_minor = minor
+        }
+        .None => {}
+    }
+    let storybook_spec = rsc_locked_spec(scan, pkg.clone(), "storybook|@storybook/react|@storybook/vue3".split("|"))
+    match storybook_spec {
+        .Some(spec) => {
+            f.storybook_version_spec = .Some(spec.clone())
+            let (major, minor) = rsc_parse_spec(spec)
+            f.storybook_major = major
+            f.storybook_minor = minor
+        }
+        .None => {}
+    }
+    f.uses_vite = rsc_dep_has(pkg.clone(), "vite")
+        || rsc_root_has(scan, "vite.config.js|vite.config.mjs|vite.config.cjs|vite.config.ts|vite.config.mts|vite.config.cts".split("|"))
+        || rsc_pkg_quoted_value_mentions_word(pkg_text.clone(), "vite".clone())
+    f.uses_turbo = rsc_dep_has(pkg.clone(), "turbo") || scan.path_exists(scan.resolve("turbo.json"))
+    f.uses_nx = rsc_dep_has(pkg.clone(), "nx") || scan.path_exists(scan.resolve("nx.json"))
+    f.uses_lerna = rsc_dep_has(pkg.clone(), "lerna") || scan.path_exists(scan.resolve("lerna.json"))
+    f.uses_angular_cli = rsc_dep_has(pkg.clone(), "@angular/cli")
+    for name in ["angular.json", ".angular.json"] {
+        match rsc_read_root(scan.clone(), name) {
+            .Some(text) => {
+                f.uses_angular_cli = true
+                let lower = ascii_lower(text.clone())
+                let cache_idx = lower.find("\"cache\"".clone()) ?? lower.len()
+                if cache_idx < lower.len() {
+                    let env_idx = lower[cache_idx..].find("\"environment\"".clone()) ?? lower.len()
+                    if cache_idx + env_idx < lower.len() {
+                        let mut_j = cache_idx + env_idx + 13
+                        while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9 || lower.byte(mut_j) == 10 || lower.byte(mut_j) == 13) {
+                            mut_j += 1
+                        }
+                        if mut_j < lower.len() && lower.byte(mut_j) == 58 {
+                            mut_j += 1
+                            while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9 || lower.byte(mut_j) == 10 || lower.byte(mut_j) == 13) {
+                                mut_j += 1
+                            }
+                            if mut_j < lower.len() && (lower.byte(mut_j) == 34 || lower.byte(mut_j) == 39) {
+                                let q = lower.byte(mut_j)
+                                let start = mut_j + 1
+                                let mut_end = start
+                                while mut_end < lower.len() && lower.byte(mut_end) != q {
+                                    mut_end += 1
+                                }
+                                if mut_end < lower.len() {
+                                    let val = lower[start..mut_end].clone()
+                                    if val == "ci" || val == "all" {
+                                        f.angular_cli_cache_enabled_for_ci = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    let settings = rsc_read_root(scan, "settings.gradle") ?? rsc_read_root(scan, "settings.gradle.kts") ?? ""
+    let props = rsc_read_root(scan, "gradle.properties") ?? ""
+    f.uses_gradle = f.uses_gradle || scan.path_exists(scan.resolve("gradlew"))
+        || scan.path_exists(scan.resolve("gradlew.bat"))
+        || settings.len() > 0
+        || scan.path_exists(scan.resolve("build.gradle"))
+        || scan.path_exists(scan.resolve("build.gradle.kts"))
+    let settings_lower = ascii_lower(settings)
+    f.gradle_build_cache_configured = settings_lower.contains("buildcache")
+        || ascii_lower(props).contains("org.gradle.caching=true")
+    // test worker tuning config files
+    let jest_cfg = rsc_any_root_file(scan, "jest.config.js|jest.config.cjs|jest.config.mjs|jest.config.ts|jest.config.json".split("|"))
+    match jest_cfg {
+        .Some(name) => {
+            match rsc_read_root(scan, name) {
+                .Some(text) => {
+                    if rsc_configured_worker_file(name, text) {
+                        let list: Vec<str> = Vec.new()
+                        list.push(name.clone())
+                        let _ = f.test_worker_tuning_configured.insert("jest".clone(), list)
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    // package.json jest.maxWorkers
+    match pkg.clone().get("jest") {
+        .Some(jest_val) => {
+            if jest_val.get("maxWorkers").is_some() {
+                let list: Vec<str> = Vec.new()
+                list.push("package.json".clone())
+                let _ = f.test_worker_tuning_configured.insert("jest".clone(), list)
+            }
+        }
+        .None => {}
+    }
+    let vitest_cfg = rsc_any_root_file(scan, "vitest.config.js|vitest.config.ts|vitest.config.mjs|vitest.config.mts|vite.config.js|vite.config.ts|vite.config.mjs|vite.config.mts|vite.config.cjs|vite.config.cts".split("|"))
+    match vitest_cfg {
+        .Some(name) => {
+            match rsc_read_root(scan, name) {
+                .Some(text) => {
+                    if rsc_configured_worker_file(name, text) {
+                        let list: Vec<str> = Vec.new()
+                        list.push(name.clone())
+                        let _ = f.test_worker_tuning_configured.insert("vitest".clone(), list)
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    let playwright_cfg = rsc_any_root_file(scan, "playwright.config.js|playwright.config.ts|playwright.config.mjs|playwright.config.mts".split("|"))
+    match playwright_cfg {
+        .Some(name) => {
+            match rsc_read_root(scan, name) {
+                .Some(text) => {
+                    if rsc_configured_worker_file(name, text) {
+                        let list: Vec<str> = Vec.new()
+                        list.push(name.clone())
+                        let _ = f.test_worker_tuning_configured.insert("playwright".clone(), list)
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    let pytest_cfg = rsc_any_root_file(scan, "pytest.ini|setup.cfg|tox.ini|pyproject.toml".split("|"))
+    match pytest_cfg {
+        .Some(name) => {
+            match rsc_read_root(scan, name) {
+                .Some(text) => {
+                    if rsc_configured_worker_file(name, text) {
+                        let list: Vec<str> = Vec.new()
+                        list.push(name.clone())
+                        let _ = f.test_worker_tuning_configured.insert("pytest".clone(), list)
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    // Ruby/Rails basic
+    let ruby_version = rsc_read_root(scan, ".ruby-version") ?? ""
+    let root_ruby_spec = ruby_version.trim().clone()
+    let gemfile = rsc_read_root(scan, "Gemfile") ?? ""
+    let gem_ruby = rsc_extract_gem_ruby_version(gemfile.clone())
+    let mut_ruby_spec = root_ruby_spec.clone()
+    match gem_ruby {
+        .Some(spec) => {
+            let has_operator = spec.contains("<") || spec.contains(">") || spec.contains("=")
+                || spec.contains("!") || spec.contains("~") || spec.contains("^")
+            if has_operator {
+                if root_ruby_spec.len() == 0 {
+                    mut_ruby_spec = spec
+                }
+            } else {
+                mut_ruby_spec = spec
+            }
+        }
+        .None => {}
+    }
+    if mut_ruby_spec.len() > 0 {
+        let (major, minor) = rsc_parse_spec(mut_ruby_spec.clone())
+        f.ruby_major = major
+        f.ruby_minor = minor
+        f.ruby_version_spec = .Some(mut_ruby_spec)
+    }
+    let rails_spec = rsc_extract_gem_version(gemfile, "rails".clone())
+    match rails_spec {
+        .Some(spec) => {
+            f.uses_rails = true
+            f.rails_version_spec = .Some(spec.clone())
+            let (major, minor) = rsc_parse_spec(spec)
+            f.rails_major = major
+            f.rails_minor = minor
+        }
+        .None => {}
+    }
+    let _ = text_lower
+    f
+}
+
+fn rsc_skip_ws(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 13 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+fn rsc_read_quoted_token(text: str, start: u64) -> Option<(str, u64)> {
+    if start >= text.len() {
+        return .None
+    }
+    let q = text.byte(start)
+    if q != 34 && q != 39 {
+        return .None
+    }
+    let i = start + 1
+    while i < text.len() && text.byte(i) != q {
+        i += 1
+    }
+    if i >= text.len() {
+        return .None
+    }
+    .Some((text[start + 1..i].clone(), i + 1))
+}
+
+fn rsc_extract_gem_version(text: str, gem_name: str) -> Option<str> {
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim().clone()
+        if !line.starts_with("gem") {
+            continue
+        }
+        let first = line.byte(3)
+        if first != 32 && first != 9 {
+            continue
+        }
+        let i = rsc_skip_ws(line.clone(), 4)
+        let (name, after_name) = match rsc_read_quoted_token(line.clone(), i) {
+            .Some(v) => v,
+            .None => continue
+        }
+        if name != gem_name {
+            continue
+        }
+        let mut_j = rsc_skip_ws(line.clone(), after_name)
+        if mut_j >= line.len() || line.byte(mut_j) != 44 {
+            continue
+        }
+        mut_j = rsc_skip_ws(line.clone(), mut_j + 1)
+        match rsc_read_quoted_token(line.clone(), mut_j) {
+            .Some((version, _)) => {
+                let trimmed = version.trim().clone()
+                if trimmed.len() > 0 {
+                    return .Some(trimmed)
+                }
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn rsc_extract_gem_ruby_version(text: str) -> Option<str> {
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim().clone()
+        if !line.starts_with("ruby") {
+            continue
+        }
+        let first = line.byte(4)
+        if first != 32 && first != 9 {
+            continue
+        }
+        let i = rsc_skip_ws(line.clone(), 5)
+        match rsc_read_quoted_token(line.clone(), i) {
+            .Some((version, _)) => {
+                let trimmed = version.trim().clone()
+                if trimmed.len() > 0 {
+                    return .Some(trimmed)
+                }
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn rsc_tw_word_end_ok(lower: str, idx: u64) -> bool {
+    if idx >= lower.len() {
+        return true
+    }
+    let b = lower.byte(idx)
+    !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+}
+
+fn rsc_tw_version_below(lower: str, start: u64, max_major: u64, max_minor: u64) -> bool {
+    let mut_i = start
+    while mut_i < lower.len() && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
+        mut_i += 1
+    }
+    if mut_i >= lower.len() {
+        return false
+    }
+    let b = lower.byte(mut_i)
+    if b < 48 || b > 57 {
+        return false
+    }
+    let major: u64 = 0
+    while mut_i < lower.len() && lower.byte(mut_i) >= 48 && lower.byte(mut_i) <= 57 {
+        major = major * 10 + (lower.byte(mut_i) - 48).to_u64()
+        mut_i += 1
+    }
+    let mut_minor: u64 = 0
+    let mut_has_minor = false
+    if mut_i < lower.len() && lower.byte(mut_i) == 46 {
+        let d = mut_i + 1
+        if d < lower.len() && lower.byte(d) >= 48 && lower.byte(d) <= 57 {
+            mut_i = d
+            while mut_i < lower.len() && lower.byte(mut_i) >= 48 && lower.byte(mut_i) <= 57 {
+                mut_minor = mut_minor * 10 + (lower.byte(mut_i) - 48).to_u64()
+                mut_i += 1
+            }
+            mut_has_minor = true
+        }
+    }
+    if major < max_major {
+        return true
+    }
+    if major == max_major && mut_has_minor && mut_minor < max_minor {
+        return true
+    }
+    false
+}
+
+fn rsc_tw_has_legacy_targets(text: str) -> bool {
+    let lower = ascii_lower(text)
+    for token in ["internet explorer", "op_mini"] {
+        if lower.contains(token.clone()) {
+            return true
+        }
+    }
+    for target in ["ie", "safari", "chrome", "firefox"] {
+        let mut_pos: u64 = 0
+        while mut_pos < lower.len() {
+            let rel = lower[mut_pos..].find(target.clone()) ?? lower.len()
+            if rel >= lower.len() {
+                break
+            }
+            let idx = mut_pos + rel
+            let before_ok = idx == 0 || {
+                let b = lower.byte(idx - 1)
+                !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+            }
+            let after = idx + target.len()
+            if before_ok && rsc_tw_word_end_ok(lower.clone(), after) {
+                let mut_ws = after
+                while mut_ws < lower.len() && (lower.byte(mut_ws) == 32 || lower.byte(mut_ws) == 9) {
+                    mut_ws += 1
+                }
+                if mut_ws > after && mut_ws < lower.len() {
+                    let b = lower.byte(mut_ws)
+                    if b >= 48 && b <= 57 {
+                        if target == "ie" {
+                            return true
+                        }
+                        let max_major: u64 = if target == "safari" {
+                            16
+                        } else if target == "chrome" {
+                            111
+                        } else {
+                            128
+                        };
+                        let max_minor: u64 = if target == "safari" { 4 } else { 0 };
+                        if rsc_tw_version_below(lower.clone(), mut_ws, max_major, max_minor) {
+                            return true
+                        }
+                    }
+                }
+            }
+            mut_pos = idx + target.len()
+        }
+    }
+    false
+}
+
+fn rsc_tw_has_config_plugins(text: str) -> bool {
+    let lower = ascii_lower(text.clone())
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find("plugins") ?? lower.len()
+        if rel >= lower.len() {
+            break
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || {
+            let b = lower.byte(idx - 1)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        let after = idx + 7
+        if before_ok && rsc_tw_word_end_ok(lower.clone(), after) {
+            let mut_i = after
+            while mut_i < lower.len() && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9 || lower.byte(mut_i) == 10 || lower.byte(mut_i) == 13) {
+                mut_i += 1
+            }
+            if mut_i < lower.len() && lower.byte(mut_i) == 58 {
+                mut_i += 1
+                while mut_i < lower.len() && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9 || lower.byte(mut_i) == 10 || lower.byte(mut_i) == 13) {
+                    mut_i += 1
+                }
+                if mut_i < lower.len() && lower.byte(mut_i) == 91 {
+                    let close_rel = lower[mut_i + 1..].find("]") ?? lower.len()
+                    if mut_i + 1 + close_rel < lower.len() {
+                        let inner = lower[mut_i + 1..mut_i + 1 + close_rel].clone()
+                        let mut_k: u64 = 0
+                        while mut_k < inner.len() {
+                            let b = inner.byte(mut_k)
+                            if b != 32 && b != 9 && b != 10 && b != 13 {
+                                return true
+                            }
+                            mut_k += 1
+                        }
+                    }
+                }
+            }
+        }
+        mut_pos = idx + 7
+    }
+    let mut_i: u64 = 0
+    while mut_i < lower.len() {
+        let rel = lower[mut_i..].find("require") ?? lower.len()
+        if rel >= lower.len() {
+            break
+        }
+        let idx = mut_i + rel
+        let mut_j = idx + 7
+        while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9) {
+            mut_j += 1
+        }
+        if mut_j < lower.len() && lower.byte(mut_j) == 40 {
+            mut_j += 1
+            while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9) {
+                mut_j += 1
+            }
+            if mut_j < lower.len() && (lower.byte(mut_j) == 34 || lower.byte(mut_j) == 39) {
+                mut_j += 1
+                if lower[mut_j..].starts_with("@tailwindcss/") {
+                    return true
+                }
+            }
+        }
+        mut_i = idx + 7
+    }
+    false
+}
+
+fn rsc_collect_tailwind(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: str) -> TailwindSignals needs { std.sys.Fs } {
+    let t = TailwindSignals.new()
+    let text_lower = ascii_lower(pkg_text.clone())
+    t.uses_tailwind = text_lower.contains("tailwindcss") || text_lower.contains("tailwind")
+    let spec = rsc_locked_spec(scan, pkg.clone(), "tailwindcss".split("|"))
+    match spec {
+        .Some(s) => {
+            t.version_spec = .Some(s.clone())
+            let (major, _) = rsc_parse_spec(s)
+            t.major = major
+            t.uses_tailwind = true
+        }
+        .None => {}
+    }
+    let config_files = "tailwind.config.js|tailwind.config.cjs|tailwind.config.mjs|tailwind.config.ts|tailwind.config.cts|tailwind.config.mts"
+        .split("|")
+    for name in config_files {
+        match rsc_read_root(scan.clone(), name) {
+            .Some(content) => {
+                t.uses_tailwind = true
+                if rsc_tw_has_config_plugins(content.clone()) {
+                    t.uses_config_plugins = true
+                }
+                if rsc_tw_has_legacy_targets(content) {
+                    t.has_legacy_browser_targets = true
+                }
+            }
+            .None => {}
+        }
+    }
+    let postcss_files = "postcss.config.js|postcss.config.cjs|postcss.config.mjs|postcss.config.ts|postcss.config.cts|postcss.config.mts|.postcssrc|.postcssrc.json|.postcssrc.yaml|.postcssrc.yml|.postcssrc.js|.postcssrc.cjs|.postcssrc.mjs"
+        .split("|")
+    for name in postcss_files {
+        match rsc_read_root(scan.clone(), name) {
+            .Some(content) => {
+                let lower = ascii_lower(content.clone())
+                if lower.contains("tailwindcss") {
+                    t.uses_tailwind = true
+                }
+                if rsc_tw_has_legacy_targets(content) {
+                    t.has_legacy_browser_targets = true
+                }
+            }
+            .None => {}
+        }
+    }
+    match rsc_read_root(scan.clone(), ".browserslistrc".clone()) {
+        .Some(content) => {
+            if rsc_tw_has_legacy_targets(content) {
+                t.has_legacy_browser_targets = true
+            }
+        }
+        .None => {}
+    }
+    if rsc_tw_has_legacy_targets(pkg_text) {
+        t.has_legacy_browser_targets = true
+    }
+    t
+}
+
+fn rsc_sort_unique_strs(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        if !out.contains(item.clone()) {
+            out.push(item.clone())
+        }
+    }
+    out.sort_by { a, b =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    out
+}
+
+fn rsc_collect_native_packages(
+    scan: RepositoryScanContext,
+    pkg: YamlValue,
+) -> NativePackageSignals needs { std.sys.Fs } {
+    let node: Vec<str> = Vec.new()
+    let sections = "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|")
+    let node_names = "sharp|canvas|sqlite3|better-sqlite3|esbuild".split("|")
+    for section in sections {
+        match pkg.get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    for name in node_names.clone() {
+                        if pair.key == name {
+                            match pair.value {
+                                .Str(_) => node.push(name.clone()),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let python: Vec<str> = Vec.new()
+    let signal_files = "pyproject.toml|requirements.txt|requirements-dev.txt|dev-requirements.txt|setup.cfg|tox.ini|.pre-commit-config.yaml|.pre-commit-config.yml"
+        .split("|")
+    let python_names = "cryptography|lxml|orjson".split("|")
+    for name in signal_files {
+        match rsc_read_root(scan.clone(), name) {
+            .Some(text) => {
+                let lower = ascii_lower(text)
+                for pkg_name in python_names.clone() {
+                    if wa_has_word(lower.clone(), pkg_name) {
+                        python.push(pkg_name.clone())
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    NativePackageSignals {
+        node: rsc_sort_unique_strs(node),
+        python: rsc_sort_unique_strs(python),
+    }
+}
+
+pub fn build_repository_context(
+    repo_root: str,
+    workflow_count: u64,
+    heavy_workflow_count: u64,
+    reusable_workflow_job_count: u64,
+    primary_workflow_path: Option<str>,
+) -> RuleContext needs { std.sys.Fs } {
+    let context = RuleContext.new()
+    let scan = RepositoryScanContext.new(repo_root)
+    let all_files = scan.walk_files(".")
+    let root_entries = std.sys.Fs.list(scan.repo_root) catch { _ => Vec.new() }
+    for entry in root_entries {
+        match entry.kind {
+            .Dir => {
+                let _ = scan.known_dirs.insert(entry.name.clone())
+            }
+            _ => {
+                let _ = scan.known_paths.insert(entry.name.clone())
+            }
+        }
+    }
+    let idx_f: u64 = 0
+    while idx_f < all_files.len() {
+        let rel = all_files[idx_f]
+        let _ = scan.known_paths.insert(rel.clone())
+        let stat_res = std.sys.Fs.stat(scan.resolve(rel.clone())) catch {
+            _ => std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }
+        }
+        let _ = scan.file_sizes.insert(rel.clone(), stat_res.len)
+        let slash = rel.rfind("/") ?? rel.len()
+        if slash < rel.len() {
+            let dir = rel[..slash].clone()
+            let _ = scan.known_dirs.insert(dir)
+        }
+        let base = if slash < rel.len() { rel[slash + 1..].clone() } else { rel.clone() }
+        let preload = base == "package.json" || base == "Cargo.toml" || base == "pyproject.toml"
+            || base == "setup.py" || base == "hatch.toml" || base == "pdm.toml"
+            || base == ".pdm.toml" || base == "pdm.lock" || base == ".node-version"
+            || base == "requirements.txt" || base == "requirements-dev.txt"
+            || base == "dev-requirements.txt" || base == "poetry.lock"
+            || base == "Pipfile" || base == "Pipfile.lock"
+            || base == "uv.lock" || base == "requirements-test.txt"
+            || base == "uv.toml" || base == ".uv-version"
+            || base == "pom.xml" || rel == ".mvn/maven.config"
+            || base == "cdk.json"
+            || base == ".eslintrc" || base == ".eslintrc.json"
+            || base.ends_with(".py")
+            || base == "serverless.yml" || base == "serverless.yaml"
+            || base == "template.yml" || base == "template.yaml"
+            || base == "samconfig.toml" || rel == "cdk.out/manifest.json"
+            || base == ".tool-versions" || base == ".asdfrc"
+            || base == "mise.toml" || base == ".mise.toml" || base == "mise.lock"
+            || rel == ".config/mise/config.toml"
+            || base == "AGENTS.md" || base == "CLAUDE.md"
+            || rel == ".claude/CLAUDE.md" || rel == ".github/copilot-instructions.md"
+            || rel == ".claude/settings.json"
+            || ((rel.starts_with(".agents/skills/") || rel.starts_with(".claude/skills/"))
+                && base == "SKILL.md")
+            || base == "README.md" || base == "DEVELOPMENT.md"
+            || base == "CONTRIBUTING.md" || base == "SETUP.md"
+            || base == "GETTING_STARTED.md"
+            || base == ".oxlintrc.json" || base == ".oxlintrc.jsonc"
+            || base == "oxlint.config.ts" || base == "oxlint.config.mts"
+            || base == "oxlint.config.js" || base == "oxlint.config.mjs"
+            || base == "noxfile.py" || base == "tox.toml"
+            || base == ".python-version" || base == "runtime.txt"
+            || base == "renovate.json" || base == ".renovaterc.json" || base == ".renovaterc"
+            || rel == ".github/renovate.json"
+            || base == "vercel.json" || base == "wrangler.toml"
+            || base == "docker-compose.yml" || base == "docker-compose.yaml"
+            || base == "compose.yml" || base == "compose.yaml"
+            || base.ends_with(".sh") || base.ends_with(".bash")
+            || base == "amplify.yml" || base == "amplify.yaml"
+            || rel == ".circleci/config.yml" || rel == ".circleci/config.yaml"
+            || base == "Makefile" || base == "makefile" || base == "GNUmakefile"
+            || base.ends_with(".json") || base.ends_with(".tfvars")
+            || base == "go.mod" || base.ends_with(".go")
+            || base == "webpack.config.js" || base == "webpack.config.ts"
+            || base == "webpack.config.mjs" || base == "webpack.config.cjs"
+            || base == "tailwind.config.js" || base == "tailwind.config.cjs"
+            || base == "tailwind.config.mjs" || base == "tailwind.config.ts"
+            || base == "tailwind.config.cts" || base == "tailwind.config.mts"
+            || base == ".storybook/preview.js" || base == ".storybook/preview.ts"
+            || base == ".storybook/preview.tsx"
+            || base == "babel.config.json" || base == ".babelrc"
+            || base == ".babelrc.json" || base == "babel.config.cjs"
+            || base == "babel.config.mjs" || base == "babel.config.ts"
+            || base == ".eslintrc.jsonc" || base == ".eslintrc.yaml"
+            || base == ".eslintrc.yml"
+            || base == "Dockerfile" || base.starts_with("Dockerfile.")
+            || base.ends_with(".Dockerfile") || base.ends_with(".dockerfile")
+            || base == ".dockerignore" || base.ends_with(".dockerignore")
+            || (base.ends_with(".java") && (rel.starts_with("src/test/java/")
+                || rel.contains("/src/test/java/") || rel.starts_with("src/integrationTest/java/")
+                || rel.contains("/src/integrationTest/java/")))
+            || base == "main.tf" || base.ends_with(".tf")
+            || ((base.starts_with("requirements") || base.starts_with("dev-requirements")
+                || base.starts_with("constraints"))
+                && (base.ends_with(".txt") || base.ends_with(".in") || base.ends_with(".lock")))
+            || ((rel.contains("/requirements/") || rel.contains("/req/") || rel.contains("/reqs/"))
+                && (rel.ends_with(".txt") || rel.ends_with(".in") || rel.ends_with(".lock")))
+            || base == ".nvmrc" || base == "settings.gradle" || base == "settings.gradle.kts"
+            || base == "build.gradle" || base == "build.gradle.kts" || base == "gradle.properties"
+            || base == "jest.config.js" || base == "jest.config.cjs" || base == "jest.config.mjs"
+            || base == "jest.config.ts" || base == "jest.config.json"
+            || base == "vitest.config.js" || base == "vitest.config.ts"
+            || base == "vitest.config.mjs" || base == "vitest.config.mts"
+            || base == "vite.config.js" || base == "vite.config.ts"
+            || base == "vite.config.mjs" || base == "vite.config.mts"
+            || base == "vite.config.cjs" || base == "vite.config.cts"
+            || base == "playwright.config.js" || base == "playwright.config.ts"
+            || base == "playwright.config.mjs" || base == "playwright.config.mts"
+            || base == "pytest.ini" || base == "setup.cfg" || base == "tox.ini"
+            || base == "nextest.toml" || base == ".npmrc"
+            || base == "package-lock.json" || base == "pnpm-lock.yaml"
+            || base == "yarn.lock" || base == "bun.lock"
+            || base == "pull_request_template.md" || base == "PULL_REQUEST_TEMPLATE.md"
+            || base.ends_with(".ts") || base.ends_with(".tsx") || base.ends_with(".mts")
+            || base.ends_with(".cts") || base.ends_with(".js") || base.ends_with(".jsx")
+            || base.ends_with(".mjs") || base.ends_with(".cjs")
+            || base.ends_with(".snap")
+            || rel.ends_with("/.config/nextest.toml")
+        if preload {
+            match scan.read_text_file_or_warn(scan.resolve(rel.clone())) {
+                .Some(text) => {
+                    let _ = scan.text_cache.insert(rel.clone(), text)
+                }
+                .None => {}
+            }
+        }
+        idx_f += 1
+    }
+    let ws_manifests = scan.workspace_package_json_paths()
+    scan.workspace_manifests = ws_manifests.clone()
+    let root_entry = scan.load_package_json("package.json")
+    match root_entry.value {
+        .Some(v) => {
+            let _ = scan.package_json_values.insert("package.json".clone(), v.clone())
+        }
+        .None => {}
+    }
+    let idx: u64 = 0
+    while idx < ws_manifests.len() {
+        let mp = ws_manifests[idx]
+        let entry = scan.load_package_json(mp.clone())
+        match entry.value {
+            .Some(v) => {
+                let _ = scan.package_json_values.insert(mp.clone(), v.clone())
+            }
+            .None => {}
+        }
+        idx += 1
+    }
+    for ignored_dir in [".git", ".hg", ".svn", "CVS", "_darcs", "{arch}", "node_modules"] {
+        let st = std.sys.Fs.stat(scan.resolve(ignored_dir.clone())) catch { _ => continue }
+        if st.kind == .Dir {
+            let _ = scan.known_dirs.insert(ignored_dir.clone())
+        }
+    }
+    context.scan_context = .Some(scan.clone())
+    context.primary_workflow_path = primary_workflow_path.clone()
+    context.repository.workflow_count = workflow_count
+    let composite_actions: u64 = 0
+    for f in all_files.clone() {
+        if f.starts_with(".github/actions/")
+            && (f.ends_with("/action.yml") || f.ends_with("/action.yaml"))
+        {
+            composite_actions += 1
+        }
+    }
+    context.repository.composite_action_count = composite_actions
+    let markers = "pnpm-workspace.yaml|turbo.json|nx.json|lerna.json|rush.json|packages|apps|services"
+        .split("|")
+    let has_markers = false
+    for m in markers {
+        if scan.cached_has(m.clone()) || scan.cached_has_prefix("$m/") {
+            has_markers = true
+        }
+    }
+    context.repository.has_monorepo_markers = has_markers
+    context.repository.looks_large_or_complex = workflow_count >= 10
+        || heavy_workflow_count >= 5
+        || reusable_workflow_job_count >= 3
+        || composite_actions >= 2
+        || has_markers
+    let pkg_entry = scan.load_package_json("package.json")
+    let pkg_text = pkg_entry.text ?? ""
+    let pkg_value = pkg_entry.value ?? .Null
+    context.npm.package_manager = rsc_detect_package_manager(scan, pkg_value.clone())
+    context.npm.lifecycle_hook_scripts = rsc_collect_lifecycle_hooks(pkg_value.clone())
+    context.npm.package_script_env_references = rsc_collect_script_env_refs(pkg_value.clone())
+    context.package_scripts = rsc_collect_package_scripts(pkg_value.clone())
+    context.repository.stacked_diffs = rsc_stacked_diffs(scan, pkg_text.clone())
+    context.npm_npmrc_present = scan.path_exists(scan.resolve(".npmrc"))
+    if context.npm_npmrc_present {
+        context.npm.npmrc_files.push(".npmrc".clone())
+        match scan.cached_text(".npmrc".clone()) {
+            .Some(content) => {
+                for line in content.split("\n") {
+                    let trimmed = line.trim()
+                    if trimmed.len() > 0 && !trimmed.starts_with("#") && trimmed.contains("=") {
+                        let eq = trimmed.find("=") ?? trimmed.len()
+                        let key = trimmed[..eq].trim().clone()
+                        if key.len() > 0 && !context.npm.npmrc_relevant_settings.contains(key.clone()) {
+                            context.npm.npmrc_relevant_settings.push(key)
+                        }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    context.eslint = rsc_collect_eslint(scan, pkg_value.clone(), pkg_text.clone())
+    context.prettier = rsc_collect_prettier(scan, pkg_value.clone(), pkg_text.clone())
+    context.python = rsc_collect_python(scan, pkg_text.clone())
+    context.husky = rsc_collect_husky(scan, pkg_text.clone())
+    context.frameworks = rsc_collect_frameworks(scan, pkg_value.clone(), pkg_text.clone())
+    context.native_packages = rsc_collect_native_packages(scan.clone(), pkg_value.clone())
+    context.jest = rsc_collect_jest(scan, pkg_value.clone())
+    context.tailwind = rsc_collect_tailwind(scan, pkg_value.clone(), pkg_text.clone())
+    let ts_spec = rsc_locked_spec(scan, pkg_value.clone(), "typescript".split("|"))
+    match ts_spec {
+        .Some(spec) => {
+            context.typescript.version_spec = .Some(spec.clone())
+            context.typescript.manifest_path = .Some("package.json".clone())
+            let (major, minor) = rsc_parse_spec(spec)
+            context.typescript.major = major
+            context.typescript.minor = minor
+        }
+        .None => {}
+    }
+    context.repository.docker.has_bake_file = scan.path_exists(scan.resolve("docker-bake.hcl"))
+        || scan.path_exists(scan.resolve("docker-bake.json"))
+        || scan.path_exists(scan.resolve("docker-bake.override.hcl"))
+    context
+}

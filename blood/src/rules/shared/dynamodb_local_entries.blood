@@ -1,0 +1,40 @@
+namespace actions_performance_lint
+
+// Port of dynamodbLocalCommandEntries from src/rules/shared/dynamodb-local.ts:
+// GitHub Actions run steps in active jobs/steps only.
+
+pub fn dynamodb_local_command_entries(workflow: WorkflowDocument) -> Vec<CommandEntry> {
+    let entries = collect_command_entries(workflow)
+    let active_nodes: Set<u32> = Set.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        for step in job.steps {
+            if !step_is_statically_disabled(workflow.doc, step) {
+                if step.run_node is .Some(node) {
+                    let _ = active_nodes.insert(node.idx)
+                }
+            }
+        }
+    }
+    let out: Vec<CommandEntry> = Vec.new()
+    for entry in entries {
+        if entry.node is .Some(node) {
+            if active_nodes.contains(node.idx) {
+                out.push(CommandEntry {
+                    text: entry.text.clone(),
+                    node: entry.node,
+                    job_name: entry.job_name.clone(),
+                    job_identity: entry.job_identity.clone(),
+                    step_name: entry.step_name.clone(),
+                    working_directory: match entry.working_directory {
+                        .Some(d) => .Some(d.clone()),
+                        .None => .None
+                    },
+                })
+            }
+        }
+    }
+    out
+}

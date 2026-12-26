@@ -1,0 +1,161 @@
+namespace actions_performance_lint
+
+fn pce_test_wf(run: str, env_name: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let indented = run.replace("\n", "\n          ")
+    let env_line = if env_name.is_empty() {
+        "".clone()
+    } else {
+        "    environment: ${env_name}\n".clone()
+    }
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n${env_line}    steps:\n      - run: |\n          $indented\n",
+    )?
+}
+
+test "cdk express command boundaries" {
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy")
+    assert pcdk_text_deploys_cdk_without_express("cdk destroy")
+    assert pcdk_text_deploys_cdk_without_express("cdk bootstrap")
+    assert pcdk_text_deploys_cdk_without_express("cdk bootstrap --termination-protection")
+    assert !pcdk_text_deploys_cdk_without_express(
+        "cdk bootstrap --termination-protection --express",
+    )
+    assert pcdk_text_deploys_cdk_without_express("aws-cdk deploy")
+    assert pcdk_text_deploys_cdk_without_express("./node_modules/.bin/cdk deploy")
+    assert pcdk_text_deploys_cdk_without_express("cdk.cmd deploy")
+    assert pcdk_text_deploys_cdk_without_express("env CI=true cdk deploy")
+    assert pcdk_text_deploys_cdk_without_express("CI=true npx cdk deploy")
+    assert pcdk_text_deploys_cdk_without_express("npx --yes cdk deploy")
+    assert pcdk_text_deploys_cdk_without_express("npx aws-cdk@2.1138.0 deploy")
+    assert pcdk_text_deploys_cdk_without_express("pnpm exec cdk deploy")
+    assert pcdk_text_deploys_cdk_without_express("pnpm dlx aws-cdk@2.1138.0 deploy")
+    assert !pcdk_text_deploys_cdk_without_express("cdk deploy --express")
+    assert !pcdk_text_deploys_cdk_without_express("cdk deploy --express=true")
+    assert !pcdk_text_deploys_cdk_without_express("cdk deploy --express true")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy --express=false")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy --express false")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy --no-express")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy --express --no-express")
+    assert !pcdk_text_deploys_cdk_without_express("cdk deploy --express=false --express")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy --express && cdk destroy")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy && cdk deploy --express")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy && echo --express")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy # --express")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy --app 'node app.js --express'")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy --app --express")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy --context 'notice=example --express'")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy --profile 'development --express'")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy -- --express")
+    assert pcdk_text_deploys_cdk_without_express("cdk --profile dev deploy")
+    assert !pcdk_text_deploys_cdk_without_express("cdk --express deploy")
+    assert pcdk_text_deploys_cdk_without_express("cdk deploy --method=direct --all --no-rollback")
+    assert !pcdk_text_deploys_cdk_without_express("echo 'cdk deploy'")
+    assert !pcdk_text_deploys_cdk_without_express("npm install aws-cdk")
+    assert !pcdk_text_deploys_cdk_without_express("npm run deploy:dev")
+    assert !pcdk_text_deploys_cdk_without_express("cdk synth --app 'cdk deploy'")
+    assert !pcdk_text_deploys_cdk_without_express("cdk diff --context goal=deploy")
+    assert !pcdk_text_deploys_cdk_without_express("cdk deploy --help")
+    assert !pcdk_text_deploys_cdk_without_express("cdk deploy --version")
+    assert !pcdk_text_deploys_cdk_without_express("cat <<EOF\ncdk deploy\nEOF")
+    assert !pcdk_text_deploys_cdk_without_express("echo $$(cdk deploy)")
+    assert !pcdk_text_deploys_cdk_without_express("cdk deploy $$OPTIONS")
+    assert !pcdk_text_deploys_cdk_without_express("cdk deploy --express=$$MODE")
+    assert !pcdk_text_deploys_cdk_without_express("cdk deploy --express=maybe")
+    assert !pcdk_text_deploys_cdk_without_express("cdk deploy --unknown value")
+    assert !pcdk_text_deploys_cdk_without_express("if true; then cdk deploy; fi")
+}
+
+test "cdk express rule flags development deploys and reports pinned versions" {
+    let unknown = pce_test_wf("cdk deploy", "development")?
+    let unknown_findings = check_prefer_cdk_express_mode_in_development(unknown, RuleContext.new())
+    assert unknown_findings.len() == 1
+    assert unknown_findings[0].rule_id == "prefer-cdk-express-mode-in-development"
+    assert unknown_findings[0].severity == .Warning
+    assert unknown_findings[0].confidence == .Medium
+    assert unknown_findings[0].score == 40
+    assert unknown_findings[0].message.contains("without express mode")
+    assert unknown_findings[0].suggestion.contains("Add --express")
+    assert !unknown_findings[0].suggestion.contains("Upgrade")
+
+    let old = pce_test_wf("npm install -g aws-cdk@2.1100.0 && cdk deploy", "development")?
+    let old_findings = check_prefer_cdk_express_mode_in_development(old, RuleContext.new())
+    assert old_findings.len() == 1
+    assert old_findings[0].message.contains("pinned aws-cdk 2.1100.0 predates --express support")
+    assert old_findings[0].suggestion.contains("Upgrade")
+
+    let current = pce_test_wf("npm install -g aws-cdk@2.1138.0 && cdk deploy", "development")?
+    let current_findings = check_prefer_cdk_express_mode_in_development(
+        current,
+        RuleContext.new(),
+    )
+    assert current_findings.len() == 1
+    assert current_findings[0].message.contains("(aws-cdk 2.1138.0)")
+    assert current_findings[0].suggestion.contains("Add --express")
+    assert !current_findings[0].suggestion.contains("Upgrade")
+}
+
+test "cdk express flags destroy and bootstrap but accepts express variants" {
+    let destroy = pce_test_wf("cdk destroy", "development")?
+    assert check_prefer_cdk_express_mode_in_development(destroy, RuleContext.new()).len() == 1
+
+    let bootstrap = pce_test_wf("cdk bootstrap", "development")?
+    assert check_prefer_cdk_express_mode_in_development(bootstrap, RuleContext.new()).len() == 1
+
+    for run in [
+        "cdk deploy --express",
+        "cdk deploy --express=true",
+        "cdk deploy --express true",
+        "cdk deploy --express=false --express",
+    ] {
+        let w = pce_test_wf(run, "development")?
+        assert check_prefer_cdk_express_mode_in_development(w, RuleContext.new()).len() == 0
+    }
+
+    for run in [
+        "cdk deploy --express=false",
+        "cdk deploy --express false",
+        "cdk deploy --no-express",
+        "cdk deploy --express --no-express",
+        "cdk deploy --express && cdk destroy",
+        "cdk deploy && cdk deploy --express",
+        "cdk deploy --app 'node app.js --express'",
+        "cdk deploy --profile 'development --express'",
+    ] {
+        let w = pce_test_wf(run, "development")?
+        assert check_prefer_cdk_express_mode_in_development(w, RuleContext.new()).len() == 1
+    }
+}
+
+test "cdk express groups by pinned CLI version" {
+    let changed = pce_test_wf(
+        "npm install -g aws-cdk@2.1100.0 && cdk deploy && npm install -g aws-cdk@2.1138.0 && cdk deploy",
+        "development",
+    )?
+    let findings = check_prefer_cdk_express_mode_in_development(changed, RuleContext.new())
+    assert findings.len() == 2
+    assert findings[0].message.contains("2.1100.0")
+    assert findings[0].suggestion.contains("Upgrade")
+    assert findings[1].message.contains("2.1138.0")
+    assert !findings[1].suggestion.contains("Upgrade")
+}
+
+test "cdk express skips production and non-development triggers" {
+    let production = pce_test_wf("cdk deploy", "production")?
+    assert check_prefer_cdk_express_mode_in_development(production, RuleContext.new()).len() == 0
+
+    let manual = parse_workflow(
+        "wf.yml",
+        "",
+        "on: workflow_dispatch\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cdk deploy\n",
+    )?
+    assert check_prefer_cdk_express_mode_in_development(manual, RuleContext.new()).len() == 0
+
+    let tag = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    tags:\n      - 'v*'\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    environment: sandbox\n    steps:\n      - run: cdk deploy\n",
+    )?
+    assert check_prefer_cdk_express_mode_in_development(tag, RuleContext.new()).len() == 0
+}

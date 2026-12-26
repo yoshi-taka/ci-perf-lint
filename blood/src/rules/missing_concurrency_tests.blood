@@ -1,0 +1,59 @@
+namespace actions_performance_lint
+
+// skip_if gating is the engine's job (execute.ts, not ported yet), so these
+// tests call the rule check directly, as the TS rule tests do.
+
+test "missing-concurrency flags push workflow without concurrency" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: echo hi\n",
+    )?
+    let ctx = RuleContext.new()
+    let findings = check_missing_concurrency(w, mut ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-concurrency"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 58
+    assert findings[0].location.line == 1
+    assert findings[0].message.contains("no workflow-level or job-level concurrency")
+}
+
+test "missing-concurrency flags pull_request workflows" {
+    let w = parse_workflow("wf.yml", "", "on: pull_request\njobs: {}\n")?
+    let ctx = RuleContext.new()
+    assert check_missing_concurrency(w, mut ctx).len() == 1
+}
+
+test "missing-concurrency abstains without PR or push" {
+    let manual = parse_workflow("wf.yml", "", "on: workflow_dispatch\njobs: {}\n")?
+    let ctx1 = RuleContext.new()
+    assert check_missing_concurrency(manual, mut ctx1).len() == 0
+
+    let tag = parse_workflow("wf.yml", "", "on:\n  push:\n    tags: [\"v*\"]\njobs: {}\n")?
+    let ctx2 = RuleContext.new()
+    assert check_missing_concurrency(tag, mut ctx2).len() == 0
+
+    let paths = parse_workflow("wf.yml", "", "on:\n  push:\n    paths: [src/**]\njobs: {}\n")?
+    let ctx3 = RuleContext.new()
+    assert check_missing_concurrency(paths, mut ctx3).len() == 0
+}
+
+test "missing-concurrency suppresses when only side-effect jobs exist" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  notify:\n    steps:\n      - uses: slackapi/slack-github-action@v1\n        with:\n          payload: x\n",
+    )?
+    let ctx = RuleContext.new()
+    assert check_missing_concurrency(w, mut ctx).len() == 0
+}
+
+test "meta carries the skip predicate and implied checks" {
+    let m = missing_concurrency_meta()
+    assert m.id == "missing-concurrency"
+    assert m.max_findings == .Some(3)
+    assert m.implied_checks.len() == 1 && m.implied_checks[0] == "missing-timeout-minutes"
+    assert m.skip_if.is_some()
+}

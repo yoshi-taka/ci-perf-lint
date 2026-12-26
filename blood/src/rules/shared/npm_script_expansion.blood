@@ -1,0 +1,178 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/npm-script-expansion.ts. package.json loading is
+// not ported yet, so the script map is taken directly from a parsed value.
+
+pub struct ScriptInvocation {
+    pub manager: str
+    pub mode: Option<str>
+    pub script_name: str
+    pub rest: str
+}
+
+/// `^(npm\s+(?:run|run-script)|bun|pnpm|yarn|node\s+--run)\s+(?:(run|exec)\s+)?([A-Za-z0-9:_./-]+)(.*)$`
+fn match_script_invocation(segment: str) -> Option<ScriptInvocation> {
+    let s = segment.trim()
+    let manager: Option<str> = .None
+    let i: u64 = 0
+    if starts_with_ci(s, "npm") {
+        let j = skip_spaces(s, 3)
+        if j > 3 {
+            if starts_with_ci(s[j..], "run-script") {
+                manager = .Some("npm run-script".clone())
+                i = j + 10
+            } else if starts_with_ci(s[j..], "run") {
+                manager = .Some("npm run".clone())
+                i = j + 3
+            }
+        }
+    }
+    if manager.is_none() {
+        for m in ["bun", "pnpm", "yarn"] {
+            if starts_with_ci(s, m) {
+                let j = skip_spaces(s, m.len())
+                if j > m.len() {
+                    manager = .Some(m.clone())
+                    i = j
+                }
+            }
+        }
+    }
+    if manager.is_none() && starts_with_ci(s, "node") {
+        let j = skip_spaces(s, 4)
+        if j > 4 && starts_with_ci(s[j..], "--run") {
+            manager = .Some("node --run".clone())
+            i = j + 5
+        }
+    }
+    let .Some(mgr) = manager else { return .None }
+    let k = skip_spaces(s, i)
+    if k == i { return .None }
+    i = k
+
+    let mode: Option<str> = .None
+    if starts_with_ci(s[i..], "run") {
+        let j = skip_spaces(s, i + 3)
+        if j > i + 3 {
+            mode = .Some("run".clone())
+            i = j
+        }
+    } else if starts_with_ci(s[i..], "exec") {
+        let j = skip_spaces(s, i + 4)
+        if j > i + 4 {
+            mode = .Some("exec".clone())
+            i = j
+        }
+    }
+
+    let name_start = i
+    while i < s.len() {
+        let b = s.byte(i)
+        if (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 58
+            || b == 95
+            || b == 46
+            || b == 47
+            || b == 45
+        {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i == name_start {
+        return .None
+    }
+    Option<ScriptInvocation>.Some(ScriptInvocation {
+        manager: mgr,
+        mode,
+        script_name: s[name_start..i].clone(),
+        rest: s[i..].clone(),
+    })
+}
+
+fn package_manager_builtins(manager: str) -> Vec<str> {
+    if manager == "bun" {
+        return "test build install add remove update link unlink x exec run create init repl upgrade publish pm audit outdated why patch".split(" ")
+    }
+    if manager == "pnpm" {
+        return "install i add remove rm update up link unlink exec dlx create init publish pack audit why outdated list ls prune import patch rebuild root bin env server store setup deploy".split(" ")
+    }
+    if manager == "yarn" {
+        return "install add remove up upgrade dlx exec create init publish pack audit why outdated list info cache config global link unlink node patch plugin rebuild set workspaces".split(" ")
+    }
+    Vec.new()
+}
+
+/// package.json `scripts` as a name -> command map.
+pub fn package_script_map(package_json: YamlValue) -> Map<str, str> {
+    let result = Map.new()
+    match package_json.get("scripts") ?? .Null {
+        .Map(pairs) => {
+            for p in pairs {
+                if p.value is .Str(s) {
+                    let _ = result.insert(p.key.clone(), s.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    result
+}
+
+/// Split a run command into shell segments and replace package-script
+/// invocations with the script bodies. Recursive delegates are expanded up to
+/// maxDepth; unresolved scripts and shell control stay as plain segments.
+pub fn expand_package_script_segments(
+    command_text: str,
+    scripts: Map<str, str>,
+    max_depth: u64,
+) -> Vec<str> {
+    let expanded = Vec.new()
+    expand_visit(command_text, scripts, max_depth, 0, mut expanded)
+    expanded
+}
+
+fn expand_visit(
+    text: str,
+    scripts: Map<str, str>,
+    max_depth: u64,
+    depth: u64,
+    mut expanded: Vec<str>,
+) {
+    for segment in shell_command_segments(text) {
+        let script_command: Option<str> = match match_script_invocation(segment) {
+            .Some(inv) => if scripts.contains(inv.script_name) {
+                .Some((scripts.get(inv.script_name) ?? "").clone())
+            } else {
+                .None
+            },
+            .None => .None
+        }
+        let runs_script = runs_script_invocation(segment)
+        let .Some(script) = script_command else {
+            expanded.push(segment.clone())
+            continue
+        }
+        if !runs_script || depth >= max_depth {
+            expanded.push(segment.clone())
+            continue
+        }
+        let passthrough = match match_script_invocation(segment) {
+            .Some(inv) => inv.rest.trim().clone(),
+            .None => "".clone()
+        }
+        let next = if passthrough.is_empty() { script } else { "$script $passthrough" }
+        expand_visit(next, scripts, max_depth, depth + 1, mut expanded)
+    }
+}
+
+fn runs_script_invocation(segment: str) -> bool {
+    let .Some(inv) = match_script_invocation(segment) else { return false }
+    match inv.mode {
+        .Some(m) => m != "exec",
+        .None => !in_strs(package_manager_builtins(inv.manager), inv.script_name)
+    }
+}

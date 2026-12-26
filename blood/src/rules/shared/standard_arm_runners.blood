@@ -1,0 +1,21 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/standard-arm-runners.ts.
+
+fn is_standard_ubuntu_yy_mm(label: str) -> bool {
+    // ^ubuntu-\d{2}\.\d{2}$
+    if !label.starts_with("ubuntu-") {
+        return false
+    }
+    let rest = label[7..]
+    rest.len() == 5 && all_digits(rest[..2]) && rest.byte(2) == 46 && all_digits(rest[3..])
+}
+
+pub fn suggested_standard_arm_ubuntu_runner(d: YamlDoc, job: WorkflowJob) -> Option<str> {
+    for label in get_runs_on_spec(d, job).labels {
+        if is_standard_ubuntu_yy_mm(label) {
+            return .Some("$label-arm")
+        }
+    }
+    .None
+}

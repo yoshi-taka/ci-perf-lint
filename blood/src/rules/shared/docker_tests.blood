@@ -1,0 +1,26 @@
+namespace actions_performance_lint
+
+// Tests for the docker helper.
+
+test "docker helper detects disabled build cache in text" {
+    assert text_disables_docker_build_cache("docker build --no-cache -t app .")
+    assert !text_disables_docker_build_cache("docker build -t app .")
+    assert text_runs_docker_build("docker build -t app .")
+    assert !text_runs_docker_build("echo hi")
+}
+
+test "docker helper reads action inputs and buildx bake" {
+    let action = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          no-cache: true\n",
+    )?
+    assert step_disables_docker_build_cache(action, action.jobs[0].steps[0])
+
+    let bake = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: docker buildx bake\n",
+    )?
+    assert job_runs_buildx_bake(bake, bake.jobs[0])
+}

@@ -1,0 +1,35 @@
+namespace actions_performance_lint
+
+fn parse_fixture() -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: slackapi/slack-github-action@v1\n        with:\n          payload: x\n  b:\n    steps:\n      - run: bun test\n  c:\n    container: node:22\n    steps:\n      - uses: slackapi/slack-github-action@v1\n  d:\n    strategy:\n      matrix:\n        os: [a, b]\n    steps:\n      - uses: slackapi/slack-github-action@v1\n  e:\n    steps:\n      - run: echo hi\n  f:\n    steps:\n      - uses: slackapi/slack-github-action@v1\n        if: false\n",
+    )?
+}
+
+test "side-effect-only jobs" {
+    let w = parse_fixture()?
+    let d = w.doc
+    assert job_is_known_side_effect_only(d, w.jobs[0])
+    assert !job_is_known_side_effect_only(d, w.jobs[1])
+    assert !job_is_known_side_effect_only(d, w.jobs[2])
+    assert !job_is_known_side_effect_only(d, w.jobs[3])
+    assert !job_is_known_side_effect_only(d, w.jobs[4])
+    assert !job_is_known_side_effect_only(d, w.jobs[5])
+}
+
+test "lightweight check classifier" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  fmt:\n    steps:\n      - uses: actions/checkout@v4\n      - run: shfmt -d .\n  tests:\n    steps:\n      - run: bun test\n  empty:\n    steps:\n      - run: echo hi\n  black-ok:\n    steps:\n      - run: pip install black\n      - run: black --check .\n  black-missing:\n    steps:\n      - run: pip install black\n  go-cli:\n    steps:\n      - run: go build -o mycli ./cmd/mycli\n      - run: ./mycli fmt --check\n",
+    )?
+    let d = w.doc
+    assert job_is_known_lightweight_check_only(d, w.jobs[0], w)
+    assert !job_is_known_lightweight_check_only(d, w.jobs[1], w)
+    assert !job_is_known_lightweight_check_only(d, w.jobs[2], w)
+    assert job_is_known_lightweight_check_only(d, w.jobs[3], w)
+    assert !job_is_known_lightweight_check_only(d, w.jobs[4], w)
+    assert job_is_known_lightweight_check_only(d, w.jobs[5], w)
+}

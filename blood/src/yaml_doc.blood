@@ -1,0 +1,317 @@
+namespace actions_performance_lint
+
+// Bridge between the vendored `yaml` package (flat node tape) and the port's
+// document model. Stands in for src/yaml/* + src/node-origin.ts: same tree
+// shape, plus byte-accurate source locations from the tape spans.
+
+pub enum YamlValue {
+    Null
+    Bool(bool)
+    Int(i64)
+    Float(f64)
+    Str(str)
+    Seq(Vec<YamlValue>)
+    Map(Vec<YamlPair>)
+}
+
+pub struct YamlPair {
+    pub key: str
+    pub value: YamlValue
+}
+
+/// Deep copy; the recursive enum cannot derive `Clone`.
+pub fn YamlValue.dupe(v: YamlValue) -> YamlValue {
+    match v {
+        .Null => .Null,
+        .Bool(b) => .Bool(b),
+        .Int(i) => .Int(i),
+        .Float(f) => .Float(f),
+        .Str(s) => .Str(s.clone()),
+        .Seq(items) => {
+            let out = Vec.new()
+            for it in items {
+                out.push(YamlValue.dupe(it))
+            }
+            .Seq(out)
+        }
+        .Map(pairs) => {
+            let out = Vec.new()
+            for p in pairs {
+                out.push(YamlPair { key: p.key.clone(), value: YamlValue.dupe(p.value) })
+            }
+            .Map(out)
+        }
+    }
+}
+
+pub fn YamlValue.is_null(v: YamlValue) -> bool {
+    v is .Null
+}
+
+/// Scalar equality. Sequences and maps always compare false, matching the
+/// TS `===` on freshly parsed YAML values (no shared references).
+pub fn YamlValue.same_scalar(a: YamlValue, b: YamlValue) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool(x) => match b {
+            .Bool(y) => x == y,
+            _ => false
+        },
+        .Int(x) => match b {
+            .Int(y) => x == y,
+            _ => false
+        },
+        .Float(x) => match b {
+            .Float(y) => x == y,
+            _ => false
+        },
+        .Str(x) => match b {
+            .Str(y) => x == y,
+            _ => false
+        },
+        .Seq(_) => false,
+        .Map(_) => false
+    }
+}
+
+pub fn YamlValue.as_str(v: YamlValue) -> view str from { v } {
+    match v {
+        .Str(s) => s,
+        _ => ""
+    }
+}
+
+pub fn YamlValue.as_bool(v: YamlValue) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b),
+        _ => .None
+    }
+}
+
+pub fn YamlValue.get(v: YamlValue, key: str) -> Option<YamlValue> {
+    match v {
+        .Map(pairs) => {
+            for p in pairs {
+                if p.key == key {
+                    return .Some(YamlValue.dupe(p.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+pub struct YamlDoc {
+    pub doc: yaml.Doc
+    pub src: str
+}
+
+pub fn YamlDoc.parse(text: str) -> YamlDoc fails { yaml.Error } {
+    YamlDoc { doc: yaml.parse(text)?, src: text.clone() }
+}
+
+pub fn YamlDoc.root(d: YamlDoc) -> Option<yaml.NodeId> {
+    d.doc.root_id()
+}
+
+/// Resolves aliases so callers always walk real nodes.
+pub fn YamlDoc.node(d: YamlDoc, id: yaml.NodeId) -> yaml.NodeId {
+    d.doc.resolve(id) ?? id
+}
+
+pub fn YamlDoc.kind(d: YamlDoc, id: yaml.NodeId) -> yaml.NodeKind {
+    d.doc.kind(d.node(id))
+}
+
+fn yd_get_merged(
+    d: YamlDoc,
+    id: yaml.NodeId,
+    key: str,
+    depth: u64,
+) -> Option<yaml.NodeId> {
+    if depth > 32 {
+        return .None
+    }
+    let nid = d.node(id)
+    match d.doc.get(nid, key) {
+        .Some(vid) => return .Some(d.node(vid)),
+        .None => {}
+    }
+    let .Some(merge_raw) = d.doc.get(nid, "<<") else { return .None }
+    let merge_id = d.node(merge_raw)
+    match d.kind(merge_id) {
+        .Map => yd_get_merged(d, merge_id, key, depth + 1),
+        .Seq => {
+            let count = d.len(merge_id)
+            let i: u64 = 0
+            while i < count {
+                match d.at(merge_id, i) {
+                    .Some(item) => {
+                        let item_id = d.doc.resolve(item) ?? item
+                        if d.kind(item_id) == .Map {
+                            match yd_get_merged(d, item_id, key, depth + 1) {
+                                .Some(v) => return .Some(v),
+                                .None => {}
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+                i += 1
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// Value node for a map key, or `.None` (including YAML merge keys).
+pub fn YamlDoc.get(d: YamlDoc, id: yaml.NodeId, key: str) -> Option<yaml.NodeId> {
+    yd_get_merged(d, id, key, 0)
+}
+
+/// Key node at pair `i` (alternating key/value slots).
+pub fn YamlDoc.pair_key(d: YamlDoc, id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
+    match d.doc.at(d.node(id), i * 2) {
+        .Some(k) => .Some(d.node(k)),
+        .None => .None
+    }
+}
+
+pub fn YamlDoc.pair_value(d: YamlDoc, id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
+    match d.doc.at(d.node(id), i * 2 + 1) {
+        .Some(v) => .Some(d.node(v)),
+        .None => .None
+    }
+}
+
+/// Seq element at `i`.
+pub fn YamlDoc.at(d: YamlDoc, id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
+    match d.doc.at(d.node(id), i) {
+        .Some(v) => .Some(d.node(v)),
+        .None => .None
+    }
+}
+
+pub fn YamlDoc.len(d: YamlDoc, id: yaml.NodeId) -> u64 {
+    match d.kind(id) {
+        .Seq => d.doc.child_count(d.node(id)),
+        .Map => d.doc.pair_count(d.node(id)),
+        _ => d.doc.child_count(d.node(id))
+    }
+}
+
+pub fn YamlDoc.scalar_text(d: YamlDoc, id: yaml.NodeId) -> Option<str> {
+    d.doc.as_str(d.node(id))
+}
+
+fn is_null_text(t: str) -> bool {
+    t == "" || t == "~" || t == "null" || t == "Null" || t == "NULL"
+}
+
+pub fn YamlDoc.scalar_value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
+    let nid = d.node(id)
+    let text = d.doc.as_str(nid) ?? ""
+    if is_null_text(text) {
+        return .Null
+    }
+    if d.doc.as_bool(nid) is .Some(b) {
+        return .Bool(b)
+    }
+    if d.doc.as_i64(nid) is .Some(i) {
+        return .Int(i)
+    }
+    if d.doc.as_f64(nid) is .Some(f) {
+        return .Float(f)
+    }
+    .Str(text.clone())
+}
+
+/// Full JSON-like value of a node, resolving aliases and recursing.
+pub fn YamlDoc.value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
+    let nid = d.node(id)
+    match d.doc.kind(nid) {
+        .Map => {
+            let pairs = Vec.new()
+            let current = d.doc.first_child(nid)
+            let going = true
+            while going && current is .Some(key_id) {
+                match d.doc.next_child(nid, key_id) {
+                    .Some(value_id) => {
+                        let key_text = d.doc.as_str(d.node(key_id)) ?? ""
+                        pairs.push(YamlPair {
+                            key: key_text.clone(),
+                            value: d.value(value_id),
+                        })
+                        match d.doc.next_child(nid, value_id) {
+                            .Some(next) => {
+                                current = .Some(next)
+                            }
+                            .None => {
+                                going = false
+                            }
+                        }
+                    }
+                    .None => {
+                        going = false
+                    }
+                }
+            }
+            .Map(pairs)
+        }
+        .Seq => {
+            let items = Vec.new()
+            let current = d.doc.first_child(nid)
+            let going = true
+            while going && current is .Some(item_id) {
+                items.push(d.value(item_id))
+                match d.doc.next_child(nid, item_id) {
+                    .Some(next) => {
+                        current = .Some(next)
+                    }
+                    .None => {
+                        going = false
+                    }
+                }
+            }
+            .Seq(items)
+        }
+        .Alias => {
+            match d.doc.resolve(nid) {
+                .Some(target) => d.value(target),
+                .None => .Null
+            }
+        }
+        .Doc => {
+            match d.doc.first_child(nid) {
+                .Some(child) => d.value(child),
+                .None => .Null
+            }
+        }
+        .Scalar => d.scalar_value(nid)
+    }
+}
+
+/// 1-based line and column of a node's span start.
+pub fn YamlDoc.location(d: YamlDoc, path: str, id: yaml.NodeId) -> SourceLocation {
+    let (line, column) = line_column(d.src, d.doc.source_start(d.node(id)))
+    SourceLocation { path: path.clone(), line, column }
+}
+
+/// 1-based (line, column) of a byte offset in `src`.
+pub fn line_column(src: str, offset: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let column: u64 = 1
+    let i: u64 = 0
+    while i < offset && i < src.len() {
+        if src.byte(i) == 10 {
+            line += 1
+            column = 1
+        } else {
+            column += 1
+        }
+        i += 1
+    }
+    (line, column)
+}

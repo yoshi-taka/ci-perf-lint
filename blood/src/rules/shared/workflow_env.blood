@@ -1,0 +1,12 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-env.ts (the same merge as
+// workflow_step_env, kept under the original name for rule ports).
+
+pub fn effective_step_environment(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> Map<str, YamlValue> {
+    workflow_step_env(workflow, job, step)
+}

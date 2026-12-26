@@ -1,0 +1,113 @@
+namespace actions_performance_lint
+
+// Port of src/rules/namespace-redundant-setup-cache.ts.
+
+pub fn namespace_redundant_setup_cache_meta() -> RuleMeta {
+    RuleMeta.new(
+        "namespace-redundant-setup-cache",
+        .Suggestion,
+        .Medium,
+        "docs/rules/namespace-redundant-setup-cache.md",
+    )
+}
+
+fn nrs_step_label(step: WorkflowStep, index: u64) -> str {
+    match step.name {
+        .Some(name) => name.clone(),
+        .None => match step.uses {
+            .Some(uses) => uses.clone(),
+            .None => "step ${index + 1}"
+        }
+    }
+}
+
+pub fn check_namespace_redundant_setup_cache(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || !job_runs_on_namespace_runner(workflow.doc, job) {
+            continue
+        }
+        let namespace_indices: Vec<u64> = Vec.new()
+        let first_namespace: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if uses_namespace_cache_action(job.steps[i]) {
+                namespace_indices.push(i)
+                if first_namespace.is_none() {
+                    first_namespace = .Some(i)
+                }
+            }
+            i += 1
+        }
+        if namespace_indices.len() == 0 {
+            continue
+        }
+        let first_namespace_index = first_namespace ?? 0
+
+        let offender_indices: Vec<u64> = Vec.new()
+        let offender_labels: Vec<str> = Vec.new()
+        i = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            let label = nrs_step_label(step, i)
+            let setup_overlap = if !ncov_setup_built_in_cache_disabled(workflow, step)
+                && i < first_namespace_index
+            {
+                let overlap = false
+                for family in ncov_built_in_cache_families(workflow, step) {
+                    let k: u64 = 0
+                    while k < namespace_indices.len() {
+                        let cache_step = job.steps[namespace_indices[k]]
+                        if ncov_namespace_cache_covers_family(workflow, cache_step, family) {
+                            overlap = true
+                        }
+                        k += 1
+                    }
+                }
+                overlap
+            } else {
+                false
+            }
+            let actions_overlap = if ncov_uses_actions_cache_save_step(step) {
+                let overlap = false
+                let k: u64 = 0
+                while k < namespace_indices.len() {
+                    let cache_step = job.steps[namespace_indices[k]]
+                    if ncov_namespace_paths_overlap(workflow, step, cache_step) {
+                        overlap = true
+                    }
+                    k += 1
+                }
+                overlap
+            } else {
+                false
+            }
+            if setup_overlap || actions_overlap {
+                offender_indices.push(i)
+                offender_labels.push(label.clone())
+            }
+            i += 1
+        }
+        if offender_indices.len() == 0 {
+            continue
+        }
+        let anchor = job.steps[offender_indices[0]]
+        let labels = join_strs(offender_labels, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" has caches duplicated by the Namespace cache volume ($labels).",
+            "Namespace Cache Volumes already cover these dependency families or paths. A matching built-in cache or actions/cache save adds a redundant GitHub Actions upload/download and spends shared cache quota without improving reuse.",
+            "Disable the redundant built-in cache or remove the overlapping actions/cache save when the Namespace cache covers the same family or path. Keep it for anything the Namespace cache does not cover, and keep compatibility checks for non-Namespace runners.",
+            "Compare cache restore/save time, hit behavior and job duration after removing the duplicate. Confirm the Namespace cache still restores the same dependencies and that non-Namespace runners are unaffected.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and remove only the cache configuration that overlaps the Namespace cache. Preserve version inputs, other setup steps, the Namespace cache action, image publication and any path that runs outside Namespace.",
+            44,
+        )
+        let anchor_node = anchor.uses_node ?? anchor.node
+        findings.push(build_diagnostic(
+            workflow,
+            namespace_redundant_setup_cache_meta(),
+            .Some(anchor_node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

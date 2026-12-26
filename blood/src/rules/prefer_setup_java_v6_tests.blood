@@ -1,0 +1,36 @@
+namespace actions_performance_lint
+
+test "setup-java before v6 is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - uses: actions/setup-java@v4\n        with:\n          distribution: temurin\n",
+    )?
+    let findings = check_prefer_setup_java_v6(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-setup-java-v6"
+    assert findings[0].message.contains("actions/setup-java@v4")
+}
+
+test "setup-java v6 and disabled steps are not flagged" {
+    let v6 = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - uses: actions/setup-java@v6\n",
+    )?
+    assert check_prefer_setup_java_v6(v6).len() == 0
+
+    let disabled_step = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - uses: actions/setup-java@v4\n        if: false\n",
+    )?
+    assert check_prefer_setup_java_v6(disabled_step).len() == 0
+
+    let disabled_job = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    if: false\n    steps:\n      - uses: actions/setup-java@v4\n",
+    )?
+    assert check_prefer_setup_java_v6(disabled_job).len() == 0
+}

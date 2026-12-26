@@ -1,0 +1,309 @@
+namespace actions_performance_lint
+
+// Port of src/workflow.ts: the GitHub Actions workflow document model.
+// The TS version wraps the repo's own YAML AST; here nodes are ids into the
+// `YamlDoc` tape, so locations come from spans instead of a LineCounter.
+
+pub fn max_workflow_source_bytes() -> u64 { 5_000_000 }
+pub fn max_workflow_jobs() -> u64 { 500 }
+pub fn max_workflow_steps_per_job() -> u64 { 2_000 }
+
+pub struct WorkflowStep {
+    pub node: yaml.NodeId
+    pub name: Option<str>
+    pub name_node: Option<yaml.NodeId>
+    pub uses: Option<str>
+    pub uses_node: Option<yaml.NodeId>
+    pub run: Option<str>
+    pub run_node: Option<yaml.NodeId>
+    pub if_cond: Option<str>
+    pub if_node: Option<yaml.NodeId>
+    pub timeout_node: Option<yaml.NodeId>
+    pub with_node: Option<yaml.NodeId>
+    pub working_directory: Option<str>
+    pub working_directory_node: Option<yaml.NodeId>
+    pub with_cache: YamlValue
+    pub facts_cache: Option<StepFacts>
+    pub disabled_cache: Option<bool>
+}
+
+pub struct WorkflowJob {
+    pub id: str
+    pub id_node: Option<yaml.NodeId>
+    pub node: yaml.NodeId
+    pub steps: Vec<WorkflowStep>
+    pub has_if: bool
+    pub if_node: Option<yaml.NodeId>
+    pub uses_reusable_workflow: bool
+    pub concurrency_node: Option<yaml.NodeId>
+    pub facts_cache: Option<JobFacts>
+    pub disabled_cache: Option<bool>
+    pub raw_value: YamlValue
+}
+
+pub struct WorkflowDocument {
+    pub path: str
+    pub relative_path: str
+    pub doc: YamlDoc
+    pub root: yaml.NodeId
+    pub name: Option<str>
+    pub name_node: Option<yaml.NodeId>
+    pub on_node: Option<yaml.NodeId>
+    pub concurrency_node: Option<yaml.NodeId>
+    pub jobs_node: Option<yaml.NodeId>
+    pub jobs: Vec<WorkflowJob>
+    pub facts_cache: Option<WorkflowFacts>
+    pub trigger_facts_cache: Option<TriggerFacts>
+}
+
+pub struct WorkflowParseError {
+    pub message: str
+}
+
+pub fn WorkflowParseError.new(message: str) -> WorkflowParseError {
+    WorkflowParseError { message: message.clone() }
+}
+
+/// path.relative(repoRoot, fullPath) with basename fallback.
+pub fn relative_workflow_path(full_path: str, repo_root: str) -> str {
+    if full_path.starts_with(repo_root) {
+        let rel = full_path[repo_root.len()..]
+        if rel.starts_with("/") {
+            let rel2 = rel[1..]
+            if !rel2.is_empty() {
+                return rel2.clone()
+            }
+        } else if !rel.is_empty() {
+            return rel.clone()
+        }
+    }
+    if full_path.contains("/") {
+        let i = full_path.rfind("/") ?? 0
+        return full_path[i + 1..].clone()
+    }
+    full_path.clone()
+}
+
+/// Scalar text of a node, or `.None` for non-scalars.
+pub fn wf_scalar_string(d: YamlDoc, id: Option<yaml.NodeId>) -> Option<str> {
+    match id {
+        .Some(nid) => d.scalar_text(nid),
+        .None => .None
+    }
+}
+
+pub fn wf_map_node(d: YamlDoc, id: Option<yaml.NodeId>) -> Option<yaml.NodeId> {
+    match id {
+        .Some(nid) => if d.kind(nid) == .Map { .Some(nid) } else { .None },
+        .None => .None
+    }
+}
+
+pub fn wf_seq_node(d: YamlDoc, id: Option<yaml.NodeId>) -> Option<yaml.NodeId> {
+    match id {
+        .Some(nid) => if d.kind(nid) == .Seq { .Some(nid) } else { .None },
+        .None => .None
+    }
+}
+
+fn parse_steps(d: YamlDoc, node: Option<yaml.NodeId>) -> Vec<WorkflowStep> {
+    let steps = Vec.new()
+    let .Some(seq) = wf_seq_node(d, node) else { return steps }
+    let i = 0
+    while i < d.len(seq) {
+        if d.at(seq, i) is .Some(item) {
+            if d.kind(item) == .Map {
+                let name_node = d.get(item, "name")
+                let uses_node = d.get(item, "uses")
+                let run_node = d.get(item, "run")
+                let if_node = d.get(item, "if")
+                let timeout_node = d.get(item, "timeout-minutes")
+                let with_node = d.get(item, "with")
+                let working_directory_node = d.get(item, "working-directory")
+                steps.push(WorkflowStep {
+                    node: item,
+                    name: wf_scalar_string(d, name_node),
+                    name_node,
+                    uses: wf_scalar_string(d, uses_node),
+                    uses_node,
+                    run: wf_scalar_string(d, run_node),
+                    run_node,
+                    if_cond: wf_scalar_string(d, if_node),
+                    if_node,
+                    timeout_node,
+                    with_node,
+                    working_directory: wf_scalar_string(d, working_directory_node),
+                    working_directory_node,
+                    with_cache: match with_node {
+                        .Some(id) => d.value(id),
+                        .None => .Null
+                    },
+                    facts_cache: .None,
+                    disabled_cache: .None,
+                })
+            }
+        }
+        i += 1
+    }
+    steps
+}
+
+/// Steps of a local composite action, or an empty list for other action kinds.
+pub fn parse_composite_action_steps(root_doc: YamlDoc, root: yaml.NodeId) -> Vec<WorkflowStep> {
+    let .Some(runs) = wf_map_node(root_doc, root_doc.get(root, "runs")) else { return Vec.new() }
+    match root_doc.get(runs, "using") {
+        .Some(using) => {
+            if root_doc.scalar_text(using) != .Some("composite") {
+                return Vec.new()
+            }
+        }
+        .None => return Vec.new()
+    }
+    parse_steps(root_doc, root_doc.get(runs, "steps"))
+}
+
+pub fn parse_workflow(
+    full_path: str,
+    repo_root: str,
+    source: str,
+) -> WorkflowDocument fails { WorkflowParseError } {
+    if source.len() > max_workflow_source_bytes() {
+        fail WorkflowParseError.new("Workflow source too large: $full_path")
+    }
+    let relative_path = relative_workflow_path(full_path, repo_root)
+    let doc = YamlDoc.parse(source) catch {
+        _ => fail WorkflowParseError.new("Failed to parse workflow $relative_path")
+    }
+    let .Some(root) = doc.root() else {
+        fail WorkflowParseError.new("Expected workflow mapping in $full_path")
+    }
+    if doc.kind(root) != .Map {
+        fail WorkflowParseError.new("Expected workflow mapping in $full_path")
+    }
+
+    let jobs_node = doc.get(root, "jobs")
+    let name_node = doc.get(root, "name")
+    let on_node = doc.get(root, "on")
+    let concurrency_node = doc.get(root, "concurrency")
+    let jobs = Vec.new()
+
+    if wf_map_node(doc, jobs_node) is .Some(jobs_map) {
+        let i = 0
+        while i < doc.len(jobs_map) {
+            if jobs.len() >= max_workflow_jobs() {
+                fail WorkflowParseError.new("Workflow job limit exceeded in $relative_path")
+            }
+            if doc.pair_key(jobs_map, i) is .Some(key) {
+                if doc.pair_value(jobs_map, i) is .Some(value) {
+                    if doc.kind(value) == .Map {
+                        let .Some(job_id) = doc.scalar_text(key) else {
+                            i += 1
+                            continue
+                        }
+                        let steps_node = doc.get(value, "steps")
+                        let if_node = doc.get(value, "if")
+                        let uses_node = doc.get(value, "uses")
+                        let job_concurrency_node = doc.get(value, "concurrency")
+                        let steps = parse_steps(doc, steps_node)
+                        if steps.len() > max_workflow_steps_per_job() {
+                            fail WorkflowParseError.new(
+                                "Workflow step limit exceeded in $relative_path job $job_id",
+                            )
+                        }
+                        jobs.push(WorkflowJob {
+                            id: job_id.clone(),
+                            id_node: .Some(key),
+                            node: value,
+                            steps,
+                            has_if: wf_scalar_string(doc, if_node) is .Some(s) && !s.is_empty(),
+                            if_node,
+                            uses_reusable_workflow: wf_scalar_string(doc, uses_node) is .Some(s) && !s.is_empty(),
+                            concurrency_node: job_concurrency_node,
+                            facts_cache: .None,
+                            disabled_cache: .None,
+                            raw_value: doc.value(value),
+                        })
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+
+    WorkflowDocument {
+        path: full_path.clone(),
+        relative_path,
+        doc,
+        root,
+        name: wf_scalar_string(doc, name_node),
+        name_node,
+        on_node,
+        concurrency_node,
+        jobs_node,
+        jobs,
+        facts_cache: .None,
+        trigger_facts_cache: .None,
+    }
+}
+
+/// Source text of the workflow.
+pub fn WorkflowDocument.source(w: WorkflowDocument) -> view str from { w } {
+    w.doc.src
+}
+
+/// Parsed tree of the whole document (the TS `parsed` getter).
+pub fn WorkflowDocument.parsed(w: WorkflowDocument) -> YamlValue {
+    w.doc.value(w.root)
+}
+
+/// Materialize only one top-level field value instead of the whole document.
+pub fn WorkflowDocument.field_value(w: WorkflowDocument, key: str) -> Option<YamlValue> {
+    match w.doc.get(w.root, key) {
+        .Some(id) => .Some(w.doc.value(id)),
+        .None => .None
+    }
+}
+
+/// The `on` trigger value (the TS `on` getter).
+pub fn WorkflowDocument.on(w: WorkflowDocument) -> Option<YamlValue> {
+    match w.on_node {
+        .Some(id) => .Some(w.doc.value(id)),
+        .None => .None
+    }
+}
+
+/// Raw map value of a job (the TS `raw` getter).
+pub fn WorkflowJob.raw(j: WorkflowJob, w: WorkflowDocument) -> view YamlValue from { j } {
+    let _ = w
+    j.raw_value
+}
+
+pub fn WorkflowJob.field_value(j: WorkflowJob, w: WorkflowDocument, key: str) -> Option<YamlValue> {
+    match w.doc.get(j.node, key) {
+        .Some(id) => .Some(w.doc.value(id)),
+        .None => .None
+    }
+}
+
+pub fn WorkflowStep.field_value(s: WorkflowStep, w: WorkflowDocument, key: str) -> Option<YamlValue> {
+    match w.doc.get(s.node, key) {
+        .Some(id) => .Some(w.doc.value(id)),
+        .None => .None
+    }
+}
+
+/// The `with` map of a step (the TS lazy `with` getter).
+pub fn WorkflowStep.with_value(s: WorkflowStep, w: WorkflowDocument) -> Option<view YamlValue> from { s } {
+    let _ = w
+    match s.with_node {
+        .Some(_) => .Some(s.with_cache)
+        .None => .None
+    }
+}
+
+pub fn get_location(w: WorkflowDocument, node: Option<yaml.NodeId>) -> SourceLocation {
+    match node {
+        .Some(id) => w.doc.location(w.relative_path, id),
+        .None => SourceLocation { path: w.relative_path.clone(), line: 1, column: 1 }
+    }
+}

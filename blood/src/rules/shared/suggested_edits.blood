@@ -1,0 +1,80 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/suggested-edits.ts. Node origins for expanded
+// composite actions are not modeled yet, so edit paths/text come from the
+// owning workflow document.
+
+pub fn se_node_range(d: YamlDoc, id: yaml.NodeId) -> (u64, u64) {
+    let nid = d.node(id)
+    let start = d.doc.source_start(nid)
+    let len = d.doc.source_len(nid)
+    (start, start + len)
+}
+
+fn se_line_start(text: str, offset: u64) -> u64 {
+    let search = if offset > 0 { offset - 1 } else { 0 }
+    let limit = if search < text.len() { search } else if text.len() > 0 { text.len() - 1 } else { 0 }
+    if text.len() == 0 {
+        return 0
+    }
+    let i = limit
+    let going = true
+    while going {
+        if text.byte(i) == 10 {
+            return i + 1
+        }
+        if i == 0 {
+            going = false
+        } else {
+            i -= 1
+        }
+    }
+    0
+}
+
+pub fn se_line_indent(text: str, offset: u64) -> str {
+    let line_start = se_line_start(text, offset)
+    let end = if offset + 1 < text.len() { offset + 1 } else { text.len() }
+    let out = ""
+    let i = line_start
+    while i < end {
+        let b = text.byte(i)
+        if b == 32 || b == 9 {
+            out.push(text[i..i + 1])
+            i += 1
+        } else {
+            break
+        }
+    }
+    out
+}
+
+pub fn se_insert_after_line(
+    text: str,
+    offset: u64,
+    indent: str,
+    content: str,
+    path: str,
+) -> Option<SuggestedEdit> {
+    let i = offset
+    while i < text.len() && text.byte(i) != 10 {
+        i += 1
+    }
+    if i >= text.len() {
+        return .None
+    }
+    let newline = i
+    let eol = if newline > 0 && text.byte(newline - 1) == 13 {
+        "\r\n".clone()
+    } else {
+        "\n".clone()
+    }
+    let replacement = "$indent$content$eol"
+    let start = newline + 1
+    .Some(SuggestedEdit {
+        path: path.clone(),
+        start,
+        end: start,
+        replacement,
+    })
+}

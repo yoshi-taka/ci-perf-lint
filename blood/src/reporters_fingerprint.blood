@@ -1,0 +1,30 @@
+namespace actions_performance_lint
+
+// Port of src/reporters-fingerprint.ts using std.crypto.sha256.
+
+fn hex_lower(data: [u8]) -> str {
+    let out = ""
+    let hex = "0123456789abcdef"
+    for b in data {
+        let hi = (b >> 4).to_u64()
+        let lo = (b & 15).to_u64()
+        out.push(hex[hi..hi + 1])
+        out.push(hex[lo..lo + 1])
+    }
+    out
+}
+
+/// Stable identity for one finding across runs and output formats.
+pub fn finding_fingerprint(finding: Diagnostic) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(finding.rule_id)
+    bytes.push_byte(0)
+    bytes.push_str(finding.location.path)
+    bytes.push_byte(0)
+    bytes.push_u64(finding.location.line)
+    bytes.push_byte(0)
+    bytes.push_u64(finding.location.column)
+    bytes.push_byte(0)
+    bytes.push_str(finding.message)
+    hex_lower(std.crypto.sha256(bytes))
+}

@@ -1,0 +1,113 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-buildx-build-over-docker-build.ts.
+
+pub fn prefer_buildx_build_over_docker_build_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "prefer-buildx-build-over-docker-build",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-buildx-build-over-docker-build.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn pbb_sudo_value_options() -> Vec<str> {
+    "-u --user -g --group -p --prompt -C --close-from -h --host -r --role -t --type -U --other-user -T --command-timeout"
+        .split(" ")
+}
+
+fn pbb_is_assignment(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let b = word.byte(0)
+    if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let c = word.byte(i)
+        if c == 61 {
+            return true
+        }
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn pbb_docker_index(words: Vec<str>) -> u64 {
+    let index: u64 = 0
+    while true {
+        while index < words.len() && pbb_is_assignment(words[index]) {
+            index += 1
+        }
+        let wrapper = if index < words.len() { words[index] } else { "" }
+        if wrapper == "sudo" {
+            index += 1
+            while index < words.len() && words[index].starts_with("-") {
+                let option = words[index]
+                index += 1
+                if in_strs(pbb_sudo_value_options(), option) {
+                    index += 1
+                }
+            }
+            continue
+        }
+        if wrapper == "env" {
+            index += 1
+            while index < words.len() && words[index].starts_with("-") {
+                index += 1
+            }
+            continue
+        }
+        if wrapper == "command" || wrapper == "exec" || wrapper == "nohup" || wrapper == "time" {
+            index += 1
+            continue
+        }
+        return index
+    }
+    0
+}
+
+fn pbb_runs_legacy_docker_build(text: str) -> bool {
+    for words in shell_non_display_invocations(text, false) {
+        let index = pbb_docker_index(words)
+        if index + 1 < words.len() && words[index] == "docker" && words[index + 1] == "build" {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_prefer_buildx_build_over_docker_build(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for step in extract_semantic_steps(workflow) {
+        if !pbb_runs_legacy_docker_build(step.text) {
+            continue
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Step \"${step.step_name}\" runs `docker build` instead of `docker buildx build`.",
+            "buildx uses BuildKit and gives Docker builds better parallelism, cache features, build-and-push flows, and multi-architecture support. In many CI paths it is a direct speed upgrade from legacy docker build.",
+            "Use `docker buildx build` or docker/build-push-action for this image build, then enable BuildKit cache mounts or remote cache where appropriate.",
+            "Compare Docker build wall-clock time and cache behavior before and after switching from docker build to docker buildx build.",
+            "Review ${workflow.relative_path} step \"${step.step_name}\" and replace `docker build` with `docker buildx build` if the build output and push/load behavior can stay equivalent.",
+            68,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_buildx_build_over_docker_build_meta(),
+            step.node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}
+
+pub fn prefer_buildx_runs_legacy_docker_build(text: str) -> bool {
+    pbb_runs_legacy_docker_build(text)
+}

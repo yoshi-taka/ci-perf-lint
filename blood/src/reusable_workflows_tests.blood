@@ -1,0 +1,212 @@
+namespace actions_performance_lint
+
+// Tests for reusable-workflows graph foundation.
+
+fn rwg_doc(file: str, source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("/repo/.github/workflows/$file", "/repo", source)?
+}
+
+fn rwg_find_edge(graph: ReusableWorkflowGraph, job_id: str) -> u64 {
+    let i: u64 = 0
+    while i < graph.calls.len() {
+        if graph.calls[i].caller_job_id == job_id {
+            return i
+        }
+        i += 1
+    }
+    0
+}
+
+test "reusable graph resolves local calls and traverses contexts" {
+    let root = rwg_doc(
+        "root.yml",
+        "on: push\njobs:\n  call:\n    uses: ./.github/workflows/ci.yml\n",
+    )?
+    let leaf = rwg_doc(
+        "ci.yml",
+        "on: workflow_call\njobs:\n  work:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(root)
+    docs.push(leaf)
+    let graph = build_reusable_workflow_graph(move docs)
+    assert graph.calls.len() == 1
+    let edge = graph.calls[0]
+    assert edge.caller_path == ".github/workflows/root.yml"
+    assert edge.callee_path == ".github/workflows/ci.yml"
+    assert edge.callee_raw == "./.github/workflows/ci.yml"
+    assert edge.status == .Resolved
+    assert edge.resolved_document_index == .Some(1)
+    let ci_index: u64 = graph.by_path.get(".github/workflows/ci.yml") ?? 99
+    assert ci_index == 1
+    assert graph.documents.len() == 2
+
+    let contexts = traverse_reusable_workflow_calls_default(graph, ".github/workflows/root.yml")
+    assert contexts.len() == 1
+    assert contexts[0].depth == 2
+    assert contexts[0].callee_path == ".github/workflows/ci.yml"
+    assert contexts[0].expanded
+    assert contexts[0].chain.len() == 2
+    assert contexts[0].edge_index == 0
+
+    let doc = rwg_doc(
+        "leaf.yml",
+        "on: workflow_call\njobs:\n  work:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    let mid = rwg_doc(
+        "mid.yml",
+        "on: workflow_call\njobs:\n  call-leaf:\n    uses: ./.github/workflows/leaf.yml\n",
+    )?
+    let root2 = rwg_doc(
+        "root.yml",
+        "on: push\njobs:\n  call-mid:\n    uses: ./.github/workflows/mid.yml\n",
+    )?
+    let docs2: Vec<WorkflowDocument> = Vec.new()
+    docs2.push(root2)
+    docs2.push(mid)
+    docs2.push(doc)
+    let graph2 = build_reusable_workflow_graph(move docs2)
+    let contexts2 = traverse_reusable_workflow_calls_default(graph2, ".github/workflows/root.yml")
+    assert contexts2.len() == 2
+    assert contexts2[0].depth == 2
+    assert contexts2[1].depth == 3
+    assert contexts2[1].caller_path == ".github/workflows/mid.yml"
+    assert contexts2[1].chain.len() == 3
+}
+
+test "reusable graph classifies remote, missing, non-callable and invalid calls" {
+    let root = rwg_doc(
+        "root.yml",
+        "on: push\njobs:\n  call-missing:\n    uses: ./.github/workflows/missing.yml\n  call-plain:\n    uses: ./.github/workflows/plain.yml\n  call-invalid:\n    uses: ./.github/workflows/sub/ci.yml\n  call-remote:\n    uses: owner/repo/.github/workflows/ci.yml@v1\n",
+    )?
+    let plain = rwg_doc(
+        "plain.yml",
+        "on: push\njobs:\n  work:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(root)
+    docs.push(plain)
+    let graph = build_reusable_workflow_graph(move docs)
+    assert graph.calls.len() == 3
+
+    let missing = graph.calls[rwg_find_edge(graph, "call-missing")]
+    assert missing.status == .Unresolved
+    assert missing.unresolved_reason == .Some(.MissingTarget)
+    assert missing.resolved_document_index is .None
+
+    let plain_edge = graph.calls[rwg_find_edge(graph, "call-plain")]
+    assert plain_edge.unresolved_reason == .Some(.NotCallable)
+
+    let invalid = graph.calls[rwg_find_edge(graph, "call-invalid")]
+    assert invalid.unresolved_reason == .Some(.InvalidLocalReference)
+
+    let contexts = traverse_reusable_workflow_calls_default(graph, ".github/workflows/root.yml")
+    assert contexts.len() == 2
+    for context in contexts {
+        assert !context.expanded
+        assert context.expansion_blocked_reason is .Some(_)
+    }
+}
+
+test "reusable graph reports ambiguous duplicate paths" {
+    let a = rwg_doc(
+        "dup.yml",
+        "on: workflow_call\njobs:\n  a:\n    steps: []\n",
+    )?
+    let b = rwg_doc(
+        "dup.yml",
+        "on: workflow_call\njobs:\n  b:\n    steps: []\n",
+    )?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(a)
+    docs.push(b)
+    let graph = build_reusable_workflow_graph(move docs)
+    assert graph.ambiguous_paths.len() == 1
+    assert graph.ambiguous_paths[0] == ".github/workflows/dup.yml"
+    assert !graph.by_path.contains(".github/workflows/dup.yml")
+    assert graph.documents.len() == 0
+
+    let root = rwg_doc(
+        "root.yml",
+        "on: push\njobs:\n  call:\n    uses: ./.github/workflows/dup.yml\n",
+    )?
+    let a2 = rwg_doc("dup.yml", "on: workflow_call\njobs:\n  a:\n    steps: []\n")?
+    let b2 = rwg_doc("dup.yml", "on: workflow_call\njobs:\n  b:\n    steps: []\n")?
+    let docs2: Vec<WorkflowDocument> = Vec.new()
+    docs2.push(root)
+    docs2.push(a2)
+    docs2.push(b2)
+    let graph2 = build_reusable_workflow_graph(move docs2)
+    assert graph2.calls.len() == 1
+    assert graph2.calls[0].unresolved_reason == .Some(.AmbiguousTarget)
+}
+
+test "reusable graph records inputs, secrets and matrix summaries" {
+    let root = rwg_doc(
+        "root.yml",
+        "on: push\njobs:\n  call-mid:\n    uses: ./.github/workflows/mid.yml\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n        node: [18, 20]\n        include:\n          - os: ubuntu-latest\n            node: 18\n        exclude:\n          - os: windows-latest\n            node: 18\n    with:\n      label: hello\n      count: 3\n      flag: true\n      expr: \"$${{ inputs.x }}\"\n      list: [1, 2]\n      nothing: null\n    secrets:\n      TOKEN: \"$${{ secrets.TOKEN }}\"\n      OTHER: literal\n",
+    )?
+    let mid = rwg_doc(
+        "mid.yml",
+        "on: workflow_call\njobs:\n  call-leaf:\n    uses: ./.github/workflows/leaf.yaml\n    secrets: inherit\n",
+    )?
+    let leaf = rwg_doc(
+        "leaf.yaml",
+        "on: workflow_call\njobs:\n  work:\n    steps: []\n",
+    )?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(root)
+    docs.push(mid)
+    docs.push(leaf)
+    let graph = build_reusable_workflow_graph(move docs)
+    assert graph.calls.len() == 2
+
+    let root_edge = graph.calls[rwg_find_edge(graph, "call-mid")]
+    assert root_edge.matrix.present
+    assert root_edge.matrix.axes.len() == 2
+    assert root_edge.matrix.axes[0].name == "node"
+    assert root_edge.matrix.axes[0].count == 2
+    assert root_edge.matrix.axes[1].name == "os"
+    assert root_edge.matrix.axes[1].count == 2
+    assert root_edge.inputs.contains("label")
+    assert root_edge.inputs.contains("count")
+    assert root_edge.inputs.contains("expr")
+    assert root_edge.inputs.contains("list")
+    assert root_edge.inputs.contains("nothing")
+    let label = root_edge.inputs.get("label") ?? ReusableWorkflowInput {
+        raw: YamlValue.Null,
+        literal: false,
+    }
+    assert label.literal
+    let expr = root_edge.inputs.get("expr") ?? ReusableWorkflowInput {
+        raw: YamlValue.Null,
+        literal: false,
+    }
+    assert !expr.literal
+    let list = root_edge.inputs.get("list") ?? ReusableWorkflowInput {
+        raw: YamlValue.Null,
+        literal: false,
+    }
+    assert !list.literal
+    let nothing = root_edge.inputs.get("nothing") ?? ReusableWorkflowInput {
+        raw: YamlValue.Null,
+        literal: false,
+    }
+    assert !nothing.literal
+    match root_edge.secrets {
+        .Explicit(keys) => {
+            assert keys.len() == 2
+            assert keys[0] == "OTHER"
+            assert keys[1] == "TOKEN"
+        }
+        _ => assert false
+    }
+
+    let mid_edge = graph.calls[rwg_find_edge(graph, "call-leaf")]
+    match mid_edge.secrets {
+        .Inherit => assert true,
+        _ => assert false
+    }
+    assert mid_edge.inputs.len() == 0
+    assert !mid_edge.matrix.present
+}

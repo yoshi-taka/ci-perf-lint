@@ -1,0 +1,58 @@
+namespace actions_performance_lint
+
+// Tests for the namespace-artifact-migration helper.
+
+fn nam_test_wf(jobs: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n$jobs")?
+}
+
+test "matching Namespace upload and download jobs count as migration candidates" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n          path: dist\n  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n          path: dist\n",
+    )?
+    assert nam_is_namespace_artifact_migration_job(w, w.jobs[0])
+    assert nam_is_namespace_artifact_migration_job(w, w.jobs[1])
+}
+
+test "mismatched or expression artifact names do not match" {
+    let w = nam_test_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: other\n",
+    )?
+    assert !nam_is_namespace_artifact_migration_job(w, w.jobs[0])
+
+    let dynamic = nam_test_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: $${{ matrix.name }}\n  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: $${{ matrix.name }}\n",
+    )?
+    assert !nam_is_namespace_artifact_migration_job(dynamic, dynamic.jobs[0])
+}
+
+test "hosted consumers, releases, containers and cross-run downloads suppress migration" {
+    let hosted = nam_test_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n  consumer:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert !nam_is_namespace_artifact_migration_job(hosted, hosted.jobs[0])
+
+    let release = nam_test_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n  release:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: softprops/action-gh-release@v2\n",
+    )?
+    assert !nam_is_namespace_artifact_migration_job(release, release.jobs[0])
+
+    let container = nam_test_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    container:\n      image: node:22\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert !nam_is_namespace_artifact_migration_job(container, container.jobs[0])
+
+    let cross_run = nam_test_wf(
+        "  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n          run-id: 123\n",
+    )?
+    assert !nam_is_namespace_artifact_migration_job(cross_run, cross_run.jobs[0])
+}
+
+test "matrix variants resolving to hosted runners suppress migration" {
+    let w = nam_test_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n  consumer:\n    runs-on: $${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [namespace-profile-a, ubuntu-latest]\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert !nam_is_namespace_artifact_migration_job(w, w.jobs[0])
+}

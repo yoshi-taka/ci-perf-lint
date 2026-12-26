@@ -1,0 +1,735 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/cdk-deploy-commands.ts and the command/version
+// portions of src/rules/shared/cdk-express.ts. Prefix `pcdk_`.
+// The scan-context package/lockfile default version lookup belongs to the
+// repository scan context, which is not ported yet; like the TS rule without
+// a scan, a workflow with no visible CLI version stays unknown.
+
+@derive(Copy, Eq, Show)
+pub struct PcdkSemver {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+}
+
+pub fn PcdkSemver.new(major: u64, minor: u64, patch: u64) -> PcdkSemver {
+    PcdkSemver { major, minor, patch }
+}
+
+pub fn pcdk_compare_semver(a: PcdkSemver, b: PcdkSemver) -> i64 {
+    if a.major != b.major {
+        return if a.major < b.major { -1 } else { 1 }
+    }
+    if a.minor != b.minor {
+        return if a.minor < b.minor { -1 } else { 1 }
+    }
+    if a.patch != b.patch {
+        return if a.patch < b.patch { -1 } else { 1 }
+    }
+    0
+}
+
+pub fn pcdk_format_semver(v: PcdkSemver) -> str {
+    "${v.major}.${v.minor}.${v.patch}"
+}
+
+pub fn pcdk_cdk_cli_version_is_below_hotswap_floor(v: Option<PcdkSemver>) -> bool {
+    match v {
+        .Some(version) => pcdk_compare_semver(version, PcdkSemver.new(2, 1125, 0)) < 0,
+        .None => false
+    }
+}
+
+pub fn pcdk_cdk_version_is_below_express_floor(v: Option<PcdkSemver>) -> bool {
+    match v {
+        .Some(version) => pcdk_compare_semver(version, PcdkSemver.new(2, 1138, 0)) < 0,
+        .None => false
+    }
+}
+
+pub fn pcdk_cdk_cli_version_supports_method_direct(v: Option<PcdkSemver>) -> bool {
+    match v {
+        .None => true,
+        .Some(version) => pcdk_compare_semver(version, PcdkSemver.new(2, 118, 0)) >= 0
+    }
+}
+
+fn pcdk_value_option_names() -> Vec<str> {
+    "--app -a --context -c --profile --plugin --output -o --role-arn -r --proxy --ca-bundle-path --require-approval --parameters --tags --toolkit-stack-name --toolkit-bucket-name --bootstrap-bucket-name --bootstrap-kms-key-id --cloudformation-execution-policies --trust --trust-for-lookup --qualifier --custom-permissions-boundary --permissions-boundary --template --outputs-file --method -m --change-set-name --concurrency --asset-build-concurrency --asset-publishing-concurrency --notification-arns"
+        .split(" ")
+}
+
+fn pcdk_boolean_option_names() -> Vec<str> {
+    "--all --exclusively -e --force -f --ci --verbose -v --debug --trace --strict --lookups --staging --path-metadata --asset-metadata --version-reporting --notices --color --json --execute --rollback --hotswap --hotswap-fallback --watch --logs --import-existing-resources --revert-drift --asset-parallelism --bootstrap-customer-key --example-permissions-boundary --use-previous-template --show-template --termination-protection --previous-parameters"
+        .split(" ")
+}
+
+fn pcdk_after_eq(word: str) -> str {
+    if word.contains("=") {
+        word[(word.find("=") ?? 0) + 1..].clone()
+    } else {
+        "".clone()
+    }
+}
+
+fn pcdk_is_attached_method(word: str) -> bool {
+    word.len() >= 3 && word.byte(0) == 45 && word.byte(1) == 109 && word.byte(2) != 61
+}
+
+fn pcdk_is_cdk_tool_name(word: str) -> bool {
+    if word == "cdk" || word == "aws-cdk" {
+        return true
+    }
+    let rest = ""
+    if word.starts_with("aws-cdk@") {
+        rest = word[8..].clone()
+    } else if word.starts_with("cdk@") {
+        rest = word[4..].clone()
+    } else {
+        return false
+    }
+    if rest.is_empty() {
+        return false
+    }
+    let first = rest.byte(0)
+    if first < 48 || first > 57 {
+        return false
+    }
+    let i: u64 = 1
+    while i < rest.len() {
+        let b = rest.byte(i)
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 46
+            || b == 43
+            || b == 45
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn pcdk_invocation_uses_hotswap(command: Vec<str>) -> bool {
+    let options = invocation_options(command, pcdk_value_option_names())
+    for option in options {
+        if in_strs(["--help", "-h", "--version"], option.name) {
+            return false
+        }
+    }
+    let operands = invocation_operands(command, pcdk_value_option_names())
+    let verb = if operands.len() > 0 { operands[0] } else { "" }
+    if verb == "watch" {
+        return true
+    }
+    if verb != "deploy" && verb != "destroy" && verb != "bootstrap" {
+        return false
+    }
+    for option in options {
+        if option.name != "--hotswap" && option.name != "--hotswap-fallback" {
+            continue
+        }
+        match option.value {
+            .Some(value) => {
+                if value == "false" {
+                    continue
+                }
+            }
+            .None => {}
+        }
+        let next = if option.index + 1 < command.len() {
+            command[option.index + 1]
+        } else {
+            ""
+        }
+        if next != "false" {
+            return true
+        }
+    }
+    false
+}
+
+pub fn pcdk_text_uses_cdk_hotswap(text: str) -> bool {
+    for words in tool_invocations(text) {
+        let tool = if words.len() > 0 { words[0] } else { "" }
+        if !pcdk_is_cdk_tool_name(tool) {
+            continue
+        }
+        let end: Option<u64> = .None
+        let i: u64 = 0
+        while i < words.len() {
+            if words[i] == "--" {
+                end = .Some(i)
+                break
+            }
+            i += 1
+        }
+        let command = match end {
+            .Some(index) => words.slice(0, index),
+            .None => words.slice(0, words.len())
+        }
+        if pcdk_invocation_uses_hotswap(command) {
+            return true
+        }
+    }
+    false
+}
+
+pub struct PcdkDeploymentCommand {
+    pub verb: str
+    pub express_enabled: bool
+    pub method_configured: bool
+    pub asset_build_concurrency_configured: bool
+    pub change_set_required: bool
+}
+
+fn pcdk_parse_deployment_command(words: Vec<str>) -> Option<PcdkDeploymentCommand> {
+    let verb: Option<str> = .None
+    let enabled = false
+    let method_configured = false
+    let asset_build_concurrency_configured = false
+    let change_set_named = false
+    let import_existing_resources = false
+    let revert_drift = false
+
+    let index: u64 = 1
+    while index < words.len() {
+        let word = words[index]
+        if word == "--" {
+            break
+        }
+        let attached_method = pcdk_is_attached_method(word)
+        let name = if attached_method {
+            "-m".clone()
+        } else {
+            before_first_eq(word)
+        }
+        if name == "--express" || name == "--no-express" {
+            let value = ""
+            let has_value = false
+            if word.contains("=") {
+                value = pcdk_after_eq(word)
+                has_value = true
+            } else if index + 1 < words.len()
+                && (words[index + 1] == "true" || words[index + 1] == "false")
+            {
+                index += 1
+                value = words[index].clone()
+                has_value = true
+            }
+            if has_value && value != "true" && value != "false" {
+                return .None
+            }
+            enabled = name == "--express" && !(has_value && value == "false")
+        } else if in_strs(pcdk_value_option_names(), name) {
+            let value = ""
+            if attached_method {
+                value = word[2..].clone()
+            } else if word.contains("=") {
+                value = pcdk_after_eq(word)
+            } else if index + 1 < words.len() {
+                index += 1
+                value = words[index].clone()
+            }
+            if value.is_empty() {
+                return .None
+            }
+            if name == "--method" || name == "-m" {
+                method_configured = true
+            }
+            if name == "--asset-build-concurrency" {
+                asset_build_concurrency_configured = true
+            }
+            if name == "--change-set-name" {
+                change_set_named = true
+            }
+        } else if word == "--help" || word == "-h" || word == "--version" {
+            return .None
+        } else if word.starts_with("-") {
+            let positive = if name.starts_with("--no-") {
+                "--${name[5..]}"
+            } else {
+                name.clone()
+            }
+            if !in_strs(pcdk_boolean_option_names(), positive) {
+                return .None
+            }
+            let value = ""
+            let has_value = false
+            if word.contains("=") {
+                value = pcdk_after_eq(word)
+                has_value = true
+            } else if index + 1 < words.len()
+                && (words[index + 1] == "true" || words[index + 1] == "false")
+            {
+                index += 1
+                value = words[index].clone()
+                has_value = true
+            }
+            if positive == "--import-existing-resources" || positive == "--revert-drift" {
+                if has_value && value != "true" && value != "false" {
+                    return .None
+                }
+                let active = !name.starts_with("--no-") && !(has_value && value == "false")
+                if positive == "--import-existing-resources" {
+                    import_existing_resources = active
+                } else {
+                    revert_drift = active
+                }
+            }
+        } else if verb.is_none() {
+            verb = .Some(word.clone())
+        }
+        index += 1
+    }
+
+    let .Some(parsed_verb) = verb else { return .None }
+    if parsed_verb != "deploy" && parsed_verb != "destroy" && parsed_verb != "bootstrap" {
+        return .None
+    }
+    .Some(PcdkDeploymentCommand {
+        verb: parsed_verb,
+        express_enabled: enabled,
+        method_configured,
+        asset_build_concurrency_configured,
+        change_set_required: change_set_named || import_existing_resources || revert_drift,
+    })
+}
+
+fn pcdk_json_escape(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34 {
+            out.push("\\\"")
+        } else if b == 92 {
+            out.push("\\\\")
+        } else if b == 8 {
+            out.push("\\b")
+        } else if b == 12 {
+            out.push("\\f")
+        } else if b == 10 {
+            out.push("\\n")
+        } else if b == 13 {
+            out.push("\\r")
+        } else if b == 9 {
+            out.push("\\t")
+        } else if b < 32 {
+            let hex = "0123456789abcdef"
+            out.push("\\u00")
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 15).to_u64()
+            out.push(hex[hi..hi + 1].clone())
+            out.push(hex[lo..lo + 1].clone())
+        } else {
+            let end = utf8_char_end(s, i)
+            out.push(s[i..end].clone())
+            i = end
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+fn pcdk_json_string(s: str) -> str {
+    "\"${pcdk_json_escape(s)}\""
+}
+
+fn pcdk_slice_words(words: Vec<str>, start: u64, end: u64) -> Vec<str> {
+    let out = Vec.new()
+    let i = start
+    while i < end && i < words.len() {
+        out.push(words[i].clone())
+        i += 1
+    }
+    out
+}
+
+fn pcdk_cdk_at_prefix(word: str) -> Option<str> {
+    let rest = ""
+    if word.starts_with("aws-cdk@") {
+        rest = word[8..].clone()
+    } else if word.starts_with("cdk@") {
+        rest = word[4..].clone()
+    } else {
+        return .None
+    }
+    if rest.is_empty() {
+        return .None
+    }
+    let i: u64 = 0
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 11 || b == 12 || b == 13 {
+            return .None
+        }
+        i += 1
+    }
+    if word.starts_with("aws-cdk@") {
+        .Some("aws-cdk".clone())
+    } else {
+        .Some("cdk".clone())
+    }
+}
+
+fn pcdk_collect_deployment_commands(text: str) -> Vec<PcdkDeploymentCommand> {
+    let commands: Vec<PcdkDeploymentCommand> = Vec.new()
+    if text.contains("$(") || text.contains("`") || has_shell_input_document(text) {
+        return commands
+    }
+    for words in shell_commands(text) {
+        let head = if words.len() > 0 { words[0] } else { "" }
+        if in_strs(
+            ["if", "then", "else", "for", "while", "until", "case", "function"],
+            head,
+        ) {
+            return Vec.new()
+        }
+    }
+    for segment in shell_command_segments(text) {
+        let .Some(segment_words) = static_shell_words(segment) else { continue }
+        let start: u64 = 0
+        if segment_words.len() > 0 && segment_words[0] == "env" {
+            start = 1
+        }
+        while start < segment_words.len() && is_env_assignment(segment_words[start]) {
+            start += 1
+        }
+        let base_words = pcdk_slice_words(segment_words, start, segment_words.len())
+        let mapped = Vec.new()
+        let serialized_parts = Vec.new()
+        for word in base_words {
+            let mapped_word = match pcdk_cdk_at_prefix(word) {
+                .Some(prefix) => prefix,
+                .None => word.clone()
+            }
+            serialized_parts.push(pcdk_json_string(mapped_word))
+            mapped.push(mapped_word.clone())
+        }
+        let serialized = join_strs(serialized_parts, " ")
+        let final_words = Vec.new()
+        match parse_bootstrap_invocation(serialized) {
+            .Some(invocation) => match static_shell_words(invocation.command) {
+                .Some(parsed) => {
+                    for word in parsed {
+                        final_words.push(word.clone())
+                    }
+                }
+                .None => {}
+            },
+            .None => {
+                let fallback = if mapped.len() >= 2
+                    && (mapped[0] == "pnpm" || mapped[0] == "yarn")
+                    && mapped[1] == "exec"
+                {
+                    pcdk_slice_words(mapped, 2, mapped.len())
+                } else {
+                    pcdk_slice_words(mapped, 0, mapped.len())
+                }
+                for word in fallback {
+                    final_words.push(word.clone())
+                }
+            }
+        }
+        if final_words.len() == 0 {
+            continue
+        }
+        let executable_raw = final_words[0]
+        let executable_slashed = executable_raw.replace("\\", "/")
+        let executable = last_slash_part(executable_slashed)
+        let is_cdk = executable == "cdk"
+            || executable == "aws-cdk"
+            || executable == "cdk.cmd"
+            || executable == "aws-cdk.cmd"
+        if !is_cdk {
+            continue
+        }
+        match pcdk_parse_deployment_command(final_words) {
+            .Some(command) => commands.push(command),
+            .None => {}
+        }
+    }
+    commands
+}
+
+pub fn pcdk_text_deploys_cdk_without_express(text: str) -> bool {
+    for command in pcdk_collect_deployment_commands(text) {
+        if !command.express_enabled {
+            return true
+        }
+    }
+    false
+}
+
+pub fn pcdk_text_deploys_cdk_without_method_direct(text: str) -> bool {
+    for command in pcdk_collect_deployment_commands(text) {
+        if command.verb == "deploy" && !command.method_configured && !command.change_set_required {
+            return true
+        }
+    }
+    false
+}
+
+fn pcdk_parse_u64_str(text: str) -> Option<u64> {
+    if !all_digits(text) {
+        return .None
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        n = n * 10 + (text.byte(i) - 48).to_u64()
+        i += 1
+    }
+    .Some(n)
+}
+
+/// `^(?:aws-cdk|cdk)@(\d+\.\d+(?:\.\d+)?)$`
+fn pcdk_install_version(word: str) -> Option<PcdkSemver> {
+    let rest = ""
+    if word.starts_with("aws-cdk@") {
+        rest = word[8..].clone()
+    } else if word.starts_with("cdk@") {
+        rest = word[4..].clone()
+    } else {
+        return .None
+    }
+    let parts = rest.split(".")
+    if parts.len() < 2 || parts.len() > 3 {
+        return .None
+    }
+    for part in parts {
+        if !all_digits(part) {
+            return .None
+        }
+    }
+    let .Some(major) = pcdk_parse_u64_str(parts[0]) else { return .None }
+    let .Some(minor) = pcdk_parse_u64_str(parts[1]) else { return .None }
+    let patch = if parts.len() == 3 {
+        match pcdk_parse_u64_str(parts[2]) {
+            .Some(v) => v,
+            .None => return .None
+        }
+    } else {
+        0
+    }
+    .Some(PcdkSemver.new(major, minor, patch))
+}
+
+pub fn pcdk_extract_cdk_cli_version_from_text(text: str) -> Option<PcdkSemver> {
+    let installs = dependency_install_commands(text, Map.new())
+    for install in installs {
+        if !in_strs(["npm", "pnpm", "yarn", "bun"], install.tool) {
+            continue
+        }
+        for package in install.packages {
+            match pcdk_install_version(package) {
+                .Some(version) => return .Some(version),
+                .None => {}
+            }
+        }
+    }
+    for words in tool_invocations(text) {
+        let tool = if words.len() > 0 { words[0] } else { "" }
+        match pcdk_install_version(tool) {
+            .Some(version) => return .Some(version),
+            .None => {}
+        }
+    }
+    .None
+}
+
+pub struct PcdkStepRef {
+    pub step_index: u64
+    pub name: Option<str>
+    pub command: str
+    pub run_node: Option<yaml.NodeId>
+    pub node: yaml.NodeId
+}
+
+pub fn pcdk_step_label(s: PcdkStepRef) -> str {
+    match s.name {
+        .Some(name) => name.clone(),
+        .None => s.command.trim().clone()
+    }
+}
+
+pub fn pcdk_quote_label(label: str) -> str {
+    let out = "\""
+    out.push(label.clone())
+    out.push("\"")
+    out
+}
+
+pub fn pcdk_step_list_text(steps: Vec<PcdkStepRef>) -> str {
+    let labels = Vec.new()
+    let i: u64 = 0
+    while i < steps.len() {
+        labels.push(pcdk_quote_label(pcdk_step_label(steps[i])))
+        i += 1
+    }
+    join_strs(labels, ", ")
+}
+
+pub struct PcdkGroup {
+    pub version: Option<PcdkSemver>
+    pub steps: Vec<PcdkStepRef>
+}
+
+pub enum PcdkCommandKind {
+    Hotswap
+    Express
+    MethodDirect
+}
+
+fn pcdk_command_matches(text: str, kind: PcdkCommandKind) -> bool {
+    match kind {
+        .Hotswap => pcdk_text_uses_cdk_hotswap(text),
+        .Express => pcdk_text_deploys_cdk_without_express(text),
+        .MethodDirect => pcdk_text_deploys_cdk_without_method_direct(text)
+    }
+}
+
+pub fn pcdk_group_cdk_steps_by_cli_version(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    candidate_indices: Vec<u64>,
+    kind: PcdkCommandKind,
+    initial_version: Option<PcdkSemver>,
+) -> Vec<PcdkGroup> {
+    let groups: Map<str, PcdkGroup> = Map.new()
+    let order: Vec<str> = Vec.new()
+    let version: Option<PcdkSemver> = initial_version
+    let step_index: u64 = 0
+    while step_index < job.steps.len() {
+        let step = job.steps[step_index]
+        let run_text = step.run ?? ""
+        for command in shell_command_segments(run_text) {
+            match pcdk_extract_cdk_cli_version_from_text(command) {
+                .Some(parsed) => version = .Some(parsed),
+                .None => {}
+            }
+            if !candidate_indices.contains(step_index) || !pcdk_command_matches(command, kind) {
+                continue
+            }
+            let key = match version {
+                .Some(v) => pcdk_format_semver(v),
+                .None => "unknown".clone()
+            }
+            if !order.contains(key) {
+                order.push(key.clone())
+            }
+            let group: PcdkGroup = groups.get(key.clone()) ?? PcdkGroup {
+                version: version,
+                steps: Vec.new(),
+            }
+            group.steps.push(PcdkStepRef {
+                step_index: step_index,
+                name: match step.name {
+                    .Some(n) => .Some(n.clone()),
+                    .None => .None
+                },
+                command: command.clone(),
+                run_node: step.run_node,
+                node: step.node,
+            })
+            let _ = groups.insert(key.clone(), group)
+        }
+        step_index += 1
+    }
+    let out = Vec.new()
+    for key in order {
+        if groups.contains(key.clone()) {
+            let group: PcdkGroup = groups.get(key.clone()) ?? PcdkGroup {
+                version: .None,
+                steps: Vec.new(),
+            }
+            out.push(group)
+        }
+    }
+    out
+}
+
+pub struct PcdkTargets {
+    pub development: bool
+    pub production: bool
+}
+
+fn pcdk_is_lower_letter(b: u8) -> bool {
+    b >= 97 && b <= 122
+}
+
+fn pcdk_matches_boundary_keyword(text: str, keyword: str) -> bool {
+    let lower = ascii_lower(text)
+    let from: u64 = 0
+    while from < lower.len() {
+        let idx = find_ci(lower, keyword, from) ?? lower.len()
+        if idx >= lower.len() {
+            return false
+        }
+        let end = idx + keyword.len()
+        let before_ok = idx == 0 || !pcdk_is_lower_letter(lower.byte(idx - 1))
+        let after_ok = end >= lower.len() || !pcdk_is_lower_letter(lower.byte(end))
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn pcdk_name_matches_any(name: str, keywords: Vec<str>) -> bool {
+    for keyword in keywords {
+        if pcdk_matches_boundary_keyword(name, keyword) {
+            return true
+        }
+    }
+    false
+}
+
+fn pcdk_environment_names(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
+    let names = Vec.new()
+    match job.raw(workflow).get("environment") {
+        .Some(.Str(s)) => names.push(s.clone()),
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == "name" {
+                    if pair.value is .Str(s) {
+                        names.push(s.clone())
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    names
+}
+
+pub fn pcdk_job_targets_development(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> PcdkTargets {
+    let names = pcdk_environment_names(workflow, job)
+    let production_name = false
+    let development_name = false
+    for name in names {
+        if pcdk_name_matches_any(name, "prod production prd".split(" ")) {
+            production_name = true
+        }
+        if pcdk_name_matches_any(name, "dev development sandbox preview".split(" ")) {
+            development_name = true
+        }
+    }
+    let production = production_name || get_job_facts(workflow, job).looks_release_like
+    let triggers = get_trigger_semantics(workflow)
+    let development = development_name || triggers.has_pull_request
+    PcdkTargets {
+        development: development,
+        production: production || triggers.has_tag_only_push,
+    }
+}

@@ -1,0 +1,369 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-python-3-11.ts (workflow path; repository
+// declarations wait for repository signals/diagnostics).
+
+struct PreferPython311Offender {
+    pub node: Option<yaml.NodeId>
+    pub version: str
+}
+
+fn p311_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn p311_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn p311_is_key_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn p311_is_key_char(b: u8) -> bool {
+    p311_is_key_start(b) || p311_is_digit(b) || b == 45
+}
+
+fn p311_starts_with_ci(text: str, prefix: str) -> bool {
+    if text.len() < prefix.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < prefix.len() {
+        let a = text.byte(i)
+        let b = prefix.byte(i)
+        let al = if a >= 65 && a <= 90 { a + 32 } else { a }
+        let bl = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if al != bl {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Matrix key from a matrix dot or bracket expression.
+fn p311_matrix_key(expr: str) -> Option<str> {
+    if !expr.starts_with("$${{") {
+        return .None
+    }
+    let i: u64 = 3
+    while i < expr.len() && p311_is_space(expr.byte(i)) {
+        i += 1
+    }
+    if p311_starts_with_ci(expr[i..], "matrix.") {
+        i += 7
+        if i >= expr.len() || !p311_is_key_start(expr.byte(i)) {
+            return .None
+        }
+        let start = i
+        while i < expr.len() && p311_is_key_char(expr.byte(i)) {
+            i += 1
+        }
+        let key = expr[start..i].clone()
+        while i < expr.len() && p311_is_space(expr.byte(i)) {
+            i += 1
+        }
+        if i + 2 == expr.len() && expr.byte(i) == 125 && expr.byte(i + 1) == 125 {
+            return .Some(key)
+        }
+        return .None
+    }
+    if p311_starts_with_ci(expr[i..], "matrix[") {
+        i += 7
+        while i < expr.len() && p311_is_space(expr.byte(i)) {
+            i += 1
+        }
+        if i >= expr.len() {
+            return .None
+        }
+        let quote = expr.byte(i)
+        if quote != 34 && quote != 39 {
+            return .None
+        }
+        i += 1
+        let start = i
+        while i < expr.len() && expr.byte(i) != quote {
+            let b = expr.byte(i)
+            if b == 34 || b == 39 {
+                return .None
+            }
+            i += 1
+        }
+        if i >= expr.len() || i == start {
+            return .None
+        }
+        let key = expr[start..i].clone()
+        i += 1
+        while i < expr.len() && p311_is_space(expr.byte(i)) {
+            i += 1
+        }
+        if i >= expr.len() || expr.byte(i) != 93 {
+            return .None
+        }
+        i += 1
+        while i < expr.len() && p311_is_space(expr.byte(i)) {
+            i += 1
+        }
+        if i + 2 == expr.len() && expr.byte(i) == 125 && expr.byte(i + 1) == 125 {
+            return .Some(key)
+        }
+    }
+    .None
+}
+
+fn p311_parse_leading_digits(text: str, start: u64) -> Option<(u64, u64)> {
+    if start >= text.len() || !p311_is_digit(text.byte(start)) {
+        return .None
+    }
+    let i = start
+    let value: u64 = 0
+    while i < text.len() && p311_is_digit(text.byte(i)) {
+        value = value * 10 + (text.byte(i) - 48).to_u64()
+        i += 1
+    }
+    .Some((value, i))
+}
+
+/// `^([0-9]+)[.]([0-9]+)` (anchored major.minor).
+fn p311_anchored_major_minor(text: str) -> Option<(u64, u64)> {
+    let .Some((major, after)) = p311_parse_leading_digits(text, 0) else { return .None }
+    if after >= text.len() || text.byte(after) != 46 {
+        return .None
+    }
+    let .Some((minor, _)) = p311_parse_leading_digits(text, after + 1) else { return .None }
+    .Some((major, minor))
+}
+
+/// First `([0-9]+)[.]([0-9]+)` anywhere in the text.
+fn p311_unanchored_major_minor(text: str) -> Option<(u64, u64)> {
+    let i: u64 = 0
+    while i < text.len() {
+        if p311_is_digit(text.byte(i)) {
+            let .Some((major, after)) = p311_parse_leading_digits(text, i) else {
+                i += 1
+                continue
+            }
+            if after < text.len() && text.byte(after) == 46 {
+                let .Some((minor, _)) = p311_parse_leading_digits(text, after + 1) else {
+                    i += 1
+                    continue
+                }
+                return .Some((major, minor))
+            }
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+fn p311_is_below_311(version: str) -> bool {
+    let .Some((major, minor)) = p311_unanchored_major_minor(version) else {
+        return false
+    }
+    pyver_python_version_is_below_311(.Some(major), .Some(minor))
+}
+
+fn p311_scalar_version(value: Option<YamlValue>) -> Option<str> {
+    match value {
+        .Some(.Str(s)) => .Some(s.clone()),
+        .Some(.Int(i)) => .Some("$i"),
+        .Some(.Float(f)) => .Some("$f"),
+        _ => .None
+    }
+}
+
+fn p311_matrix_keys_for_job(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
+    let keys: Vec<str> = Vec.new()
+    for step in job.steps {
+        let .Some(uses) = step.uses else { continue }
+        if !ascii_lower(uses).starts_with("actions/setup-python@") {
+            continue
+        }
+        let raw: Option<YamlValue> = match step.with_value(workflow) {
+            .Some(with_value) => with_value.get("python-version"),
+            .None => .None
+        }
+        let .Some(.Str(expr)) = raw else { continue }
+        match p311_matrix_key(expr) {
+            .Some(key) => {
+                if !keys.contains(key) {
+                    keys.push(key.clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    if keys.len() > 0 {
+        return keys
+    }
+    let fallback: Vec<str> = Vec.new()
+    fallback.push("python-version".clone())
+    fallback
+}
+
+fn p311_push_matrix_value(value: YamlValue, mut out: Vec<str>) {
+    match value {
+        .Seq(items) => {
+            for item in items {
+                p311_push_matrix_value(YamlValue.dupe(item), mut out)
+            }
+        }
+        .Str(s) => out.push(s.clone()),
+        .Int(i) => out.push("$i"),
+        .Float(f) => out.push("$f"),
+        _ => {}
+    }
+}
+
+fn p311_read_matrix_versions(
+    matrix: Option<YamlValue>,
+    keys: Vec<str>,
+    mut out: Vec<str>,
+) {
+    let .Some(record) = matrix else { return }
+    let .Map(pairs) = record else { return }
+    for key in keys {
+        for pair in pairs {
+            if pair.key == key {
+                p311_push_matrix_value(YamlValue.dupe(pair.value), mut out)
+            }
+        }
+    }
+    let include: Option<YamlValue> = .None
+    for pair in pairs {
+        if pair.key == "include" {
+            include = .Some(YamlValue.dupe(pair.value))
+        }
+    }
+    let .Some(include_value) = include else { return }
+    let .Seq(entries) = include_value else { return }
+    for entry in entries {
+        let .Map(entry_pairs) = entry else { continue }
+        for key in keys {
+            for pair in entry_pairs {
+                if pair.key == key {
+                    p311_push_matrix_value(YamlValue.dupe(pair.value), mut out)
+                }
+            }
+        }
+    }
+}
+
+fn p311_collect_job_offenders(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Vec<PreferPython311Offender> {
+    let offenders: Vec<PreferPython311Offender> = Vec.new()
+
+    for step in job.steps {
+        let .Some(uses) = step.uses else { continue }
+        if !ascii_lower(uses).starts_with("actions/setup-python@") {
+            continue
+        }
+        let raw: Option<YamlValue> = match step.with_value(workflow) {
+            .Some(with_value) => with_value.get("python-version"),
+            .None => .None
+        }
+        match p311_scalar_version(raw) {
+            .Some(version) => {
+                if p311_is_below_311(version) {
+                    let node = step.uses_node ?? step.node
+                    offenders.push(PreferPython311Offender {
+                        node: .Some(node),
+                        version: version.clone(),
+                    })
+                }
+            }
+            .None => {}
+        }
+    }
+
+    let matrix_keys = p311_matrix_keys_for_job(workflow, job)
+    let matrix_versions: Vec<str> = Vec.new()
+    let strategy = job.raw(workflow).get("strategy") ?? .Null
+    let matrix = strategy.get("matrix")
+    p311_read_matrix_versions(matrix, matrix_keys, mut matrix_versions)
+
+    let has_modern = false
+    for version in matrix_versions {
+        match p311_anchored_major_minor(version) {
+            .Some((major, minor)) => {
+                if !pyver_python_version_is_below_311(.Some(major), .Some(minor)) {
+                    has_modern = true
+                }
+            }
+            .None => {}
+        }
+    }
+    if has_modern {
+        return offenders
+    }
+    for version in matrix_versions {
+        if p311_is_below_311(version) {
+            let node = job.id_node ?? job.node
+            offenders.push(PreferPython311Offender {
+                node: .Some(node),
+                version: version.clone(),
+            })
+        }
+    }
+    offenders
+}
+
+fn p311_join_versions(versions: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for version in versions {
+        if !first {
+            out.push(", ")
+        }
+        out.push(version)
+        first = false
+    }
+    out
+}
+
+pub fn check_prefer_python_3_11(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let _ = context
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let offenders = p311_collect_job_offenders(workflow, job)
+        if offenders.len() == 0 {
+            continue
+        }
+        let versions: Vec<str> = Vec.new()
+        for offender in offenders {
+            if !versions.contains(offender.version) {
+                versions.push(offender.version.clone())
+            }
+        }
+        let version_text = p311_join_versions(versions)
+        let job_id = job.id.clone()
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"$job_id\" runs Python below 3.11 ($version_text).",
+            prefer_python_311_why(),
+            prefer_python_311_suggestion(),
+            prefer_python_311_measurement_hint(),
+            "Review ${workflow.relative_path} job \"$job_id\" and consider Python 3.11+ for tooling that does not require an older runtime. Preserve supported-version compatibility tests and requires-python; compare total job time and confirm tests still pass.",
+            54,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_python_3_11_meta(),
+            offenders[0].node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

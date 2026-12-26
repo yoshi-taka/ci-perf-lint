@@ -1,0 +1,47 @@
+namespace actions_performance_lint
+
+fn sw_wf(path: str, concurrency: str, timeout: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let concurrency_block = if concurrency.len() > 0 {
+        "concurrency:\n  group: ci\n  cancel-in-progress: true\n".clone()
+    } else {
+        "".clone()
+    }
+    let timeout_line = if timeout.len() > 0 { "    timeout-minutes: $timeout\n" } else { "".clone() }
+    parse_workflow(
+        path,
+        "",
+        "name: CI\non: push\n${concurrency_block}jobs:\n  test:\n    runs-on: ubuntu-latest\n${timeout_line}    steps:\n      - run: npm test\n",
+    )?
+}
+
+test "similar workflow index finds concurrency and timeout consensus" {
+    let workflows = Vec.new()
+    workflows.push(sw_wf("w1.yml", "", "")?)
+    workflows.push(sw_wf("w2.yml", "yes", "10")?)
+    workflows.push(sw_wf("w3.yml", "yes", "10")?)
+    workflows.push(sw_wf("w4.yml", "yes", "10")?)
+    let signals = collect_similar_workflow_signals(workflows)
+    assert signals.concurrency.len() == 1
+    assert signals.concurrency[0].workflow_path == "w1.yml"
+    assert signals.concurrency[0].peer_count == 3
+    assert signals.concurrency[0].peer_workflow_paths.len() == 3
+    assert signals.index.concurrency.contains("w1.yml".clone())
+
+    assert signals.timeout_minutes.len() == 1
+    assert signals.timeout_minutes[0].workflow_path == "w1.yml"
+    assert signals.timeout_minutes[0].job_id == "test"
+    assert signals.timeout_minutes[0].peer_count == 3
+    assert signals.timeout_minutes[0].peer_job_labels.contains("w2.yml:test".clone())
+    let by_wf = signals.index.timeout_minutes.get("w1.yml") ?? Map.new()
+    assert by_wf.contains("test".clone())
+}
+
+test "similar workflow index stays empty below peer threshold" {
+    let workflows = Vec.new()
+    workflows.push(sw_wf("w1.yml", "", "")?)
+    workflows.push(sw_wf("w2.yml", "yes", "10")?)
+    workflows.push(sw_wf("w3.yml", "yes", "10")?)
+    let signals = collect_similar_workflow_signals(workflows)
+    assert signals.concurrency.len() == 0
+    assert signals.timeout_minutes.len() == 0
+}

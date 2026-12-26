@@ -1,0 +1,78 @@
+namespace actions_performance_lint
+
+// Port of src/rules/blacksmith-docker-cache-export.ts.
+
+pub fn blacksmith_docker_cache_export_meta() -> RuleMeta {
+    RuleMeta.new(
+        "blacksmith-docker-cache-export",
+        .Suggestion,
+        .Medium,
+        "docs/rules/blacksmith-docker-cache-export.md",
+    )
+}
+
+fn is_cache_type_boundary(b: u8) -> bool {
+    b == 10 || b == 44
+}
+
+fn is_cache_type_end(b: u8) -> bool {
+    b == 44 || b == 32 || b == 9 || b == 10 || b == 13
+}
+
+/// `(?:^|[\n,])\s*type=(?:gha|registry|inline)(?:[,\s]|$)`
+pub fn cache_to_exports_type(cache_to: str) -> bool {
+    let from: u64 = 0
+    while from + 5 <= cache_to.len() {
+        let idx = find_ci(cache_to, "type=", from) ?? cache_to.len()
+        if idx + 5 > cache_to.len() {
+            return false
+        }
+        // Boundary: start of text, or the nearest non-space before is , or \n.
+        let mut_before = idx
+        while mut_before > 0 && (cache_to.byte(mut_before - 1) == 32 || cache_to.byte(mut_before - 1) == 9) {
+            mut_before -= 1
+        }
+        let boundary_ok = mut_before == 0 || is_cache_type_boundary(cache_to.byte(mut_before - 1))
+        if boundary_ok {
+            let value = cache_to[idx + 5..]
+            for kind in ["gha", "registry", "inline"] {
+                if value.starts_with(kind) {
+                    let after = idx + 5 + kind.len()
+                    if after >= cache_to.len() || is_cache_type_end(cache_to.byte(after)) {
+                        return true
+                    }
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+pub fn check_blacksmith_docker_cache_export(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for b in blacksmith_docker_builds(workflow) {
+        if !b.persistent {
+            continue
+        }
+        let .Some(cache_to) = b.cache_to else { continue }
+        if !cache_to_exports_type(cache_to) {
+            continue
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${b.job_id}\" exports Docker cache despite configuring a persistent Blacksmith builder.",
+            "Blacksmith persists builder layers and cache mounts on disk. Extra exports add cache preparation and, depending on the backend, transfer work. Inline exports primarily add metadata and may have little cost.",
+            "Review cache-to and remove the extra export only if no other runner or workflow consumes it. Keep exports needed for external builders or fallback caching; do not remove cache-from without checking its consumers and purpose.",
+            "Compare cache export duration and total warm-build time; verify other builders still reuse their cache and image publication is unchanged.",
+            "Review cache-to in job \"${b.job_id}\" of ${workflow.relative_path}. Trace external cache consumers and Blacksmith fallback requirements before removing any export. Preserve cache-from, image tags, push settings, and required downstream builds unless separately verified.",
+            42,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            blacksmith_docker_cache_export_meta(),
+            .Some(b.with_node ?? b.anchor_node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

@@ -1,0 +1,40 @@
+namespace actions_performance_lint
+
+test "macos work without spotlight disable is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: macos-14\n    steps:\n      - run: swift build\n",
+    )?
+    let findings = check_disable_spotlight_indexing_on_hosted_macos(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "disable-spotlight-indexing-on-hosted-macos"
+    assert findings[0].message.contains("#1")
+}
+
+test "spotlight disable before work is respected" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: macos-14\n    steps:\n      - run: sudo mdutil -a -i off\n      - run: swift build\n",
+    )?
+    assert check_disable_spotlight_indexing_on_hosted_macos(w).len() == 0
+}
+
+test "spotlight-dependent tools suppress the finding" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: macos-14\n    steps:\n      - run: mdfind Xcode\n      - run: swift build\n",
+    )?
+    assert check_disable_spotlight_indexing_on_hosted_macos(w).len() == 0
+}
+
+test "non-macos or container jobs are ignored" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: swift build\n  b:\n    runs-on: macos-14\n    container: macos-image\n    steps:\n      - run: swift build\n",
+    )?
+    assert check_disable_spotlight_indexing_on_hosted_macos(w).len() == 0
+}

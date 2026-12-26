@@ -1,0 +1,50 @@
+namespace actions_performance_lint
+
+// Tests for unnecessary-npm-global-upgrade-before-npm-install.
+
+test "npm global upgrade before project npm install is flagged" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: npm ci\n      - run: npm test\n",
+    )?
+    let findings = check_unnecessary_npm_global_upgrade_before_npm_install(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "unnecessary-npm-global-upgrade-before-npm-install"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 60
+    assert findings[0].message.contains("upgrades npm globally")
+}
+
+test "npm global upgrade is ignored when publishing or using alternatives" {
+    let publish = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: npm ci\n      - run: npm publish\n",
+    )?
+    assert check_unnecessary_npm_global_upgrade_before_npm_install(publish).len() == 0
+
+    let alternative = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: npm ci\n      - run: yarn install --frozen-lockfile\n",
+    )?
+    assert check_unnecessary_npm_global_upgrade_before_npm_install(alternative).len() == 0
+}
+
+test "npm global upgrade needs both global update and project install" {
+    let only_update = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: npm test\n",
+    )?
+    assert check_unnecessary_npm_global_upgrade_before_npm_install(only_update).len() == 0
+
+    let only_install = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npm test\n",
+    )?
+    assert check_unnecessary_npm_global_upgrade_before_npm_install(only_install).len() == 0
+}

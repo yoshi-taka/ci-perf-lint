@@ -1,0 +1,97 @@
+namespace actions_performance_lint
+
+fn pe135_test_wf(image: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: ElasticMQ\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    services:\n      sqs:\n        image: '$image'\n    steps:\n      - run: echo test\n",
+    )?
+}
+
+fn pe135_test_run(image: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: ElasticMQ run\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker run -d --rm -p 9324:9324 $image\n",
+    )?
+}
+
+test "elasticmq 1.3.5 flags older exact versions" {
+    for image in [
+        "softwaremill/elasticmq:0.15.8",
+        "softwaremill/elasticmq:1.3.3",
+        "softwaremill/elasticmq-native:1.3.4",
+        "docker.io/softwaremill/elasticmq:1.3.4",
+    ] {
+        let w = pe135_test_wf(image)?
+        let findings = check_prefer_elasticmq_1_3_5(w)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "prefer-elasticmq-1-3-5"
+        assert findings[0].severity == .Warning
+        assert findings[0].confidence == .Medium
+        assert findings[0].score == 50
+        assert findings[0].message.contains("pins $image")
+        assert findings[0].message.contains("1.3.5")
+    }
+    let w = pe135_test_wf("softwaremill/elasticmq:1.3.3")?
+    let findings = check_prefer_elasticmq_1_3_5(w)
+    assert findings[0].why.contains("complete message-id map")
+    assert findings[0].measurement_hint.contains("retained queue depths")
+}
+
+test "elasticmq 1.3.5 accepts current, floating and unrelated images" {
+    for image in [
+        "softwaremill/elasticmq:1.3.5",
+        "softwaremill/elasticmq:1.3.9",
+        "softwaremill/elasticmq:1.6.6",
+        "softwaremill/elasticmq:1.6.16",
+        "docker.io/softwaremill/elasticmq:1.6.16",
+        "softwaremill/elasticmq-native:1.6.7",
+        "softwaremill/elasticmq:2.0.0",
+        "softwaremill/elasticmq:latest",
+        "softwaremill/elasticmq",
+        "softwaremill/elasticmq:1.6",
+        "softwaremill/elasticmq:1.3.4-RC9",
+        "softwaremill/elasticmq:1.6.16-rc.1",
+        "softwaremill/elasticmq:1.6.16@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "example.com/softwaremill/elasticmq:1.3.4",
+        "softwaremill/elasticmq-ui:1.3.4",
+        "softwaremill/elasticmq-other:1.3.4",
+    ] {
+        let w = pe135_test_wf(image)?
+        assert check_prefer_elasticmq_1_3_5(w).len() == 0
+    }
+}
+
+test "elasticmq 1.3.5 skips disabled jobs and checks customized old services" {
+    let disabled = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    if: false\n    runs-on: ubuntu-latest\n    services:\n      sqs:\n        image: softwaremill/elasticmq:1.3.4\n    steps:\n      - run: echo test\n",
+    )?
+    assert check_prefer_elasticmq_1_3_5(disabled).len() == 0
+
+    let customized = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    services:\n      sqs:\n        image: softwaremill/elasticmq:1.3.4\n        env:\n          JAVA_OPTS: '-Xmx512m'\n    steps:\n      - run: echo test\n",
+    )?
+    assert check_prefer_elasticmq_1_3_5(customized).len() == 1
+}
+
+test "elasticmq 1.3.5 flags old docker run images only" {
+    let old = pe135_test_run("softwaremill/elasticmq:1.3.4")?
+    let f1 = check_prefer_elasticmq_1_3_5(old)
+    assert f1.len() == 1
+    assert f1[0].message.contains("runs")
+    assert f1[0].message.contains("1.3.4")
+
+    let native = pe135_test_run("softwaremill/elasticmq-native:1.3.4")?
+    assert check_prefer_elasticmq_1_3_5(native).len() == 1
+
+    let target = pe135_test_run("softwaremill/elasticmq:1.3.5")?
+    assert check_prefer_elasticmq_1_3_5(target).len() == 0
+
+    let latest = pe135_test_run("softwaremill/elasticmq:latest")?
+    assert check_prefer_elasticmq_1_3_5(latest).len() == 0
+}

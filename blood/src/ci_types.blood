@@ -1,0 +1,151 @@
+namespace actions_performance_lint
+
+// Port of src/ci-types.ts. AnyWorkflowDocument grows a variant per CI
+// platform as those document models are ported.
+
+@derive(Copy, Eq, Show)
+pub enum CiKind {
+    GithubActions
+    Buildkite
+    GitlabCi
+    CircleCi
+}
+
+pub fn CiKind.label(k: CiKind) -> str {
+    match k {
+        .GithubActions => "github-actions",
+        .Buildkite => "buildkite",
+        .GitlabCi => "gitlab-ci",
+        .CircleCi => "circleci"
+    }
+}
+
+pub enum AnyWorkflowDocument {
+    GithubActions(WorkflowDocument),
+}
+
+pub fn AnyWorkflowDocument.kind(d: AnyWorkflowDocument) -> CiKind {
+    match d {
+        .GithubActions(_) => .GithubActions
+    }
+}
+
+/// End byte index of the UTF-8 character starting at `i`.
+pub fn utf8_char_end(s: str, i: u64) -> u64 {
+    if i >= s.len() {
+        return s.len()
+    }
+    let b = s.byte(i)
+    if b < 128 {
+        return i + 1
+    }
+    let width: u64 = if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
+    if i + width <= s.len() { i + width } else { s.len() }
+}
+
+// ── case-insensitive path helpers (the TS regexes are /i) ──
+
+fn byte_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+pub fn ascii_eq_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i = 0
+    while i < a.len() {
+        if byte_lower(a.byte(i)) != byte_lower(b.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn eq_bytes_ci_at(hay: str, at: u64, needle: str) -> bool {
+    let i: u64 = 0
+    while i < needle.len() {
+        if byte_lower(hay.byte(at + i)) != byte_lower(needle.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn starts_with_ci(hay: str, needle: str) -> bool {
+    if hay.len() < needle.len() {
+        return false
+    }
+    eq_bytes_ci_at(hay, 0, needle)
+}
+
+pub fn ends_with_ci(hay: str, needle: str) -> bool {
+    if hay.len() < needle.len() {
+        return false
+    }
+    eq_bytes_ci_at(hay, hay.len() - needle.len(), needle)
+}
+
+pub fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.len() == 0 {
+        return true
+    }
+    if hay.len() < needle.len() {
+        return false
+    }
+    let from: u64 = 0
+    while from + needle.len() <= hay.len() {
+        if eq_bytes_ci_at(hay, from, needle) {
+            return true
+        }
+        from += 1
+    }
+    false
+}
+
+fn basename(p: str) -> str {
+    if p.contains("/") {
+        let i = p.rfind("/") ?? 0
+        p[i + 1..].clone()
+    } else {
+        p.clone()
+    }
+}
+
+/// `(?:^|/)segment` for a segment ending in `/`.
+fn has_segment_prefix_ci(p: str, segment: str) -> bool {
+    starts_with_ci(p, segment) || contains_ci(p, "/$segment")
+}
+
+pub fn ci_kind_for_path(file_path: str) -> CiKind {
+    let p = file_path.replace("\\", "/")
+    if has_segment_prefix_ci(p, ".github/workflows/")
+        || has_segment_prefix_ci(p, ".depot/workflows/")
+        || has_segment_prefix_ci(p, ".avrea/workflows/")
+    {
+        return .GithubActions
+    }
+    if has_segment_prefix_ci(p, ".buildkite/") || has_segment_prefix_ci(p, "buildkite/") {
+        return .Buildkite
+    }
+    let base = basename(p)
+    if ascii_eq_ci(base, "pipeline.yml")
+        || ascii_eq_ci(base, "pipeline.yaml")
+        || ascii_eq_ci(base, "pipeline.json")
+    {
+        return .Buildkite
+    }
+    if ascii_eq_ci(base, ".gitlab-ci.yml") || ascii_eq_ci(base, ".gitlab-ci.yaml") {
+        return .GitlabCi
+    }
+    if starts_with_ci(p, ".circleci/config.yml")
+        || starts_with_ci(p, ".circleci/config.yaml")
+        || ends_with_ci(p, "/.circleci/config.yml")
+        || ends_with_ci(p, "/.circleci/config.yaml")
+    {
+        return .CircleCi
+    }
+    .GithubActions
+}

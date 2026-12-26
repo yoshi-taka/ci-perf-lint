@@ -1,0 +1,112 @@
+namespace actions_performance_lint
+
+// Port of the prefer-elasticmq-1-3-5 rule in src/rules/elasticmq-performance.ts.
+
+pub fn prefer_elasticmq_1_3_5_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-elasticmq-1-3-5",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-elasticmq-1-3-5.md",
+    )
+}
+
+/// `^(?:docker\.io\/)?softwaremill\/elasticmq(?:-native)?:(\d+\.\d+\.\d+)$`
+fn pe135_image_version(image: str) -> Option<str> {
+    let rest = image.clone()
+    if rest.starts_with("docker.io/") {
+        rest = rest[10..].clone()
+    }
+    let prefix = "softwaremill/elasticmq"
+    if !rest.starts_with(prefix) {
+        return .None
+    }
+    rest = rest[prefix.len()..].clone()
+    if rest.starts_with("-native") {
+        rest = rest[7..].clone()
+    }
+    if !rest.starts_with(":") {
+        return .None
+    }
+    let version = rest[1..].clone()
+    let parts = version.split(".")
+    if parts.len() != 3 || !all_digits(parts[0]) || !all_digits(parts[1]) || !all_digits(parts[2])
+    {
+        return .None
+    }
+    .Some(version)
+}
+
+fn pe135_add(
+    mut findings: Vec<Diagnostic>,
+    workflow: WorkflowDocument,
+    image: str,
+    node: Option<yaml.NodeId>,
+    job_label: str,
+    message: str,
+) {
+    let .Some(version) = pe135_image_version(image) else { return }
+    if version_spec_is_below(version, (1, 3, 5)) != .Some(true) {
+        return
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        message,
+        "ElasticMQ 1.3.5 replaces repeated copying of the complete message-id map with direct lookups and value iteration. Earlier versions could have very low receive throughput as retained queue depth grows, affecting standard and FIFO workloads. The upstream report describes the problem, not a measured before/after CI speedup; small queues may show little difference.",
+        "Upgrade ElasticMQ to 1.3.5 or a later compatible stable release while preserving JVM/native image variant, endpoints, queue attributes, persistence, and verification. Review native-specific release fixes if using the native variant; do not reset queues or remove retained-message test coverage to hide the slowdown.",
+        "Compare receive, delete, and visibility-change latency at equivalent retained queue depths, plus total integration-test duration and memory. Keep FIFO ordering, visibility, DLQ, and persistence assertions unchanged where used.",
+        "Review ${workflow.relative_path} job \"$job_label\" and upgrade $image to ElasticMQ 1.3.5 or later after compatibility checks. Keep the image variant, queue configuration, retained-message fixtures, and persistence semantics. Compare queue-depth-sensitive operations rather than just startup.",
+        50,
+    )
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_elasticmq_1_3_5_meta(),
+        node,
+        .Legacy(details),
+    ))
+}
+
+pub fn check_prefer_elasticmq_1_3_5(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let .Some(services) = workflow.doc.get(job.node, "services") else { continue }
+        if workflow.doc.kind(services) != .Map {
+            continue
+        }
+        let i: u64 = 0
+        while i < workflow.doc.len(services) {
+            match workflow.doc.pair_value(services, i) {
+                .Some(service) => {
+                    if workflow.doc.kind(service) == .Map {
+                        match workflow.doc.get(service, "image") {
+                            .Some(image_node) => match workflow.doc.scalar_text(image_node) {
+                                .Some(image) => {
+                                    let message = "Job \"${job.id}\" pins $image, below the ElasticMQ 1.3.5 queue-lookup performance fix."
+                                    pe135_add(
+                                        mut findings,
+                                        workflow,
+                                        image,
+                                        .Some(image_node),
+                                        job.id,
+                                        message,
+                                    )
+                                }
+                                .None => {}
+                            },
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+            i += 1
+        }
+    }
+    for run in docker_image_runs(workflow, { image => pe135_image_version(image).is_some() }) {
+        let message = "Job \"${run.job_name}\" runs ${run.image}, below the ElasticMQ 1.3.5 queue-lookup performance fix."
+        pe135_add(mut findings, workflow, run.image, run.node, run.job_name, message)
+    }
+    findings
+}

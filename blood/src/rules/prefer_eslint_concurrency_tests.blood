@@ -1,0 +1,46 @@
+namespace actions_performance_lint
+
+fn pec_ctx(major: Option<u64>, minor: Option<u64>) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.eslint.uses_eslint = true
+    ctx.eslint.eslint_major = major
+    ctx.eslint.eslint_minor = minor
+    ctx
+}
+
+test "eslint concurrency flags single-thread lint on supported versions" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint src\n",
+    )?
+    let findings = check_prefer_eslint_concurrency(w, pec_ctx(.Some(9), .Some(34)))
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-eslint-concurrency"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].score == 40
+    assert findings[0].message.contains("without multithread linting")
+    assert findings[0].suggestion.contains("--concurrency=auto")
+}
+
+test "eslint concurrency requires supported version and opt-in flag" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint src\n",
+    )?
+    assert check_prefer_eslint_concurrency(w, pec_ctx(.Some(9), .Some(33))).len() == 0
+    assert check_prefer_eslint_concurrency(w, pec_ctx(.Some(10), .Some(0))).len() == 1
+    let with_flag = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint --concurrency=auto src\n",
+    )?
+    assert check_prefer_eslint_concurrency(with_flag, pec_ctx(.Some(9), .Some(34))).len() == 0
+    let legacy = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eslint src\n        env:\n          ESLINT_USE_FLAT_CONFIG: 'false'\n",
+    )?
+    assert check_prefer_eslint_concurrency(legacy, pec_ctx(.Some(9), .Some(34))).len() == 0
+}

@@ -1,0 +1,267 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-path-prefixes.ts.
+
+fn wpp_valid_second(part: str) -> bool {
+    if part.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < part.len() {
+        let b = part.byte(i)
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 46
+            || b == 45
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn wpp_normalize_prefix(raw_path: str) -> Option<str> {
+    let trimmed = raw_path.trim().clone()
+    if trimmed.starts_with("'") || trimmed.starts_with("\"") {
+        trimmed = trimmed[1..].clone()
+    }
+    if !trimmed.is_empty() && (trimmed.ends_with("'") || trimmed.ends_with("\"")) {
+        trimmed = trimmed[..trimmed.len() - 1].clone()
+    }
+    if trimmed.starts_with("./") {
+        trimmed = trimmed[2..].clone()
+    }
+    if trimmed.is_empty()
+        || trimmed.contains("$")
+        || trimmed.contains("`")
+        || trimmed.contains("__shell_substitution__")
+        || trimmed.starts_with("/")
+    {
+        return .None
+    }
+    let parts: Vec<str> = Vec.new()
+    for part in trimmed.split("/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            return .None
+        }
+        parts.push(part.clone())
+    }
+    if parts.len() == 0 {
+        return .None
+    }
+    let first = parts[0]
+    let roots = ".github packages apps services script scripts tools docker dockerhub cmd crates pkg"
+        .split(" ")
+    if !roots.contains(first) {
+        return .None
+    }
+    if parts.len() > 1 && !wpp_valid_second(parts[1]) {
+        return .None
+    }
+    if parts.len() >= 2 {
+        return .Some("${parts[0]}/${parts[1]}")
+    }
+    .Some(first.clone())
+}
+
+fn wpp_option_allowed(tool: str, arg: str) -> bool {
+    let chars = if tool == "cd" {
+        "LPe".clone()
+    } else if tool == "cat" {
+        "AbEenstTuv".clone()
+    } else if tool == "cp" {
+        "abdfiLnprRsTvux".clone()
+    } else if tool == "mv" {
+        "bfinTuv".clone()
+    } else if tool == "rm" {
+        "dfiIrRv".clone()
+    } else if tool == "ln" {
+        "bdfinrsTv".clone()
+    } else if tool == "tee" {
+        "ai".clone()
+    } else {
+        return true
+    }
+    if !arg.starts_with("-") || arg.len() < 2 {
+        return false
+    }
+    let i: u64 = 1
+    while i < arg.len() {
+        let b = arg.byte(i)
+        if !chars.contains(arg[i..i + 1]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn wpp_collect_run_path_prefixes(run: str) -> Vec<str> {
+    let matches: Vec<str> = Vec.new()
+    let path_tools = "cd cat cp mv rm chmod chown ln rsync tar install tee test [ [[".split(" ")
+    let operands: Vec<str> = Vec.new()
+    for invocation in repository_invocations(run) {
+        if invocation.len() == 0 {
+            continue
+        }
+        let tool = invocation[0]
+        if !path_tools.contains(tool) {
+            continue
+        }
+        let args: Vec<str> = Vec.new()
+        let arg_i: u64 = 1
+        while arg_i < invocation.len() {
+            args.push(invocation[arg_i].clone())
+            arg_i += 1
+        }
+        if tool == "test" || tool == "[" || tool == "[[" {
+            if args.len() == 2
+                && in_strs(["-f", "-d", "-e", "-r", "-w", "-x", "-s", "-L", "-h"], args[0])
+            {
+                operands.push(args[1].clone())
+            } else if args.len() == 3
+                && in_strs(["-f", "-d", "-e", "-r", "-w", "-x", "-s", "-L", "-h"], args[0])
+                && (args[2] == "]" || args[2] == "]]")
+            {
+                operands.push(args[1].clone())
+            }
+            continue
+        }
+        let has_long_option = false
+        for arg in args {
+            if arg.starts_with("--") && arg != "--" {
+                has_long_option = true
+            }
+        }
+        if has_long_option {
+            continue
+        }
+        if in_strs(["chmod", "chown", "install", "tar", "rsync"], tool) {
+            let has_option = false
+            for arg in args {
+                if arg.starts_with("-") {
+                    has_option = true
+                }
+            }
+            if has_option {
+                continue
+            }
+        }
+        let bad_option = false
+        for arg in args {
+            if arg != "--" && arg.starts_with("-") && !wpp_option_allowed(tool, arg) {
+                bad_option = true
+            }
+        }
+        if bad_option {
+            continue
+        }
+        for arg in args {
+            if !arg.starts_with("-") {
+                operands.push(arg.clone())
+            }
+        }
+    }
+    for target in shell_file_redirection_targets(run) {
+        match static_shell_words(target) {
+            .Some(words) => {
+                if words.len() == 1 {
+                    operands.push(words[0].clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    for operand in operands {
+        match wpp_normalize_prefix(operand) {
+            .Some(prefix) => {
+                if !matches.contains(prefix) {
+                    matches.push(prefix)
+                }
+            }
+            .None => {}
+        }
+    }
+    matches
+}
+
+fn wpp_add_unique(mut out: Vec<str>, value: str) {
+    if !out.contains(value) {
+        out.push(value.clone())
+    }
+}
+
+fn wpp_collect_artifact_path_prefixes(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+) -> Vec<str> {
+    let prefixes: Vec<str> = Vec.new()
+    let uses = step.uses ?? ""
+    if !(starts_with_ci(uses, "actions/upload-artifact@")
+        || starts_with_ci(uses, "actions/download-artifact@"))
+    {
+        return prefixes
+    }
+    let .Some(with_id) = step.with_node else { return prefixes }
+    let .Some(path_id) = workflow.doc.get(with_id, "path") else { return prefixes }
+    match workflow.doc.value(path_id) {
+        .Str(path_value) => {
+            for entry in path_value.split("\n") {
+                match wpp_normalize_prefix(entry) {
+                    .Some(prefix) => {
+                        if !prefixes.contains(prefix) {
+                            prefixes.push(prefix)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    prefixes
+}
+
+fn wpp_collect_local_action_prefixes(step: WorkflowStep) -> Vec<str> {
+    let prefixes: Vec<str> = Vec.new()
+    let uses = step.uses ?? ""
+    if !uses.starts_with("./") {
+        return prefixes
+    }
+    match wpp_normalize_prefix(uses) {
+        .Some(prefix) => prefixes.push(prefix),
+        .None => {}
+    }
+    prefixes
+}
+
+pub fn collect_scope_prefixes(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
+    let prefixes: Vec<str> = Vec.new()
+    for step in job.steps {
+        match step.working_directory {
+            .Some(dir) => {
+                match wpp_normalize_prefix(dir) {
+                    .Some(prefix) => wpp_add_unique(mut prefixes, prefix),
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+        for prefix in wpp_collect_run_path_prefixes(step.run ?? "") {
+            wpp_add_unique(mut prefixes, prefix)
+        }
+        for prefix in wpp_collect_artifact_path_prefixes(workflow, step) {
+            wpp_add_unique(mut prefixes, prefix)
+        }
+        for prefix in wpp_collect_local_action_prefixes(step) {
+            wpp_add_unique(mut prefixes, prefix)
+        }
+    }
+    prefixes
+}

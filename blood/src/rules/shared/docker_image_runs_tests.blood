@@ -1,0 +1,50 @@
+namespace actions_performance_lint
+
+test "docker run parsing" {
+    let runs = docker_run_commands("docker run --rm alpine echo hi")
+    assert runs.len() == 1
+    assert runs[0].image == "alpine"
+    assert (runs[0].options.get("--rm") ?? "") == "true"
+    assert runs[0].arguments == ["echo", "hi"]
+
+    let volume = docker_run_commands("docker run -v /a:/b image cmd")
+    assert volume.len() == 1
+    assert (volume[0].options.get("-v") ?? "") == "/a:/b"
+    assert volume[0].image == "image"
+}
+
+test "wrappers and assignments are skipped" {
+    let wrapped = docker_run_commands("sudo docker run alpine")
+    assert wrapped.len() == 1 && wrapped[0].image == "alpine"
+
+    let assigned = docker_run_commands("FOO=1 docker run alpine")
+    assert assigned.len() == 1 && assigned[0].image == "alpine"
+}
+
+test "unknown options and non-run commands are rejected" {
+    assert docker_run_commands("docker run --unknown-flag alpine").len() == 0
+    assert docker_run_commands("docker compose up").len() == 0
+    assert docker_run_commands("docker run").len() == 0
+}
+
+test "docker image runs walk active steps only" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: docker run alpine echo hi\n      - run: docker run busybox echo hi\n        if: false\n      - run: docker run alpine2 echo hi\n",
+    )?
+    let runs = docker_image_runs(w, { image => contains_ci(image, "alpine") })
+    assert runs.len() == 2
+    assert runs[0].image == "alpine"
+    assert runs[1].image == "alpine2"
+    assert runs[0].job_name == "a"
+}
+
+test "dynamic words are skipped" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: docker run $$IMAGE echo hi\n",
+    )?
+    assert docker_image_runs(w, { image => image.len() > 0 }).len() == 0
+}

@@ -1,0 +1,113 @@
+namespace actions_performance_lint
+
+// Mirrors the missing-release-downstream-success-guard cases in the TS suite.
+
+test "missing-release-downstream-success-guard flags status-based downstream release job" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: release\non:\n  push:\n    tags:\n      - 'v*'\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n  publish:\n    needs: build\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm publish\n",
+    )?
+    let findings = check_missing_release_downstream_success_guard(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-release-downstream-success-guard"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 73
+    assert findings[0].location.path == "wf.yml"
+    assert findings[0].message.contains("job \"publish\"")
+    assert findings[0].message.contains("without an explicit success guard")
+}
+
+test "missing-release-downstream-success-guard accepts explicit success guards" {
+    let ok = parse_workflow(
+        "wf.yml",
+        "",
+        "name: release\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n  publish:\n    needs: build\n    if: needs.build.result == 'success' && !failure() && !cancelled()\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm publish\n",
+    )?
+    assert check_missing_release_downstream_success_guard(ok).len() == 0
+
+    let default_behavior = parse_workflow(
+        "wf.yml",
+        "",
+        "name: release\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n  publish:\n    needs: build\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm publish\n",
+    )?
+    assert check_missing_release_downstream_success_guard(default_behavior).len() == 0
+
+    let default_success = parse_workflow(
+        "wf.yml",
+        "",
+        "name: release\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n  publish:\n    needs: build\n    if: success()\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm publish\n",
+    )?
+    assert check_missing_release_downstream_success_guard(default_success).len() == 0
+}
+
+test "missing-release-downstream-success-guard downgrades failure/cancelled guards" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: release\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n  beta:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo beta\n  publish:\n    needs: [build, beta]\n    if: always() && !failure() && !cancelled()\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm publish\n",
+    )?
+    let findings = check_missing_release_downstream_success_guard(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Suggestion
+    assert findings[0].score == 9
+    assert findings[0].why.contains("already avoids running after upstream failure or cancellation")
+    assert findings[0].suggestion.contains("optional skipped upstream paths")
+}
+
+test "missing-release-downstream-success-guard accepts optional skip bypasses and failure-only jobs" {
+    let optional = parse_workflow(
+        "wf.yml",
+        "",
+        "name: release\non:\n  schedule:\n    - cron: '0 0 * * *'\n  workflow_dispatch:\njobs:\n  check_changes:\n    if: github.event_name == 'schedule'\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n  preflight:\n    needs: [check_changes]\n    if: always() && !failure() && !cancelled() && (github.event_name != 'schedule' || needs.check_changes.outputs.has_changes == 'true')\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo preflight\n",
+    )?
+    assert check_missing_release_downstream_success_guard(optional).len() == 0
+
+    let failure_only = parse_workflow(
+        "wf.yml",
+        "",
+        "name: nightly\non:\n  schedule:\n    - cron: '0 0 * * *'\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo build\n  notify:\n    needs: build\n    if: failure()\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo notify\n",
+    )?
+    assert check_missing_release_downstream_success_guard(failure_only).len() == 0
+}
+
+test "missing-release-downstream-success-guard skips reporting, upload, aggregation, and scripted guard jobs" {
+    let reporting = parse_workflow(
+        "wf.yml",
+        "",
+        "name: release\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n  report-test-results-to-datadog:\n    needs: test\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/download-artifact@v4\n      - uses: datadog/ci-upload-junit@v1\n  upload-adapter-results:\n    needs: test\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - run: node upload-results.mjs\n  publish:\n    needs: test\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm publish\n",
+    )?
+    let findings = check_missing_release_downstream_success_guard(reporting)
+    assert findings.len() == 1
+    assert findings[0].message.contains("job \"publish\"")
+
+    let aggregation = parse_workflow(
+        "wf.yml",
+        "",
+        "name: release\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo build\n  result:\n    needs: build\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - run: exit 0\n      - if: needs.build.result == 'failure'\n        run: exit 1\n",
+    )?
+    assert check_missing_release_downstream_success_guard(aggregation).len() == 0
+
+    let scripted = parse_workflow(
+        "wf.yml",
+        "",
+        "name: release\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo build\n  verdict:\n    needs: build\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo \"$${{ toJSON(needs) }}\"\n          python check.py \"failure\"\n",
+    )?
+    assert check_missing_release_downstream_success_guard(scripted).len() == 0
+}
+
+test "missing-release-downstream-success-guard ignores non-release and needs-less jobs" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n  ship:\n    needs: build\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ship\n  publish:\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm publish\n",
+    )?
+    assert check_missing_release_downstream_success_guard(w).len() == 0
+}
+
+test "missing-release-downstream-success-guard meta" {
+    let m = missing_release_downstream_success_guard_meta()
+    assert m.id == "missing-release-downstream-success-guard"
+    assert m.severity == .Warning && m.confidence == .Medium
+}

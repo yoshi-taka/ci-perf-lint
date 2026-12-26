@@ -1,0 +1,557 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/make-build-commands.ts.
+
+pub struct MakeBuildCommand {
+    pub kind: str
+    pub text: str
+    pub directory: Option<str>
+    pub targets: Vec<str>
+    pub custom_makefile: bool
+    pub makefile: Option<str>
+    pub needs_parallel: bool
+    pub generator: Option<str>
+}
+
+fn mbc_is_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn mbc_is_ident_byte(b: u8) -> bool {
+    mbc_is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+fn mbc_is_env_assignment(token: str) -> bool {
+    if token.len() == 0 || !mbc_is_ident_start(token.byte(0)) {
+        return false
+    }
+    let i: u64 = 1
+    while i < token.len() {
+        let b = token.byte(i)
+        if b == 61 {
+            return true
+        }
+        if !mbc_is_ident_byte(b) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn mbc_assignment_name(token: str) -> Option<str> {
+    if !mbc_is_env_assignment(token) {
+        return .None
+    }
+    let eq = token.find("=") ?? token.len()
+    .Some(token[..eq].clone())
+}
+
+fn mbc_assignment_value(token: str) -> str {
+    let eq = token.find("=") ?? token.len()
+    if eq + 1 <= token.len() {
+        token[eq + 1..].clone()
+    } else {
+        "".clone()
+    }
+}
+
+fn mbc_has_dollar_or_backtick(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 36 || b == 96 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn mbc_posix_normalize(raw: str) -> str {
+    let absolute = raw.starts_with("/")
+    let parts = raw.split("/")
+    let stack: Vec<str> = Vec.new()
+    for part in parts {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            if stack.len() > 0 && stack[stack.len() - 1] != ".." {
+                let popped = stack.pop() catch { _ => "".clone() }
+                let _ = popped
+            } else if !absolute {
+                stack.push("..".clone())
+            }
+            continue
+        }
+        stack.push(part.clone())
+    }
+    let out = if absolute { "/".clone() } else { "".clone() }
+    let i: u64 = 0
+    while i < stack.len() {
+        if i > 0 {
+            out.push("/")
+        }
+        out.push(stack[i].clone())
+        i += 1
+    }
+    if out.len() == 0 {
+        if absolute { "/".clone() } else { ".".clone() }
+    } else {
+        out
+    }
+}
+
+fn mbc_posix_join(base: str, value: str) -> str {
+    mbc_posix_normalize("$base/$value")
+}
+
+fn mbc_posix_basename(value: str) -> str {
+    if value.contains("/") {
+        let slash = value.rfind("/") ?? 0
+        value[slash + 1..].clone()
+    } else {
+        value.clone()
+    }
+}
+
+fn mbc_resolve_directory(base: Option<str>, value: str) -> Option<str> {
+    if value.len() == 0 || mbc_has_dollar_or_backtick(value) {
+        return .None
+    }
+    if value.starts_with("/") {
+        return .Some(mbc_posix_normalize(value))
+    }
+    match base {
+        .Some(b) => .Some(mbc_posix_join(b, value)),
+        .None => .None
+    }
+}
+
+fn mbc_make_values() -> Vec<str> {
+    "-f --file --makefile -C --directory -I --include-dir -o --old-file --assume-old -W --what-if --new-file --assume-new --eval -E"
+        .split(" ")
+}
+
+fn mbc_make_info() -> Vec<str> {
+    "--help --version --dry-run --just-print --recon --question --touch".split(" ")
+}
+
+fn mbc_short_values_has(flag: u8) -> bool {
+    flag == 102 || flag == 67 || flag == 73 || flag == 111 || flag == 87 || flag == 69
+}
+
+fn mbc_is_digits(s: str) -> bool {
+    if s.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+struct MakeArguments {
+    parallel: bool
+    inactive: bool
+    custom_makefile: bool
+    makefile: Option<str>
+    directory: Option<str>
+    targets: Vec<str>
+}
+
+fn mbc_make_arguments(args: Vec<str>, directory_in: Option<str>) -> MakeArguments {
+    let parallel = false
+    let inactive = false
+    let custom_makefile = false
+    let makefile: Option<str> = .None
+    let directory = directory_in.clone()
+    let options = true
+    let targets = Vec.new()
+    let values = mbc_make_values()
+    let info = mbc_make_info()
+    let index: u64 = 0
+    while index < args.len() {
+        let arg = args[index]
+        if arg == "--" && options {
+            options = false
+            index += 1
+            continue
+        }
+        if options && arg.starts_with("-") {
+            let equal = if arg.contains("=") { arg.find("=") ?? arg.len() } else { 0 }
+            let name = if equal > 0 { arg[..equal].clone() } else { arg.clone() }
+            if name == "--jobs" {
+                parallel = true
+                if equal == 0 && index + 1 < args.len() && mbc_is_digits(args[index + 1]) {
+                    index += 1
+                }
+            } else if values.contains(name) {
+                let value = if equal > 0 {
+                    arg[equal + 1..].clone()
+                } else if index + 1 < args.len() {
+                    index += 1
+                    args[index].clone()
+                } else {
+                    "".clone()
+                }
+                if value.len() == 0 {
+                    inactive = true
+                } else if name == "-C" || name == "--directory" {
+                    directory = mbc_resolve_directory(directory, value)
+                } else if name == "-f" || name == "--file" || name == "--makefile" {
+                    custom_makefile = true
+                    if !mbc_has_dollar_or_backtick(value) {
+                        makefile = .Some(mbc_posix_normalize(value))
+                    }
+                } else if name == "--eval" || name == "-E" {
+                    custom_makefile = true
+                    parallel = true
+                }
+            } else if info.contains(name) {
+                inactive = true
+            } else if !arg.starts_with("--") {
+                let position: u64 = 1
+                while position < arg.len() {
+                    let flag = arg.byte(position)
+                    if flag == 106 {
+                        parallel = true
+                        if position + 1 == arg.len() && index + 1 < args.len() && mbc_is_digits(args[index + 1]) {
+                            index += 1
+                        }
+                        break
+                    }
+                    if flag == 104 || flag == 110 || flag == 113 || flag == 116 || flag == 118 {
+                        inactive = true
+                    }
+                    if mbc_short_values_has(flag) || flag == 108 {
+                        let rest = if position + 1 < arg.len() { arg[position + 1..].clone() } else { "".clone() }
+                        let value = if rest.len() > 0 {
+                            rest
+                        } else if flag == 108 && (index + 1 >= args.len() || mbc_is_digits(args[index + 1])) {
+                            "".clone()
+                        } else if index + 1 < args.len() {
+                            index += 1
+                            args[index].clone()
+                        } else {
+                            "".clone()
+                        }
+                        if flag == 67 {
+                            if value.len() > 0 {
+                                directory = mbc_resolve_directory(directory, value)
+                            } else {
+                                directory = .None
+                            }
+                        } else if flag == 102 {
+                            custom_makefile = true
+                            if value.len() > 0 && !mbc_has_dollar_or_backtick(value) {
+                                makefile = .Some(mbc_posix_normalize(value))
+                            }
+                        } else if flag == 69 {
+                            custom_makefile = true
+                            parallel = true
+                        }
+                        break
+                    }
+                    position += 1
+                }
+            }
+        } else if mbc_is_env_assignment(arg) {
+            // variable assignment operand
+        } else if mbc_has_dollar_or_backtick(arg) {
+            parallel = true
+        } else {
+            targets.push(arg.clone())
+        }
+        index += 1
+    }
+    MakeArguments { parallel, inactive, custom_makefile, makefile: makefile.clone(), directory: directory.clone(), targets: targets.clone() }
+}
+
+fn mbc_parallel_environment(kind: str, environment: Map<str, YamlValue>) -> bool {
+    let key = if kind == "make" { "MAKEFLAGS" } else { "CMAKE_BUILD_PARALLEL_LEVEL" }
+    let value = environment.get(key) ?? .Null
+    let text = match value {
+        .Null => return false,
+        .Str(s) => s.clone(),
+        .Int(i) => "$i",
+        .Float(f) => "$f",
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        _ => return true
+    }
+    if text.len() == 0 {
+        return false
+    }
+    let trimmed = text.trim()
+    if kind == "cmake" {
+        return mbc_is_digits(trimmed) || mbc_has_dollar_or_backtick(trimmed)
+    }
+    if mbc_has_dollar_or_backtick(trimmed) {
+        return true
+    }
+    let commands = shell_commands(trimmed)
+    let flags: Vec<str> = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
+    if flags.len() > 0 && !flags[0].starts_with("-") && mbc_is_leader_word(flags[0]) {
+        let first = "-${flags[0]}".clone()
+        flags[0] = first
+    }
+    mbc_make_arguments(flags, .None).parallel
+}
+
+fn mbc_is_leader_word(word: str) -> bool {
+    if word.len() == 0 || !mbc_is_ident_start(word.byte(0)) {
+        return false
+    }
+    let i: u64 = 0
+    let seen_digit = false
+    while i < word.len() {
+        let b = word.byte(i)
+        if mbc_is_ident_start(b) && !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122) && b != 95 {
+            return false
+        }
+        i += 1
+    }
+    let _ = seen_digit
+    true
+}
+
+fn mbc_contains_ci(s: str, needle: str) -> bool {
+    let lower = ascii_lower(s)
+    lower.contains(needle)
+}
+
+pub fn collect_make_build_commands(
+    text: str,
+    environment: Map<str, YamlValue>,
+    directory_in: Option<str>,
+) -> Vec<MakeBuildCommand> {
+    let results: Vec<MakeBuildCommand> = Vec.new()
+    let directory = directory_in.clone()
+    for tokens in shell_commands(text) {
+        let i: u64 = 0
+        while i + 1 < tokens.len() {
+            if tokens[i] == "<" && tokens[i + 1] == "<" {
+                return results
+            }
+            i += 1
+        }
+        if tokens.len() > 0 {
+            let first = tokens[0]
+            if first == "if" || first == "then" || first == "else" || first == "elif"
+                || first == "fi" || first == "for" || first == "while" || first == "until"
+                || first == "case" || first == "function"
+            {
+                return results
+            }
+        }
+    }
+    let env: Map<str, YamlValue> = Map.new()
+    environment.for_each { key, value =>
+        let _ = env.insert(key.clone(), value.clone())
+    }
+    let cmake_values = "--build --target -t --config --parallel -j --preset -S -B -G -C --toolchain --install-prefix"
+        .split(" ")
+    for command in shell_command_segments(text) {
+        let commands = shell_commands(command)
+        let tokens: Vec<str> = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
+        if mbc_has_dollar_or_backtick(command) {
+            if tokens.len() > 0 {
+                let first = tokens[0]
+                if first == "cd" || first == "pushd" || first == "popd" || first == "source"
+                    || first == "." || first == "export" || first == "unset"
+                {
+                    return results
+                }
+            }
+            continue
+        }
+        if tokens.len() > 0 && tokens[0] == "cd" {
+            if tokens.len() == 2 {
+                directory = mbc_resolve_directory(directory, tokens[1])
+            } else {
+                directory = .None
+            }
+            continue
+        }
+        if tokens.len() > 0 && (tokens[0] == "pushd" || tokens[0] == "popd"
+            || tokens[0] == "source" || tokens[0] == ".")
+        {
+            directory = .None
+            continue
+        }
+        if tokens.len() > 0 && tokens[0] == "export" {
+            let j: u64 = 1
+            while j < tokens.len() {
+                if mbc_assignment_name(tokens[j]) is .Some(name) {
+                    let _ = env.insert(name, .Str(mbc_assignment_value(tokens[j])))
+                }
+                j += 1
+            }
+            continue
+        }
+        if tokens.len() > 0 && tokens[0] == "unset" {
+            let j: u64 = 1
+            while j < tokens.len() {
+                let _ = env.remove(tokens[j])
+                j += 1
+            }
+            continue
+        }
+        let local_env: Map<str, YamlValue> = Map.new()
+        env.for_each { key, value =>
+            let _ = local_env.insert(key.clone(), value.clone())
+        }
+        let index: u64 = if tokens.len() > 0 && tokens[0] == "env" { 1 } else { 0 }
+        let mut_index = index
+        while mut_index < tokens.len() && mbc_is_env_assignment(tokens[mut_index]) {
+            if mbc_assignment_name(tokens[mut_index]) is .Some(name) {
+                let _ = local_env.insert(name, .Str(mbc_assignment_value(tokens[mut_index])))
+            }
+            mut_index += 1
+        }
+        if mut_index >= tokens.len() {
+            continue
+        }
+        let executable = mbc_posix_basename(tokens[mut_index])
+        mut_index += 1
+        let args: Vec<str> = if mut_index < tokens.len() {
+            tokens.slice(mut_index, tokens.len())
+        } else {
+            Vec.new()
+        }
+        if executable == "make" || executable == "gmake" {
+            let parsed = mbc_make_arguments(args, directory)
+            results.push(MakeBuildCommand {
+                kind: "make".clone(),
+                text: command.clone(),
+                directory: parsed.directory.clone(),
+                targets: parsed.targets.clone(),
+                custom_makefile: parsed.custom_makefile,
+                makefile: parsed.makefile.clone(),
+                needs_parallel: !parsed.inactive && !parsed.parallel
+                    && !mbc_parallel_environment("make", local_env),
+                generator: .None,
+            })
+        } else if executable == "cmake" {
+            let first_arg = if args.len() > 0 { args[0] } else { "" }
+            let build = first_arg == "--build" || first_arg.starts_with("--build=")
+            if !build && (first_arg == "--install" || first_arg == "--open"
+                || first_arg == "--workflow" || first_arg == "-E" || first_arg == "-P"
+                || first_arg == "--find-package")
+            {
+                continue
+            }
+            let mut_preset = false
+            for arg in args {
+                if arg == "--preset" || arg.starts_with("--preset=") {
+                    mut_preset = true
+                }
+            }
+            if build && mut_preset {
+                results.push(MakeBuildCommand {
+                    kind: "cmake".clone(),
+                    text: command.clone(),
+                    directory: .None,
+                    targets: Vec.new(),
+                    custom_makefile: false,
+                    makefile: .None,
+                    needs_parallel: false,
+                    generator: .None,
+                })
+                continue
+            }
+            let mut_build_directory = directory.clone()
+            let mut_generator: Option<str> = match local_env.get("CMAKE_GENERATOR") ?? .Null {
+                .Str(s) => .Some(s.clone()),
+                _ => .None
+            }
+            let mut_parallel = mbc_parallel_environment("cmake", local_env)
+            let mut_inactive = false
+            let astate = 0
+            while astate < args.len() {
+                let option = args[astate]
+                if option == "--" {
+                    if astate + 1 < args.len() {
+                        let rest = args.slice(astate + 1, args.len())
+                        if mbc_make_arguments(rest, .None).parallel {
+                            mut_parallel = true
+                        }
+                    }
+                    break
+                }
+                let equal = if option.contains("=") { option.find("=") ?? option.len() } else { 0 }
+                let name = if equal > 0 { option[..equal].clone() } else { option.clone() }
+                if name == "--parallel" || name == "-j" || option.starts_with("-j") {
+                    if option.starts_with("-j") && option.len() > 2 && name != "-j" {
+                        // -j4 form
+                        if mbc_is_digits(option[2..]) {
+                            mut_parallel = true
+                            astate += 1
+                            continue
+                        }
+                    }
+                    mut_parallel = true
+                    if equal == 0 && astate + 1 < args.len() && mbc_is_digits(args[astate + 1]) {
+                        astate += 1
+                    }
+                } else if option == "--help" || option == "-h" || option == "--version" {
+                    mut_inactive = true
+                } else if name == "--preset" {
+                    mut_parallel = true
+                    mut_build_directory = .None
+                    if equal == 0 && astate + 1 < args.len() {
+                        astate += 1
+                    }
+                } else if cmake_values.contains(name) {
+                    let value = if equal > 0 {
+                        option[equal + 1..].clone()
+                    } else if astate + 1 < args.len() {
+                        astate += 1
+                        args[astate].clone()
+                    } else {
+                        "".clone()
+                    }
+                    if name == "--build" || name == "-B" {
+                        if value.len() > 0 {
+                            mut_build_directory = mbc_resolve_directory(directory, value)
+                        } else {
+                            mut_build_directory = .None
+                            if name == "--build" {
+                                mut_inactive = true
+                            }
+                        }
+                    } else if name == "-G" {
+                        mut_generator = if value.len() > 0 { .Some(value) } else { .None }
+                    }
+                } else if option.starts_with("-B") && option.len() > 2 {
+                    mut_build_directory = mbc_resolve_directory(directory, option[2..])
+                } else if option.starts_with("-G") && option.len() > 2 {
+                    mut_generator = .Some(option[2..].clone())
+                } else if mbc_has_dollar_or_backtick(option) {
+                    mut_parallel = true
+                }
+                astate += 1
+            }
+            if !build && mut_inactive {
+                continue
+            }
+            results.push(MakeBuildCommand {
+                kind: if build { "cmake".clone() } else { "cmake-configure".clone() },
+                text: command.clone(),
+                directory: mut_build_directory.clone(),
+                targets: Vec.new(),
+                custom_makefile: false,
+                makefile: .None,
+                needs_parallel: build && !mut_inactive && !mut_parallel,
+                generator: if mut_inactive { .None } else { mut_generator.clone() },
+            })
+        }
+    }
+    results
+}

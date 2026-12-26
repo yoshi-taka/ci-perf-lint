@@ -1,0 +1,61 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-setup-uv-v9-for-version-resolution in the TS
+// suite. The workspace-default branch needs the scan context and is not
+// exercised here.
+
+fn uv9_workflow(uses: str, extra: str, env: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n$env    steps:\n      - uses: astral-sh/setup-uv@$uses\n$extra",
+    )?
+}
+
+test "prefer-setup-uv-v9 flags latest and range resolution below v9" {
+    let latest = uv9_workflow("v8", "        with:\n          version: latest\n", "")?
+    let findings = check_prefer_setup_uv_v9_for_version_resolution(latest, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-setup-uv-v9-for-version-resolution"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 45
+    assert findings[0].message.contains("astral-sh/setup-uv@v8 (latest)")
+
+    let major = uv9_workflow("v8", "        with:\n          version: \"8\"\n", "")?
+    assert check_prefer_setup_uv_v9_for_version_resolution(major, RuleContext.new()).len() == 1
+
+    let range = uv9_workflow("v8", "        with:\n          version: \">=8,<9\"\n", "")?
+    assert check_prefer_setup_uv_v9_for_version_resolution(range, RuleContext.new()).len() == 1
+}
+
+test "prefer-setup-uv-v9 resolves env references" {
+    let w = uv9_workflow(
+        "v8",
+        "        with:\n          version: $${{ env.UV_VERSION }}\n",
+        "    env:\n      UV_VERSION: \"8\"\n",
+    )?
+    assert check_prefer_setup_uv_v9_for_version_resolution(w, RuleContext.new()).len() == 1
+}
+
+test "prefer-setup-uv-v9 ignores exact pins, version files and other strategies" {
+    let pin = uv9_workflow("v8", "        with:\n          version: 8.1.2\n", "")?
+    assert check_prefer_setup_uv_v9_for_version_resolution(pin, RuleContext.new()).len() == 0
+
+    let version_file = uv9_workflow("v8", "        with:\n          version-file: uv.lock\n", "")?
+    assert check_prefer_setup_uv_v9_for_version_resolution(version_file, RuleContext.new()).len() == 0
+
+    let strategy = uv9_workflow("v8", "        with:\n          version: latest\n          resolution-strategy: lowest\n", "")?
+    assert check_prefer_setup_uv_v9_for_version_resolution(strategy, RuleContext.new()).len() == 0
+
+    let manifest = uv9_workflow("v8", "        with:\n          version: latest\n          manifest-file: https://example.com/uv.ndjson\n", "")?
+    assert check_prefer_setup_uv_v9_for_version_resolution(manifest, RuleContext.new()).len() == 0
+}
+
+test "prefer-setup-uv-v9 ignores v9 and disabled steps" {
+    let v9 = uv9_workflow("v9", "        with:\n          version: latest\n", "")?
+    assert check_prefer_setup_uv_v9_for_version_resolution(v9, RuleContext.new()).len() == 0
+
+    let disabled = uv9_workflow("v8", "        if: false\n        with:\n          version: latest\n", "")?
+    assert check_prefer_setup_uv_v9_for_version_resolution(disabled, RuleContext.new()).len() == 0
+}

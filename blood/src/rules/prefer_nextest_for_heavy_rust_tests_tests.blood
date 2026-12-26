@@ -1,0 +1,75 @@
+namespace actions_performance_lint
+
+fn pnx_test_wf(run: str, job_id: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  $job_id:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+    )?
+}
+
+fn pnx_ctx(cargo_toml: str) -> RuleContext {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("Cargo.toml".clone(), cargo_toml.clone())
+    let _ = scan.known_paths.insert("Cargo.toml".clone())
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+test "nextest recommends for heavy workspace cargo test" {
+    let w = pnx_test_wf("cargo test --workspace", "test")?
+    let ctx = pnx_ctx("[workspace]\nmembers = [\"a\", \"b\"]\n")
+    let findings = check_prefer_nextest_for_heavy_rust_tests(w, ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-nextest-for-heavy-rust-tests"
+    assert findings[0].score == 43
+    assert findings[0].message.contains("project \".\"")
+    assert findings[0].suggestion.contains("cargo nextest run")
+}
+
+test "nextest accepts package scope, single member, focus, nextest config and no scan" {
+    let workspace = "[workspace]\nmembers = [\"a\", \"b\"]\n"
+    assert check_prefer_nextest_for_heavy_rust_tests(
+        pnx_test_wf("cargo test --package a", "test")?,
+        pnx_ctx(workspace.clone()),
+    ).len() == 0
+    assert check_prefer_nextest_for_heavy_rust_tests(
+        pnx_test_wf("cargo test", "test")?,
+        pnx_ctx("[workspace]\nmembers = [\"a\"]\n".clone()),
+    ).len() == 0
+    assert check_prefer_nextest_for_heavy_rust_tests(
+        pnx_test_wf("cargo test --lib filter_name", "test")?,
+        pnx_ctx(workspace.clone()),
+    ).len() == 0
+    assert check_prefer_nextest_for_heavy_rust_tests(
+        pnx_test_wf("cargo nextest run", "test")?,
+        pnx_ctx(workspace.clone()),
+    ).len() == 0
+    let configured = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("Cargo.toml".clone(), workspace.clone())
+    let _ = scan.text_cache.insert(".config/nextest.toml".clone(), "[profile.ci]\n".clone())
+    configured.scan_context = .Some(scan)
+    assert check_prefer_nextest_for_heavy_rust_tests(
+        pnx_test_wf("cargo test", "test")?,
+        configured,
+    ).len() == 0
+    assert check_prefer_nextest_for_heavy_rust_tests(
+        pnx_test_wf("cargo test", "test")?,
+        RuleContext.new(),
+    ).len() == 0
+}
+
+test "nextest flags integration-heavy job names and matrix jobs" {
+    let w = pnx_test_wf("cargo test", "rust-integration")?
+    let f = check_prefer_nextest_for_heavy_rust_tests(w, pnx_ctx("[package]\nname=\"a\"\n".clone()))
+    assert f.len() == 1
+    let matrix = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu, macos]\n    steps:\n      - run: cargo test\n",
+    )?
+    let mf = check_prefer_nextest_for_heavy_rust_tests(matrix, pnx_ctx("[package]\nname=\"a\"\n".clone()))
+    assert mf.len() == 1
+}

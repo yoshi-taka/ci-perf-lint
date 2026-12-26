@@ -1,0 +1,45 @@
+namespace actions_performance_lint
+
+test "bootstrap invocation parsing" {
+    match parse_bootstrap_invocation("npx --yes eslint .") {
+        .Some(b) => {
+            assert b.tool == "eslint"
+            assert b.command == "eslint ."
+        }
+        .None => assert false
+    }
+    match parse_bootstrap_invocation("uvx ruff check") {
+        .Some(b) => {
+            assert b.tool == "ruff"
+            assert b.command == "ruff check"
+        }
+        .None => assert false
+    }
+    // Only npx-style option loops are resolved after the runner; uv options
+    // stay unresolved (same as the TS original).
+    assert parse_bootstrap_invocation("uv tool run --python 3.12 mypy .").is_none()
+    match parse_bootstrap_invocation("uv tool run mypy .") {
+        .Some(b) => assert b.tool == "mypy",
+        .None => assert false
+    }
+    match parse_bootstrap_invocation("pnpm dlx prettier --check .") {
+        .Some(b) => assert b.tool == "prettier",
+        .None => assert false
+    }
+}
+
+test "bootstrap invocation rejects unknown shapes" {
+    assert parse_bootstrap_invocation("pnpm exec prettier").is_none()
+    assert parse_bootstrap_invocation("npx").is_none()
+    assert parse_bootstrap_invocation("npx -p foo bar").is_none()
+    assert parse_bootstrap_invocation("bun install").is_none()
+    match parse_bootstrap_invocation("npx -p foo foo") {
+        .Some(b) => assert b.tool == "foo",
+        .None => assert false
+    }
+}
+
+test "ascii lower" {
+    assert ascii_lower("NpX-Tool") == "npx-tool"
+    assert ascii_lower("") == ""
+}

@@ -1,0 +1,37 @@
+namespace actions_performance_lint
+
+fn ruff_ctx(uses_black: bool, uses_ruff: bool, primary: Option<str>) -> RuleContext {
+    let c = RuleContext.new()
+    c.python.uses_black = uses_black
+    c.python.uses_ruff = uses_ruff
+    c.primary_workflow_path = match primary { .Some(p) => .Some(p.clone()), .None => .None }
+    c
+}
+
+test "ruff rule flags workflow-level black" {
+    let w = parse_workflow("wf.yml", "", "on: push\njobs:\n  fmt:\n    steps:\n      - run: black .\n")?
+    let findings = check_prefer_ruff_format_over_black(w, ruff_ctx(false, false, .None))
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-ruff-format-over-black"
+    assert findings[0].scope == .Some(.Workflow)
+    assert findings[0].message.contains("Workflow appears")
+}
+
+test "ruff rule prefers the primary workflow for repository black" {
+    let w = parse_workflow("other.yml", "", "on: push\njobs: {}\n")?
+    assert check_prefer_ruff_format_over_black(w, ruff_ctx(true, false, .Some("primary.yml"))).len() == 0
+    let w2 = parse_workflow("primary.yml", "", "on: push\njobs: {}\n")?
+    let findings = check_prefer_ruff_format_over_black(w2, ruff_ctx(true, false, .Some("primary.yml")))
+    assert findings.len() == 1
+    assert findings[0].scope == .Some(.Repository)
+    assert findings[0].message.contains("Repository appears")
+}
+
+test "ruff rule stays quiet when ruff is used" {
+    let w = parse_workflow("wf.yml", "", "on: push\njobs:\n  fmt:\n    steps:\n      - run: black .\n")?
+    assert check_prefer_ruff_format_over_black(w, ruff_ctx(false, true, .None)).len() == 0
+    let w2 = parse_workflow("wf.yml", "", "on: push\njobs:\n  fmt:\n    steps:\n      - run: ruff format .\n")?
+    assert check_prefer_ruff_format_over_black(w2, ruff_ctx(false, false, .None)).len() == 0
+    let w3 = parse_workflow("wf.yml", "", "on: push\njobs: {}\n")?
+    assert check_prefer_ruff_format_over_black(w3, ruff_ctx(false, false, .None)).len() == 0
+}

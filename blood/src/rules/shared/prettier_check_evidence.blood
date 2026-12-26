@@ -1,0 +1,56 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/prettier-check-evidence.ts.
+
+/// `^(?:(?:npx|bunx|pnpm\s+exec|yarn\s+exec)\s+)?prettier\s+--check\s+([\s\S]+)$`
+fn strip_prettier_runner(s: str) -> u64 {
+    for prefix in ["npx", "bunx"] {
+        if starts_with_ci(s, prefix) {
+            let j = skip_spaces(s, prefix.len())
+            if j > prefix.len() {
+                return j
+            }
+        }
+    }
+    if starts_with_ci(s, "pnpm") {
+        let j = skip_spaces(s, 4)
+        if j > 4 && starts_with_ci(s[j..], "exec") {
+            let k = skip_spaces(s, j + 4)
+            if k > j + 4 {
+                return k
+            }
+        }
+    }
+    if starts_with_ci(s, "yarn") {
+        let j = skip_spaces(s, 4)
+        if j > 4 && starts_with_ci(s[j..], "exec") {
+            let k = skip_spaces(s, j + 4)
+            if k > j + 4 {
+                return k
+            }
+        }
+    }
+    0
+}
+
+/// Exact file scope of a plain `prettier --check <scope>` command, if any.
+pub fn prettier_check_target(segment: str) -> Option<str> {
+    let s = segment.trim()
+    let i = strip_prettier_runner(s)
+    if !starts_with_ci(s[i..], "prettier") {
+        return .None
+    }
+    let j = skip_spaces(s, i + 8)
+    if j == i + 8 || !starts_with_ci(s[j..], "--check") {
+        return .None
+    }
+    let k = skip_spaces(s, j + 7)
+    if k == j + 7 || k >= s.len() {
+        return .None
+    }
+    let target = s[k..].trim()
+    if target.is_empty() {
+        return .None
+    }
+    .Some(target.clone())
+}

@@ -1,0 +1,51 @@
+namespace actions_performance_lint
+
+fn mmj_test_wf(runs: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let body = ""
+    for run in runs.split("|") {
+        body.push("      - run: $run\n")
+    }
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n$body",
+    )?
+}
+
+test "missing make -j flags direct make and cmake builds" {
+    let make = mmj_test_wf("make -C app")?
+    let f = check_missing_make_j_flag(make)
+    assert f.len() == 1
+    assert f[0].rule_id == "missing-make-j-flag"
+    assert f[0].confidence == .High
+    assert f[0].score == 55
+    assert f[0].message.contains("make/gmake")
+    assert f[0].suggestion.contains("-j$(nproc)")
+
+    let cmake = mmj_test_wf("cmake -S . -B build|cmake --build build")?
+    let f2 = check_missing_make_j_flag(cmake)
+    assert f2.len() == 1
+    assert f2[0].message.contains("cmake --build")
+    assert f2[0].suggestion.contains("--parallel")
+
+    let both = mmj_test_wf("make|cmake -S . -B build|cmake --build build")?
+    let f3 = check_missing_make_j_flag(both)
+    assert f3.len() == 1
+    assert f3[0].message.contains("make/gmake and cmake --build")
+    assert f3[0].message.contains("steps #")
+}
+
+test "missing make -j skips parallel flags, env and ninja generator" {
+    assert check_missing_make_j_flag(mmj_test_wf("make -j4")?).len() == 0
+    assert check_missing_make_j_flag(mmj_test_wf("make --jobs 4")?).len() == 0
+    let with_env = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      MAKEFLAGS: -j4\n    steps:\n      - run: make\n",
+    )?
+    assert check_missing_make_j_flag(with_env).len() == 0
+    let cmake_parallel = mmj_test_wf("cmake -S . -B build -G Ninja|cmake --build build")?
+    assert check_missing_make_j_flag(cmake_parallel).len() == 0
+    let cmake_p = mmj_test_wf("cmake -S . -B build|cmake --build build -j 4")?
+    assert check_missing_make_j_flag(cmake_p).len() == 0
+}

@@ -1,0 +1,49 @@
+namespace actions_performance_lint
+
+fn cfb_test_wf(extra_steps: str, checkout_extra: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n$checkout_extra      - run: git log -1\n$extra_steps",
+    )?
+}
+
+test "blob none advice flags release metadata jobs with deep history" {
+    let w = cfb_test_wf("", "")?
+    let findings = check_consider_filter_blob_none_for_release_metadata(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "consider-filter-blob-none-for-release-metadata"
+    assert findings[0].score == 68
+    assert findings[0].message.contains("downloads file blobs eagerly")
+    assert findings[0].suggestion.contains("filter: blob:none")
+}
+
+test "blob none advice accepts filter, shallow history, sparse score and exclusions" {
+    let filtered = cfb_test_wf("", "          filter: blob:none\n")?
+    assert check_consider_filter_blob_none_for_release_metadata(filtered).len() == 0
+
+    let shallow = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: git log -1\n",
+    )?
+    assert check_consider_filter_blob_none_for_release_metadata(shallow).len() == 0
+
+    let sparse = cfb_test_wf("", "          sparse-checkout: src\n")?
+    let sp = check_consider_filter_blob_none_for_release_metadata(sparse)
+    assert sp.len() == 1
+    assert sp[0].score == 74
+
+    let heavy = cfb_test_wf("      - run: npm ci\n", "")?
+    assert check_consider_filter_blob_none_for_release_metadata(heavy).len() == 0
+
+    let explicit_fetch = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\njobs:\n  release-notes:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: git fetch --depth=50 origin main\n",
+    )?
+    let ef = check_consider_filter_blob_none_for_release_metadata(explicit_fetch)
+    assert ef.len() == 1
+    assert ef[0].suggestion.contains("--filter=blob:none")
+    assert ef[0].measurement_hint.contains("explicit git fetch")
+}

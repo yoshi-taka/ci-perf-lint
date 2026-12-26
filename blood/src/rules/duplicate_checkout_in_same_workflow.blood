@@ -1,0 +1,60 @@
+namespace actions_performance_lint
+
+// Port of src/rules/duplicate-checkout-in-same-workflow.ts.
+
+pub fn duplicate_checkout_in_same_workflow_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "duplicate-checkout-in-same-workflow",
+        .Suggestion,
+        .Medium,
+        "docs/rules/duplicate-checkout-in-same-workflow.md",
+    )
+    m.max_findings = .Some(3)
+    m
+}
+
+pub fn check_duplicate_checkout_in_same_workflow(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let job_ids = Vec.new()
+    let first_anchor: Option<yaml.NodeId> = .None
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || job_has_matrix(workflow, job) || !has_checkout_step(job) {
+            continue
+        }
+        let has_install = false
+        for step in job.steps {
+            if detect_install_command(workflow.doc, step) is .Some(_) {
+                has_install = true
+            }
+        }
+        if !has_install {
+            continue
+        }
+        let .Some(idx) = checkout_step_index(job) else { continue }
+        job_ids.push(job.id.clone())
+        if first_anchor.is_none() {
+            first_anchor = .Some(job.steps[idx].uses_node ?? job.steps[idx].node)
+        }
+    }
+
+    if job_ids.len() < 2 {
+        return Vec.new()
+    }
+    job_ids.sort()
+    let ids_text = join_strs(job_ids, ", ")
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Multiple jobs ($ids_text) each perform checkout before dependency installation.",
+        "Each GitHub Actions job gets its own runner workspace, so checkout, cache restore, and dependency setup are repeated for every job. When those jobs cover overlapping work, the workflow can pay the same setup cost multiple times without adding much signal.",
+        "Confirm whether these jobs need isolated checkout/setup paths; if the work overlaps, consolidate it, split only the truly different checks, or pass reusable artifacts between jobs.",
+        "Compare total workflow duration, runner minutes, checkout time, and setup/install time after consolidating one duplicated checkout-heavy path.",
+        "Review ${workflow.relative_path} jobs $ids_text for repeated checkout-heavy setup and consolidate only if the jobs are truly overlapping.",
+        57,
+    )
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        duplicate_checkout_in_same_workflow_meta(),
+        first_anchor,
+        .Legacy(details),
+    ))
+    findings
+}

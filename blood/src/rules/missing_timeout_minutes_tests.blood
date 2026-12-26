@@ -1,0 +1,129 @@
+namespace actions_performance_lint
+
+// Mirrors test/analyze-repository-workflow-rules-agentic-timeout.test.ts and
+// the missing-timeout-minutes cases in the other TS workflow-rule tests.
+
+fn mtm_wf(trigger: str, jobs: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("automation.yml", "", "$trigger\njobs:\n$jobs\n")?
+}
+
+fn mtm_ai_job() -> str {
+    "  assistant:\n    runs-on: ubuntu-latest\n    if: contains(github.event.comment.body, '@claude')\n    steps:\n      - uses: anthropics/claude-code-action@v1\n"
+}
+
+test "missing-timeout-minutes flags heavy PR job without timeout" {
+    let w = mtm_wf(
+        "name: CI\non: pull_request",
+        "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npm run build\n",
+    )?
+    let findings = check_missing_timeout_minutes(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-timeout-minutes"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 28
+    assert findings[0].message.contains("Job \"build\" does not define job-level timeout-minutes")
+}
+
+test "missing-timeout-minutes warns when only a heavy step has a timeout" {
+    let w = parse_workflow(
+        "publish.yml",
+        "",
+        "name: publish\non:\n  push:\n    branches: [main]\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - name: Build release assets\n        timeout-minutes: 30\n        run: npm run build\n      - name: Upload release assets\n        run: npm publish\n",
+    )?
+    let findings = check_missing_timeout_minutes(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Warning
+    assert findings[0].message.contains("job-level timeout-minutes")
+    assert findings[0].why.contains("already times out at least one heavy step")
+    assert findings[0].score == 28
+}
+
+test "missing-timeout-minutes warns for unbounded AI jobs on comment and review triggers" {
+    let issue_comment = mtm_wf("on: issue_comment", mtm_ai_job())?
+    let f1 = check_missing_timeout_minutes(issue_comment)
+    assert f1.len() == 1
+    assert f1[0].severity == .Warning
+    assert f1[0].message.contains("Job \"assistant\"")
+    assert f1[0].why.contains("AI-assisted job")
+    assert f1[0].score == 34
+
+    let review_comment = mtm_wf("on: [pull_request_review_comment]", mtm_ai_job())?
+    assert check_missing_timeout_minutes(review_comment).len() == 1
+
+    let review = mtm_wf("on:\n  pull_request_review:\n    types: [submitted]", mtm_ai_job())?
+    assert check_missing_timeout_minutes(review).len() == 1
+
+    let mixed = mtm_wf(
+        "on:\n  issue_comment:\n    types: [created]\n  workflow_dispatch:",
+        mtm_ai_job(),
+    )?
+    assert check_missing_timeout_minutes(mixed).len() == 1
+}
+
+test "missing-timeout-minutes keeps non-AI siblings and detects AI CLI commands" {
+    let sibling = mtm_wf(
+        "on: issue_comment",
+        "${mtm_ai_job()}  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    let f = check_missing_timeout_minutes(sibling)
+    assert f.len() == 1
+    assert f[0].message.contains("Job \"assistant\"")
+
+    let cli = mtm_wf(
+        "on: issue_comment",
+        "  automation:\n    runs-on: ubuntu-latest\n    steps:\n      - run: codex exec 'Review this PR'\n",
+    )?
+    assert check_missing_timeout_minutes(cli).len() == 1
+}
+
+test "missing-timeout-minutes skips bounded, disabled, reusable, and non-AI jobs" {
+    let bounded = parse_workflow(
+        "automation.yml",
+        "",
+        "on: issue_comment\njobs:\n  assistant:\n    timeout-minutes: 20\n    runs-on: ubuntu-latest\n    if: contains(github.event.comment.body, '@claude')\n    steps:\n      - uses: anthropics/claude-code-action@v1\n",
+    )?
+    assert check_missing_timeout_minutes(bounded).len() == 0
+
+    let disabled = parse_workflow(
+        "automation.yml",
+        "",
+        "on: issue_comment\njobs:\n  assistant:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - uses: anthropics/claude-code-action@v1\n",
+    )?
+    assert check_missing_timeout_minutes(disabled).len() == 0
+
+    let reusable = mtm_wf(
+        "on: issue_comment",
+        "  assistant:\n    uses: example/repo/.github/workflows/claude.yml@main\n",
+    )?
+    assert check_missing_timeout_minutes(reusable).len() == 0
+
+    let non_ai = mtm_wf(
+        "on: issue_comment",
+        "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    assert check_missing_timeout_minutes(non_ai).len() == 0
+}
+
+test "missing-timeout-minutes preserves exclusions for manual, schedule, and workflow_run triggers" {
+    let dispatch = mtm_wf("on: workflow_dispatch", mtm_ai_job())?
+    assert check_missing_timeout_minutes(dispatch).len() == 0
+
+    let schedule = mtm_wf(
+        "on:\n  schedule:\n    - cron: '0 0 * * *'",
+        mtm_ai_job(),
+    )?
+    assert check_missing_timeout_minutes(schedule).len() == 0
+
+    let workflow_run = mtm_wf(
+        "on:\n  workflow_run:\n    workflows: [CI]\n    types: [completed]",
+        mtm_ai_job(),
+    )?
+    assert check_missing_timeout_minutes(workflow_run).len() == 0
+}
+
+test "missing-timeout-minutes meta" {
+    let m = missing_timeout_minutes_meta()
+    assert m.id == "missing-timeout-minutes"
+    assert m.severity == .Warning && m.confidence == .Medium
+}

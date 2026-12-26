@@ -1,0 +1,207 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-ruby-3-yjit.ts.
+
+pub fn prefer_ruby_3_yjit_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-ruby-3-yjit",
+        .Warning,
+        .High,
+        "docs/rules/prefer-ruby-3-yjit.md",
+    )
+}
+
+pub struct RubyRuntime {
+    pub spec: str
+    pub major: u64
+    pub minor: u64
+}
+
+pub enum JobRubyRuntimeResult {
+    Unknown
+    Undefined
+    Known(RubyRuntime)
+}
+
+fn ruby_parse_version(value: str) -> Option<RubyRuntime> {
+    let major: Option<u64> = .None
+    let minor: Option<u64> = .None
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b >= 48 && b <= 57 {
+            let start = i
+            while i < value.len() {
+                let c = value.byte(i)
+                if c >= 48 && c <= 57 {
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            let number: u64 = 0
+            let k = start
+            while k < i {
+                number = number * 10 + (value.byte(k) - 48).to_u64()
+                k += 1
+            }
+            if major is .None {
+                major = .Some(number)
+            } else if minor is .None {
+                minor = .Some(number)
+                return .Some(RubyRuntime {
+                    spec: value.clone(),
+                    major: major ?? 0,
+                    minor: number,
+                })
+            }
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+fn ruby_digit_text(digit: u64) -> str {
+    let table = "0123456789"
+    table[digit..digit + 1].clone()
+}
+
+fn ruby_int_text(n: i64) -> str {
+    if n == 0 {
+        return "0".clone()
+    }
+    let negative = n < 0
+    let value = if negative { -n } else { n }
+    let digits = ""
+    let v = value
+    while v > 0 {
+        let digit = (v % 10).to_u64()
+        digits.push(ruby_digit_text(digit))
+        v = v / 10
+    }
+    let out = ""
+    if negative {
+        out.push("-")
+    }
+    let i = digits.len()
+    while i > 0 {
+        i -= 1
+        out.push(digits[i..i + 1].clone())
+    }
+    out
+}
+
+/// setup-ruby's own version wins per job; dynamic values stay unknown
+/// instead of guessed.
+fn ruby_job_runtime(workflow: WorkflowDocument, job: WorkflowJob) -> JobRubyRuntimeResult {
+    for step in job.steps {
+        let uses = ""
+        match step.uses {
+            .Some(u) => uses = ascii_lower(u),
+            .None => {}
+        }
+        if !uses.starts_with("ruby/setup-ruby@") {
+            continue
+        }
+        let raw: Option<YamlValue> = match step.with_value(workflow) {
+            .Some(.Map(pairs)) => {
+                let found: Option<YamlValue> = .None
+                for pair in pairs {
+                    if pair.key == "ruby-version" {
+                        found = .Some(YamlValue.dupe(pair.value))
+                    }
+                }
+                found
+            }
+            _ => .None
+        };
+        let spec = match raw {
+            .None => return .Undefined,
+            .Some(.Null) => return .Undefined,
+            .Some(.Str(s)) => {
+                if s.is_empty() {
+                    return .Undefined
+                }
+                s.clone()
+            }
+            .Some(.Int(n)) => ruby_int_text(n),
+            .Some(_) => return .Unknown
+        }
+        if spec.contains("$") {
+            return .Unknown
+        }
+        return match ruby_parse_version(spec) {
+            .Some(runtime) => .Known(runtime),
+            .None => .Undefined
+        }
+    }
+    .Undefined
+}
+
+pub fn check_prefer_ruby_3_yjit(workflow: WorkflowDocument, context: RuleContext) -> Vec<Diagnostic> {
+    let frameworks = context.frameworks
+    let version_spec = match frameworks.ruby_version_spec {
+        .Some(v) => v,
+        .None => return Vec.new()
+    }
+    let ruby_major = match frameworks.ruby_major {
+        .Some(v) => v,
+        .None => return Vec.new()
+    }
+    let ruby_minor = match frameworks.ruby_minor {
+        .Some(v) => v,
+        .None => return Vec.new()
+    }
+
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let has_evidence = false
+        for step in job.steps {
+            if step_has_ruby_workflow_evidence(step) {
+                has_evidence = true
+            }
+        }
+        if !has_evidence {
+            continue
+        }
+        let runtime = match ruby_job_runtime(workflow, job) {
+            .Unknown => continue,
+            .Known(r) => r,
+            .Undefined => RubyRuntime {
+                spec: version_spec.clone(),
+                major: ruby_major,
+                minor: ruby_minor,
+            }
+        }
+        if runtime.major > 3 || (runtime.major == 3 && runtime.minor >= 3) {
+            continue
+        }
+        if runtime.major < 3 || (runtime.major == 3 && runtime.minor < 2) {
+            continue
+        }
+
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs on Ruby ${runtime.spec}, below the 3.4 YJIT milestone.",
+            "YJIT became production-ready in Ruby 3.2. Ruby 3.3's YJIT is roughly 13% faster than 3.2's, and Ruby 3.4 is another 5-7% faster with lower memory use. With YJIT enabled, Ruby code in CI typically runs 30-60% faster. YJIT is opt-in at the Ruby level (`--yjit` or `RUBY_YJIT_ENABLE=1`), but Rails 7.2+ enables it by default on Ruby 3.3+.",
+            "Upgrade Ruby from the current version to at least 3.4.x and enable YJIT (`--yjit` or `RUBY_YJIT_ENABLE=1`); Rails 7.2+ enables it automatically on Ruby 3.3+.",
+            "Compare test suite wall-clock time on Ruby 3.2 vs 3.4 with YJIT enabled.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and the repository Ruby version. If compatibility allows, upgrade Ruby from ${runtime.spec} to at least 3.4.x and enable YJIT for a significant CI performance improvement. If the app uses Rails 7.2+ on Ruby 3.3+, YJIT is already enabled by default.",
+            60,
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_ruby_3_yjit_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

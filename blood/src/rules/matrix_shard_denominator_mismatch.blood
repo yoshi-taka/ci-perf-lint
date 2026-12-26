@@ -1,0 +1,539 @@
+namespace actions_performance_lint
+
+// Port of src/rules/matrix-shard-denominator-mismatch.ts.
+
+pub fn matrix_shard_denominator_mismatch_meta() -> RuleMeta {
+    RuleMeta.new(
+        "matrix-shard-denominator-mismatch",
+        .Warning,
+        .High,
+        "docs/rules/matrix-shard-denominator-mismatch.md",
+    )
+}
+
+pub struct MatrixShardCommandCandidate {
+    pub axis: str
+    pub denominator: u64
+}
+
+pub struct MatrixShardMismatch {
+    pub axis: str
+    pub denominator: u64
+    pub count: u64
+}
+
+fn msd_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn msd_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn msd_skip_spaces(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() && msd_is_space(text.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+fn msd_parse_number(text: str, start: u64) -> Option<(u64, u64)> {
+    if start >= text.len() {
+        return .None
+    }
+    let first = text.byte(start)
+    if first < 48 || first > 57 {
+        return .None
+    }
+    let value: u64 = 0
+    let i = start
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            break
+        }
+        value = value * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    .Some((value, i))
+}
+
+/// Parse `${{ matrix.<axis> }}` at `start`, returning axis and end offset.
+fn msd_parse_matrix_expr(text: str, start: u64) -> Option<(str, u64)> {
+    if start >= text.len() || !text[start..].starts_with("$${{") {
+        return .None
+    }
+    let i = msd_skip_spaces(text, start + 3)
+    if !starts_with_ci(text[i..], "matrix.") {
+        return .None
+    }
+    let axis_start = i + 7
+    if axis_start >= text.len() {
+        return .None
+    }
+    let first = text.byte(axis_start)
+    let first_ok = (first >= 65 && first <= 90)
+        || (first >= 97 && first <= 122)
+        || first == 95
+    if !first_ok {
+        return .None
+    }
+    let axis_end = axis_start + 1
+    let mut_i = axis_end
+    while mut_i < text.len() {
+        let b = text.byte(mut_i)
+        if !msd_is_word_byte(b) && b != 45 {
+            break
+        }
+        mut_i += 1
+    }
+    let axis = text[axis_start..mut_i].clone()
+    let after = msd_skip_spaces(text, mut_i)
+    if after >= text.len() || !text[after..].starts_with("}}") {
+        return .None
+    }
+    .Some((axis, after + 2))
+}
+
+/// `--shard(?:=|\s+)${{ ... }}\s*\/\s*(\d+)\b`
+fn msd_scan_shard_pattern(text: str, mut out: Vec<MatrixShardCommandCandidate>) {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, "--shard", from) ?? text.len()
+        if idx >= text.len() {
+            break
+        }
+        let mut_pos = idx + 7
+        let parsed = {
+            if mut_pos >= text.len() {
+                false
+            } else if text.byte(mut_pos) == 61 {
+                let after = mut_pos + 1
+                match msd_parse_matrix_expr(text, after) {
+                    .Some(result) => {
+                        let p = msd_skip_spaces(text, result.1)
+                        if p < text.len() && text.byte(p) == 47 {
+                            let p2 = msd_skip_spaces(text, p + 1)
+                            match msd_parse_number(text, p2) {
+                                .Some((denom, after_num)) => {
+                                    if after_num >= text.len()
+                                        || !msd_is_word_byte(text.byte(after_num))
+                                    {
+                                        out.push(MatrixShardCommandCandidate {
+                                            axis: ascii_lower(result.0),
+                                            denominator: denom,
+                                        })
+                                        mut_pos = after_num
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .None => false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    .None => false
+                }
+            } else if msd_is_space(text.byte(mut_pos)) {
+                let after = msd_skip_spaces(text, mut_pos)
+                match msd_parse_matrix_expr(text, after) {
+                    .Some(result) => {
+                        let p = msd_skip_spaces(text, result.1)
+                        if p < text.len() && text.byte(p) == 47 {
+                            let p2 = msd_skip_spaces(text, p + 1)
+                            match msd_parse_number(text, p2) {
+                                .Some((denom, after_num)) => {
+                                    if after_num >= text.len()
+                                        || !msd_is_word_byte(text.byte(after_num))
+                                    {
+                                        out.push(MatrixShardCommandCandidate {
+                                            axis: ascii_lower(result.0),
+                                            denominator: denom,
+                                        })
+                                        mut_pos = after_num
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .None => false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    .None => false
+                }
+            } else {
+                false
+            }
+        }
+        if parsed {
+            from = mut_pos
+        } else {
+            from = idx + 1
+        }
+    }
+}
+
+fn msd_line_end(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() && text.byte(i) != 10 {
+        i += 1
+    }
+    i
+}
+
+fn msd_parse_group_expr(text: str, token_end: u64) -> Option<(str, u64)> {
+    if token_end >= text.len() || !msd_is_space(text.byte(token_end)) {
+        return .None
+    }
+    let after = msd_skip_spaces(text, token_end)
+    msd_parse_matrix_expr(text, after)
+}
+
+/// `--splits\s+(\d+)\b[^\n]*--group\s+${{ matrix.<axis> }}`
+fn msd_scan_splits_before_group(text: str, mut out: Vec<MatrixShardCommandCandidate>) {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, "--splits", from) ?? text.len()
+        if idx >= text.len() {
+            break
+        }
+        let token_end = idx + 8
+        let matched = false
+        let next_from = idx + 1
+        if token_end < text.len() && msd_is_space(text.byte(token_end)) {
+            let num_start = msd_skip_spaces(text, token_end)
+            match msd_parse_number(text, num_start) {
+                .Some((denom, after_num)) => {
+                    let boundary_ok = after_num >= text.len()
+                        || !msd_is_word_byte(text.byte(after_num))
+                    if boundary_ok {
+                        let line_end = msd_line_end(text, after_num)
+                        let search = after_num
+                        while search < line_end {
+                            let g = find_ci(text[..line_end], "--group", search) ?? line_end
+                            if g >= line_end {
+                                break
+                            }
+                            let after_group = g + 7
+                            match msd_parse_group_expr(text, after_group) {
+                                .Some((axis, expr_end)) => {
+                                    out.push(MatrixShardCommandCandidate {
+                                        axis: ascii_lower(axis),
+                                        denominator: denom,
+                                    })
+                                    matched = true
+                                    next_from = expr_end
+                                    break
+                                }
+                                .None => {}
+                            }
+                            search = g + 1
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        if matched {
+            from = next_from
+        } else {
+            from = idx + 1
+        }
+    }
+}
+
+/// `--group\s+${{ matrix.<axis> }}[^\n]*--splits\s+(\d+)\b`
+fn msd_scan_group_before_splits(text: str, mut out: Vec<MatrixShardCommandCandidate>) {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, "--group", from) ?? text.len()
+        if idx >= text.len() {
+            break
+        }
+        let token_end = idx + 7
+        let matched = false
+        let next_from = idx + 1
+        match msd_parse_group_expr(text, token_end) {
+            .Some((axis, expr_end)) => {
+                let line_end = msd_line_end(text, expr_end)
+                let search = expr_end
+                while search < line_end {
+                    let s = find_ci(text[..line_end], "--splits", search) ?? line_end
+                    if s >= line_end {
+                        break
+                    }
+                    let after_splits = s + 8
+                    let split_parsed = {
+                        if after_splits >= text.len()
+                            || !msd_is_space(text.byte(after_splits))
+                        {
+                            false
+                        } else {
+                            let num_start = msd_skip_spaces(text, after_splits)
+                            match msd_parse_number(text, num_start) {
+                                .Some((denom, after_num)) => {
+                                    if after_num >= text.len()
+                                        || !msd_is_word_byte(text.byte(after_num))
+                                    {
+                                        out.push(MatrixShardCommandCandidate {
+                                            axis: ascii_lower(axis.clone()),
+                                            denominator: denom,
+                                        })
+                                        next_from = after_num
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .None => false
+                            }
+                        }
+                    }
+                    if split_parsed {
+                        matched = true
+                        break
+                    }
+                    search = s + 1
+                }
+            }
+            .None => {}
+        }
+        if matched {
+            from = next_from
+        } else {
+            from = idx + 1
+        }
+    }
+}
+
+/// Matrix axis values including include entries. `.None` when dynamic/absent.
+fn msd_matrix_axis_values(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    key: str,
+) -> Option<Vec<str>> {
+    let strategy = job.raw(workflow).get("strategy") ?? .Null
+    let matrix = strategy.get("matrix") ?? .Null
+    let pairs = match matrix {
+        .Map(pairs) => pairs,
+        _ => return .None
+    }
+
+    let axis_found = false
+    let axis_value: Option<YamlValue> = .None
+    let include_value: Option<YamlValue> = .None
+    for pair in pairs {
+        if pair.key == "exclude" {
+            match pair.value {
+                .Seq(items) => {
+                    for item in items {
+                        match item {
+                            .Map(entry_pairs) => {
+                                for ep in entry_pairs {
+                                    if ep.key == key {
+                                        return .None
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if pair.key == "include" {
+            include_value = .Some(YamlValue.dupe(pair.value))
+        }
+        if !axis_found && ascii_lower(pair.key) == key {
+            axis_found = true
+            axis_value = .Some(YamlValue.dupe(pair.value))
+        }
+    }
+
+    let base: Vec<YamlValue> = Vec.new()
+    match axis_value {
+        .Some(.Seq(items)) => {
+            for item in items {
+                base.push(YamlValue.dupe(item))
+            }
+        }
+        .Some(other) => {
+            base.push(YamlValue.dupe(other))
+        }
+        .None => {}
+    }
+
+    let included: Vec<YamlValue> = Vec.new()
+    match include_value {
+        .Some(.Seq(entries)) => {
+            for entry in entries {
+                match entry {
+                    .Map(entry_pairs) => {
+                        let found = false
+                        let value: Option<YamlValue> = .None
+                        for ep in entry_pairs {
+                            if !found && ascii_lower(ep.key) == key {
+                                value = .Some(YamlValue.dupe(ep.value))
+                            }
+                        }
+                        match value {
+                            .Some(v) => included.push(v),
+                            .None => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let unique: Vec<str> = Vec.new()
+    let mut_i: u64 = 0
+    let total = base.len() + included.len()
+    while mut_i < total {
+        let value = if mut_i < base.len() {
+            YamlValue.dupe(base[mut_i])
+        } else {
+            YamlValue.dupe(included[mut_i - base.len()])
+        }
+        match value {
+            .Str(s) => {
+                if s.contains("$${{") {
+                    return .None
+                }
+                if !unique.contains(s) {
+                    unique.push(s)
+                }
+            }
+            .Int(i) => {
+                let text = "$i"
+                if !unique.contains(text) {
+                    unique.push(text)
+                }
+            }
+            .Float(f) => {
+                let text = "$f"
+                if !unique.contains(text) {
+                    unique.push(text)
+                }
+            }
+            _ => {
+                return .None
+            }
+        }
+        mut_i += 1
+    }
+    if unique.len() == 0 {
+        return .None
+    }
+    .Some(unique)
+}
+
+fn msd_matrix_axis_count(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    axis: str,
+) -> Option<u64> {
+    match msd_matrix_axis_values(workflow, job, axis) {
+        .Some(values) => .Some(values.len()),
+        .None => .None
+    }
+}
+
+pub fn check_matrix_shard_denominator_mismatch(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+
+        let mismatches: Vec<MatrixShardMismatch> = Vec.new()
+        let anchor_index: Option<u64> = .None
+
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            let run = match step.run {
+                .Some(r) => r,
+                .None => {
+                    i += 1
+                    continue
+                }
+            }
+            if step_is_statically_disabled(workflow.doc, step) {
+                i += 1
+                continue
+            }
+
+            for text in shell_execution_texts(run, 0) {
+                let command_text = strip_display_commands(text)
+                let candidates: Vec<MatrixShardCommandCandidate> = Vec.new()
+                msd_scan_shard_pattern(command_text, mut candidates)
+                msd_scan_splits_before_group(command_text, mut candidates)
+                msd_scan_group_before_splits(command_text, mut candidates)
+                for candidate in candidates {
+                    match msd_matrix_axis_count(workflow, job, candidate.axis) {
+                        .Some(count) => {
+                            if shard_denominator_mismatches(.Some(candidate.denominator), .Some(count)) {
+                                if anchor_index.is_none() {
+                                    anchor_index = .Some(i)
+                                }
+                                mismatches.push(MatrixShardMismatch {
+                                    axis: candidate.axis.clone(),
+                                    denominator: candidate.denominator,
+                                    count,
+                                })
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            i += 1
+        }
+
+        if mismatches.len() == 0 {
+            continue
+        }
+        let .Some(anchor_at) = anchor_index else { continue }
+        let detail_parts: Vec<str> = Vec.new()
+        for mismatch in mismatches {
+            let line = "\"${mismatch.axis}\" has ${mismatch.count} values but the command shards into ${mismatch.denominator}"
+            if !detail_parts.contains(line) {
+                detail_parts.push(line)
+            }
+        }
+        let details_text = join_strs(detail_parts, "; ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" shards tests with a denominator that does not match the matrix: $details_text.",
+            "The matrix runs one job per shard value. A larger denominator leaves the shards above the matrix size unexecuted; a smaller one runs some tests more than once. Both hide or duplicate test work.",
+            "Keep the shard index and the denominator from one source: use the matrix axis length as the denominator, or derive both from the same matrix expression.",
+            "Compare the number of executed tests in the merged report with the unsharded run, and check that every shard index appears exactly once.",
+            "Review ${workflow.relative_path} job \"${job.id}\". Make the shard denominator equal the number of values in the shard matrix axis, or compute both from one expression. Do not change the test command or the shard list.",
+            60,
+        )
+        let anchor = job.steps[anchor_at]
+        let node: Option<yaml.NodeId> = match anchor.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(anchor.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            matrix_shard_denominator_mismatch_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

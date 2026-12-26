@@ -1,0 +1,432 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/test-worker-commands.ts.
+
+pub enum WorkerConfig {
+    Unset
+    Inline
+    File(str)
+}
+
+pub struct TestWorkerCommand {
+    pub tool: str
+    pub tuned: bool
+    pub config: WorkerConfig
+    pub config_overridden: bool
+    pub directory: Option<str>
+}
+
+struct WorkerArguments {
+    tuned: bool
+    config: WorkerConfig
+    config_overridden: bool
+    inactive: bool
+    opaque: bool
+}
+
+fn twc_is_tool(tool: str) -> bool {
+    tool == "jest" || tool == "vitest" || tool == "playwright" || tool == "pytest"
+}
+
+fn twc_value_options(tool: str) -> Vec<str> {
+    if tool == "jest" {
+        return "--config|-c|--testNamePattern|-t|--testPathPattern|--testPathPatterns|--testPathIgnorePatterns|--testMatch|--testRegex|--testEnvironment|--testEnvironmentOptions|--coverageDirectory|--outputFile|--reporters|--projects|--selectProjects|--ignoreProjects|--shard".split("|")
+    }
+    if tool == "vitest" {
+        return "--config|-c|--testNamePattern|-t|--project|--reporter|--outputFile|--testTimeout|--hookTimeout|--environment|--coverage.reportsDirectory|--shard".split("|")
+    }
+    if tool == "playwright" {
+        return "--config|-c|--grep|-g|--grep-invert|--project|--reporter|--output|--browser|--retries|--repeat-each|--max-failures|--timeout|--shard".split("|")
+    }
+    "--config|-c|--rootdir|-k|-m|--maxfail|--basetemp|--junitxml|--junit-xml|--dist|--max-worker-restart|--maxprocesses|--ignore|--deselect|--import-mode|-o|--override-ini".split("|")
+}
+
+fn twc_tuning_options(tool: str) -> Vec<str> {
+    if tool == "jest" {
+        return "--maxWorkers|-w".split("|")
+    }
+    if tool == "vitest" {
+        return "--maxWorkers|--minWorkers|--pool|--poolOptions.threads.maxThreads|--poolOptions.threads.minThreads|--poolOptions.forks.maxForks|--poolOptions.forks.minForks".split("|")
+    }
+    if tool == "playwright" {
+        return "--workers|-j".split("|")
+    }
+    "-n|--numprocesses".split("|")
+}
+
+fn twc_contains_dollar_or_backtick(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 36 || b == 96 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn twc_contains_substitution_or_backtick(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 96 {
+            return true
+        }
+        if b == 36 && i + 1 < s.len() && s.byte(i + 1) == 40 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn twc_is_digits(s: str) -> bool {
+    if s.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn twc_parse_arguments(tool: str, args: Vec<str>) -> WorkerArguments {
+    let workers = false
+    let inline_workers = false
+    let override_workers = false
+    let serialized = false
+    let inactive = false
+    let opaque = false
+    let config = WorkerConfig.Unset
+    let config_overridden = false
+    let value_opts = twc_value_options(tool)
+    let tuning_opts = twc_tuning_options(tool)
+    let index: u64 = 0
+    while index < args.len() {
+        let arg = args[index]
+        if arg == "--" {
+            break
+        }
+        let attached_override = tool == "pytest" && arg.starts_with("-o") && arg.len() > 2
+        let equal = if arg.contains("=") { arg.find("=") ?? arg.len() } else { 0 }
+        let name = if attached_override {
+            "-o".clone()
+        } else if equal > 0 {
+            arg[..equal].clone()
+        } else {
+            arg.clone()
+        }
+        if tool == "jest" && (name == "--runInBand" || name == "--no-runInBand" || name == "-i") {
+            let value = if equal > 0 {
+                arg[equal + 1..].clone()
+            } else if index + 1 < args.len() && (args[index + 1] == "true" || args[index + 1] == "false") {
+                index += 1
+                args[index].clone()
+            } else {
+                "__unset__".clone()
+            }
+            serialized = name != "--no-runInBand" && value != "__unset__" && value != "false"
+            if value == "__unset__" && name != "--no-runInBand" {
+                serialized = true
+            }
+        } else if tool == "vitest"
+            && (name == "--fileParallelism" || name == "--no-file-parallelism"
+                || name == "--no-fileParallelism")
+        {
+            workers = true
+        } else if tuning_opts.contains(name) {
+            let value = if equal > 0 {
+                arg[equal + 1..].clone()
+            } else if index + 1 < args.len() {
+                index += 1
+                args[index].clone()
+            } else {
+                "".clone()
+            }
+            if value.len() > 0 && !value.starts_with("-") {
+                workers = true
+            }
+        } else if (tool == "pytest" && arg.starts_with("-n") && arg.len() > 2
+            && (twc_is_digits(arg[2..]) || arg[2..] == "auto" || arg[2..] == "logical"))
+            || (tool == "jest" && arg.starts_with("-w") && arg.len() > 2)
+            || (tool == "playwright" && arg.starts_with("-j") && arg.len() > 2)
+        {
+            workers = true
+        } else if value_opts.contains(name) || (name == "--config" && tool != "pytest") {
+            let value = if attached_override {
+                arg[2..].clone()
+            } else if equal > 0 {
+                arg[equal + 1..].clone()
+            } else if index + 1 < args.len() {
+                index += 1
+                args[index].clone()
+            } else {
+                "__none__".clone()
+            }
+            if name == "--config" || name == "-c" {
+                inline_workers = false
+                if value == "__none__" {
+                    config = WorkerConfig.Inline
+                } else if twc_contains_dollar_or_backtick(value) {
+                    config = WorkerConfig.File(value)
+                    opaque = true
+                } else if tool == "jest" && value.trim().starts_with("{") {
+                    config = WorkerConfig.Inline
+                    match parse_package_json_object_text(value) {
+                        .Some(v) => {
+                            inline_workers = match v.get("maxWorkers") {
+                                .Some(.Null) => false,
+                                .Some(_) => true,
+                                .None => false
+                            }
+                        }
+                        .None => opaque = true
+                    }
+                } else {
+                    config = WorkerConfig.File(value)
+                }
+            } else if tool == "pytest" && (name == "-o" || name == "--override-ini")
+                && value.starts_with("addopts=")
+            {
+                config_overridden = true
+                let rest = value[8..].clone()
+                let cmds = shell_commands(rest)
+                let nested: Vec<str> = if cmds.len() > 0 { cmds[0].clone() } else { Vec.new() }
+                let parsed_nested = twc_parse_arguments("pytest", nested)
+                override_workers = parsed_nested.tuned
+            }
+        } else if arg.starts_with("-c") && arg.len() > 2 {
+            inline_workers = false
+            let cfg = arg[2..].clone()
+            config = WorkerConfig.File(cfg.clone())
+            if twc_contains_dollar_or_backtick(cfg) {
+                opaque = true
+            }
+        } else if arg == "--help" || arg == "-h" || arg == "--version" || arg == "--list"
+            || arg == "--listTests" || arg == "--collect-only" || arg == "--co"
+        {
+            inactive = true
+        } else if twc_contains_dollar_or_backtick(arg) {
+            opaque = true
+        }
+        index += 1
+    }
+    WorkerArguments {
+        tuned: workers || serialized || inline_workers || override_workers,
+        config,
+        config_overridden,
+        inactive,
+        opaque,
+    }
+}
+
+fn twc_env_str(env: Map<str, YamlValue>, key: str) -> Option<str> {
+    match env.get(key) ?? .Null {
+        .Str(s) => .Some(s.clone()),
+        .Bool(b) => .Some(if b { "true".clone() } else { "false".clone() }),
+        .Int(i) => .Some("$i"),
+        _ => .None
+    }
+}
+
+fn twc_is_env_assignment(token: str) -> bool {
+    mbc_is_env_assignment(token)
+}
+
+pub fn collect_test_worker_commands(
+    text: str,
+    environment: Map<str, YamlValue>,
+    directory_in: Option<str>,
+) -> Vec<TestWorkerCommand> {
+    let out: Vec<TestWorkerCommand> = Vec.new()
+    let sequences = shell_commands(text)
+    for words in sequences {
+        let i: u64 = 0
+        while i + 1 < words.len() {
+            if words[i] == "<" && words[i + 1] == "<" {
+                return out
+            }
+            i += 1
+        }
+        if words.len() > 0 {
+            let first = words[0]
+            if first == "if" || first == "then" || first == "else" || first == "for"
+                || first == "while" || first == "until" || first == "case" || first == "function"
+            {
+                return out
+            }
+        }
+    }
+    let env: Map<str, YamlValue> = Map.new()
+    environment.for_each { key, value =>
+        let _ = env.insert(key.clone(), value.clone())
+    }
+    let directory = directory_in.clone()
+    for segment in shell_command_segments(text) {
+        if twc_contains_substitution_or_backtick(segment) {
+            return out
+        }
+        let original_cmds = shell_commands(segment)
+        let original: Vec<str> = if original_cmds.len() > 0 { original_cmds[0].clone() } else { Vec.new() }
+        let orig0 = if original.len() > 0 { original[0] } else { "" }
+        if orig0 == "cd" {
+            let args = if original.len() > 1 && original[1] == "--" {
+                original.slice(2, original.len())
+            } else if original.len() > 1 {
+                original.slice(1, original.len())
+            } else {
+                Vec.new()
+            }
+            if args.len() == 1 && !twc_contains_dollar_or_backtick(args[0]) {
+                let value = args[0]
+                if value.starts_with("/") {
+                    directory = .Some(mbc_posix_normalize(value.clone()))
+                } else {
+                    match directory {
+                        .Some(dir) => {
+                            directory = .Some(mbc_posix_normalize(mbc_posix_join(dir, value.clone())))
+                        }
+                        .None => directory = .None
+                    }
+                }
+            } else {
+                directory = .None
+            }
+            continue
+        }
+        if orig0 == "pushd" || orig0 == "popd" || orig0 == "source" || orig0 == "." {
+            directory = .None
+            continue
+        }
+        if orig0 == "export" {
+            let j: u64 = 1
+            while j < original.len() {
+                let arg = original[j]
+                if mbc_is_env_assignment(arg) {
+                    let eq = arg.find("=") ?? arg.len()
+                    let name = arg[..eq].clone()
+                    let value = arg[eq + 1..].clone()
+                    let _ = env.insert(name, .Str(value))
+                }
+                j += 1
+            }
+            continue
+        }
+        if orig0 == "unset" {
+            let j: u64 = 1
+            while j < original.len() {
+                let _ = env.remove(original[j])
+                j += 1
+            }
+            continue
+        }
+        let command_text = match parse_bootstrap_invocation(segment) {
+            .Some(inv) => inv.command.clone(),
+            .None => segment.clone()
+        }
+        let cmds = shell_commands(command_text)
+        let words: Vec<str> = if cmds.len() > 0 { cmds[0].clone() } else { Vec.new() }
+        let local_env: Map<str, YamlValue> = Map.new()
+        env.for_each { key, value =>
+            let _ = local_env.insert(key.clone(), value.clone())
+        }
+        let index: u64 = if words.len() > 0 && words[0] == "env" { 1 } else { 0 }
+        let mut_index = index
+        while mut_index < words.len() && twc_is_env_assignment(words[mut_index]) {
+            let assignment = words[mut_index]
+            let eq = assignment.find("=") ?? assignment.len()
+            let name = assignment[..eq].clone()
+            let value = assignment[eq + 1..].clone()
+            let _ = local_env.insert(name, .Str(value))
+            mut_index += 1
+        }
+        if mut_index + 1 < words.len()
+            && (words[mut_index] == "pnpm" || words[mut_index] == "yarn")
+            && words[mut_index + 1] == "exec"
+        {
+            mut_index += 2
+        } else if mut_index + 1 < words.len() && words[mut_index] == "uv"
+            && words[mut_index + 1] == "run"
+        {
+            mut_index += 2
+        }
+        if mut_index < words.len() {
+            let base_tool = mbc_posix_basename(words[mut_index].clone())
+            let is_python = base_tool == "python" || base_tool == "python3"
+                || (base_tool.starts_with("python3.")
+                    && twc_is_digits(base_tool[7..]))
+            if is_python {
+                mut_index += 1
+                while mut_index < words.len()
+                    && (words[mut_index] == "-I" || words[mut_index] == "-u"
+                        || words[mut_index] == "-s" || words[mut_index] == "-S"
+                        || words[mut_index] == "-E" || words[mut_index] == "-B")
+                {
+                    mut_index += 1
+                }
+                if mut_index + 1 >= words.len() || words[mut_index] != "-m"
+                    || words[mut_index + 1] != "pytest"
+                {
+                    continue
+                }
+                mut_index += 1
+            }
+        }
+        if mut_index >= words.len() {
+            continue
+        }
+        let executable = mbc_posix_basename(words[mut_index].clone())
+        mut_index += 1
+        if !twc_is_tool(executable) {
+            continue
+        }
+        let tool = executable.clone()
+        if tool == "playwright" {
+            if mut_index >= words.len() || words[mut_index] != "test" {
+                continue
+            }
+            mut_index += 1
+        }
+        let inherited: Vec<str> = if tool == "pytest" {
+            match twc_env_str(local_env.clone(), "PYTEST_ADDOPTS") {
+                .Some(addopts) => {
+                    let cmds = shell_commands(addopts)
+                    if cmds.len() > 0 { cmds[0].clone() } else { Vec.new() }
+                }
+                .None => Vec.new()
+            }
+        } else {
+            Vec.new()
+        }
+        let combined: Vec<str> = Vec.new()
+        for w in inherited {
+            combined.push(w.clone())
+        }
+        let wi: u64 = mut_index
+        while wi < words.len() {
+            combined.push(words[wi].clone())
+            wi += 1
+        }
+        let parsed = twc_parse_arguments(tool.clone(), combined)
+        let dir_ok = match directory.clone() {
+            .Some(d) => !twc_contains_dollar_or_backtick(d),
+            .None => false
+        }
+        if !parsed.inactive && !parsed.opaque && dir_ok {
+            out.push(TestWorkerCommand {
+                tool: tool.clone(),
+                tuned: parsed.tuned,
+                config: parsed.config.clone(),
+                config_overridden: parsed.config_overridden,
+                directory: directory.clone(),
+            })
+        }
+    }
+    out
+}

@@ -1,0 +1,44 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avoid-eslint-plugin-prettier.ts. The TS regex matcher
+// becomes a lowercased needle list.
+
+pub fn avoid_eslint_plugin_prettier_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avoid-eslint-plugin-prettier",
+        .Warning,
+        .High,
+        "docs/rules/avoid-eslint-plugin-prettier.md",
+    )
+}
+
+fn prettier_integration_needles() -> Vec<str> {
+    "plugin:prettier/recommended eslint-plugin-prettier/recommended prettier/prettier".split(" ")
+}
+
+pub fn check_avoid_eslint_plugin_prettier(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let has_workflow_evidence = workflow_uses_lint_tool(workflow, "eslint")
+        && workflow_step_text_matches_any(workflow, prettier_integration_needles())
+    if !has_workflow_evidence {
+        return Vec.new()
+    }
+
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Workflow text suggests Prettier is being wired into ESLint through eslint-plugin-prettier style integration.",
+        "eslint-plugin-prettier style integration runs Prettier through ESLint, which mixes formatting work into the lint path. That usually increases lint runtime and CI noise compared with running Prettier as a separate formatter step.",
+        "Consider removing eslint-plugin-prettier style integration, keep eslint-config-prettier if needed, and run Prettier as a separate formatter step or check.",
+        "Compare eslint wall-clock time and CI noise before and after removing Prettier-from-ESLint integration, and verify that formatting is still enforced separately.",
+        "Review repository ESLint config, package scripts, and CI entrypoints together, and remove Prettier-through-ESLint wiring only if formatting can run as an independent step without losing required checks.",
+        58,
+    )
+    details.scope = .Some(.Workflow)
+
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        avoid_eslint_plugin_prettier_meta(),
+        .Some(workflow.root),
+        .Legacy(details),
+    ))
+    findings
+}

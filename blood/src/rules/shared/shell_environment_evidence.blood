@@ -1,0 +1,247 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/shell-environment-evidence.ts.
+
+fn see_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn see_assignment_name(word: str) -> Option<str> {
+    if word.len() == 0 {
+        return .None
+    }
+    let b = word.byte(0)
+    if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+        return .None
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let c = word.byte(i)
+        if c == 61 {
+            return .Some(word[..i].clone())
+        }
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+            return .None
+        }
+        i += 1
+    }
+    .None
+}
+
+fn see_assignment_value(word: str) -> Option<(str, str)> {
+    let name = match see_assignment_name(word) {
+        .Some(n) => n,
+        .None => return .None
+    };
+    .Some((name.clone(), word[name.len() + 1..].clone()))
+}
+
+fn see_has_unresolved(value: str) -> bool {
+    value.contains("$")
+        || value.contains("`")
+        || value.contains("%")
+        || value.contains("__shell_substitution__")
+}
+
+fn see_env_name_at(target: str) -> Option<u64> {
+    // Returns the end index when target starts with a GITHUB_ENV reference.
+    if target.starts_with("\"") {
+        let rest = target[1..]
+        for name in "$$GITHUB_ENV $${GITHUB_ENV}".split(" ") {
+            if rest.starts_with(name) && rest.len() > name.len() && rest.byte(name.len()) == 34 {
+                return .Some(name.len() + 2)
+            }
+        }
+        return .None
+    }
+    for name in "$$GITHUB_ENV $${GITHUB_ENV}".split(" ") {
+        if target.starts_with(name) {
+            let after = name.len()
+            if after >= target.len() || see_is_space(target.byte(after)) {
+                return .Some(after)
+            }
+        }
+    }
+    .None
+}
+
+fn see_writes_github_environment(text: str) -> bool {
+    let quote: u8 = 0
+    let index: u64 = 0
+    while index < text.len() {
+        let char = text.byte(index)
+        if char == 92 && quote != 39 {
+            index += 2
+            continue
+        }
+        if quote != 0 {
+            if char == quote {
+                quote = 0
+            }
+            index += 1
+            continue
+        }
+        if char == 39 || char == 34 {
+            quote = char
+            index += 1
+            continue
+        }
+        if char != 62 {
+            index += 1
+            continue
+        }
+
+        let start = {
+            let s = index
+            while s > 0 && text.byte(s - 1) >= 48 && text.byte(s - 1) <= 57 {
+                s -= 1
+            }
+            s
+        }
+        let descriptor = text[start..index].clone()
+        if !descriptor.is_empty()
+            && (start == 0 || see_is_space(text.byte(start - 1)))
+            && descriptor != "1"
+        {
+            while index + 1 < text.len() && text.byte(index + 1) == 62 {
+                index += 1
+            }
+            index += 1
+            continue
+        }
+        while index + 1 < text.len() && text.byte(index + 1) == 62 {
+            index += 1
+        }
+        let mut_k = index + 1
+        while mut_k < text.len() && see_is_space(text.byte(mut_k)) {
+            mut_k += 1
+        }
+        if see_env_name_at(text[mut_k..]).is_some() {
+            return true
+        }
+        index += 1
+    }
+    false
+}
+
+/// Assignments and actual GITHUB_ENV writes, not version names printed in a
+/// log.
+pub fn declared_shell_environment_names(text: str) -> Vec<str> {
+    let names = Vec.new()
+    for source in shell_execution_texts(text, 0) {
+        for segment in shell_command_segments(source) {
+            let commands = shell_commands(segment)
+            let words = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
+            let first = if words.len() > 0 { words[0] } else { "" }
+            let index: u64 = if first == "export" || first == "env" || first == "readonly" { 1 } else { 0 }
+            let mut_i = index
+            while mut_i < words.len() {
+                match see_assignment_name(words[mut_i]) {
+                    .Some(name) => {
+                        if !names.contains(name) {
+                            names.push(name.clone())
+                        }
+                    }
+                    .None => break
+                }
+                mut_i += 1
+            }
+            if first != "echo" && first != "printf" {
+                continue
+            }
+            if !see_writes_github_environment(segment) {
+                continue
+            }
+            let redirect = words.index_of(">") ?? words.len()
+            if redirect >= words.len() {
+                continue
+            }
+            let mut_target = redirect + 1
+            if mut_target < words.len() && words[mut_target] == ">" {
+                mut_target += 1
+            }
+            if mut_target >= words.len() {
+                continue
+            }
+            let target = words[mut_target]
+            if target != "$$GITHUB_ENV" && target != "$${GITHUB_ENV}" {
+                continue
+            }
+            for word in words.slice(1, redirect) {
+                for line in word.split("\n") {
+                    let trimmed = line.trim_end()
+                    match see_assignment_name(trimmed) {
+                        .Some(name) => {
+                            if !names.contains(name) {
+                                names.push(name.clone())
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Literal assignment values only; printf substitutions and expansions
+/// remain unresolved.
+pub fn declared_shell_environment_values(text: str) -> Map<str, str> {
+    let values: Map<str, str> = Map.new()
+    for source in shell_execution_texts(text, 0) {
+        for segment in shell_command_segments(source) {
+            let names = declared_shell_environment_names(segment)
+            let commands = shell_commands(segment)
+            let words = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
+            let first = if words.len() > 0 { words[0] } else { "" }
+            let index: u64 = if first == "export" || first == "env" || first == "readonly" { 1 } else { 0 }
+            let assignments = Vec.new()
+            let mut_i = index
+            while mut_i < words.len() && see_assignment_name(words[mut_i]) is .Some(_) {
+                assignments.push(words[mut_i].clone())
+                mut_i += 1
+            }
+            if (first == "echo" || first == "printf") && see_writes_github_environment(segment) {
+                let redirect = words.index_of(">") ?? words.len()
+                if redirect < words.len() {
+                    for word in words.slice(1, redirect) {
+                        for line in word.split("\n") {
+                            assignments.push(line.trim_end().clone())
+                        }
+                    }
+                }
+            }
+            for word in assignments {
+                match see_assignment_value(word) {
+                    .Some((name, value)) => {
+                        if names.contains(name) && !see_has_unresolved(value) {
+                            let _ = values.insert(name, value)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    values
+}
+
+pub fn github_environment_values(text: str) -> Map<str, str> {
+    let values: Map<str, str> = Map.new()
+    for source in shell_execution_texts(text, 0) {
+        for segment in shell_command_segments(source) {
+            let targets = shell_file_redirection_targets(segment)
+            let is_env_write = targets.contains("$$GITHUB_ENV")
+                || targets.contains("$${GITHUB_ENV}")
+                || targets.contains("\"$$GITHUB_ENV\"")
+                || targets.contains("\"$${GITHUB_ENV}\"")
+            if is_env_write {
+                declared_shell_environment_values(segment).for_each { name, value =>
+                    let _ = values.insert(name.clone(), value.clone())
+                }
+            }
+        }
+    }
+    values
+}

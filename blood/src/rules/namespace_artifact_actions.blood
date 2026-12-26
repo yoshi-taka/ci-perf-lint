@@ -1,0 +1,63 @@
+namespace actions_performance_lint
+
+// Port of src/rules/namespace-artifact-actions.ts.
+
+pub fn namespace_artifact_actions_meta() -> RuleMeta {
+    RuleMeta.new(
+        "namespace-artifact-actions",
+        .Suggestion,
+        .Medium,
+        "docs/rules/namespace-artifact-actions.md",
+    )
+}
+
+fn naa_step_label(step: WorkflowStep, index: u64) -> str {
+    match step.name {
+        .Some(name) => name.clone(),
+        .None => match step.uses {
+            .Some(uses) => uses.clone(),
+            .None => "step ${index + 1}"
+        }
+    }
+}
+
+pub fn check_namespace_artifact_actions(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for job in workflow.jobs {
+        if !nam_is_namespace_artifact_migration_job(workflow, job) {
+            continue
+        }
+        let offender_indices: Vec<u64> = Vec.new()
+        let offender_labels: Vec<str> = Vec.new()
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            if nam_uses_github_upload_step(step) || nam_uses_github_download_step(step) {
+                offender_indices.push(i)
+                offender_labels.push(naa_step_label(step, offender_labels.len()))
+            }
+            i += 1
+        }
+        if offender_indices.len() == 0 {
+            continue
+        }
+        let first = job.steps[offender_indices[0]]
+        let steps_text = join_strs(offender_labels, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses GitHub artifact actions ($steps_text) for an artifact that is uploaded and downloaded by Namespace jobs.",
+            "Namespace provides API-compatible artifact actions backed by its high-performance artifact storage. When both the producer and consumer are Namespace jobs, the same artifact names can use that storage instead of the GitHub artifact path.",
+            "Replace actions/upload-artifact with namespace-actions/upload-artifact@v1 and actions/download-artifact with namespace-actions/download-artifact@v2. Keep artifact names, paths, retention and downstream consumers unchanged.",
+            "Compare artifact upload/download duration and job wall-clock time on a warm run. Confirm the artifact is still available to every consumer, publication and required checks are unchanged.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and replace only the GitHub artifact action references with their Namespace equivalents. Preserve artifact names, paths, retention, conditions and any step that publishes to GitHub. Do not change this when the artifact is consumed by a GitHub-hosted job or from the Actions UI.",
+            40,
+        )
+        let anchor_node = first.uses_node ?? first.node
+        findings.push(build_diagnostic(
+            workflow,
+            namespace_artifact_actions_meta(),
+            .Some(anchor_node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

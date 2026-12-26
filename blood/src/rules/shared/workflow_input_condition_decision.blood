@@ -1,0 +1,52 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-input-condition-decision.ts.
+
+@derive(Copy, Eq, Show)
+pub enum DeclaredInputType {
+    Boolean
+    Number
+    String
+    Unknown
+}
+
+pub fn DeclaredInputType.label(t: DeclaredInputType) -> str {
+    match t {
+        .Boolean => "boolean".clone(),
+        .Number => "number".clone(),
+        .String => "string".clone(),
+        .Unknown => "unknown".clone()
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum InputUsage {
+    Bare
+    StringLiteral
+    BooleanLiteral
+    NumberLiteral
+    Other
+}
+
+pub struct WorkflowInputConditionDecisionInput {
+    pub declared_type: DeclaredInputType
+    pub usage: InputUsage
+    /// The reference used github.event.inputs, which stringifies booleans.
+    pub via_event_inputs: bool
+}
+
+/// Pure decision for workflow-input-condition-type. `github.event.inputs`
+/// converts boolean inputs to strings, and a quoted literal is a string while
+/// a bare true/false is a Boolean.
+pub fn workflow_input_condition_is_broken(input: WorkflowInputConditionDecisionInput) -> bool {
+    if input.declared_type == .Boolean {
+        if input.via_event_inputs {
+            return input.usage == .Bare || input.usage == .BooleanLiteral
+        }
+        return input.usage == .StringLiteral
+    }
+    if input.declared_type == .String {
+        return input.usage == .BooleanLiteral
+    }
+    false
+}

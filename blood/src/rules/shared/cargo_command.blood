@@ -1,0 +1,40 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/cargo-command.ts.
+
+/// Cargo global value options that may precede the subcommand.
+fn cargo_global_value_options() -> Vec<str> {
+    "--color -Z --config --target-dir".split(" ")
+}
+
+/// Words after `cargo` and its global/toolchain prefixes.
+/// `cargo +nightly --locked build` -> `["build"]`.
+pub fn cargo_command_words(words: Vec<str>) -> Option<Vec<str>> {
+    if words.len() == 0 || words[0] != "cargo" {
+        return .None
+    }
+    let index: u64 = 1
+    while index < words.len() {
+        let word = words[index]
+        if word.starts_with("+") {
+            index += 1
+            continue
+        }
+        if !word.starts_with("-") {
+            break
+        }
+        if in_strs(cargo_global_value_options(), word) {
+            index += 2
+        } else {
+            index += 1
+        }
+    }
+    if index > words.len() {
+        index = words.len()
+    }
+    let out = Vec.new()
+    for word in words.slice(index, words.len()) {
+        out.push(word.clone())
+    }
+    .Some(out)
+}

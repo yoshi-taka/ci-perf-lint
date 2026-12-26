@@ -1,0 +1,79 @@
+namespace actions_performance_lint
+
+// Mirrors test/analyze-repository-missing-fail-fast-cancellation.test.ts
+// (fixture cases aside). The Blood port calls the check directly.
+
+fn mff_wf(on: str, jobs: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "name: CI\non:\n$on\njobs:\n$jobs")?
+}
+
+fn mff_default_on() -> str {
+    "  pull_request:\n  push:\n    branches: [main]".clone()
+}
+
+fn mff_gate() -> str {
+    "  lint:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm ci\n      - run: npm run lint\n".clone()
+}
+
+fn mff_heavy_lane(name: str) -> str {
+    "  $name:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npm test\n      - run: npm run build\n"
+}
+
+test "missing-fail-fast-cancellation flags a fast gate with parallel heavy lanes" {
+    let w = mff_wf(mff_default_on(), "${mff_gate()}${mff_heavy_lane("test")}${mff_heavy_lane("build")}")?
+    let findings = check_missing_fail_fast_cancellation(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-fail-fast-cancellation"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 38
+    assert findings[0].message.contains("Fast gate job lint")
+    assert findings[0].message.contains("up to 2 lanes")
+}
+
+test "missing-fail-fast-cancellation consolidates multiple gates" {
+    let fmt = "  fmt:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - run: npm run format\n"
+    let w = mff_wf(mff_default_on(), "${mff_gate()}$fmt${mff_heavy_lane("test")}${mff_heavy_lane("build")}")?
+    let findings = check_missing_fail_fast_cancellation(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("Fast gate jobs lint, fmt")
+}
+
+test "missing-fail-fast-cancellation accepts a failure-triggered stop job" {
+    let stop = "  stop-after-gate-failure:\n    needs: lint\n    if: failure() && github.event_name == 'pull_request'\n    runs-on: ubuntu-latest\n    steps:\n      - run: gh run cancel \"$${{ github.run_id }}\"\n"
+    let w = mff_wf(mff_default_on(), "${mff_gate()}$stop${mff_heavy_lane("test")}${mff_heavy_lane("build")}")?
+    assert check_missing_fail_fast_cancellation(w).len() == 0
+}
+
+test "missing-fail-fast-cancellation exempts lanes that need the gate transitively" {
+    let middle = "  middle:\n    needs: lint\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n"
+    let test_job = "  test:\n    needs: middle\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n"
+    let w = mff_wf(mff_default_on(), "${mff_gate()}$middle$test_job")?
+    assert check_missing_fail_fast_cancellation(w).len() == 0
+}
+
+test "missing-fail-fast-cancellation weighs declared timeouts" {
+    let long_lane = "  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 45\n    steps:\n      - run: npm test\n"
+    let long_build = "  build:\n    runs-on: ubuntu-latest\n    timeout-minutes: 45\n    steps:\n      - run: npm run build\n"
+    let no_gate_timeout = "  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run lint\n"
+    let wide = mff_wf(mff_default_on(), "$no_gate_timeout$long_lane$long_build")?
+    assert check_missing_fail_fast_cancellation(wide).len() == 1
+
+    let classic = mff_wf(mff_default_on(), "$no_gate_timeout${mff_heavy_lane("test")}${mff_heavy_lane("build")}")?
+    assert check_missing_fail_fast_cancellation(classic).len() == 0
+
+    let slow_gate = "  lint:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: npm run lint\n"
+    let slow = mff_wf(mff_default_on(), "$slow_gate${mff_heavy_lane("test")}${mff_heavy_lane("build")}")?
+    assert check_missing_fail_fast_cancellation(slow).len() == 0
+}
+
+test "missing-fail-fast-cancellation needs two lanes and a branch consumer" {
+    let single = mff_wf(mff_default_on(), "${mff_gate()}${mff_heavy_lane("test")}")?
+    assert check_missing_fail_fast_cancellation(single).len() == 0
+
+    let tag_only = mff_wf("  pull_request:\n  push:\n    tags: [v*]", "${mff_gate()}${mff_heavy_lane("test")}${mff_heavy_lane("build")}")?
+    assert check_missing_fail_fast_cancellation(tag_only).len() == 0
+
+    let pr_only = mff_wf("  pull_request:", "${mff_gate()}${mff_heavy_lane("test")}${mff_heavy_lane("build")}")?
+    assert check_missing_fail_fast_cancellation(pr_only).len() == 0
+}

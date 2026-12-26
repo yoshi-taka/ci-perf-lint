@@ -1,0 +1,182 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/job-component-scope.ts.
+
+fn jcs_literal_directory(value: str) -> Option<str> {
+    if value.trim().is_empty() {
+        return .None
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 64
+            || b == 46
+            || b == 47
+            || b == 45
+        if !ok {
+            return .None
+        }
+        i += 1
+    }
+    if value.starts_with("/") {
+        return .None
+    }
+    let parts: Vec<str> = Vec.new()
+    for part in value.split("/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            return .None
+        }
+        parts.push(part.clone())
+    }
+    if parts.len() == 0 {
+        return .Some(".".clone())
+    }
+    .Some(join_strs(parts, "/"))
+}
+
+fn jcs_component_directory(directory: str) -> Option<str> {
+    let parts: Vec<str> = Vec.new()
+    for part in directory.split("/") {
+        parts.push(part.clone())
+    }
+    if parts.len() == 0 {
+        return .None
+    }
+    let first = parts[0]
+    if in_strs(["apps", "packages", "services", "crates"], first) {
+        let depth: u64 = if parts.len() > 1 && parts[1].starts_with("@") {
+            3
+        } else {
+            2
+        }
+        if parts.len() < depth {
+            return .None
+        }
+        let selected: Vec<str> = Vec.new()
+        let k: u64 = 0
+        while k < depth {
+            selected.push(parts[k].clone())
+            k += 1
+        }
+        return .Some(join_strs(selected, "/"))
+    }
+    if first == "." {
+        return .None
+    }
+    .Some(first.clone())
+}
+
+fn jcs_bad_arg(arg: str) -> bool {
+    if arg == "-C" {
+        return true
+    }
+    for prefix in "--prefix --cwd --directory --filter".split(" ") {
+        if arg.starts_with(prefix) {
+            let after = arg[prefix.len()..]
+            if after.is_empty() || after.starts_with("=") {
+                return true
+            }
+        }
+    }
+    for part in arg.split("/") {
+        if part == ".." {
+            return true
+        }
+    }
+    false
+}
+
+pub fn job_component_scope(workflow: WorkflowDocument, job: WorkflowJob) -> Option<str> {
+    let checkouts: Vec<u64> = Vec.new()
+    let i: u64 = 0
+    while i < job.steps.len() {
+        let uses = job.steps[i].uses ?? ""
+        if starts_with_ci(uses, "actions/checkout@") {
+            checkouts.push(i)
+        }
+        i += 1
+    }
+    if checkouts.len() != 1 {
+        return .None
+    }
+    let checkout_step = job.steps[checkouts[0]]
+    let mut_checkout: Option<str> = .Some(".".clone())
+    match checkout_step.with_node {
+        .Some(with_id) => {
+            if workflow.doc.get(with_id, "repository") is .Some(_) {
+                return .None
+            }
+            match workflow.doc.get(with_id, "path") {
+                .Some(path_id) => {
+                    match workflow.doc.value(path_id) {
+                        .Str(s) => mut_checkout = .Some(s),
+                        _ => mut_checkout = .None
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    let .Some(checkout) = mut_checkout else { return .None }
+    let checkout_dir = match jcs_literal_directory(checkout) {
+        .Some(dir) => dir,
+        .None => return .None
+    }
+    let scope: Option<str> = .None
+    for step in job.steps {
+        let uses = step.uses ?? ""
+        if uses.starts_with("./") {
+            return .None
+        }
+        let .Some(run) = step.run else { continue }
+        if workflow_has_unmodeled_shell(workflow, job, step) || has_shell_input_document(run) {
+            return .None
+        }
+        let commands = shell_non_display_invocations(run, false)
+        if commands.len() == 0 {
+            continue
+        }
+        if run.contains("$") || run.contains("`") {
+            return .None
+        }
+        for invocation in commands {
+            let tool = if invocation.len() > 0 { invocation[0] } else { "" }
+            if in_strs(["cd", "pushd", "popd"], tool) {
+                return .None
+            }
+            let arg_index: u64 = 1
+            while arg_index < invocation.len() {
+                if jcs_bad_arg(invocation[arg_index]) {
+                    return .None
+                }
+                arg_index += 1
+            }
+        }
+        let directory = match jcs_literal_directory(workflow_working_directory(workflow, job, step)) {
+            .Some(dir) => dir,
+            .None => return .None
+        }
+        if checkout_dir != "." && !directory.starts_with("${checkout_dir}/") {
+            return .None
+        }
+        let relative = if checkout_dir == "." {
+            directory.clone()
+        } else {
+            directory[checkout_dir.len() + 1..].clone()
+        }
+        let .Some(component) = jcs_component_directory(relative) else { return .None }
+        if scope is .Some(existing) && existing != component {
+            return .None
+        }
+        scope = .Some(component)
+    }
+    scope
+}

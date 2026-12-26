@@ -1,0 +1,554 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/nox-commands.ts (pure command and noxfile
+// configuration helpers; the async RepositoryScanContext file read waits for
+// repository scan context).
+
+pub struct NoxCommand {
+    pub needs_uv: bool
+    pub noxfile: str
+}
+
+fn nxc_basename(token: str) -> str {
+    let end = token.len()
+    while end > 0 && token.byte(end - 1) == 47 {
+        end -= 1
+    }
+    if end == 0 {
+        return "".clone()
+    }
+    let sub = token[..end]
+    if sub.contains("/") {
+        let idx = sub.rfind("/") ?? 0
+        sub[idx + 1..].clone()
+    } else {
+        sub.clone()
+    }
+}
+
+fn nxc_is_env_assignment(token: str) -> bool {
+    if token.len() == 0 {
+        return false
+    }
+    let first = token.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < token.len() {
+        let b = token.byte(i)
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+        if !ok {
+            break
+        }
+        i += 1
+    }
+    i < token.len() && token.byte(i) == 61
+}
+
+fn nxc_copy_env(
+    base: Map<str, YamlValue>,
+) -> Map<str, YamlValue> {
+    let out: Map<str, YamlValue> = Map.new()
+    base.for_each { key, value =>
+        let _ = out.insert(key.clone(), YamlValue.dupe(value))
+    }
+    out
+}
+
+fn nxc_env_truthy(value: YamlValue) -> bool {
+    match value {
+        .Null => false,
+        .Bool(b) => b,
+        .Int(i) => i != 0,
+        .Float(f) => f != 0.0,
+        .Str(s) => !s.is_empty(),
+        .Seq(_) => true,
+        .Map(_) => true
+    }
+}
+
+/// `^python(?:3(?:\.\d+)*)?$`
+fn nxc_is_python_executable(name: str) -> bool {
+    if !name.starts_with("python") {
+        return false
+    }
+    let rest = name[6..]
+    if rest.len() == 0 {
+        return true
+    }
+    if rest.byte(0) != 51 {
+        return false
+    }
+    let i: u64 = 1
+    while i < rest.len() {
+        if rest.byte(i) != 46 {
+            return false
+        }
+        i += 1
+        let start = i
+        while i < rest.len() {
+            let b = rest.byte(i)
+            if b >= 48 && b <= 57 {
+                i += 1
+            } else {
+                break
+            }
+        }
+        if i == start {
+            return false
+        }
+    }
+    true
+}
+
+fn nxc_is_python_flag(arg: str) -> bool {
+    // `^-(?:I|u|s|S|E|B)$`
+    if arg.len() != 2 || arg.byte(0) != 45 {
+        return false
+    }
+    let b = arg.byte(1)
+    b == 73 || b == 117 || b == 115 || b == 83 || b == 69 || b == 66
+}
+
+fn nxc_option_name(arg: str) -> str {
+    if arg.contains("=") {
+        let eq = arg.find("=") ?? 0
+        arg[..eq].clone()
+    } else {
+        arg.clone()
+    }
+}
+
+fn nxc_is_configured_flag(arg: str) -> bool {
+    in_strs(
+        [
+            "--uv",
+            "--no-venv",
+            "--help",
+            "-h",
+            "--version",
+            "--list",
+            "--list-sessions",
+            "-l",
+            "--usage",
+        ],
+        arg,
+    )
+}
+
+fn nxc_is_backend_option(name: str) -> bool {
+    in_strs(["-db", "--default-venv-backend", "-fb", "--force-venv-backend"], name)
+}
+
+fn nxc_is_value_option(name: str) -> bool {
+    in_strs(
+        [
+            "-f",
+            "--noxfile",
+            "--envdir",
+            "--report",
+            "-k",
+            "--keywords",
+            "--download-python",
+            "--reuse-venv",
+            "-j",
+            "--parallel",
+            "--script-mode",
+            "--script-venv-backend",
+        ],
+        name,
+    )
+}
+
+fn nxc_is_selection_option(name: str) -> bool {
+    in_strs(
+        [
+            "-s",
+            "-e",
+            "--session",
+            "--sessions",
+            "-p",
+            "--python",
+            "--pythons",
+            "--extra-python",
+            "--extra-pythons",
+            "--force-python",
+            "--force-pythons",
+            "-P",
+            "-t",
+            "--tags",
+        ],
+        name,
+    )
+}
+
+fn nxc_has_expr_chars(text: str) -> bool {
+    text.contains("$") || text.contains("`")
+}
+
+pub fn collect_nox_commands(
+    text: str,
+    environment: Map<str, YamlValue>,
+) -> Vec<NoxCommand> {
+    let commands = shell_commands(text)
+    for tokens in commands {
+        let i: u64 = 0
+        while i + 1 < tokens.len() {
+            if tokens[i] == "<" && tokens[i + 1] == "<" {
+                return Vec.new()
+            }
+            i += 1
+        }
+    }
+
+    let results: Vec<NoxCommand> = Vec.new()
+    let opaque_directory = false
+    for tokens in commands {
+        let first = if tokens.len() > 0 { tokens[0] } else { "" }
+        if in_strs(["cd", "pushd", "popd", "source", "."], first) {
+            opaque_directory = true
+        }
+        let env = nxc_copy_env(environment)
+        let index: u64 = if first == "env" { 1 } else { 0 }
+        let mut_index = index
+        while mut_index < tokens.len() && nxc_is_env_assignment(tokens[mut_index]) {
+            let assignment = tokens[mut_index]
+            let equals = assignment.find("=") ?? 0
+            let name = assignment[..equals].clone()
+            let value = assignment[equals + 1..].clone()
+            let _ = env.insert(name, .Str(value))
+            mut_index += 1
+        }
+        if mut_index < tokens.len() && tokens[mut_index] == "uv" {
+            if mut_index + 1 < tokens.len() && tokens[mut_index + 1] == "run" {
+                mut_index += 2
+            }
+        } else if mut_index < tokens.len() && tokens[mut_index] == "uvx" {
+            mut_index += 1
+        }
+        let exec_token = if mut_index < tokens.len() { tokens[mut_index] } else { "" }
+        mut_index += 1
+        let executable = nxc_basename(exec_token)
+        if nxc_is_python_executable(executable) {
+            while mut_index < tokens.len()
+                && nxc_is_python_flag(tokens[mut_index])
+            {
+                mut_index += 1
+            }
+            if mut_index >= tokens.len() || tokens[mut_index] != "-m" {
+                continue
+            }
+            mut_index += 1
+            if mut_index >= tokens.len() || tokens[mut_index] != "nox" {
+                continue
+            }
+            mut_index += 1
+        } else if executable != "nox" {
+            continue
+        }
+
+        let configured = opaque_directory
+            || nxc_env_truthy(env.get("NOX_DEFAULT_VENV_BACKEND") ?? .Null)
+        let noxfile = "noxfile.py".clone()
+        while mut_index < tokens.len() {
+            let arg = tokens[mut_index]
+            if arg == "--" {
+                break
+            }
+            let name = nxc_option_name(arg)
+            if nxc_is_configured_flag(arg) {
+                configured = true
+            } else if nxc_is_backend_option(name) {
+                configured = true
+                if !arg.contains("=") {
+                    mut_index += 1
+                }
+            } else if nxc_is_value_option(name) {
+                let value = if arg.contains("=") {
+                    let eq = arg.find("=") ?? 0
+                    arg[eq + 1..].clone()
+                } else {
+                    mut_index += 1
+                    if mut_index < tokens.len() {
+                        tokens[mut_index].clone()
+                    } else {
+                        "".clone()
+                    }
+                }
+                if name == "-f" || name == "--noxfile" {
+                    noxfile = value
+                }
+            } else if nxc_is_selection_option(name) {
+                while !arg.contains("=")
+                    && mut_index + 1 < tokens.len()
+                    && !tokens[mut_index + 1].starts_with("-")
+                {
+                    mut_index += 1
+                }
+            } else if nxc_has_expr_chars(arg) {
+                configured = true
+            }
+            mut_index += 1
+        }
+        let is_absolute = noxfile.starts_with("/")
+        let needs_configured = noxfile.is_empty()
+            || nxc_has_expr_chars(noxfile)
+            || is_absolute
+        let final_needs = !configured && !needs_configured
+        results.push(NoxCommand { needs_uv: final_needs, noxfile })
+    }
+    results
+}
+
+fn nxc_mask_segment(segment: str, force_mask: bool) -> str {
+    let has_newline = segment.contains("\n")
+    if force_mask || has_newline {
+        let out = ""
+        let i: u64 = 0
+        while i < segment.len() {
+            let b = segment.byte(i)
+            if b == 13 || b == 10 {
+                out.push(segment[i..i + 1])
+            } else {
+                out.push(" ")
+            }
+            i += 1
+        }
+        out
+    } else {
+        segment.clone()
+    }
+}
+
+fn nxc_find_sequence(text: str, start: u64, needle: str) -> Option<u64> {
+    let i = start
+    while i + needle.len() <= text.len() {
+        if text[i..].starts_with(needle) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn nxc_mask_config_text(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 39 {
+            if text[i..].starts_with("'''") {
+                match nxc_find_sequence(text, i + 3, "'''") {
+                    .Some(end) => {
+                        out.push(nxc_mask_segment(text[i..end + 3].clone(), true))
+                        i = end + 3
+                        continue
+                    }
+                    .None => {}
+                }
+            }
+            // single-quoted string
+            let j = i + 1
+            let mut_j = j
+            let found = false
+            while mut_j < text.len() {
+                let b = text.byte(mut_j)
+                if b == 92 && mut_j + 1 < text.len() {
+                    mut_j += 2
+                    continue
+                }
+                if b == 39 {
+                    found = true
+                    break
+                }
+                mut_j += 1
+            }
+            let _ = j;
+            if found {
+                let end = mut_j + 1
+                out.push(nxc_mask_segment(text[i..end].clone(), false))
+                i = end
+                continue
+            }
+            out.push(text[i..i + 1])
+            i += 1
+            continue
+        }
+        if c == 34 {
+            if text[i..].starts_with("\"\"\"") {
+                match nxc_find_sequence(text, i + 3, "\"\"\"") {
+                    .Some(end) => {
+                        out.push(nxc_mask_segment(text[i..end + 3].clone(), true))
+                        i = end + 3
+                        continue
+                    }
+                    .None => {}
+                }
+            }
+            let mut_j = i + 1
+            let found = false
+            while mut_j < text.len() {
+                let b = text.byte(mut_j)
+                if b == 92 && mut_j + 1 < text.len() {
+                    mut_j += 2
+                    continue
+                }
+                if b == 34 {
+                    found = true
+                    break
+                }
+                mut_j += 1
+            }
+            if found {
+                let end = mut_j + 1
+                out.push(nxc_mask_segment(text[i..end].clone(), false))
+                i = end
+                continue
+            }
+            out.push(text[i..i + 1])
+            i += 1
+            continue
+        }
+        if c == 35 {
+            let mut_j = i + 1
+            while mut_j < text.len() && text.byte(mut_j) != 10 {
+                mut_j += 1
+            }
+            out.push(nxc_mask_segment(text[i..mut_j].clone(), true))
+            i = mut_j
+            continue
+        }
+        out.push(text[i..i + 1])
+        i += 1
+    }
+    out
+}
+
+fn nxc_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn nxc_skip_ws(line: str, start: u64) -> u64 {
+    let i = start
+    while i < line.len() && nxc_is_ws(line.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+/// `^nox\s*\.\s*options\s*\.\s*(name)\s*=\s*([^\n]+)$` on one line.
+fn nxc_parse_assignment_line(line: str, names: Vec<str>) -> Option<(str, str)> {
+    if !line.starts_with("nox") {
+        return .None
+    }
+    let i = nxc_skip_ws(line, 3)
+    if i >= line.len() || line.byte(i) != 46 {
+        return .None
+    }
+    let i2 = nxc_skip_ws(line, i + 1)
+    if !line[i2..].starts_with("options") {
+        return .None
+    }
+    let i3 = nxc_skip_ws(line, i2 + 7)
+    if i3 >= line.len() || line.byte(i3) != 46 {
+        return .None
+    }
+    let i4 = nxc_skip_ws(line, i3 + 1)
+    for name in names {
+        if line[i4..].starts_with(name) {
+            let after = nxc_skip_ws(line, i4 + name.len())
+            if after < line.len() && line.byte(after) == 61 {
+                if after + 1 >= line.len() {
+                    return .None
+                }
+                let value = line[after + 1..].trim().clone()
+                return .Some((name.clone(), value))
+            }
+        }
+    }
+    .None
+}
+
+fn nxc_backend_value_valid(value: str) -> bool {
+    if value.len() < 3 {
+        return false
+    }
+    let first = value.byte(0)
+    if first != 39 && first != 34 {
+        return false
+    }
+    if value.byte(value.len() - 1) != first {
+        return false
+    }
+    let inner = value[1..value.len() - 1]
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= inner.len() {
+        if i == inner.len() || inner.byte(i) == 124 {
+            let segment = inner[start..i]
+            if !in_strs(
+                ["none", "uv", "virtualenv", "conda", "mamba", "micromamba", "venv"],
+                segment,
+            ) {
+                return false
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn nox_config_has_backend_choice(text: str) -> bool {
+    let code = nxc_mask_config_text(text)
+    let assignments: Map<str, str> = Map.new()
+    for raw_line in code.lines() {
+        let stripped = raw_line
+        let line_text = if stripped.ends_with("\r") {
+            stripped[..stripped.len() - 1].clone()
+        } else {
+            stripped.clone()
+        }
+        match nxc_parse_assignment_line(
+            line_text,
+            "uv default_venv_backend force_venv_backend".split(" "),
+        ) {
+            .Some((name, value)) => {
+                let _ = assignments.insert(name, value);
+            }
+            .None => {}
+        }
+    }
+    for name in ["force_venv_backend", "default_venv_backend"] {
+        let value = assignments.get(name) ?? "__nxc_missing__"
+        if value != "__nxc_missing__" && value != "None" {
+            return nxc_backend_value_valid(value)
+        }
+    }
+    let uv_value = assignments.get("uv") ?? ""
+    uv_value == "True"
+}
+
+pub fn nox_has_backend_choice(scan: RepositoryScanContext, file: str, directory: str) -> bool {
+    if directory.contains("$${{") || file.contains("$") || file.contains("`") || file.starts_with("/") {
+        return false
+    }
+    let dir_norm = if directory == "." || directory.is_empty() || directory == "./" {
+        ".".clone()
+    } else {
+        mbc_posix_normalize(directory.replace("\\", "/"))
+    };
+    let rel = if dir_norm == "." {
+        mbc_posix_normalize(file.clone())
+    } else {
+        mbc_posix_normalize(mbc_posix_join(dir_norm, file.clone()))
+    };
+    match scan.cached_text(rel) {
+        .Some(text) => nox_config_has_backend_choice(text),
+        .None => false
+    }
+}

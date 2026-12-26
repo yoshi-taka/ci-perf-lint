@@ -1,0 +1,38 @@
+namespace actions_performance_lint
+
+fn next_ctx() -> RuleContext {
+    let c = RuleContext.new()
+    c.frameworks.uses_nextjs = true
+    c
+}
+
+test "next build without cache is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: next build\n",
+    )?
+    let findings = check_missing_next_build_cache(w, next_ctx())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-next-build-cache"
+    assert findings[0].message.contains("Job \"build\"")
+}
+
+test "cache path, missing nextjs signal or no next build is not flagged" {
+    let cached = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: next build\n      - uses: actions/cache@v4\n        with:\n          path: .next/cache\n",
+    )?
+    assert check_missing_next_build_cache(cached, next_ctx()).len() == 0
+
+    let no_signal = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: next build\n",
+    )?
+    assert check_missing_next_build_cache(no_signal, RuleContext.new()).len() == 0
+
+    let no_build = parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n    steps:\n      - run: next lint\n")?
+    assert check_missing_next_build_cache(no_build, next_ctx()).len() == 0
+}

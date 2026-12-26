@@ -1,0 +1,40 @@
+namespace actions_performance_lint
+
+fn pnr_test_wf(node_version: i64, run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: $node_version\n      - run: $run\n",
+    )?
+}
+
+test "node run rule flags npm run on visible node 22 plus ready" {
+    let w = pnr_test_wf(22, "npm run test")?
+    let findings = check_prefer_node_run_over_npm_run(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-node-run-over-npm-run"
+    assert findings[0].score == 30
+    assert findings[0].message.contains("package script \"test\"")
+    assert findings[0].suggestion.contains("node --run")
+    assert check_prefer_node_run_over_npm_run(pnr_test_wf(20, "npm run test")?, RuleContext.new()).len() == 0
+}
+
+test "node run rule skips hooks and unsupported scripts" {
+    let with_scan = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("package.json".clone(), "{\"scripts\":{\"pretest\":\"echo pre\",\"test\":\"echo test\"}}".clone())
+    with_scan.scan_context = .Some(scan)
+    assert check_prefer_node_run_over_npm_run(pnr_test_wf(22, "npm run test")?, with_scan).len() == 0
+
+    let hooks = RuleContext.new()
+    hooks.npm.lifecycle_hook_scripts.push("pretest".clone())
+    assert check_prefer_node_run_over_npm_run(pnr_test_wf(22, "npm run test")?, hooks).len() == 0
+
+    let complex = pnr_test_wf(22, "npm run build && echo done")?
+    assert check_prefer_node_run_over_npm_run(complex, RuleContext.new()).len() == 0
+    let build = pnr_test_wf(22, "npm run build -- --watch")?
+    let f = check_prefer_node_run_over_npm_run(build, RuleContext.new())
+    assert f.len() == 1
+    assert f[0].message.contains("package script \"build\"")
+    assert f[0].ai_handoff.contains("node --run build -- --watch")
+}

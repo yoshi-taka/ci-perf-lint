@@ -1,0 +1,56 @@
+namespace actions_performance_lint
+
+// Tests for repeated-lint-in-same-workflow.
+
+fn rlisw_parse(source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("ci.yml", "", source)?
+}
+
+test "flags repeated lint across nearby jobs" {
+    let w = rlisw_parse(
+        "name: CI\non: push\njobs:\n  lint_a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          cache: npm\n      - run: npm ci\n      - run: npx eslint .\n  lint_b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          cache: npm\n      - run: npm ci\n      - run: npx eslint .\n",
+    )?
+    let findings = check_repeated_lint_in_same_workflow(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "repeated-lint-in-same-workflow"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 68
+    assert findings[0].message.contains("(lint_a, lint_b)")
+    assert findings[0].message.contains("eslint")
+}
+
+test "normalizes bootstrap flags to the same lint invocation" {
+    let w = rlisw_parse(
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx --yes eslint .\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx eslint .\n",
+    )?
+    let findings = check_repeated_lint_in_same_workflow(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("(a, b)")
+}
+
+test "different lint targets remain distinct" {
+    let w = rlisw_parse(
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx --yes eslint src\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx eslint test\n",
+    )?
+    assert check_repeated_lint_in_same_workflow(w).len() == 0
+}
+
+test "matrix jobs and duplicate commands inside one job stay silent" {
+    let matrix = rlisw_parse(
+        "on: push\njobs:\n  lint:\n    strategy:\n      matrix:\n        package: [app, docs]\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npx eslint .\n  lint_more:\n    strategy:\n      matrix:\n        package: [app, docs]\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npx eslint .\n",
+    )?
+    assert check_repeated_lint_in_same_workflow(matrix).len() == 0
+
+    let same_job = rlisw_parse(
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx eslint .\n      - run: npx eslint .\n",
+    )?
+    assert check_repeated_lint_in_same_workflow(same_job).len() == 0
+}
+
+test "occurrences beyond the proximity window stay silent" {
+    let filler_a = "      - run: echo a\n      - run: echo a2\n      - run: echo a3\n      - run: echo a4\n      - run: echo a5\n"
+    let source = "on: push\njobs:\n  lint_a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx eslint .\n$filler_a  lint_b:\n    runs-on: ubuntu-latest\n    steps:\n$filler_a      - run: npx eslint .\n"
+    let w = rlisw_parse(source)?
+    assert check_repeated_lint_in_same_workflow(w).len() == 0
+}

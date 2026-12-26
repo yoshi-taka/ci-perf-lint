@@ -1,0 +1,69 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of docker-build-without-layer-cache in the TS suite.
+
+fn dbl_wf(steps: str, cache_mode: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let mode = ""
+    if !cache_mode.is_empty() {
+        mode = "cache-mode: $cache_mode\n"
+    }
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\n${mode}jobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n$steps",
+    )?
+}
+
+test "docker-build-without-layer-cache flags a build-push action without cache" {
+    let w = dbl_wf("      - uses: docker/build-push-action@v6\n", "")?
+    let findings = check_docker_build_without_layer_cache(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "docker-build-without-layer-cache"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 78
+    assert findings[0].message.contains("without cache-from and cache-to")
+}
+
+test "docker-build-without-layer-cache distinguishes cache-from only" {
+    let w = dbl_wf(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-from: type=gha\n",
+        "",
+    )?
+    let findings = check_docker_build_without_layer_cache(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("cache-from but without cache-to")
+}
+
+test "docker-build-without-layer-cache accepts both cache directions and no-cache" {
+    let both = dbl_wf(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-from: type=gha\n          cache-to: type=gha,mode=max\n",
+        "",
+    )?
+    assert check_docker_build_without_layer_cache(both).len() == 0
+
+    let no_cache = dbl_wf(
+        "      - uses: docker/build-push-action@v6\n        with:\n          no-cache: true\n",
+        "",
+    )?
+    assert check_docker_build_without_layer_cache(no_cache).len() == 0
+}
+
+test "docker-build-without-layer-cache respects read-only GHA cache policy" {
+    let read_only_gha = dbl_wf(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-from: type=gha\n",
+        "read",
+    )?
+    assert check_docker_build_without_layer_cache(read_only_gha).len() == 0
+
+    let registry = dbl_wf(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-from: type=registry,ref=x\n",
+        "read",
+    )?
+    assert check_docker_build_without_layer_cache(registry).len() == 1
+}
+
+test "docker-build-without-layer-cache skips disabled steps" {
+    let w = dbl_wf("      - uses: docker/build-push-action@v6\n        if: false\n", "")?
+    assert check_docker_build_without_layer_cache(w).len() == 0
+}

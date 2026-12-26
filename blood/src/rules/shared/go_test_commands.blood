@@ -1,0 +1,194 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/go-test-commands.ts.
+
+fn gtc_value_flags() -> Vec<str> {
+    "-p -C -o -run -skip -bench -benchtime -count -timeout -parallel -cpu -shuffle -vet -coverprofile -coverpkg -covermode -tags -ldflags -gcflags -asmflags -mod -modfile -overlay -pkgdir -exec -jsonfile -list -fuzz -fuzztime -fuzzminimizetime"
+        .split(" ")
+}
+
+fn gtc_boolean_flags() -> Vec<str> {
+    "-race -v -short -failfast -fullpath -json -benchmem -cover -a -asan -msan -work -x -trimpath -buildvcs -linkshared -h -help --help -n -c"
+        .split(" ")
+}
+
+pub struct GoTestCommand {
+    pub flags: Map<str, str>
+    pub targets: Vec<str>
+}
+
+pub fn shell_words_with_wrapper_unwrap(text: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = Vec.new()
+    for words in shell_invocations(text, false) {
+        let tool = if words.len() > 0 { words[0] } else { "" }
+        let basename = if tool.contains("/") {
+            let slash = tool.rfind("/") ?? 0
+            tool[slash + 1..].clone()
+        } else {
+            tool.clone()
+        }
+        if basename == "xargs" || basename == "timeout" || basename == "nice" {
+            match unwrap_buildkite_command(words) {
+                .Some(unwrapped) => out.push(unwrapped),
+                .None => {}
+            }
+        } else {
+            out.push(words.slice(0, words.len()))
+        }
+    }
+    out
+}
+
+fn gtc_has_dollar_or_backtick(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 36 || b == 96 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn gtc_is_digits(s: str) -> bool {
+    if s.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Option values and test-binary arguments cannot supply Go flags or package targets.
+pub fn collect_go_test_commands(text: str) -> Vec<GoTestCommand> {
+    let out: Vec<GoTestCommand> = Vec.new()
+    for words in shell_words_with_wrapper_unwrap(text) {
+        if words.len() < 2 {
+            continue
+        }
+        let tool = words[0]
+        let tool_base = if tool.contains("/") {
+            let slash = tool.rfind("/") ?? 0
+            tool[slash + 1..].clone()
+        } else {
+            tool.clone()
+        }
+        if tool_base != "go" || words[1] != "test" {
+            continue
+        }
+        let flags = Map.new()
+        let targets = Vec.new()
+        let options = true
+        let invalid = false
+        let value_flags = gtc_value_flags()
+        let boolean_flags = gtc_boolean_flags()
+        let index: u64 = 2
+        while index < words.len() && !invalid {
+            let arg = words[index]
+            if arg == "-args" {
+                break
+            }
+            if options && arg == "--" {
+                options = false
+                index += 1
+                continue
+            }
+            if !options || !arg.starts_with("-") {
+                targets.push(arg.clone())
+                index += 1
+                continue
+            }
+            if arg.starts_with("-p") && arg.len() > 2 && gtc_is_digits(arg[2..]) {
+                let _ = flags.insert("-p".clone(), arg[2..].clone())
+                index += 1
+                continue
+            }
+            let equal = if arg.contains("=") { arg.find("=") ?? 0 } else { 0 }
+            let name = if equal > 0 { arg[..equal].clone() } else { arg.clone() }
+            if !value_flags.contains(name) && !boolean_flags.contains(name) {
+                invalid = true
+                break
+            }
+            let value = if equal > 0 {
+                arg[equal + 1..].clone()
+            } else if value_flags.contains(name) {
+                if index + 1 < words.len() {
+                    index += 1
+                    words[index].clone()
+                } else {
+                    ""
+                }
+            } else {
+                "true".clone()
+            }
+            if value.len() == 0 && !(equal > 0) {
+                invalid = true
+                break
+            }
+            if gtc_has_dollar_or_backtick(value) {
+                invalid = true
+                break
+            }
+            let _ = flags.insert(name, value)
+            index += 1
+        }
+        if invalid {
+            continue
+        }
+        if flags.contains("-h") || flags.contains("-help") || flags.contains("--help")
+            || flags.contains("-list") || flags.contains("-n") || flags.contains("-c")
+        {
+            continue
+        }
+        out.push(GoTestCommand { flags, targets })
+    }
+    out
+}
+
+/// True for `go test -i ...` (removed flag).
+pub fn text_runs_go_test_with_install_flag(text: str) -> bool {
+    for words in shell_words_with_wrapper_unwrap(text) {
+        if words.len() < 2 {
+            continue
+        }
+        let tool = words[0]
+        let tool_base = if tool.contains("/") {
+            let slash = tool.rfind("/") ?? 0
+            tool[slash + 1..].clone()
+        } else {
+            tool.clone()
+        }
+        if tool_base != "go" || words[1] != "test" {
+            continue
+        }
+        let value_flags = gtc_value_flags()
+        let index: u64 = 2
+        while index < words.len() {
+            let arg = words[index]
+            if arg == "-args" || arg == "--" {
+                break
+            }
+            if arg == "-i" || arg.starts_with("-i=") {
+                return true
+            }
+            if !arg.starts_with("-") {
+                index += 1
+                continue
+            }
+            let equal = if arg.contains("=") { arg.find("=") ?? 0 } else { 0 }
+            let name = if equal > 0 { arg[..equal].clone() } else { arg.clone() }
+            if value_flags.contains(name) && equal == 0 {
+                index += 1
+            }
+            index += 1
+        }
+    }
+    false
+}

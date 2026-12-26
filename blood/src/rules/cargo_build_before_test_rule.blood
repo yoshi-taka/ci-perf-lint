@@ -1,0 +1,256 @@
+namespace actions_performance_lint
+
+// Port of src/rules/cargo-build-before-test.ts. JSON.stringify keys are
+// approximated with unit-separator joined text; the `if:` comparison uses the
+// scalar condition string.
+
+pub fn cargo_build_before_test_meta() -> RuleMeta {
+    RuleMeta.new(
+        "cargo-build-before-test",
+        .Warning,
+        .Medium,
+        "docs/rules/cargo-build-before-test.md",
+    )
+}
+
+fn cbt_split_features(value: str) -> Vec<str> {
+    let out = Vec.new()
+    let current = ""
+    let i: u64 = 0
+    while i <= value.len() {
+        let at_end = i == value.len()
+        let b = if at_end { 32 } else { value.byte(i) }
+        if at_end || b == 32 || b == 9 || b == 44 {
+            if !current.is_empty() {
+                out.push(current.clone())
+                current = ""
+            }
+        } else {
+            current.push(value[i..i + 1])
+        }
+        i += 1
+    }
+    out
+}
+
+fn cbt_cargo_conditions(step: WorkflowStep, verb: str) -> Option<str> {
+    let directory = ""
+    let command: Option<Vec<str>> = .None
+    for words in shell_invocations(step.run ?? "", false) {
+        if words.len() > 0 && words[0] == "cd" {
+            if words.len() > 1 {
+                directory = words[1].clone()
+            }
+            continue
+        }
+        match cargo_command_words(words) {
+            .Some(cargo_command) => {
+                if cargo_command.len() > 0 && cargo_command[0] == verb {
+                    command = .Some(cargo_command)
+                    break
+                }
+            }
+            .None => {}
+        }
+    }
+    let .Some(words) = command else { return .None }
+
+    let flags: Vec<str> = Vec.new()
+    let profile = "dev".clone()
+    let value_flags = "--features -F --target --package -p --manifest-path --profile --bin --example --test --bench --exclude"
+        .split(" ")
+    let switches = "--all-features --no-default-features --workspace -w --bins --lib --tests --examples --benches --all-targets --locked --frozen --offline"
+        .split(" ")
+
+    let i: u64 = 1
+    while i < words.len() {
+        let word = words[i]
+        if word == "--" && verb == "test" {
+            break
+        }
+        if word == "--no-run" {
+            return .None
+        }
+        if word == "--release" || word == "-r" {
+            profile = "release".clone()
+            i += 1
+            continue
+        }
+        if word == "--quiet" || word == "-q" || word == "--verbose" || cbt_is_verbose_short(word) {
+            i += 1
+            continue
+        }
+        let equal = word.find("=") ?? word.len()
+        let key = if equal < word.len() { word[..equal].clone() } else { word.clone() }
+        if in_strs(value_flags, key) {
+            let mut_i = i
+            if equal < word.len() {
+                let value = word[equal + 1..]
+                if value.is_empty() || value.starts_with("-") {
+                    return .None
+                }
+                if key == "--profile" {
+                    profile = value.clone()
+                } else if key == "--features" || key == "-F" {
+                    let features = cbt_split_features(value)
+                    features.sort()
+                    flags.push("--features=${wa_join(features, ",")}")
+                } else {
+                    flags.push("${cbt_alias(key)}=$value")
+                }
+            } else {
+                mut_i += 1
+                if mut_i >= words.len() {
+                    return .None
+                }
+                let value = words[mut_i]
+                if value.is_empty() || value.starts_with("-") {
+                    return .None
+                }
+                if key == "--profile" {
+                    profile = value.clone()
+                } else if key == "--features" || key == "-F" {
+                    let features = cbt_split_features(value)
+                    features.sort()
+                    flags.push("--features=${wa_join(features, ",")}")
+                } else {
+                    flags.push("${cbt_alias(key)}=$value")
+                }
+            }
+            i = mut_i
+        } else if switches.contains(word) {
+            flags.push(cbt_alias(word))
+        } else {
+            // Unknown flags may alter compilation; do not silently equate them
+            // with defaults.
+            return .None
+        }
+        i += 1
+    }
+    flags.sort()
+    .Some("$directory\n$profile\n${wa_join(flags, "\n")}")
+}
+
+fn cbt_is_verbose_short(word: str) -> bool {
+    if word.len() < 2 || word.byte(0) != 45 {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        if word.byte(i) != 118 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn cbt_alias(key: str) -> str {
+    if key == "-F" {
+        return "--features".clone()
+    }
+    if key == "-p" {
+        return "--package".clone()
+    }
+    if key == "-w" {
+        return "--workspace".clone()
+    }
+    key.clone()
+}
+
+fn cbt_env_value_text(value: YamlValue) -> str {
+    match value {
+        .Str(s) => s.clone(),
+        .Int(n) => "$n",
+        .Float(f) => "$f",
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        _ => "".clone()
+    }
+}
+
+fn cbt_env_key(env: Map<str, YamlValue>) -> str {
+    let entries: Vec<str> = Vec.new()
+    env.for_each { key, value =>
+        entries.push("${key}=${cbt_env_value_text(value)}")
+    }
+    entries.sort()
+    wa_join(entries, ",")
+}
+
+fn cbt_same_execution_context(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    a: WorkflowStep,
+    b: WorkflowStep,
+) -> bool {
+    let a_dir = workflow_working_directory(workflow, job, a)
+    let b_dir = workflow_working_directory(workflow, job, b)
+    if a_dir.contains("$${{") || b_dir.contains("$${{") {
+        return false
+    }
+    let a_env = cbt_env_key(workflow_step_env(workflow, job, a))
+    let b_env = cbt_env_key(workflow_step_env(workflow, job, b))
+    tu_normalize(a_dir) == tu_normalize(b_dir) && a_env == b_env && a.if_cond == b.if_cond
+}
+
+fn cbt_find_redundant_build(workflow: WorkflowDocument, job: WorkflowJob) -> Option<u64> {
+    let i: u64 = 0
+    while i < job.steps.len() {
+        match cbt_cargo_conditions(job.steps[i], "build") {
+            .Some(config) => {
+                let j = i + 1
+                while j < job.steps.len() && j <= i + 3 {
+                    match cbt_cargo_conditions(job.steps[j], "test") {
+                        .Some(test_config) => {
+                            if test_config == config
+                                && cbt_same_execution_context(
+                                    workflow,
+                                    job,
+                                    job.steps[i],
+                                    job.steps[j],
+                                )
+                            {
+                                return .Some(i)
+                            }
+                        }
+                        .None => {}
+                    }
+                    j += 1
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn check_cargo_build_before_test(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let .Some(build_index) = cbt_find_redundant_build(workflow, job) else { continue }
+        let build = job.steps[build_index]
+        let node: Option<yaml.NodeId> = match build.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(build.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs `cargo build` shortly before `cargo test` with identical build conditions.",
+            "`cargo test` compiles the required targets automatically. A preceding `cargo build` with the same profile, target, features, and package scope is usually redundant.",
+            "Remove the `cargo build` step, or use `cargo test --no-run` if you need an explicit compile phase.",
+            "Compare job runtime with and without the `cargo build` step while keeping the `cargo test` step.",
+            "Review job \"${job.id}\" in ${workflow.relative_path}; remove the redundant `cargo build` step before `cargo test` if it has no separate required output.",
+            62,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            cargo_build_before_test_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

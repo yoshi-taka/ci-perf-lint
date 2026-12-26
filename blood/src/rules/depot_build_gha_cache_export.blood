@@ -1,0 +1,157 @@
+namespace actions_performance_lint
+
+// Port of src/rules/depot-build-gha-cache-export.ts.
+
+pub fn depot_build_gha_cache_export_meta() -> RuleMeta {
+    RuleMeta.new(
+        "depot-build-gha-cache-export",
+        .Warning,
+        .High,
+        "docs/rules/depot-build-gha-cache-export.md",
+    )
+}
+
+/// The type= parameter must be a literal gha token. Other parameters (for
+/// example a dynamic scope) do not change the backend.
+fn dbg_has_gha_backend(value: str) -> bool {
+    let part = ""
+    let i: u64 = 0
+    while i <= value.len() {
+        if i == value.len() || value.byte(i) == 44 || value.byte(i) == 10 || value.byte(i) == 13 {
+            if ascii_lower(part.trim()) == "type=gha" {
+                return true
+            }
+            part = ""
+        } else {
+            part.push(value[i..i + 1])
+        }
+        i += 1
+    }
+    false
+}
+
+fn dbg_uses_depot_action(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            starts_with_ci(uses, "depot/build-push-action@")
+                || starts_with_ci(uses, "depot/bake-action@")
+        }
+        .None => false
+    }
+}
+
+fn dbg_action_gha_values(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
+    let out = Vec.new()
+    if !dbg_uses_depot_action(step) || !depot_uses_persistent_builder(workflow, step) {
+        return out
+    }
+    for name in "cache-from cache-to".split(" ") {
+        match step.with_value(workflow) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    if pair.key == name {
+                        match pair.value {
+                            .Str(s) => {
+                                if dbg_has_gha_backend(s) {
+                                    out.push(s.clone())
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn dbg_command_gha_values(step: WorkflowStep) -> Vec<str> {
+    let out = Vec.new()
+    for args in depot_command_arguments(step.run ?? "") {
+        for name in "--cache-from --cache-to".split(" ") {
+            for value in docker_build_option_values(args, name) {
+                if dbg_has_gha_backend(value) {
+                    out.push(value.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+fn dbg_step_label(step: WorkflowStep, index: u64) -> str {
+    match step.name {
+        .Some(name) => name.clone(),
+        .None => match step.uses {
+            .Some(uses) => uses.clone(),
+            .None => {
+                if step.run is .Some(_) {
+                    "step ${index + 1}"
+                } else {
+                    "step".clone()
+                }
+            }
+        }
+    }
+}
+
+pub fn check_depot_build_gha_cache_export(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let offenders = Vec.new()
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            if dbg_action_gha_values(workflow, step).len() > 0
+                || dbg_command_gha_values(step).len() > 0
+            {
+                offenders.push(i)
+            }
+            i += 1
+        }
+        if offenders.len() == 0 {
+            continue
+        }
+
+        let first = job.steps[offenders[0]]
+        let steps = ""
+        let ordinal: u64 = 0
+        for index in offenders {
+            if !steps.is_empty() {
+                steps.push(", ")
+            }
+            steps.push(dbg_step_label(job.steps[index], ordinal))
+            ordinal += 1
+        }
+        let node: Option<yaml.NodeId> = match first.with_node {
+            .Some(n) => .Some(n),
+            .None => match first.uses_node {
+                .Some(n) => .Some(n),
+                .None => match first.run_node {
+                    .Some(n) => .Some(n),
+                    .None => .Some(first.node)
+                }
+            }
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" exports the GitHub Actions Docker cache from a Depot build ($steps).",
+            "Depot builders persist the layer cache automatically. Exporting type=gha to those builders can conflict and produce `Our services aren't available right now` errors, and adds cache preparation and transfer work. Registry exports may be intentional for other consumers.",
+            "Remove the type=gha cache-from and cache-to entries so the build uses Depot's persistent layer cache. Keep an intentional registry cache and any consumer needed outside Depot.",
+            "Rebuild after warm runs and compare build time, cache-hit output and export duration. Confirm no `Our services aren't available right now` error and that image publication and external cache consumers are unchanged.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and remove only the type=gha cache entries from the Depot build steps. Preserve push settings, tags, registry caches, buildx-fallback paths and any cache consumed outside Depot.",
+            68,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            depot_build_gha_cache_export_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

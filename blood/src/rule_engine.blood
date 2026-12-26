@@ -1,0 +1,404 @@
+namespace actions_performance_lint
+
+// Port of src/rule-engine/{types,utils,filters}.ts minus the pieces that need
+// unported modules (repository signals, singularities, async task pools).
+// The `CI_PERF_LINT_DUMP_STATE` env gate is a bool parameter until env access
+// is ported.
+
+/// First slice of the repository signals: Python tool usage seen in the
+/// repository and the primary workflow path.
+pub struct PythonSignals {
+    pub uses_black: bool
+    pub uses_ruff: bool
+    pub uses_isort: bool
+    pub uses_nox: bool
+}
+
+pub struct FrameworksSignals {
+    pub uses_nextjs: bool
+    pub nextjs_version_spec: Option<str>
+    pub nextjs_major: Option<u64>
+    pub nextjs_minor: Option<u64>
+    pub uses_angular_cli: bool
+    pub angular_cli_cache_enabled_for_ci: bool
+    pub uses_rails: bool
+    pub rails_version_spec: Option<str>
+    pub rails_major: Option<u64>
+    pub rails_minor: Option<u64>
+    pub ruby_major: Option<u64>
+    pub ruby_minor: Option<u64>
+    pub ruby_version_spec: Option<str>
+    pub uses_vite: bool
+    pub uses_turbo: bool
+    pub uses_nx: bool
+    pub uses_lerna: bool
+    pub storybook_version_spec: Option<str>
+    pub storybook_major: Option<u64>
+    pub storybook_minor: Option<u64>
+    pub uses_gradle: bool
+    pub gradle_build_cache_configured: bool
+    pub test_worker_tuning_configured: Map<str, Vec<str>>
+}
+
+pub struct EslintSignals {
+    pub has_config: bool
+    pub uses_eslint: bool
+    pub uses_oxlint: bool
+    pub oxlint_major: Option<u64>
+    pub oxlint_minor: Option<u64>
+    pub has_oxlint_type_aware_backend: bool
+    pub plugin_names: Vec<str>
+    pub unsupported_plugin_names: Vec<str>
+    pub uses_custom_extensions: bool
+    pub eslint_version_spec: Option<str>
+    pub eslint_major: Option<u64>
+    pub eslint_minor: Option<u64>
+    pub uses_no_barrel_files_plugin: bool
+    pub uses_barrel_files_plugin: bool
+}
+
+pub struct TypeScriptSignals {
+    pub version_spec: Option<str>
+    pub major: Option<u64>
+    pub minor: Option<u64>
+    pub manifest_path: Option<str>
+}
+
+pub fn TypeScriptSignals.new() -> TypeScriptSignals {
+    TypeScriptSignals { version_spec: .None, major: .None, minor: .None, manifest_path: .None }
+}
+
+pub struct JestSignals {
+    pub version_spec: Option<str>
+    pub major: Option<u64>
+    pub minor: Option<u64>
+    pub jsdom_version_spec: Option<str>
+    pub jsdom_major: Option<u64>
+    pub jsdom_environment_version_spec: Option<str>
+    pub jsdom_environment_major: Option<u64>
+}
+
+pub fn JestSignals.new() -> JestSignals {
+    JestSignals {
+        version_spec: .None,
+        major: .None,
+        minor: .None,
+        jsdom_version_spec: .None,
+        jsdom_major: .None,
+        jsdom_environment_version_spec: .None,
+        jsdom_environment_major: .None,
+    }
+}
+
+pub struct HuskyHookFile {
+    pub path: str
+    pub content: str
+}
+
+pub struct HuskySignals {
+    pub uses_husky: bool
+    pub uses_lint_staged: bool
+    pub hook_file_count: u64
+    pub non_pre_commit_hook_count: u64
+    pub total_hook_command_count: u64
+    pub multi_command_hook_count: u64
+    pub lint_staged_pattern_count: u64
+    pub lint_staged_command_count: u64
+    pub version_spec: Option<str>
+    pub version_major: Option<u64>
+    pub version_minor: Option<u64>
+    pub version_patch: Option<u64>
+    pub version_line: u64
+    pub version_column: u64
+    pub hook_files: Vec<HuskyHookFile>
+}
+
+pub struct PrettierSignals {
+    pub uses_prettier_eslint: bool
+    pub uses_prettier: bool
+    pub uses_oxfmt: bool
+    pub uses_bun_fmt: bool
+    pub plugin_names: Vec<str>
+}
+
+pub struct NpmSignals {
+    pub package_manager: Option<str>
+    pub lifecycle_hook_scripts: Vec<str>
+    pub npmrc_files: Vec<str>
+    pub npmrc_relevant_settings: Vec<str>
+    pub package_script_env_references: Vec<str>
+    pub workflow_env_references: Vec<str>
+}
+
+pub struct NativePackageSignals {
+    pub node: Vec<str>
+    pub python: Vec<str>
+}
+
+pub fn NativePackageSignals.new() -> NativePackageSignals {
+    NativePackageSignals { node: Vec.new(), python: Vec.new() }
+}
+
+pub struct RuleContext {
+    pub repository: RepositorySignals
+    pub reusable_workflow_graph: Option<ReusableWorkflowGraph>
+    pub measure_completeness: Option<MeasureCompletenessTracker>
+    pub python: PythonSignals
+    pub prettier: PrettierSignals
+    pub eslint: EslintSignals
+    pub typescript: TypeScriptSignals
+    pub jest: JestSignals
+    pub husky: HuskySignals
+    pub frameworks: FrameworksSignals
+    pub npm: NpmSignals
+    pub native_packages: NativePackageSignals
+    pub tailwind: TailwindSignals
+    pub primary_workflow_path: Option<str>
+    pub package_scripts: Map<str, str>
+    pub npm_npmrc_present: bool
+    pub all_workflows: Vec<WorkflowDocument>
+    pub scan_context: Option<RepositoryScanContext>
+    pub repository_visibility: Option<str>
+    pub inner_loop_activity: Option<Map<str, IlActivity>>
+}
+
+pub fn RuleContext.new() -> RuleContext {
+    RuleContext {
+        repository: RepositorySignals.new(),
+        reusable_workflow_graph: .None,
+        measure_completeness: .None,
+        python: PythonSignals { uses_black: false, uses_ruff: false, uses_isort: false, uses_nox: false },
+        prettier: PrettierSignals {
+            uses_prettier_eslint: false,
+            uses_prettier: false,
+            uses_oxfmt: false,
+            uses_bun_fmt: false,
+            plugin_names: Vec.new(),
+        },
+        eslint: EslintSignals {
+            has_config: false,
+            uses_eslint: false,
+            uses_oxlint: false,
+            oxlint_major: .None,
+            oxlint_minor: .None,
+            has_oxlint_type_aware_backend: false,
+            plugin_names: Vec.new(),
+            unsupported_plugin_names: Vec.new(),
+            uses_custom_extensions: false,
+            eslint_version_spec: .None,
+            eslint_major: .None,
+            eslint_minor: .None,
+            uses_no_barrel_files_plugin: false,
+            uses_barrel_files_plugin: false,
+        },
+        typescript: TypeScriptSignals.new(),
+        jest: JestSignals.new(),
+        husky: HuskySignals {
+            uses_husky: false,
+            uses_lint_staged: false,
+            hook_file_count: 0,
+            non_pre_commit_hook_count: 0,
+            total_hook_command_count: 0,
+            multi_command_hook_count: 0,
+            lint_staged_pattern_count: 0,
+            lint_staged_command_count: 0,
+            version_spec: .None,
+            version_major: .None,
+            version_minor: .None,
+            version_patch: .None,
+            version_line: 1,
+            version_column: 1,
+            hook_files: Vec.new(),
+        },
+        frameworks: FrameworksSignals {
+            uses_nextjs: false,
+            nextjs_version_spec: .None,
+            nextjs_major: .None,
+            nextjs_minor: .None,
+            uses_angular_cli: false,
+            angular_cli_cache_enabled_for_ci: false,
+            uses_rails: false,
+            rails_version_spec: .None,
+            rails_major: .None,
+            rails_minor: .None,
+            ruby_major: .None,
+            ruby_minor: .None,
+            ruby_version_spec: .None,
+            uses_vite: false,
+            uses_turbo: false,
+            uses_nx: false,
+            uses_lerna: false,
+            storybook_version_spec: .None,
+            storybook_major: .None,
+            storybook_minor: .None,
+            uses_gradle: false,
+            gradle_build_cache_configured: false,
+            test_worker_tuning_configured: Map.new(),
+        },
+        npm: NpmSignals { package_manager: .None, lifecycle_hook_scripts: Vec.new(), npmrc_files: Vec.new(), npmrc_relevant_settings: Vec.new(), package_script_env_references: Vec.new(), workflow_env_references: Vec.new() },
+        native_packages: NativePackageSignals.new(),
+        tailwind: TailwindSignals.new(),
+        primary_workflow_path: .None,
+        package_scripts: Map.new(),
+        npm_npmrc_present: false,
+        all_workflows: Vec.new(),
+        scan_context: .None,
+        repository_visibility: .None,
+        inner_loop_activity: .None,
+    }
+}
+
+pub fn workflow_contains_kind(workflow: AnyWorkflowDocument, kind: WorkflowNodeKind) -> bool {
+    workflow_contains_node_type(workflow, kind)
+}
+
+pub fn push_analysis_warning(
+    mut warnings: Vec<AnalysisWarning>,
+    move warning: AnalysisWarning,
+    enabled: bool,
+) {
+    if enabled {
+        warnings.push(warning)
+    }
+}
+
+pub fn should_skip_for_workflow(
+    pred: Predicate,
+    move workflow: AnyWorkflowDocument,
+    move all_workflows: Vec<AnyWorkflowDocument>,
+) -> bool {
+    let source = workflow_source(workflow)
+    let facts = get_workflow_facts(workflow)
+    let ctx = EvalContext { workflow, workflow_facts: facts, source, workflows: all_workflows }
+    evaluate(pred, ctx)
+}
+
+fn skip_predicate_without_all_workflows(
+    pred: Predicate,
+    workflow: WorkflowDocument,
+    facts: WorkflowFacts,
+    source: str,
+) -> bool {
+    match pred {
+        .True => true,
+        .False => false,
+        .Not(operand) => !skip_predicate_without_all_workflows(operand, workflow, facts, source),
+        .And(operands) => {
+            let result = true
+            for o in operands {
+                if !skip_predicate_without_all_workflows(o, workflow, facts, source) {
+                    result = false
+                }
+            }
+            result
+        }
+        .Or(operands) => {
+            let result = false
+            for o in operands {
+                if skip_predicate_without_all_workflows(o, workflow, facts, source) {
+                    result = true
+                }
+            }
+            result
+        }
+        .WorkflowFact(key, expected) => facts.fact(key) == expected,
+        .ToolPresent(key) => facts.tool_presence.get(key) ?? false,
+        .ToolAbsent(key) => !(facts.tool_presence.get(key) ?? false),
+        .HasNodeType(node_type) => match node_type {
+            .Trigger => workflow.on_node is .Some(_),
+            .Concurrency => workflow.concurrency_node is .Some(_)
+        },
+        .ScopeIs(_) => true,
+        .SourceContains(pattern) => source.contains(pattern),
+        .AllWorkflows(_) => false,
+        .AnyWorkflows(_) => false
+    }
+}
+
+/// Per-workflow skipIf gate matching evaluateRules when no cross-workflow
+/// all-workflows context is used by the CLI's workflow scan.
+pub fn should_skip_for_workflow_doc(pred: Predicate, workflow: WorkflowDocument) -> bool {
+    let facts = get_workflow_facts_gha_pub(workflow)
+    let source = workflow.doc.src.clone()
+    skip_predicate_without_all_workflows(pred, workflow, facts, source)
+}
+
+fn required_features_match(
+    required: RequiredFeatures,
+    workflow: WorkflowDocument,
+) -> bool {
+    let facts = get_workflow_facts_gha_pub(workflow)
+    match required.workflow_facts {
+        .Some(projection) => {
+            if projection.is_heavy_workflow is .Some(expected) && facts.is_heavy_workflow != expected {
+                return false
+            }
+            if projection.has_concurrency is .Some(expected) && facts.has_concurrency != expected {
+                return false
+            }
+            if projection.looks_meta_check_like is .Some(expected)
+                && facts.looks_meta_check_like != expected
+            {
+                return false
+            }
+            if projection.looks_agentic_like is .Some(expected)
+                && facts.looks_agentic_like != expected
+            {
+                return false
+            }
+            if projection.looks_release_like is .Some(expected)
+                && facts.looks_release_like != expected
+            {
+                return false
+            }
+        }
+        .None => {}
+    }
+    let matched = true
+    required.tool_presence.for_each { key, value =>
+        if (facts.tool_presence.get(key) ?? false) != value {
+            matched = false
+        }
+    }
+    matched
+}
+
+pub fn should_evaluate_rule(
+    rule: RuleMeta,
+    context: RuleContext,
+    source: str,
+    warnings: Vec<AnalysisWarning>,
+    warnings_enabled: bool,
+) -> bool {
+    // TODO: singularity quarantine gate (src/rules/shared/singularity.ts).
+    true
+}
+
+pub fn should_evaluate_rule_filtered(
+    rule: RuleMeta,
+    mut context: RuleContext,
+    source: str,
+    mut warnings: Vec<AnalysisWarning>,
+    warnings_enabled: bool,
+    filter: (RuleMeta) -> bool,
+) -> bool {
+    if !filter(rule) {
+        let tracker_opt = context.measure_completeness.clone()
+        if tracker_opt is .Some(t) {
+            let tracker = t.clone()
+            let _ = tracker.skipped_gates.insert(rule.id.clone())
+            context.measure_completeness = .Some(tracker)
+        }
+        push_analysis_warning(
+            mut warnings,
+            AnalysisWarning.new(
+                .GateSkipped,
+                source,
+                "Rule ${rule.id} was not evaluated because the rule filter excluded it.",
+            ),
+            warnings_enabled,
+        )
+        return false
+    }
+    should_evaluate_rule(rule, context, source, warnings, warnings_enabled)
+}

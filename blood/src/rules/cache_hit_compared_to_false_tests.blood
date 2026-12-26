@@ -1,0 +1,41 @@
+namespace actions_performance_lint
+
+test "boolean cache-hit comparison is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: x\n        if: steps.cache.outputs.cache-hit == false\n      - run: y\n        if: needs.setup.outputs.cache-hit != false\n",
+    )?
+    let findings = check_cache_hit_compared_to_false(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "cache-hit-compared-to-false"
+    assert findings[0].message.contains("`steps.cache.outputs.cache-hit`")
+    assert findings[0].message.contains("`needs.setup.outputs.cache-hit`")
+}
+
+test "quoted cache-hit comparisons are fine" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: x\n        if: steps.cache.outputs.cache-hit == 'false'\n      - run: y\n        if: steps.cache.outputs.cache-hit == \"false\"\n      - run: z\n        if: steps.cache.outputs.cache-hit == true\n",
+    )?
+    assert check_cache_hit_compared_to_false(w).len() == 0
+}
+
+test "statically disabled jobs are skipped" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    if: false\n    steps:\n      - run: x\n        if: steps.cache.outputs.cache-hit == false\n",
+    )?
+    assert check_cache_hit_compared_to_false(w).len() == 0
+}
+
+test "job-level if conditions are checked" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    if: steps.cache.outputs.cache-hit == false\n    steps:\n      - run: x\n",
+    )?
+    assert check_cache_hit_compared_to_false(w).len() == 1
+}

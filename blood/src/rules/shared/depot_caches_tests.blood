@@ -1,0 +1,69 @@
+namespace actions_performance_lint
+
+// Tests for depot-caches.
+
+fn depot_check(
+    workflow_path: str,
+    uses: str,
+    name_value: str,
+    path_value: str,
+) -> bool fails { WorkflowParseError } {
+    let source = "on: push\njobs:\n  build:\n    runs-on: depot-ubuntu-24.04\n    steps:\n      - uses: $uses\n        with:\n          name: $name_value\n          path: $path_value\n      - run: npm ci\n"
+    let w = parse_workflow(workflow_path, "", source)?
+    is_depot_cache_mount_step(w, w.jobs[0], w.jobs[0].steps[0])
+}
+
+test "depot cache mount requires depot workflow path and valid action ref" {
+    assert depot_check(".depot/workflows/ci.yml", "depot/cache-mount@v1", "org", "~/.npm")?
+    assert depot_check(".depot/workflows/ci.yml", "depot/cache-mount@v1.2", "org", "~/.npm")?
+    assert depot_check(".depot/workflows/ci.yml", "depot/cache-mount@v1.2.3", "org", "~/.npm")?
+    assert depot_check(
+        ".depot/workflows/ci.yml",
+        "depot/cache-mount@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "org",
+        "~/.npm",
+    )?
+    assert depot_check(
+        ".depot/workflows/ci.yml",
+        "depot/cache-mount@AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "org",
+        "~/.npm",
+    )?
+    assert !depot_check(".github/workflows/ci.yml", "depot/cache-mount@v1", "org", "~/.npm")?
+    assert !depot_check(".depot/workflows/ci.yml", "depot/cache-mount@v2", "org", "~/.npm")?
+    assert !depot_check(".depot/workflows/ci.yml", "depot/cache-mount@v1.", "org", "~/.npm")?
+    assert !depot_check(".depot/workflows/ci.yml", "depot/cache-mount@v10", "org", "~/.npm")?
+    assert !depot_check(
+        ".depot/workflows/ci.yml",
+        "depot/cache-mount@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "org",
+        "~/.npm",
+    )?
+    assert !depot_check(".depot/workflows/ci.yml", "other/cache-mount@v1", "org", "~/.npm")?
+}
+
+test "depot cache mount accepts nested depot paths and rejects dynamic inputs" {
+    let source = "on: push\njobs:\n  build:\n    runs-on: depot-ubuntu-24.04\n    steps:\n      - uses: depot/cache-mount@v1\n        with:\n          name: org\n          path: ~/.npm\n      - run: npm ci\n"
+    let nested = parse_workflow("repo/.depot/workflows/ci.yml", "repo", source)?
+    // parse_workflow with repo_root "repo" yields ".depot/workflows/ci.yml".
+    assert is_depot_cache_mount_step(nested, nested.jobs[0], nested.jobs[0].steps[0])
+
+    assert !depot_check(".depot/workflows/ci.yml", "depot/cache-mount@v1", "bad`name", "~/.npm")?
+    assert !depot_check(".depot/workflows/ci.yml", "depot/cache-mount@v1", "", "~/.npm")?
+    assert !depot_check(".depot/workflows/ci.yml", "depot/cache-mount@v1", "org", "bad`path")?
+    assert !depot_check(".depot/workflows/ci.yml", "depot/cache-mount@v1", "org", "")?
+}
+
+test "depot cache mount must be non-conditional and not the last step" {
+    let last_source = "on: push\njobs:\n  build:\n    runs-on: depot-ubuntu-24.04\n    steps:\n      - run: npm ci\n      - uses: depot/cache-mount@v1\n        with:\n          name: org\n          path: ~/.npm\n"
+    let last = parse_workflow(".depot/workflows/ci.yml", "", last_source)?
+    assert !is_depot_cache_mount_step(last, last.jobs[0], last.jobs[0].steps[1])
+
+    let if_source = "on: push\njobs:\n  build:\n    runs-on: depot-ubuntu-24.04\n    steps:\n      - uses: depot/cache-mount@v1\n        if: github.ref == 'refs/heads/main'\n        with:\n          name: org\n          path: ~/.npm\n      - run: npm ci\n"
+    let conditional = parse_workflow(".depot/workflows/ci.yml", "", if_source)?
+    assert !is_depot_cache_mount_step(
+        conditional,
+        conditional.jobs[0],
+        conditional.jobs[0].steps[0],
+    )
+}

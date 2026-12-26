@@ -1,0 +1,13 @@
+namespace actions_performance_lint
+
+test "native or opaque work detection" {
+    assert invocation_has_native_or_opaque_work(["node", "script.js"])
+    assert invocation_has_native_or_opaque_work(["node", "--version"]) == false
+    assert invocation_has_native_or_opaque_work(["cargo", "build"])
+    assert invocation_has_native_or_opaque_work(["cargo", "fmt"]) == false
+    assert invocation_has_native_or_opaque_work(["./bin/tool"])
+    assert invocation_has_native_or_opaque_work(["@scope/tool", "x"]) == false
+    assert invocation_has_native_or_opaque_work(["__shell_substitution__", "echo"])
+    assert invocation_has_native_or_opaque_work(["cross", "build"])
+    assert invocation_has_native_or_opaque_work(["eslint", "."]) == false
+}

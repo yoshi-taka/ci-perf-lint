@@ -1,0 +1,190 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avrea-duplicate-deploy-workflow.ts.
+
+pub fn avrea_duplicate_deploy_workflow_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avrea-duplicate-deploy-workflow",
+        .Warning,
+        .Medium,
+        "docs/rules/avrea-duplicate-deploy-workflow.md",
+    )
+}
+
+fn add_deploy_action_prefixes() -> Vec<str> {
+    "softprops/action-gh-release ncipollo/release-action actions/upload-release-asset actions/create-release aws-actions/amazon-ecs-deploy-task-definition google-github-actions/deploy-cloudrun azure/webapps-deploy"
+        .split(" ")
+}
+
+fn add_deploy_heads() -> Vec<str> {
+    "git push|gh release create|gh release upload|gh release edit|npm publish|pnpm publish|yarn publish|cargo publish|twine upload|docker push|kubectl apply|kubectl rollout|helm upgrade|helm install|terraform apply|wrangler deploy|wrangler publish|serverless deploy|sam deploy|fly deploy|netlify deploy|firebase deploy|cdk deploy"
+        .split("|")
+}
+
+fn add_tool_looks_deploy(tool: str) -> bool {
+    for word in "deploy release publish".split(" ") {
+        let from: u64 = 0
+        while from < tool.len() {
+            let hit = find_ci(tool, word, from) ?? tool.len()
+            if hit >= tool.len() {
+                break
+            }
+            let before_ok = hit == 0 || {
+                let b = tool.byte(hit - 1)
+                b == 46 || b == 47 || b == 95 || b == 45
+            }
+            let end = hit + word.len()
+            let after_ok = end >= tool.len() || {
+                let b = tool.byte(end)
+                b == 46 || b == 47 || b == 95 || b == 45
+            }
+            if before_ok && after_ok {
+                return true
+            }
+            from = hit + 1
+        }
+    }
+    false
+}
+
+fn add_command_deploys(text: str) -> bool {
+    for words in tool_invocations(text) {
+        let head = repository_command_head(words)
+        if in_strs(add_deploy_heads(), wa_join(head, " ")) {
+            return true
+        }
+        let tool = if head.len() > 0 { head[0] } else { "" }
+        let action = if head.len() > 1 { head[1] } else { "" }
+        let task = if head.len() > 2 { head[2] } else { "" }
+        if in_strs("npm pnpm yarn bun".split(" "), tool)
+            && action == "run"
+            && in_strs("deploy release publish".split(" "), task)
+        {
+            return true
+        }
+        if tool.len() > 0 && add_tool_looks_deploy(tool) {
+            return true
+        }
+    }
+    false
+}
+
+fn add_step_deploys(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let uses = ""
+    match step.uses {
+        .Some(u) => uses = u.clone(),
+        .None => {}
+    }
+    for prefix in add_deploy_action_prefixes() {
+        if starts_with_ci(uses, "${prefix}@") {
+            return true
+        }
+    }
+    if starts_with_ci(uses, "docker/build-push-action@") {
+        match step.with_value(workflow) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    if pair.key == "push" {
+                        match pair.value {
+                            .Bool(true) => return true,
+                            .Str(s) => {
+                                if s == "true" {
+                                    return true
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    add_command_deploys(step.run ?? "")
+}
+
+fn add_looks_like_deploy_workflow(workflow: WorkflowDocument) -> bool {
+    for job in workflow.jobs {
+        for step in job.steps {
+            if add_step_deploys(workflow, step) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Base name of `.avrea/workflows/<base>.ya?ml`, if the path has that shape.
+fn add_avrea_base(relative_path: str) -> Option<str> {
+    let normalized = relative_path.replace("\\", "/")
+    let lowered = ascii_lower(normalized)
+    let needle = ".avrea/workflows/"
+    if !lowered.contains(needle) {
+        return .None
+    }
+    let mut_idx = find_ci(lowered, needle, 0) ?? 0
+    if mut_idx != 0 && lowered.byte(mut_idx - 1) != 47 {
+        return .None
+    }
+    let rest = normalized[mut_idx + needle.len()..]
+    if rest.contains("/") {
+        return .None
+    }
+    let lowered_rest = ascii_lower(rest)
+    if lowered_rest.ends_with(".yml") && rest.len() > 4 {
+        return .Some(rest[..rest.len() - 4].clone())
+    }
+    if lowered_rest.ends_with(".yaml") && rest.len() > 5 {
+        return .Some(rest[..rest.len() - 5].clone())
+    }
+    .None
+}
+
+fn add_counterpart_index(workflow: WorkflowDocument, context: RuleContext) -> Option<u64> {
+    let base = match add_avrea_base(workflow.relative_path) {
+        .Some(b) => b,
+        .None => return .None
+    };
+    let yml = ".github/workflows/${base}.yml"
+    let yaml = ".github/workflows/${base}.yaml"
+    let i: u64 = 0
+    while i < context.all_workflows.len() {
+        let other = context.all_workflows[i].relative_path.replace("\\", "/")
+        if other == yml || other == yaml {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn check_avrea_duplicate_deploy_workflow(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if !is_avrea_ci_workflow(workflow) || !add_looks_like_deploy_workflow(workflow) {
+        return Vec.new()
+    }
+    let .Some(other_index) = add_counterpart_index(workflow, context) else { return Vec.new() }
+    let other = context.all_workflows[other_index]
+    if !add_looks_like_deploy_workflow(other) {
+        return Vec.new()
+    }
+
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Both ${workflow.relative_path} and ${other.relative_path} look like deploy or publish workflows for the same event.",
+        "GitHub Actions and Avrea CI schedule runs independently, and identically named concurrency groups do not coordinate across the two systems. During migration, the same push can deploy or publish twice.",
+        "Keep deployment and publishing active in only one system while both workflow copies exist; disable the other copy or narrow its trigger.",
+        "Trigger the shared event and confirm only one system deploys or publishes, with no duplicate release or deployment.",
+        "Review ${workflow.relative_path} and ${other.relative_path} together. Disable deployment or publishing in one copy without removing build and test coverage, and preserve secrets, concurrency, and environment safeguards.",
+        84,
+    )
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        avrea_duplicate_deploy_workflow_meta(),
+        workflow.name_node,
+        .Legacy(details),
+    ))
+    findings
+}

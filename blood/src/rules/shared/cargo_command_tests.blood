@@ -1,0 +1,19 @@
+namespace actions_performance_lint
+
+// Tests for the cargo-command helper.
+
+test "cargo-command strips toolchain and global options" {
+    let words = cargo_command_words("cargo +nightly --locked build".split(" ")) ?? Vec.new()
+    assert words.len() == 1
+    assert words[0] == "build"
+
+    let configured = cargo_command_words("cargo --config x test".split(" ")) ?? Vec.new()
+    assert configured.len() == 1
+    assert configured[0] == "test"
+
+    let target_dir = cargo_command_words("cargo --target-dir out check".split(" ")) ?? Vec.new()
+    assert target_dir[0] == "check"
+
+    assert cargo_command_words("cargo".split(" ")) is .Some(_)
+    assert cargo_command_words("npm build".split(" ")) is .None
+}

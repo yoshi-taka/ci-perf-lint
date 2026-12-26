@@ -1,0 +1,28 @@
+namespace actions_performance_lint
+
+test "blacksmith docker builder missing" {
+    let missing = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    steps:\n      - uses: useblacksmith/build-push-action@v2\n",
+    )?
+    let findings = check_blacksmith_docker_builder_missing(missing)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "blacksmith-docker-builder-missing"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].location.line == 6
+
+    let with_builder = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    steps:\n      - uses: useblacksmith/build-push-action@v2\n        with:\n          builder: my-builder\n",
+    )?
+    assert check_blacksmith_docker_builder_missing(with_builder).len() == 0
+
+    let with_setup = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    steps:\n      - uses: useblacksmith/setup-docker-builder@v2\n        with:\n          cache-key: key-1\n      - uses: useblacksmith/build-push-action@v2\n",
+    )?
+    assert check_blacksmith_docker_builder_missing(with_setup).len() == 0
+}

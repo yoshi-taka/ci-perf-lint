@@ -1,0 +1,155 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/pnpm-versions.ts.
+
+pub fn prefer_pnpm_1210_meta() -> RuleMeta {
+    RuleMeta.new("prefer-pnpm-12-10", .Warning, .Medium, "docs/rules/prefer-pnpm-12-10.md")
+}
+
+pub struct PnpmAdvice {
+    pub why: str
+    pub suggestion: str
+    pub measurement_hint: str
+    pub score: u64
+}
+
+// 12.10 introduced faster cached metadata reads and workspace relinking.
+pub fn pnpm_1210_advice() -> PnpmAdvice {
+    PnpmAdvice {
+        why: "pnpm 12 rewrote the CLI in Rust. pnpm 12.10 adds faster cached registry metadata reads, avoids metadata requests waiting behind tarball downloads, and speeds up existing workspace dependency relinking on macOS. Later 12.x releases keep improving installs: 12.16 resolves dependencies faster in large workspaces on Linux, macOS, and Windows, 12.18 skips re-reading unchanged workspace manifests, and 12.19 unpacks large packages (for example typescript) about 30% faster on a cold store. Benefits depend on the dependency graph, platform, and cache state.",
+        suggestion: "Upgrade pnpm pins to a stable 12.10.0 or later release and prefer the newest 12.x you can validate, keeping packageManager, devEngines.packageManager, and CI setup versions aligned where declared. Review pnpm 12 compatibility differences before switching older major versions.",
+        measurement_hint: "Compare dependency resolution and install wall-clock time with cold and warm caches, and verify frozen-lockfile installs and project scripts still pass. The first run after upgrading may refill the metadata cache.",
+        score: 45,
+    }
+}
+
+fn version_text(value: YamlValue) -> Option<str> {
+    match value {
+        .Str(s) => .Some(s.clone()),
+        .Int(i) => .Some("$i"),
+        .Float(f) => .Some("$f"),
+        _ => .None
+    }
+}
+
+fn digits_u64(s: str) -> Option<u64> {
+    if s.is_empty() {
+        return .None
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return .None
+        }
+        n = n * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    .Some(n)
+}
+
+fn is_wildcard(s: str) -> bool {
+    s == "x" || s == "X" || s == "*"
+}
+
+fn is_hex(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// `^v?(\d+)(?:\.(\d+|x|\*)(?:\.(\d+|x|\*))?)?(?:\+sha(?:224|256|384|512)\.[a-f0-9]+)?$`
+fn parse_pnpm_version(text: str) -> Option<(u64, Option<u64>)> {
+    let s = text.trim()
+    let i: u64 = 0
+    if i < s.len() && (s.byte(i) == 118 || s.byte(i) == 86) {
+        i += 1
+    }
+    let major_start = i
+    while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 {
+        i += 1
+    }
+    if i == major_start {
+        return .None
+    }
+    let .Some(major) = digits_u64(s[major_start..i]) else { return .None }
+    let minor: Option<u64> = .None
+    if i < s.len() && s.byte(i) == 46 {
+        i += 1
+        let seg_start = i
+        while i < s.len() && ((s.byte(i) >= 48 && s.byte(i) <= 57) || s.byte(i) == 120 || s.byte(i) == 88 || s.byte(i) == 42) {
+            i += 1
+        }
+        if i == seg_start {
+            return .None
+        }
+        let seg = s[seg_start..i]
+        minor = if is_wildcard(seg) { .None } else { digits_u64(seg) }
+        if i < s.len() && s.byte(i) == 46 {
+            i += 1
+            let patch_start = i
+            while i < s.len() && ((s.byte(i) >= 48 && s.byte(i) <= 57) || s.byte(i) == 120 || s.byte(i) == 88 || s.byte(i) == 42) {
+                i += 1
+            }
+            if i == patch_start {
+                return .None
+            }
+        }
+    }
+    if i < s.len() && s.byte(i) == 43 {
+        // +sha(224|256|384|512).<hex>
+        i += 1
+        if !starts_at(s, i, "sha") {
+            return .None
+        }
+        i += 3
+        let algo_start = i
+        while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 {
+            i += 1
+        }
+        let algo = s[algo_start..i]
+        if algo != "224" && algo != "256" && algo != "384" && algo != "512" {
+            return .None
+        }
+        if i >= s.len() || s.byte(i) != 46 {
+            return .None
+        }
+        i += 1
+        let hex_start = i
+        while i < s.len() && is_hex(s[i..i + 1]) {
+            i += 1
+        }
+        if i == hex_start {
+            return .None
+        }
+    }
+    if i != s.len() {
+        return .None
+    }
+    .Some((major, minor))
+}
+
+pub fn pnpm_version_is_below_1210(value: Option<YamlValue>) -> bool {
+    let .Some(v) = value else { return false }
+    let .Some(text) = version_text(v) else { return false }
+    let .Some((major, minor)) = parse_pnpm_version(text) else { return false }
+    if major < 12 {
+        return true
+    }
+    if major == 12 {
+        if minor is .Some(m) {
+            return m < 10
+        }
+    }
+    false
+}

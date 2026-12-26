@@ -1,0 +1,120 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-oxlint-over-eslint.ts (repository plugin
+// compatibility signals are carried on RuleContext.eslint).
+
+pub fn prefer_oxlint_over_eslint_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "prefer-oxlint-over-eslint",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-oxlint-over-eslint.md",
+    )
+    m.implied_checks = "prefer-oxfmt-over-prettier".split(" ")
+    m
+}
+
+fn poo_join(items: Vec<str>, sep: str) -> str {
+    let out = ""
+    for item in items {
+        if !out.is_empty() {
+            out.push(sep)
+        }
+        out.push(item)
+    }
+    out
+}
+
+pub fn check_prefer_oxlint_over_eslint(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let uses_eslint = context.eslint.uses_eslint
+    let uses_oxlint = context.eslint.uses_oxlint
+    let workflow_uses_eslint = workflow_uses_lint_tool(workflow, "eslint")
+    let workflow_uses_oxlint = workflow_uses_lint_tool(workflow, "oxlint")
+    if (!uses_eslint && !workflow_uses_eslint) || uses_oxlint || workflow_uses_oxlint {
+        return Vec.new()
+    }
+    if uses_eslint {
+        match context.primary_workflow_path {
+            .Some(primary) => {
+                if workflow.relative_path != primary {
+                    return Vec.new()
+                }
+            }
+            .None => {}
+        }
+    }
+
+    let unsupported = context.eslint.unsupported_plugin_names
+    let mut_unsupported: Vec<str> = Vec.new()
+    for u in unsupported {
+        mut_unsupported.push(u.clone())
+    }
+    let compatible: Vec<str> = Vec.new()
+    for name in context.eslint.plugin_names {
+        if !mut_unsupported.contains(name) {
+            compatible.push(name.clone())
+        }
+    }
+    let compatible_text = poo_join(compatible, ", ")
+    let unsupported_text = poo_join(mut_unsupported, ", ")
+    let severity = if mut_unsupported.len() > 0 || context.eslint.uses_custom_extensions {
+        "suggestion"
+    } else {
+        "warning"
+    }
+    let compatibility_note = if severity == "warning" {
+        if compatible.len() > 0 {
+            "Visible ESLint plugins look compatible with Oxlint built-ins: $compatible_text."
+        } else {
+            "No visible unsupported ESLint plugin dependencies were detected at the repository root."
+        }
+    } else {
+        if mut_unsupported.len() > 0 {
+            "Repository-level ESLint plugins may need extra migration review: $unsupported_text."
+        } else {
+            "Repository-level ESLint config appears to use custom extensions or local rule wiring."
+        }
+    }
+    let why = if severity == "warning" {
+        "Oxlint is often a drop-in or front-of-line speedup for JavaScript and TypeScript lint paths in CI. The official ESLint migration guide also documents incremental adoption, config migration, JS plugin fallback, and staged Oxlint-plus-ESLint rollouts. $compatibility_note"
+    } else {
+        "Oxlint is often a drop-in or front-of-line speedup for JavaScript and TypeScript lint paths in CI. The official ESLint migration guide also documents incremental adoption, config migration, JS plugin fallback, and staged Oxlint-plus-ESLint rollouts. $compatibility_note"
+    }
+    let suggestion = if severity == "warning" {
+        "Read OXC's 'Migrate from ESLint' guide first, then consider migrating the current ESLint entrypoint with @oxlint/migrate or running Oxlint before ESLint for a staged rollout."
+    } else {
+        "Read OXC's 'Migrate from ESLint' guide first, then evaluate Oxlint for the current lint path while verifying plugin, JS plugin, and custom-rule compatibility before replacing or fronting ESLint."
+    }
+    let ai_handoff = if severity == "warning" {
+        "Start with OXC's 'Migrate from ESLint' guide, review repository lint scripts, package dependencies, and CI entrypoints together, and test whether @oxlint/migrate or an oxlint-then-eslint staged rollout can replace or front the current ESLint path without losing required coverage."
+    } else {
+        "Start with OXC's 'Migrate from ESLint' guide, review repository lint scripts, package dependencies, JS plugin needs, and custom ESLint behavior together, and only introduce Oxlint after confirming compatibility for the current rule set."
+    }
+    let message = if uses_eslint {
+        "Repository appears to use ESLint without visible Oxlint adoption."
+    } else {
+        "Workflow appears to use ESLint without visible Oxlint adoption."
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        message,
+        why,
+        suggestion,
+        "Compare lint wall-clock time and rule coverage on the same target files before changing CI defaults.",
+        ai_handoff,
+        if severity == "warning" { 49 } else { 34 },
+    )
+    details.severity = .Some(if severity == "warning" { .Warning } else { .Suggestion })
+    details.confidence = .Some(.Medium)
+    details.scope = .Some(if uses_eslint { .Repository } else { .Workflow })
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_oxlint_over_eslint_meta(),
+        .Some(workflow.root),
+        .Legacy(details),
+    ))
+    findings
+}

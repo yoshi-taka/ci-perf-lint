@@ -1,0 +1,41 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-buildx-build-over-docker-build in the TS suite.
+
+fn pbb_wf(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - name: build image\n        run: $run\n",
+    )?
+}
+
+test "prefer-buildx flags legacy docker build" {
+    let w = pbb_wf("docker build -t app .")?
+    let findings = check_prefer_buildx_build_over_docker_build(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-buildx-build-over-docker-build"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 68
+    assert findings[0].message.contains("build image")
+}
+
+test "prefer-buildx sees through wrappers and assignments" {
+    for run in [
+        "sudo docker build -t app .",
+        "env FOO=1 docker build -t app .",
+        "command docker build -t app .",
+        "FOO=1 docker build -t app .",
+    ] {
+        let w = pbb_wf(run)?
+        assert check_prefer_buildx_build_over_docker_build(w).len() == 1
+    }
+}
+
+test "prefer-buildx ignores buildx, display text and other docker commands" {
+    for run in ["docker buildx build -t app .", "echo docker build", "docker run app"] {
+        let w = pbb_wf(run)?
+        assert check_prefer_buildx_build_over_docker_build(w).len() == 0
+    }
+}

@@ -1,0 +1,21 @@
+namespace actions_performance_lint
+
+test "cache action version comparison" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/cache@v3\n      - uses: actions/cache@v4.2.1\n      - uses: actions/cache@main\n",
+    )?
+    let v3 = w.jobs[0].steps[0]
+    let v421 = w.jobs[0].steps[1]
+    let moving = w.jobs[0].steps[2]
+
+    assert cache_action_version_is_below(v3, "actions/cache", (4, 0, 0))
+    assert !cache_action_version_is_below(v421, "actions/cache", (4, 0, 0))
+    assert cache_action_version_is_below(v421, "actions/cache", (4, 2, 3))
+    assert !cache_action_version_is_below(v421, "actions/cache", (4, 2, 1))
+    // Moving tags cannot establish a patch-level miss.
+    assert !cache_action_version_is_below(moving, "actions/cache", (99, 0, 0))
+    // A different action never matches.
+    assert !cache_action_version_is_below(v3, "actions/setup-java", (4, 0, 0))
+}

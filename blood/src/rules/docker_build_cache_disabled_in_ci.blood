@@ -1,0 +1,53 @@
+namespace actions_performance_lint
+
+// Port of src/rules/docker-build-cache-disabled-in-ci.ts for GitHub Actions
+// documents (the other CI document models join with theirs).
+
+pub fn docker_build_cache_disabled_in_ci_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "docker-build-cache-disabled-in-ci",
+        .Warning,
+        .Medium,
+        "docs/rules/docker-build-cache-disabled-in-ci.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+pub fn check_docker_build_cache_disabled_in_ci(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        for step in job.steps {
+            if step_is_statically_disabled(workflow.doc, step)
+                || !step_disables_docker_build_cache(workflow, step)
+            {
+                continue
+            }
+            let node: Option<yaml.NodeId> = match step.run_node {
+                .Some(n) => .Some(n),
+                .None => match step.uses_node {
+                    .Some(n) => .Some(n),
+                    .None => .Some(step.node)
+                }
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" disables Docker build cache in CI.",
+                "Docker cache reuse is the main way repeated image builds avoid re-running unchanged COPY and RUN work. A routine `--no-cache` or build action `no-cache: true` makes every CI run rebuild all layers.",
+                "Remove routine Docker no-cache settings from CI. Use targeted cache busting, `--no-cache-filter`, or a manual/debug workflow when a fresh rebuild is intentionally needed.",
+                "Compare Docker build wall-clock time and cache-hit output before and after removing routine no-cache usage.",
+                "Review job \"${job.id}\" in ${workflow.relative_path} and remove routine Docker no-cache usage from CI. Keep full no-cache rebuilds only for explicit debug or refresh paths.",
+                80,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                docker_build_cache_disabled_in_ci_meta(),
+                node,
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}

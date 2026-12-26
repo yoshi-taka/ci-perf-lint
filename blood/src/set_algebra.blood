@@ -1,0 +1,61 @@
+namespace actions_performance_lint
+
+// Port of src/set-algebra.ts. The TS version takes Iterable; the port takes
+// Set since Blood has no Iterable trait.
+
+pub fn set_intersection<T: std.Eq + std.Hash + std.Clone>(a: Set<T>, b: Set<T>) -> Set<T> {
+    let result = Set.new()
+    a.for_each { item =>
+        if b.contains(item) {
+            let _ = result.insert(item.clone())
+        }
+    }
+    result
+}
+
+pub fn set_difference<T: std.Eq + std.Hash + std.Clone>(a: Set<T>, b: Set<T>) -> Set<T> {
+    let result = Set.new()
+    a.for_each { item =>
+        if !b.contains(item) {
+            let _ = result.insert(item.clone())
+        }
+    }
+    result
+}
+
+pub fn set_union<T: std.Eq + std.Hash + std.Clone>(sets: [Set<T>]) -> Set<T> {
+    let result = Set.new()
+    for s in sets {
+        s.for_each { item => let _ = result.insert(item.clone()) }
+    }
+    result
+}
+
+pub fn is_subset<T: std.Eq + std.Hash>(a: Set<T>, b: Set<T>) -> bool {
+    let subset = true
+    a.for_each { item =>
+        if !b.contains(item) {
+            subset = false
+        }
+    }
+    subset
+}
+
+pub fn jaccard_index<T: std.Eq + std.Hash>(a: Set<T>, b: Set<T>) -> f64 {
+    let shared: u64 = 0
+    a.for_each { item =>
+        if b.contains(item) {
+            shared += 1
+        }
+    }
+    let union = a.len() + b.len() - shared
+    if union == 0 { 0.0 } else { shared.to_f64() / union.to_f64() }
+}
+
+pub fn set_from_slice<T: std.Eq + std.Hash + std.Clone>(items: [T]) -> Set<T> {
+    let s = Set.new()
+    for item in items {
+        let _ = s.insert(item.clone())
+    }
+    s
+}

@@ -1,0 +1,336 @@
+namespace actions_performance_lint
+
+// Repository-scoped outdated-datadog-lambda-extension diagnostics.
+
+fn rdd_meta() -> RuleMeta {
+    RuleMeta.new(
+        "outdated-datadog-lambda-extension",
+        .Warning,
+        .High,
+        "docs/rules/outdated-datadog-lambda-extension.md",
+    )
+}
+
+fn rdd_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn rdd_skip_digits_after(lower: str, start_index: u64) -> Option<u64> {
+    let i = start_index
+    while i < lower.len() && (lower.byte(i) == 58 || rdd_is_ws(lower.byte(i))) {
+        i += 1
+    }
+    let start = i
+    while i < lower.len() && lower.byte(i) >= 48 && lower.byte(i) <= 57 {
+        i += 1
+    }
+    if i == start {
+        return .None
+    }
+    let value = std.num.parse_u64(lower[start..i].clone()) catch { _ => return .None }
+    .Some(value)
+}
+
+fn rdd_layer_arn_version(line: str) -> Option<u64> {
+    let lower = ascii_lower(line)
+    let needle = "datadog-extension"
+    let mut_from: u64 = 0
+    while mut_from < lower.len() {
+        let rel = lower[mut_from..].find(needle.clone()) ?? lower.len()
+        if rel >= lower.len() {
+            return .None
+        }
+        let idx = mut_from + rel + needle.len()
+        match rdd_skip_digits_after(lower.clone(), idx) {
+            .Some(v) => return .Some(v),
+            .None => {
+                mut_from = idx
+            }
+        }
+    }
+    .None
+}
+
+fn rdd_extension_key_version(line: str) -> Option<u64> {
+    let lower = ascii_lower(line)
+    let mut_from: u64 = 0
+    while mut_from < lower.len() {
+        let rel = lower[mut_from..].find("extension") ?? lower.len()
+        if rel >= lower.len() {
+            return .None
+        }
+        let idx = mut_from + rel
+        let mut_i = idx + 9
+        if lower[mut_i..].starts_with("layer") {
+            mut_i += 5
+        }
+        if !lower[mut_i..].starts_with("version") {
+            mut_from = idx + 9
+            continue
+        }
+        mut_i += 7
+        match rdd_skip_digits_after(lower.clone(), mut_i) {
+            .Some(v) => return .Some(v),
+            .None => {
+                mut_from = idx + 9
+            }
+        }
+    }
+    .None
+}
+
+fn rdd_ordered_contains(lower: str, words: Vec<str>) -> bool {
+    let mut_pos: u64 = 0
+    for word in words {
+        let rel = lower[mut_pos..].find(word.clone()) ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        mut_pos = idx + word.len()
+    }
+    true
+}
+
+fn rdd_line_relevant(line: str) -> bool {
+    let lower = ascii_lower(line)
+    if lower.contains("datadog-extension") {
+        return true
+    }
+    if rdd_ordered_contains(lower.clone(), ["datadog".clone(), "extension".clone()]) {
+        return true
+    }
+    rdd_ordered_contains(lower, ["extension".clone(), "layer".clone(), "version".clone()])
+}
+
+fn rdd_extension_image_version(image: str) -> Option<u64> {
+    let lower = ascii_lower(image.trim().clone())
+    let prefix = "public.ecr.aws/datadog/lambda-extension"
+    if !lower.starts_with(prefix.clone()) {
+        return .None
+    }
+    let mut_i = prefix.len()
+    while mut_i < lower.len() && (lower.byte(mut_i) == 58 || rdd_is_ws(lower.byte(mut_i))) {
+        mut_i += 1
+    }
+    if mut_i < lower.len() && lower.byte(mut_i) == 118 {
+        mut_i += 1
+    }
+    let start = mut_i
+    while mut_i < lower.len() && lower.byte(mut_i) >= 48 && lower.byte(mut_i) <= 57 {
+        mut_i += 1
+    }
+    if mut_i == start || mut_i != lower.len() {
+        return .None
+    }
+    let value = std.num.parse_u64(lower[start..mut_i].clone()) catch { _ => return .None }
+    .Some(value)
+}
+
+fn rdd_has_datadog_package(scan: RepositoryScanContext) -> bool {
+    let pkg_text = scan.cached_text("package.json".clone()) ?? return false
+    let pkg_opt = parse_package_json_object_text(pkg_text)
+    let .Some(pkg) = pkg_opt else { return false }
+    for section in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
+        match pkg.get(section) ?? .Null {
+            .Map(pairs) => {
+                for pair in pairs {
+                    let key = pair.key.clone()
+                    if key == "datadog-cdk-constructs-v2" || key == "datadog-cdk-constructs"
+                        || key == "serverless-plugin-datadog" || key == "dd-trace"
+                        || key == "@datadog/dd-trace"
+                    {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn rdd_is_ignored_path(path: str) -> bool {
+    let lower = ascii_lower(path.clone())
+    if lower.contains("fixtures") || lower.contains("__fixtures__") || lower.contains("fixture")
+    {
+        return true
+    }
+    for dir in [".git", "node_modules", ".terraform", "vendor", "dist", "build"] {
+        let normalized = "/${lower}".clone()
+        if normalized.contains("/${dir}/") {
+            return true
+        }
+    }
+    false
+}
+
+fn rdd_is_config_file(path: str, include_source: bool) -> bool {
+    let slash = path.rfind("/") ?? path.len()
+    let base = if slash < path.len() { path[slash + 1..].clone() } else { path.clone() }
+    if base.ends_with(".tf") || base.ends_with(".tfvars")
+        || base == "serverless.yml" || base == "serverless.yaml"
+        || base.ends_with(".json")
+    {
+        return true
+    }
+    include_source && (base.ends_with(".ts") || base.ends_with(".tsx") || base.ends_with(".py"))
+}
+
+fn rdd_push_finding(
+    mut findings: Vec<Diagnostic>,
+    context: RuleContext,
+    path: str,
+    line: u64,
+    message: str,
+    suggestion: str,
+    measurement: str,
+    ai: str,
+    score: u64,
+    confidence: Confidence,
+) {
+    let diagnostic = rd_build_diagnostic(
+        context,
+        RuleMeta.new(
+            "outdated-datadog-lambda-extension",
+            .Warning,
+            confidence,
+            "docs/rules/outdated-datadog-lambda-extension.md",
+        ),
+        path,
+        message,
+        "v87 was the last release to bundle the legacy Go Agent for compatibility mode. Starting with v88, the extension contains only the Rust-based Next Generation Extension (Bottlecap), which reduces cold-start latency and memory overhead. The extension layer size drops by roughly 50% compared to earlier versions.".clone(),
+        suggestion,
+        measurement,
+        ai,
+        score,
+        .None,
+        .Some(confidence),
+    )
+    diagnostic.location.line = line
+    diagnostic.location.column = 1
+    findings.push(diagnostic)
+}
+
+pub fn collect_outdated_datadog_lambda_extension_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let _ = rdd_meta();
+
+    // Dockerfile FROM images.
+    for path in rd_dockerfile_paths(scan.clone()) {
+        let text = scan.cached_text(path.clone()) ?? continue
+        let instructions = rd_docker_parse_instructions(text)
+        for ins in instructions {
+            if ins.keyword != "from" {
+                continue
+            }
+            let image_opt = rde_dockerfile_from_image(ins.args.clone())
+            let .Some(image) = image_opt else { continue }
+            let version_opt = rdd_extension_image_version(image.clone())
+            let .Some(version) = version_opt else { continue }
+            if version >= 88 {
+                continue
+            }
+            let message = "Datadog Lambda Extension v${version} is on the old Go-based compatibility track. v88 and later ship only the Rust-based Next Generation Extension.".clone()
+            let suggestion = "Upgrade to v88 or later by updating the image tag in the Dockerfile FROM instruction (for example, `public.ecr.aws/datadog/lambda-extension:88`).".clone()
+            let measurement = "After upgrading, verify the extension version in the Datadog Web UI (Serverless View or Lambda function details).".clone()
+            let ai = "Review ${path} and update `${image}` to target `public.ecr.aws/datadog/lambda-extension:88` or higher.".clone()
+            rdd_push_finding(
+                mut findings,
+                context.clone(),
+                path.clone(),
+                ins.start_line,
+                message,
+                suggestion,
+                measurement,
+                ai,
+                80,
+                .High,
+            )
+        }
+    }
+
+    // Config/source files with layer ARN or extensionLayerVersion.
+    let uses_datadog_package = rdd_has_datadog_package(scan.clone())
+    for path in scan.cached_paths() {
+        if rdd_is_ignored_path(path.clone()) {
+            continue
+        }
+        if !rdd_is_config_file(path.clone(), uses_datadog_package) {
+            continue
+        }
+        let text = scan.cached_text(path.clone()) ?? continue
+        let line_no: u64 = 0
+        for line in text.split("\n") {
+            line_no += 1
+            if !rdd_line_relevant(line.clone()) {
+                continue
+            }
+            match rdd_layer_arn_version(line.clone()) {
+                .Some(version) => {
+                    if version < 88 {
+                        let message = "Datadog Lambda Extension v${version} is on the old Go-based compatibility track. v88 and later ship only the Rust-based Next Generation Extension.".clone()
+                        let suggestion = "Upgrade to v88 or later by updating the layer version in the ARN (for example, `arn:aws:lambda:<region>:464622532012:layer:Datadog-Extension:88`).".clone()
+                        let measurement = "After upgrading, verify the extension version in the Datadog Web UI under Lambda > Extensions.".clone()
+                        let ai = "Review ${path}:${line_no} and update the Datadog Lambda Extension layer ARN to version 88 or higher.".clone()
+                        rdd_push_finding(
+                            mut findings,
+                            context.clone(),
+                            path.clone(),
+                            line_no,
+                            message,
+                            suggestion,
+                            measurement,
+                            ai,
+                            80,
+                            .High,
+                        )
+                    }
+                    continue
+                }
+                .None => {}
+            }
+            match rdd_extension_key_version(line.clone()) {
+                .Some(version) => {
+                    if version < 88 {
+                        let confidence: Confidence = if uses_datadog_package { .High } else { .Medium }
+                        let message = "Datadog Lambda Extension v${version} is on the old Go-based compatibility track. v88 and later ship only the Rust-based Next Generation Extension.".clone()
+                        let suggestion = "Upgrade to v88 or later by updating extensionLayerVersion.".clone()
+                        let measurement = "After upgrading, verify the extension version in the Datadog Web UI under Lambda > Extensions.".clone()
+                        let ai = "Review ${path}:${line_no} and update extensionLayerVersion to 88 or higher.".clone()
+                        rdd_push_finding(
+                            mut findings,
+                            context.clone(),
+                            path.clone(),
+                            line_no,
+                            message,
+                            suggestion,
+                            measurement,
+                            ai,
+                            75,
+                            confidence,
+                        )
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    findings
+}
+
+pub fn rd_datadog_diagnostics_gate(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> bool {
+    for wf in workflows {
+        let facts = get_workflow_facts_gha_pub(wf)
+        if facts.tool_presence.get("hasDatadog") ?? false {
+            return true
+        }
+    }
+    let _ = context;
+    false
+}

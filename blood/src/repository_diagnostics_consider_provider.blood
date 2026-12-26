@@ -1,0 +1,426 @@
+namespace actions_performance_lint
+
+// GitHub Actions and CircleCI consider-faster-ci-provider runner classification.
+
+fn cfp_has_prefix(text: str, prefixes: Vec<str>) -> bool {
+    for prefix in prefixes {
+        if text.starts_with(prefix.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn cfp_provider_for_label(lower: str) -> str {
+    let has_expr = lower.contains("$${{")
+    if cfp_has_prefix(lower.clone(), "archil- codebuild- beam- bitrise- buildkite- celesto- checklane- circleci- flamewill- groundbox- heaven- homemade- instabox- jog- latchkey- luxor- monkci- runcloud- runloft- puzl- runs-on= runs-on/ starsling- tuist- ubicloud- warp-ubuntu- warp-macos-".split(" ")) {
+        if lower.starts_with("circleci-") {
+            return "circleci".clone()
+        }
+        if lower.starts_with("archil-") { return "archil".clone() }
+        if lower.starts_with("codebuild-") { return "aws-codebuild".clone() }
+        if lower.starts_with("beam-") { return "beam".clone() }
+        if lower.starts_with("bitrise-") { return "bitrise".clone() }
+        if lower.starts_with("buildkite-") { return "buildkite".clone() }
+        if lower.starts_with("celesto-") { return "celesto".clone() }
+        if lower.starts_with("checklane-") { return "checklane".clone() }
+        if lower.starts_with("flamewill-") { return "flamewill".clone() }
+        if lower.starts_with("groundbox-") { return "groundbox".clone() }
+        if lower.starts_with("heaven-") { return "heaven".clone() }
+        if lower.starts_with("homemade-") { return "homemade".clone() }
+        if lower.starts_with("instabox-") { return "instabox".clone() }
+        if lower.starts_with("jog-") { return "jog".clone() }
+        if lower.starts_with("latchkey-") { return "latchkey".clone() }
+        if lower.starts_with("luxor-") { return "luxor".clone() }
+        if lower.starts_with("monkci-") { return "monk-ci".clone() }
+        if lower.starts_with("runcloud-") { return "run-cloud".clone() }
+        if lower.starts_with("runloft-") { return "runloft".clone() }
+        if lower.starts_with("puzl-") { return "runjob".clone() }
+        if lower.starts_with("runs-on=") || lower.starts_with("runs-on/") { return "runs-on".clone() }
+        if lower.starts_with("starsling-") { return "starsling".clone() }
+        if lower.starts_with("tuist-") { return "tuist".clone() }
+        if lower.starts_with("ubicloud-") { return "ubicloud".clone() }
+        if lower.starts_with("warp-ubuntu-") || lower.starts_with("warp-macos-") { return "warpbuild".clone() }
+    }
+    if !has_expr {
+        if lower == "jog" {
+            return "jog".clone()
+        }
+        if lower == "boat" || lower.starts_with("boat-") && (lower == "boat-small" || lower == "boat-large" || lower == "boat-xlarge" || lower == "boat-small/debug" || lower == "boat-large/debug" || lower == "boat-xlarge/debug" || lower == "boat/debug") {
+            return "boat".clone()
+        }
+        if lower.starts_with("avrea-") && (lower.starts_with("avrea-ubuntu-") || lower.starts_with("avrea-windows-") || lower.starts_with("avrea-macos-")) {
+            return "avrea".clone()
+        }
+        if lower.starts_with("blacksmith-") || lower == "blacksmith" || lower.starts_with("blacksmith;") {
+            return "blacksmith".clone()
+        }
+        if lower.starts_with("depot-") && (lower.starts_with("depot-ubuntu-") || lower.starts_with("depot-windows-") || lower.starts_with("depot-macos-")) {
+            return "depot".clone()
+        }
+        if lower.starts_with("nscloud-") && (lower.starts_with("nscloud-ubuntu-") || lower.starts_with("nscloud-windows-") || lower.starts_with("nscloud-macos-")) {
+            return "namespace".clone()
+        }
+        if lower.starts_with("namespace-profile-") && lower.len() > 18 {
+            let rest = lower[18..]
+            let all_ok = {
+                let ok = true
+                let i: u64 = 0
+                while i < rest.len() {
+                    let b = rest.byte(i)
+                    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 122) || b == 95 || b == 46 || b == 45) {
+                        ok = false
+                        break
+                    }
+                    i += 1
+                }
+                ok
+            }
+            if all_ok {
+                return "namespace".clone()
+            }
+        }
+    }
+    "".clone()
+}
+
+fn cfp_provider_for_labels(labels: Vec<str>) -> str {
+    for label in labels {
+        let provider = cfp_provider_for_label(ascii_lower(label))
+        if provider.len() > 0 {
+            return provider
+        }
+    }
+    "".clone()
+}
+
+fn cfp_provider_for_workflow(path: str) -> str {
+    let lower = ascii_lower(path)
+    if lower.contains(".avrea/workflows/") {
+        return "avrea".clone()
+    }
+    if lower.contains(".depot/workflows/") {
+        return "depot".clone()
+    }
+    "".clone()
+}
+
+fn cfp_provider_for_action(uses: str) -> str {
+    let lower = ascii_lower(uses)
+    if lower.starts_with("bitrise-io/") { return "bitrise".clone() }
+    if lower.starts_with("useblacksmith/") { return "blacksmith".clone() }
+    if lower.starts_with("buildkite/") { return "buildkite".clone() }
+    if lower.starts_with("circleci-public/") { return "circleci".clone() }
+    if lower.starts_with("depot/") { return "depot".clone() }
+    if lower.starts_with("namespacelabs/") || lower.starts_with("namespace-actions/") { return "namespace".clone() }
+    if lower.starts_with("runs-on/") { return "runs-on".clone() }
+    if lower.starts_with("tuist/") { return "tuist".clone() }
+    if lower.starts_with("warpbuilds/") { return "warpbuild".clone() }
+    "".clone()
+}
+
+fn cfp_job_action_vendor(job: WorkflowJob) -> str {
+    for step in job.steps {
+        match step.uses {
+            .Some(uses) => {
+                let vendor = cfp_provider_for_action(uses)
+                if vendor.len() > 0 {
+                    return vendor
+                }
+            }
+            .None => {}
+        }
+    }
+    "".clone()
+}
+
+fn cfp_is_standard_label(label: str) -> bool {
+    let lower = ascii_lower(label)
+    let extra = "ubuntu-slim windows-11-arm windows-11-vs2026-arm windows-2025-vs2026 xcode-27".split(" ")
+    if extra.contains(lower.clone()) {
+        return true
+    }
+    let one: Vec<str> = Vec.new()
+    one.push(lower)
+    is_standard_hosted_label_list(one)
+}
+
+fn cfp_has_digit_core(lower: str, start: u64) -> bool {
+    let i = start
+    while i < lower.len() && lower.byte(i) >= 48 && lower.byte(i) <= 57 {
+        i += 1
+    }
+    if i == start {
+        return false
+    }
+    if i < lower.len() && lower.byte(i) == 45 {
+        i += 1
+    }
+    if !lower[i..].starts_with("core") {
+        return false
+    }
+    i += 4
+    if i < lower.len() && lower.byte(i) == 115 {
+        i += 1
+    }
+    i == lower.len() || lower.byte(i) == 45
+}
+
+fn cfp_larger_pattern(lower: str) -> bool {
+    if lower.ends_with("large") {
+        for suffix in "xxlarge xlarge large".split(" ") {
+            if lower.ends_with(suffix.clone()) {
+                let prefix_start = lower.len() - suffix.len()
+                if prefix_start == 0 || lower.byte(prefix_start - 1) == 45 {
+                    return true
+                }
+            }
+        }
+    }
+    let i: u64 = 0
+    while i < lower.len() {
+        if i == 0 || lower.byte(i - 1) == 45 {
+            if cfp_has_digit_core(lower.clone(), i) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn cfp_is_larger_label(label: str) -> bool {
+    let lower = ascii_lower(label)
+    if lower.contains("$${{") {
+        return false
+    }
+    if cfp_is_standard_label(lower.clone()) {
+        return false
+    }
+    cfp_larger_pattern(lower)
+}
+
+fn cfp_fixed_expression_text(label: str) -> str {
+    let lower = ascii_lower(label)
+    let out = ""
+    let i: u64 = 0
+    while i < lower.len() {
+        if i + 2 < lower.len() && lower.byte(i) == 36 && lower.byte(i + 1) == 36 && lower.byte(i + 2) == 123 {
+            let rest = lower[i + 3..].clone()
+            let idx = rest.find("}}") ?? 0
+            if rest.contains("}}") {
+                out.push("x")
+                i = i + 3 + idx + 2
+                continue
+            }
+        }
+        let end = utf8_char_end(lower, i)
+        out.push(lower[i..end].clone())
+        i = end
+    }
+    out
+}
+
+fn cfp_quote_list(values: Vec<str>) -> str {
+    let out = ""
+    let unique: Vec<str> = Vec.new()
+    for value in values {
+        if !unique.contains(value.clone()) {
+            unique.push(value.clone())
+        }
+    }
+    let limit = if unique.len() > 8 { 8 } else { unique.len() }
+    let i: u64 = 0
+    while i < limit {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push("\"")
+        out.push(unique[i].clone())
+        out.push("\"")
+        i += 1
+    }
+    out
+}
+
+struct CfpTarget {
+    labels: Vec<str>
+    reason: str
+}
+
+fn cfp_reason_text(reason: str) -> str {
+    if reason == "larger" {
+        "estimated as GitHub larger runners".clone()
+    } else if reason == "unknown" {
+        "not identifiable as standard GitHub-hosted, external-provider, or self-hosted runners, so they may be larger runners".clone()
+    } else {
+        "CircleCI runner labels".clone()
+    }
+}
+
+fn cfp_describe_targets(targets: Vec<CfpTarget>) -> str {
+    let all_labels: Vec<str> = Vec.new()
+    let reasons: Vec<str> = Vec.new()
+    for target in targets {
+        for label in target.labels {
+            all_labels.push(label.clone())
+        }
+        if !reasons.contains(target.reason.clone()) {
+            reasons.push(target.reason.clone())
+        }
+    }
+    let labels_text = cfp_quote_list(all_labels)
+    let reasons_text = ""
+    for reason in reasons {
+        if !reasons_text.is_empty() {
+            reasons_text.push("; ")
+        }
+        reasons_text.push(cfp_reason_text(reason))
+    }
+    "runner labels $labels_text ($reasons_text)"
+}
+
+fn cfp_classify_labels(labels: Vec<str>) -> Option<CfpTarget> {
+    if labels.len() == 0 {
+        return .None // hold
+    }
+    let lowered: Vec<str> = Vec.new()
+    for label in labels.clone() {
+        lowered.push(ascii_lower(label))
+    }
+    let provider = cfp_provider_for_labels(lowered.clone())
+    if provider.len() > 0 {
+        if provider == "circleci" {
+            return .Some(CfpTarget { labels: labels.clone(), reason: "circleci".clone() })
+        }
+        return .None
+    }
+    for label in lowered.clone() {
+        if label.contains("self-hosted") {
+            return .None
+        }
+    }
+    let all_standard = {
+        let ok = true
+        for label in lowered.clone() {
+            if !cfp_is_standard_label(label) {
+                ok = false
+            }
+        }
+        ok
+    }
+    if all_standard {
+        return .None
+    }
+    let larger = {
+        let found = false
+        for label in lowered.clone() {
+            if cfp_is_larger_label(label) {
+                found = true
+            }
+        }
+        found
+    }
+    if larger {
+        return .Some(CfpTarget { labels: labels.clone(), reason: "larger".clone() })
+    }
+    let has_expr = {
+        let found = false
+        for label in lowered.clone() {
+            if label.contains("$${{") {
+                found = true
+            }
+        }
+        found
+    }
+    if has_expr {
+        let fixed_larger = {
+            let found = false
+            for label in lowered.clone() {
+                if cfp_larger_pattern(cfp_fixed_expression_text(label)) {
+                    found = true
+                }
+            }
+            found
+        }
+        if fixed_larger {
+            return .Some(CfpTarget { labels: labels.clone(), reason: "larger".clone() })
+        }
+        return .None
+    }
+    .Some(CfpTarget { labels: labels.clone(), reason: "unknown".clone() })
+}
+
+pub fn collect_github_consider_faster_ci_provider(workflows: Vec<WorkflowDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let recommendation = "Consider alternative CI providers for better performance and cost efficiency. Compare runner performance and pricing at https://runnersbench.com/."
+    for workflow in workflows {
+        let workflow_vendor = cfp_provider_for_workflow(workflow.relative_path.clone())
+        for job in workflow.jobs {
+            if job.uses_reusable_workflow {
+                continue
+            }
+            let job_vendor = cfp_job_action_vendor(job.clone())
+            let vendor = if workflow_vendor.len() > 0 { workflow_vendor.clone() } else { job_vendor.clone() }
+            if vendor.len() > 0 && vendor != "circleci" {
+                continue
+            }
+            let targets: Vec<CfpTarget> = Vec.new()
+            for form in runs_on_forms(workflow.clone(), job.clone()) {
+                match cfp_classify_labels(form.labels) {
+                    .Some(target) => {
+                        if target.reason == "unknown" && target.labels.len() > 0 {
+                            targets.push(target)
+                        } else {
+                            targets.push(target)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            if vendor == "circleci" {
+                let has_circle = {
+                    let found = false
+                    for target in targets.clone() {
+                        if target.reason == "circleci" {
+                            found = true
+                        }
+                    }
+                    found
+                }
+                if !has_circle {
+                    let labels: Vec<str> = Vec.new()
+                    labels.push("CircleCI".clone())
+                    targets.push(CfpTarget { labels: labels.clone(), reason: "circleci".clone() })
+                }
+            }
+            if targets.len() == 0 {
+                continue
+            }
+            let message = "Job \"${job.id}\" uses ${cfp_describe_targets(targets)}. ${recommendation}".clone()
+            let location_node: yaml.NodeId = match job.id_node {
+                .Some(n) => n,
+                .None => job.node
+            }
+            let diagnostic = Diagnostic.new(
+                "consider-faster-ci-provider",
+                .Warning,
+                workflow.relative_path.clone(),
+                SourceLocation.new(workflow.relative_path.clone(), 1, 1),
+                message,
+            )
+            let loc = get_location(workflow.clone(), .Some(location_node))
+            diagnostic.location.line = loc.line
+            diagnostic.location.column = loc.column
+            diagnostic.confidence = .Medium
+            diagnostic.docs_path = "docs/rules/consider-faster-ci-provider.md".clone()
+            diagnostic.why = "Runner choice affects both queue time and price per minute. Standard GitHub-hosted runners are excluded because public repositories can use them for free, while external provider runners and explicit self-hosted runners are already deliberate infrastructure choices. Larger and unclassified runners are the cases worth comparing across providers.".clone()
+            diagnostic.suggestion = "Compare the current runner labels, queue time, and cost against another CI provider before changing anything. Keep external provider runners and self-hosted runners unchanged.".clone()
+            diagnostic.measurement_hint = "Compare median queue time, job wall-clock time, and cost per run for the same workload on both providers. Verify cache, artifact, secret, networking, and hardware requirements before migrating.".clone()
+            diagnostic.ai_handoff = "Review ${workflow.relative_path} job \"${job.id}\" and its runner labels. Confirm whether the labels are larger or genuinely unclassified before recommending a provider migration. Do not change required checks or runner-specific steps blindly; compare queue time, wall-clock time, and cost.".clone()
+            diagnostic.score = 30
+            findings.push(diagnostic)
+        }
+    }
+    findings
+}

@@ -1,0 +1,32 @@
+namespace actions_performance_lint
+
+// Port of src/reporters-github.ts: GitHub Actions workflow commands.
+
+fn escape_data(value: str) -> str {
+    value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+}
+
+fn escape_property(value: str) -> str {
+    escape_data(value).replace(":", "%3A").replace(",", "%2C")
+}
+
+fn annotation_level(s: Severity) -> str {
+    match s {
+        .Error => "error",
+        .Warning => "warning",
+        .Suggestion => "notice"
+    }
+}
+
+fn annotation_command(f: Diagnostic) -> str {
+    "::${annotation_level(f.severity)} file=${escape_property(f.location.path)},line=${f.location.line},col=${f.location.column},title=${escape_property(f.rule_id)}::${escape_data(f.message)}"
+}
+
+/// GitHub Actions workflow commands, one annotation per finding.
+pub fn render_github_annotations(findings: Vec<Diagnostic>) -> str {
+    let out = Vec.new()
+    for f in findings {
+        out.push(annotation_command(f))
+    }
+    join_strs(out, "\n")
+}

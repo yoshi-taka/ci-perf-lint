@@ -1,0 +1,70 @@
+namespace actions_performance_lint
+
+// Mirrors test/analyze-repository-push-and-pull-request-double-run.test.ts.
+// The TS cases run through analyzeRepository for skip_if gating; the Blood
+// port calls the check directly (execute.ts is not ported) and asserts the
+// meta predicate separately.
+
+test "push-and-pull-request-double-run flags unfiltered push beside pull_request" {
+    let w = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "name: CI\non:\n  push:\n  pull_request:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun test\n",
+    )?
+    let findings = check_push_and_pull_request_double_run(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "push-and-pull-request-double-run"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 57
+    assert findings[0].message.contains("runs it twice")
+}
+
+test "push-and-pull-request-double-run exempts scoped or single triggers" {
+    let branches = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    branches: [main]\n  pull_request:\njobs: {}\n",
+    )?
+    assert check_push_and_pull_request_double_run(branches).len() == 0
+
+    let tags = parse_workflow("wf.yml", "", "on:\n  push:\n    tags: [v*]\n  pull_request:\njobs: {}\n")?
+    assert check_push_and_pull_request_double_run(tags).len() == 0
+
+    let push_only = parse_workflow("wf.yml", "", "on: push\njobs: {}\n")?
+    assert check_push_and_pull_request_double_run(push_only).len() == 0
+
+    let pr_only = parse_workflow("wf.yml", "", "on: pull_request\njobs: {}\n")?
+    assert check_push_and_pull_request_double_run(pr_only).len() == 0
+
+    let closed = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n  pull_request:\n    types: [closed]\njobs: {}\n",
+    )?
+    assert check_push_and_pull_request_double_run(closed).len() == 0
+}
+
+test "push-and-pull-request-double-run keeps firing with paths filters" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    paths-ignore: [docs/**]\n  pull_request:\n    paths-ignore: [docs/**]\njobs: {}\n",
+    )?
+    assert check_push_and_pull_request_double_run(w).len() == 1
+}
+
+test "push-and-pull-request-double-run reports branches-ignore without branches" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    branches-ignore: [gh-pages]\n  pull_request:\njobs: {}\n",
+    )?
+    assert check_push_and_pull_request_double_run(w).len() == 1
+}
+
+test "push-and-pull-request-double-run meta skips light and meta-check workflows" {
+    let m = push_and_pull_request_double_run_meta()
+    assert m.id == "push-and-pull-request-double-run"
+    assert m.skip_if.is_some()
+}

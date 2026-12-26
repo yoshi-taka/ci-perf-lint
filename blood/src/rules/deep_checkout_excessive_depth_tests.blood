@@ -1,0 +1,98 @@
+namespace actions_performance_lint
+
+// Mirrors the deep-checkout-excessive-depth cases in the TS suite.
+
+test "deep-checkout-excessive-depth flags fetch-depth 1000 without history need" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non:\n  pull_request:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 1000\n      - run: npm ci\n      - run: npm test\n",
+    )?
+    let findings = check_deep_checkout_excessive_depth(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "deep-checkout-excessive-depth"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 60
+    assert findings[0].message.contains("fetch-depth: 1000")
+    assert findings[0].suggestion.contains("Reduce fetch-depth")
+}
+
+test "deep-checkout-excessive-depth ignores shallow, full-history, and missing fetch-depth" {
+    let shallow = parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 999\n",
+    )?
+    assert check_deep_checkout_excessive_depth(shallow).len() == 0
+
+    let full = parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n",
+    )?
+    assert check_deep_checkout_excessive_depth(full).len() == 0
+
+    let missing = parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
+    )?
+    assert check_deep_checkout_excessive_depth(missing).len() == 0
+}
+
+test "deep-checkout-excessive-depth accepts history-dependent commands and release-like workflows" {
+    let history = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 1000\n      - run: git log --oneline -10\n",
+    )?
+    assert check_deep_checkout_excessive_depth(history).len() == 0
+
+    let release = parse_workflow(
+        "publish.yml",
+        "",
+        "name: publish\non:\n  push:\n    tags:\n      - 'v*'\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 1000\n      - run: npm publish\n",
+    )?
+    assert check_deep_checkout_excessive_depth(release).len() == 0
+
+    let known_action = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 1000\n      - uses: goreleaser/goreleaser-action@v6\n",
+    )?
+    assert check_deep_checkout_excessive_depth(known_action).len() == 0
+}
+
+test "deep-checkout-excessive-depth explains fetch-tags and accepts mutating or opaque jobs" {
+    let tags = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 1000\n          fetch-tags: true\n      - run: npm test\n",
+    )?
+    let tag_findings = check_deep_checkout_excessive_depth(tags)
+    assert tag_findings.len() == 1
+    assert tag_findings[0].message.contains("with fetch-tags")
+    assert tag_findings[0].why.contains("even with fetch-tags")
+    assert tag_findings[0].suggestion.contains("fetch-tags: true")
+
+    let mutating = parse_workflow(
+        "wf.yml",
+        "",
+        "name: vouch\non: issue_comment\npermissions:\n  contents: write\n  issues: write\n  pull-requests: read\njobs:\n  manage:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 1000\n      - uses: mitchellh/vouch/action/manage-by-issue@main\n",
+    )?
+    assert check_deep_checkout_excessive_depth(mutating).len() == 0
+
+    let opaque = parse_workflow(
+        "wf.yml",
+        "",
+        "name: ci\non: workflow_dispatch\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 1000\n      - run: ./scripts/run-release-checks\n",
+    )?
+    assert check_deep_checkout_excessive_depth(opaque).len() == 0
+}
+
+test "deep-checkout-excessive-depth meta" {
+    let m = deep_checkout_excessive_depth_meta()
+    assert m.id == "deep-checkout-excessive-depth"
+    assert m.severity == .Warning && m.confidence == .Medium
+}

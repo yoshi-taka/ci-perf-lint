@@ -1,0 +1,5 @@
+Package {
+    name: "actions_performance_lint"
+    version: "0.1.0"
+    entry: "actions_performance_lint.main"
+}

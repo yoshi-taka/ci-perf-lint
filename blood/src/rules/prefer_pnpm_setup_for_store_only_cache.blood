@@ -1,0 +1,376 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-pnpm-setup-for-store-only-cache.ts.
+
+pub fn prefer_pnpm_setup_for_store_only_cache_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-pnpm-setup-for-store-only-cache",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-pnpm-setup-for-store-only-cache.md",
+    )
+}
+
+fn pps_action_is(step: WorkflowStep, action: str) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "${action}@"),
+        .None => false
+    }
+}
+
+fn pps_with_value(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn pps_is_true(value: Option<YamlValue>) -> bool {
+    match value {
+        .Some(.Bool(b)) => b,
+        .Some(.Str(s)) => s == "true",
+        _ => false
+    }
+}
+
+fn pps_is_enabled(d: YamlDoc, step: WorkflowStep) -> bool {
+    !step_is_statically_disabled(d, step)
+}
+
+fn pps_is_assignment(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let b = word.byte(0)
+    if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let c = word.byte(i)
+        if c == 61 {
+            return true
+        }
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn pps_runs_pnpm_install(d: YamlDoc, step: WorkflowStep) -> bool {
+    if !pps_is_enabled(d, step) {
+        return false
+    }
+    if pps_action_is(step, "pnpm/action-setup") {
+        if pps_is_true(pps_with_value_from_doc(d, step, "run_install")) {
+            return true
+        }
+    }
+    for command in shell_command_segments(step.run ?? "") {
+        let .Some(words) = static_shell_words(command) else { continue }
+        let start: u64 = 0
+        while start < words.len() && pps_is_assignment(words[start]) {
+            start += 1
+        }
+        if start < words.len() && words[start] == "corepack" {
+            start += 1
+        }
+        if start < words.len() && words[start] == "pnpm" {
+            let next = start + 1
+            if next < words.len() && (words[next] == "install" || words[next] == "i") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn pps_with_value_from_doc(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_node {
+        .Some(id) => match d.get(id, key) {
+            .Some(value_node) => .Some(d.value(value_node)),
+            .None => .None
+        },
+        .None => .None
+    }
+}
+
+fn pps_cache_path(workflow: WorkflowDocument, step: WorkflowStep) -> str {
+    match pps_with_value(workflow, step, "path") {
+        .Some(.Str(s)) => s.clone(),
+        .Some(.Seq(items)) => {
+            let out = ""
+            for item in items {
+                if item is .Str(s) {
+                    if !out.is_empty() {
+                        out.push("\n")
+                    }
+                    out.push(s.clone())
+                }
+            }
+            out
+        }
+        _ => "".clone()
+    }
+}
+
+fn pps_caches_command_output(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    prior: Vec<WorkflowStep>,
+    command: str,
+) -> bool {
+    let text = pps_cache_path(workflow, step)
+    let i: u64 = 0
+    while i < prior.len() {
+        let candidate = prior[i]
+        let id = wf_scalar_string(workflow.doc, .Some(candidate.node))
+        if id is .Some(id_text) {
+            let runs = match candidate.run {
+                .Some(run) => run.contains(command),
+                .None => false
+            }
+            if runs && text.contains("steps.${id_text}.outputs.") {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn pps_is_restoring_cache(d: YamlDoc, step: WorkflowStep) -> bool {
+    pps_is_enabled(d, step)
+        && is_manual_cache_step(d, step)
+        && !pps_action_is(step, "actions/cache/save")
+}
+
+fn pps_path_is_pnpm_store(text: str) -> bool {
+    let lowered = ascii_lower(text)
+    for needle in "pnpm/store pnpm\\store".split(" ") {
+        let from: u64 = 0
+        while from < lowered.len() {
+            let idx = lowered.find(needle) ?? lowered.len()
+            if idx >= lowered.len() {
+                break
+            }
+            let before_ok = idx == 0 || {
+                let b = lowered.byte(idx - 1)
+                b == 47 || b == 92 || b == 10
+            }
+            let end = idx + needle.len()
+            let after_ok = end >= lowered.len() || {
+                let b = lowered.byte(end)
+                b == 47 || b == 92 || b == 32 || b == 9 || b == 10 || b == 13
+            }
+            if before_ok && after_ok {
+                return true
+            }
+            from = idx + 1
+        }
+    }
+    false
+}
+
+fn pps_caches_store(d: YamlDoc, step: WorkflowStep, workflow: WorkflowDocument) -> bool {
+    if manual_cache_step_matches_dependency_family(d, step, .Pnpm) {
+        return true
+    }
+    pps_path_is_pnpm_store(pps_cache_path(workflow, step))
+}
+
+fn pps_line_is_home_cache(line: str) -> bool {
+    let text = ascii_lower(line.trim())
+    if text.ends_with("/") {
+        text = text[..text.len() - 1].clone()
+    }
+    in_strs(
+        "~ $$home $${home} $${{ env.home }} ~/.cache $$home/.cache $${home}/.cache $${{ env.home }}/.cache"
+            .split(" "),
+        text,
+    )
+}
+
+fn pps_has_metadata_cache(workflow: WorkflowDocument, prior: Vec<WorkflowStep>) -> bool {
+    let i: u64 = 0
+    while i < prior.len() {
+        let step = prior[i]
+        if !pps_is_restoring_cache(workflow.doc, step) {
+            i += 1
+            continue
+        }
+        let text = ascii_lower(pps_cache_path(workflow, step))
+        if text.contains("lockfile-verified.jsonl") {
+            return true
+        }
+        for marker in ".cache library/caches localappdata".split(" ") {
+            if text.contains("${marker}/pnpm") || text.contains("${marker}\\pnpm") {
+                return true
+            }
+        }
+        // A cache of the whole home directory (or its .cache) also covers pnpm.
+        for line in text.lines() {
+            if pps_line_is_home_cache(line) {
+                return true
+            }
+        }
+        if pps_caches_command_output(workflow, step, prior.slice(0, i), "pnpm cache path") {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn pps_path_is_dynamic(text: str) -> bool {
+    if text.contains("$${{") {
+        return true
+    }
+    let i: u64 = 0
+    while i + 1 < text.len() {
+        if text.byte(i) == 36 {
+            let b = text.byte(i + 1)
+            if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn pps_store_cache(
+    workflow: WorkflowDocument,
+    prior: Vec<WorkflowStep>,
+) -> Option<u64> {
+    let i: u64 = 0
+    while i < prior.len() {
+        let step = prior[i]
+        if !pps_is_enabled(workflow.doc, step) {
+            i += 1
+            continue
+        }
+        if pps_action_is(step, "actions/setup-node") {
+            if pps_with_value(workflow, step, "cache") is .Some(.Str(s)) && s == "pnpm" {
+                return .Some(i)
+            }
+        } else if pps_action_is(step, "pnpm/action-setup") {
+            if pps_is_true(pps_with_value(workflow, step, "cache")) {
+                return .Some(i)
+            }
+        } else if pps_is_restoring_cache(workflow.doc, step) {
+            if pps_caches_store(workflow.doc, step, workflow)
+                || pps_caches_command_output(workflow, step, prior.slice(0, i), "pnpm store path")
+            {
+                return .Some(i)
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+fn pps_uses_persistent_runner(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.raw(workflow).get("runs-on") {
+        .Some(.Str(s)) => s == "self-hosted",
+        .Some(.Seq(items)) => {
+            let found = false
+            for item in items {
+                if item is .Str(s) && s == "self-hosted" {
+                    found = true
+                }
+            }
+            found
+        }
+        _ => false
+    }
+}
+
+pub fn check_prefer_pnpm_setup_for_store_only_cache(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job)
+            || pps_uses_persistent_runner(workflow, job)
+            || !job_allows_actions_cache_restore(workflow, job)
+        {
+            continue
+        }
+        let uses_pnpm_setup = false
+        for step in job.steps {
+            if pps_action_is(step, "pnpm/setup") {
+                uses_pnpm_setup = true
+            }
+        }
+        if uses_pnpm_setup {
+            continue
+        }
+
+        let install_index: Option<u64> = .None
+        let index: u64 = 0
+        while index < job.steps.len() {
+            if pps_runs_pnpm_install(workflow.doc, job.steps[index]) {
+                install_index = .Some(index)
+                index = job.steps.len()
+            } else {
+                index += 1
+            }
+        }
+        let .Some(install_at) = install_index else { continue }
+
+        let prior = job.steps.slice(0, install_at + 1)
+        if pps_has_metadata_cache(workflow, prior) {
+            continue
+        }
+
+        let has_ambiguous_restore = false
+        let r: u64 = 0
+        while r < prior.len() {
+            let step = prior[r]
+            if pps_is_restoring_cache(workflow.doc, step) {
+                let path = pps_cache_path(workflow, step)
+                if pps_path_is_dynamic(path)
+                    && !pps_caches_store(workflow.doc, step, workflow)
+                    && !pps_caches_command_output(workflow, step, prior.slice(0, r), "pnpm store path")
+                {
+                    has_ambiguous_restore = true
+                }
+            }
+            r += 1
+        }
+        if has_ambiguous_restore {
+            continue
+        }
+
+        let .Some(cache_at) = pps_store_cache(workflow, prior) else { continue }
+        let cache_step = prior[cache_at]
+
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" installs pnpm dependencies with a store cache but no visible lockfile-verification cache.",
+            "A warm pnpm store does not preserve lockfile-verified.jsonl, which lives in pnpm's metadata cache. pnpm 11+ may therefore repeat registry-backed lockfile verification on every job. pnpm/setup 2.1 introduced verification-log caching independently of store caching, and restores the store before installing runtimes.",
+            "Consider replacing the pnpm setup/store-cache path with pnpm/setup v2.1.0 or later (current stable recommended) and `cache: true`. For pnpm 10 or older, upgrade to a supported pnpm 11+ release before migrating and align packageManager and CI pins. Preserve install flags and frozen-lockfile behavior; pnpm/setup installs dependencies by default, so remove the duplicate install or set `install: false`. Retain setup-node when its registry/auth/mirror features or existing tool cache are needed; explicitly caching the verification log is also an option.",
+            "Compare warm-cache install verification time and total job duration, including restore/save and runtime setup. Check frozen installs, private registry authentication, and the selected runtime version.",
+            "Review ${workflow.relative_path} job \"${job.id}\". Confirm the effective pnpm version and whether metadata is already persisted. Consider pnpm/setup with store caching or add verification-log caching. Upgrade older pnpm pins first, preserve setup-node features and install arguments, and avoid running pnpm install twice.",
+            45,
+        )
+        let node: Option<yaml.NodeId> = match cache_step.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(cache_step.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_pnpm_setup_for_store_only_cache_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

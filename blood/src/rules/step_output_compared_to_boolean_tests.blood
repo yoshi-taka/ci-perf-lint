@@ -1,0 +1,40 @@
+namespace actions_performance_lint
+
+test "unquoted boolean output comparisons are flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: x\n        if: steps.build.outputs.version == true\n      - run: y\n        if: needs.setup.outputs.flag != false\n",
+    )?
+    let findings = check_step_output_compared_to_boolean(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "step-output-compared-to-boolean"
+    assert findings[0].message.contains("`steps.build.outputs.version`")
+}
+
+test "quoted comparisons are fine" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: x\n        if: steps.build.outputs.version == 'true'\n      - run: y\n        if: fromJSON(steps.build.outputs.json).ok\n",
+    )?
+    assert check_step_output_compared_to_boolean(w).len() == 0
+}
+
+test "cache-hit false belongs to the dedicated rule" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: x\n        if: steps.cache.outputs.cache-hit == false\n",
+    )?
+    assert check_step_output_compared_to_boolean(w).len() == 0
+}
+
+test "cache-hit compared to true is still a type error" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: x\n        if: steps.cache.outputs.cache-hit == true\n",
+    )?
+    assert check_step_output_compared_to_boolean(w).len() == 1
+}

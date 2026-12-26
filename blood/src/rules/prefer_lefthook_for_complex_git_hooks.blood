@@ -1,0 +1,82 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-lefthook-for-complex-git-hooks.ts. The repository
+// husky signals are caller-provided in RuleContext; the repository-diagnostic
+// variant in src/repository-diagnostics joins with that port later.
+
+pub fn prefer_lefthook_for_complex_git_hooks_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-lefthook-for-complex-git-hooks",
+        .Suggestion,
+        .Medium,
+        "docs/rules/prefer-lefthook-for-complex-git-hooks.md",
+    )
+}
+
+fn lefthook_hook_complexity_score(husky: HuskySignals) -> u64 {
+    let score: u64 = 0
+    if husky.hook_file_count >= 2 {
+        score += 2
+    }
+    if husky.non_pre_commit_hook_count >= 1 {
+        score += 2
+    }
+    if husky.multi_command_hook_count >= 1 {
+        score += 2
+    }
+    if husky.total_hook_command_count >= 4 {
+        score += 1
+    }
+    if husky.uses_lint_staged {
+        score += 1
+    }
+    if husky.lint_staged_pattern_count >= 2 {
+        score += 2
+    }
+    if husky.lint_staged_command_count >= 3 {
+        score += 1
+    }
+    score
+}
+
+pub fn check_prefer_lefthook_for_complex_git_hooks(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let husky = context.husky
+    if !husky.uses_husky && !husky.uses_lint_staged {
+        return Vec.new()
+    }
+    if context.primary_workflow_path is .Some(primary) && workflow.relative_path != primary {
+        return Vec.new()
+    }
+
+    let complexity_score = lefthook_hook_complexity_score(husky)
+    let is_simple_single_hook = husky.hook_file_count <= 1
+        && husky.non_pre_commit_hook_count == 0
+        && husky.total_hook_command_count <= 1
+        && husky.lint_staged_pattern_count <= 1
+        && husky.lint_staged_command_count <= 1
+    if is_simple_single_hook || complexity_score < 4 {
+        return Vec.new()
+    }
+
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Repository git-hook setup looks moderately complex and may be easier to manage with Lefthook.",
+        "This repository appears to combine ${husky.hook_file_count} hook file(s), ${husky.total_hook_command_count} hook command block(s), and ${husky.lint_staged_pattern_count} lint-staged pattern(s). For multi-step git-hook orchestration, Lefthook can be easier to maintain and can reduce ad hoc shell glue.",
+        "If these hooks are expected to keep growing, consider consolidating Husky or lint-staged orchestration under Lefthook rather than extending shell-based hooks further.",
+        "Compare local hook startup time and config complexity after migrating a representative pre-commit or commit-msg flow to Lefthook.",
+        "Review the repository hook topology, especially multi-step pre-commit, commit-msg, pre-push, and lint-staged flows, and consider Lefthook only if the current shell-based setup is becoming hard to maintain.",
+        28 + complexity_score,
+    )
+    details.scope = .Some(.Repository)
+
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_lefthook_for_complex_git_hooks_meta(),
+        .Some(workflow.root),
+        .Legacy(details),
+    ))
+    findings
+}

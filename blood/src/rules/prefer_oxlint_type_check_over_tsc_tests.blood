@@ -1,0 +1,97 @@
+namespace actions_performance_lint
+
+// Tests for prefer-oxlint-type-check-over-tsc.
+
+fn oxl_ctx(
+    uses_oxlint: bool,
+    major: Option<u64>,
+    minor: Option<u64>,
+    backend: bool,
+    ts_major: Option<u64>,
+) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.eslint.uses_oxlint = uses_oxlint
+    ctx.eslint.oxlint_major = major
+    ctx.eslint.oxlint_minor = minor
+    ctx.eslint.has_oxlint_type_aware_backend = backend
+    ctx.typescript.major = ts_major
+    ctx
+}
+
+test "redundant tsc type-check alongside oxlint is flagged" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  checks:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npx tsc --noEmit\n      - run: npx oxlint .\n",
+    )?
+    let findings = check_prefer_oxlint_type_check_over_tsc(
+        w,
+        oxl_ctx(true, .Some(1), .Some(85), false, .Some(5)),
+    )
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-oxlint-type-check-over-tsc"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 47
+    assert findings[0].message.contains("Job \"checks\"")
+    assert findings[0].message.contains("npx tsc --noEmit")
+    assert findings[0].suggestion.contains("Prerequisites:")
+    assert findings[0].suggestion.contains("add `oxlint-tsgolint@7` or `tsrs`")
+    assert findings[0].suggestion.contains("move to TypeScript 7.0+")
+    assert findings[0].ai_handoff.contains("oxlint-tsgolint")
+}
+
+test "suggestion is empty-prerequisite text when repository is current" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  checks:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tsc --noEmit\n",
+    )?
+    let findings = check_prefer_oxlint_type_check_over_tsc(
+        w,
+        oxl_ctx(true, .Some(1), .Some(51), true, .Some(7)),
+    )
+    assert findings.len() == 1
+    assert findings[0].suggestion.contains("already meet the type-check prerequisites")
+    assert !findings[0].suggestion.contains("Prerequisites:")
+}
+
+test "oxlint type-check rule requires oxlint and skips reusable workflows" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  checks:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tsc --noEmit\n",
+    )?
+    assert check_prefer_oxlint_type_check_over_tsc(
+        w,
+        oxl_ctx(false, .Some(1), .Some(85), false, .Some(5)),
+    ).len() == 0
+
+    let reusable = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  checks:\n    uses: org/repo/.github/workflows/check.yml@main\n",
+    )?
+    assert check_prefer_oxlint_type_check_over_tsc(
+        reusable,
+        oxl_ctx(true, .Some(1), .Some(85), false, .Some(5)),
+    ).len() == 0
+}
+
+test "oxlint type-check reports one finding per job and uses step names" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  first:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Typecheck\n        run: tsc --noEmit\n      - run: tsc -b --noEmit\n  second:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx tsc --noEmit true\n  clean:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tsc --noEmit false\n      - run: tsc -b\n      - run: echo 'tsc --noEmit'\n",
+    )?
+    let findings = check_prefer_oxlint_type_check_over_tsc(
+        w,
+        oxl_ctx(true, .Some(1), .Some(55), false, .Some(5)),
+    )
+    assert findings.len() == 2
+    assert findings[0].message.contains("Job \"first\"")
+    assert findings[0].message.contains("Typecheck")
+    assert findings[0].message.contains("tsc -b --noEmit")
+    assert findings[1].message.contains("Job \"second\"")
+    assert findings[1].message.contains("npx tsc --noEmit true")
+}

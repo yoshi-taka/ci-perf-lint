@@ -1,0 +1,103 @@
+namespace actions_performance_lint
+
+fn hp_test_ctx(files: Vec<(str, str)>) -> RuleContext {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    for pair in files {
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+        let _ = scan.known_paths.insert(pair.0.clone())
+    }
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+fn hp_test_wf(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+    )?
+}
+
+test "hatch warns when default environment disables uv installer" {
+    let ctx = hp_test_ctx([("pyproject.toml".clone(), "[tool.hatch.envs.default]\ninstaller = \"pip\"\n".clone())])
+    let findings = check_hatch_without_uv_installer(hp_test_wf("hatch run tests")?, ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "hatch-without-uv-installer"
+    assert findings[0].score == 46
+    assert findings[0].message.contains("environment \"default\"")
+    assert findings[0].message.contains("project \".\"")
+    assert findings[0].suggestion.contains("[tool.hatch.envs.default]")
+}
+
+test "hatch accepts uv installer and env-template inheritance" {
+    let uv_ctx = hp_test_ctx([("pyproject.toml".clone(), "[tool.hatch.envs.default]\ninstaller = \"uv\"\n".clone())])
+    assert check_hatch_without_uv_installer(hp_test_wf("hatch run tests")?, uv_ctx).len() == 0
+
+    let inherited = hp_test_ctx([("pyproject.toml".clone(), "[tool.hatch.envs.default]\ninstaller = \"uv\"\n[tool.hatch.envs.test]\ntemplate = \"default\"\n".clone())])
+    assert check_hatch_without_uv_installer(hp_test_wf("hatch run test:unit")?, inherited).len() == 0
+
+    let pip_parent = hp_test_ctx([("pyproject.toml".clone(), "[tool.hatch.envs.default]\ninstaller = \"pip\"\n[tool.hatch.envs.test]\ntemplate = \"default\"\n".clone())])
+    let f = check_hatch_without_uv_installer(hp_test_wf("hatch run test:unit")?, pip_parent)
+    assert f.len() == 1
+    assert f[0].message.contains("environment \"test\"")
+
+    let unknown = hp_test_ctx([("pyproject.toml".clone(), "[tool.hatch.envs.default]\ninstaller = dynamic\n".clone())])
+    assert check_hatch_without_uv_installer(hp_test_wf("hatch run tests")?, unknown).len() == 0
+    assert check_hatch_without_uv_installer(hp_test_wf("hatch run tests")?, RuleContext.new()).len() == 0
+}
+
+test "hatch reads standalone hatch.toml environments" {
+    let ctx = hp_test_ctx([
+        ("setup.py".clone(), "".clone()),
+        ("hatch.toml".clone(), "[envs.default]\ninstaller = \"pip\"\n".clone()),
+    ])
+    let f = check_hatch_without_uv_installer(hp_test_wf("hatch run tests")?, ctx)
+    assert f.len() == 1
+    assert f[0].message.contains("environment \"default\"")
+}
+
+test "pdm warns without enabled uv backend and accepts enabled pdm.toml" {
+    let base = hp_test_ctx([("pyproject.toml".clone(), "[project]\nname = \"demo\"\n".clone())])
+    let f = check_pdm_without_use_uv(hp_test_wf("pdm install")?, base)
+    assert f.len() == 1
+    assert f[0].rule_id == "pdm-without-use-uv"
+    assert f[0].score == 46
+    assert f[0].message.contains("without an enabled local uv backend")
+
+    let enabled = hp_test_ctx([
+        ("pyproject.toml".clone(), "[project]\nname = \"demo\"\n".clone()),
+        ("pdm.toml".clone(), "use_uv = true\n".clone()),
+    ])
+    assert check_pdm_without_use_uv(hp_test_wf("pdm install")?, enabled).len() == 0
+
+    let disabled = hp_test_ctx([
+        ("pyproject.toml".clone(), "[project]\nname = \"demo\"\n".clone()),
+        ("pdm.toml".clone(), "use_uv = false\n".clone()),
+    ])
+    assert check_pdm_without_use_uv(hp_test_wf("pdm install")?, disabled).len() == 1
+}
+
+test "pdm respects explicit disables and local config changes" {
+    let explicit = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\nenv:\n  PDM_USE_UV: false\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pdm install\n",
+    )?
+    let ctx = hp_test_ctx([
+        ("pyproject.toml".clone(), "[project]\nname = \"demo\"\n".clone()),
+        ("pdm.toml".clone(), "use_uv = true\n".clone()),
+    ])
+    let f = check_pdm_without_use_uv(explicit, ctx)
+    assert f.len() == 1
+    assert f[0].message.contains("PDM_USE_UV explicitly disabling uv")
+
+    let local = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pdm config --local use_uv true\n      - run: pdm install\n",
+    )?
+    let ctx2 = hp_test_ctx([("pyproject.toml".clone(), "[project]\nname = \"demo\"\n".clone())])
+    assert check_pdm_without_use_uv(local, ctx2).len() == 0
+    assert check_pdm_without_use_uv(hp_test_wf("pdm install")?, RuleContext.new()).len() == 0
+}

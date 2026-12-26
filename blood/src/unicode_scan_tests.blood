@@ -1,0 +1,40 @@
+namespace actions_performance_lint
+
+// Regression tests for UTF-8-safe text scanning and directory-rate scanning.
+
+test "ascii_lower and ci helpers preserve non-ASCII UTF-8" {
+    assert ascii_lower("AbC é/❌") == "abc é/❌"
+    assert contains_ci("❌ FAIL", "fail")
+    assert !contains_ci("❌", "fail")
+    assert starts_with_ci("É", "é") == false
+    assert ends_with_ci("x❌", "❌")
+}
+
+test "shell parsers handle emoji in run commands" {
+    let segments = shell_command_segments("echo '❌ failed'\nnpm ci")
+    assert segments.len() == 2
+    assert segments[0] == "echo '❌ failed'"
+    assert segments[1] == "npm ci"
+
+    let display = strip_display_commands("echo '✅ ok'\nnpm ci\nprintf '%s' '📝 note'")
+    assert !display.contains("echo")
+    assert display.contains("npm ci")
+    assert !display.contains("printf")
+
+    let words = match static_shell_words("echo '✅ ok'") {
+        .Some(values) => values,
+        .None => Vec.new()
+    }
+    assert words.len() == 2
+    assert words[1] == "✅ ok"
+}
+
+test "full workflow scan tolerates non-ASCII commands and names" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI ✅\non: push\njobs:\n  build-❌:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Emoji step 📝\n        run: echo '❌ failed'\n      - run: npm ci\n",
+    )?
+    let findings = evaluate_all_workflow_rules(mut w)
+    assert findings.len() >= 0
+}

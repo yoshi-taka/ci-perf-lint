@@ -1,0 +1,85 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-azurite-3-36.ts.
+
+/// `^mcr\.microsoft\.com\/azure-storage\/azurite:(\d+\.\d+\.\d+)$`
+fn azurite_image_version(image: str) -> Option<str> {
+    let prefix = "mcr.microsoft.com/azure-storage/azurite:"
+    if !image.starts_with(prefix) {
+        return .None
+    }
+    let v = image[prefix.len()..].clone()
+    let parts = v.split(".")
+    if parts.len() != 3 || !all_digits(parts[0]) || !all_digits(parts[1]) || !all_digits(parts[2]) {
+        return .None
+    }
+    .Some(v.clone())
+}
+
+fn azurite_add(
+    mut findings: Vec<Diagnostic>,
+    workflow: WorkflowDocument,
+    image: str,
+    node: Option<yaml.NodeId>,
+    message: str,
+) {
+    let .Some(version) = azurite_image_version(image) else { return }
+    if version_spec_is_below(version, (3, 36, 0)) != .Some(true) {
+        return
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        message,
+        prefer_azurite_336_why(),
+        prefer_azurite_336_suggestion(),
+        prefer_azurite_336_measurement_hint(),
+        "Review ${workflow.relative_path} and upgrade Azurite image $image to 3.36.0 or later. Preserve endpoints, persistence mounts, credentials, readiness checks, and validation settings. Review the metadata backend and SDK compatibility, then compare fixture loading and the complete integration suite without weakening assertions.",
+        50,
+    )
+    findings.push(build_diagnostic(workflow, prefer_azurite_336_meta(), node, .Legacy(details)))
+}
+
+pub fn check_prefer_azurite_3_36(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let .Some(services) = workflow.doc.get(job.node, "services") else { continue }
+        if workflow.doc.kind(services) != .Map {
+            continue
+        }
+        let i: u64 = 0
+        while i < workflow.doc.len(services) {
+            let key = workflow.doc.pair_key(services, i) ?? services
+            match workflow.doc.pair_value(services, i) {
+                .Some(value) => {
+                    if workflow.doc.kind(value) == .Map {
+                        if workflow.doc.get(value, "image") is .Some(image_node) {
+                            if workflow.doc.scalar_text(image_node) is .Some(image) {
+                                azurite_add(
+                                    mut findings,
+                                    workflow,
+                                    image,
+                                    .Some(image_node),
+                                    "Job \"${job.id}\" service \"${workflow.doc.scalar_text(key) ?? ""}\" pins $image, below the Azurite 3.36.0 metadata-query performance milestone.",
+                                )
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+            i += 1
+        }
+    }
+    for run in docker_image_runs(workflow, { image => azurite_image_version(image).is_some() }) {
+        azurite_add(
+            mut findings,
+            workflow,
+            run.image,
+            run.node,
+            "Job \"${run.job_name}\" runs ${run.image}, below the Azurite 3.36.0 metadata-query performance milestone.",
+        )
+    }
+    findings
+}

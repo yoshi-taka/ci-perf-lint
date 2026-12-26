@@ -1,0 +1,26 @@
+namespace actions_performance_lint
+
+// Tests for reusable-workflow-matrix-decision.
+
+test "reusable matrix decision truth table" {
+    assert should_flag_reusable_matrix(ReusableMatrixDecisionInput {
+        matrix_present: true,
+        multi_leg: true,
+        matrix_referenced: false,
+    })
+    assert !should_flag_reusable_matrix(ReusableMatrixDecisionInput {
+        matrix_present: true,
+        multi_leg: true,
+        matrix_referenced: true,
+    })
+    assert !should_flag_reusable_matrix(ReusableMatrixDecisionInput {
+        matrix_present: true,
+        multi_leg: false,
+        matrix_referenced: false,
+    })
+    assert !should_flag_reusable_matrix(ReusableMatrixDecisionInput {
+        matrix_present: false,
+        multi_leg: true,
+        matrix_referenced: false,
+    })
+}

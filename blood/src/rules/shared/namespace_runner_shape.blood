@@ -1,0 +1,178 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/namespace-runner-shape.ts.
+
+pub struct NamespaceRunnerShape {
+    pub label: str
+    pub os: str
+    pub vcpu: u64
+    pub memory_gb: u64
+    pub units: u64
+    pub recommended: str
+    pub shortfall: str
+}
+
+fn nrs_parse_digits(text: str, start: u64) -> Option<(u64, u64)> {
+    let i = start
+    let value: u64 = 0
+    let mut_i = i
+    while mut_i < text.len() {
+        let b = text.byte(mut_i)
+        if b < 48 || b > 57 {
+            break
+        }
+        value = value * 10 + (b - 48).to_u64()
+        mut_i += 1
+    }
+    if mut_i == start {
+        return .None
+    }
+    .Some((value, mut_i))
+}
+
+/// `^nscloud-(ubuntu|windows)-[0-9][0-9.]*-(?:amd64|arm64)-([0-9]+)x([0-9]+)(?:-with-(?:cache|features|builders))*(?:;.*)?$`
+fn nrs_parse_machine_label(label: str) -> Option<(str, u64, u64)> {
+    if !label.starts_with("nscloud-") {
+        return .None
+    }
+    let mut_pos: u64 = 8
+    let os = if label[mut_pos..].starts_with("ubuntu") {
+        mut_pos += 6
+        "ubuntu".clone()
+    } else if label[mut_pos..].starts_with("windows") {
+        mut_pos += 7
+        "windows".clone()
+    } else {
+        return .None
+    }
+    if mut_pos >= label.len() || label.byte(mut_pos) != 45 {
+        return .None
+    }
+    mut_pos += 1
+    if mut_pos >= label.len() {
+        return .None
+    }
+    let version_first = label.byte(mut_pos)
+    if version_first < 48 || version_first > 57 {
+        return .None
+    }
+    mut_pos += 1
+    while mut_pos < label.len() {
+        let b = label.byte(mut_pos)
+        if (b >= 48 && b <= 57) || b == 46 {
+            mut_pos += 1
+        } else {
+            break
+        }
+    }
+    if mut_pos >= label.len() || label.byte(mut_pos) != 45 {
+        return .None
+    }
+    mut_pos += 1
+    if label[mut_pos..].starts_with("amd64") {
+        mut_pos += 5
+    } else if label[mut_pos..].starts_with("arm64") {
+        mut_pos += 5
+    } else {
+        return .None
+    }
+    if mut_pos >= label.len() || label.byte(mut_pos) != 45 {
+        return .None
+    }
+    mut_pos += 1
+    let (cpu, after_cpu) = match nrs_parse_digits(label, mut_pos) {
+        .Some(v) => v,
+        .None => return .None
+    }
+    mut_pos = after_cpu
+    if mut_pos >= label.len() || label.byte(mut_pos) != 120 {
+        return .None
+    }
+    mut_pos += 1
+    let (memory, after_memory) = match nrs_parse_digits(label, mut_pos) {
+        .Some(v) => v,
+        .None => return .None
+    }
+    mut_pos = after_memory
+
+    let looping = true
+    while looping {
+        if label[mut_pos..].starts_with("-with-") {
+            let after = mut_pos + 6
+            if label[after..].starts_with("cache") {
+                mut_pos = after + 5
+            } else if label[after..].starts_with("features") {
+                mut_pos = after + 8
+            } else if label[after..].starts_with("builders") {
+                mut_pos = after + 8
+            } else {
+                return .None
+            }
+        } else {
+            break
+        }
+    }
+    if mut_pos < label.len() {
+        if label.byte(mut_pos) == 59 {
+            if label[mut_pos + 1..].contains("\n") {
+                return .None
+            }
+            return .Some((os, cpu, memory))
+        }
+        return .None
+    }
+    .Some((os, cpu, memory))
+}
+
+/// Only a static Linux/Windows machine label resolves to a priced shape.
+pub fn namespace_runner_shape(d: YamlDoc, job: WorkflowJob) -> Option<NamespaceRunnerShape> {
+    let labels = get_runs_on_spec(d, job).labels
+    for label in labels {
+        if label.contains("linux-on-apple-silicon") {
+            return .None
+        }
+    }
+    for label in labels {
+        let parsed = match nrs_parse_machine_label(label) {
+            .Some(value) => value,
+            .None => continue
+        };
+        let os = parsed.0
+        let vcpu = parsed.1
+        let memory_gb = parsed.2
+        if vcpu > 9007199254740991 || memory_gb > 9007199254740991 {
+            continue
+        }
+        if memory_gb % 2 != 0 {
+            continue
+        }
+        let half_mem = memory_gb / 2
+        let units = if vcpu > half_mem { vcpu } else { half_mem }
+        let standard_units = units == 1
+            || units == 2
+            || units == 4
+            || units == 8
+            || units == 16
+            || units == 32
+        if !standard_units || units >= 64 || vcpu >= 64 {
+            continue
+        }
+        let doubled = units * 2
+        let recommended = "${units}x${doubled}"
+        let current = "${vcpu}x${memory_gb}"
+        if current == recommended {
+            continue
+        }
+        let shortfall = if vcpu < units { "vcpu".clone() } else { "memory".clone() }
+        return .Some(NamespaceRunnerShape {
+            label: label.clone(),
+            os,
+            vcpu,
+            memory_gb,
+            units,
+            recommended,
+            shortfall,
+        })
+    }
+    .None
+}

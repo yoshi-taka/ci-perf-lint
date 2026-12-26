@@ -1,0 +1,364 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-jest-30-for-jest-29.ts.
+
+pub fn prefer_jest_30_for_jest_29_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-jest-30-for-jest-29",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-jest-30-for-jest-29.md",
+    )
+}
+
+fn pj30_package_manager_work_name(words: Vec<str>) -> str {
+    if words.len() >= 2 && words[0] == "yarn" && words[1] == "workspace" {
+        if words.len() > 3 {
+            let rest0 = words[3]
+            if rest0 == "run" {
+                if words.len() > 4 {
+                    return words[4].clone()
+                }
+                return "".clone()
+            }
+            return rest0.clone()
+        }
+        return "".clone()
+    }
+    invocation_work_name(repository_command_head(words))
+}
+
+fn pj30_normalize_relative_directory(value: Option<str>) -> str {
+    let raw = match value {
+        .Some(v) => v.clone(),
+        .None => ".".clone()
+    }
+    let normalized = mbc_posix_normalize(raw.replace("\\", "/"))
+    if normalized == "." || normalized == "./" {
+        return "".clone()
+    }
+    let mut_out = normalized.clone()
+    if mut_out.starts_with("./") {
+        mut_out = mut_out[2..].clone()
+    }
+    if mut_out.ends_with("/") {
+        mut_out = mut_out[..mut_out.len() - 1].clone()
+    }
+    mut_out
+}
+
+fn pj30_manifest_directory(manifest_path: str) -> str {
+    let normalized = manifest_path.replace("\\", "/")
+    let slash = normalized.rfind("/") ?? normalized.len()
+    if slash >= normalized.len() {
+        return "".clone()
+    }
+    let dir = normalized[..slash].clone()
+    if dir == "." {
+        "".clone()
+    } else {
+        dir
+    }
+}
+
+fn pj30_workspace_selector(words: Vec<str>) -> Option<str> {
+    if words.len() >= 3 && words[0] == "yarn" && words[1] == "workspace" {
+        return .Some(words[2].clone())
+    }
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i]
+        if word.starts_with("--workspace=") {
+            let v = word[12..].clone()
+            if v.len() > 0 {
+                return .Some(v)
+            }
+        }
+        if word.starts_with("--filter=") {
+            let v = word[9..].clone()
+            if v.len() > 0 {
+                return .Some(v)
+            }
+        }
+        if word.starts_with("-w=") {
+            let v = word[3..].clone()
+            if v.len() > 0 {
+                return .Some(v)
+            }
+        }
+        if word == "--workspace" || word == "-w" || word == "--filter" {
+            if i + 1 < words.len() && !words[i + 1].starts_with("-") {
+                return .Some(words[i + 1].clone())
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+fn pj30_directory_selector(words: Vec<str>) -> Option<str> {
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i]
+        if word.starts_with("--prefix=") {
+            let v = word[9..].clone()
+            if v.len() > 0 {
+                return .Some(v)
+            }
+        }
+        if word.starts_with("--cwd=") {
+            let v = word[6..].clone()
+            if v.len() > 0 {
+                return .Some(v)
+            }
+        }
+        if word.starts_with("--dir=") {
+            let v = word[6..].clone()
+            if v.len() > 0 {
+                return .Some(v)
+            }
+        }
+        if word.starts_with("-C=") {
+            let v = word[3..].clone()
+            if v.len() > 0 {
+                return .Some(v)
+            }
+        }
+        if word == "--prefix" || word == "--cwd" || word == "--dir" || word == "-C" {
+            if i + 1 < words.len() && !words[i + 1].starts_with("-") {
+                return .Some(words[i + 1].clone())
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+fn pj30_select_test_manifest(
+    context: RuleContext,
+    manifest_paths: Vec<str>,
+    words: Vec<str>,
+    working_directory: str,
+) -> str {
+    let scan_opt = context.scan_context.clone()
+    match pj30_workspace_selector(words.clone()) {
+        .Some(workspace) => {
+            let wanted = pj30_normalize_relative_directory(.Some(workspace.clone()))
+            let mut_i: u64 = 0
+            while mut_i < manifest_paths.len() {
+                let mp = manifest_paths[mut_i]
+                let directory = pj30_manifest_directory(mp.clone())
+                let name_matches = match scan_opt.clone() {
+                    .Some(scan) => {
+                        match scan.cached_package_json(mp.clone()) {
+                            .Some(pkg) => match pkg.get("name") {
+                                .Some(.Str(s)) => s == workspace,
+                                _ => false
+                            },
+                            .None => false
+                        }
+                    }
+                    .None => false
+                }
+                let dir_matches = directory == wanted
+                    || (wanted.len() > 0 && directory.ends_with("/$wanted"))
+                if name_matches || dir_matches {
+                    return mp.clone()
+                }
+                mut_i += 1
+            }
+        }
+        .None => {}
+    }
+    let selected_dir = match pj30_directory_selector(words) {
+        .Some(dir) => pj30_normalize_relative_directory(.Some(dir)),
+        .None => pj30_normalize_relative_directory(.Some(working_directory.clone()))
+    }
+    let selected = ""
+    let has_selected = false
+    let mut_i: u64 = 0
+    while mut_i < manifest_paths.len() {
+        let mp = manifest_paths[mut_i]
+        let manifest_dir = pj30_manifest_directory(mp.clone())
+        let in_scope = selected_dir == manifest_dir
+            || (if manifest_dir.len() == 0 {
+                true
+            } else {
+                selected_dir.starts_with("$manifest_dir/")
+            })
+        if in_scope {
+            if !has_selected || manifest_dir.len() > pj30_manifest_directory(selected.clone()).len() {
+                selected = mp.clone()
+                has_selected = true
+            }
+        }
+        mut_i += 1
+    }
+    if has_selected {
+        selected
+    } else {
+        "package.json".clone()
+    }
+}
+
+fn pj30_test_script_runs_jest(
+    context: RuleContext,
+    words: Vec<str>,
+    working_directory: str,
+) -> bool {
+    let manifests: Vec<str> = Vec.new()
+    manifests.push("package.json".clone())
+    match context.scan_context.clone() {
+        .Some(scan) => {
+            for mp in scan.cached_workspace_package_json_paths() {
+                if !manifests.contains(mp.clone()) {
+                    manifests.push(mp.clone())
+                }
+            }
+        }
+        .None => {}
+    }
+    let manifest_path = pj30_select_test_manifest(context.clone(), manifests, words, working_directory)
+    let package_json: Option<YamlValue> = match context.scan_context.clone() {
+        .Some(scan) => scan.cached_package_json(manifest_path),
+        .None => .None
+    }
+    let .Some(pkg) = package_json else { return false }
+    let scripts = package_script_map(pkg)
+    let test_script = scripts.get("test") ?? ""
+    if test_script.len() == 0 {
+        return false
+    }
+    for segment in expand_package_script_segments(test_script, scripts, 4) {
+        if text_runs_tool(segment, "jest", Vec.new()) {
+            return true
+        }
+    }
+    false
+}
+
+fn pj30_job_runs_jest(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    context: RuleContext,
+) -> bool {
+    for step in job.steps {
+        let run = step.run ?? ""
+        if text_runs_tool(run, "jest", Vec.new()) {
+            return true
+        }
+        for words in tool_invocations(run) {
+            let head = repository_command_head(words.clone())
+            let first = if head.len() > 0 { head[0] } else { "" }
+            let second = if head.len() > 1 { head[1] } else { "" }
+            if first != "npm" && first != "pnpm" && first != "yarn" && first != "bun" {
+                continue
+            }
+            if pj30_package_manager_work_name(words.clone()) != "test" {
+                continue
+            }
+            if first == "bun" && second == "test" && !head.contains("run") {
+                continue
+            }
+            if pj30_test_script_runs_jest(
+                context.clone(),
+                words,
+                workflow_working_directory(workflow, job, step),
+            ) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn pj30_typescript_meets_minimum(context: RuleContext) -> bool {
+    let major = context.typescript.major
+    let minor = context.typescript.minor
+    match major {
+        .None => false,
+        .Some(m) => {
+            if m > 5 {
+                true
+            } else if m == 5 {
+                match minor {
+                    .Some(mi) => mi >= 4,
+                    .None => false
+                }
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn pj30_jsdom_meets_compatibility(context: RuleContext) -> bool {
+    let jsdom_ok = match context.jest.jsdom_major {
+        .Some(m) => m >= 26,
+        .None => false
+    }
+    let env_ok = match context.jest.jsdom_environment_major {
+        .Some(m) => m >= 30,
+        .None => false
+    }
+    jsdom_ok || env_ok
+}
+
+pub fn check_prefer_jest_30_for_jest_29(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let version_spec = match context.jest.version_spec {
+        .Some(s) => s.clone(),
+        .None => return Vec.new()
+    }
+    let major = context.jest.major
+    let minor = context.jest.minor
+    let ts_spec = match context.typescript.version_spec {
+        .Some(ts) => ts.clone(),
+        .None => "".clone()
+    }
+    let from_jest29 = major == .Some(29)
+        && pj30_typescript_meets_minimum(context.clone())
+        && pj30_jsdom_meets_compatibility(context.clone())
+    let from_jest30x = major == .Some(30)
+        && minor.is_some()
+        && (minor ?? 0) < 5
+        && version_spec_is_below(version_spec.clone(), (30, 5, 0)) == .Some(true)
+    if !from_jest29 && !from_jest30x {
+        return Vec.new()
+    }
+    let findings = Vec.new()
+    let meta = prefer_jest_30_for_jest_29_meta()
+    for job in workflow.jobs {
+        if !pj30_job_runs_jest(workflow, job, context.clone()) {
+            continue
+        }
+        let message = if from_jest29 {
+            "Job \"${job.id}\" runs Jest while the repository is on Jest $version_spec; TypeScript $ts_spec and JSDOM compatibility evidence are already sufficient for a Jest 30.5 migration review."
+        } else {
+            "Job \"${job.id}\" runs Jest on Jest $version_spec, below the Jest 30.5 performance release."
+        }
+        let jsdom_text = match context.jest.jsdom_version_spec {
+            .Some(s) => s.clone(),
+            .None => match context.jest.jsdom_environment_version_spec {
+                .Some(s) => s.clone(),
+                .None => "".clone()
+            }
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            "Jest 30 is a high-value major for test performance because Jest's packages are bundled into fewer files, reducing module loading overhead, and Jest 30.5 is the notable 30.x performance release: warm module resolution cost drops to roughly a third, per-require overhead in jest-runtime is cut, jest-snapshot lazy-loads babel, semver and synckit so every test process loads about 200 fewer modules, and jest-haste-map stops spawning watchman on warm runs. For a Jest 29 upgrade, the official guide also sets the TypeScript floor at 5.4 and moves the jsdom environment to JSDOM 26.",
+            "Upgrade straight to at least 30.5.1. Run Oxlint `jest/no-alias-methods` first to rewrite removed matcher aliases, follow the Jest 30 upgrade guide for CLI, config, snapshot, and mock API changes, and avoid stopping at 30.5.0 (it had an ESM `#imports` subpath regression fixed in 30.5.1).",
+            "Compare Jest wall-clock time, startup time, worker memory, and module-load-heavy test jobs before and after upgrading to Jest 30.5.1 or later.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and upgrade Jest from $version_spec to at least 30.5.1 (not just 30.0). TypeScript is $ts_spec; JSDOM evidence is $jsdom_text. Before the upgrade, run or enable Oxlint `jest/no-alias-methods` to replace removed matcher aliases, then use https://jestjs.io/ja/docs/upgrading-to-jest30 for the migration checklist, and confirm the run is on 30.5.1 or later.",
+            if from_jest29 { 71 } else { 60 },
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}

@@ -1,0 +1,54 @@
+namespace actions_performance_lint
+
+test "docker archive generated input tracing" {
+    let pack = "mkdir publish-artifact\nfor attempt in $(seq 1 60); do\n  if npm pack \"tardis-machine@$$VERSION\" --ignore-scripts --pack-destination publish-artifact; then\n    break\n  fi\n  if [ \"$$attempt\" -eq 60 ]; then\n    exit 1\n  fi\n  sleep 10\ndone\nmv publish-artifact/*.tgz publish-artifact/tardis-machine.tgz"
+    let out = da_generated_by_run(pack, ".".clone(), Vec.new())
+    assert out.len() == 1
+    assert out[0] == "publish-artifact/tardis-machine.tgz"
+
+    let doc = parse_workflow(
+        ".github/workflows/build.yml",
+        "",
+        "name: build\non: push\njobs:\n  image:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          context: .\n",
+    )?
+    let wfs = Vec.new()
+    wfs.push(doc)
+    let ctx = rd_test_ctx([
+        ("Dockerfile".clone(), "FROM node:26 AS package\nCOPY publish-artifact/tardis-machine.tgz /tmp/x.tgz\nRUN tar -xzf /tmp/x.tgz -C /app && rm /tmp/x.tgz\nFROM scratch\nCOPY --from=package /app /app\n".clone()),
+    ])
+    let f = collect_dockerfile_extracts_copied_archive_repository(ctx, wfs)
+    assert f.len() == 0
+}
+
+test "docker archive copied extraction diagnostic" {
+    let doc = parse_workflow(
+        ".github/workflows/build.yml",
+        "",
+        "name: build\non: push\njobs:\n  image:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          context: .\n          file: Dockerfile\n",
+    )?
+    let wfs = Vec.new()
+    wfs.push(doc)
+    let ctx = rd_test_ctx([
+        ("Dockerfile".clone(), "FROM alpine:3.22 AS base\nCOPY bundle.tar.gz /tmp/\nRUN tar -xzf /tmp/bundle.tar.gz -C /app && rm /tmp/bundle.tar.gz\n".clone()),
+        ("bundle.tar.gz".clone(), "fixture archive input".clone()),
+    ])
+    let f = collect_dockerfile_extracts_copied_archive_repository(ctx.clone(), wfs.clone())
+    assert f.len() == 1
+    assert f[0].rule_id == "dockerfile-extracts-copied-archive"
+    assert f[0].scope == .Some(.Repository)
+    assert f[0].severity == .Warning
+    assert f[0].confidence == .Medium
+    assert f[0].score == 65
+    assert f[0].location.path == "Dockerfile"
+    assert f[0].location.line == 2
+    assert f[0].message == "Dockerfile Dockerfile persists temporary extraction archives: bundle.tar.gz: COPY line 2, extract line 3, cleanup line 3."
+    assert f[0].suggestion.contains("file bind mount")
+    assert f[0].suggestion.contains("ADD does not auto-extract ZIP")
+    assert f[0].docs_path == "docs/rules/dockerfile-extracts-copied-archive.md"
+
+    let ok_ctx = rd_test_ctx([
+        ("Dockerfile".clone(), "FROM alpine:3.22 AS base\nCOPY bundle.tar.gz /tmp/\nRUN tar -xzf /tmp/bundle.tar.gz -C /app\n".clone()),
+        ("bundle.tar.gz".clone(), "fixture archive input".clone()),
+    ])
+    assert collect_dockerfile_extracts_copied_archive_repository(ok_ctx, wfs).len() == 0
+}

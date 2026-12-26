@@ -1,0 +1,53 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/docker.ts.
+
+fn doc_no_cache_disabled(step: WorkflowStep, workflow: WorkflowDocument) -> bool {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == "no-cache" {
+                    return match pair.value {
+                        .Bool(b) => b,
+                        .Str(s) => ascii_lower(s.trim()) == "true",
+                        _ => false
+                    }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+pub fn step_disables_docker_build_cache(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+) -> bool {
+    let uses = ""
+    match step.uses {
+        .Some(u) => uses = ascii_lower(u),
+        .None => {}
+    }
+    if uses.starts_with("docker/build-push-action@") || uses.starts_with("depot/build-push-action@") {
+        return doc_no_cache_disabled(step, workflow)
+    }
+    text_disables_docker_build_cache(get_step_command_text(step))
+}
+
+pub fn job_runs_buildx_bake(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    job_fact_has_buildx_bake(workflow, job)
+}
+
+pub fn text_disables_docker_build_cache(text: str) -> bool {
+    for args in docker_build_arguments(text) {
+        if docker_build_flag(args, "--no-cache") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn text_runs_docker_build(text: str) -> bool {
+    docker_build_arguments(text).len() > 0
+}

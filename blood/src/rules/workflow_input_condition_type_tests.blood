@@ -1,0 +1,111 @@
+namespace actions_performance_lint
+
+// Tests for workflow-input-condition-type.
+
+fn wic_call(if_text: str, input_type: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on:\n  workflow_call:\n    inputs:\n      flag:\n        type: $input_type\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - if: \"$if_text\"\n        run: echo x\n",
+    )?
+}
+
+fn wic_dispatch(if_text: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on:\n  workflow_dispatch:\n    inputs:\n      flag:\n        type: boolean\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - if: \"$if_text\"\n        run: echo x\n",
+    )?
+}
+
+test "typed workflow input mismatches are flagged" {
+    let w = wic_call("inputs.flag == 'true'", "boolean")?
+    let findings = check_workflow_input_condition_type(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "workflow-input-condition-type"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 52
+    assert findings[0].message.contains("Job \"test\"")
+    assert findings[0].message.contains("\"flag\" (boolean)")
+    assert findings[0].message.contains("compared with a string literal")
+    assert findings[0].suggestion.contains("inputs.flag")
+
+    assert check_workflow_input_condition_type(wic_call("inputs.flag != 'false'", "boolean")?).len() == 1
+}
+
+test "type-correct input comparisons stay silent" {
+    let ok = parse_workflow(
+        "ci.yml",
+        "",
+        "on:\n  workflow_call:\n    inputs:\n      flag:\n        type: boolean\n      name:\n        type: string\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - if: inputs.flag\n        run: echo a\n      - if: inputs.flag == true\n        run: echo b\n      - if: \"inputs.name == 'true'\"\n        run: echo c\n      - if: inputs.name\n        run: echo d\n",
+    )?
+    assert check_workflow_input_condition_type(ok).len() == 0
+
+    assert check_workflow_input_condition_type(wic_call("inputs.flag == '1'", "number")?).len() == 0
+    assert check_workflow_input_condition_type(wic_call("inputs.flag", "boolean")?).len() == 0
+    assert check_workflow_input_condition_type(wic_call("inputs.flag == true", "boolean")?).len() == 0
+    assert check_workflow_input_condition_type(wic_call("inputs.flag == 'true'", "string")?).len() == 0
+}
+
+test "both workflow_call and workflow_dispatch declarations are checked" {
+    let dispatch_boolean = parse_workflow(
+        "ci.yml",
+        "",
+        "on:\n  workflow_call:\n    inputs:\n      flag:\n        type: string\n  workflow_dispatch:\n    inputs:\n      flag:\n        type: boolean\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - if: \"inputs.flag == 'true'\"\n        run: echo x\n",
+    )?
+    let findings = check_workflow_input_condition_type(dispatch_boolean)
+    assert findings.len() == 1
+    assert findings[0].message.contains("workflow_dispatch")
+    assert findings[0].message.contains("(workflow_dispatch: boolean)")
+
+    let call_boolean = parse_workflow(
+        "ci.yml",
+        "",
+        "on:\n  workflow_call:\n    inputs:\n      flag:\n        type: boolean\n  workflow_dispatch:\n    inputs:\n      flag:\n        type: string\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - if: \"inputs.flag == 'true'\"\n        run: echo x\n",
+    )?
+    let call_findings = check_workflow_input_condition_type(call_boolean)
+    assert call_findings.len() == 1
+    assert call_findings[0].message.contains("workflow_call")
+}
+
+test "github.event.inputs boolean reads are flagged except quoted comparison" {
+    assert check_workflow_input_condition_type(
+        wic_dispatch("github.event.inputs.flag != 'true'")?,
+    ).len() == 0
+
+    let bare = wic_dispatch("github.event.inputs.flag")?
+    let bare_findings = check_workflow_input_condition_type(bare)
+    assert bare_findings.len() == 1
+    assert bare_findings[0].message.contains("read through github.event.inputs")
+
+    assert check_workflow_input_condition_type(
+        wic_dispatch("github.event.inputs.flag == true")?,
+    ).len() == 1
+}
+
+test "workflow input type rule consolidates per job and checks job conditions" {
+    let multiple = parse_workflow(
+        "ci.yml",
+        "",
+        "on:\n  workflow_call:\n    inputs:\n      flag:\n        type: boolean\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - if: \"inputs.flag == 'true'\"\n        run: echo a\n      - if: \"inputs.flag != 'false'\"\n        run: echo b\n",
+    )?
+    let findings = check_workflow_input_condition_type(multiple)
+    assert findings.len() == 1
+
+    let job_if = parse_workflow(
+        "ci.yml",
+        "",
+        "on:\n  workflow_call:\n    inputs:\n      flag:\n        type: boolean\njobs:\n  test:\n    if: \"inputs.flag == 'true'\"\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo x\n",
+    )?
+    let job_findings = check_workflow_input_condition_type(job_if)
+    assert job_findings.len() == 1
+    assert job_findings[0].message.contains("Job \"test\"")
+
+    let no_declarations = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - if: \"inputs.flag == 'true'\"\n        run: echo x\n",
+    )?
+    assert check_workflow_input_condition_type(no_declarations).len() == 0
+}

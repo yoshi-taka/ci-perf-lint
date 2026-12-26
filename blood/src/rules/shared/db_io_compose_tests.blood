@@ -1,0 +1,15 @@
+namespace actions_performance_lint
+
+test "db-io-compose parses compose run with no-deps" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose run --no-deps db\n",
+    )?
+    let invocations = parse_compose_invocations(w.jobs[0].steps[0])
+    assert invocations.len() == 1
+    assert invocations[0].command == "run"
+    assert invocations[0].no_deps
+    assert invocations[0].requested[0] == "db"
+    assert !compose_has_db_hint(w.jobs[0].steps[0], invocations[0])
+}

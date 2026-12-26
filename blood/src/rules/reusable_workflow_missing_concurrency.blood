@@ -1,0 +1,492 @@
+namespace actions_performance_lint
+
+// Port of src/rules/reusable-workflow-missing-concurrency.ts.
+
+pub fn reusable_workflow_missing_concurrency_meta() -> RuleMeta {
+    RuleMeta.new(
+        "reusable-workflow-missing-concurrency",
+        .Warning,
+        .Medium,
+        "docs/rules/reusable-workflow-missing-concurrency.md",
+    )
+}
+
+pub struct RwmcSubtree {
+    pub safe: bool
+    /// One unprotected heavy-work witness; safety still covers all siblings.
+    pub witness: Option<Vec<u64>>
+}
+
+fn rwmc_accepts_pr_updates(workflow: WorkflowDocument) -> bool {
+    match workflow.on() {
+        .Some(.Str(s)) => s == "pull_request",
+        .Some(.Seq(items)) => {
+            let all_strings = true
+            let has_pr = false
+            for item in items {
+                match item {
+                    .Str(s) => {
+                        if s == "pull_request" {
+                            has_pr = true
+                        }
+                    }
+                    _ => all_strings = false
+                }
+            }
+            all_strings && has_pr
+        }
+        .Some(.Map(pairs)) => {
+            let found = false
+            let pr_value: Option<YamlValue> = .None
+            for pair in pairs {
+                if pair.key == "pull_request" {
+                    found = true
+                    pr_value = .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            if !found {
+                return false
+            }
+            let .Some(pr) = pr_value else { return true }
+            match pr {
+                .Null => true,
+                .Map(pr_pairs) => {
+                    let types_found = false
+                    let types_value: Option<YamlValue> = .None
+                    for pair in pr_pairs {
+                        if pair.key == "types" {
+                            types_found = true
+                            types_value = .Some(YamlValue.dupe(pair.value))
+                        }
+                    }
+                    if !types_found {
+                        return true
+                    }
+                    let .Some(types) = types_value else { return false }
+                    match types {
+                        .Seq(items) => {
+                            let all_strings = true
+                            let has_sync = false
+                            for item in items {
+                                match item {
+                                    .Str(s) => {
+                                        if s == "synchronize" {
+                                            has_sync = true
+                                        }
+                                    }
+                                    _ => all_strings = false
+                                }
+                            }
+                            all_strings && has_sync
+                        }
+                        _ => false
+                    }
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+fn rwmc_disabled(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let scalar_false = match job.raw(workflow).get("if") {
+        .Some(.Bool(b)) => !b,
+        _ => false
+    }
+    let condition: Option<str> = match job.raw(workflow).get("if") {
+        .Some(.Str(s)) => .Some(s.clone()),
+        _ => .None
+    }
+    step_condition_is_statically_disabled(scalar_false, condition)
+}
+
+fn rwmc_has_call_inputs(workflow: WorkflowDocument) -> bool {
+    let .Some(.Map(pairs)) = workflow.on() else { return false }
+    let found = false
+    let call_value: Option<YamlValue> = .None
+    for pair in pairs {
+        if pair.key == "workflow_call" {
+            found = true
+            call_value = .Some(YamlValue.dupe(pair.value))
+        }
+    }
+    if !found {
+        return false
+    }
+    let .Some(call) = call_value else { return false }
+    match call {
+        .Null => false,
+        .Map(call_pairs) => {
+            let inputs_found = false
+            let inputs_value: Option<YamlValue> = .None
+            for pair in call_pairs {
+                if pair.key == "inputs" {
+                    inputs_found = true
+                    inputs_value = .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            if !inputs_found {
+                return false
+            }
+            let .Some(inputs) = inputs_value else { return true }
+            match inputs {
+                .Map(input_pairs) => input_pairs.len() > 0,
+                _ => true
+            }
+        }
+        _ => true
+    }
+}
+
+fn rwmc_caller_location_node(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Option<yaml.NodeId> {
+    let uses = workflow.doc.get(job.node, "uses")
+    match uses {
+        .Some(uses_id) => {
+            match job.id_node {
+                .Some(id_id) => {
+                    let uses_line = get_location(workflow, .Some(uses_id)).line
+                    let id_line = get_location(workflow, .Some(id_id)).line
+                    if uses_line >= id_line {
+                        .Some(uses_id)
+                    } else {
+                        .Some(id_id)
+                    }
+                }
+                .None => .Some(uses_id)
+            }
+        }
+        .None => match job.id_node {
+            .Some(id) => .Some(id),
+            .None => .Some(job.node)
+        }
+    }
+}
+
+fn rwmc_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+fn rwmc_contains_word_ci(text: str, word: str) -> bool {
+    let lower = ascii_lower(text)
+    let needle = ascii_lower(word)
+    let from: u64 = 0
+    while from < lower.len() {
+        let idx = find_ci(lower, needle, from) ?? lower.len()
+        if idx >= lower.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !rwmc_is_word_byte(lower.byte(idx - 1))
+        let end = idx + needle.len()
+        let after_ok = end >= lower.len() || !rwmc_is_word_byte(lower.byte(end))
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn rwmc_build_edges(graph: ReusableWorkflowGraph) -> Map<str, u64> {
+    let edges: Map<str, u64> = Map.new()
+    let i: u64 = 0
+    while i < graph.calls.len() {
+        let edge = graph.calls[i]
+        let key = "${edge.caller_document_index}:${edge.caller_job_id}"
+        let _ = edges.insert(key, i)
+        i += 1
+    }
+    edges
+}
+
+fn rwmc_unsafe_subtree() -> RwmcSubtree {
+    RwmcSubtree { safe: false, witness: .None }
+}
+
+fn rwmc_copy_witness(source: Vec<u64>, prefix: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    out.push(prefix)
+    for id in source {
+        out.push(id)
+    }
+    out
+}
+
+fn rwmc_copy_witness_opt(source: Option<Vec<u64>>) -> Option<Vec<u64>> {
+    match source {
+        .Some(ids) => {
+            let out: Vec<u64> = Vec.new()
+            for id in ids {
+                out.push(id)
+            }
+            .Some(out)
+        }
+        .None => .None
+    }
+}
+
+fn rwmc_inspect(
+    graph: ReusableWorkflowGraph,
+    context: RuleContext,
+    edges: Map<str, u64>,
+    doc_index: u64,
+    depth: u64,
+    ancestors: Vec<u64>,
+    inherited_protection: bool,
+    mut evidence: Map<str, ReusableWorkflowValidationAssessment>,
+    mut completed: Map<str, RwmcSubtree>,
+) -> RwmcSubtree {
+    if depth > graph.max_depth || ancestors.contains(doc_index) {
+        return rwmc_unsafe_subtree()
+    }
+    let workflow = graph.all_documents[doc_index]
+    if rwmc_has_call_inputs(workflow) {
+        return rwmc_unsafe_subtree()
+    }
+    let protection_bit: u64 = if inherited_protection { 1 } else { 0 }
+    let cache_key = "$doc_index:$depth:$protection_bit"
+    if completed.contains(cache_key.clone()) {
+        return completed.get(cache_key) ?? rwmc_unsafe_subtree()
+    }
+    let doc_key = "$doc_index"
+    let assessment = ReusableWorkflowValidationAssessment {
+        heavy: false,
+        safe: false,
+        reason: .None,
+    }
+    if evidence.contains(doc_key.clone()) {
+        assessment = evidence.get(doc_key.clone()) ?? ReusableWorkflowValidationAssessment {
+            heavy: false,
+            safe: false,
+            reason: .None,
+        }
+    } else {
+        assessment = assess_reusable_workflow_validation(workflow, context)
+        let _ = evidence.insert(doc_key, assessment.clone())
+    }
+    if !assessment.safe {
+        return rwmc_unsafe_subtree()
+    }
+    let protected_path = inherited_protection || workflow.concurrency_node.is_some()
+    let witness: Option<Vec<u64>> = .None
+    if assessment.heavy && !protected_path {
+        let own: Vec<u64> = Vec.new()
+        own.push(doc_index)
+        witness = .Some(own)
+    }
+    for job in workflow.jobs {
+        if !job.uses_reusable_workflow || rwmc_disabled(workflow, job) {
+            continue
+        }
+        let edge_key = "$doc_index:${job.id}"
+        if !edges.contains(edge_key.clone()) {
+            return rwmc_unsafe_subtree()
+        }
+        let edge_index = edges.get(edge_key) ?? 0
+        let edge = graph.calls[edge_index]
+        if edge.status != .Resolved {
+            return rwmc_unsafe_subtree()
+        }
+        let .Some(child_index) = edge.resolved_document_index else {
+            return rwmc_unsafe_subtree()
+        }
+        if edge.inputs.len() > 0 {
+            return rwmc_unsafe_subtree()
+        }
+        let next_ancestors = ancestors.clone()
+        next_ancestors.push(doc_index)
+        let child = rwmc_inspect(
+            graph,
+            context,
+            edges,
+            child_index,
+            depth + 1,
+            next_ancestors,
+            protected_path || job.concurrency_node.is_some(),
+            mut evidence,
+            mut completed,
+        )
+        if !child.safe {
+            return rwmc_unsafe_subtree()
+        }
+        if witness.is_none() {
+            match child.witness {
+                .Some(child_witness) => {
+                    witness = .Some(rwmc_copy_witness(child_witness, doc_index))
+                }
+                .None => {}
+            }
+        }
+    }
+    let cached = RwmcSubtree { safe: true, witness: rwmc_copy_witness_opt(witness) }
+    let _ = completed.insert(cache_key, cached)
+    RwmcSubtree { safe: true, witness }
+}
+
+fn rwmc_workflow_source(path: str, location: SourceLocation) -> DiagnosticSource {
+    DiagnosticSource {
+        kind: .Workflow,
+        workflow_path: .Some(path.clone()),
+        location: .Some(SourceLocation.dupe(location)),
+        sources: Vec.new(),
+    }
+}
+
+pub fn check_reusable_workflow_missing_concurrency(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let scripts = context.package_scripts.clone()
+    let .Some(graph) = context.reusable_workflow_graph else {
+        return Vec.new()
+    }
+    if !rwmc_accepts_pr_updates(workflow) || workflow.concurrency_node.is_some() {
+        return Vec.new()
+    }
+    let facts = get_workflow_facts_gha_pub(workflow)
+    if facts.looks_release_like {
+        return Vec.new()
+    }
+    for job in workflow.jobs {
+        if rwmc_disabled(workflow, job) {
+            continue
+        }
+        let job_facts = get_job_facts(workflow, job)
+        if job_facts.looks_release_like || job_is_known_side_effect_only(workflow.doc, job) {
+            return Vec.new()
+        }
+    }
+    if facts.is_heavy_workflow && !facts.has_concurrency {
+        return Vec.new()
+    }
+    let workflow_path = reusable_workflow_repository_path(workflow)
+    let root_index: Option<u64> = .None
+    let ri: u64 = 0
+    while ri < graph.all_documents.len() {
+        let candidate = graph.all_documents[ri]
+        if reusable_workflow_repository_path(candidate) == workflow_path && root_index.is_none() {
+            root_index = .Some(ri)
+        }
+        ri += 1
+    }
+    let .Some(root_index) = root_index else { return Vec.new() }
+    let edges = rwmc_build_edges(graph)
+    let evidence: Map<str, ReusableWorkflowValidationAssessment> = Map.new()
+    let completed: Map<str, RwmcSubtree> = Map.new()
+    let inspect_context = RuleContext.new()
+    inspect_context.package_scripts = scripts
+    let findings: Vec<Diagnostic> = Vec.new()
+    for job in workflow.jobs {
+        if !job.uses_reusable_workflow || rwmc_disabled(workflow, job)
+            || job.concurrency_node.is_some()
+        {
+            continue
+        }
+        let raw_if = job.raw(workflow).get("if")
+        match raw_if {
+            .Some(.Str(_)) => {}
+            .Some(.Bool(b)) => {
+                if !b {
+                    continue
+                }
+            }
+            .Some(_) => continue,
+            .None => {}
+        }
+        let condition = match job.raw(workflow).get("if") {
+            .Some(.Str(s)) => s.clone(),
+            _ => "".clone()
+        }
+        if rwmc_contains_word_ci(condition, "github")
+            || rwmc_contains_word_ci(condition, "inputs")
+        {
+            continue
+        }
+        let edge_key = "$root_index:${job.id}"
+        if !edges.contains(edge_key.clone()) {
+            continue
+        }
+        let edge_index = edges.get(edge_key.clone()) ?? 0
+        let edge = graph.calls[edge_index]
+        if edge.status != .Resolved {
+            continue
+        }
+        let .Some(callee_index) = edge.resolved_document_index else { continue }
+        if edge.inputs.len() > 0 || edge.matrix.present {
+            continue
+        }
+        let callee = graph.all_documents[callee_index]
+        if callee.concurrency_node.is_some() {
+            continue
+        }
+        let ancestors: Vec<u64> = Vec.new()
+        ancestors.push(root_index)
+        let subtree = rwmc_inspect(
+            graph,
+            inspect_context,
+            edges,
+            callee_index,
+            2,
+            ancestors,
+            false,
+            mut evidence,
+            mut completed,
+        )
+        if !subtree.safe {
+            continue
+        }
+        let .Some(witness) = subtree.witness else { continue }
+        if witness.len() == 0 {
+            continue
+        }
+        let leaf_index = witness[witness.len() - 1]
+        let leaf = graph.all_documents[leaf_index]
+        let caller_node = rwmc_caller_location_node(workflow, job)
+        let quoted_job = "\"${job.id}\""
+        let quoted_path = "\"${leaf.relative_path}\""
+        let message = "Job $quoted_job reaches expensive validation in $quoted_path without concurrency protection on that call path."
+        let why = "The PR caller contains little visible work, but its local reusable workflows run build/test validation. A later PR update can start another invocation while superseded validation keeps occupying runners. This reports a configured protection gap, not measured overlap or proof that all validation code is safe to interrupt."
+        let suggestion = "Review job-level concurrency on the PR caller, keyed by workflow, PR and job identity. Cancel only superseded validation after checking side effects and required checks. Do not add a canceling group inside shared reusable workflows or apply it to publication/release gates."
+        let measurement_hint = "Update a PR while validation is running and compare superseded jobs and runner minutes. Verify the newest required checks finish, unrelated PRs remain independent, and publication is unchanged."
+        let ai_handoff = "Review only job $quoted_job in ${workflow.relative_path}, which calls ${edge.callee_path}. Confirm interrupted scripts and dependencies only affect disposable validation state before adding concurrency. Preserve required checks and unique workflow/PR/job identities; leave shared callees, release callers, publication, deployment and report-storage writes unchanged. Never cancel the whole workflow indiscriminately."
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            suggestion,
+            measurement_hint,
+            ai_handoff,
+            58,
+        )
+        let diagnostic = build_diagnostic(
+            workflow,
+            reusable_workflow_missing_concurrency_meta(),
+            caller_node,
+            .Legacy(details),
+        )
+        let sources: Vec<DiagnosticSource> = Vec.new()
+        sources.push(rwmc_workflow_source(
+            workflow.relative_path.clone(),
+            diagnostic.location.clone(),
+        ))
+        for witness_index in witness {
+            let document = graph.all_documents[witness_index]
+            let node: Option<yaml.NodeId> = match document.jobs_node {
+                .Some(n) => .Some(n),
+                .None => document.name_node
+            }
+            sources.push(rwmc_workflow_source(
+                document.relative_path.clone(),
+                get_location(document, node),
+            ))
+        }
+        diagnostic.source = .Some(compose_diagnostic_sources(move sources))
+        findings.push(diagnostic)
+    }
+    findings
+}

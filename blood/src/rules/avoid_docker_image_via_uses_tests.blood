@@ -1,0 +1,35 @@
+namespace actions_performance_lint
+
+test "bare repo reference in uses is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout\n",
+    )?
+    let findings = check_avoid_docker_image_via_uses(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avoid-docker-image-via-uses"
+    assert findings[0].severity == .Warning
+    assert findings[0].location.line == 6
+    assert findings[0].message.contains("uses: actions/checkout")
+}
+
+test "qualified uses references are not flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: docker://alpine:3\n      - uses: ./.github/actions/setup\n      - uses: owner/repo/sub@v1\n      - run: echo no-uses\n",
+    )?
+    let findings = check_avoid_docker_image_via_uses(w)
+    assert findings.len() == 0
+}
+
+test "reusable workflow jobs are skipped" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  call:\n    uses: owner/repo/.github/workflows/x.yml@main\n",
+    )?
+    let findings = check_avoid_docker_image_via_uses(w)
+    assert findings.len() == 0
+}

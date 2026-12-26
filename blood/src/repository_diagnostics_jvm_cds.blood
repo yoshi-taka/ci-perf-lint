@@ -1,0 +1,484 @@
+namespace actions_performance_lint
+
+// Repository-scoped jvm-cds-opportunity-for-repeated-startup diagnostic.
+
+struct JcdCommand {
+    text: str
+    runtime: str
+    java_launch: bool
+}
+
+fn jcd_basename(word: str) -> str {
+    if word.contains("/") {
+        let slash = word.rfind("/") ?? word.len()
+        return word[slash + 1..].clone()
+    }
+    word.clone()
+}
+
+fn jcd_word_char(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn jcd_contains_word_ci(text: str, word: str) -> bool {
+    let lower = ascii_lower(text)
+    let needle = ascii_lower(word)
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find(needle.clone()) ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !jcd_word_char(lower.byte(idx - 1))
+        let after = idx + needle.len()
+        let after_ok = after >= lower.len() || !jcd_word_char(lower.byte(after))
+        if before_ok && after_ok {
+            return true
+        }
+        mut_pos = idx + 1
+    }
+    false
+}
+
+fn jcd_jvm_value_options() -> Vec<str> {
+    "-f --file -s --settings -gs --global-settings -pl --projects -P --activate-profiles -D --define --tests --args -I --init-script -g --gradle-user-home --project-dir --max-workers --console -jar -cp -classpath --class-path --module-path --module -m --add-opens --add-exports --add-reads --patch-module"
+        .split(" ")
+}
+
+fn jcd_join(words: Vec<str>, sep: str) -> str {
+    let out = "".clone()
+    let i: u64 = 0
+    while i < words.len() {
+        if i > 0 { out.push(sep.clone()) }
+        out.push(words[i].clone())
+        i += 1
+    }
+    out
+}
+
+fn jcd_jvm_commands(text: str) -> Vec<JcdCommand> {
+    let out: Vec<JcdCommand> = Vec.new()
+    let value_opts = jcd_jvm_value_options()
+    for original in tool_invocations(text) {
+        if original.len() == 0 {
+            continue
+        }
+        let tool = jcd_basename(original[0].clone())
+        if tool != "java" && tool != "mvn" && tool != "mvnw" && tool != "gradle" && tool != "gradlew" {
+            continue
+        }
+        let words: Vec<str> = Vec.new()
+        words.push(if tool == "mvnw" { "mvn".clone() } else { tool.clone() })
+        let oi: u64 = 1
+        while oi < original.len() {
+            words.push(original[oi].clone())
+            oi += 1
+        }
+        let trimmed = words.clone()
+        if tool == "java" {
+            let i: u64 = 1
+            while i < trimmed.len() {
+                let arg = trimmed[i].clone()
+                if arg == "-jar" || arg == "-m" || arg == "--module" {
+                    let end = if i + 2 <= trimmed.len() { i + 2 } else { trimmed.len() }
+                    words = trimmed.slice(0, end)
+                    break
+                }
+                if value_opts.contains(arg.clone()) {
+                    i += 2
+                    continue
+                }
+                if !arg.starts_with("-") {
+                    let end = if i + 1 <= trimmed.len() { i + 1 } else { trimmed.len() }
+                    words = trimmed.slice(0, end)
+                    break
+                }
+                i += 1
+            }
+        }
+        let options = invocation_options(words.clone(), value_opts.clone())
+        let mut_help = false
+        for option in options.clone() {
+            if option.name == "--help" || option.name == "-h" || option.name == "-help"
+                || option.name == "--version" || option.name == "-version" || option.name == "-v"
+            {
+                mut_help = true
+            }
+        }
+        if mut_help {
+            continue
+        }
+        let goals = invocation_operands(words.clone(), value_opts.clone())
+        let runtime_parts: Vec<str> = Vec.new()
+        let properties_parts: Vec<str> = Vec.new()
+        let mut_java_launch = false
+        for option in options.clone() {
+            let name = option.name.clone()
+            let lower_name = ascii_lower(name.clone())
+            if lower_name.starts_with("-xshare:")
+                || lower_name == "-xx:sharedarchivefile"
+                || lower_name == "-xx:archiveclassesatexit"
+                || lower_name == "-xx:droploadedclasslist"
+                || (name == "-D" && {
+                    let v = option.value ?? "".clone()
+                    v.starts_with("argLine=") || v.starts_with("jvmArgs=")
+                        || v.starts_with("org.gradle.jvmargs=")
+                })
+            {
+                let runtime_value = match option.value.clone() {
+                    .Some(v) => "=${v}".clone(),
+                    .None => "".clone()
+                }
+                runtime_parts.push("${name}${runtime_value}".clone())
+            }
+            if name == "-D" {
+                let v = option.value ?? "".clone()
+                if v.starts_with("forkCount=") || v.starts_with("reuseForks=")
+                    || v.starts_with("maxParallelForks=")
+                {
+                    properties_parts.push(v.clone())
+                }
+            }
+            if lower_name == "-jar" || lower_name == "-cp" || lower_name == "-classpath"
+                || lower_name == "--class-path"
+            {
+                mut_java_launch = true
+            }
+        }
+        let option_names: Vec<str> = Vec.new()
+        for option in options.clone() {
+            option_names.push(option.name.clone())
+        }
+        let goals_text = jcd_join(goals, " ".clone())
+        let options_text = jcd_join(option_names, " ".clone())
+        let properties_text = jcd_join(properties_parts, " ".clone())
+        let text_value = ascii_lower("${words[0]} ${goals_text} ${options_text} ${properties_text}".clone())
+        out.push(JcdCommand {
+            text: text_value,
+            runtime: jcd_join(runtime_parts, " ".clone()),
+            java_launch: tool == "java" && mut_java_launch,
+        })
+    }
+    out
+}
+
+fn jcd_workflow_is_release_name(name: str) -> bool {
+    let lower = ascii_lower(name)
+    for word in ["release", "publish", "deploy", "rollback", "promote", "nightly", "tag"] {
+        let mut_pos: u64 = 0
+        while mut_pos < lower.len() {
+            let rel = lower[mut_pos..].find(word.clone()) ?? lower.len()
+            if rel >= lower.len() {
+                break
+            }
+            let idx = mut_pos + rel
+            let before_ok = idx == 0 || !jcd_word_char(lower.byte(idx - 1))
+            let end = idx + word.len()
+            let after_ok = end >= lower.len() || !jcd_word_char(lower.byte(end))
+            if before_ok && after_ok {
+                return true
+            }
+            mut_pos = idx + 1
+        }
+    }
+    false
+}
+
+fn jcd_is_jvm_test(combined: str) -> bool {
+    let has_mvn = jcd_contains_word_ci(combined.clone(), "mvn".clone())
+    if has_mvn && (jcd_contains_word_ci(combined.clone(), "test".clone())
+        || jcd_contains_word_ci(combined.clone(), "verify".clone())
+        || jcd_contains_word_ci(combined.clone(), "surefire".clone())
+        || jcd_contains_word_ci(combined.clone(), "failsafe".clone())
+        || jcd_contains_word_ci(combined.clone(), "integration-test".clone()))
+    {
+        return true
+    }
+    if (jcd_contains_word_ci(combined.clone(), "gradle".clone())
+        || jcd_contains_word_ci(combined.clone(), "gradlew".clone()))
+        && jcd_contains_word_ci(combined.clone(), "test".clone())
+    {
+        return true
+    }
+    // final pattern \b(?:mvn|gradlew?)\s+test\b
+    if jcd_contains_word_ci(combined.clone(), "gradle".clone())
+        && jcd_contains_word_ci(combined.clone(), "test".clone())
+    {
+        return true
+    }
+    false
+}
+
+fn jcd_substring_before(lower: str, first: str, second: str) -> bool {
+    let a = lower.find(first.clone()) ?? lower.len()
+    if a >= lower.len() {
+        return false
+    }
+    let b = lower[a + first.len()..].find(second.clone()) ?? lower.len()
+    b < lower.len() - (a + first.len())
+}
+
+fn jcd_has_native_image(run: str, raw: str) -> bool {
+    let lower = run.clone()
+    if lower.contains("native-image") || lower.contains("--native-image") {
+        return true
+    }
+    if jcd_substring_before(lower.clone(), "graalvm".clone(), "native".clone())
+        || jcd_substring_before(lower, "quarkus".clone(), "native".clone())
+    {
+        return true
+    }
+    for words in tool_invocations(raw) {
+        if words.len() > 0 && jcd_basename(words[0].clone()) == "native-image" {
+            return true
+        }
+    }
+    false
+}
+
+fn jcd_env_string(env: Map<str, YamlValue>, key: str) -> str {
+    if !env.contains(key.clone()) {
+        return "".clone()
+    }
+    match env.get(key.clone()) ?? .Null {
+        .Str(s) => s.clone(),
+        _ => "".clone()
+    }
+}
+
+
+fn jcd_run_value_column(src: str, start_line: u64) -> (u64, u64) {
+    let lines: Vec<str> = Vec.new()
+    for line in src.split("\n") {
+        lines.push(line.clone())
+    }
+    let line_no = if start_line > 0 { start_line } else { 1 }
+    let limit = if line_no + 8 < lines.len() { line_no + 8 } else { lines.len() }
+    let li = if line_no >= 1 { line_no - 1 } else { 0 }
+    while li < limit {
+        let line = lines[li].clone()
+        let idx = line.find("run:") ?? line.len()
+        if idx < line.len() {
+            let mut_i = idx + 4
+            while mut_i < line.len() && (line.byte(mut_i) == 32 || line.byte(mut_i) == 9) {
+                mut_i += 1
+            }
+            return (li + 1, mut_i + 1)
+        }
+        li += 1
+    }
+    (if line_no > 0 { line_no } else { 1 }, 1)
+}
+
+fn jcd_resolved_location(workflow: WorkflowDocument, step: WorkflowStep) -> SourceLocation {
+    let loc = get_location(workflow.clone(), step.run_node)
+    if loc.line > 1 {
+        if loc.column > 1 {
+            let prev = bk_source_char_before(workflow.doc, loc.line, loc.column)
+            if prev == 34 || prev == 39 {
+                loc.column -= 1
+            }
+        }
+        return loc
+    }
+    let step_loc = get_location(workflow.clone(), .Some(step.node))
+    let (line, col) = jcd_run_value_column(workflow.doc.src, step_loc.line)
+    SourceLocation.new(workflow.relative_path.clone(), line, col)
+}
+
+fn jcd_meta() -> RuleMeta {
+    RuleMeta.new(
+        "jvm-cds-opportunity-for-repeated-startup",
+        .Warning,
+        .Medium,
+        "docs/rules/jvm-cds-opportunity-for-repeated-startup.md",
+    )
+}
+
+pub fn collect_jvm_cds_opportunity_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let relevant_w: Vec<u64> = Vec.new()
+    let relevant_j: Vec<u64> = Vec.new()
+    let relevant_s: Vec<u64> = Vec.new()
+    let mut_has_cds = false
+    let mut_has_native = false
+    let mut_jvm_steps: u64 = 0
+    let mut_jvm_test_steps: u64 = 0
+    let mut_native_steps: u64 = 0
+    let mut_total_boosters: u64 = 0
+    let booster_labels: Vec<str> = Vec.new()
+    let mut_has_matrix = false
+    let mut_has_spring_boot = false
+    let mut_all_java_launch = true
+    let wi: u64 = 0
+    while wi < workflows.len() {
+        let workflow = workflows[wi].clone()
+        let workflow_name = workflow.name ?? "".clone()
+        if jcd_workflow_is_release_name(workflow_name) {
+            wi += 1
+            continue
+        }
+        let ji: u64 = 0
+        while ji < workflow.jobs.len() {
+            let job = workflow.jobs[ji].clone()
+            let si: u64 = 0
+            while si < job.steps.len() {
+                let step = job.steps[si].clone()
+                let commands = jcd_jvm_commands(step.run ?? "")
+                if commands.len() > 0 {
+                    relevant_w.push(wi)
+                    relevant_j.push(ji)
+                    relevant_s.push(si)
+                    let run_parts: Vec<str> = Vec.new()
+                    let runtime_parts: Vec<str> = Vec.new()
+                    let mut_no_java_launch = true
+                    for command in commands.clone() {
+                        run_parts.push(command.text.clone())
+                        runtime_parts.push(command.runtime.clone())
+                        if command.java_launch {
+                            mut_no_java_launch = false
+                        }
+                    }
+                    if mut_no_java_launch {
+                        mut_all_java_launch = false
+                    }
+                    let run = jcd_join(run_parts, "\n".clone())
+                    let step_name = ascii_lower(step.name ?? "")
+                    let job_id = ascii_lower(job.id.clone())
+                    let combined = "${step_name} ${run} ${job_id}".clone()
+                    let env = effective_step_environment(
+                        workflow.clone(),
+                        job.clone(),
+                        step.clone(),
+                    )
+                    let java_tool_options = jcd_env_string(env.clone(), "JAVA_TOOL_OPTIONS".clone())
+                    let jdk_java_options = jcd_env_string(env.clone(), "JDK_JAVA_OPTIONS".clone())
+                    let gradle_opts = jcd_env_string(env.clone(), "GRADLE_OPTS".clone())
+                    let maven_opts = jcd_env_string(env, "MAVEN_OPTS".clone())
+                    let runtime_flags = "${java_tool_options} ${jdk_java_options} ${gradle_opts} ${maven_opts}".clone()
+                    let runtime_cmd_text = jcd_join(runtime_parts.clone(), " ".clone())
+                    let runtime_all = ascii_lower("${runtime_cmd_text} ${runtime_flags}".clone())
+                    if runtime_all.contains("-xshare:")
+                        || runtime_all.contains("-xx:sharedarchivefile")
+                        || runtime_all.contains("-xx:archiveclassesatexit")
+                        || runtime_all.contains("-xx:droploadedclasslist")
+                        || runtime_all.contains("appcds")
+                    {
+                        mut_has_cds = true
+                    }
+                    if jcd_has_native_image(run.clone(), step.run ?? "") {
+                        mut_has_native = true
+                        mut_native_steps += 1
+                    }
+                    mut_jvm_steps += 1
+                    if job_has_matrix(workflow.clone(), job.clone()) {
+                        mut_has_matrix = true
+                    }
+                    if jcd_is_jvm_test(combined.clone()) {
+                        mut_jvm_test_steps += 1
+                    }
+                    if ascii_lower(run.clone()).contains("spring-boot")
+                        || step_name.contains("spring-boot")
+                    {
+                        mut_has_spring_boot = true
+                    }
+                    // Boosters.
+                    let lower_combined = ascii_lower(combined)
+                    if lower_combined.contains("forkcount") {
+                        mut_total_boosters += 3
+                        booster_labels.push("surefire-fork-count".clone())
+                    }
+                    if lower_combined.contains("reuseforks")
+                        && lower_combined.contains("false")
+                    {
+                        mut_total_boosters += 3
+                        booster_labels.push("surefire-reuse-forks".clone())
+                    }
+                    if lower_combined.contains("maxparallelforks") {
+                        mut_total_boosters += 3
+                        booster_labels.push("gradle-parallel-forks".clone())
+                    }
+                    if jcd_contains_word_ci(lower_combined.clone(), "integration".clone())
+                        || jcd_contains_word_ci(lower_combined.clone(), "e2e".clone())
+                        || jcd_contains_word_ci(lower_combined.clone(), "smoke".clone())
+                        || lower_combined.contains("end-to-end")
+                    {
+                        mut_total_boosters += 2
+                        booster_labels.push("integration-tests".clone())
+                    }
+                    if jcd_contains_word_ci(lower_combined.clone(), "surefire".clone())
+                        || jcd_contains_word_ci(lower_combined, "failsafe".clone())
+                    {
+                        mut_total_boosters += 2
+                        booster_labels.push("surefire-failsafe".clone())
+                    }
+                }
+                si += 1
+            }
+            ji += 1
+        }
+        wi += 1
+    }
+    if mut_has_cds {
+        return findings
+    }
+    if mut_jvm_steps == 0 {
+        return findings
+    }
+    if mut_jvm_steps < 2 || (mut_jvm_test_steps < 2 && !mut_all_java_launch) {
+        return findings
+    }
+    if mut_has_native && mut_native_steps >= mut_jvm_steps {
+        return findings
+    }
+    let mut_score: u64 = 35
+    let step_bonus = mut_jvm_steps * 2
+    mut_score += if step_bonus > 15 { 15 } else { step_bonus }
+    if mut_jvm_test_steps >= 2 { mut_score += 5 }
+    if booster_labels.contains("integration-tests".clone()) { mut_score += 5 }
+    if mut_has_matrix { mut_score += 10 }
+    if mut_has_spring_boot { mut_score += 5 }
+    mut_score += if mut_total_boosters > 10 { 10 } else { mut_total_boosters }
+    let unique_labels: Vec<str> = Vec.new()
+    for label in booster_labels.clone() {
+        if !unique_labels.contains(label.clone()) {
+            unique_labels.push(label.clone())
+        }
+    }
+    if unique_labels.len() >= 2 { mut_score += 5 }
+    let score = if mut_score < 30 { 30 } else if mut_score > 85 { 85 } else { mut_score }
+    if relevant_w.len() == 0 {
+        return findings
+    }
+    let first_w = workflows[relevant_w[0]].clone()
+    let first_job = first_w.jobs[relevant_j[0]].clone()
+    let first_step = first_job.steps[relevant_s[0]].clone()
+    let location = jcd_resolved_location(first_w.clone(), first_step)
+    let meta = jcd_meta()
+    let message = "JVM tests appear to repeatedly start short-lived JVMs, but no CDS/AppCDS configuration was detected.".clone()
+    let why = "Class Data Sharing (CDS/AppCDS) can reduce startup and class-loading overhead by reusing shared class metadata across JVM launches. This introduces archive generation/setup cost, so benefits depend on how often similar JVM startup patterns repeat in CI.".clone()
+    let suggestion = "Evaluate CDS/AppCDS for repeated JVM startup workloads in CI or tests. Prefer measuring total workflow duration rather than isolated JVM startup latency.".clone()
+    let measurement = "Compare total workflow duration, archive generation/setup cost, JVM startup count, and average startup latency before and after CDS/AppCDS adoption.".clone()
+    let ai = "Review JVM CI/test workflows for repeated short-lived JVM startup patterns. If startup overhead appears significant, prototype CDS/AppCDS in test workflows and measure total CI duration impact. Avoid changing production JVM policy unless the organization intentionally allows environment-specific tuning.".clone()
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        location.path.clone(),
+        message,
+        why,
+        suggestion,
+        measurement,
+        ai,
+        score,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = location.line
+    diagnostic.location.column = location.column
+    findings.push(diagnostic)
+    findings
+}

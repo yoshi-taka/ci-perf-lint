@@ -1,0 +1,77 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-test-reporter-2-3-for-xml.ts.
+
+pub fn prefer_test_reporter_2_3_for_xml_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-test-reporter-2-3-for-xml",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-test-reporter-2-3-for-xml.md",
+    )
+}
+
+fn xml_reporter_names() -> Vec<str> {
+    "dotnet-nunit dotnet-trx java-junit jest-junit python-xunit swift-xunit".split(" ")
+}
+
+fn reporter_of(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
+    match step.with_node {
+        .Some(id) => match workflow.doc.value(id).get("reporter") ?? .Null {
+            .Str(s) => .Some(s.clone()),
+            _ => .None
+        },
+        .None => .None
+    }
+}
+
+fn is_xml_offender(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    if !cache_action_version_is_below(step, "dorny/test-reporter", (2, 3, 0))
+        || step_is_statically_disabled(workflow.doc, step)
+    {
+        return false
+    }
+    match reporter_of(workflow, step) {
+        .Some(reporter) => in_strs(xml_reporter_names(), reporter.trim()),
+        .None => false
+    }
+}
+
+pub fn check_prefer_test_reporter_2_3_for_xml(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let offenders = Vec.new()
+        let anchor: Option<yaml.NodeId> = .None
+        for step in job.steps {
+            if is_xml_offender(workflow, step) {
+                let reporter = reporter_of(workflow, step) ?? ""
+                offenders.push("${step.uses ?? ""} ($reporter)".clone())
+                if anchor.is_none() {
+                    anchor = .Some(step.uses_node ?? step.node)
+                }
+            }
+        }
+        if offenders.len() == 0 {
+            continue
+        }
+        let offenders_text = join_strs(offenders, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" parses XML using test-reporter before v2.3.0: $offenders_text.",
+            "test-reporter v2.3.0 updates sax.js to fix expensive parsing of huge XML CDATA sections. The upstream example used about 5 GiB of memory and several seconds to parse a 50 MB log before the fix. XML reporter selection is visible, but report size is not; small reports may see little benefit. This does not speed up test execution.",
+            "Upgrade dorny/test-reporter to v2.3.0 or a later compatible release while preserving reporter format, paths, artifact selection, permissions and failure policy. Check compatibility when crossing Action major versions.",
+            "Compare reporting-step duration and peak memory with the same XML files, especially reports containing large embedded logs. Confirm check results, annotations and failure behavior remain equivalent.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and upgrade old XML test-reporter pins to v2.3.0 or later. Preserve report inputs, permissions and failure behavior, and measure parsing time and memory using representative XML logs.",
+            45,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_test_reporter_2_3_for_xml_meta(),
+            anchor,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

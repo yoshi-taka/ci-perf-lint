@@ -1,0 +1,68 @@
+namespace actions_performance_lint
+
+// Tests for docker-gha-cache.
+
+fn ghc_value(text: str) -> Option<YamlValue> {
+    .Some(.Str(text.clone()))
+}
+
+test "gha cache entries parse literal type=gha lines and scope keys" {
+    let plain = gha_cache_entries(ghc_value("type=gha,mode=max"))
+    assert plain.len() == 1
+    assert plain[0].scope == "buildkit"
+    assert !plain[0].has_backend_identity
+
+    let explicit_scope = gha_cache_entries(ghc_value("type=gha,scope=images,mode=max"))
+    assert explicit_scope.len() == 1
+    assert explicit_scope[0].scope == "images"
+    assert explicit_scope[0].key != plain[0].key
+
+    let default_scope = gha_cache_entries(ghc_value("type=gha,scope=buildkit"))
+    assert default_scope[0].key == plain[0].key
+
+    let multiline = gha_cache_entries(ghc_value(
+        "\ntype=registry,ref=example/cache\ntype=gha,scope=images\n",
+    ))
+    assert multiline.len() == 1
+    assert multiline[0].scope == "images"
+
+    let repo_a = gha_cache_entries(ghc_value("type=gha,repository=org/a"))
+    let repo_b = gha_cache_entries(ghc_value("type=gha,repository=org/b"))
+    assert repo_a[0].has_backend_identity
+    assert repo_a[0].key != repo_b[0].key
+
+    let url_a = gha_cache_entries(ghc_value("type=gha,url=https://cache-a"))
+    let url_b = gha_cache_entries(ghc_value("type=gha,url=https://cache-b"))
+    assert url_a[0].key != url_b[0].key
+
+    let version_1 = gha_cache_entries(ghc_value("type=gha,version=1"))
+    let version_2 = gha_cache_entries(ghc_value("type=gha,version=2"))
+    assert version_1[0].key != version_2[0].key
+}
+
+test "gha cache entries reject dynamic, non-gha and malformed values" {
+    assert gha_cache_entries(ghc_value("type=registry,ref=org/cache")).len() == 0
+    assert gha_cache_entries(ghc_value("type=gha,scope=$${{ matrix.image }}")).len() == 0
+    assert gha_cache_entries(ghc_value("type=gha,scope=buildkit,scope=other")).len() == 0
+    assert gha_cache_entries(ghc_value("type=gha,broken")).len() == 0
+    assert gha_cache_entries(ghc_value("type=gha,scope=")).len() == 0
+    assert gha_cache_entries(ghc_value("")).len() == 0
+    assert gha_cache_entries(.None).len() == 0
+    assert !docker_cache_is_literal(ghc_value("bad{name"))
+    assert docker_cache_is_literal(ghc_value("api/Dockerfile"))
+}
+
+test "unmatched cache export decision" {
+    assert should_flag_unmatched_cache_export(CacheExportImportInput {
+        exported: true,
+        imported: false,
+    })
+    assert !should_flag_unmatched_cache_export(CacheExportImportInput {
+        exported: true,
+        imported: true,
+    })
+    assert !should_flag_unmatched_cache_export(CacheExportImportInput {
+        exported: false,
+        imported: false,
+    })
+}

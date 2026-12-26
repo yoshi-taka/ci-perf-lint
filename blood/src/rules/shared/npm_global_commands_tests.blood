@@ -1,0 +1,45 @@
+namespace actions_performance_lint
+
+// Tests for the npm-global-commands helper.
+
+test "npm global upgrade recognizes global npm install, update and upgrade" {
+    assert ngc_is_npm_global_upgrade("npm install -g npm".split(" "))
+    assert ngc_is_npm_global_upgrade("npm i --global npm@latest".split(" "))
+    assert ngc_is_npm_global_upgrade("npm update -g npm".split(" "))
+    assert ngc_is_npm_global_upgrade("npm upgrade --global=true npm@11.0.0".split(" "))
+    assert ngc_is_npm_global_upgrade("npm install -g --registry https://registry.npmjs.org npm".split(" "))
+}
+
+test "npm global upgrade rejects non-global, non-npm and help invocations" {
+    assert !ngc_is_npm_global_upgrade("npm install -g".split(" "))
+    assert !ngc_is_npm_global_upgrade("npm install npm".split(" "))
+    assert !ngc_is_npm_global_upgrade("npm install -g yarn".split(" "))
+    assert !ngc_is_npm_global_upgrade("npm ci".split(" "))
+    assert !ngc_is_npm_global_upgrade("npm install -g npm --dry-run".split(" "))
+    assert !ngc_is_npm_global_upgrade("npm install --global npm --help".split(" "))
+    assert !ngc_is_npm_global_upgrade("npm install -g --no-global npm".split(" "))
+    assert !ngc_is_npm_global_upgrade("npm install -g -- --global npm".split(" "))
+    assert !ngc_is_npm_global_upgrade("echo npm install -g npm".split(" "))
+}
+
+test "alternative package installs cover yarn pnpm bun only" {
+    assert ngc_is_alternative_package_install("yarn".split(" "))
+    assert ngc_is_alternative_package_install("yarn install".split(" "))
+    assert ngc_is_alternative_package_install("yarn --immutable".split(" "))
+    assert !ngc_is_alternative_package_install("yarn --help".split(" "))
+    assert !ngc_is_alternative_package_install("yarn add lodash".split(" "))
+    assert ngc_is_alternative_package_install("pnpm install".split(" "))
+    assert !ngc_is_alternative_package_install("pnpm".split(" "))
+    assert ngc_is_alternative_package_install("bun install".split(" "))
+    assert !ngc_is_alternative_package_install("bun add lodash".split(" "))
+    assert !ngc_is_alternative_package_install("npm install".split(" "))
+}
+
+test "project npm install excludes any global flag" {
+    assert ngc_is_project_npm_install("npm ci".split(" "))
+    assert ngc_is_project_npm_install("npm install".split(" "))
+    assert !ngc_is_project_npm_install("npm install -g".split(" "))
+    assert !ngc_is_project_npm_install("npm ci --global=false".split(" "))
+    assert !ngc_is_project_npm_install("npm install --global".split(" "))
+    assert !ngc_is_project_npm_install("npm run install".split(" "))
+}

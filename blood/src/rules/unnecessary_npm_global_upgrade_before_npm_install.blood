@@ -1,0 +1,90 @@
+namespace actions_performance_lint
+
+// Port of src/rules/unnecessary-npm-global-upgrade-before-npm-install.ts
+// (GitHub Actions document path).
+
+pub fn unnecessary_npm_global_upgrade_before_npm_install_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "unnecessary-npm-global-upgrade-before-npm-install",
+        .Warning,
+        .High,
+        "docs/rules/unnecessary-npm-global-upgrade-before-npm-install.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+pub fn check_unnecessary_npm_global_upgrade_before_npm_install(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let steps = extract_semantic_steps(workflow)
+
+    let commands: Vec<Vec<str>> = Vec.new()
+    for step in steps {
+        let invocations = shell_invocations(step.text, false)
+        for inv in invocations {
+            commands.push(inv.slice(0, inv.len()))
+        }
+    }
+
+    for inv in commands {
+        let tool = if inv.len() > 0 { inv[0] } else { "" }
+        let action = if inv.len() > 1 { inv[1] } else { "" }
+        if tool == "npm" && action == "publish" {
+            return findings
+        }
+    }
+
+    for inv in commands {
+        if ngc_is_alternative_package_install(inv) {
+            return findings
+        }
+    }
+
+    let has_global_update = false
+    for inv in commands {
+        if ngc_is_npm_global_upgrade(inv) {
+            has_global_update = true
+        }
+    }
+    let has_project_install = false
+    for inv in commands {
+        if ngc_is_project_npm_install(inv) {
+            has_project_install = true
+        }
+    }
+    if !has_global_update || !has_project_install {
+        return findings
+    }
+
+    for step in steps {
+        let matches = false
+        let invocations = shell_invocations(step.text, false)
+        for inv in invocations {
+            if ngc_is_npm_global_upgrade(inv) {
+                matches = true
+            }
+        }
+        if !matches {
+            continue
+        }
+
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Step \"${step.step_name}\" upgrades npm globally before a project npm install step.",
+            "Upgrading npm globally immediately before running npm ci or npm install is redundant. The npm version bundled with the runner's Node.js is sufficient for dependency installation. The global upgrade adds unnecessary wall-clock time without improving reproducibility or correctness.",
+            "Remove the npm global upgrade step. npm ci or npm install will use the npm version bundled with the runner's Node.js.",
+            "Compare the step wall-clock time before and after removing the npm global upgrade step.",
+            "Review ${workflow.relative_path} step \"${step.step_name}\" and remove the npm global upgrade step since the workflow already runs npm ci or npm install afterward.",
+            60,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            unnecessary_npm_global_upgrade_before_npm_install_meta(),
+            step.node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

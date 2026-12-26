@@ -1,0 +1,11 @@
+namespace actions_performance_lint
+
+// Port of src/rules/validate-implied-checks.ts: a thin wrapper over the
+// implication validator used by the rule registry.
+
+pub fn validate_implied_checks(
+    rules: Vec<RuleMeta>,
+    extra_known_ids: Vec<str>,
+) -> ImplicationValidationEx {
+    validate_implications(rules, extra_known_ids)
+}

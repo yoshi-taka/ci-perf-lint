@@ -1,0 +1,38 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of namespace-cache-before-toolchain in the TS suite.
+
+fn nct_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n$steps",
+    )?
+}
+
+test "namespace-cache-before-toolchain flags a cache before its toolchain" {
+    let w = nct_wf(
+        "      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: pnpm\n      - uses: pnpm/action-setup@v4\n",
+    )?
+    let findings = check_namespace_cache_before_toolchain(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "namespace-cache-before-toolchain"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 62
+    assert findings[0].message.contains("pnpm")
+}
+
+test "namespace-cache-before-toolchain accepts a toolchain before the cache" {
+    let w = nct_wf(
+        "      - uses: pnpm/action-setup@v4\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: pnpm\n",
+    )?
+    assert check_namespace_cache_before_toolchain(w).len() == 0
+}
+
+test "namespace-cache-before-toolchain ignores presets without toolchains" {
+    let w = nct_wf(
+        "      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: nix\n      - uses: pnpm/action-setup@v4\n",
+    )?
+    assert check_namespace_cache_before_toolchain(w).len() == 0
+}

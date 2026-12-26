@@ -1,0 +1,43 @@
+namespace actions_performance_lint
+
+// Mirrors the lightweight-node-tooling fixture case in
+// test/analyze-repository-tooling-migrations.test.ts.
+
+fn psb_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+test "prefer-setup-bun flags lightweight node tooling but skips pnpm, bun, test and release" {
+    let w = psb_workflow(
+        "on: pull_request\njobs:\n  lint_docs:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - uses: actions/setup-node@v6\n      - run: npm ci\n      - run: prettier --check .\n      - run: markdownlint \"**/*.md\"\n  lint_pnpm:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: pnpm/action-setup@v4\n      - uses: actions/setup-node@v6\n      - run: pnpm install --frozen-lockfile\n      - run: pnpm exec oxlint .\n  lint_bun:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: oven-sh/setup-bun@v2\n      - run: bunx oxlint .\n  test_app:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v6\n      - run: npm ci\n      - run: npm test\n  release_cli:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v6\n      - run: npm ci\n      - run: npx semantic-release\n",
+    )?
+    let findings = check_prefer_setup_bun_for_lightweight_node_tooling(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-setup-bun-for-lightweight-node-tooling"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 52
+    assert findings[0].message.contains("Job \"lint_docs\"")
+    assert findings[0].message.contains("npm-based")
+}
+
+test "prefer-setup-bun skips Nx-orchestrated tooling jobs" {
+    let w = psb_workflow(
+        "on: pull_request\njobs:\n  peer_api:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - uses: actions/setup-node@v6\n      - run: npm ci --ignore-scripts\n      - run: npx nx run-many -t peer-api-check\n",
+    )?
+    assert check_prefer_setup_bun_for_lightweight_node_tooling(w).len() == 0
+}
+
+test "prefer-setup-bun requires a package manager or node tool runner" {
+    let runner = psb_workflow(
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v6\n      - run: npx oxlint .\n",
+    )?
+    let findings = check_prefer_setup_bun_for_lightweight_node_tooling(runner)
+    assert findings.len() == 1
+    assert findings[0].message.contains("node-based")
+
+    let plain = psb_workflow(
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v6\n      - run: prettier --check .\n",
+    )?
+    assert check_prefer_setup_bun_for_lightweight_node_tooling(plain).len() == 0
+}

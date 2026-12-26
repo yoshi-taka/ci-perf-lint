@@ -1,0 +1,145 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-dorny-paths-filter-for-scoped-jobs.ts.
+
+pub fn prefer_dorny_paths_filter_for_scoped_jobs_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-dorny-paths-filter-for-scoped-jobs",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-dorny-paths-filter-for-scoped-jobs.md",
+    )
+}
+
+fn pdorny_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+/// `\b(?:needs|steps)\.[^.]+\.outputs\.` case-insensitive.
+fn pdorny_has_output_gate(text: str) -> bool {
+    let lower = ascii_lower(text)
+    let i: u64 = 0
+    while i < lower.len() {
+        let word_len: u64 = if lower[i..].starts_with("needs") {
+            5
+        } else if lower[i..].starts_with("steps") {
+            5
+        } else {
+            0
+        }
+        if word_len > 0 && (i == 0 || !pdorny_is_word_byte(lower.byte(i - 1))) {
+            let dot = i + word_len
+            if dot < lower.len() && lower.byte(dot) == 46 {
+                let name_start = dot + 1
+                let mut_k = name_start
+                while mut_k < lower.len() && lower.byte(mut_k) != 46 && lower.byte(mut_k) != 10 {
+                    mut_k += 1
+                }
+                if mut_k > name_start && lower[mut_k..].starts_with(".outputs.") {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn pdorny_job_uses_change_output_gate(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match workflow.doc.get(job.node, "if") {
+        .Some(if_id) => {
+            match workflow.doc.scalar_text(if_id) {
+                .Some(value) => pdorny_has_output_gate(value),
+                .None => false
+            }
+        }
+        .None => false
+    }
+}
+
+struct PdornyScopedJob {
+    job_index: u64
+    scope: str
+}
+
+pub fn check_prefer_dorny_paths_filter_for_scoped_jobs(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let ts = get_trigger_semantics(workflow)
+    if (!ts.has_pull_request && !ts.has_branch_push) || ts.has_tag_only_push {
+        return findings
+    }
+
+    let heavy_jobs: Vec<u64> = Vec.new()
+    let ji: u64 = 0
+    while ji < workflow.jobs.len() {
+        let job = workflow.jobs[ji]
+        if job_fact_is_heavy_job(workflow, job)
+            && !pdorny_job_uses_change_output_gate(workflow, job)
+        {
+            heavy_jobs.push(ji)
+        }
+        ji += 1
+    }
+    if heavy_jobs.len() < 2 {
+        return findings
+    }
+
+    let scoped: Vec<PdornyScopedJob> = Vec.new()
+    for job_index in heavy_jobs {
+        let job = workflow.jobs[job_index]
+        match job_component_scope(workflow, job) {
+            .Some(scope) => {
+                scoped.push(PdornyScopedJob {
+                    job_index,
+                    scope,
+                })
+            }
+            .None => {}
+        }
+    }
+    let unique_scopes: Vec<str> = Vec.new()
+    for entry in scoped {
+        if !unique_scopes.contains(entry.scope) {
+            unique_scopes.push(entry.scope.clone())
+        }
+    }
+    if unique_scopes.len() < 2 {
+        return findings
+    }
+
+    let representatives: Vec<str> = Vec.new()
+    let limit = if scoped.len() < 3 { scoped.len() } else { 3 }
+    let i: u64 = 0
+    while i < limit {
+        let entry = scoped[i]
+        let job = workflow.jobs[entry.job_index]
+        let job_quoted = "\"${job.id}\""
+        representatives.push("$job_quoted (${entry.scope})")
+        i += 1
+    }
+    let representative_jobs = join_strs(representatives, ", ")
+    let node: Option<yaml.NodeId> = match workflow.jobs_node {
+        .Some(n) => .Some(n),
+        .None => workflow.on_node
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Workflow has heavy jobs in distinct component directories ($representative_jobs) without visible output-based change gates.",
+        "Separate execution directories suggest candidates for per-component change detection, not proof of independent dependencies. Trigger-level paths filters cannot select individual jobs after the workflow starts.",
+        "Consider a lightweight changes job using dorny/paths-filter@v3 or equivalent. Include shared source, lockfiles, tooling and workflow inputs in each component filter; preserve required-check completion before guarding jobs with needs.<changes-job>.outputs.*.",
+        "Open PRs that touch only one component and compare skipped job count and total billed runner minutes before and after the change gate.",
+        "Review ${workflow.relative_path} component directories and their shared dependencies before considering dorny/paths-filter@v3 or equivalent. Do not infer safe skips from job names or directories alone; preserve required-check semantics.",
+        66,
+    )
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_dorny_paths_filter_for_scoped_jobs_meta(),
+        node,
+        .Legacy(details),
+    ))
+    findings
+}

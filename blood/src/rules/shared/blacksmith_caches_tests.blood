@@ -1,0 +1,30 @@
+namespace actions_performance_lint
+
+test "sticky disk cache step detection" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    steps:\n      - uses: useblacksmith/stickydisk@v1\n        with:\n          key: k\n          path: /mnt/cache\n      - uses: useblacksmith/stickydisk@v1\n        with:\n          key: k\n          path: /mnt/cache\n        if: always()\n      - uses: useblacksmith/stickydisk@v1\n        with:\n          key: \"  \"\n          path: /mnt/cache\n",
+    )?
+    let d = w.doc
+    let job = w.jobs[0]
+    assert is_blacksmith_sticky_disk_cache_step(d, job, job.steps[0])
+    assert !is_blacksmith_sticky_disk_cache_step(d, job, job.steps[1])
+    assert !is_blacksmith_sticky_disk_cache_step(d, job, job.steps[2])
+
+    let w2 = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: useblacksmith/stickydisk@v1\n        with:\n          key: k\n          path: /mnt/cache\n",
+    )?
+    assert !is_blacksmith_sticky_disk_cache_step(w2.doc, w2.jobs[0], w2.jobs[0].steps[0])
+}
+
+test "sticky disk container needs privileged env" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    container:\n      image: node:22\n      options: --privileged\n    steps:\n      - uses: useblacksmith/stickydisk@v1\n        with:\n          key: k\n          path: /mnt/cache\n",
+    )?
+    assert !is_blacksmith_sticky_disk_cache_step(w.doc, w.jobs[0], w.jobs[0].steps[0])
+}

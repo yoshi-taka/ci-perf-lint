@@ -1,0 +1,67 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-elixir-parallel-deps-compile in the TS suite.
+
+fn pepdc_workflow(elixir_version: str, run: str, env_block: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n$env_block    steps:\n      - uses: erlef/setup-beam@v1\n        with:\n          elixir-version: $elixir_version\n      - run: $run\n",
+    )?
+}
+
+test "elixir-parallel flags compile without partition count on 1.19+" {
+    let w = pepdc_workflow("1.19.4", "mix deps.compile", "")?
+    let findings = check_prefer_elixir_parallel_deps_compile(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-elixir-parallel-deps-compile"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 50
+    assert findings[0].message.contains("MIX_OS_DEPS_COMPILE_PARTITION_COUNT")
+}
+
+test "elixir-parallel accepts workflow env partition count" {
+    let w = pepdc_workflow(
+        "1.19.0",
+        "mix test",
+        "    env:\n      MIX_OS_DEPS_COMPILE_PARTITION_COUNT: 4\n",
+    )?
+    assert check_prefer_elixir_parallel_deps_compile(w).len() == 0
+}
+
+test "elixir-parallel accepts exported and prefixed compile env" {
+    let exported = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: erlef/setup-beam@v1\n        with:\n          elixir-version: 1.19.4\n      - run: |\n          export MIX_OS_DEPS_COMPILE_PARTITION_COUNT=4\n          mix deps.compile\n",
+    )?
+    assert check_prefer_elixir_parallel_deps_compile(exported).len() == 0
+
+    let prefixed = pepdc_workflow(
+        "1.19.4",
+        "MIX_OS_DEPS_COMPILE_PARTITION_COUNT=4 mix deps.compile",
+        "",
+    )?
+    assert check_prefer_elixir_parallel_deps_compile(prefixed).len() == 0
+}
+
+test "elixir-parallel ignores older Elixir and non-compile Mix commands" {
+    let older = pepdc_workflow("1.18.4", "mix deps.compile", "")?
+    assert check_prefer_elixir_parallel_deps_compile(older).len() == 0
+
+    let fetch = pepdc_workflow("1.19.4", "mix deps.get", "")?
+    assert check_prefer_elixir_parallel_deps_compile(fetch).len() == 0
+
+    let format = pepdc_workflow("1.19.4", "mix format", "")?
+    assert check_prefer_elixir_parallel_deps_compile(format).len() == 0
+}
+
+test "elixir-parallel reads container image version" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    container: elixir:1.19.4\n    steps:\n      - run: mix deps.compile\n",
+    )?
+    assert check_prefer_elixir_parallel_deps_compile(w).len() == 1
+}

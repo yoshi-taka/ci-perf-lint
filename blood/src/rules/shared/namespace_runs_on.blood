@@ -1,0 +1,41 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/namespace-runs-on.ts. The TS helpers read the job
+// alone; the port passes the YamlDoc because getRunsOnSpec needs it.
+
+fn namespace_static_labels(d: YamlDoc, job: WorkflowJob) -> Vec<str> {
+    let out = Vec.new()
+    for label in get_runs_on_spec(d, job).labels {
+        // Expressions are not resolved labels; `$${{` is a literal `${{`.
+        if !label.contains("$${{") {
+            out.push(label.clone())
+        }
+    }
+    out
+}
+
+pub fn is_namespace_runner_label(label: str) -> bool {
+    matches_runner_provider(label, "namespace")
+}
+
+/// Static provider evidence only; a companion label alone does not identify
+/// the runner.
+pub fn job_runs_on_namespace_runner(d: YamlDoc, job: WorkflowJob) -> bool {
+    for label in namespace_static_labels(d, job) {
+        if is_namespace_runner_label(label) {
+            return true
+        }
+    }
+    false
+}
+
+/// Literal opt-outs: Remote Builders are disabled or an in-runner builder is
+/// requested.
+pub fn job_opts_out_of_namespace_remote_builders(d: YamlDoc, job: WorkflowJob) -> bool {
+    for label in namespace_static_labels(d, job) {
+        if label == "nscloud-no-remote-builders" || label.starts_with("nscloud-in-runner-builder") {
+            return true
+        }
+    }
+    false
+}

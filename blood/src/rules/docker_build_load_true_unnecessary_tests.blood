@@ -1,0 +1,68 @@
+namespace actions_performance_lint
+
+test "load true with unused image is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          load: true\n          tags: myimage:latest\n      - run: echo done\n",
+    )?
+    let findings = check_docker_build_load_true_unnecessary(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "docker-build-load-true-unnecessary"
+    assert findings[0].message.contains("myimage:latest")
+    assert findings[0].message.contains("docker/build-push-action")
+}
+
+test "load true with later docker run is not flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          load: true\n          tags: myimage:latest\n      - run: docker run myimage:latest\n",
+    )?
+    assert check_docker_build_load_true_unnecessary(w).len() == 0
+}
+
+test "unresolved tags and missing load skip the rule" {
+    let dynamic = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          load: true\n          tags: $${{ env.TAG }}\n",
+    )?
+    assert check_docker_build_load_true_unnecessary(dynamic).len() == 0
+
+    let no_load = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          tags: myimage:latest\n",
+    )?
+    assert check_docker_build_load_true_unnecessary(no_load).len() == 0
+}
+
+test "output type=docker loads without dest" {
+    assert output_loads_docker("type=docker")
+    assert !output_loads_docker("type=docker,dest=/tmp/x.tar")
+    assert output_loads_docker("type=local\ntype=docker")
+    assert !output_loads_docker("type=registry")
+}
+
+test "docker load command parsing" {
+    match docker_load_command("docker build --load -t a:1 -t b:2 .") {
+        .Some(cmd) => match cmd.tags {
+            .Some(tags) => assert tags.len() == 2 && tags[0] == "a:1" && tags[1] == "b:2",
+            .None => assert false
+        },
+        .None => assert false
+    }
+    match docker_load_command("docker buildx build --output type=docker -t a:1 .") {
+        .Some(_) => {}
+        .None => assert false
+    }
+    match docker_load_command("docker build -t a:1 .") {
+        .Some(_) => assert false,
+        .None => {}
+    }
+    match docker_load_command("docker build --load -t $$TAG .") {
+        .Some(cmd) => assert cmd.tags.is_none(),
+        .None => assert false
+    }
+}

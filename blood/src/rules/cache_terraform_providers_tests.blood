@@ -1,0 +1,62 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of cache-terraform-providers in the TS suite (no
+// dedicated TS test file exists).
+
+test "cache-terraform-providers flags terraform init without a provider cache" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: terraform init\n",
+    )?
+    let findings = check_cache_terraform_providers(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "cache-terraform-providers"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 50
+    assert findings[0].message.contains("plan")
+}
+
+test "cache-terraform-providers accepts a manual provider cache step" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.terraform.d/plugin-cache\n          key: terraform-providers\n      - run: terraform init\n",
+    )?
+    assert check_cache_terraform_providers(w).len() == 0
+}
+
+test "cache-terraform-providers handles -chdir and help" {
+    let chdir = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: terraform -chdir=infra init\n",
+    )?
+    assert check_cache_terraform_providers(chdir).len() == 1
+
+    let help = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: terraform init -help\n",
+    )?
+    assert check_cache_terraform_providers(help).len() == 0
+}
+
+test "cache-terraform-providers skips when actions cache restore is disabled" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\ncache-mode: none\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: terraform init\n",
+    )?
+    assert check_cache_terraform_providers(w).len() == 0
+}
+
+test "cache-terraform-providers ignores workflows without terraform init" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: terraform plan\n",
+    )?
+    assert check_cache_terraform_providers(w).len() == 0
+}

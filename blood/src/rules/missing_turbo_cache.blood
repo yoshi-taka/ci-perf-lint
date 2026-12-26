@@ -1,0 +1,396 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-turbo-cache.ts.
+
+pub fn missing_turbo_cache_meta() -> RuleMeta {
+    RuleMeta.new(
+        "missing-turbo-cache",
+        .Warning,
+        .Medium,
+        "docs/rules/missing-turbo-cache.md",
+    )
+}
+
+fn mtc_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn mtc_is_dry_flag(word: str) -> bool {
+    if !word.starts_with("--dry") {
+        return false
+    }
+    if word.len() == 5 {
+        return true
+    }
+    let after = 5
+    if word.byte(after) == 61 {
+        return true
+    }
+    if word.len() >= after + 4 && word[after..].starts_with("-run") {
+        let after2 = after + 4
+        if after2 == word.len() {
+            return true
+        }
+        if word.byte(after2) == 61 {
+            return true
+        }
+    }
+    false
+}
+
+fn mtc_step_runs_turbo_tasks(step: WorkflowStep) -> bool {
+    for words in tool_invocations(step.run ?? "") {
+        let head = repository_command_head(words)
+        let tool = if head.len() > 0 { head[0] } else { "" }
+        let action = if head.len() > 1 { head[1] } else { "" }
+        let task = if head.len() > 2 { head[2] } else { "" }
+        if tool != "turbo"
+            || action != "run"
+            || !in_strs(["build", "test", "lint", "typecheck", "check"], task)
+        {
+            continue
+        }
+        let separator = words.index_of("--") ?? words.len()
+        let mut_dry = false
+        let i: u64 = 0
+        let mut_i = i
+        while mut_i < separator && mut_i < words.len() {
+            if mtc_is_dry_flag(words[mut_i]) {
+                mut_dry = true
+            }
+            mut_i += 1
+        }
+        if !mut_dry {
+            return true
+        }
+    }
+    false
+}
+
+fn mtc_job_runs_turbo_tasks(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if mtc_step_runs_turbo_tasks(step) {
+            return true
+        }
+    }
+    false
+}
+
+fn mtc_first_turbo_task_index(job: WorkflowJob) -> Option<u64> {
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < job.steps.len() {
+        if mtc_step_runs_turbo_tasks(job.steps[mut_i]) {
+            return .Some(mut_i)
+        }
+        mut_i += 1
+    }
+    .None
+}
+
+fn mtc_turbo_cache_path_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
+    let value: Option<YamlValue> = match step.with_value(workflow) {
+        .Some(v) => v.get("path"),
+        .None => .None
+    }
+    match value {
+        .Some(.Str(s)) => s.clone(),
+        .Some(.Seq(items)) => {
+            let parts: Vec<str> = Vec.new()
+            for item in items {
+                match item {
+                    .Str(s) => parts.push(s.clone()),
+                    _ => {}
+                }
+            }
+            join_strs(parts, "\n")
+        }
+        _ => "".clone()
+    }
+}
+
+fn mtc_has_turbo_dot(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, ".turbo", from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let after = idx + 6
+        if after >= text.len() || !mtc_is_word_byte(text.byte(after)) {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mtc_has_node_modules_cache_turbo(text: str) -> bool {
+    let needle = "node_modules/.cache/turbo"
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, needle, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let after = idx + needle.len()
+        if after >= text.len() || !mtc_is_word_byte(text.byte(after)) {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mtc_is_turbo_cache_text(text: str) -> bool {
+    mtc_has_turbo_dot(text) || mtc_has_node_modules_cache_turbo(text)
+}
+
+fn mtc_job_has_blacksmith_turbo_cache(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let .Some(first_task) = mtc_first_turbo_task_index(job) else { return false }
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < job.steps.len() && mut_i < first_task {
+        let step = job.steps[mut_i]
+        if is_blacksmith_sticky_disk_cache_step(workflow.doc, job, step)
+            && mtc_is_turbo_cache_text(mtc_turbo_cache_path_text(workflow, step))
+        {
+            return true
+        }
+        mut_i += 1
+    }
+    false
+}
+
+fn mtc_job_has_depot_turbo_cache(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let .Some(first_task) = mtc_first_turbo_task_index(job) else { return false }
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < job.steps.len() && mut_i < first_task {
+        let step = job.steps[mut_i]
+        if is_depot_cache_mount_step(workflow, job, step)
+            && mtc_is_turbo_cache_text(mtc_turbo_cache_path_text(workflow, step))
+        {
+            return true
+        }
+        mut_i += 1
+    }
+    false
+}
+
+fn mtc_is_turbo_cache_artifact_step(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let uses = ascii_lower(step.uses ?? "")
+    if !uses.starts_with("actions/upload-artifact@")
+        && !uses.starts_with("actions/download-artifact@")
+    {
+        return false
+    }
+    let name = match step.with_value(workflow) {
+        .Some(v) => match v.get("name") {
+            .Some(.Str(s)) => s.clone(),
+            _ => "".clone()
+        },
+        .None => "".clone()
+    }
+    let path = mtc_turbo_cache_path_text(workflow, step)
+    mtc_is_turbo_cache_text("$path\n$name")
+}
+
+fn mtc_workflow_has_turbo_local_cache(workflow: WorkflowDocument) -> bool {
+    for job in workflow.jobs {
+        if !job_allows_actions_cache_restore(workflow, job) {
+            continue
+        }
+        for step in job.steps {
+            if mtc_is_turbo_cache_artifact_step(workflow, step) {
+                return true
+            }
+            if !is_manual_cache_step(workflow.doc, step)
+                && !is_depot_cache_mount_step(workflow, job, step)
+            {
+                continue
+            }
+            if mtc_is_turbo_cache_text(mtc_turbo_cache_path_text(workflow, step)) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn mtc_remote_action_covers(job: WorkflowJob, action_index: u64, step: WorkflowStep) -> bool {
+    let action = job.steps[action_index]
+    if action.if_node.is_none() {
+        return true
+    }
+    match action.if_cond {
+        .Some(a) => {
+            if !a.is_empty() {
+                match step.if_cond {
+                    .Some(b) => {
+                        if a == b {
+                            return true
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        .None => {}
+    }
+    false
+}
+
+fn mtc_job_has_turbo_remote_cache_wiring(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> bool {
+    let names = "TURBO_TOKEN TURBO_TEAM TURBO_API TURBO_REMOTE_ONLY".split(" ")
+    let persisted: Set<str> = Set.new()
+    let remote_actions: Vec<u64> = Vec.new()
+
+    let index: u64 = 0
+    let mut_index = index
+    while mut_index < job.steps.len() {
+        let step = job.steps[mut_index]
+        let run = step.run ?? ""
+        let environment = effective_step_environment(workflow, job, step)
+        if mtc_step_runs_turbo_tasks(step) {
+            let env_hit = false
+            environment.for_each { key, _ =>
+                if names.contains(key) {
+                    env_hit = true
+                }
+            }
+            let declared_hit = false
+            let declared = declared_shell_environment_names(run)
+            for name in declared {
+                if names.contains(name) {
+                    declared_hit = true
+                }
+            }
+            let persisted_hit = false
+            for name in names {
+                if persisted.contains(name) {
+                    persisted_hit = true
+                }
+            }
+            let remote_hit = false
+            for action_index in remote_actions {
+                if mtc_remote_action_covers(job, action_index, step) {
+                    remote_hit = true
+                }
+            }
+            return env_hit || declared_hit || persisted_hit || remote_hit
+        }
+        let uses = ascii_lower(step.uses ?? "")
+        if uses.starts_with("rharkor/caching-for-turbo@") {
+            remote_actions.push(mut_index)
+        }
+        for source in shell_execution_texts(run, 0) {
+            for segment in shell_command_segments(source) {
+                let targets = shell_file_redirection_targets(segment)
+                let is_env_write = targets.contains("$$GITHUB_ENV")
+                    || targets.contains("$${GITHUB_ENV}")
+                    || targets.contains("\"$$GITHUB_ENV\"")
+                    || targets.contains("\"$${GITHUB_ENV}\"")
+                if is_env_write {
+                    for name in declared_shell_environment_names(segment) {
+                        let _ = persisted.insert(name.clone())
+                    }
+                }
+            }
+        }
+        mut_index += 1
+    }
+    false
+}
+
+pub fn check_missing_turbo_cache(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if !context.frameworks.uses_turbo
+        || context.frameworks.uses_nx
+        || context.frameworks.uses_lerna
+        || mtc_workflow_has_turbo_local_cache(workflow)
+    {
+        return Vec.new()
+    }
+
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !job_allows_actions_cache_restore(workflow, job)
+            || !mtc_job_runs_turbo_tasks(job)
+            || mtc_job_has_blacksmith_turbo_cache(workflow, job)
+            || mtc_job_has_depot_turbo_cache(workflow, job)
+            || mtc_job_has_turbo_remote_cache_wiring(workflow, job)
+        {
+            continue
+        }
+        let has_container = raw_truthy(workflow.doc, job, "container")
+        let on_depot = job_runs_on_depot_runner(workflow.doc, job) && !has_container
+        let on_avrea = job_runs_on_avrea_runner(workflow, job) && !has_container
+        let on_blacksmith = job_runs_on_blacksmith_runner(workflow.doc, job) && !has_container
+        let automatic_cache_possible = on_depot || on_avrea || on_blacksmith
+
+        let message = if on_depot {
+            "Job \"${job.id}\" runs Turbo on a Depot runner; Depot runners may configure Turbo remote cache automatically."
+        } else if on_avrea {
+            "Job \"${job.id}\" runs Turbo on an Avrea runner; Avrea can provide Turborepo remote caching automatically."
+        } else if on_blacksmith && automatic_cache_possible {
+            "Job \"${job.id}\" runs Turbo on Blacksmith; cache coverage cannot be resolved from the visible workflow."
+        } else {
+            "Job \"${job.id}\" runs Turbo tasks without visible local or remote cache wiring."
+        }
+        let why = if on_depot {
+            "Depot runners can provide Turborepo remote caching without YAML wiring, but an organization setting can disable it. The workflow cannot resolve that setting, actual cache hits or fork-PR restrictions."
+        } else if on_avrea {
+            "Avrea preconfigures a colocated Turborepo remote cache, but repository settings control cache access and fork-PR rules still apply. The workflow cannot resolve that setting, actual cache hits or fork-PR restrictions."
+        } else if on_blacksmith && automatic_cache_possible {
+            "Blacksmith can provide Turborepo remote caching without YAML wiring, and local composite actions may also configure caching. Dashboard settings, hidden setup and fork-PR restrictions are not resolved by this scanner."
+        } else {
+            "Turbo is most effective in CI when task cache reuse is visible, but this workflow does not show a `.turbo` cache path or remote-cache environment wiring."
+        }
+        let suggestion = if on_depot {
+            "Depot runners may configure Turbo remote cache automatically. Check the organization cache setting and the job log for remote cache hits before adding another cache. Preserve existing remote providers; verify outputs declarations before enabling task caching."
+        } else if on_avrea {
+            "Check Avrea's cache settings and the job log for remote cache hits before adding another cache. Preserve existing remote providers; verify outputs declarations before enabling task caching."
+        } else if on_blacksmith && automatic_cache_possible {
+            "Check Blacksmith's Turborepo cache setting and the job log for `Remote caching enabled` and cache hits before adding another cache. Preserve existing remote-cache providers; verify outputs declarations before enabling task caching."
+        } else {
+            "If this repository depends on repeated Turbo tasks in CI, add either local `.turbo` cache persistence or visible remote-cache wiring and keep it only if total job time improves."
+        }
+        let ai_handoff = if on_depot {
+            "Review ${workflow.relative_path} job \"${job.id}\". Check Depot's organization cache setting and same-job logs for remote cache hits before adding local or remote cache wiring. Do not assume the cache is enabled, and do not remove another provider or cache external-state tasks blindly."
+        } else if on_avrea {
+            "Review ${workflow.relative_path} job \"${job.id}\". Check Avrea's cache settings and same-job logs for remote cache hits before adding local or remote cache wiring. Do not assume the cache is enabled, and do not remove another provider or cache external-state tasks blindly."
+        } else if on_blacksmith && automatic_cache_possible {
+            "Review ${workflow.relative_path} job \"${job.id}\". Verify Blacksmith's Turborepo cache setting and same-job logs before adding local or remote cache wiring. Do not assume the cache is enabled, and do not remove another provider or cache external-state tasks blindly."
+        } else {
+            "Review ${workflow.relative_path} job \"${job.id}\" together with the repository's Turbo setup. If this CI path repeats the same Turbo tasks, test visible local or remote cache wiring and keep it only when total time improves."
+        }
+        let score: u64 = if automatic_cache_possible { 32 } else { 52 }
+        let severity: Severity = if automatic_cache_possible { .Suggestion } else { .Warning }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            suggestion,
+            "Compare cache restore time, Turbo task wall-clock time, cache hit rate, and cache save time before and after adding cache wiring.",
+            ai_handoff,
+            score,
+        )
+        details.severity = .Some(severity)
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            missing_turbo_cache_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

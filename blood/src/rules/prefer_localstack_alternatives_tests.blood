@@ -1,0 +1,34 @@
+namespace actions_performance_lint
+
+test "localstack image matching" {
+    assert is_localstack_image("localstack/localstack")
+    assert is_localstack_image("localstack/localstack:3.0")
+    assert is_localstack_image("docker.io/localstack/localstack-pro:latest")
+    assert is_localstack_image("localstack/localstack@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    assert !is_localstack_image("localstack/localstack:3.0@sha256:short")
+    assert !is_localstack_image("postgres:16")
+    assert !is_localstack_image("my/localstack")
+}
+
+test "localstack services are reported once per job" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    services:\n      s3:\n        image: localstack/localstack:3.0\n      sqs:\n        image: localstack/localstack:3.0\n    steps:\n      - run: echo hi\n",
+    )?
+    let findings = check_prefer_localstack_alternatives(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-localstack-alternatives"
+    assert findings[0].message.contains("LocalStack service \"s3\"")
+}
+
+test "docker run localstack is reported" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: docker run localstack/localstack:3.0\n",
+    )?
+    let findings = check_prefer_localstack_alternatives(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("docker run")
+}

@@ -1,0 +1,17 @@
+namespace actions_performance_lint
+
+test "text report renders findings and summary" {
+    let w = parse_workflow("wf.yml", "", "name: CI\non:\n  pull_request:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm test\n")?
+    let findings = evaluate_all_workflow_rules(mut w)
+    assert findings.len() == 1
+    let text = render_text(findings, 1)
+    assert text.contains("wf.yml:3:3")
+    assert text.contains("warning  missing-concurrency")
+    assert text.contains("fix: ")
+    assert text.contains("1 workflow(s), 1 finding(s) (0 error, 1 warning, 0 suggestion)")
+}
+
+test "text report handles no findings" {
+    let text = render_text(Vec.new(), 0)
+    assert text.contains("0 workflow(s), 0 finding(s)")
+}

@@ -1,0 +1,36 @@
+namespace actions_performance_lint
+
+test "prettier check targets" {
+    assert prettier_check_target("prettier --check .") == .Some(".")
+    assert prettier_check_target("npx prettier --check src/**") == .Some("src/**")
+    assert prettier_check_target("pnpm exec prettier --check a b") == .Some("a b")
+    assert prettier_check_target("yarn exec prettier --check x") == .Some("x")
+    assert prettier_check_target("prettier --write .").is_none()
+    assert prettier_check_target("eslint .").is_none()
+    assert prettier_check_target("prettier --check ").is_none()
+}
+
+test "package script expansion" {
+    let scripts = Map.new()
+    let _ = scripts.insert("check", "prettier --check . && eslint .")
+    let _ = scripts.insert("lint", "npm run check")
+    let _ = scripts.insert("test", "bun test")
+
+    let direct = expand_package_script_segments("npm run check", scripts, 4)
+    assert direct == ["prettier --check .", "eslint ."]
+
+    let chained = expand_package_script_segments("npm run lint", scripts, 4)
+    assert chained == ["prettier --check .", "eslint ."]
+
+    // Package-manager builtins are not script names.
+    let builtin = expand_package_script_segments("bun test", scripts, 4)
+    assert builtin == ["bun test"]
+
+    // Depth cap keeps the unexpanded invocation.
+    let capped = expand_package_script_segments("npm run lint", scripts, 1)
+    assert capped == ["npm run check"]
+
+    // Unknown scripts stay as-is.
+    let unknown = expand_package_script_segments("npm run missing", scripts, 4)
+    assert unknown == ["npm run missing"]
+}

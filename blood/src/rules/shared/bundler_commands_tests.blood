@@ -1,0 +1,41 @@
+namespace actions_performance_lint
+
+// Tests for bundler-commands.
+
+test "bundler commands detect bundle install variants" {
+    assert text_runs_bundler_install("bundle install")
+    assert text_runs_bundler_install("bundle")
+    assert text_runs_bundler_install("bundler install")
+    assert text_runs_bundler_install("bundle check || bundle install")
+    assert text_runs_bundler_install("bundle install && bundle exec rspec")
+    assert text_runs_bundler_install("bundle install --no-cache")
+    assert text_runs_bundler_install("bundle install --jobs 4 --no-cache")
+    assert text_runs_bundler_install("bundle --no-cache install")
+    assert text_runs_bundler_install("bundle _2.5.0_ install")
+    assert text_runs_bundler_install("bundle --gemfile Gemfile install")
+    assert text_runs_bundler_install("bundle --deployment install")
+    assert text_runs_bundler_install("bundle --path vendor/bundle install")
+}
+
+test "bundler commands recognize wrappers and prefixes" {
+    assert text_runs_bundler_install("ruby -S bundle install")
+    assert text_runs_bundler_install("ruby3.3 -S bundle install")
+    assert text_runs_bundler_install("env BUNDLE_PATH=/tmp bundle install")
+    assert text_runs_bundler_install("FOO=1 bundle install")
+    assert text_runs_bundler_install("/usr/local/bin/bundle install")
+    assert text_runs_bundler_install("echo --no-cache && bundle install")
+}
+
+test "bundler commands reject non-installs, help, output and heredocs" {
+    assert !text_runs_bundler_install("echo 'bundle install'")
+    assert !text_runs_bundler_install("bundle check")
+    assert !text_runs_bundler_install("bundle exec bundle install")
+    assert !text_runs_bundler_install("bundle install --help")
+    assert !text_runs_bundler_install("bundle --version")
+    assert !text_runs_bundler_install("bundle --help install")
+    assert !text_runs_bundler_install("bundle --unknown install")
+    assert !text_runs_bundler_install("bundle --deployment=yes install")
+    assert !text_runs_bundler_install("bundle --gemfile")
+    assert !text_runs_bundler_install("cat <<EOF\nbundle install\nEOF")
+    assert !text_runs_bundler_install("bundle exec rspec")
+}

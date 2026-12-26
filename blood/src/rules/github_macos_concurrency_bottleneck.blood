@@ -1,0 +1,222 @@
+namespace actions_performance_lint
+
+// Port of src/rules/github-macos-concurrency-bottleneck.ts.
+
+pub fn github_macos_concurrency_bottleneck_meta() -> RuleMeta {
+    RuleMeta.new(
+        "github-macos-concurrency-bottleneck",
+        .Suggestion,
+        .Medium,
+        "docs/rules/github-macos-concurrency-bottleneck.md",
+    )
+}
+
+fn mac_is_github_macos(label: str) -> bool {
+    let lowered = ascii_lower(label)
+    if !lowered.starts_with("macos-") {
+        return false
+    }
+    let rest = lowered[6..]
+    let i: u64 = 0
+    while i < rest.len() && rest.byte(i) != 45 {
+        i += 1
+    }
+    in_strs("latest 13 14 15 26".split(" "), rest[..i].clone())
+}
+
+fn mac_is_self_hosted(runs_on: YamlValue) -> bool {
+    match runs_on {
+        .Str(s) => contains_ci(s, "self-hosted"),
+        .Seq(items) => {
+            let found = false
+            for item in items {
+                if item is .Str(s) && contains_ci(s, "self-hosted") {
+                    found = true
+                }
+            }
+            found
+        }
+        _ => false
+    }
+}
+
+fn mac_stringify(value: YamlValue) -> str {
+    match value {
+        .Null => "".clone(),
+        .Str(s) => s.clone(),
+        .Int(n) => "$n",
+        .Float(f) => "$f",
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        _ => "".clone()
+    }
+}
+
+fn mac_matrix_ref(label: str) -> Option<(u64, u64, str)> {
+    let from: u64 = 0
+    while from < label.len() {
+        let start = find_ci(label, "$${{", from) ?? label.len()
+        if start >= label.len() {
+            return .None
+        }
+        let mut_k = start + 3
+        while mut_k < label.len() && wa_is_space(label.byte(mut_k)) {
+            mut_k += 1
+        }
+        if !label[mut_k..].starts_with("matrix.") && !starts_with_ci(label[mut_k..], "matrix.") {
+            from = start + 1
+            continue
+        }
+        mut_k += 7
+        while mut_k < label.len() && wa_is_space(label.byte(mut_k)) {
+            mut_k += 1
+        }
+        let key_start = mut_k
+        while mut_k < label.len() {
+            let c = label.byte(mut_k)
+            let ok = (c >= 65 && c <= 90)
+                || (c >= 97 && c <= 122)
+                || (c >= 48 && c <= 57)
+                || c == 95
+            if !ok {
+                break
+            }
+            mut_k += 1
+        }
+        if mut_k == key_start {
+            from = start + 1
+            continue
+        }
+        let key = label[key_start..mut_k].clone()
+        while mut_k < label.len() && wa_is_space(label.byte(mut_k)) {
+            mut_k += 1
+        }
+        if mut_k + 1 < label.len() && label.byte(mut_k) == 125 && label.byte(mut_k + 1) == 125 {
+            return .Some((start, mut_k + 2, key))
+        }
+        from = start + 1
+    }
+    .None
+}
+
+fn mac_resolve_label(label: str, combo: Map<str, YamlValue>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < label.len() {
+        match mac_matrix_ref(label[i..].clone()) {
+            .Some((start, end, key)) => {
+                let absolute_start = i + start
+                let absolute_end = i + end
+                out.push(label[i..absolute_start].clone())
+                out.push(mac_stringify(combo.get(key) ?? .Null))
+                i = absolute_end
+            }
+            .None => {
+                out.push(label[i..i + 1].clone())
+                i += 1
+            }
+        }
+    }
+    out
+}
+
+fn mac_resolve_runs_on(runs_on: YamlValue, combo: Map<str, YamlValue>) -> Vec<str> {
+    let out = Vec.new()
+    match runs_on {
+        .Str(s) => out.push(mac_resolve_label(s, combo)),
+        .Seq(items) => {
+            for item in items {
+                for label in mac_resolve_runs_on(YamlValue.dupe(item), combo) {
+                    out.push(label.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn mac_max_parallel(strategy: YamlValue) -> Option<u64> {
+    match strategy {
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == "max-parallel" {
+                    match pair.value {
+                        .Int(n) => return .Some(n.to_u64()),
+                        .Float(f) => return .Some(f.to_u64()),
+                        _ => return .None
+                    }
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn mac_macos_leg_count(workflow: WorkflowDocument, job: WorkflowJob) -> u64 {
+    let strategy = job.raw(workflow).get("strategy") ?? .Null
+    let matrix: Option<YamlValue> = strategy.get("matrix")
+    let combos = match expand_matrix_combinations(matrix) {
+        .Some(c) => c,
+        .None => {
+            let c: Vec<Map<str, YamlValue>> = Vec.new()
+            c.push(Map.new())
+            c
+        }
+    }
+    let runs_on = job.raw(workflow).get("runs-on") ?? .Null
+    let count: u64 = 0
+    for combo in combos {
+        for label in mac_resolve_runs_on(YamlValue.dupe(runs_on), combo) {
+            if mac_is_github_macos(label) {
+                count += 1
+            }
+        }
+    }
+    count
+}
+
+pub fn check_github_macos_concurrency_bottleneck(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let runs_on = job.raw(workflow).get("runs-on") ?? .Null
+        if mac_is_self_hosted(runs_on) {
+            continue
+        }
+        let count = mac_macos_leg_count(workflow, job)
+        if count <= 5 {
+            continue
+        }
+        let strategy = job.raw(workflow).get("strategy") ?? .Null
+        match mac_max_parallel(strategy) {
+            .Some(value) => {
+                if value <= 5 {
+                    continue
+                }
+            }
+            .None => {}
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" can expand to $count macOS jobs, which exceeds the concurrent macOS runner ceiling.",
+            "GitHub documents a maximum of five concurrent macOS jobs on Free, Pro and Team plans. A matrix that produces more macOS legs queues them behind that ceiling, and larger runners do not raise the macOS limit.",
+            "Add `max-parallel: 5` (or split the matrix) so the workflow does not outrun the macOS runner ceiling. Consider fewer macOS versions or a self-hosted runner pool for sustained macOS load.",
+            "Compare queue time and total wall-clock time with and without max-parallel. Confirm required checks and test coverage are unchanged.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and add max-parallel: 5 or reduce the macOS matrix. Preserve test coverage, publication and required checks. Do not raise concurrency beyond the plan's macOS limit.",
+            55,
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            github_macos_concurrency_bottleneck_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

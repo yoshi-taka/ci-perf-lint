@@ -1,0 +1,137 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/depot-caches.ts.
+
+fn depot_is_static_literal(value: str) -> bool {
+    if value.trim().is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 13 || b == 10 || b == 36 || b == 123 || b == 125 || b == 96 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn depot_path_ok(relative_path: str) -> bool {
+    if relative_path.starts_with(".depot/workflows/") {
+        return true
+    }
+    let needle = "/.depot/workflows/"
+    if relative_path.len() < needle.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i + needle.len() <= relative_path.len() {
+        if relative_path[i..].starts_with(needle) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn depot_uses_ok(uses: str) -> bool {
+    let low = ascii_lower(uses)
+    if !low.starts_with("depot/cache-mount@") {
+        return false
+    }
+    let rest = low[18..]
+    if rest.starts_with("v1") {
+        let i: u64 = 2
+        let mut_i = i
+        let ok = true
+        while mut_i < rest.len() {
+            if rest.byte(mut_i) != 46 {
+                ok = false
+                break
+            }
+            mut_i += 1
+            let start = mut_i
+            while mut_i < rest.len() {
+                let b = rest.byte(mut_i)
+                if b >= 48 && b <= 57 {
+                    mut_i += 1
+                } else {
+                    break
+                }
+            }
+            if mut_i == start {
+                ok = false
+                break
+            }
+        }
+        if ok {
+            return true
+        }
+    }
+    if rest.len() == 40 {
+        let j: u64 = 0
+        let mut_j = j
+        while mut_j < rest.len() {
+            let b = rest.byte(mut_j)
+            let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+            if !ok {
+                return false
+            }
+            mut_j += 1
+        }
+        return true
+    }
+    false
+}
+
+pub fn is_depot_cache_mount_step(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> bool {
+    if !depot_path_ok(workflow.relative_path) {
+        return false
+    }
+    if step.if_node.is_some() {
+        return false
+    }
+    if !depot_uses_ok(step.uses ?? "") {
+        return false
+    }
+    let with_value = step.with_value(workflow)
+    let name_value: Option<YamlValue> = match with_value {
+        .Some(v) => v.get("name"),
+        .None => .None
+    }
+    let path_value: Option<YamlValue> = match step.with_value(workflow) {
+        .Some(v) => v.get("path"),
+        .None => .None
+    }
+    let name_ok = match name_value {
+        .Some(.Str(s)) => depot_is_static_literal(s),
+        _ => false
+    }
+    let path_ok = match path_value {
+        .Some(.Str(s)) => depot_is_static_literal(s),
+        _ => false
+    }
+    if !name_ok || !path_ok {
+        return false
+    }
+
+    let found: Option<u64> = .None
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < job.steps.len() {
+        if job.steps[mut_i].node == step.node {
+            found = .Some(mut_i)
+            break
+        }
+        mut_i += 1
+    }
+    match found {
+        .Some(index) => if job.steps.len() > 0 { index < job.steps.len() - 1 } else { false },
+        .None => false
+    }
+}

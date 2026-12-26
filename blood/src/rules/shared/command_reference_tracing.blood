@@ -1,0 +1,296 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/command-reference-tracing.ts: bounded tracing of
+// command-position shell scripts, Makefile targets, and package scripts.
+
+pub struct CommandReferenceTrace {
+    pub text: str
+    pub unresolved: bool
+    pub delegates: bool
+}
+
+fn crt_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn crt_is_target_char(b: u8) -> bool {
+    crt_is_word_byte(b) || b == 46 || b == 58 || b == 45
+}
+
+fn crt_make_targets(command: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let n = command.len()
+    let i: u64 = 0
+    while i + 4 <= n {
+        if command[i..i + 4] == "make" {
+            let before_ok = i == 0 || !crt_is_word_byte(command.byte(i - 1))
+            let mut_j = i + 4
+            let ws_start = mut_j
+            while mut_j < n && (command.byte(mut_j) == 32 || command.byte(mut_j) == 9) {
+                mut_j += 1
+            }
+            if before_ok && mut_j > ws_start && mut_j < n {
+                let start = mut_j
+                while mut_j < n && crt_is_target_char(command.byte(mut_j)) {
+                    mut_j += 1
+                }
+                if mut_j > start {
+                    let target = command[start..mut_j].clone()
+                    if !out.contains(target.clone()) {
+                        out.push(target)
+                    }
+                }
+            }
+            i = mut_j
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+fn crt_script_references(command: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for segment in shell_command_segments(command) {
+        let commands = shell_commands(segment)
+        let words = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
+        let executable = if words.len() > 0 { words[0].clone() } else { "".clone() }
+        let arg1 = if words.len() > 1 { words[1].clone() } else { "".clone() }
+        if executable.ends_with("bin/activate") || arg1.ends_with("bin/activate") {
+            continue
+        }
+        if in_strs(["bash", "sh", "zsh", "dash", "source", "."], executable.clone()) {
+            let mut_index: u64 = 1
+            while mut_index < words.len() && words[mut_index].starts_with("-") {
+                let rest = words[mut_index][1..].clone()
+                let mut_ok = rest.len() > 0
+                let ri: u64 = 0
+                while ri < rest.len() {
+                    let b = rest.byte(ri)
+                    if b != 101 && b != 117 && b != 120 {
+                        mut_ok = false
+                    }
+                    ri += 1
+                }
+                if !mut_ok {
+                    break
+                }
+                mut_index += 1
+            }
+            if mut_index < words.len() && words[mut_index] == "--" {
+                mut_index += 1
+            }
+            if mut_index < words.len() {
+                let reference = words[mut_index].clone()
+                if reference.len() > 0 && !reference.starts_with("$") {
+                    out.push(reference)
+                }
+            }
+            continue
+        }
+        if (executable.ends_with(".sh") || executable.ends_with(".bash"))
+            && !executable.starts_with("$")
+        {
+            out.push(executable)
+        }
+    }
+    out
+}
+
+struct CrtMakefile {
+    recipes: Map<str, str>
+    prereqs: Map<str, Vec<str>>
+}
+
+fn crt_parse_makefile(text: str) -> CrtMakefile {
+    let recipes: Map<str, str> = Map.new()
+    let prereqs: Map<str, Vec<str>> = Map.new()
+    let current: Vec<str> = Vec.new()
+    for raw in text.split("\n") {
+        let line = raw.clone()
+        if line.starts_with("\t") {
+            if current.len() == 0 {
+                continue
+            }
+            let body = line[1..].clone()
+            for target in current.clone() {
+                let existing = recipes.get(target.clone()) ?? "".clone()
+                let next = if existing.len() > 0 {
+                    "${existing}\n${body}".clone()
+                } else {
+                    body.clone()
+                }
+                let _ = recipes.insert(target.clone(), next)
+            }
+            continue
+        }
+        let trimmed = line.trim().clone()
+        if trimmed.len() == 0 || trimmed.starts_with("#") {
+            continue
+        }
+        let colon = line.find(":") ?? line.len()
+        if colon >= line.len() {
+            continue
+        }
+        let target_part = line[..colon].trim().clone()
+        if target_part.len() == 0 || target_part.contains("=") {
+            continue
+        }
+        let mut_current: Vec<str> = Vec.new()
+        for t in target_part.split(" ") {
+            let tt = t.trim().clone()
+            if tt.len() > 0 {
+                mut_current.push(tt)
+            }
+        }
+        current = mut_current
+        let rest = line[colon + 1..].trim().clone()
+        let deps: Vec<str> = Vec.new()
+        for p in rest.split(" ") {
+            let pp = p.trim().clone()
+            if pp.len() > 0 && !pp.starts_with("#") {
+                deps.push(pp)
+            }
+        }
+        for target in current.clone() {
+            let _ = prereqs.insert(target.clone(), deps.clone())
+            if !recipes.contains(target.clone()) {
+                let _ = recipes.insert(target.clone(), "".clone())
+            }
+        }
+    }
+    CrtMakefile { recipes, prereqs }
+}
+
+fn crt_make_target_text(
+    makefile: CrtMakefile,
+    target: str,
+    seen: Vec<str>,
+    depth: u64,
+) -> str {
+    if depth > 4 || seen.contains(target.clone()) {
+        return "".clone()
+    }
+    let mut_seen = seen.clone()
+    mut_seen.push(target.clone())
+    let recipe = makefile.recipes.get(target.clone()) ?? "".clone()
+    let out = recipe.clone()
+    let prereqs_opt: Option<Vec<str>> = makefile.prereqs.lookup(target.clone())
+    let .Some(prereqs) = prereqs_opt else { return out }
+    for pre in prereqs {
+        let text = crt_make_target_text(makefile.clone(), pre, mut_seen.clone(), depth + 1)
+        if text.len() > 0 {
+            if out.len() > 0 {
+                out.push("\n")
+            }
+            out.push(text)
+        }
+    }
+    for nested in crt_make_targets(recipe) {
+        let text = crt_make_target_text(makefile.clone(), nested, mut_seen.clone(), depth + 1)
+        if text.len() > 0 {
+            if out.len() > 0 {
+                out.push("\n")
+            }
+            out.push(text)
+        }
+    }
+    out
+}
+
+fn crt_package_scripts(scan: Option<RepositoryScanContext>) -> (Map<str, str>, bool) {
+    let scripts: Map<str, str> = Map.new()
+    let .Some(ctx) = scan else { return (scripts, false) }
+    let .Some(text) = ctx.cached_text("package.json".clone()) else { return (scripts, false) }
+    let .Some(value) = parse_package_json_object_text(text) else { return (scripts, true) }
+    (package_script_map(value), false)
+}
+
+pub fn trace_command_references(
+    command: str,
+    scan: Option<RepositoryScanContext>,
+) -> CommandReferenceTrace {
+    let (scripts, invalid_pkg) = crt_package_scripts(scan.clone())
+    let expanded = expand_package_script_segments(command.clone(), scripts.clone(), 4)
+    let original = shell_command_segments(command.clone())
+    let references = crt_script_references(command.clone())
+    let make_targets = crt_make_targets(command.clone())
+    let mut_delegates = references.len() > 0 || make_targets.len() > 0
+        || expanded.len() != original.len()
+    if !mut_delegates {
+        let mut_oi: u64 = 0
+        while mut_oi < expanded.len() && mut_oi < original.len() {
+            if expanded[mut_oi] != original[mut_oi] {
+                mut_delegates = true
+            }
+            mut_oi += 1
+        }
+    }
+    let mut_parts: Vec<str> = Vec.new()
+    for segment in expanded {
+        mut_parts.push(segment.clone())
+    }
+    let mut_unresolved = invalid_pkg
+    let mut_files_read: u64 = 0
+    for reference in references {
+        if mut_files_read >= 16 || reference.starts_with("/") {
+            mut_unresolved = true
+            continue
+        }
+        let .Some(ctx) = scan.clone() else {
+            mut_unresolved = true
+            continue
+        }
+        let text_opt = ctx.cached_text(reference.clone())
+        let .Some(text) = text_opt else {
+            mut_unresolved = true
+            continue
+        }
+        if text.len() > 131072 {
+            mut_unresolved = true
+            continue
+        }
+        mut_files_read += 1
+        mut_parts.push(text)
+    }
+    if make_targets.len() > 0 {
+        let makefile_opt: Option<CrtMakefile> = {
+            let found: Option<CrtMakefile> = .None
+            match scan.clone() {
+                .Some(ctx) => {
+                    for name in ["Makefile", "makefile", "GNUmakefile"] {
+                        if found.is_some() {
+                            break
+                        }
+                        match ctx.cached_text(name.clone()) {
+                            .Some(text) => {
+                                found = .Some(crt_parse_makefile(text))
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+            found
+        }
+        match makefile_opt {
+            .Some(mk) => {
+                for target in make_targets {
+                    let text = crt_make_target_text(mk.clone(), target, Vec.new(), 0)
+                    if text.len() > 0 {
+                        mut_parts.push(text)
+                    }
+                }
+            }
+            .None => {
+                mut_unresolved = true
+            }
+        }
+    }
+    CommandReferenceTrace {
+        text: join_strs(mut_parts, "\n".clone()),
+        unresolved: mut_unresolved,
+        delegates: mut_delegates,
+    }
+}

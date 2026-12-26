@@ -1,0 +1,62 @@
+namespace actions_performance_lint
+
+// Tests for the namespace-cache-overlap helper.
+
+fn ncov_test_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n    runs-on: namespace-profile-builds\n    steps:\n$steps")?
+}
+
+test "built-in cache families follow setup action inputs" {
+    let w = ncov_test_wf(
+        "      - uses: actions/setup-node@v6\n        with:\n          cache: npm\n      - uses: actions/setup-node@v6\n        with:\n          node-version: 22\n      - uses: oven-sh/setup-bun@v2\n      - uses: pnpm/action-setup@v4\n        with:\n          cache-dependency-path: pnpm-lock.yaml\n",
+    )?
+    let npm = ncov_built_in_cache_families(w, w.jobs[0].steps[0])
+    assert npm.len() == 1 && npm[0] == .Npm
+    let all_node = ncov_built_in_cache_families(w, w.jobs[0].steps[1])
+    assert all_node.len() == 3
+    assert all_node[0] == .Npm && all_node[1] == .Pnpm && all_node[2] == .Yarn
+    assert ncov_built_in_cache_families(w, w.jobs[0].steps[2]).len() == 0
+    let pnpm = ncov_built_in_cache_families(w, w.jobs[0].steps[3])
+    assert pnpm.len() == 1 && pnpm[0] == .Pnpm
+}
+
+test "literal disabled built-in caches are recognized" {
+    let w = ncov_test_wf(
+        "      - uses: actions/setup-node@v6\n        with:\n          package-manager-cache: false\n      - uses: actions/setup-node@v6\n        with:\n          cache: ''\n      - uses: actions/setup-go@v6\n        with:\n          cache: false\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: false\n      - uses: actions/setup-node@v6\n        with:\n          node-version: 22\n",
+    )?
+    assert ncov_setup_built_in_cache_disabled(w, w.jobs[0].steps[0])
+    assert ncov_setup_built_in_cache_disabled(w, w.jobs[0].steps[1])
+    assert ncov_setup_built_in_cache_disabled(w, w.jobs[0].steps[2])
+    assert ncov_setup_built_in_cache_disabled(w, w.jobs[0].steps[3])
+    assert !ncov_setup_built_in_cache_disabled(w, w.jobs[0].steps[4])
+}
+
+test "namespace cache presets cover matching dependency families" {
+    let w = ncov_test_wf(
+        "      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: python\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: npm\n",
+    )?
+    assert ncov_namespace_cache_covers_family(w, w.jobs[0].steps[0], .Pip)
+    assert !ncov_namespace_cache_covers_family(w, w.jobs[0].steps[0], .Poetry)
+    assert !ncov_namespace_cache_covers_family(w, w.jobs[0].steps[0], .Uv)
+    assert !ncov_namespace_cache_covers_family(w, w.jobs[0].steps[0], .Npm)
+    assert ncov_namespace_cache_covers_family(w, w.jobs[0].steps[1], .Npm)
+}
+
+test "namespace cache path overlap normalizes quotes, slashes and nesting" {
+    let w = ncov_test_wf(
+        "      - uses: actions/cache@v6\n        with:\n          path: node_modules\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: node_modules\n      - uses: actions/cache@v6\n        with:\n          path: '.yarn/cache/v3'\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: .yarn/cache/\n      - uses: actions/cache/save@v6\n        with:\n          path: ~/.cache/yarn\n      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: ~/.cache/yarn\n",
+    )?
+    assert ncov_namespace_paths_overlap(w, w.jobs[0].steps[0], w.jobs[0].steps[1])
+    assert ncov_namespace_paths_overlap(w, w.jobs[0].steps[2], w.jobs[0].steps[3])
+    assert ncov_namespace_paths_overlap(w, w.jobs[0].steps[4], w.jobs[0].steps[5])
+    assert !ncov_namespace_paths_overlap(w, w.jobs[0].steps[0], w.jobs[0].steps[5])
+}
+
+test "only cache and cache/save steps count as actions cache saves" {
+    let w = ncov_test_wf(
+        "      - uses: actions/cache@v6\n      - uses: actions/cache/save@v6\n      - uses: actions/cache/restore@v6\n",
+    )?
+    assert ncov_uses_actions_cache_save_step(w.jobs[0].steps[0])
+    assert ncov_uses_actions_cache_save_step(w.jobs[0].steps[1])
+    assert !ncov_uses_actions_cache_save_step(w.jobs[0].steps[2])
+}

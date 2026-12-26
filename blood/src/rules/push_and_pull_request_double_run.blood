@@ -1,0 +1,64 @@
+namespace actions_performance_lint
+
+// Port of src/rules/push-and-pull-request-double-run.ts.
+
+pub fn push_and_pull_request_double_run_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "push-and-pull-request-double-run",
+        .Warning,
+        .High,
+        "docs/rules/push-and-pull-request-double-run.md",
+    )
+    m.skip_if = .Some(pred_or([
+        workflow_fact(.IsHeavyWorkflow, false),
+        workflow_fact(.LooksMetaCheckLike, true),
+    ]))
+    m
+}
+
+pub fn check_push_and_pull_request_double_run(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let facts = get_trigger_facts(workflow)
+    if !facts.has_push || !facts.has_pull_request {
+        return Vec.new()
+    }
+
+    // Tag-only push never fires for PR branch updates, so there is no duplicate.
+    if facts.push.has_tag_only {
+        return Vec.new()
+    }
+
+    // pull_request restricted to `closed` fires once at close/merge, not on
+    // every push to the PR branch, so there is no duplicate run either.
+    if pull_request_triggers_only_on_closed(workflow) {
+        return Vec.new()
+    }
+
+    // A branches filter scopes push to specific branches; PR branch updates no
+    // longer fire the push event, so the duplicate disappears. branches-ignore
+    // alone almost never excludes PR branches and does not deduplicate.
+    if facts.push.has_branches {
+        return Vec.new()
+    }
+
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "This workflow triggers on both unfiltered branch pushes and pull_request, so a same-repository PR runs it twice for every push.",
+        "Pushing to the head branch of a same-repository pull request fires both the push and pull_request events, and GitHub Actions does not deduplicate them. Each PR update then pays the full workflow cost twice, which also doubles runner demand on every synchronize.",
+        "Scope push to the integration branch (for example branches: [main]) so PR updates run once, and keep the pull_request side as the required check. Keep unfiltered push only if validating branches without PRs is intentional and the duplicate runs are worth the runner time.",
+        "Compare workflow run counts and total runner minutes per PR commit before and after scoping push. Confirm required checks still complete on pull_request runs and that pushes without PRs are still covered if they matter.",
+        "Review the triggers in ${workflow.relative_path}. Scope the push trigger to the integration branch so pull_request runs are not duplicated, and verify branch protection still resolves its required checks from the pull_request runs.",
+        57,
+    )
+
+    let node: Option<yaml.NodeId> = match workflow.on_node {
+        .Some(n) => .Some(n),
+        .None => workflow.name_node
+    }
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        push_and_pull_request_double_run_meta(),
+        node,
+        .Legacy(details),
+    ))
+    findings
+}

@@ -1,0 +1,93 @@
+namespace actions_performance_lint
+
+// Tests for dynamodb-local.
+
+test "dynamodb local image matcher accepts tags, digest and docker.io prefix" {
+    assert dynamodb_local_image("amazon/dynamodb-local")
+    assert dynamodb_local_image("amazon/dynamodb-local:latest")
+    assert dynamodb_local_image("amazon/dynamodb-local:3.0.0")
+    assert dynamodb_local_image("docker.io/amazon/dynamodb-local:latest")
+    let digest = "amazon/dynamodb-local@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert dynamodb_local_image(digest)
+    assert dynamodb_local_image("amazon/dynamodb-local:3.0.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert !dynamodb_local_image("example.com/amazon/dynamodb-local:3.0.0")
+    assert !dynamodb_local_image("amazon/dynamodb-local:")
+    assert !dynamodb_local_image("amazon/dynamodb-local:$$VERSION")
+    assert !dynamodb_local_image("amazon/dynamodb-local@sha256:abc")
+}
+
+test "dynamodb local runs parse flags, sudo, quoted words and continuations" {
+    let runs = dynamodb_local_runs(
+        "sudo docker run --rm=true --name db --publish=8000:8000 docker.io/amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb -port 8000 -disableTelemetry",
+    )
+    assert runs.len() == 1
+    assert runs[0].image == "docker.io/amazon/dynamodb-local:latest"
+    assert runs[0].disposable
+    assert runs[0].args.len() == 6
+
+    let quoted = dynamodb_local_runs(
+        "docker run --rm 'amazon/dynamodb-local:latest' -jar 'DynamoDBLocal.jar' -sharedDb",
+    )
+    assert quoted.len() == 1
+    assert quoted[0].args.len() == 3
+
+    let continued = dynamodb_local_runs(
+        "docker run --rm \\\n  amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb",
+    )
+    assert continued.len() == 1
+    assert is_disposable_disk_backed_shared_run(continued[0])
+}
+
+test "dynamodb local runs ignore non-candidates and dynamic or wrapped commands" {
+    let skipped = [
+        "docker run --rm=false amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm --entrypoint=java amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm --unknown amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm amazon/dynamodb-local:$$VERSION -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm example.com/amazon/dynamodb-local:3.0.0 -jar DynamoDBLocal.jar -sharedDb",
+        "echo 'docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb'",
+        "# docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb",
+        "cat <<'EOF'\ndocker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb\nEOF",
+        "some-wrapper docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb",
+    ]
+    for text in skipped {
+        assert dynamodb_local_runs(text).len() == 0
+    }
+}
+
+test "disposable disk-backed shared run requires -sharedDb jar and known flags" {
+    let base = "docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb"
+    let runs = dynamodb_local_runs(base)
+    assert runs.len() == 1
+    assert is_disposable_disk_backed_shared_run(runs[0])
+
+    let accepted = [
+        "docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb -port 8000 -disableTelemetry",
+        "docker run --rm amazon/dynamodb-local:latest -sharedDb -disableTelemetry -jar DynamoDBLocal.jar",
+    ]
+    for text in accepted {
+        let parsed = dynamodb_local_runs(text)
+        assert parsed.len() == 1
+        assert is_disposable_disk_backed_shared_run(parsed[0])
+    }
+
+    let rejected = [
+        "docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar",
+        "docker run --rm amazon/dynamodb-local:2.6.0",
+        "docker run amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm amazon/dynamodb-local:latest -sharedDb",
+        "docker run -d amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb -inMemory",
+        "docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb -dbPath ./data",
+        "docker run --rm -v db:/data amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb -port abc",
+    ]
+    for text in rejected {
+        let parsed = dynamodb_local_runs(text)
+        if parsed.len() > 0 {
+            assert !is_disposable_disk_backed_shared_run(parsed[0])
+        } else {
+            assert true
+        }
+    }
+}

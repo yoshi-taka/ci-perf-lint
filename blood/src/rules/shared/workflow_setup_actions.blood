@@ -1,0 +1,131 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-setup-actions.ts. `get_setup_action_kind`
+// needs step facts and joins when those are ported.
+
+@derive(Copy, Eq, Show)
+pub enum DependencyFamily {
+    Npm
+    Pnpm
+    Yarn
+    Pip
+    Uv
+    Pipenv
+    Poetry
+    Go
+    Maven
+    Gradle
+    Sbt
+    Bundler
+    Nuget
+    Bun
+}
+
+@derive(Copy, Eq, Show)
+pub enum SetupActionKind {
+    Node
+    Python
+    Go
+    Java
+    Ruby
+    Dotnet
+    Bun
+}
+
+pub fn uses_setup_action(step_uses: Option<str>, prefix: str) -> bool {
+    match step_uses {
+        .Some(uses) => starts_with_ci(uses, prefix),
+        .None => false
+    }
+}
+
+pub fn get_dependency_families_used_by_setup_action(action: SetupActionKind) -> Vec<DependencyFamily> {
+    match action {
+        .Node => families3(.Npm, .Pnpm, .Yarn),
+        .Python => families3(.Pip, .Pipenv, .Poetry),
+        .Go => one_family(.Go),
+        .Java => families3(.Maven, .Gradle, .Sbt),
+        .Ruby => one_family(.Bundler),
+        .Dotnet => one_family(.Nuget),
+        .Bun => one_family(.Bun)
+    }
+}
+
+fn families3(a: DependencyFamily, b: DependencyFamily, c: DependencyFamily) -> Vec<DependencyFamily> {
+    let v = Vec.new()
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+fn one_family(f: DependencyFamily) -> Vec<DependencyFamily> {
+    let v = Vec.new()
+    v.push(f)
+    v
+}
+
+fn is_setup_action_name(name: str) -> bool {
+    name == "node" || name == "python" || name == "go" || name == "java" || name == "dotnet"
+}
+
+/// `actions/setup-(node|python|go|java|dotnet)@v[12]\b` case-insensitive.
+pub fn is_outdated_setup_action(uses: str) -> bool {
+    let s = ascii_lower(uses)
+    let from: u64 = 0
+    while from < s.len() {
+        let idx = find_ci(s, "actions/setup-", from) ?? s.len()
+        if idx >= s.len() {
+            return false
+        }
+        let name_start = idx + 14
+        let at = find_ci(s, "@v", name_start) ?? s.len()
+        if at < s.len() && at > name_start {
+            let name = s[name_start..at]
+            if is_setup_action_name(name) {
+                let version_start = at + 2
+                if version_start < s.len() {
+                    let b = s.byte(version_start)
+                    if b == 49 || b == 50 {
+                        let after = version_start + 1
+                        if after >= s.len() || !is_word_byte(s.byte(after)) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+pub fn is_setup_action_relevant_for_dependency_family(
+    action: SetupActionKind,
+    family: DependencyFamily,
+) -> bool {
+    get_dependency_families_used_by_setup_action(action).contains(family)
+}
+
+pub fn get_setup_action_kind(d: YamlDoc, step: WorkflowStep) -> Option<SetupActionKind> {
+    get_step_setup_action_kind(d, step)
+}
+
+pub fn DependencyFamily.label(f: DependencyFamily) -> str {
+    match f {
+        .Npm => "npm",
+        .Pnpm => "pnpm",
+        .Yarn => "yarn",
+        .Bun => "bun",
+        .Pip => "pip",
+        .Uv => "uv",
+        .Pipenv => "pipenv",
+        .Poetry => "poetry",
+        .Go => "go",
+        .Maven => "maven",
+        .Gradle => "gradle",
+        .Sbt => "sbt",
+        .Bundler => "bundler",
+        .Nuget => "nuget"
+    }
+}

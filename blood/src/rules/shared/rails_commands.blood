@@ -1,0 +1,122 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/rails-commands.ts.
+
+@derive(Copy, Eq, Show)
+pub enum RailsTool {
+    Rails
+    Rake
+    RSpec
+}
+
+pub fn RailsTool.label(t: RailsTool) -> str {
+    match t {
+        .Rails => "rails",
+        .Rake => "rake",
+        .RSpec => "rspec"
+    }
+}
+
+pub struct RailsCommand {
+    pub tool: RailsTool
+    pub args: Vec<str>
+    pub prefix: str
+}
+
+fn rails_binstub_name(word: str) -> Option<RailsTool> {
+    let name = if word.starts_with("./bin/") {
+        word[6..].clone()
+    } else if word.starts_with("bin/") {
+        word[4..].clone()
+    } else {
+        word.clone()
+    }
+    match name {
+        "rails" => .Some(.Rails),
+        "rake" => .Some(.Rake),
+        "rspec" => .Some(.RSpec),
+        _ => .None
+    }
+}
+
+fn rails_args_have_help(args: Vec<str>) -> bool {
+    for arg in args {
+        if arg == "--help" || arg == "-h" || arg == "--version" || arg == "--dry-run" {
+            return true
+        }
+    }
+    false
+}
+
+/// Known Rails CLI/binstub invocations only; task names in output are data.
+pub fn rails_commands(text: str) -> Vec<RailsCommand> {
+    let out = Vec.new()
+    for words in shell_invocations(text, false) {
+        let index: u64 = if words.len() >= 2 && words[0] == "bundle" && words[1] == "exec" { 2 } else { 0 }
+        if index < words.len() && words[index] == "--" {
+            index += 1
+        }
+        if index + 1 < words.len() && words[index] == "ruby" {
+            if rails_binstub_name(words[index + 1]) is .Some(_) {
+                index += 1
+            }
+        }
+        if index >= words.len() {
+            continue
+        }
+        let tool = match rails_binstub_name(words[index]) {
+            .Some(t) => t,
+            .None => continue
+        }
+        let args = words.slice(index + 1, words.len())
+        if rails_args_have_help(args) {
+            continue
+        }
+        let args_owned = Vec.new()
+        for arg in args {
+            args_owned.push(arg.clone())
+        }
+        let prefix = wa_join(words.slice(0, index + 1), " ")
+        out.push(RailsCommand { tool, args: args_owned, prefix })
+    }
+    out
+}
+
+pub fn rails_command_runs_tests(command: RailsCommand) -> bool {
+    if command.tool == .RSpec {
+        return true
+    }
+    if command.args.len() == 0 {
+        return false
+    }
+    let first = command.args[0]
+    if first.starts_with("test") {
+        let rest = first[4..]
+        return rest.is_empty() || rest.starts_with(":")
+    }
+    if first.starts_with("spec") {
+        let rest = first[4..]
+        return rest.is_empty() || rest.starts_with(":")
+    }
+    false
+}
+
+pub fn step_has_ruby_workflow_evidence(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            if starts_with_ci(uses, "ruby/setup-ruby@") {
+                return true
+            }
+        }
+        .None => {}
+    }
+    if rails_commands(step.run ?? "").len() > 0 {
+        return true
+    }
+    for words in shell_invocations(step.run ?? "", false) {
+        if words.len() >= 2 && words[0] == "bundle" && (words[1] == "install" || words[1] == "exec") {
+            return true
+        }
+    }
+    false
+}

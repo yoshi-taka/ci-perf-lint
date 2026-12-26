@@ -1,0 +1,611 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/reusable-workflow-workload.ts.
+
+fn rww_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+fn rww_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn rww_skip_ws(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && rww_is_space(text.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+fn rww_starts_at_ci(hay: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > hay.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < needle.len() {
+        let a = hay.byte(at + i)
+        let b = needle.byte(i)
+        let al = if a >= 65 && a <= 90 { a + 32 } else { a }
+        let bl = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if al != bl {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn rww_is_github_name(name: str) -> bool {
+    name == "workflow" || name == "workflow_ref" || name == "workflow_sha"
+}
+
+fn rww_name_at(text: str, at: u64, name: str) -> bool {
+    if at + name.len() > text.len() {
+        return false
+    }
+    if text[at..at + name.len()] != name {
+        return false
+    }
+    let after = at + name.len()
+    after >= text.len() || !rww_is_word_byte(text.byte(after))
+}
+
+fn rww_github_config_expression(lower: str) -> bool {
+    let from: u64 = 0
+    while from < lower.len() {
+        let idx = find_ci(lower, "github", from) ?? lower.len()
+        if idx >= lower.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !rww_is_word_byte(lower.byte(idx - 1))
+        let after = idx + 6
+        let after_ok = after >= lower.len() || !rww_is_word_byte(lower.byte(after))
+        if before_ok && after_ok {
+            let dot = rww_skip_ws(lower, after)
+            if dot < lower.len() && lower.byte(dot) == 46 {
+                let name_at = rww_skip_ws(lower, dot + 1)
+                if rww_name_at(lower, name_at, "workflow_ref")
+                    || rww_name_at(lower, name_at, "workflow_sha")
+                    || rww_name_at(lower, name_at, "workflow")
+                {
+                    return true
+                }
+            }
+            if dot < lower.len() && lower.byte(dot) == 91 {
+                let quote_at = rww_skip_ws(lower, dot + 1)
+                if quote_at < lower.len()
+                    && (lower.byte(quote_at) == 39 || lower.byte(quote_at) == 34)
+                {
+                    let quote = lower.byte(quote_at)
+                    let name_at = quote_at + 1
+                    let matched = rww_name_plain(lower, name_at, "workflow_ref")
+                        || rww_name_plain(lower, name_at, "workflow_sha")
+                        || rww_name_plain(lower, name_at, "workflow")
+                    if matched {
+                        let name_len = if rww_starts_at_ci(lower, name_at, "workflow_ref")
+                            || rww_starts_at_ci(lower, name_at, "workflow_sha")
+                        {
+                            12
+                        } else {
+                            8
+                        }
+                        let end_quote = name_at + name_len
+                        if end_quote < lower.len() && lower.byte(end_quote) == quote {
+                            let close = rww_skip_ws(lower, end_quote + 1)
+                            if close < lower.len() && lower.byte(close) == 93 {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn rww_name_plain(text: str, at: u64, name: str) -> bool {
+    at + name.len() <= text.len() && text[at..at + name.len()] == name
+}
+
+fn rww_tojson_identity(lower: str) -> bool {
+    let from: u64 = 0
+    while from < lower.len() {
+        let idx = find_ci(lower, "tojson", from) ?? lower.len()
+        if idx >= lower.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !rww_is_word_byte(lower.byte(idx - 1))
+        let after = idx + 6
+        let after_ok = after >= lower.len() || !rww_is_word_byte(lower.byte(after))
+        if before_ok && after_ok {
+            let paren = rww_skip_ws(lower, after)
+            if paren < lower.len() && lower.byte(paren) == 40 {
+                let arg = rww_skip_ws(lower, paren + 1)
+                if rww_word_at(lower, arg, "github") || rww_word_at(lower, arg, "inputs") {
+                    return true
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn rww_word_at(text: str, at: u64, word: str) -> bool {
+    if at + word.len() > text.len() {
+        return false
+    }
+    if text[at..at + word.len()] != word {
+        return false
+    }
+    let after = at + word.len()
+    after >= text.len() || !rww_is_word_byte(text.byte(after))
+}
+
+fn rww_inputs_reference(lower: str) -> bool {
+    let from: u64 = 0
+    while from < lower.len() {
+        let idx = find_ci(lower, "inputs", from) ?? lower.len()
+        if idx >= lower.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !rww_is_word_byte(lower.byte(idx - 1))
+        let after = idx + 6
+        let after_ok = after >= lower.len() || !rww_is_word_byte(lower.byte(after))
+        if before_ok && after_ok {
+            let p = rww_skip_ws(lower, after)
+            if p < lower.len() && (lower.byte(p) == 46 || lower.byte(p) == 91) {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn rww_github_workflow_env(lower: str) -> bool {
+    let from: u64 = 0
+    while from < lower.len() {
+        let idx = find_ci(lower, "github_workflow", from) ?? lower.len()
+        if idx >= lower.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !rww_is_word_byte(lower.byte(idx - 1))
+        if before_ok {
+            let after = idx + 15
+            if after < lower.len() && lower.byte(after) == 95 {
+                if rww_word_at(lower, after, "_ref") || rww_word_at(lower, after, "_sha") {
+                    return true
+                }
+            } else if after >= lower.len() || !rww_is_word_byte(lower.byte(after)) {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn rww_github_whole_expression(lower: str) -> bool {
+    let from: u64 = 0
+    while from < lower.len() {
+        let idx = find_ci(lower, "$${{", from) ?? lower.len()
+        if idx >= lower.len() {
+            return false
+        }
+        let github_at = rww_skip_ws(lower, idx + 3)
+        if rww_word_at(lower, github_at, "github") {
+            let tail = rww_skip_ws(lower, github_at + 6)
+            if tail + 1 < lower.len()
+                && lower.byte(tail) == 125
+                && lower.byte(tail + 1) == 125
+            {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+pub fn rww_identity_dependent(text: str) -> bool {
+    let lower = ascii_lower(text)
+    rww_github_config_expression(lower) || rww_tojson_identity(lower)
+        || rww_github_whole_expression(lower) || rww_inputs_reference(lower)
+        || rww_github_workflow_env(lower)
+}
+
+/// Exact literal-true condition only: boolean true, the string "true", or a
+/// complete `${{ true }}` wrapper. Half-wrappers do not qualify.
+pub fn is_literal_true(value: Option<YamlValue>) -> bool {
+    match value {
+        .Some(.Bool(b)) => b,
+        .Some(.Str(s)) => {
+            let t = s.trim()
+            if t == "true" {
+                return true
+            }
+            if !t.starts_with("$${{") || !t.ends_with("}}") {
+                return false
+            }
+            if t.len() <= 5 {
+                return false
+            }
+            t[3..t.len() - 2].trim() == "true"
+        }
+        _ => false
+    }
+}
+
+pub fn has_needs(value: Option<YamlValue>) -> bool {
+    match value {
+        .None => false,
+        .Some(.Null) => false,
+        .Some(.Str(s)) => !s.trim().is_empty(),
+        .Some(.Seq(items)) => items.len() > 0,
+        _ => true
+    }
+}
+
+fn rww_config_text(value: YamlValue) -> str {
+    match value {
+        .Str(s) => s.clone(),
+        .Int(i) => "$i",
+        .Float(f) => "$f",
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Null => "null".clone(),
+        .Seq(items) => {
+            let out = ""
+            let index: u64 = 0
+            while index < items.len() {
+                if index > 0 {
+                    out.push("\n")
+                }
+                out.push(rww_config_text(YamlValue.dupe(items[index])))
+                index += 1
+            }
+            out
+        }
+        .Map(pairs) => {
+            let out = "{"
+            let index: u64 = 0
+            while index < pairs.len() {
+                let pair = pairs[index]
+                if index > 0 {
+                    out.push(",")
+                }
+                out.push("\"")
+                out.push(pair.key.clone())
+                out.push("\":")
+                out.push(rww_config_text(YamlValue.dupe(pair.value)))
+                index += 1
+            }
+            out.push("}")
+            out
+        }
+    }
+}
+
+/// Serialized configuration text used only for identity-reference matching.
+pub fn reusable_workflow_text_of(value: Option<YamlValue>) -> str {
+    match value {
+        .None => "undefined".clone(),
+        .Some(.Str(s)) => s.clone(),
+        .Some(v) => rww_config_text(v)
+    }
+}
+
+fn rww_config_text_opt(value: Option<YamlValue>) -> str {
+    match value {
+        .None => "".clone(),
+        .Some(v) => rww_config_text(v)
+    }
+}
+
+fn rww_heavy_task_words() -> Vec<str> {
+    "build test tests lint e2e integration bench benchmark check typecheck verify compile"
+        .split(" ")
+}
+
+fn rww_has_heavy_task_word(value: Option<str>) -> bool {
+    match value {
+        .None => false,
+        .Some(v) => {
+            let lower = ascii_lower(v)
+            let words = rww_heavy_task_words()
+            let word = ""
+            let index: u64 = 0
+            while index <= lower.len() {
+                let at_end = index == lower.len()
+                let b = if at_end { 32 } else { lower.byte(index) }
+                let sep = !at_end && !(b >= 97 && b <= 122)
+                if at_end || sep {
+                    if !word.is_empty() && words.contains(word.clone()) {
+                        return true
+                    }
+                    word = "".clone()
+                } else {
+                    let lower_byte = b
+                    if lower_byte >= 97 && lower_byte <= 122 {
+                        word.push(lower[index..index + 1].clone())
+                    }
+                }
+                index += 1
+            }
+            false
+        }
+    }
+}
+
+fn rww_tool_basename(tool: Option<str>) -> str {
+    let raw = match tool {
+        .Some(t) => ascii_lower(t),
+        .None => "".clone()
+    }
+    let mut_s = raw.clone()
+    let index: u64 = 0
+    while index < mut_s.len() {
+        let b = mut_s.byte(index)
+        if b == 47 || b == 92 {
+            mut_s = mut_s[index + 1..].clone()
+            index = 0
+        } else {
+            index += 1
+        }
+    }
+    mut_s
+}
+
+fn rww_is_help_word(word: str) -> bool {
+    word == "--help" || word == "-h" || word == "--version" || word == "-V"
+}
+
+fn rww_in_direct_tools(tool: str) -> bool {
+    tool == "jest" || tool == "vitest" || tool == "mocha" || tool == "pytest"
+        || tool == "py.test" || tool == "eslint" || tool == "biome" || tool == "oxlint"
+        || tool == "ruff" || tool == "mypy" || tool == "tsc"
+}
+
+fn rww_word_at_index(words: Vec<str>, index: u64) -> str {
+    if index < words.len() { words[index].clone() } else { "".clone() }
+}
+
+fn rww_invocation_is_heavy(words: Vec<str>) -> bool {
+    let head = repository_command_head(words)
+    let raw_tool = rww_word_at_index(head, 0)
+    let tool = rww_tool_basename(.Some(raw_tool.clone()))
+    if tool.is_empty() || tool.starts_with("-") {
+        return false
+    }
+    let args: Vec<str> = if words.len() > 1 {
+        words.slice(1, words.len())
+    } else {
+        Vec.new()
+    }
+    for word in args {
+        if rww_is_help_word(word) {
+            return false
+        }
+    }
+    let action = rww_word_at_index(head, 1)
+    let task = rww_word_at_index(head, 2)
+    if rww_in_direct_tools(tool) {
+        return true
+    }
+    if tool == "npm" || tool == "pnpm" || tool == "yarn" || tool == "bun" {
+        if action == "run" || action == "run-script" {
+            return rww_has_heavy_task_word(.Some(task.clone()))
+        }
+        if action == "exec" || action == "dlx" || action == "x" {
+            let task_base = rww_tool_basename(.Some(task.clone()))
+            return rww_in_direct_tools(task_base) || rww_has_heavy_task_word(.Some(task.clone()))
+        }
+        let action_base = rww_tool_basename(.Some(action.clone()))
+        return action == "test" || action == "ci" || action == "install" || action == "i"
+            || rww_has_heavy_task_word(.Some(action.clone()))
+            || rww_in_direct_tools(action_base)
+    }
+    if tool == "go" {
+        return action == "test" || action == "build"
+    }
+    if tool == "cargo" {
+        return action == "test" || action == "build" || action == "check" || action == "run"
+    }
+    if tool == "make" || tool == "gmake" || tool == "just" || tool == "task" || tool == "ninja" {
+        let targets: Vec<str> = Vec.new()
+        for word in args {
+            if !word.starts_with("-") {
+                targets.push(word.clone())
+            }
+        }
+        if targets.len() == 0 {
+            return true
+        }
+        for target in targets {
+            if rww_has_heavy_task_word(.Some(target.clone())) {
+                return true
+            }
+        }
+        return false
+    }
+    if tool == "mvn" || tool == "gradle" || tool == "gradlew" || tool == "dotnet"
+        || tool == "bazel" || tool == "buck2"
+    {
+        if rww_has_heavy_task_word(.Some(action.clone())) {
+            return true
+        }
+        for word in args {
+            if rww_has_heavy_task_word(.Some(word.clone())) {
+                return true
+            }
+        }
+        return false
+    }
+    if tool == "cmake" {
+        if action == "--build" {
+            return true
+        }
+        for word in args {
+            if word == "--build" {
+                return true
+            }
+        }
+        return false
+    }
+    if tool == "docker" {
+        if action == "build" {
+            return true
+        }
+        return action == "buildx" && (task == "build" || task == "bake")
+    }
+    if tool == "turbo" || tool == "nx" || tool == "lerna" {
+        if rww_has_heavy_task_word(.Some(task.clone())) || rww_has_heavy_task_word(.Some(action.clone())) {
+            return true
+        }
+        for word in args {
+            if rww_has_heavy_task_word(.Some(word.clone())) {
+                return true
+            }
+        }
+        return false
+    }
+    if (tool == "uv" || tool == "poetry" || tool == "pdm" || tool == "pixi" || tool == "hatch")
+        && action == "run"
+    {
+        let task_base = rww_tool_basename(.Some(task.clone()))
+        return rww_in_direct_tools(task_base) || rww_has_heavy_task_word(.Some(task.clone()))
+    }
+    if tool == "pip" || tool == "pip3" || tool == "bundle" || tool == "bundler" {
+        return action == "install" || action == "ci"
+    }
+    false
+}
+
+fn rww_step_node_config_text(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> str {
+    match workflow.doc.get(step.node, key) {
+        .Some(id) => rww_config_text(workflow.doc.value(id)),
+        .None => "".clone()
+    }
+}
+
+fn rww_step_executable_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
+    let run = step.run ?? ""
+    let uses = step.uses ?? ""
+    let with_owned: Option<YamlValue> = match step.with_value(workflow) {
+        .Some(v) => .Some(YamlValue.dupe(v))
+        .None => .None
+    }
+    let with_text = reusable_workflow_text_of(with_owned)
+    let env_text = rww_step_node_config_text(workflow, step, "env")
+    let with_node_text = rww_step_node_config_text(workflow, step, "with")
+    let shell_text = rww_step_node_config_text(workflow, step, "shell")
+    let working = step.working_directory ?? ""
+    "$run\n$uses\n$with_text\n$env_text\n$with_node_text\n$shell_text\n$working"
+}
+
+fn rww_step_condition(workflow: WorkflowDocument, step: WorkflowStep) -> Option<YamlValue> {
+    match step.if_node {
+        .Some(id) => {
+            if workflow.doc.kind(id) == .Scalar {
+                let value = workflow.doc.scalar_value(id)
+                if !(value is .Null) {
+                    return .Some(value)
+                }
+            }
+        }
+        .None => {}
+    }
+    match step.if_cond {
+        .Some(s) => .Some(.Str(s.clone())),
+        .None => .None
+    }
+}
+
+fn rww_step_has_unconditional_heavy_run(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let .Some(run) = step.run else { return false }
+    match rww_step_condition(workflow, step) {
+        .Some(value) => {
+            if !is_literal_true(.Some(value)) {
+                return false
+            }
+        }
+        .None => {}
+    }
+    if step_is_statically_disabled(workflow.doc, step) {
+        return false
+    }
+    for invocation in repository_invocations(run) {
+        if rww_invocation_is_heavy(invocation) {
+            return true
+        }
+    }
+    false
+}
+
+/// Callee jobs with visible, unconditional, expensive work.
+pub fn qualifying_heavy_job_ids(callee: WorkflowDocument) -> Vec<str> {
+    let parsed = callee.parsed()
+    let env_text = rww_config_text_opt(parsed.get("env"))
+    let defaults_text = rww_config_text_opt(parsed.get("defaults"))
+    let top_level_text = "$env_text\n$defaults_text"
+    if rww_identity_dependent(top_level_text) {
+        return Vec.new()
+    }
+    let ids: Vec<str> = Vec.new()
+    for job in callee.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let facts = get_job_facts(callee, job)
+        if !facts.is_heavy_job || !facts.has_direct_heavy_signals {
+            continue
+        }
+        let raw = job.raw(callee)
+        match raw.get("if") {
+            .Some(value) => {
+                if !is_literal_true(.Some(value)) {
+                    continue
+                }
+            }
+            .None => {}
+        }
+        if job_has_matrix(callee, job) || has_needs(raw.get("needs")) {
+            continue
+        }
+        let runs_on_text = rww_config_text_opt(raw.get("runs-on"))
+        let env_text2 = rww_config_text_opt(raw.get("env"))
+        let container_text = rww_config_text_opt(raw.get("container"))
+        let services_text = rww_config_text_opt(raw.get("services"))
+        let strategy_text = rww_config_text_opt(raw.get("strategy"))
+        let job_defaults_text = rww_config_text_opt(raw.get("defaults"))
+        let job_setup_text = "$runs_on_text\n$env_text2\n$container_text\n$services_text\n$strategy_text\n$job_defaults_text"
+        if rww_identity_dependent(job_setup_text) {
+            continue
+        }
+        let step_identity = false
+        for step in job.steps {
+            if rww_identity_dependent(rww_step_executable_text(callee, step)) {
+                step_identity = true
+            }
+        }
+        if step_identity {
+            continue
+        }
+        let has_heavy_step = false
+        for step in job.steps {
+            if rww_step_has_unconditional_heavy_run(callee, step) {
+                has_heavy_step = true
+            }
+        }
+        if has_heavy_step {
+            ids.push(job.id.clone())
+        }
+    }
+    ids
+}

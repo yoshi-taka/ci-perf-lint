@@ -1,0 +1,346 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/trigger-facts.ts. The TS version caches facts in a
+// WeakMap; the port recomputes per call (cheap, and no weak maps).
+
+@derive(Copy, Eq, Show)
+pub enum ActivationSurface {
+    Push
+    Pr
+    PushAndPr
+    Manual
+    Schedule
+    TagPush
+    WorkflowCall
+    WorkflowRun
+    Composite
+    Unknown
+}
+
+pub fn ActivationSurface.label(s: ActivationSurface) -> str {
+    match s {
+        .Push => "push",
+        .Pr => "pr",
+        .PushAndPr => "push_and_pr",
+        .Manual => "manual",
+        .Schedule => "schedule",
+        .TagPush => "tag_push",
+        .WorkflowCall => "workflow_call",
+        .WorkflowRun => "workflow_run",
+        .Composite => "composite",
+        .Unknown => "unknown"
+    }
+}
+
+pub struct PushTriggerFacts {
+    pub has_branches: bool
+    pub has_branches_ignore: bool
+    pub has_tags: bool
+    pub has_tags_ignore: bool
+    pub has_tag_only: bool
+    pub has_branch_push: bool
+    pub has_paths: bool
+    pub has_paths_ignore: bool
+}
+
+pub struct PullRequestTriggerFacts {
+    pub has_branches: bool
+    pub has_branches_ignore: bool
+    pub has_paths: bool
+    pub has_paths_ignore: bool
+    pub has_path_filter: bool
+    pub has_non_code_ignore: bool
+}
+
+pub struct TriggerFacts {
+    pub events: Set<str>
+    pub has_push: bool
+    pub has_pull_request: bool
+    pub has_schedule: bool
+    pub has_workflow_dispatch: bool
+    pub has_repository_dispatch: bool
+    pub has_workflow_call: bool
+    pub has_workflow_run: bool
+    pub is_manual_only: bool
+    pub push: PushTriggerFacts
+    pub pull_request: PullRequestTriggerFacts
+    pub has_trigger_path_filter: bool
+    pub has_non_code_ignore: bool
+    pub schedule_crons: Vec<str>
+    pub activation_surface: ActivationSurface
+}
+
+pub fn TriggerFacts.empty() -> TriggerFacts {
+    TriggerFacts {
+        events: Set.new(),
+        has_push: false,
+        has_pull_request: false,
+        has_schedule: false,
+        has_workflow_dispatch: false,
+        has_repository_dispatch: false,
+        has_workflow_call: false,
+        has_workflow_run: false,
+        is_manual_only: false,
+        push: PushTriggerFacts {
+            has_branches: false,
+            has_branches_ignore: false,
+            has_tags: false,
+            has_tags_ignore: false,
+            has_tag_only: false,
+            has_branch_push: false,
+            has_paths: false,
+            has_paths_ignore: false,
+        },
+        pull_request: PullRequestTriggerFacts {
+            has_branches: false,
+            has_branches_ignore: false,
+            has_paths: false,
+            has_paths_ignore: false,
+            has_path_filter: false,
+            has_non_code_ignore: false,
+        },
+        has_trigger_path_filter: false,
+        has_non_code_ignore: false,
+        schedule_crons: Vec.new(),
+        activation_surface: .Unknown,
+    }
+}
+
+// ── `on:` access helpers ─────────────────────
+
+fn on_events(workflow: WorkflowDocument) -> Set<str> {
+    let events = Set.new()
+    match workflow.on() {
+        .Some(.Str(s)) => {
+            let _ = events.insert(s.clone())
+        }
+        .Some(.Seq(items)) => {
+            for item in items {
+                if item is .Str(s) {
+                    let _ = events.insert(s.clone())
+                }
+            }
+        }
+        .Some(.Map(pairs)) => {
+            for p in pairs {
+                let _ = events.insert(p.key.clone())
+            }
+        }
+        _ => {}
+    }
+    events
+}
+
+/// Value of `on.<key>` (`on: push` and `on: [push]` behave like maps to null).
+pub fn on_value(workflow: WorkflowDocument, key: str) -> Option<YamlValue> {
+    match workflow.on() {
+        .Some(.Str(s)) => if s == key { .Some(.Null) } else { .None },
+        .Some(.Seq(items)) => {
+            let found = false
+            for item in items {
+                if item is .Str(s) && s == key {
+                    found = true
+                }
+            }
+            if found { .Some(.Null) } else { .None }
+        }
+        .Some(v) => v.get(key),
+        .None => .None
+    }
+}
+
+fn has_array_field(config: Option<YamlValue>, name: str) -> bool {
+    match config {
+        .Some(v) => v.get(name) is .Some(.Seq(_)),
+        .None => false
+    }
+}
+
+fn get_non_code_ignore(event_config: Option<YamlValue>) -> bool {
+    let ignores: Option<YamlValue> = match event_config {
+        .Some(v) => v.get("paths-ignore"),
+        .None => .None
+    }
+    match ignores {
+        .Some(.Seq(entries)) => {
+            for entry in entries {
+                if entry is .Str(s) {
+                    if contains_ci(s, "docs")
+                        || ends_with_ci(s, ".md")
+                        || ends_with_ci(s, ".mdx")
+                        || contains_ci(s, "README")
+                        || contains_ci(s, "CHANGELOG")
+                    {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn get_crons(schedule: Option<YamlValue>) -> Vec<str> {
+    let crons = Vec.new()
+    match schedule {
+        .Some(.Seq(entries)) => {
+            for entry in entries {
+                if entry is .Map(_) {
+                    if entry.get("cron") is .Some(.Str(cron)) {
+                        let trimmed = cron.trim()
+                        if !trimmed.is_empty() {
+                            crons.push(trimmed.clone())
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    crons
+}
+
+pub struct ActivationParams {
+    pub has_push: bool
+    pub has_pull_request: bool
+    pub has_schedule: bool
+    pub is_manual_only: bool
+    pub tag_only_push: bool
+    pub has_workflow_call: bool
+    pub has_workflow_run: bool
+    pub active_trigger_count: u64,
+}
+
+fn classify_activation_surface(p: ActivationParams) -> ActivationSurface {
+    if p.is_manual_only {
+        return .Manual
+    }
+    if p.active_trigger_count == 1 {
+        if p.has_schedule {
+            return .Schedule
+        }
+        if p.has_push && p.tag_only_push {
+            return .TagPush
+        }
+        if p.has_push {
+            return .Push
+        }
+        if p.has_pull_request {
+            return .Pr
+        }
+        if p.has_workflow_call {
+            return .WorkflowCall
+        }
+        if p.has_workflow_run {
+            return .WorkflowRun
+        }
+    }
+    if p.has_push && p.has_pull_request && p.active_trigger_count == 2 {
+        return .PushAndPr
+    }
+    if p.active_trigger_count > 1 {
+        return .Composite
+    }
+    .Unknown
+}
+
+pub fn get_trigger_facts(workflow: WorkflowDocument) -> TriggerFacts {
+    match workflow.trigger_facts_cache {
+        .Some(cached) => cached.clone(),
+        .None => compute_trigger_facts(workflow)
+    }
+}
+
+pub fn compute_trigger_facts(workflow: WorkflowDocument) -> TriggerFacts {
+    let events = on_events(workflow)
+
+    let has_push = events.contains("push")
+    let has_pull_request = events.contains("pull_request")
+    let has_schedule = events.contains("schedule")
+    let has_workflow_dispatch = events.contains("workflow_dispatch")
+    let has_repository_dispatch = events.contains("repository_dispatch")
+    let has_workflow_call = events.contains("workflow_call")
+    let has_workflow_run = events.contains("workflow_run")
+
+    let all_events = events.len()
+    let is_manual_only = all_events == 1
+        && (has_workflow_dispatch || has_repository_dispatch)
+        && !has_schedule
+        && !has_push
+        && !has_pull_request
+        && !has_workflow_call
+        && !has_workflow_run
+
+    let push = on_value(workflow, "push")
+    let push_facts = PushTriggerFacts {
+        has_branches: has_array_field(push, "branches"),
+        has_branches_ignore: has_array_field(push, "branches-ignore"),
+        has_tags: has_array_field(push, "tags"),
+        has_tags_ignore: has_array_field(push, "tags-ignore"),
+        has_tag_only: (has_array_field(push, "tags") || has_array_field(push, "tags-ignore"))
+            && !has_array_field(push, "branches")
+            && !has_array_field(push, "branches-ignore"),
+        has_branch_push: has_array_field(push, "branches")
+            || has_array_field(push, "branches-ignore"),
+        has_paths: has_array_field(push, "paths"),
+        has_paths_ignore: has_array_field(push, "paths-ignore"),
+    }
+
+    let pr = on_value(workflow, "pull_request")
+    let pr_facts = PullRequestTriggerFacts {
+        has_branches: has_array_field(pr, "branches"),
+        has_branches_ignore: has_array_field(pr, "branches-ignore"),
+        has_paths: has_array_field(pr, "paths"),
+        has_paths_ignore: has_array_field(pr, "paths-ignore"),
+        has_path_filter: has_array_field(pr, "paths") || has_array_field(pr, "paths-ignore"),
+        has_non_code_ignore: get_non_code_ignore(pr),
+    }
+
+    let schedule_crons = if has_schedule { get_crons(on_value(workflow, "schedule")) } else { Vec.new() }
+
+    let has_trigger_path_filter = has_array_field(push, "paths")
+        || has_array_field(push, "paths-ignore")
+        || has_array_field(pr, "paths")
+        || has_array_field(pr, "paths-ignore")
+
+    let push_non_code_ignore = get_non_code_ignore(push)
+    let has_non_code_ignore = push_non_code_ignore || pr_facts.has_non_code_ignore
+
+    let tag_only_push = push_facts.has_tag_only
+    let active_triggers: u64 = (if has_push { 1 } else { 0 })
+        + (if has_pull_request { 1 } else { 0 })
+        + (if has_schedule { 1 } else { 0 })
+        + (if has_workflow_dispatch { 1 } else { 0 })
+        + (if has_repository_dispatch { 1 } else { 0 })
+        + (if has_workflow_call { 1 } else { 0 })
+        + (if has_workflow_run { 1 } else { 0 })
+    let activation_surface = classify_activation_surface(ActivationParams {
+        has_push,
+        has_pull_request,
+        has_schedule,
+        is_manual_only,
+        tag_only_push,
+        has_workflow_call,
+        has_workflow_run,
+        active_trigger_count: active_triggers,
+    })
+
+    TriggerFacts {
+        events,
+        has_push,
+        has_pull_request,
+        has_schedule,
+        has_workflow_dispatch,
+        has_repository_dispatch,
+        has_workflow_call,
+        has_workflow_run,
+        is_manual_only,
+        push: push_facts,
+        pull_request: pr_facts,
+        has_trigger_path_filter,
+        has_non_code_ignore,
+        schedule_crons,
+        activation_surface,
+    }
+}

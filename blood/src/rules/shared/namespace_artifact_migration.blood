@@ -1,0 +1,256 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/namespace-artifact-migration.ts.
+
+fn nam_with_get(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn nam_uses_github_upload(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "actions/upload-artifact@"),
+        .None => false
+    }
+}
+
+fn nam_uses_github_download(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "actions/download-artifact@"),
+        .None => false
+    }
+}
+
+fn nam_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+fn nam_is_release_run(run: str) -> bool {
+    let from: u64 = 0
+    while from < run.len() {
+        let idx = find_ci(run, "gh release ", from) ?? run.len()
+        if idx >= run.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !nam_word_byte(run.byte(idx - 1))
+        if before_ok {
+            let rest_start = idx + 11
+            for keyword in "upload create edit".split(" ") {
+                if run[rest_start..].starts_with(keyword) {
+                    let end = rest_start + keyword.len()
+                    let after_ok = end >= run.len() || !nam_word_byte(run.byte(end))
+                    if after_ok {
+                        return true
+                    }
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn nam_uses_release_publishing(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            if starts_with_ci(uses, "softprops/action-gh-release@")
+                || starts_with_ci(uses, "ncipollo/release-action@")
+                || starts_with_ci(uses, "actions/upload-release-asset@")
+            {
+                return true
+            }
+        }
+        .None => {}
+    }
+    nam_is_release_run(step.run ?? "")
+}
+
+/// Only a literal artifact name can be matched to a consumer.
+fn nam_artifact_name(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
+    match nam_with_get(workflow, step, "name") {
+        .None => .Some("artifact".clone()),
+        .Some(.Str(name)) => {
+            if name.contains("$${{") {
+                .None
+            } else {
+                .Some(name.clone())
+            }
+        }
+        .Some(_) => .None
+    }
+}
+
+fn nam_uses_cross_run_download(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    if !nam_uses_github_download(step) {
+        return false
+    }
+    for key in "github-token repository run-id run-name".split(" ") {
+        if nam_with_get(workflow, step, key) is .Some(_) {
+            return true
+        }
+    }
+    false
+}
+
+/// A matrix may resolve an expression to a GitHub-hosted runner.
+fn nam_job_may_run_on_standard_hosted(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if get_runs_on_spec(workflow.doc, job).is_standard_hosted {
+        return true
+    }
+    for labels in runs_on_label_variants(workflow, job) {
+        let owned: Vec<str> = Vec.new()
+        for label in labels {
+            owned.push(label.clone())
+        }
+        if is_standard_hosted_label_list(owned) {
+            return true
+        }
+    }
+    false
+}
+
+/// Any matrix leg that is not a static Namespace label may consume the artifact
+/// outside Namespace storage and cannot read the migrated artifact.
+fn nam_job_may_run_outside_namespace(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if job_runs_on_namespace_runner(workflow.doc, job) {
+        return false
+    }
+    for labels in runs_on_label_variants(workflow, job) {
+        for label in labels {
+            if !is_namespace_runner_label(label) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Static evidence is only strong enough when a literal artifact name is both
+/// uploaded and downloaded by Namespace jobs in the same workflow. Otherwise
+/// the artifact may be read from GitHub's UI or by an unobserved consumer.
+pub fn nam_is_namespace_artifact_migration_job(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> bool {
+    if job.uses_reusable_workflow
+        || !job_runs_on_namespace_runner(workflow.doc, job)
+        || get_runs_on_spec(workflow.doc, job).uses_container
+    {
+        return false
+    }
+    for step in job.steps {
+        if nam_uses_release_publishing(step) {
+            return false
+        }
+        match step.uses {
+            .Some(uses) => {
+                if starts_with_ci(uses, "namespace-actions/upload-artifact@")
+                    || starts_with_ci(uses, "namespace-actions/download-artifact@")
+                {
+                    return false
+                }
+            }
+            .None => {}
+        }
+        if nam_uses_cross_run_download(workflow, step) {
+            return false
+        }
+    }
+    for candidate in workflow.jobs {
+        if nam_job_may_run_on_standard_hosted(workflow, candidate) {
+            return false
+        }
+    }
+    for candidate in workflow.jobs {
+        for step in candidate.steps {
+            if nam_uses_release_publishing(step) {
+                return false
+            }
+        }
+    }
+
+    let uploaded: Set<str> = Set.new()
+    let downloaded: Set<str> = Set.new()
+    for candidate in workflow.jobs {
+        if !job_runs_on_namespace_runner(workflow.doc, candidate) {
+            continue
+        }
+        for step in candidate.steps {
+            if nam_uses_github_upload(step) {
+                match nam_artifact_name(workflow, step) {
+                    .Some(name) => {
+                        let _ = uploaded.insert(name)
+                    }
+                    .None => {}
+                }
+            }
+            if nam_uses_github_download(step) {
+                match nam_artifact_name(workflow, step) {
+                    .Some(name) => {
+                        let _ = downloaded.insert(name)
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    let shared_names: Set<str> = Set.new()
+    uploaded.for_each { name =>
+        if downloaded.contains(name) {
+            let _ = shared_names.insert(name.clone())
+        }
+    }
+
+    for candidate in workflow.jobs {
+        if !nam_job_may_run_outside_namespace(workflow, candidate) {
+            continue
+        }
+        for step in candidate.steps {
+            if !nam_uses_github_download(step) || nam_uses_cross_run_download(workflow, step) {
+                continue
+            }
+            match nam_artifact_name(workflow, step) {
+                .Some(name) => {
+                    if shared_names.contains(name) {
+                        return false
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+
+    for step in job.steps {
+        if nam_uses_github_upload(step) || nam_uses_github_download(step) {
+            match nam_artifact_name(workflow, step) {
+                .Some(name) => {
+                    if uploaded.contains(name) && downloaded.contains(name) {
+                        return true
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    false
+}
+
+pub fn nam_uses_github_upload_step(step: WorkflowStep) -> bool {
+    nam_uses_github_upload(step)
+}
+
+pub fn nam_uses_github_download_step(step: WorkflowStep) -> bool {
+    nam_uses_github_download(step)
+}

@@ -1,0 +1,234 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-elixir-parallel-deps-compile.ts.
+
+pub fn prefer_elixir_parallel_deps_compile_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-elixir-parallel-deps-compile",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-elixir-parallel-deps-compile.md",
+    )
+}
+
+fn pepdc_is_word_char(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+fn pepdc_is_assignment(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let first = word.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let b = word.byte(i)
+        if b == 61 {
+            return true
+        }
+        if !pepdc_is_word_char(b) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn pepdc_all_assignments(words: Vec<str>) -> bool {
+    for word in words {
+        if !pepdc_is_assignment(word) {
+            return false
+        }
+    }
+    true
+}
+
+fn pepdc_text_gt_one(text: str) -> bool {
+    let t = text.trim()
+    if t.is_empty() {
+        return false
+    }
+    let mut_i: u64 = 0
+    if t.byte(0) == 43 {
+        mut_i = 1
+    } else if t.byte(0) == 45 {
+        return false
+    }
+    let int_start = mut_i
+    let value: u64 = 0
+    while mut_i < t.len() && t.byte(mut_i) >= 48 && t.byte(mut_i) <= 57 {
+        value = value * 10 + (t.byte(mut_i) - 48).to_u64()
+        mut_i += 1
+    }
+    if mut_i == int_start && (mut_i >= t.len() || t.byte(mut_i) != 46) {
+        return false
+    }
+    if value > 1 {
+        return true
+    }
+    if value == 1 && mut_i < t.len() && t.byte(mut_i) == 46 {
+        let frac = mut_i + 1
+        let k = frac
+        while k < t.len() && t.byte(k) >= 48 && t.byte(k) <= 57 {
+            if t.byte(k) != 48 {
+                return true
+            }
+            k += 1
+        }
+    }
+    false
+}
+
+fn pepdc_value_gt_one(value: YamlValue) -> bool {
+    match value {
+        .Int(n) => n > 1,
+        .Float(f) => f > 1.0,
+        .Str(s) => pepdc_text_gt_one(s),
+        _ => false
+    }
+}
+
+fn pepdc_non_compile_mix(command: str) -> bool {
+    if command == "format" || command == "help" || command == "new" {
+        return true
+    }
+    if command == "local.hex" || command == "local.rebar" || command == "archive.install" {
+        return true
+    }
+    for name in "deps.get deps.update deps.unlock deps.clean deps.tree deps.list deps.check".split(" ") {
+        if command == name {
+            return true
+        }
+    }
+    if command.starts_with("hex.") {
+        let rest = command[4..]
+        if rest.is_empty() {
+            return false
+        }
+        let i: u64 = 0
+        while i < rest.len() {
+            let b = rest.byte(i)
+            if !pepdc_is_word_char(b) && b != 46 {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+    false
+}
+
+fn pepdc_step_compiles_without_parallel(run: str, env_value: YamlValue) -> bool {
+    for source in shell_execution_texts(run, 0) {
+        let partition_gt_one = pepdc_value_gt_one(env_value)
+        for command in shell_command_segments(source) {
+            let declared = declared_shell_environment_values(command)
+            let count = if declared_shell_environment_names(command).contains("MIX_OS_DEPS_COMPILE_PARTITION_COUNT") {
+                let value = declared.get("MIX_OS_DEPS_COMPILE_PARTITION_COUNT") ?? ""
+                pepdc_text_gt_one(value)
+            } else {
+                partition_gt_one
+            }
+            let commands = shell_commands(command)
+            let raw: Vec<str> = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
+            let first = if raw.len() > 0 { raw[0] } else { "" }
+            let updates_partition = first == "export" || first == "readonly" || pepdc_all_assignments(raw)
+            if updates_partition {
+                partition_gt_one = count
+            }
+            let found_compile = false
+            for invocation in shell_non_display_invocations(command, false) {
+                let tool = if invocation.len() > 0 { invocation[0] } else { "" }
+                let task = if invocation.len() > 1 { invocation[1] } else { "" }
+                if tool == "mix" && !task.is_empty() && !task.starts_with("-")
+                    && !pepdc_non_compile_mix(task)
+                {
+                    found_compile = true
+                }
+            }
+            if found_compile && !count {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn check_prefer_elixir_parallel_deps_compile(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = prefer_elixir_parallel_deps_compile_meta()
+    let partition_key = "MIX_OS_DEPS_COMPILE_PARTITION_COUNT"
+
+    for job in workflow.jobs {
+        let setup_beam = elixir_detect_setup_beam(workflow, job)
+        let container = elixir_detect_elixir_container(workflow, job)
+
+        let elixir_version: Option<str> = .None
+        match setup_beam {
+            .Some(sb) => {
+                match sb.elixir_version {
+                    .Some(version) => {
+                        elixir_version = .Some(version)
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+        if elixir_version is .None {
+            match container {
+                .Some(c) => {
+                    let image = c.image
+                    elixir_version = .Some(if starts_with_ci(image, "elixir:") {
+                        image[7..].clone()
+                    } else {
+                        image.clone()
+                    })
+                }
+                .None => {}
+            }
+        }
+
+        let .Some(version) = elixir_version else { continue }
+        if !elixir_has_parallel_deps_compile(version) {
+            continue
+        }
+
+        for step in job.steps {
+            let run = step.run ?? ""
+            let env = effective_step_environment(workflow, job, step)
+            let env_value: YamlValue = env.get(partition_key) ?? .Null
+            if !pepdc_step_compiles_without_parallel(run, env_value) {
+                continue
+            }
+            let job_label = "Job \"${job.id}\""
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "$job_label compiles dependencies with Elixir $version without $partition_key.",
+                "Elixir 1.19 can compile dependency graphs across multiple OS processes, which the Elixir team reports as up to 4x faster on dependency-heavy projects. Parallel dependency compilation is opt-in: without the environment variable Mix still compiles dependencies sequentially.",
+                "Set $partition_key to a number greater than 1 in the job or workflow env (for example $partition_key: 4, roughly half the number of cores).",
+                "Compare `mix deps.compile` wall-clock time with and without the variable; increase the count until it stops improving.",
+                "Review ${workflow.relative_path} job \"${job.id}\" and set $partition_key in env (start with 4). Watch memory usage on the runner, then re-run the job to confirm compile results are unchanged.",
+                50,
+            )
+            let node: Option<yaml.NodeId> = match step.run_node {
+                .Some(n) => .Some(n),
+                .None => .Some(step.node)
+            }
+            findings.push(build_diagnostic(
+                workflow,
+                meta,
+                node,
+                .Legacy(details),
+            ))
+            break
+        }
+    }
+
+    findings
+}

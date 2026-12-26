@@ -1,0 +1,186 @@
+namespace actions_performance_lint
+
+// Mirrors test/analyze-repository-ineffective-concurrency-group.test.ts.
+// skip_if gating is the engine's job; the meta predicate is asserted separately.
+
+fn icg_wf(concurrency: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "name: CI\non: pull_request\nconcurrency:\n$concurrency\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm install --frozen-lockfile\n      - run: pnpm build\n      - run: pnpm test\n",
+    )?
+}
+
+test "ineffective-concurrency-group flags the OpenZeppelin-style run ID baseline" {
+    let w = icg_wf("  group: apps-$${{ github.run_id }}-$${{ github.ref }}\n  cancel-in-progress: true")?
+    let findings = check_ineffective_concurrency_group(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "ineffective-concurrency-group"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 60
+    assert findings[0].message.contains("Workflow concurrency uses a run-specific group")
+    assert findings[0].location.path == ".github/workflows/ci.yml"
+    assert findings[0].location.line == 4
+}
+
+test "ineffective-concurrency-group detects run ID and run number variants" {
+    let run_id = icg_wf("  group: ci-$${{ github.run_id }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(run_id).len() == 1
+
+    let run_number = icg_wf("  group: ci-$${{ github.run_number }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(run_number).len() == 1
+
+    let upper = icg_wf("  group: ci-$${{ GitHub.RUN_ID }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(upper).len() == 1
+
+    let typo = icg_wf("  group: ci-$${{ github.pull_request.number || github.run_id }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(typo).len() == 1
+
+    let typo_num = icg_wf("  group: ci-$${{ github.pull_request.number || github.run_number }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(typo_num).len() == 1
+
+    let constant_true = icg_wf("  group: ci-$${{ github.run_id }}\n  cancel-in-progress: $${{ true }}")?
+    assert check_ineffective_concurrency_group(constant_true).len() == 1
+}
+
+test "ineffective-concurrency-group accepts stable PR groups and non-boolean cancellation" {
+    let stable = icg_wf("  group: $${{ github.workflow }}-$${{ github.event.pull_request.number || github.run_id }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(stable).len() == 0
+
+    let head_ref = icg_wf("  group: ci-$${{ github.head_ref || github.run_id }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(head_ref).len() == 0
+
+    let event_number = icg_wf("  group: ci-$${{ github.event.number || github.run_id }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(event_number).len() == 0
+
+    let ref_fallback = icg_wf("  group: ci-$${{ github.ref || github.run_id }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(ref_fallback).len() == 0
+
+    let run_attempt = icg_wf("  group: ci-$${{ github.ref }}-$${{ github.run_attempt }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(run_attempt).len() == 0
+
+    let sha = icg_wf("  group: ci-$${{ github.sha }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(sha).len() == 0
+
+    let literal = icg_wf("  group: github.run_id\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(literal).len() == 0
+
+    let quoted = icg_wf("  group: ci-$${{ 'github.run_id' }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(quoted).len() == 0
+
+    let format_call = icg_wf("  group: $${{ format('ci-{0}', github.run_id) }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(format_call).len() == 0
+
+    let input = icg_wf("  group: $${{ inputs.group }}\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(input).len() == 0
+}
+
+test "ineffective-concurrency-group requires boolean true cancellation" {
+    let false_literal = icg_wf("  group: ci-$${{ github.run_id }}\n  cancel-in-progress: false")?
+    assert check_ineffective_concurrency_group(false_literal).len() == 0
+
+    let omitted = icg_wf("  group: ci-$${{ github.run_id }}")?
+    assert check_ineffective_concurrency_group(omitted).len() == 0
+
+    let dynamic = icg_wf("  group: ci-$${{ github.run_id }}\n  cancel-in-progress: $${{ inputs.cancel }}")?
+    assert check_ineffective_concurrency_group(dynamic).len() == 0
+
+    let string_false = icg_wf("  group: ci-$${{ github.run_id }}\n  cancel-in-progress: 'false'")?
+    assert check_ineffective_concurrency_group(string_false).len() == 0
+
+    let quoted_true = icg_wf("  group: ci-$${{ github.run_id }}\n  cancel-in-progress: 'true'")?
+    assert check_ineffective_concurrency_group(quoted_true).len() == 0
+
+    let openmapx = icg_wf("  group: ci-$${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}\n  cancel-in-progress: $${{ github.event_name == 'pull_request' }}")?
+    assert check_ineffective_concurrency_group(openmapx).len() == 0
+}
+
+test "ineffective-concurrency-group skips non-update triggers and accepts explicit synchronize" {
+    let push = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\nconcurrency:\n  group: ci-$${{ github.run_id }}\n  cancel-in-progress: true\njobs:\n  test:\n    steps:\n      - run: pnpm test\n",
+    )?
+    assert check_ineffective_concurrency_group(push).len() == 0
+
+    let dispatch = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: workflow_dispatch\nconcurrency:\n  group: ci-$${{ github.run_id }}\n  cancel-in-progress: true\njobs:\n  test:\n    steps:\n      - run: pnpm test\n",
+    )?
+    assert check_ineffective_concurrency_group(dispatch).len() == 0
+
+    let edited = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non:\n  pull_request:\n    types: [edited]\nconcurrency:\n  group: ci-$${{ github.run_id }}\n  cancel-in-progress: true\njobs:\n  test:\n    steps:\n      - run: pnpm test\n",
+    )?
+    assert check_ineffective_concurrency_group(edited).len() == 0
+
+    let synchronize = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non:\n  pull_request:\n    types: [synchronize]\nconcurrency:\n  group: ci-$${{ github.run_id }}\n  cancel-in-progress: true\njobs:\n  test:\n    steps:\n      - run: pnpm test\n",
+    )?
+    assert check_ineffective_concurrency_group(synchronize).len() == 1
+}
+
+test "ineffective-concurrency-group handles job-level and mixed protection" {
+    let job_only = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    concurrency:\n      group: ci-$${{ github.run_id }}\n      cancel-in-progress: true\n    steps:\n      - run: pnpm test\n",
+    )?
+    let job_findings = check_ineffective_concurrency_group(job_only)
+    assert job_findings.len() == 1
+    assert job_findings[0].message.contains("Job \"test\"")
+
+    let outer_protects = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\nconcurrency:\n  group: $${{ github.workflow }}-$${{ github.event.pull_request.number || github.run_id }}\n  cancel-in-progress: true\njobs:\n  test:\n    concurrency:\n      group: ci-$${{ github.run_id }}\n      cancel-in-progress: true\n    steps:\n      - run: pnpm test\n",
+    )?
+    assert check_ineffective_concurrency_group(outer_protects).len() == 0
+
+    let unknown_outer = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\nconcurrency:\n  group: $${{ inputs.group }}\n  cancel-in-progress: true\njobs:\n  test:\n    concurrency:\n      group: ci-$${{ github.run_id }}\n      cancel-in-progress: true\n    steps:\n      - run: pnpm test\n",
+    )?
+    assert check_ineffective_concurrency_group(unknown_outer).len() == 0
+
+    let job_protects = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\nconcurrency:\n  group: ci-$${{ github.run_id }}\n  cancel-in-progress: true\njobs:\n  test:\n    concurrency:\n      group: $${{ github.workflow }}-$${{ github.event.pull_request.number || github.run_id }}\n      cancel-in-progress: true\n    steps:\n      - run: pnpm test\n",
+    )?
+    assert check_ineffective_concurrency_group(job_protects).len() == 0
+
+    let sibling = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\nconcurrency:\n  group: ci-$${{ github.run_id }}\n  cancel-in-progress: true\njobs:\n  test:\n    concurrency:\n      group: $${{ github.workflow }}-$${{ github.event.pull_request.number || github.run_id }}\n      cancel-in-progress: true\n    steps:\n      - run: pnpm test\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n",
+    )?
+    assert check_ineffective_concurrency_group(sibling).len() == 1
+
+    let two_jobs = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  test:\n    concurrency:\n      group: ci-$${{ github.run_id }}\n      cancel-in-progress: true\n    steps:\n      - run: pnpm test\n  build:\n    concurrency:\n      group: build-$${{ github.run_id }}-$${{ matrix.os }}\n      cancel-in-progress: true\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    steps:\n      - run: pnpm build\n",
+    )?
+    assert check_ineffective_concurrency_group(two_jobs).len() == 2
+
+    let both_levels = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\nconcurrency:\n  group: ci-$${{ github.run_id }}\n  cancel-in-progress: true\njobs:\n  test:\n    concurrency:\n      group: ci-$${{ github.run_id }}\n      cancel-in-progress: true\n    steps:\n      - run: pnpm test\n",
+    )?
+    assert check_ineffective_concurrency_group(both_levels).len() == 1
+}
+
+test "ineffective-concurrency-group meta skips lightweight workflows" {
+    let m = ineffective_concurrency_group_meta()
+    assert m.id == "ineffective-concurrency-group"
+    assert m.skip_if.is_some()
+}

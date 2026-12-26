@@ -1,0 +1,78 @@
+namespace actions_performance_lint
+
+// Tests for matrix-test-job-without-test-sharding.
+
+test "matrix test job without sharding is flagged" {
+    let w = parse_workflow(
+        "test.yml",
+        "",
+        "on: push\njobs:\n  shard_tests:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1/2, 2/2]\n    steps:\n      - run: npx jest --runInBand\n",
+    )?
+    let findings = check_matrix_test_job_without_test_sharding(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "matrix-test-job-without-test-sharding"
+    assert findings[0].severity is .Warning
+    assert findings[0].message.contains("shard-like matrix keys (shard)")
+    assert findings[0].suggestion.contains("jest --shard")
+}
+
+test "matrix test job consuming the shard value is not flagged" {
+    let w = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  shard_tests:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1/2, 2/2]\n    steps:\n      - run: npx jest --runInBand --shard=$${{ matrix.shard }}\n",
+    )?
+    assert check_matrix_test_job_without_test_sharding(w).len() == 0
+}
+
+test "matrix shard-like values under a neutral key are detected" {
+    let w = parse_workflow(
+        "test.yml",
+        "",
+        "on: push\njobs:\n  shard_tests:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        part: [1/2, 2/2]\n    steps:\n      - run: npm test\n",
+    )?
+    let findings = check_matrix_test_job_without_test_sharding(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("(part)")
+}
+
+test "matrix job without a visible test command is ignored" {
+    let w = parse_workflow(
+        "test.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2]\n    steps:\n      - run: npm run build\n",
+    )?
+    assert check_matrix_test_job_without_test_sharding(w).len() == 0
+}
+
+test "matrix shard value passed through environment or assignment is consumed" {
+    let env_w = parse_workflow(
+        "test.yml",
+        "",
+        "on: push\njobs:\n  shard_tests:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2]\n    env:\n      CI_NODE_INDEX: $${{ matrix.shard }}\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_matrix_test_job_without_test_sharding(env_w).len() == 0
+
+    let assign_w = parse_workflow(
+        "test.yml",
+        "",
+        "on: push\njobs:\n  shard_tests:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2]\n    steps:\n      - run: SHARD=$${{ matrix.shard }} npm test\n",
+    )?
+    assert check_matrix_test_job_without_test_sharding(assign_w).len() == 0
+}
+
+test "matrix displayed shard flag or echo is not treated as consumption" {
+    let printf_w = parse_workflow(
+        "test.yml",
+        "",
+        "on: push\njobs:\n  shard_tests:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2]\n    steps:\n      - run: |\n          npm test\n          printf '%s' '--shard=1/2'\n",
+    )?
+    assert check_matrix_test_job_without_test_sharding(printf_w).len() == 1
+
+    let echo_w = parse_workflow(
+        "test.yml",
+        "",
+        "on: push\njobs:\n  shard_tests:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2]\n    steps:\n      - run: npm test\n      - run: echo '$${{ matrix.shard }}'\n",
+    )?
+    assert check_matrix_test_job_without_test_sharding(echo_w).len() == 1
+}

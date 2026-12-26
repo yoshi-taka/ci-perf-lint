@@ -1,0 +1,71 @@
+namespace actions_performance_lint
+
+// Port of src/rules/tox-without-tox-uv.ts (workflow path; repository-scope
+// diagnostics wait for repository diagnostics).
+
+pub fn tox_without_tox_uv_meta() -> RuleMeta {
+    RuleMeta.new(
+        "tox-without-tox-uv",
+        .Warning,
+        .Medium,
+        "docs/rules/tox-without-tox-uv.md",
+    )
+}
+
+fn tox_job_has_tox_uv_setup(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if step_installs_tox_uv(step.run ?? "") {
+            return true
+        }
+    }
+    false
+}
+
+fn tox_find_tox_run_steps(job: WorkflowJob) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let i: u64 = 0
+    while i < job.steps.len() {
+        if step_is_tox_run(job.steps[i].run ?? "") {
+            out.push(i)
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn check_tox_without_tox_uv(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if tox_job_has_tox_uv_setup(job) {
+            continue
+        }
+        let tox_steps = tox_find_tox_run_steps(job)
+        if tox_steps.len() == 0 {
+            continue
+        }
+        for step_index in tox_steps {
+            let step = job.steps[step_index]
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" runs tox without tox-uv installed.",
+                "tox-uv is a plugin that replaces tox's default venv creation and package installation with uv's faster resolver and installer. It requires no config changes and is auto-discovered when installed alongside tox.",
+                "Add a step to install tox-uv alongside tox (e.g., `pip install tox-uv` or `pip install tox tox-uv`) before the tox run step. tox-uv is auto-discovered as a tox plugin and requires no configuration.",
+                "Compare total job duration before and after adding tox-uv to the tox installation step.",
+                "Review ${workflow.relative_path} job \"${job.id}\" and add tox-uv to the tox installation step (e.g., replace \"pip install tox\" with \"pip install tox tox-uv\"). tox-uv hooks into tox's venv and install lifecycle automatically.",
+                42,
+            )
+            let node: Option<yaml.NodeId> = match step.run_node {
+                .Some(n) => .Some(n),
+                .None => .Some(step.node)
+            }
+            findings.push(build_diagnostic(
+                workflow,
+                tox_without_tox_uv_meta(),
+                node,
+                .Legacy(details),
+            ))
+        }
+    }
+
+    findings
+}

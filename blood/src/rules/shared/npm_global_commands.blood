@@ -1,0 +1,81 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/npm-global-commands.ts.
+
+fn ngc_has_word(words: Vec<str>, target: str) -> bool {
+    for word in words {
+        if word == target {
+            return true
+        }
+    }
+    false
+}
+
+/// A parsed invocation, not output text or another command's arguments.
+pub fn ngc_is_npm_global_upgrade(words: Vec<str>) -> bool {
+    let tool = if words.len() > 0 { words[0] } else { "" }
+    let action = if words.len() > 1 { words[1] } else { "" }
+    if tool != "npm" || !in_strs(["install", "i", "update", "upgrade"], action) {
+        return false
+    }
+    let global = false
+    let npm = false
+    let i: u64 = 2
+    while i < words.len() {
+        if in_strs(["--help", "-h", "--version", "--dry-run"], words[i]) {
+            return false
+        }
+        i += 1
+    }
+    let mut_i: u64 = 2
+    while mut_i < words.len() {
+        let word = words[mut_i]
+        if word == "--" {
+            break
+        }
+        if in_strs(["--prefix", "--registry", "--userconfig", "--cache", "--loglevel"], word) {
+            mut_i += 1
+        } else if word == "-g" || word == "--global" || word == "--global=true" {
+            global = true
+        } else if word == "--global=false" || word == "--no-global" {
+            global = false
+        } else if word == "npm" || (word.starts_with("npm@") && word.len() > 4) {
+            npm = true
+        }
+        mut_i += 1
+    }
+    global && npm
+}
+
+pub fn ngc_is_alternative_package_install(words: Vec<str>) -> bool {
+    let tool = if words.len() > 0 { words[0] } else { "" }
+    if tool == "yarn" {
+        if words.len() < 2 {
+            return true
+        }
+        let subcommand = words[1]
+        if subcommand == "install" {
+            return true
+        }
+        return subcommand.starts_with("-")
+            && !in_strs(["--help", "-h", "--version", "-v"], subcommand)
+    }
+    in_strs(["pnpm", "bun"], tool) && words.len() > 1 && words[1] == "install"
+}
+
+pub fn ngc_is_project_npm_install(words: Vec<str>) -> bool {
+    let tool = if words.len() > 0 { words[0] } else { "" }
+    let action = if words.len() > 1 { words[1] } else { "" }
+    if tool != "npm" || !in_strs(["ci", "install"], action) {
+        return false
+    }
+    let i: u64 = 2
+    while i < words.len() {
+        let word = words[i]
+        if word == "-g" || word == "--global" || word.starts_with("--global=") {
+            return false
+        }
+        i += 1
+    }
+    true
+}

@@ -1,0 +1,472 @@
+namespace actions_performance_lint
+
+// Rule registry. The TS registry is an object map of rule id to
+// { meta, check }; Blood closures are second-class and cannot be stored in
+// data, so the same registry is id-keyed match functions. Every ported rule
+// adds one line to each function (and to the id list).
+
+pub fn registered_workflow_rule_ids() -> Vec<str> {
+    "avoid-brew-update-on-hosted-macos avoid-broad-upload-artifact avoid-c-drive-on-windows-runner avoid-docker-image-via-uses avoid-xcode-install-on-hosted-macos disable-spotlight-indexing-on-hosted-macos docker-build-load-true-unnecessary outdated-datadog-lambda-extension runs-on-cache-configuration-mismatch runs-on-invalid-label runs-on-label-not-unique avoid-duplicate-prettier-check blacksmith-docker-cache-export blacksmith-sticky-disk-cache-overlap avoid-eslint-plugin-prettier avoid-prettier-eslint blacksmith-docker-builder-missing missing-concurrency prefer-pnpm-12-10 prefer-ruff-format-over-black prefer-standard-arm-runner-for-api-cli prefer-standard-arm-runner-for-portable-tooling cache-hit-compared-to-false step-output-compared-to-boolean prefer-setup-java-v6 prefer-bun-fmt-over-prettier prefer-setup-miniconda-v4 prefer-cache-apt-pkgs-action-1-3-1 prefer-install-action-2-38-for-nextest prefer-sccache-action-0-0-6 prefer-test-reporter-2-3-for-xml prefer-rust-cache-2-9-2 prefer-ccache-action-1-2-20-on-windows prefer-pulumi-actions-4-2 prefer-azurite-3-36 prefer-moto-5-1-21 prefer-localstack-alternatives prefer-ruff-import-sorting-over-isort prefer-uv-0-12 prefer-uv-pip-over-pip prefer-oxfmt-over-prettier duplicate-checkout-in-same-workflow missing-next-build-cache push-and-pull-request-double-run prefer-mise-over-nvm-in-ci avoid-prisma-migrate-dev-in-ci cache-terraform-providers ungated-pr-cache-save missing-angular-cli-cache duplicate-install-or-lint prefer-zstd-compression-for-pushed-docker-images vcpkg-install-without-binary-cache prefer-setup-gradle-6-2-for-enhanced-cache consider-slim-over-alpine-for-ci missing-fail-fast-cancellation unnecessary-checkout-when-only-using-artifacts consider-nodiscard-for-heavy-deletion ineffective-cache-save-condition prefer-pnpm-setup-for-store-only-cache prefer-setup-uv-for-lightweight-python-tooling prefer-setup-bun-for-lightweight-node-tooling ungated-pr-docker-gha-export prefer-workflow-dispatch-run-details unnecessary-app-install-for-lint-job prefer-lefthook-for-complex-git-hooks prefer-rails-performance-milestone prefer-ruby-3-yjit namespace-redundant-buildx-setup namespace-redundant-qemu-setup namespace-build-gha-cache-export prefer-npm-ci rails-db-schema-load-over-migrate prefer-setup-uv-v9-for-version-resolution consider-rust-nightly-parallel-frontend prefer-tuist-test-over-xcodebuild avrea-unsupported-trigger avrea-docker-cache-url-v2 avrea-run-id-as-github-id avrea-non-avrea-runner-label avrea-workflow-run-unmatched avrea-missing-github-token github-macos-concurrency-bottleneck avrea-duplicate-deploy-workflow redundant-npx-or-bootstrap repeated-install-in-same-job prefer-buildx-build-over-docker-build prefer-frozen-lockfile docker-build-cache-disabled-in-ci prefer-native-arm-runner-over-qemu depot-build-gha-cache-export prefer-buildx-bake-for-multiple-images cargo-build-before-test docker-build-without-layer-cache namespace-cache-before-checkout namespace-cache-before-toolchain namespace-cache-after-install matrix-test-job-without-test-sharding wasteful-package-install-in-container cuda-torch-install-on-cpu-runner native-dependency-may-fall-back-to-source-build unnecessary-npm-global-upgrade-before-npm-install wasteful-npm-global-install prefer-storybook-test-flag npm-audit-in-ci consider-caching-os-packages-or-using-a-custom-image matrix-shard-denominator-mismatch prefer-tailwind-v4-upgrade-tool ruby-setup-ruby-missing-bundler-cache tox-without-tox-uv nox-without-uv-backend node-modules-cache-with-npm-ci redundant-install-for-preinstalled-cli missing-turbo-cache cache-key-per-run-value cache-key-missing-runner-os prefer-oxlint-type-check-over-tsc prefer-prek-over-pre-commit workflow-input-condition-type fixed-sleep-with-service-containers namespace-unbalanced-runner-shape docker-gha-cache-scope-collision matrix-artifact-name-collision consider-dynamodb-local-in-memory repeated-bootstrap-setup repeated-lint-in-same-workflow docker-bake-file-unused-in-ci reusable-workflow-redundant-matrix prefer-python-3-11 prefer-dynamodb-local-3-1 repeated-build-in-same-workflow namespace-redundant-setup-cache namespace-artifact-actions outdated-setup-action-without-cache missing-paths-filter missing-release-downstream-success-guard missing-path-ignore-for-non-code ineffective-concurrency-group missing-timeout-minutes scheduled-heavy-workflow-without-throttling deep-checkout-excessive-depth prefer-sparse-checkout-for-scoped-workflow prefer-elixir-parallel-deps-compile depot-xcode-xcconfig-override prefer-download-artifact-v8-for-archives prefer-elasticmq-1-3-5 prefer-localstack-performance-milestone collapse-multiple-go-builds-in-job prefer-aws-cdk-cli-2-1125-for-hotswap prefer-cdk-express-mode-in-development db-io-reduce reusable-workflow-duplicate-trigger reusable-workflow-missing-concurrency depot-xcode-deriveddata-restore prefer-wiremock-3-11 elixir-otp-version-performance redundant-manual-cache-with-setup-action prefer-cdk-method-direct-in-development prefer-dorny-paths-filter-for-scoped-jobs docker-cache-export-without-import prefer-direct-upload-for-compressed-artifacts missing-dependency-cache missing-make-j-flag ungated-heavy-job prefer-jest-30-for-jest-29 missing-test-worker-tuning-for-standard-runner missing-gradle-build-cache consider-filter-blob-none-for-release-metadata prefer-elasticmq-native-image prefer-mockserver-9-1 prefer-eslint-concurrency prefer-oxlint-over-eslint prefer-nextjs-12-minor-performance-milestone prefer-nextjs-13-minor-performance-milestone prefer-nextjs-14-minor-performance-milestone prefer-nextjs-16-minor-performance-milestone prefer-storybook-6-minor-performance-milestone prefer-storybook-7-minor-performance-milestone deep-checkout-without-need go-test-repeats-vet-after-go-vet go-build-before-race-test go-test-broad-package-serial-p-one go-test-install-flag-removed prefer-nextest-for-heavy-rust-tests hatch-without-uv-installer pdm-without-use-uv prefer-node-run-over-npm-run".split(" ")
+}
+
+pub fn rule_meta_for(id: str) -> Option<RuleMeta> {
+    match id {
+        "avoid-brew-update-on-hosted-macos" => .Some(avoid_brew_update_on_hosted_macos_meta()),
+        "avoid-broad-upload-artifact" => .Some(avoid_broad_upload_artifact_meta()),
+        "avoid-c-drive-on-windows-runner" => .Some(avoid_c_drive_on_windows_runner_meta()),
+        "avoid-docker-image-via-uses" => .Some(avoid_docker_image_via_uses_meta()),
+        "avoid-xcode-install-on-hosted-macos" => .Some(avoid_xcode_install_on_hosted_macos_meta()),
+        "cache-hit-compared-to-false" => .Some(cache_hit_compared_to_false_meta()),
+        "step-output-compared-to-boolean" => .Some(step_output_compared_to_boolean_meta()),
+        "prefer-setup-java-v6" => .Some(prefer_setup_java_v6_meta()),
+        "prefer-bun-fmt-over-prettier" => .Some(prefer_bun_fmt_over_prettier_meta()),
+        "prefer-setup-miniconda-v4" => .Some(prefer_setup_miniconda_v4_meta()),
+        "prefer-cache-apt-pkgs-action-1-3-1" => .Some(prefer_cache_apt_pkgs_action_1_3_1_meta()),
+        "prefer-install-action-2-38-for-nextest" => .Some(prefer_install_action_2_38_for_nextest_meta()),
+        "prefer-sccache-action-0-0-6" => .Some(prefer_sccache_action_0_0_6_meta()),
+        "prefer-test-reporter-2-3-for-xml" => .Some(prefer_test_reporter_2_3_for_xml_meta()),
+        "prefer-rust-cache-2-9-2" => .Some(prefer_rust_cache_2_9_2_meta()),
+        "prefer-ccache-action-1-2-20-on-windows" => .Some(prefer_ccache_action_1_2_20_on_windows_meta()),
+        "prefer-pulumi-actions-4-2" => .Some(prefer_pulumi_actions_4_2_meta()),
+        "prefer-azurite-3-36" => .Some(prefer_azurite_336_meta()),
+        "prefer-moto-5-1-21" => .Some(prefer_moto_5121_meta()),
+        "prefer-localstack-alternatives" => .Some(prefer_localstack_alternatives_meta()),
+        "prefer-ruff-import-sorting-over-isort" => .Some(prefer_ruff_import_sorting_over_isort_meta()),
+        "prefer-uv-pip-over-pip" => .Some(prefer_uv_pip_over_pip_meta()),
+        "prefer-uv-0-12" => .Some(prefer_uv_0_12_meta()),
+        "prefer-oxfmt-over-prettier" => .Some(prefer_oxfmt_over_prettier_meta()),
+        "duplicate-checkout-in-same-workflow" => .Some(duplicate_checkout_in_same_workflow_meta()),
+        "missing-next-build-cache" => .Some(missing_next_build_cache_meta()),
+        "push-and-pull-request-double-run" => .Some(push_and_pull_request_double_run_meta()),
+        "prefer-mise-over-nvm-in-ci" => .Some(prefer_mise_over_nvm_in_ci_meta()),
+        "avoid-prisma-migrate-dev-in-ci" => .Some(avoid_prisma_migrate_dev_in_ci_meta()),
+        "cache-terraform-providers" => .Some(cache_terraform_providers_meta()),
+        "ungated-pr-cache-save" => .Some(ungated_pr_cache_save_meta()),
+        "missing-angular-cli-cache" => .Some(missing_angular_cli_cache_meta()),
+        "duplicate-install-or-lint" => .Some(duplicate_install_or_lint_meta()),
+        "prefer-zstd-compression-for-pushed-docker-images" => .Some(prefer_zstd_compression_for_pushed_docker_images_meta()),
+        "vcpkg-install-without-binary-cache" => .Some(vcpkg_install_without_binary_cache_meta()),
+        "prefer-setup-gradle-6-2-for-enhanced-cache" => .Some(prefer_setup_gradle_62_for_enhanced_cache_meta()),
+        "consider-slim-over-alpine-for-ci" => .Some(consider_slim_over_alpine_for_ci_meta()),
+        "missing-fail-fast-cancellation" => .Some(missing_fail_fast_cancellation_meta()),
+        "unnecessary-checkout-when-only-using-artifacts" => .Some(unnecessary_checkout_when_only_using_artifacts_meta()),
+        "consider-nodiscard-for-heavy-deletion" => .Some(consider_nodiscard_for_heavy_deletion_meta()),
+        "ineffective-cache-save-condition" => .Some(ineffective_cache_save_condition_meta()),
+        "prefer-pnpm-setup-for-store-only-cache" => .Some(prefer_pnpm_setup_for_store_only_cache_meta()),
+        "prefer-setup-uv-for-lightweight-python-tooling" => .Some(prefer_setup_uv_for_lightweight_python_tooling_meta()),
+        "prefer-setup-bun-for-lightweight-node-tooling" => .Some(prefer_setup_bun_for_lightweight_node_tooling_meta()),
+        "ungated-pr-docker-gha-export" => .Some(ungated_pr_docker_gha_export_meta()),
+        "prefer-workflow-dispatch-run-details" => .Some(prefer_workflow_dispatch_run_details_meta()),
+        "unnecessary-app-install-for-lint-job" => .Some(unnecessary_app_install_for_lint_job_meta()),
+        "prefer-lefthook-for-complex-git-hooks" => .Some(prefer_lefthook_for_complex_git_hooks_meta()),
+        "prefer-rails-performance-milestone" => .Some(prefer_rails_performance_milestone_meta()),
+        "prefer-ruby-3-yjit" => .Some(prefer_ruby_3_yjit_meta()),
+        "namespace-redundant-buildx-setup" => .Some(namespace_redundant_buildx_setup_meta()),
+        "namespace-redundant-qemu-setup" => .Some(namespace_redundant_qemu_setup_meta()),
+        "namespace-build-gha-cache-export" => .Some(namespace_build_gha_cache_export_meta()),
+        "prefer-npm-ci" => .Some(prefer_npm_ci_meta()),
+        "rails-db-schema-load-over-migrate" => .Some(rails_db_schema_load_over_migrate_meta()),
+        "prefer-setup-uv-v9-for-version-resolution" => .Some(prefer_setup_uv_v9_for_version_resolution_meta()),
+        "consider-rust-nightly-parallel-frontend" => .Some(consider_rust_nightly_parallel_frontend_meta()),
+        "prefer-tuist-test-over-xcodebuild" => .Some(prefer_tuist_test_over_xcodebuild_meta()),
+        "avrea-unsupported-trigger" => .Some(avrea_unsupported_trigger_meta()),
+        "avrea-docker-cache-url-v2" => .Some(avrea_docker_cache_url_v2_meta()),
+        "avrea-run-id-as-github-id" => .Some(avrea_run_id_as_github_id_meta()),
+        "avrea-non-avrea-runner-label" => .Some(avrea_non_avrea_runner_label_meta()),
+        "avrea-workflow-run-unmatched" => .Some(avrea_workflow_run_unmatched_meta()),
+        "avrea-missing-github-token" => .Some(avrea_missing_github_token_meta()),
+        "github-macos-concurrency-bottleneck" => .Some(github_macos_concurrency_bottleneck_meta()),
+        "avrea-duplicate-deploy-workflow" => .Some(avrea_duplicate_deploy_workflow_meta()),
+        "redundant-npx-or-bootstrap" => .Some(redundant_npx_or_bootstrap_meta()),
+        "repeated-install-in-same-job" => .Some(repeated_install_in_same_job_meta()),
+        "prefer-buildx-build-over-docker-build" => .Some(prefer_buildx_build_over_docker_build_meta()),
+        "prefer-frozen-lockfile" => .Some(prefer_frozen_lockfile_meta()),
+        "docker-build-cache-disabled-in-ci" => .Some(docker_build_cache_disabled_in_ci_meta()),
+        "prefer-native-arm-runner-over-qemu" => .Some(prefer_native_arm_runner_over_qemu_meta()),
+        "depot-build-gha-cache-export" => .Some(depot_build_gha_cache_export_meta()),
+        "prefer-buildx-bake-for-multiple-images" => .Some(prefer_buildx_bake_for_multiple_images_meta()),
+        "cargo-build-before-test" => .Some(cargo_build_before_test_meta()),
+        "docker-build-without-layer-cache" => .Some(docker_build_without_layer_cache_meta()),
+        "namespace-cache-before-checkout" => .Some(namespace_cache_before_checkout_meta()),
+        "namespace-cache-before-toolchain" => .Some(namespace_cache_before_toolchain_meta()),
+        "namespace-cache-after-install" => .Some(namespace_cache_after_install_meta()),
+        "matrix-test-job-without-test-sharding" => .Some(matrix_test_job_without_test_sharding_meta()),
+        "wasteful-package-install-in-container" => .Some(wasteful_package_install_in_container_meta()),
+        "cuda-torch-install-on-cpu-runner" => .Some(cuda_torch_install_on_cpu_runner_meta()),
+        "native-dependency-may-fall-back-to-source-build" => .Some(native_dependency_may_fall_back_to_source_build_meta()),
+        "unnecessary-npm-global-upgrade-before-npm-install" => .Some(unnecessary_npm_global_upgrade_before_npm_install_meta()),
+        "wasteful-npm-global-install" => .Some(wasteful_npm_global_install_meta()),
+        "prefer-storybook-test-flag" => .Some(prefer_storybook_test_flag_meta()),
+        "npm-audit-in-ci" => .Some(npm_audit_in_ci_meta()),
+        "consider-caching-os-packages-or-using-a-custom-image" => .Some(consider_caching_os_packages_or_using_a_custom_image_meta()),
+        "matrix-shard-denominator-mismatch" => .Some(matrix_shard_denominator_mismatch_meta()),
+        "prefer-tailwind-v4-upgrade-tool" => .Some(prefer_tailwind_v4_upgrade_tool_meta()),
+        "ruby-setup-ruby-missing-bundler-cache" => .Some(ruby_setup_ruby_missing_bundler_cache_meta()),
+        "tox-without-tox-uv" => .Some(tox_without_tox_uv_meta()),
+        "nox-without-uv-backend" => .Some(nox_without_uv_backend_meta()),
+        "node-modules-cache-with-npm-ci" => .Some(node_modules_cache_with_npm_ci_meta()),
+        "redundant-install-for-preinstalled-cli" => .Some(redundant_install_for_preinstalled_cli_meta()),
+        "missing-turbo-cache" => .Some(missing_turbo_cache_meta()),
+        "cache-key-per-run-value" => .Some(cache_key_per_run_value_meta()),
+        "cache-key-missing-runner-os" => .Some(cache_key_missing_runner_os_meta()),
+        "prefer-oxlint-type-check-over-tsc" => .Some(prefer_oxlint_type_check_over_tsc_meta()),
+        "prefer-prek-over-pre-commit" => .Some(prefer_prek_over_pre_commit_meta()),
+        "workflow-input-condition-type" => .Some(workflow_input_condition_type_meta()),
+        "fixed-sleep-with-service-containers" => .Some(fixed_sleep_with_service_containers_meta()),
+        "namespace-unbalanced-runner-shape" => .Some(namespace_unbalanced_runner_shape_meta()),
+        "docker-gha-cache-scope-collision" => .Some(docker_gha_cache_scope_collision_meta()),
+        "matrix-artifact-name-collision" => .Some(matrix_artifact_name_collision_meta()),
+        "consider-dynamodb-local-in-memory" => .Some(consider_dynamodb_local_in_memory_meta()),
+        "repeated-bootstrap-setup" => .Some(repeated_bootstrap_setup_meta()),
+        "repeated-lint-in-same-workflow" => .Some(repeated_lint_in_same_workflow_meta()),
+        "docker-bake-file-unused-in-ci" => .Some(docker_bake_file_unused_in_ci_meta()),
+        "reusable-workflow-redundant-matrix" => .Some(reusable_workflow_redundant_matrix_meta()),
+        "prefer-python-3-11" => .Some(prefer_python_3_11_meta()),
+        "prefer-dynamodb-local-3-1" => .Some(prefer_dynamodb_local_3_1_meta()),
+        "repeated-build-in-same-workflow" => .Some(repeated_build_in_same_workflow_meta()),
+        "namespace-redundant-setup-cache" => .Some(namespace_redundant_setup_cache_meta()),
+        "namespace-artifact-actions" => .Some(namespace_artifact_actions_meta()),
+        "outdated-setup-action-without-cache" => .Some(outdated_setup_action_without_cache_meta()),
+        "missing-paths-filter" => .Some(missing_paths_filter_meta()),
+        "missing-release-downstream-success-guard" => .Some(missing_release_downstream_success_guard_meta()),
+        "missing-path-ignore-for-non-code" => .Some(missing_path_ignore_for_non_code_meta()),
+        "ineffective-concurrency-group" => .Some(ineffective_concurrency_group_meta()),
+        "missing-timeout-minutes" => .Some(missing_timeout_minutes_meta()),
+        "scheduled-heavy-workflow-without-throttling" => .Some(scheduled_heavy_workflow_without_throttling_meta()),
+        "deep-checkout-excessive-depth" => .Some(deep_checkout_excessive_depth_meta()),
+        "disable-spotlight-indexing-on-hosted-macos" => .Some(disable_spotlight_indexing_on_hosted_macos_meta()),
+        "docker-build-load-true-unnecessary" => .Some(docker_build_load_true_unnecessary_meta()),
+        "outdated-datadog-lambda-extension" => .Some(outdated_datadog_lambda_extension_meta()),
+        "runs-on-cache-configuration-mismatch" => .Some(runs_on_cache_configuration_mismatch_meta()),
+        "runs-on-invalid-label" => .Some(runs_on_invalid_label_meta()),
+        "runs-on-label-not-unique" => .Some(runs_on_label_not_unique_meta()),
+        "avoid-duplicate-prettier-check" => .Some(avoid_duplicate_prettier_check_meta()),
+        "avoid-eslint-plugin-prettier" => .Some(avoid_eslint_plugin_prettier_meta()),
+        "avoid-prettier-eslint" => .Some(avoid_prettier_eslint_meta()),
+        "blacksmith-docker-builder-missing" => .Some(blacksmith_docker_builder_missing_meta()),
+        "blacksmith-docker-cache-export" => .Some(blacksmith_docker_cache_export_meta()),
+        "blacksmith-sticky-disk-cache-overlap" => .Some(blacksmith_sticky_disk_cache_overlap_meta()),
+        "missing-concurrency" => .Some(missing_concurrency_meta()),
+        "prefer-pnpm-12-10" => .Some(prefer_pnpm_1210_meta()),
+        "prefer-ruff-format-over-black" => .Some(prefer_ruff_format_over_black_meta()),
+        "prefer-standard-arm-runner-for-api-cli" => .Some(prefer_standard_arm_runner_for_api_cli_meta()),
+        "prefer-standard-arm-runner-for-portable-tooling" => .Some(prefer_standard_arm_runner_for_portable_tooling_meta()),
+        "prefer-sparse-checkout-for-scoped-workflow" => .Some(prefer_sparse_checkout_for_scoped_workflow_meta()),
+        "prefer-elixir-parallel-deps-compile" => .Some(prefer_elixir_parallel_deps_compile_meta()),
+        "depot-xcode-xcconfig-override" => .Some(depot_xcode_xcconfig_override_meta()),
+        "prefer-download-artifact-v8-for-archives" => .Some(prefer_download_artifact_v8_for_archives_meta()),
+        "prefer-elasticmq-1-3-5" => .Some(prefer_elasticmq_1_3_5_meta()),
+        "prefer-localstack-performance-milestone" => .Some(prefer_localstack_performance_milestone_meta()),
+        "collapse-multiple-go-builds-in-job" => .Some(collapse_multiple_go_builds_in_job_meta()),
+        "prefer-cdk-express-mode-in-development" => .Some(prefer_cdk_express_mode_in_development_meta()),
+        "db-io-reduce" => .Some(db_io_reduce_meta()),
+        "reusable-workflow-duplicate-trigger" => .Some(reusable_workflow_duplicate_trigger_meta()),
+        "prefer-aws-cdk-cli-2-1125-for-hotswap" => .Some(prefer_aws_cdk_cli_2_1125_for_hotswap_meta()),
+        "reusable-workflow-missing-concurrency" => .Some(reusable_workflow_missing_concurrency_meta()),
+        "depot-xcode-deriveddata-restore" => .Some(depot_xcode_deriveddata_restore_meta()),
+        "prefer-wiremock-3-11" => .Some(prefer_wiremock_3_11_meta()),
+        "elixir-otp-version-performance" => .Some(elixir_otp_version_performance_meta()),
+        "redundant-manual-cache-with-setup-action" => .Some(redundant_manual_cache_with_setup_action_meta()),
+        "prefer-cdk-method-direct-in-development" => .Some(prefer_cdk_method_direct_in_development_meta()),
+        "prefer-dorny-paths-filter-for-scoped-jobs" => .Some(prefer_dorny_paths_filter_for_scoped_jobs_meta()),
+        "docker-cache-export-without-import" => .Some(docker_cache_export_without_import_meta()),
+        "prefer-direct-upload-for-compressed-artifacts" => .Some(prefer_direct_upload_for_compressed_artifacts_meta()),
+        "prefer-eslint-concurrency" => .Some(prefer_eslint_concurrency_meta()),
+        "prefer-oxlint-over-eslint" => .Some(prefer_oxlint_over_eslint_meta()),
+        "prefer-nextjs-12-minor-performance-milestone" => .Some(prefer_nextjs_12_minor_performance_milestone_meta()),
+        "prefer-nextjs-13-minor-performance-milestone" => .Some(prefer_nextjs_13_minor_performance_milestone_meta()),
+        "prefer-nextjs-14-minor-performance-milestone" => .Some(prefer_nextjs_14_minor_performance_milestone_meta()),
+        "prefer-nextjs-16-minor-performance-milestone" => .Some(prefer_nextjs_16_minor_performance_milestone_meta()),
+        "prefer-storybook-6-minor-performance-milestone" => .Some(prefer_storybook_6_minor_performance_milestone_meta()),
+        "prefer-storybook-7-minor-performance-milestone" => .Some(prefer_storybook_7_minor_performance_milestone_meta()),
+        "deep-checkout-without-need" => .Some(deep_checkout_without_need_meta()),
+        "go-test-repeats-vet-after-go-vet" => .Some(go_test_repeats_vet_after_go_vet_meta()),
+        "go-build-before-race-test" => .Some(go_build_before_race_test_meta()),
+        "go-test-broad-package-serial-p-one" => .Some(go_test_broad_package_serial_p_one_meta()),
+        "go-test-install-flag-removed" => .Some(go_test_install_flag_removed_meta()),
+        "prefer-elasticmq-native-image" => .Some(prefer_elasticmq_native_image_meta()),
+        "prefer-mockserver-9-1" => .Some(prefer_mockserver_9_1_meta()),
+        "missing-make-j-flag" => .Some(missing_make_j_flag_meta()),
+        "missing-dependency-cache" => .Some(missing_dependency_cache_meta()),
+        "ungated-heavy-job" => .Some(ungated_heavy_job_meta()),
+        "consider-filter-blob-none-for-release-metadata" => .Some(consider_filter_blob_none_for_release_metadata_meta()),
+        "prefer-jest-30-for-jest-29" => .Some(prefer_jest_30_for_jest_29_meta()),
+        "missing-test-worker-tuning-for-standard-runner" => .Some(missing_test_worker_tuning_for_standard_runner_meta()),
+        "missing-gradle-build-cache" => .Some(missing_gradle_build_cache_meta()),
+        "prefer-nextest-for-heavy-rust-tests" => .Some(prefer_nextest_for_heavy_rust_tests_meta()),
+        "hatch-without-uv-installer" => .Some(hatch_without_uv_installer_meta()),
+        "pdm-without-use-uv" => .Some(pdm_without_use_uv_meta()),
+        "prefer-node-run-over-npm-run" => .Some(prefer_node_run_over_npm_run_meta()),
+        _ => .None
+    }
+}
+
+pub fn evaluate_workflow_rule(id: str, workflow: WorkflowDocument, mut context: RuleContext) -> Vec<Diagnostic> {
+    match id {
+        "avoid-brew-update-on-hosted-macos" => check_avoid_brew_update_on_hosted_macos(workflow),
+        "avoid-broad-upload-artifact" => check_avoid_broad_upload_artifact(workflow),
+        "avoid-c-drive-on-windows-runner" => check_avoid_c_drive_on_windows_runner(workflow),
+        "avoid-docker-image-via-uses" => check_avoid_docker_image_via_uses(workflow),
+        "avoid-xcode-install-on-hosted-macos" => check_avoid_xcode_install_on_hosted_macos(workflow),
+        "cache-hit-compared-to-false" => check_cache_hit_compared_to_false(workflow),
+        "step-output-compared-to-boolean" => check_step_output_compared_to_boolean(workflow),
+        "prefer-setup-java-v6" => check_prefer_setup_java_v6(workflow),
+        "prefer-bun-fmt-over-prettier" => check_prefer_bun_fmt_over_prettier(workflow, context),
+        "prefer-setup-miniconda-v4" => check_prefer_setup_miniconda_v4(workflow),
+        "prefer-cache-apt-pkgs-action-1-3-1" => check_prefer_cache_apt_pkgs_action_1_3_1(workflow),
+        "prefer-install-action-2-38-for-nextest" => check_prefer_install_action_2_38_for_nextest(workflow),
+        "prefer-sccache-action-0-0-6" => check_prefer_sccache_action_0_0_6(workflow),
+        "prefer-test-reporter-2-3-for-xml" => check_prefer_test_reporter_2_3_for_xml(workflow),
+        "prefer-rust-cache-2-9-2" => check_prefer_rust_cache_2_9_2(workflow),
+        "prefer-ccache-action-1-2-20-on-windows" => check_prefer_ccache_action_1_2_20_on_windows(workflow),
+        "prefer-pulumi-actions-4-2" => check_prefer_pulumi_actions_4_2(workflow),
+        "prefer-azurite-3-36" => check_prefer_azurite_3_36(workflow),
+        "prefer-moto-5-1-21" => check_prefer_moto_5_1_21(workflow),
+        "prefer-localstack-alternatives" => check_prefer_localstack_alternatives(workflow),
+        "prefer-ruff-import-sorting-over-isort" => check_prefer_ruff_import_sorting_over_isort(workflow, context),
+        "prefer-uv-pip-over-pip" => check_prefer_uv_pip_over_pip(workflow),
+        "prefer-uv-0-12" => check_prefer_uv_0_12_workflow(workflow),
+        "prefer-oxfmt-over-prettier" => check_prefer_oxfmt_over_prettier(workflow, context),
+        "duplicate-checkout-in-same-workflow" => check_duplicate_checkout_in_same_workflow(workflow),
+        "missing-next-build-cache" => check_missing_next_build_cache(workflow, context),
+        "push-and-pull-request-double-run" => check_push_and_pull_request_double_run(workflow),
+        "prefer-mise-over-nvm-in-ci" => check_prefer_mise_over_nvm_in_ci(workflow),
+        "avoid-prisma-migrate-dev-in-ci" => check_avoid_prisma_migrate_dev_in_ci(workflow),
+        "cache-terraform-providers" => check_cache_terraform_providers(workflow),
+        "ungated-pr-cache-save" => check_ungated_pr_cache_save(workflow),
+        "missing-angular-cli-cache" => check_missing_angular_cli_cache(workflow, context),
+        "duplicate-install-or-lint" => check_duplicate_install_or_lint(workflow),
+        "prefer-zstd-compression-for-pushed-docker-images" => check_prefer_zstd_compression_for_pushed_docker_images(workflow),
+        "vcpkg-install-without-binary-cache" => check_vcpkg_install_without_binary_cache(workflow),
+        "prefer-setup-gradle-6-2-for-enhanced-cache" => check_prefer_setup_gradle_62_for_enhanced_cache(workflow),
+        "consider-slim-over-alpine-for-ci" => check_consider_slim_over_alpine_for_ci(workflow),
+        "missing-fail-fast-cancellation" => check_missing_fail_fast_cancellation(workflow),
+        "unnecessary-checkout-when-only-using-artifacts" => check_unnecessary_checkout_when_only_using_artifacts(workflow),
+        "consider-nodiscard-for-heavy-deletion" => check_consider_nodiscard_for_heavy_deletion(workflow),
+        "ineffective-cache-save-condition" => check_ineffective_cache_save_condition(workflow),
+        "prefer-pnpm-setup-for-store-only-cache" => check_prefer_pnpm_setup_for_store_only_cache(workflow),
+        "prefer-setup-uv-for-lightweight-python-tooling" => check_prefer_setup_uv_for_lightweight_python_tooling(workflow),
+        "prefer-setup-bun-for-lightweight-node-tooling" => check_prefer_setup_bun_for_lightweight_node_tooling(workflow),
+        "ungated-pr-docker-gha-export" => check_ungated_pr_docker_gha_export(workflow),
+        "prefer-workflow-dispatch-run-details" => check_prefer_workflow_dispatch_run_details(workflow),
+        "unnecessary-app-install-for-lint-job" => check_unnecessary_app_install_for_lint_job(workflow, context),
+        "prefer-lefthook-for-complex-git-hooks" => check_prefer_lefthook_for_complex_git_hooks(workflow, context),
+        "prefer-rails-performance-milestone" => check_prefer_rails_performance_milestone(workflow, context),
+        "prefer-ruby-3-yjit" => check_prefer_ruby_3_yjit(workflow, context),
+        "namespace-redundant-buildx-setup" => check_namespace_redundant_buildx_setup(workflow),
+        "namespace-redundant-qemu-setup" => check_namespace_redundant_qemu_setup(workflow),
+        "namespace-build-gha-cache-export" => check_namespace_build_gha_cache_export(workflow),
+        "prefer-npm-ci" => check_prefer_npm_ci_with_context(workflow, context),
+        "rails-db-schema-load-over-migrate" => check_rails_db_schema_load_over_migrate(workflow),
+        "prefer-setup-uv-v9-for-version-resolution" => check_prefer_setup_uv_v9_for_version_resolution(workflow, context),
+        "consider-rust-nightly-parallel-frontend" => check_consider_rust_nightly_parallel_frontend(workflow, context),
+        "prefer-tuist-test-over-xcodebuild" => check_prefer_tuist_test_over_xcodebuild(workflow),
+        "avrea-unsupported-trigger" => check_avrea_unsupported_trigger(workflow),
+        "avrea-docker-cache-url-v2" => check_avrea_docker_cache_url_v2(workflow),
+        "avrea-run-id-as-github-id" => check_avrea_run_id_as_github_id(workflow),
+        "avrea-non-avrea-runner-label" => check_avrea_non_avrea_runner_label(workflow),
+        "avrea-workflow-run-unmatched" => check_avrea_workflow_run_unmatched(workflow, context),
+        "avrea-missing-github-token" => check_avrea_missing_github_token(workflow),
+        "github-macos-concurrency-bottleneck" => check_github_macos_concurrency_bottleneck(workflow),
+        "avrea-duplicate-deploy-workflow" => check_avrea_duplicate_deploy_workflow(workflow, context),
+        "redundant-npx-or-bootstrap" => check_redundant_npx_or_bootstrap(workflow),
+        "repeated-install-in-same-job" => check_repeated_install_in_same_job(workflow),
+        "prefer-buildx-build-over-docker-build" => check_prefer_buildx_build_over_docker_build(workflow),
+        "prefer-frozen-lockfile" => check_prefer_frozen_lockfile_with_context(workflow, context),
+        "docker-build-cache-disabled-in-ci" => check_docker_build_cache_disabled_in_ci(workflow),
+        "prefer-native-arm-runner-over-qemu" => check_prefer_native_arm_runner_over_qemu(workflow),
+        "depot-build-gha-cache-export" => check_depot_build_gha_cache_export(workflow),
+        "prefer-buildx-bake-for-multiple-images" => check_prefer_buildx_bake_for_multiple_images(workflow),
+        "cargo-build-before-test" => check_cargo_build_before_test(workflow),
+        "docker-build-without-layer-cache" => check_docker_build_without_layer_cache(workflow),
+        "namespace-cache-before-checkout" => check_namespace_cache_before_checkout(workflow),
+        "namespace-cache-before-toolchain" => check_namespace_cache_before_toolchain(workflow),
+        "namespace-cache-after-install" => check_namespace_cache_after_install(workflow),
+        "matrix-test-job-without-test-sharding" => check_matrix_test_job_without_test_sharding(workflow),
+        "wasteful-package-install-in-container" => check_wasteful_package_install_in_container(workflow),
+        "cuda-torch-install-on-cpu-runner" => check_cuda_torch_install_on_cpu_runner(workflow),
+        "native-dependency-may-fall-back-to-source-build" => check_native_dependency_may_fall_back_to_source_build(workflow, context),
+        "unnecessary-npm-global-upgrade-before-npm-install" => check_unnecessary_npm_global_upgrade_before_npm_install(workflow),
+        "wasteful-npm-global-install" => check_wasteful_npm_global_install(workflow),
+        "prefer-storybook-test-flag" => check_prefer_storybook_test_flag(workflow, context),
+        "npm-audit-in-ci" => check_npm_audit_in_ci(workflow),
+        "consider-caching-os-packages-or-using-a-custom-image" => check_consider_caching_os_packages_or_using_a_custom_image(workflow),
+        "matrix-shard-denominator-mismatch" => check_matrix_shard_denominator_mismatch(workflow),
+        "prefer-tailwind-v4-upgrade-tool" => check_prefer_tailwind_v4_upgrade_tool(workflow, context),
+        "ruby-setup-ruby-missing-bundler-cache" => check_ruby_setup_ruby_missing_bundler_cache(workflow),
+        "tox-without-tox-uv" => check_tox_without_tox_uv(workflow),
+        "nox-without-uv-backend" => check_nox_without_uv_backend(workflow, context),
+        "node-modules-cache-with-npm-ci" => check_node_modules_cache_with_npm_ci(workflow),
+        "redundant-install-for-preinstalled-cli" => check_redundant_install_for_preinstalled_cli(workflow),
+        "missing-turbo-cache" => check_missing_turbo_cache(workflow, context),
+        "cache-key-per-run-value" => check_cache_key_per_run_value(workflow),
+        "cache-key-missing-runner-os" => check_cache_key_missing_runner_os(workflow),
+        "prefer-oxlint-type-check-over-tsc" => check_prefer_oxlint_type_check_over_tsc(workflow, context),
+        "prefer-prek-over-pre-commit" => check_prefer_prek_over_pre_commit(workflow),
+        "workflow-input-condition-type" => check_workflow_input_condition_type(workflow),
+        "fixed-sleep-with-service-containers" => check_fixed_sleep_with_service_containers(workflow),
+        "namespace-unbalanced-runner-shape" => check_namespace_unbalanced_runner_shape(workflow),
+        "docker-gha-cache-scope-collision" => check_docker_gha_cache_scope_collision(workflow),
+        "matrix-artifact-name-collision" => check_matrix_artifact_name_collision(workflow),
+        "consider-dynamodb-local-in-memory" => check_consider_dynamodb_local_in_memory(workflow),
+        "repeated-bootstrap-setup" => check_repeated_bootstrap_setup(workflow),
+        "repeated-lint-in-same-workflow" => check_repeated_lint_in_same_workflow(workflow),
+        "docker-bake-file-unused-in-ci" => check_docker_bake_file_unused_in_ci(workflow, context),
+        "reusable-workflow-redundant-matrix" => check_reusable_workflow_redundant_matrix(workflow, context),
+        "prefer-python-3-11" => check_prefer_python_3_11(workflow, context),
+        "prefer-dynamodb-local-3-1" => check_prefer_dynamodb_local_3_1(workflow),
+        "repeated-build-in-same-workflow" => check_repeated_build_in_same_workflow(workflow),
+        "namespace-redundant-setup-cache" => check_namespace_redundant_setup_cache(workflow),
+        "namespace-artifact-actions" => check_namespace_artifact_actions(workflow),
+        "outdated-setup-action-without-cache" => check_outdated_setup_action_without_cache_with_context(workflow, context),
+        "missing-paths-filter" => check_missing_paths_filter_with_context(workflow, context),
+        "missing-release-downstream-success-guard" => check_missing_release_downstream_success_guard(workflow),
+        "missing-path-ignore-for-non-code" => check_missing_path_ignore_for_non_code_with_context(workflow, context),
+        "ineffective-concurrency-group" => check_ineffective_concurrency_group(workflow),
+        "missing-timeout-minutes" => check_missing_timeout_minutes_with_context(workflow, context),
+        "scheduled-heavy-workflow-without-throttling" => check_scheduled_heavy_workflow_without_throttling_with_context(workflow, context),
+        "deep-checkout-excessive-depth" => check_deep_checkout_excessive_depth(workflow),
+        "disable-spotlight-indexing-on-hosted-macos" => check_disable_spotlight_indexing_on_hosted_macos(workflow),
+        "docker-build-load-true-unnecessary" => check_docker_build_load_true_unnecessary(workflow),
+        "outdated-datadog-lambda-extension" => check_outdated_datadog_lambda_extension(workflow),
+        "runs-on-cache-configuration-mismatch" => check_runs_on_cache_configuration_mismatch(workflow),
+        "runs-on-invalid-label" => check_runs_on_invalid_label(workflow),
+        "runs-on-label-not-unique" => check_runs_on_label_not_unique(workflow),
+        "avoid-duplicate-prettier-check" => check_avoid_duplicate_prettier_check(workflow, context),
+        "avoid-eslint-plugin-prettier" => check_avoid_eslint_plugin_prettier(workflow),
+        "avoid-prettier-eslint" => check_avoid_prettier_eslint(workflow, context),
+        "blacksmith-docker-builder-missing" => check_blacksmith_docker_builder_missing(workflow),
+        "blacksmith-docker-cache-export" => check_blacksmith_docker_cache_export(workflow),
+        "blacksmith-sticky-disk-cache-overlap" => check_blacksmith_sticky_disk_cache_overlap(workflow, context),
+        "missing-concurrency" => check_missing_concurrency(workflow, mut context),
+        "prefer-pnpm-12-10" => check_prefer_pnpm_12_10(workflow),
+        "prefer-ruff-format-over-black" => check_prefer_ruff_format_over_black(workflow, context),
+        "prefer-standard-arm-runner-for-api-cli" => check_prefer_standard_arm_runner_for_api_cli(workflow),
+        "prefer-standard-arm-runner-for-portable-tooling" => check_prefer_standard_arm_runner_for_portable_tooling(workflow),
+        "prefer-sparse-checkout-for-scoped-workflow" => check_prefer_sparse_checkout_for_scoped_workflow(workflow),
+        "prefer-elixir-parallel-deps-compile" => check_prefer_elixir_parallel_deps_compile(workflow),
+        "depot-xcode-xcconfig-override" => check_depot_xcode_xcconfig_override(workflow),
+        "prefer-download-artifact-v8-for-archives" => check_prefer_download_artifact_v8_for_archives(workflow),
+        "prefer-elasticmq-1-3-5" => check_prefer_elasticmq_1_3_5(workflow),
+        "prefer-localstack-performance-milestone" => check_prefer_localstack_performance_milestone(workflow),
+        "collapse-multiple-go-builds-in-job" => check_collapse_multiple_go_builds_in_job(workflow),
+        "prefer-cdk-express-mode-in-development" => check_prefer_cdk_express_mode_in_development(workflow, context),
+        "db-io-reduce" => check_db_io_reduce_with_context(workflow, context),
+        "reusable-workflow-duplicate-trigger" => check_reusable_workflow_duplicate_trigger(workflow, context),
+        "prefer-aws-cdk-cli-2-1125-for-hotswap" => check_prefer_aws_cdk_cli_2_1125_for_hotswap(workflow, context),
+        "reusable-workflow-missing-concurrency" => check_reusable_workflow_missing_concurrency(workflow, context),
+        "depot-xcode-deriveddata-restore" => check_depot_xcode_deriveddata_restore(workflow),
+        "prefer-wiremock-3-11" => check_prefer_wiremock_3_11(workflow),
+        "elixir-otp-version-performance" => check_elixir_otp_version_performance(workflow),
+        "redundant-manual-cache-with-setup-action" => check_redundant_manual_cache_with_setup_action_with_context(workflow, context),
+        "prefer-cdk-method-direct-in-development" => check_prefer_cdk_method_direct_in_development(workflow, context),
+        "prefer-dorny-paths-filter-for-scoped-jobs" => check_prefer_dorny_paths_filter_for_scoped_jobs(workflow),
+        "docker-cache-export-without-import" => check_docker_cache_export_without_import(workflow),
+        "prefer-direct-upload-for-compressed-artifacts" => check_prefer_direct_upload_for_compressed_artifacts(workflow),
+        "missing-dependency-cache" => check_missing_dependency_cache_with_context(workflow, context),
+        "ungated-heavy-job" => check_ungated_heavy_job(workflow, context),
+        "consider-filter-blob-none-for-release-metadata" => check_consider_filter_blob_none_for_release_metadata(workflow),
+        "prefer-jest-30-for-jest-29" => check_prefer_jest_30_for_jest_29(workflow, context),
+        "missing-test-worker-tuning-for-standard-runner" => check_missing_test_worker_tuning_for_standard_runner(workflow, context),
+        "missing-gradle-build-cache" => check_missing_gradle_build_cache(workflow, context),
+        "prefer-nextest-for-heavy-rust-tests" => check_prefer_nextest_for_heavy_rust_tests(workflow, context),
+        "hatch-without-uv-installer" => check_hatch_without_uv_installer(workflow, context),
+        "pdm-without-use-uv" => check_pdm_without_use_uv(workflow, context),
+        "prefer-node-run-over-npm-run" => check_prefer_node_run_over_npm_run(workflow, context),
+        "missing-make-j-flag" => check_missing_make_j_flag(workflow),
+        "prefer-elasticmq-native-image" => check_prefer_elasticmq_native_image(workflow),
+        "prefer-mockserver-9-1" => check_prefer_mockserver_9_1(workflow),
+        "prefer-eslint-concurrency" => check_prefer_eslint_concurrency(workflow, context),
+        "prefer-oxlint-over-eslint" => check_prefer_oxlint_over_eslint(workflow, context),
+        "prefer-nextjs-12-minor-performance-milestone" => check_prefer_nextjs_12_minor_performance_milestone(workflow, context),
+        "prefer-nextjs-13-minor-performance-milestone" => check_prefer_nextjs_13_minor_performance_milestone(workflow, context),
+        "prefer-nextjs-14-minor-performance-milestone" => check_prefer_nextjs_14_minor_performance_milestone(workflow, context),
+        "prefer-nextjs-16-minor-performance-milestone" => check_prefer_nextjs_16_minor_performance_milestone(workflow, context),
+        "prefer-storybook-6-minor-performance-milestone" => check_prefer_storybook_6_minor_performance_milestone(workflow, context),
+        "prefer-storybook-7-minor-performance-milestone" => check_prefer_storybook_7_minor_performance_milestone(workflow, context),
+        "deep-checkout-without-need" => check_deep_checkout_without_need(workflow, context),
+        "go-test-repeats-vet-after-go-vet" => check_go_test_repeats_vet_after_go_vet(workflow),
+        "go-build-before-race-test" => check_go_build_before_race_test(workflow),
+        "go-test-broad-package-serial-p-one" => check_go_test_broad_package_serial_p_one(workflow),
+        "go-test-install-flag-removed" => check_go_test_install_flag_removed(workflow),
+        _ => Vec.new()
+    }
+}
+
+pub fn evaluate_all_workflow_rules(mut workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let context = RuleContext.new()
+    evaluate_all_workflow_rules_with_context(mut workflow, mut context)
+}
+
+fn workflow_rule_has_precheck(id: str) -> bool {
+    id == "docker-build-without-layer-cache"
+        || id == "prefer-aws-cdk-cli-2-1125-for-hotswap"
+        || id == "prefer-cdk-express-mode-in-development"
+        || id == "prefer-cdk-method-direct-in-development"
+        || id == "prefer-mise-over-nvm-in-ci"
+        || id == "prefer-node-run-over-npm-run"
+        || id == "prefer-tuist-test-over-xcodebuild"
+        || id == "redundant-npx-or-bootstrap"
+}
+
+pub fn evaluate_all_workflow_rules_with_context(
+    mut workflow: WorkflowDocument,
+    mut context: RuleContext,
+) -> Vec<Diagnostic> {
+    fill_workflow_fact_caches(mut workflow)
+    let findings = Vec.new()
+    let prechecked_seen: Vec<str> = Vec.new()
+    for id in registered_workflow_rule_ids() {
+        let meta_opt = rule_meta_for(id)
+        match meta_opt {
+            .Some(meta) => {
+                match meta.skip_if {
+                    .Some(pred) => {
+                        if should_skip_for_workflow_doc(pred, workflow) {
+                            continue
+                        }
+                    }
+                    .None => {}
+                }
+                match meta.required_features {
+                    .Some(required) => {
+                        if !required_features_match(required, workflow) {
+                            continue
+                        }
+                    }
+                    .None => {}
+                }
+                let diagnostics = evaluate_workflow_rule(id, workflow, mut context)
+                let capped = match meta.max_findings {
+                    .Some(limit) => {
+                        if diagnostics.len() > limit {
+                            let out = Vec.new()
+                            let i: u64 = 0
+                            while i < limit {
+                                out.push(diagnostics[i].clone())
+                                i += 1
+                            }
+                            out
+                        } else {
+                            diagnostics
+                        }
+                    }
+                    .None => diagnostics
+                }
+                if workflow_rule_has_precheck(id) {
+                    for d in capped {
+                        let key = "${d.location.path}:${d.location.line}"
+                        if !prechecked_seen.contains(key.clone()) {
+                            prechecked_seen.push(key)
+                            findings.push(d.clone())
+                        }
+                    }
+                } else {
+                    findings.append_move(capped)
+                }
+            }
+            .None => {}
+        }
+    }
+    findings
+}

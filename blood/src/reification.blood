@@ -1,0 +1,404 @@
+namespace actions_performance_lint
+
+// Port of src/reification.ts: structured repair instructions, tagged
+// diagnostic details and the reification entry points.
+
+@derive(Copy, Eq, Show)
+pub enum RepairAction {
+    Add
+    Remove
+    Modify
+    Replace
+    Review
+}
+
+pub fn RepairAction.label(a: RepairAction) -> str {
+    match a {
+        .Add => "add",
+        .Remove => "remove",
+        .Modify => "modify",
+        .Replace => "replace",
+        .Review => "review"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RepairScope {
+    Workflow
+    Job
+    Step
+    Configuration
+}
+
+pub fn RepairScope.label(s: RepairScope) -> str {
+    match s {
+        .Workflow => "workflow",
+        .Job => "job",
+        .Step => "step",
+        .Configuration => "configuration"
+    }
+}
+
+fn repair_scope_text(s: RepairScope) -> str {
+    match s {
+        .Workflow => "the workflow",
+        .Job => "the job",
+        .Step => "the step",
+        .Configuration => "the configuration"
+    }
+}
+
+pub struct RepairOp {
+    pub action: RepairAction
+    pub scope: RepairScope
+    pub target: str
+    pub value: Option<str>
+    pub detail: Option<str>
+}
+
+pub fn RepairOp.new(action: RepairAction, scope: RepairScope, target: str) -> RepairOp {
+    RepairOp { action, scope, target: target.clone(), value: .None, detail: .None }
+}
+
+pub fn RepairOp.dupe(op: RepairOp) -> RepairOp {
+    RepairOp {
+        action: op.action,
+        scope: op.scope,
+        target: op.target.clone(),
+        value: match op.value {
+            .Some(v) => .Some(v.clone()),
+            .None => .None
+        },
+        detail: match op.detail {
+            .Some(v) => .Some(v.clone()),
+            .None => .None
+        },
+    }
+}
+
+// ── 1. SOURCE REFERENCE ──────────────────────
+
+fn format_workflow_path(path: str) -> str {
+    "`$path`"
+}
+
+pub fn format_source_ref(r: DiagnosticSourceRef) -> str {
+    if r.kind == .Composite && r.sources.len() > 0 {
+        let out = ""
+        let first = true
+        for child in r.sources {
+            if !first {
+                out.push(" and ")
+            }
+            out.push(format_source_ref(child))
+            first = false
+        }
+        return out
+    }
+    match r.workflow_path {
+        .Some(path) => {
+            if r.kind == .Repository {
+                "repository via ${format_workflow_path(path)}"
+            } else if r.kind == .Workflow {
+                format_workflow_path(path)
+            } else {
+                format_workflow_path(path)
+            }
+        }
+        .None => {
+            if r.kind == .Repository {
+                "repository"
+            } else {
+                ""
+            }
+        }
+    }
+}
+
+// ── 2. REPAIR RENDERING ──────────────────────
+
+pub fn render_suggestion(op: RepairOp) -> str {
+    let prefix = match op.action {
+        .Review => "Review",
+        .Add => "Add",
+        .Remove => "Remove",
+        .Modify => "Modify",
+        .Replace => "Replace"
+    }
+    let scope_text = repair_scope_text(op.scope)
+    if op.action == .Add && op.value is .Some(value) {
+        return "$prefix `${op.target}` to $scope_text with an appropriate value (e.g., $value)."
+    }
+    if op.action == .Add {
+        return "$prefix `${op.target}` to $scope_text."
+    }
+    if op.action == .Remove && !op.target.is_empty() {
+        return "$prefix `${op.target}` from $scope_text."
+    }
+    if op.action == .Modify && op.value is .Some(value) {
+        return "$prefix `${op.target}` in $scope_text (e.g., $value)."
+    }
+    if op.detail is .Some(detail) {
+        return "$prefix $detail in $scope_text."
+    }
+    "$prefix ${op.target} in $scope_text."
+}
+
+pub fn render_ai_handoff(op: RepairOp, rule_id: str, source: Option<DiagnosticSourceRef>) -> str {
+    let source_str = match source {
+        .Some(r) => format_source_ref(r),
+        .None => "".clone()
+    }
+    let prefix = if source_str.is_empty() {
+        "Review for $rule_id."
+    } else {
+        "Review $source_str for $rule_id."
+    }
+
+    if op.action == .Review {
+        return match op.detail {
+            .Some(detail) => "$prefix $detail",
+            .None => "$prefix Assess whether changes are needed."
+        }
+    }
+
+    let scope_text = repair_scope_text(op.scope)
+    if op.action == .Add && op.value is .Some(value) {
+        let article = if op.scope == .Workflow { "a" } else { "an" }
+        return "$prefix Consider adding $article `${op.target}` to $scope_text. For example:\n\n$value"
+    }
+    if op.action == .Add {
+        return "$prefix Consider adding `${op.target}` to $scope_text."
+    }
+    if op.action == .Remove {
+        return "$prefix Consider removing `${op.target}` from $scope_text."
+    }
+    if op.action == .Modify && op.value is .Some(value) {
+        return "$prefix Consider updating `${op.target}` in $scope_text (e.g., $value)."
+    }
+    match op.detail {
+        .Some(detail) => "$prefix $detail",
+        .None => "$prefix Apply the suggested change."
+    }
+}
+
+// ── 3. DIAGNOSTIC DETAILS ───────────────────
+
+pub struct DiagnosticBlueprint {
+    pub message: str
+    pub why: str
+    pub repair: RepairOp
+    pub measurement_hint: str
+    pub score: u64
+}
+
+pub struct LegacyWorkflowDiagnosticDetails {
+    pub scope: Option<DiagnosticScope>
+    pub message: str
+    pub why: str
+    pub suggestion: str
+    pub measurement_hint: str
+    pub ai_handoff: str
+    pub score: u64
+    pub severity: Option<Severity>
+    pub confidence: Option<Confidence>
+    pub location: Option<SourceLocation>
+}
+
+pub fn LegacyWorkflowDiagnosticDetails.new(
+    message: str,
+    why: str,
+    suggestion: str,
+    measurement_hint: str,
+    ai_handoff: str,
+    score: u64,
+) -> LegacyWorkflowDiagnosticDetails {
+    LegacyWorkflowDiagnosticDetails {
+        scope: .None,
+        message: message.clone(),
+        why: why.clone(),
+        suggestion: suggestion.clone(),
+        measurement_hint: measurement_hint.clone(),
+        ai_handoff: ai_handoff.clone(),
+        score,
+        severity: .None,
+        confidence: .None,
+        location: .None,
+    }
+}
+
+pub struct BlueprintDiagnosticDetails {
+    pub message: str
+    pub why: str
+    pub repair: RepairOp
+    pub measurement_hint: str
+    pub score: u64
+    pub severity: Option<Severity>
+    pub confidence: Option<Confidence>
+    pub location: Option<SourceLocation>
+}
+
+pub enum DiagnosticDetails {
+    Legacy(LegacyWorkflowDiagnosticDetails)
+    Blueprint(BlueprintDiagnosticDetails)
+}
+
+@derive(Copy, Eq, Show)
+pub enum DetailTag {
+    Legacy
+    Blueprint
+}
+
+pub fn get_detail_tag(details: DiagnosticDetails) -> DetailTag {
+    match details {
+        .Legacy(_) => .Legacy,
+        .Blueprint(_) => .Blueprint
+    }
+}
+
+pub struct LegacyRepositoryDiagnosticDetails {
+    pub message: str
+    pub why: str
+    pub suggestion: str
+    pub measurement_hint: str
+    pub ai_handoff: str
+    pub score: u64
+    pub location: SourceLocation
+    pub severity: Option<Severity>
+    pub confidence: Option<Confidence>
+}
+
+pub enum RepositoryDiagnosticDetails {
+    Legacy(LegacyRepositoryDiagnosticDetails)
+    Blueprint(BlueprintDiagnosticDetails)
+}
+
+// ── 4. MAIN REIFICATION ENTRY POINTS ─────────
+
+pub struct ReifyOverrides {
+    pub severity: Option<Severity>
+    pub confidence: Option<Confidence>
+    pub location: Option<SourceLocation>
+}
+
+pub fn ReifyOverrides.none() -> ReifyOverrides {
+    ReifyOverrides { severity: .None, confidence: .None, location: .None }
+}
+
+pub fn reify_diagnostic_from_source(
+    meta: RuleMeta,
+    source: DiagnosticSource,
+    move details: DiagnosticDetails,
+    overrides: ReifyOverrides,
+) -> Diagnostic {
+    let severity = overrides.severity ?? meta.severity
+    let confidence = overrides.confidence ?? meta.confidence
+    let workflow_path = (source.workflow_path ?? "").clone()
+    let source_location = match source.location {
+        .Some(loc) => SourceLocation.dupe(loc),
+        .None => SourceLocation.new(workflow_path, 1, 1),
+    }
+    let doc_location = match overrides.location {
+        .Some(loc) => SourceLocation.dupe(loc),
+        .None => SourceLocation.dupe(source_location),
+    }
+    let source_ref = diagnostic_source_to_ref(source)
+
+    match details {
+        .Blueprint(bp) => Diagnostic {
+            rule_id: meta.id.clone(),
+            severity,
+            confidence,
+            scope: .None,
+            docs_path: meta.docs_path.clone(),
+            workflow: workflow_path,
+            location: doc_location,
+            source: .None,
+            message: bp.message,
+            why: bp.why,
+            suggestion: render_suggestion(bp.repair),
+            measurement_hint: bp.measurement_hint,
+            ai_handoff: render_ai_handoff(bp.repair, meta.id, .Some(source_ref)),
+            score: bp.score,
+            repair: .Some(bp.repair),
+            edits: Vec.new(),
+            compatibility_test: .None,
+        },
+        .Legacy(legacy) => Diagnostic {
+            rule_id: meta.id.clone(),
+            severity,
+            confidence,
+            scope: legacy.scope,
+            docs_path: meta.docs_path.clone(),
+            workflow: workflow_path,
+            location: doc_location,
+            source: .None,
+            message: legacy.message,
+            why: legacy.why,
+            suggestion: legacy.suggestion,
+            measurement_hint: legacy.measurement_hint,
+            ai_handoff: legacy.ai_handoff,
+            score: legacy.score,
+            repair: .None,
+            edits: Vec.new(),
+            compatibility_test: .None,
+        },
+    }
+}
+
+pub fn reify_repository_diagnostic_from_source(
+    meta: RuleMeta,
+    source: DiagnosticSource,
+    move details: RepositoryDiagnosticDetails,
+) -> Diagnostic {
+    let workflow_path = (source.workflow_path ?? "").clone()
+    let location = match source.location {
+        .Some(loc) => SourceLocation.dupe(loc),
+        .None => SourceLocation.new(workflow_path, 1, 1),
+    }
+    let source_ref = diagnostic_source_to_ref(source)
+
+    match details {
+        .Blueprint(bp) => Diagnostic {
+            rule_id: meta.id.clone(),
+            severity: bp.severity ?? meta.severity,
+            confidence: bp.confidence ?? meta.confidence,
+            scope: .Some(.Repository),
+            docs_path: meta.docs_path.clone(),
+            workflow: workflow_path,
+            location: match bp.location {
+                .Some(l) => l,
+                .None => SourceLocation.dupe(location),
+            },
+            source: .None,
+            message: bp.message,
+            why: bp.why,
+            suggestion: render_suggestion(bp.repair),
+            measurement_hint: bp.measurement_hint,
+            ai_handoff: render_ai_handoff(bp.repair, meta.id, .Some(source_ref)),
+            score: bp.score,
+            repair: .Some(bp.repair),
+            edits: Vec.new(),
+            compatibility_test: .None,
+        },
+        .Legacy(legacy) => Diagnostic {
+            rule_id: meta.id.clone(),
+            severity: legacy.severity ?? meta.severity,
+            confidence: legacy.confidence ?? meta.confidence,
+            scope: .Some(.Repository),
+            docs_path: meta.docs_path.clone(),
+            workflow: workflow_path,
+            location: legacy.location,
+            source: .None,
+            message: legacy.message,
+            why: legacy.why,
+            suggestion: legacy.suggestion,
+            measurement_hint: legacy.measurement_hint,
+            ai_handoff: legacy.ai_handoff,
+            score: legacy.score,
+            repair: .None,
+            edits: Vec.new(),
+            compatibility_test: .None,
+        },
+    }
+}

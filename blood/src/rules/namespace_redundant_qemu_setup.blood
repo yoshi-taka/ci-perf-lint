@@ -1,0 +1,174 @@
+namespace actions_performance_lint
+
+// Port of src/rules/namespace-redundant-qemu-setup.ts.
+
+pub fn namespace_redundant_qemu_setup_meta() -> RuleMeta {
+    RuleMeta.new(
+        "namespace-redundant-qemu-setup",
+        .Warning,
+        .Medium,
+        "docs/rules/namespace-redundant-qemu-setup.md",
+    )
+}
+
+fn nsq_uses_qemu_setup(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "docker/setup-qemu-action@"),
+        .None => false
+    }
+}
+
+fn nsq_uses_setup_buildx(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "docker/setup-buildx-action@"),
+        .None => false
+    }
+}
+
+fn nsq_selects_default_builder(step: WorkflowStep) -> bool {
+    for invocation in shell_invocations(step.run ?? "", true) {
+        if invocation.len() >= 4
+            && invocation[0] == "docker"
+            && invocation[1] == "buildx"
+            && invocation[2] == "use"
+            && invocation[3] == "default"
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn nsq_builds_images(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        match step.uses {
+            .Some(uses) => {
+                if starts_with_ci(uses, "docker/build-push-action@")
+                    || starts_with_ci(uses, "docker/bake-action@")
+                {
+                    return true
+                }
+            }
+            .None => {}
+        }
+        for invocation in shell_invocations(step.run ?? "", true) {
+            if invocation.len() == 0 {
+                continue
+            }
+            let tool = invocation[0]
+            let action = if invocation.len() > 1 { invocation[1] } else { "" }
+            let subcommand = if invocation.len() > 2 { invocation[2] } else { "" }
+            if tool == "docker" {
+                if action == "build" {
+                    return true
+                }
+                if action == "buildx" && (subcommand == "build" || subcommand == "bake") {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn nsq_run_has_qemu_word(run: str) -> bool {
+    let text = run
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, "qemu-system-", from) ?? text.len()
+        if idx >= text.len() {
+            break
+        }
+        let after = idx + 12
+        if after < text.len() {
+            let b = text.byte(after)
+            let alnum = (b >= 48 && b <= 57) || (b >= 97 && b <= 122)
+            if alnum {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    contains_ci(text, "qemu-img") || contains_ci(text, "qemu-ga") || contains_ci(text, ".qcow2")
+}
+
+fn nsq_docker_run_with_platform(run: str) -> bool {
+    for line in run.lines() {
+        if wa_has_word(line, "docker") && wa_has_word(line, "run") && line.contains("--platform") {
+            return true
+        }
+    }
+    false
+}
+
+/// QEMU used outside a Docker build means the setup step may be required.
+fn nsq_uses_qemu_outside_build(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if nsq_uses_qemu_setup(step) {
+            continue
+        }
+        let run = step.run ?? ""
+        if nsq_run_has_qemu_word(run) || nsq_docker_run_with_platform(run) {
+            return true
+        }
+        for invocation in shell_invocations(run, true) {
+            if invocation.len() > 0 && starts_with_ci(invocation[0], "qemu-") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn check_namespace_redundant_qemu_setup(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || !job_runs_on_namespace_runner(workflow.doc, job) {
+            continue
+        }
+        if job_opts_out_of_namespace_remote_builders(workflow.doc, job) {
+            continue
+        }
+        let has_buildx_or_default = false
+        for step in job.steps {
+            if nsq_uses_setup_buildx(step) || nsq_selects_default_builder(step) {
+                has_buildx_or_default = true
+            }
+        }
+        if has_buildx_or_default || nsq_uses_qemu_outside_build(job) || !nsq_builds_images(job) {
+            continue
+        }
+
+        let qemu_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if nsq_uses_qemu_setup(job.steps[i]) {
+                qemu_index = .Some(i)
+                i = job.steps.len()
+            } else {
+                i += 1
+            }
+        }
+        let .Some(index) = qemu_index else { continue }
+        let step = job.steps[index]
+        let node: Option<yaml.NodeId> = match step.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" sets up QEMU although its Docker builds use Namespace Remote Builders.",
+            "Namespace Remote Builders build requested platforms natively. When every Docker build in the job goes through those builders, the QEMU setup step is unnecessary and adds executable installation time before the real build work.",
+            "Remove docker/setup-qemu-action from jobs whose Docker builds all use Namespace Remote Builders. Keep it when a build or test step genuinely needs emulation or runs on a local builder.",
+            "Compare setup time and warm multi-platform build time after removal. Confirm the same platforms are published and that any non-Docker QEMU consumer still runs.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and remove only docker/setup-qemu-action if every build uses Namespace Remote Builders and no other step needs QEMU. Preserve build platforms, tags, push settings and any local-builder path.",
+            66,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            namespace_redundant_qemu_setup_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

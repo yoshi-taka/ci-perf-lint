@@ -1,0 +1,22 @@
+namespace actions_performance_lint
+
+test "workflow-path-prefixes collects visible scopes" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cat packages/opencode/package.json\n      - uses: actions/upload-artifact@v4\n        with:\n          path: packages/opencode/dist/*\n      - working-directory: apps/api\n        run: npm test\n      - uses: ./.github/actions/setup-bun\n",
+    )?
+    let prefixes = collect_scope_prefixes(w, w.jobs[0])
+    assert prefixes.contains("packages/opencode")
+    assert prefixes.contains("apps/api")
+    assert prefixes.contains(".github/actions")
+}
+
+test "workflow-path-prefixes rejects dynamic and escaping paths" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cat ../outside/file\n      - run: cat $${{ inputs.path }}/file\n      - run: echo ok\n",
+    )?
+    assert collect_scope_prefixes(w, w.jobs[0]).len() == 0
+}

@@ -1,0 +1,346 @@
+namespace actions_performance_lint
+
+// Port of src/rules/matrix-test-job-without-test-sharding.ts.
+
+pub fn matrix_test_job_without_test_sharding_meta() -> RuleMeta {
+    RuleMeta.new(
+        "matrix-test-job-without-test-sharding",
+        .Warning,
+        .Medium,
+        "docs/rules/matrix-test-job-without-test-sharding.md",
+    )
+}
+
+fn mtj_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn mtj_shard_key_like(key: str) -> bool {
+    let low = ascii_lower(key)
+    for token in "shard split partition chunk node_index ci_node_index".split(" ") {
+        let from: u64 = 0
+        while from < low.len() {
+            let idx = find_ci(low, token, from) ?? low.len()
+            if idx >= low.len() {
+                break
+            }
+            let before_ok = idx == 0 || low.byte(idx - 1) == 95
+            let end = idx + token.len()
+            let after_ok = end >= low.len() || low.byte(end) == 95
+            if before_ok && after_ok {
+                return true
+            }
+            from = idx + 1
+        }
+    }
+    false
+}
+
+fn mtj_shard_value_text(text: str) -> bool {
+    // ^\d+/\d+$
+    let slash: Option<u64> = .None
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 47 {
+            if slash.is_some() {
+                return false
+            }
+            slash = .Some(i)
+        } else if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    match slash {
+        .Some(at) => at > 0 && at + 1 < text.len(),
+        .None => false
+    }
+}
+
+fn mtj_add_matrix_keys(pairs: Vec<YamlPair>, mut out: Vec<str>) {
+    for pair in pairs {
+        if mtj_shard_key_like(pair.key) {
+            out.push(pair.key.clone())
+            continue
+        }
+        let value = YamlValue.dupe(pair.value)
+        match value {
+            .Seq(items) => {
+                if items.len() < 2 {
+                    continue
+                }
+                let all_shard = true
+                for item in items {
+                    match item {
+                        .Str(s) => {
+                            if !mtj_shard_value_text(s) {
+                                all_shard = false
+                            }
+                        }
+                        _ => {
+                            all_shard = false
+                        }
+                    }
+                }
+                if all_shard {
+                    out.push(pair.key.clone())
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn mtj_matrix_shard_like_keys(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let .Some(strategy) = job.raw(workflow).get("strategy") else { return out }
+    match strategy {
+        .Map(strategy_pairs) => {
+            for pair in strategy_pairs {
+                if pair.key != "matrix" {
+                    continue
+                }
+                match pair.value {
+                    .Map(matrix_pairs) => mtj_add_matrix_keys(matrix_pairs, mut out),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn mtj_invocation_is_test(words: Vec<str>) -> bool {
+    let k: u64 = 1
+    while k < words.len() {
+        let w = words[k]
+        if w == "--help" || w == "-h" || w == "--version" {
+            return false
+        }
+        k += 1
+    }
+    let tool = if words.len() > 0 { words[0] } else { "" }
+    let action = if words.len() > 1 { words[1] } else { "" }
+    let task = if words.len() > 2 { words[2] } else { "" }
+    if in_strs(["jest", "vitest", "pytest"], tool) {
+        return true
+    }
+    if in_strs(["playwright", "go", "cargo"], tool) {
+        return action == "test"
+    }
+    if tool == "cypress" {
+        return action == "run" || action == "open"
+    }
+    in_strs(["npm", "pnpm", "yarn", "bun"], tool)
+        && (action == "test" || (in_strs(["run", "run-script"], action) && task == "test"))
+}
+
+fn mtj_step_looks_like_test_run(step: WorkflowStep) -> bool {
+    let run = step.run ?? ""
+    for words in shell_non_display_invocations(run, false) {
+        if mtj_invocation_is_test(words) {
+            return true
+        }
+    }
+    for words in shell_non_display_invocations(run, true) {
+        if mtj_invocation_is_test(words) {
+            return true
+        }
+    }
+    false
+}
+
+fn mtj_contains_matrix_ref(text: str, needle: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, needle, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let end = idx + needle.len()
+        if end >= text.len() {
+            return true
+        }
+        let b = text.byte(end)
+        if !mtj_is_word_byte(b) && b != 45 {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mtj_shard_flag(word: str) -> bool {
+    let low = ascii_lower(word)
+    if !low.starts_with("--") {
+        return false
+    }
+    let rest = low[2..]
+    for token in "shard split partition chunk".split(" ") {
+        if !rest.starts_with(token) {
+            continue
+        }
+        let after = token.len()
+        if after >= rest.len() {
+            return true
+        }
+        let b = rest.byte(after)
+        if b == 61 {
+            return true
+        }
+        if b == 45 || b == 95 {
+            if after + 1 >= rest.len() {
+                continue
+            }
+            let k = after + 1
+            while k < rest.len() {
+                let c = rest.byte(k)
+                let ok = c == 45 || mtj_is_word_byte(c)
+                if !ok {
+                    break
+                }
+                k += 1
+            }
+            if k > after + 1 && (k == rest.len() || rest.byte(k) == 61) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn mtj_join_words(words: Vec<str>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < words.len() {
+        if i > 0 {
+            out.push(" ")
+        }
+        out.push(words[i])
+        i += 1
+    }
+    out
+}
+
+fn mtj_step_consumes_shard_key(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    shard_keys: Vec<str>,
+) -> bool {
+    let run = step.run ?? ""
+    if run.is_empty() {
+        return false
+    }
+
+    let commands = Vec.new()
+    for inv in shell_non_display_invocations(run, false) {
+        let tool = if inv.len() > 0 { inv[0] } else { "" }
+        if in_strs(["grep", "egrep", "fgrep", "test", "[", "[["], tool) {
+            continue
+        }
+        commands.push(inv.slice(0, inv.len()))
+    }
+
+    let configuration = Vec.new()
+    for source in shell_execution_texts(run, 0) {
+        for segment in shell_command_segments(source) {
+            if declared_shell_environment_names(segment).len() > 0 {
+                configuration.push(segment.clone())
+            }
+        }
+    }
+
+    let evidence = Vec.new()
+    for words in commands {
+        evidence.push(mtj_join_words(words))
+    }
+    for segment in configuration {
+        evidence.push(segment.clone())
+    }
+    if commands.len() > 0 {
+        let environment = effective_step_environment(workflow, job, step)
+        environment.for_each { _key, value =>
+            match value {
+                .Str(s) => evidence.push(s.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    for text in evidence {
+        for key in shard_keys {
+            if mtj_contains_matrix_ref(text, "matrix.$key") {
+                return true
+            }
+        }
+    }
+    for words in commands {
+        for word in words {
+            if mtj_shard_flag(word) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn check_matrix_test_job_without_test_sharding(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !job_has_matrix(workflow, job) || job.uses_reusable_workflow {
+            continue
+        }
+
+        let shard_keys = mtj_matrix_shard_like_keys(workflow, job)
+        if shard_keys.len() == 0 {
+            continue
+        }
+
+        let consumed = false
+        for step in job.steps {
+            if mtj_step_consumes_shard_key(workflow, job, step, shard_keys) {
+                consumed = true
+            }
+        }
+        if consumed {
+            continue
+        }
+
+        let test_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if test_index.is_none() && mtj_step_looks_like_test_run(job.steps[i]) {
+                test_index = .Some(i)
+            }
+            i += 1
+        }
+        let .Some(test_at) = test_index else { continue }
+        let test_step = job.steps[test_at]
+
+        let keys_text = join_strs(shard_keys, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses shard-like matrix keys ($keys_text) but the visible test command does not appear to consume them.",
+            "A shard-like matrix only speeds up test execution if each matrix leg actually runs a different subset of tests. Otherwise the same suite may be repeated across matrix jobs.",
+            "If this matrix is intended for test parallelization, make sure the test runner actually consumes the shard value, for example through jest --shard, Playwright sharding, or an equivalent split mechanism.",
+            "Compare per-leg test counts and total workflow runtime before and after wiring the matrix value into the test runner.",
+            "Review ${workflow.relative_path} job \"${job.id}\", confirm whether matrix keys $keys_text are meant for test sharding, and if so pass them into the test runner instead of running the full suite on every matrix leg.",
+            36,
+        )
+        let node: Option<yaml.NodeId> = match test_step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(test_step.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            matrix_test_job_without_test_sharding_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

@@ -1,0 +1,25 @@
+namespace actions_performance_lint
+
+test "download command urls skip option values" {
+    assert download_command_urls(["curl", "https://example.com"]).len() == 1
+    assert download_command_urls(["curl", "-H", "x", "https://a"]).len() == 1
+    assert download_command_urls(["curl", "--url", "https://a"]).len() == 1
+    assert download_command_urls(["curl", "--url=ftp://a"]).len() == 1
+    assert download_command_urls(["curl", "--url=not-a-url"]).len() == 0
+}
+
+test "download command urls respect tool differences" {
+    // -c is a URL position for wget/aria2c but a config option for curl.
+    assert download_command_urls(["wget", "-c", "https://a"]).len() == 1
+    assert download_command_urls(["aria2c", "-c", "https://a"]).len() == 1
+    assert download_command_urls(["curl", "-c", "https://a"]).len() == 0
+    assert download_command_urls(["curl", "-O", "https://a"]).len() == 1
+    assert download_command_urls(["wget", "-O", "out", "https://a"]).len() == 1
+}
+
+test "download command urls bail out on help and head modes" {
+    assert download_command_urls(["curl", "-I", "https://a"]).len() == 0
+    assert download_command_urls(["curl", "--head", "https://a"]).len() == 0
+    assert download_command_urls(["wget", "--spider", "https://a"]).len() == 0
+    assert download_command_urls(["npm", "install", "https://a"]).len() == 0
+}

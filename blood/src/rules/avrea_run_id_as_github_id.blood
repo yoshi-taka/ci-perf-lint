@@ -1,0 +1,197 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avrea-run-id-as-github-id.ts.
+
+pub fn avrea_run_id_as_github_id_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avrea-run-id-as-github-id",
+        .Warning,
+        .High,
+        "docs/rules/avrea-run-id-as-github-id.md",
+    )
+}
+
+fn arc_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+/// True when `idx` points at `github.run_id` inside `${{ ... }}`.
+fn arc_template_at(text: str, idx: u64) -> bool {
+    let k = idx
+    while k > 0 && arc_is_space(text.byte(k - 1)) {
+        k -= 1
+    }
+    if k < 2 {
+        return false
+    }
+    if text.byte(k - 1) != 123 || text.byte(k - 2) != 123 {
+        return false
+    }
+    let n = k - 2
+    let mut_n = n
+    while mut_n > 0 && arc_is_space(text.byte(mut_n - 1)) {
+        mut_n -= 1
+    }
+    mut_n > 0 && text.byte(mut_n - 1) == 36
+}
+
+fn arc_has_template(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, "github.run_id", from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        if arc_template_at(text, idx) {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn arc_has_run_url_template(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, "/actions/runs/", from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let line_end = {
+            let k = idx
+            while k < text.len() && text.byte(k) != 10 {
+                k += 1
+            }
+            k
+        }
+        if arc_has_template(text[idx..line_end]) {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn arc_has_gh_run_template(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, "gh run ", from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let k = idx + 7
+        let mut_k = k
+        while mut_k < text.len() && arc_is_space(text.byte(mut_k)) {
+            mut_k += 1
+        }
+        let verb_start = mut_k
+        while mut_k < text.len() && !arc_is_space(text.byte(mut_k)) {
+            mut_k += 1
+        }
+        let verb = ascii_lower(text[verb_start..mut_k])
+        if in_strs("view watch download rerun cancel".split(" "), verb) {
+            while mut_k < text.len() && arc_is_space(text.byte(mut_k)) {
+                mut_k += 1
+            }
+            let line_end = {
+                let e = mut_k
+                while e < text.len() && text.byte(e) != 10 {
+                    e += 1
+                }
+                e
+            }
+            if arc_has_template(text[mut_k..line_end]) {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn arc_has_actions_runs_env(text: str) -> bool {
+    let lowered = ascii_lower(text)
+    let from: u64 = 0
+    while from < lowered.len() {
+        let idx = find_ci(lowered, "/actions/runs/", from) ?? lowered.len()
+        if idx >= lowered.len() {
+            return false
+        }
+        let k = idx + 14
+        for needle in "$${github_run_id} $$github_run_id".split(" ") {
+            if lowered[k..].starts_with(needle) {
+                let after = k + needle.len()
+                if after >= lowered.len() || !wa_is_word_byte(lowered.byte(after)) {
+                    return true
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn arc_text_offends(text: str) -> bool {
+    arc_has_run_url_template(text)
+        || arc_has_gh_run_template(text)
+        || arc_has_actions_runs_env(text)
+}
+
+fn arc_collect_strings(value: YamlValue) -> Vec<str> {
+    let out = Vec.new()
+    match value {
+        .Str(s) => out.push(s.clone()),
+        .Seq(items) => {
+            let i: u64 = 0
+            while i < items.len() {
+                for s in arc_collect_strings(YamlValue.dupe(items[i])) {
+                    out.push(s.clone())
+                }
+                i += 1
+            }
+        }
+        .Map(pairs) => {
+            let i: u64 = 0
+            while i < pairs.len() {
+                for s in arc_collect_strings(YamlValue.dupe(pairs[i].value)) {
+                    out.push(s.clone())
+                }
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn check_avrea_run_id_as_github_id(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    if !is_avrea_ci_workflow(workflow) {
+        return Vec.new()
+    }
+    let offending = false
+    for text in arc_collect_strings(workflow.parsed()) {
+        if arc_text_offends(text) {
+            offending = true
+        }
+    }
+    if !offending {
+        return Vec.new()
+    }
+
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "The workflow builds a GitHub Actions run URL or GitHub CLI command with `github.run_id`.",
+        "Avrea CI has its own run IDs. `github.run_id` is not a numeric GitHub Actions run ID, so links, API calls, and `gh run` commands that expect GitHub's ID fail or point at the wrong run.",
+        "Use the Avrea run URL or console for Avrea CI runs, or obtain the GitHub run identity from the GitHub event/API instead of assuming `github.run_id` is a GitHub Actions ID.",
+        "Run the workflow and confirm the produced link or CLI command resolves to the intended run in the correct system.",
+        "Review ${workflow.relative_path} and remove assumptions that `github.run_id` is a GitHub Actions run ID. Preserve run identification needed for artifacts and logs, and use the Avrea run identifier where the code talks to Avrea.",
+        86,
+    )
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        avrea_run_id_as_github_id_meta(),
+        workflow.name_node,
+        .Legacy(details),
+    ))
+    findings
+}

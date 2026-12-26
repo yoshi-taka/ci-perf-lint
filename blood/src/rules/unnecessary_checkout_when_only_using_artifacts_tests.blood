@@ -1,0 +1,72 @@
+namespace actions_performance_lint
+
+// Mirrors test/analyze-repository-unnecessary-checkout-artifact.test.ts.
+
+fn uco_steps(extra: str) -> str {
+    "      - uses: actions/checkout@v4\n      - uses: actions/download-artifact@v4\n        with:\n          name: data\n$extra      - uses: actions/upload-artifact@v4\n        with:\n          name: output\n          path: output\n"
+}
+
+fn uco_workflow(extra: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  process:\n    runs-on: ubuntu-latest\n    steps:\n${uco_steps(extra)}",
+    )?
+}
+
+test "unnecessary-checkout flags a job that only uses artifact actions" {
+    let w = uco_workflow("")?
+    let findings = check_unnecessary_checkout_when_only_using_artifacts(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "unnecessary-checkout-when-only-using-artifacts"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 60
+    assert findings[0].message.contains("process")
+}
+
+test "unnecessary-checkout skips jobs with build or install commands" {
+    assert check_unnecessary_checkout_when_only_using_artifacts(uco_workflow("      - run: npm ci\n")?).len() == 0
+    assert check_unnecessary_checkout_when_only_using_artifacts(uco_workflow("      - run: npm run build\n")?).len() == 0
+}
+
+test "unnecessary-checkout skips jobs that write repository files" {
+    let redirect = uco_workflow("      - run: echo hi > report.md\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(redirect).len() == 0
+
+    let tee = uco_workflow("      - run: cat results.json | tee formatted.json\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(tee).len() == 0
+
+    let cp = uco_workflow("      - run: cp data.json output.json\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(cp).len() == 0
+}
+
+test "unnecessary-checkout skips git apply" {
+    let w = uco_workflow("      - run: git apply patch.diff\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(w).len() == 0
+}
+
+test "unnecessary-checkout skips repository tooling" {
+    let filters = uco_workflow("      - run: pnpm --filter app build\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(filters).len() == 0
+
+    let require = uco_workflow("      - run: node -e \"require('./config')\"\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(require).len() == 0
+
+    let cargo = uco_workflow("      - run: cargo llvm-cov\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(cargo).len() == 0
+
+    let find = uco_workflow("      - run: find documentation -type f\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(find).len() == 0
+
+    let variable = uco_workflow("      - run: cp \"$$source\" out\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(variable).len() == 0
+
+    let workspace = uco_workflow("      - run: dotnet test --project=\"$$GITHUB_WORKSPACE/app\"\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(workspace).len() == 0
+}
+
+test "unnecessary-checkout skips repository-local actions" {
+    let w = uco_workflow("      - uses: $$/.github/actions/process\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(w).len() == 0
+}

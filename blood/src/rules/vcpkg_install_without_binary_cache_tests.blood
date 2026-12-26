@@ -1,0 +1,66 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of vcpkg-install-without-binary-cache in the TS suite
+// (no dedicated TS test file exists).
+
+fn vcpkg_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+test "vcpkg-install-without-binary-cache flags an uncached install" {
+    let w = vcpkg_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: vcpkg install fmt\n",
+    )?
+    let findings = check_vcpkg_install_without_binary_cache(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "vcpkg-install-without-binary-cache"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 58
+    assert findings[0].message.contains("steps #1")
+}
+
+test "vcpkg-install-without-binary-cache accepts env and argument binary sources" {
+    let env = vcpkg_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      VCPKG_BINARY_SOURCES: filesystem,/cache\n    steps:\n      - run: vcpkg install fmt\n",
+    )?
+    assert check_vcpkg_install_without_binary_cache(env).len() == 0
+
+    let arg = vcpkg_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: vcpkg install fmt --binarysource=filesystem,/cache\n",
+    )?
+    assert check_vcpkg_install_without_binary_cache(arg).len() == 0
+}
+
+test "vcpkg-install-without-binary-cache accepts a cache step before the install" {
+    let before = vcpkg_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/vcpkg\n      - run: vcpkg install fmt\n",
+    )?
+    assert check_vcpkg_install_without_binary_cache(before).len() == 0
+
+    let after = vcpkg_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: vcpkg install fmt\n      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/vcpkg\n",
+    )?
+    assert check_vcpkg_install_without_binary_cache(after).len() == 1
+}
+
+test "vcpkg-install-without-binary-cache skips disabled steps and reusable jobs" {
+    let disabled = vcpkg_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: vcpkg install fmt\n        if: false\n",
+    )?
+    assert check_vcpkg_install_without_binary_cache(disabled).len() == 0
+
+    let reusable = vcpkg_workflow(
+        "on: push\njobs:\n  build:\n    uses: org/repo/.github/workflows/ci.yml@main\n",
+    )?
+    assert check_vcpkg_install_without_binary_cache(reusable).len() == 0
+}
+
+test "vcpkg-install-without-binary-cache labels every uncached step" {
+    let w = vcpkg_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tools/vcpkg install fmt\n      - run: vcpkg --triplet x64-windows install zlib\n",
+    )?
+    let findings = check_vcpkg_install_without_binary_cache(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("#1, #2")
+}

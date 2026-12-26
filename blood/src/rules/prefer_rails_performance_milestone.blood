@@ -1,0 +1,79 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-rails-performance-milestone.ts.
+
+pub fn prefer_rails_performance_milestone_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-rails-performance-milestone",
+        .Warning,
+        .High,
+        "docs/rules/prefer-rails-performance-milestone.md",
+    )
+}
+
+fn rap_job_runs_rails_ci(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for command in rails_commands(step.run ?? "") {
+            if rails_command_runs_tests(command)
+                || (command.args.len() > 0 && command.args[0] == "assets:precompile")
+            {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn check_prefer_rails_performance_milestone(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let frameworks = context.frameworks
+    if !frameworks.uses_rails {
+        return Vec.new()
+    }
+    let version_spec = match frameworks.rails_version_spec {
+        .Some(v) => v,
+        .None => return Vec.new()
+    }
+    let rails_major = match frameworks.rails_major {
+        .Some(v) => v,
+        .None => return Vec.new()
+    }
+    let rails_minor = match frameworks.rails_minor {
+        .Some(v) => v,
+        .None => return Vec.new()
+    }
+    if rails_major != 7 || rails_minor >= 2 {
+        return Vec.new()
+    }
+    if frameworks.ruby_major is .Some(major) && major < 3 {
+        return Vec.new()
+    }
+
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || !rap_job_runs_rails_ci(job) {
+            continue
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs Rails CI while the repository is on Rails $version_spec, below the 7.2 performance milestone.",
+            "Rails 7.2 enables YJIT by default in development and test environments, and with Ruby 3.3+ YJIT test suites can run noticeably faster without rewriting application code. Note that the benefit depends on the suite: Rails 8.1 changed this default to enable YJIT only outside local environments, because development and test reload code and redefine methods (for example with mocking), where YJIT is not generally faster.",
+            "If a major-version upgrade is not feasible yet, upgrade Rails from the current version to at least 7.2.x and ensure `config.yjit = true` is present (default since 7.2).",
+            "Compare test suite wall-clock time with YJIT on (Rails 7.2, Ruby 3.3+) vs YJIT off (Rails 7.0/7.1).",
+            "Review ${workflow.relative_path} job \"${job.id}\" and the repository Rails version. If compatibility allows, upgrade Rails from $version_spec to at least 7.2.x. Rails 7.2 enables YJIT by default on Ruby 3.3+, which is the single largest CI performance improvement available to Rails applications.",
+            55,
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_rails_performance_milestone_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

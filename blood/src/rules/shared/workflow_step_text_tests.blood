@@ -1,0 +1,22 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of workflow-step-text in the TS suite.
+
+test "workflow-command-work-text keeps task identities" {
+    assert workflow_command_work_text("npm run build") == "npm run build"
+    assert workflow_command_work_text("npm run-script test") == "npm run-script test"
+    assert workflow_command_work_text("pnpm install") == "pnpm install"
+    assert workflow_command_work_text("cargo test --all") == "cargo test"
+}
+
+test "workflow-command-work-text keeps non-runner tools alone" {
+    assert workflow_command_work_text("cat 'build notes'") == "cat"
+    assert workflow_command_work_text("grep -r build .") == ""
+    assert workflow_command_work_text("echo hello") == ""
+}
+
+test "workflow-command-work-text joins invocations and lowercases" {
+    assert workflow_command_work_text("npm run build && grep x") == "npm run build"
+    // Tool identity is matched before lowercasing, as in the TS original.
+    assert workflow_command_work_text("NPM run Build") == "npm"
+}

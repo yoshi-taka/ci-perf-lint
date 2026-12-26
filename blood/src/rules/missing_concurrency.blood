@@ -1,0 +1,127 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-concurrency.ts. The TS rule pipes its diagnostic
+// through repository enrichers (precedent/consensus/stacked-diff); those wait
+// for the repository-signals port and are documented here as deferred.
+
+pub fn missing_concurrency_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "missing-concurrency",
+        .Warning,
+        .High,
+        "docs/rules/missing-concurrency.md",
+    )
+    m.max_findings = .Some(3)
+    m.skip_if = .Some(pred_or([
+        workflow_fact(.IsHeavyWorkflow, false),
+        workflow_fact(.HasConcurrency, true),
+    ]))
+    m.implied_checks = "missing-timeout-minutes".split(" ")
+    m
+}
+
+fn abstain(
+    mut context: RuleContext,
+    rule_id: str,
+    job_id: str,
+    reason: AbstentionReason,
+    detail: Option<str>,
+) {
+    let tracker_opt = context.measure_completeness.clone()
+    if tracker_opt is .Some(t) {
+        let tracker = t.clone()
+        tracker.abstain_known(rule_id, job_id, reason, detail)
+        context.measure_completeness = .Some(tracker)
+    }
+}
+
+fn quote_ids(ids: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for id in ids {
+        if !first {
+            out.push(", ")
+        }
+        out.push("\"")
+        out.push(id)
+        out.push("\"")
+        first = false
+    }
+    out
+}
+
+pub fn check_missing_concurrency(
+    workflow: WorkflowDocument,
+    mut context: RuleContext,
+) -> Vec<Diagnostic> {
+    let ts = get_trigger_semantics(workflow)
+    let rule_id = "missing-concurrency"
+
+    if !ts.has_pull_request && !ts.has_push {
+        abstain(mut context, rule_id, "", .ConditionNotMet, .Some("no PR or push trigger"))
+        return Vec.new()
+    }
+
+    if !ts.has_pull_request && ts.has_tag_only_push {
+        abstain(mut context, rule_id, "", .ConditionNotMet, .Some("tag-only push"))
+        return Vec.new()
+    }
+
+    if !ts.has_pull_request && ts.has_push && ts.has_trigger_path_filter {
+        abstain(mut context, rule_id, "", .ConditionNotMet, .Some("push with path filter"))
+        return Vec.new()
+    }
+
+    let agentic = workflow_looks_agentic_like(workflow)
+
+    // Side-effect-only jobs (external notifications / change-event dispatch)
+    // are not read-only validation: never advise canceling or queueing them.
+    let side_effect_job_ids = Vec.new()
+    for job in workflow.jobs {
+        if job_is_known_side_effect_only(workflow.doc, job) {
+            side_effect_job_ids.push(job.id.clone())
+        }
+    }
+    let scoped_why_suffix = ""
+    let scoped_handoff_suffix = ""
+    if side_effect_job_ids.len() > 0 {
+        let validation_job_ids = Vec.new()
+        for job in workflow.jobs {
+            if !side_effect_job_ids.contains(job.id) && job_is_safe_validation_job(workflow, job) {
+                validation_job_ids.push(job.id.clone())
+            }
+        }
+        if validation_job_ids.len() == 0 {
+            return Vec.new()
+        }
+        scoped_why_suffix = " Scope concurrency to validation job(s) ${quote_ids(validation_job_ids)} only: side-effect-only job(s) ${quote_ids(side_effect_job_ids)} send external notifications or change events, so do not cancel or queue them as validation."
+        scoped_handoff_suffix = " Scope any job-level concurrency to validation job(s) ${quote_ids(validation_job_ids)} only and leave side-effect-only job(s) ${quote_ids(side_effect_job_ids)} outside the canceling/queueing group."
+    }
+
+    let why_base = if agentic {
+        "Agentic and AI-assisted runs are often long-lived, so superseded read-only checks can keep burning runner time. Publication and deployment runs may instead need to finish and retain every queued release."
+    } else {
+        "Superseded read-only checks can waste runner time, but publication and deployment runs may need to finish and retain every queued release."
+    }
+    let why = "$why_base$scoped_why_suffix"
+    let ai_handoff = "Review ${workflow.relative_path} before adding concurrency. Isolate superseded read-only validation from publication/deployment, including opaque scripts and reusable workflows. Do not cancel publication or copy a latest-only CI group onto it. Default concurrency replaces pending runs even with cancel-in-progress: false; queue: max retains at most 100 pending and does not guarantee dispatch order. Use a durable queue if every release must run.$scoped_handoff_suffix"
+    let score: u64 = if agentic { 62 } else { 58 }
+
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "The workflow has no workflow-level or job-level concurrency setting.",
+        why,
+        "Cancel superseded read-only PR/branch checks only, preferably at job level. Do not cancel release/publish/deploy work. For serialized publication consider cancel-in-progress: false with queue: max (up to 100 pending); this is not a lossless release queue or a dispatch-order guarantee.",
+        "For read-only checks, confirm superseded runs stop without canceling unrelated checks. For publication, verify in-progress completion, queued-release retention and required ordering under bursts.",
+        ai_handoff,
+        score,
+    )
+
+    let node: Option<yaml.NodeId> = match workflow.on_node {
+        .Some(n) => .Some(n),
+        .None => workflow.name_node
+    }
+    let findings = Vec.new()
+    let diagnostic = build_diagnostic(workflow, missing_concurrency_meta(), node, .Legacy(details))
+    findings.push(enrich_missing_concurrency(diagnostic, context.clone(), workflow))
+    findings
+}

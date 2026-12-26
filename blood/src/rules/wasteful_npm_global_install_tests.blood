@@ -1,0 +1,129 @@
+namespace actions_performance_lint
+
+// Tests for wasteful-npm-global-install.
+
+test "wasteful npm global install is flagged alongside yarn pnpm or bun" {
+    let yarn = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: yarn install --frozen-lockfile\n      - run: yarn build\n",
+    )?
+    let findings = check_wasteful_npm_global_install(yarn)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "wasteful-npm-global-install"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 65
+    assert findings[0].message.contains("upgrades npm globally")
+
+    let pnpm = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm\n      - run: pnpm install\n",
+    )?
+    assert check_wasteful_npm_global_install(pnpm).len() == 1
+
+    let bun = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm\n      - run: bun install\n",
+    )?
+    assert check_wasteful_npm_global_install(bun).len() == 1
+}
+
+test "wasteful npm global install skips jobs with other npm use or no alternative" {
+    let npm_publish = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: yarn install\n      - run: npm publish\n",
+    )?
+    assert check_wasteful_npm_global_install(npm_publish).len() == 0
+
+    let npm_ci = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: yarn install\n      - run: npm ci\n",
+    )?
+    assert check_wasteful_npm_global_install(npm_ci).len() == 0
+
+    let no_upgrade = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: yarn install\n",
+    )?
+    assert check_wasteful_npm_global_install(no_upgrade).len() == 0
+
+    let npm_project = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: npm ci\n",
+    )?
+    assert check_wasteful_npm_global_install(npm_project).len() == 0
+}
+
+test "wasteful npm global install allows trusted publishing evidence" {
+    let env_signal = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\nenv:\n  NPM_CONFIG_PROVENANCE: \"true\"\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: yarn install\n",
+    )?
+    assert check_wasteful_npm_global_install(env_signal).len() == 0
+
+    let job_env = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    env:\n      npm_config_provenance: \"true\"\n    steps:\n      - run: npm install -g npm@latest\n      - run: yarn install\n",
+    )?
+    assert check_wasteful_npm_global_install(job_env).len() == 0
+
+    let job_permissions = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n    steps:\n      - run: npm install -g npm@latest\n      - run: yarn install\n",
+    )?
+    assert check_wasteful_npm_global_install(job_permissions).len() == 0
+
+    let workflow_permissions = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\npermissions:\n  contents: read\n  id-token: write\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: yarn install\n",
+    )?
+    assert check_wasteful_npm_global_install(workflow_permissions).len() == 0
+
+    let setup_node_registry = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          registry-url: https://npm.pkg.github.com\n      - run: npm install -g npm@latest\n      - run: yarn install\n",
+    )?
+    assert check_wasteful_npm_global_install(setup_node_registry).len() == 0
+
+    let step_env = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n        env:\n          NPM_CONFIG_PROVENANCE: \"true\"\n      - run: yarn install\n",
+    )?
+    assert check_wasteful_npm_global_install(step_env).len() == 0
+
+    let run_flag = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm@latest\n      - run: yarn publish --provenance\n",
+    )?
+    assert check_wasteful_npm_global_install(run_flag).len() == 0
+}
+
+test "wasteful npm global install ignores unrelated publish evidence and read-only permissions" {
+    let read_only = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: read\n    steps:\n      - run: npm install -g npm@latest\n      - run: yarn install\n",
+    )?
+    assert check_wasteful_npm_global_install(read_only).len() == 1
+
+    let empty_registry = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          registry-url: \"\"\n      - run: npm install -g npm@latest\n      - run: yarn install\n",
+    )?
+    assert check_wasteful_npm_global_install(empty_registry).len() == 1
+}

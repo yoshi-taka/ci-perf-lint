@@ -1,0 +1,130 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/shell-invocations.ts.
+
+fn is_python_runner(s: str) -> bool {
+    if s == "python" || s == "python3" {
+        return true
+    }
+    if !s.starts_with("python3.") {
+        return false
+    }
+    let rest = s[8..]
+    if rest.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Command-position words, not tool names found in arguments or step labels.
+pub fn shell_invocations(text: str, unwrap_tools: bool) -> Vec<Vec<str>> {
+    let invocations = Vec.new()
+    if has_shell_input_document(text) {
+        return invocations
+    }
+    for source in shell_execution_texts(text, 0) {
+        for words in shell_commands(source) {
+            let index: u64 = 0
+            while index < words.len()
+                && in_strs(
+                    ["if", "then", "elif", "else", "while", "until", "do", "!", "{"],
+                    words[index],
+                )
+            {
+                index += 1
+            }
+            if index < words.len() && words[index] == "env" {
+                index += 1
+            }
+            while index < words.len() && is_env_assignment(words[index]) {
+                index += 1
+            }
+            if index < words.len() && words[index] == "sudo" {
+                index += 1
+                if index < words.len() && words[index] == "-n" {
+                    index += 1
+                }
+                while index < words.len() && is_env_assignment(words[index]) {
+                    index += 1
+                }
+            }
+            while index + 1 < words.len()
+                && in_strs(["command", "exec", "nohup", "time"], words[index])
+                && !words[index + 1].starts_with("-")
+            {
+                index += 1
+            }
+            if index >= words.len() {
+                continue
+            }
+            let runner = words[index]
+            if !unwrap_tools {
+                invocations.push(words.slice(index, words.len()))
+                continue
+            }
+            if in_strs(["npx", "pnpx", "bunx", "uvx"], runner) {
+                index += 1
+                if runner == "uvx" {
+                    index = skip_uv_options(words, index)
+                } else {
+                    while index < words.len()
+                        && in_strs(["--yes", "-y", "--no-install", "--"], words[index])
+                    {
+                        index += 1
+                    }
+                }
+            } else if in_strs(["pnpm", "yarn", "bun"], runner)
+                && index + 1 < words.len()
+                && in_strs(["exec", "dlx", "run", "x"], words[index + 1])
+            {
+                index += 2
+            } else if runner == "uv" && index + 1 < words.len() && words[index + 1] == "run" {
+                index = skip_uv_options(words, index + 2)
+            } else if runner == "npm" && index + 1 < words.len() && words[index + 1] == "exec" {
+                index += 2
+                while index < words.len() && in_strs(["--yes", "-y", "--no", "--"], words[index]) {
+                    index += 1
+                }
+            } else if runner == "uv"
+                && index + 2 < words.len()
+                && words[index + 1] == "tool"
+                && words[index + 2] == "run"
+            {
+                index = skip_uv_options(words, index + 3)
+            } else if is_python_runner(runner)
+                && index + 1 < words.len()
+                && words[index + 1] == "-m"
+            {
+                index += 2
+            }
+            if index < words.len() && !words[index].starts_with("-") {
+                invocations.push(words.slice(index, words.len()))
+            }
+        }
+    }
+    invocations
+}
+
+/// Display arguments are data; substitutions within them remain separate
+/// invocations.
+pub fn shell_non_display_invocations(text: str, unwrap_tools: bool) -> Vec<Vec<str>> {
+    let out = Vec.new()
+    for inv in shell_invocations(text, unwrap_tools) {
+        let tool = if inv.len() > 0 { inv[0] } else { "" }
+        if !in_strs(
+            ["echo", "printf", "/bin/echo", "/usr/bin/echo", "/bin/printf", "/usr/bin/printf"],
+            tool,
+        ) {
+            out.push(inv.slice(0, inv.len()))
+        }
+    }
+    out
+}

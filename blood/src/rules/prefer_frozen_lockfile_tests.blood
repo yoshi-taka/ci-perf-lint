@@ -1,0 +1,70 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-frozen-lockfile in the TS suite. The scan-based
+// .npmrc / package.json / .yarnrc.yml suppressions are not exercised because
+// the scan context is not ported.
+
+fn pfl_wf(run: str, env: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n$env    steps:\n      - run: $run\n",
+    )?
+}
+
+test "prefer-frozen-lockfile flags pnpm and bun installs without a frozen flag" {
+    let pnpm = pfl_wf("pnpm install", "")?
+    let findings = check_prefer_frozen_lockfile(pnpm)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-frozen-lockfile"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 55
+    assert findings[0].message.contains("Job \"build\"")
+    assert findings[0].message.contains("pnpm")
+
+    let bun = pfl_wf("bun install", "")?
+    assert check_prefer_frozen_lockfile(bun).len() == 1
+}
+
+test "prefer-frozen-lockfile accepts explicit frozen flags" {
+    assert check_prefer_frozen_lockfile(pfl_wf("pnpm install --frozen-lockfile", "")?).len() == 0
+    assert check_prefer_frozen_lockfile(pfl_wf("bun install --frozen-lockfile", "")?).len() == 0
+}
+
+test "prefer-frozen-lockfile flags explicit no-frozen-lockfile" {
+    let w = pfl_wf("pnpm install --no-frozen-lockfile", "")?
+    assert check_prefer_frozen_lockfile(w).len() == 1
+}
+
+test "prefer-frozen-lockfile ignores non-pnpm/yarn/bun managers" {
+    assert check_prefer_frozen_lockfile(pfl_wf("npm install", "")?).len() == 0
+    assert check_prefer_frozen_lockfile(pfl_wf("pnpm add lodash", "")?).len() == 0
+}
+
+test "prefer-frozen-lockfile treats yarn conservatively without a scan" {
+    // Unknown Yarn version may be modern and immutable by default.
+    assert check_prefer_frozen_lockfile(pfl_wf("yarn install", "")?).len() == 0
+
+    let disabled = pfl_wf(
+        "yarn install",
+        "    env:\n      YARN_ENABLE_IMMUTABLE_INSTALLS: \"false\"\n",
+    )?
+    assert check_prefer_frozen_lockfile(disabled).len() == 1
+}
+
+test "prefer-frozen-lockfile skips installs in throwaway directories" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          TMP=$$(mktemp -d)\n          cd \"$$TMP\"\n          pnpm install\n",
+    )?
+    assert check_prefer_frozen_lockfile(w).len() == 0
+
+    let inside_repo = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd sub && pnpm install\n",
+    )?
+    assert check_prefer_frozen_lockfile(inside_repo).len() == 1
+}

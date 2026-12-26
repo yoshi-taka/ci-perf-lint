@@ -1,0 +1,88 @@
+namespace actions_performance_lint
+
+// Mirrors the prefer-pnpm-setup-for-store-only-cache cases in
+// test/analyze-repository-pnpm-caching-and-runtime.test.ts.
+
+fn pps_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n$steps",
+    )?
+}
+
+fn pps_cache_step_yaml() -> str {
+    "      - uses: actions/cache@v4\n        with:\n          path: ~/.local/share/pnpm/store\n          key: pnpm-store\n".clone()
+}
+
+test "prefer-pnpm-setup flags a store-only manual cache" {
+    let w = pps_wf("${pps_cache_step_yaml()}      - run: pnpm install\n")?
+    let findings = check_prefer_pnpm_setup_for_store_only_cache(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-pnpm-setup-for-store-only-cache"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 45
+    assert findings[0].message.contains("Job \"build\"")
+}
+
+test "prefer-pnpm-setup flags setup-node and pnpm action store caches" {
+    let setup_node = pps_wf(
+        "      - uses: actions/setup-node@v4\n        with:\n          cache: pnpm\n      - run: pnpm install\n",
+    )?
+    assert check_prefer_pnpm_setup_for_store_only_cache(setup_node).len() == 1
+
+    let pnpm_setup = pps_wf(
+        "      - uses: pnpm/action-setup@v4\n        with:\n          cache: true\n      - run: pnpm install\n",
+    )?
+    assert check_prefer_pnpm_setup_for_store_only_cache(pnpm_setup).len() == 1
+}
+
+test "prefer-pnpm-setup recognizes corepack and assignment prefixes" {
+    let corepack = pps_wf("${pps_cache_step_yaml()}      - run: corepack pnpm install\n")?
+    assert check_prefer_pnpm_setup_for_store_only_cache(corepack).len() == 1
+
+    let assigned = pps_wf("${pps_cache_step_yaml()}      - run: COREPACK_ENABLE=0 pnpm i\n")?
+    assert check_prefer_pnpm_setup_for_store_only_cache(assigned).len() == 1
+}
+
+test "prefer-pnpm-setup accepts metadata caches" {
+    let w = pps_wf(
+        "      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/pnpm/metadata\n          key: pnpm-meta\n      - run: pnpm install\n",
+    )?
+    assert check_prefer_pnpm_setup_for_store_only_cache(w).len() == 0
+}
+
+test "prefer-pnpm-setup skips non-candidates" {
+    let already = pps_wf("      - uses: pnpm/setup@v2\n      - run: pnpm install\n")?
+    assert check_prefer_pnpm_setup_for_store_only_cache(already).len() == 0
+
+    let no_install = pps_wf("${pps_cache_step_yaml()}      - run: pnpm --version\n")?
+    assert check_prefer_pnpm_setup_for_store_only_cache(no_install).len() == 0
+
+    let echo = pps_wf("      - run: echo pnpm install\n")?
+    assert check_prefer_pnpm_setup_for_store_only_cache(echo).len() == 0
+
+    let npm = pps_wf("${pps_cache_step_yaml()}      - run: npm install\n")?
+    assert check_prefer_pnpm_setup_for_store_only_cache(npm).len() == 0
+}
+
+test "prefer-pnpm-setup ignores late, save-only, disabled and dynamic caches" {
+    let late = pps_wf("      - run: pnpm install\n${pps_cache_step_yaml()}")?
+    assert check_prefer_pnpm_setup_for_store_only_cache(late).len() == 0
+
+    let save_only = pps_wf(
+        "      - uses: actions/cache/save@v4\n        with:\n          path: ~/.local/share/pnpm/store\n          key: pnpm\n      - run: pnpm install\n",
+    )?
+    assert check_prefer_pnpm_setup_for_store_only_cache(save_only).len() == 0
+
+    let disabled = pps_wf(
+        "      - uses: actions/cache@v4\n        if: false\n        with:\n          path: ~/.local/share/pnpm/store\n          key: pnpm\n      - run: pnpm install\n",
+    )?
+    assert check_prefer_pnpm_setup_for_store_only_cache(disabled).len() == 0
+
+    let dynamic = pps_wf(
+        "      - uses: actions/cache@v4\n        with:\n          path: $${{ env.PNPM_STORE }}\n          key: pnpm\n      - run: pnpm install\n",
+    )?
+    assert check_prefer_pnpm_setup_for_store_only_cache(dynamic).len() == 0
+}

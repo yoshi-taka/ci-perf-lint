@@ -1,0 +1,296 @@
+namespace actions_performance_lint
+
+// Port of src/rules/reusable-workflow-duplicate-trigger.ts.
+
+pub fn reusable_workflow_duplicate_trigger_meta() -> RuleMeta {
+    RuleMeta.new(
+        "reusable-workflow-duplicate-trigger",
+        .Warning,
+        .Medium,
+        "docs/rules/reusable-workflow-duplicate-trigger.md",
+    )
+}
+
+fn rwdt_callee_declares_inputs(callee: WorkflowDocument) -> bool {
+    let .Some(.Map(pairs)) = callee.on() else { return false }
+    let found = false
+    let call_value: Option<YamlValue> = .None
+    for pair in pairs {
+        if pair.key == "workflow_call" {
+            found = true
+            call_value = .Some(YamlValue.dupe(pair.value))
+        }
+    }
+    if !found {
+        return false
+    }
+    let .Some(call) = call_value else { return false }
+    match call {
+        .Null => false,
+        .Map(call_pairs) => {
+            let inputs_found = false
+            let inputs_value: Option<YamlValue> = .None
+            for pair in call_pairs {
+                if pair.key == "inputs" {
+                    inputs_found = true
+                    inputs_value = .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            if !inputs_found {
+                return false
+            }
+            let .Some(inputs) = inputs_value else { return true }
+            match inputs {
+                .Map(input_pairs) => input_pairs.len() > 0,
+                _ => true
+            }
+        }
+        _ => true
+    }
+}
+
+fn rwdt_callee_has_concurrency(callee: WorkflowDocument) -> bool {
+    if callee.concurrency_node.is_some() {
+        return true
+    }
+    for job in callee.jobs {
+        if job.concurrency_node.is_some() {
+            return true
+        }
+    }
+    false
+}
+
+fn rwdt_normalize_path(value: str) -> str {
+    let out = value.trim().replace("\\", "/")
+    if out.starts_with("./") {
+        out = out[2..].clone()
+    }
+    out
+}
+
+fn rwdt_get_push_node(workflow: WorkflowDocument) -> Option<yaml.NodeId> {
+    let .Some(on_id) = workflow.on_node else { return .None }
+    if workflow.doc.kind(on_id) == .Map {
+        let i: u64 = 0
+        while i < workflow.doc.len(on_id) {
+            if workflow.doc.pair_key(on_id, i) is .Some(key_id) {
+                if workflow.doc.scalar_text(key_id) is .Some(key_text) {
+                    if key_text == "push" {
+                        return .Some(key_id)
+                    }
+                }
+            }
+            i += 1
+        }
+        match workflow.doc.get(on_id, "push") {
+            .Some(push_id) => .Some(push_id),
+            .None => .Some(on_id)
+        }
+    } else {
+        .Some(on_id)
+    }
+}
+
+fn rwdt_resolved_adjacency(graph: ReusableWorkflowGraph) -> Map<str, Vec<str>> {
+    let adjacency: Map<str, Vec<str>> = Map.new()
+    for edge in graph.calls {
+        if edge.status != .Resolved || edge.resolved_document_index.is_none() {
+            continue
+        }
+        let targets: Vec<str> = adjacency.get(edge.caller_path.clone()) ?? Vec.new()
+        targets.push(edge.callee_path.clone())
+        let _ = adjacency.insert(edge.caller_path.clone(), targets)
+    }
+    adjacency
+}
+
+fn rwdt_callee_can_reach_caller(
+    adjacency: Map<str, Vec<str>>,
+    callee_path: str,
+    caller_path: str,
+) -> bool {
+    let visited: Set<str> = Set.new()
+    let stack: Vec<str> = Vec.new()
+    stack.push(callee_path.clone())
+    while stack.len() > 0 {
+        let .Some(current) = stack.try_pop() else { break }
+        if current == caller_path {
+            return true
+        }
+        if visited.contains(current.clone()) {
+            continue
+        }
+        let _ = visited.insert(current.clone())
+        let targets = adjacency.get(current.clone()) ?? Vec.new()
+        for target in targets {
+            stack.push(target.clone())
+        }
+    }
+    false
+}
+
+fn rwdt_quote(text: str) -> str {
+    let out = ""
+    out.push("\"")
+    out.push(text)
+    out.push("\"")
+    out
+}
+
+fn rwdt_quote_ids_limit(ids: Vec<str>, limit: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    for id in ids {
+        if count >= limit {
+            break
+        }
+        if count > 0 {
+            out.push(", ")
+        }
+        out.push("\"")
+        out.push(id)
+        out.push("\"")
+        count += 1
+    }
+    out
+}
+
+fn rwdt_workflow_source(path: str, location: SourceLocation) -> DiagnosticSource {
+    DiagnosticSource {
+        kind: .Workflow,
+        workflow_path: .Some(path.clone()),
+        location: .Some(SourceLocation.dupe(location)),
+        sources: Vec.new(),
+    }
+}
+
+pub fn check_reusable_workflow_duplicate_trigger(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let .Some(graph) = context.reusable_workflow_graph else {
+        return Vec.new()
+    }
+    if !get_trigger_facts(workflow).has_push {
+        return Vec.new()
+    }
+    let adjacency = rwdt_resolved_adjacency(graph)
+    let diagnostics: Vec<Diagnostic> = Vec.new()
+    let emitted_caller_jobs: Set<str> = Set.new()
+    let heavy_by_callee: Map<str, Vec<str>> = Map.new()
+    let workflow_path = rwdt_normalize_path(workflow.relative_path)
+    for edge in graph.calls {
+        if edge.status != .Resolved || edge.resolved_document_index.is_none() {
+            continue
+        }
+        if rwdt_normalize_path(edge.caller_path) != workflow_path {
+            continue
+        }
+        if emitted_caller_jobs.contains(edge.caller_job_id.clone()) {
+            continue
+        }
+        let .Some(callee_index) = edge.resolved_document_index else { continue }
+        let callee = graph.all_documents[callee_index]
+        if edge.caller_path == edge.callee_path {
+            continue
+        }
+        let job_index: Option<u64> = .None
+        let ji: u64 = 0
+        while ji < workflow.jobs.len() {
+            let candidate = workflow.jobs[ji]
+            if candidate.id == edge.caller_job_id {
+                job_index = .Some(ji)
+                break
+            }
+            ji += 1
+        }
+        let .Some(job_index) = job_index else { continue }
+        let job = workflow.jobs[job_index]
+        if !job.uses_reusable_workflow {
+            continue
+        }
+        match job.raw(workflow).get("if") {
+            .Some(value) => {
+                if !is_literal_true(.Some(value)) {
+                    continue
+                }
+            }
+            .None => {}
+        }
+        if edge.matrix.present || job_has_matrix(workflow, job) {
+            continue
+        }
+        if edge.inputs.len() > 0 || has_needs(job.raw(workflow).get("needs")) {
+            continue
+        }
+        if !get_trigger_facts(callee).has_workflow_call || rwdt_callee_declares_inputs(callee) {
+            continue
+        }
+        if rwdt_callee_has_concurrency(callee) {
+            continue
+        }
+        let .Some(witness) = find_reusable_workflow_push_overlap(workflow, callee) else { continue }
+        let callee_key = "$callee_index"
+        let heavy_job_ids: Vec<str> = Vec.new()
+        if heavy_by_callee.contains(callee_key.clone()) {
+            heavy_job_ids = heavy_by_callee.get(callee_key.clone()) ?? Vec.new()
+        } else {
+            heavy_job_ids = qualifying_heavy_job_ids(callee)
+            let _ = heavy_by_callee.insert(callee_key, heavy_job_ids.clone())
+        }
+        if heavy_job_ids.len() == 0 {
+            continue
+        }
+        if rwdt_callee_can_reach_caller(adjacency, edge.callee_path.clone(), edge.caller_path.clone()) {
+            continue
+        }
+        let witness_text = ""
+        if witness == "*" {
+            witness_text = "pushes on any branch".clone()
+        } else {
+            let witness_quoted = rwdt_quote(witness.clone())
+            witness_text = "pushes to $witness_quoted"
+        }
+        let heavy_text = rwdt_quote_ids_limit(heavy_job_ids.clone(), 3)
+        let quoted_job = "\"${job.id}\""
+        let quoted_callee = "\"${callee.relative_path}\""
+        let message = "Job $quoted_job calls $quoted_callee on $witness_text, but that workflow also runs directly on $witness_text and contains unconditional heavy work (job $heavy_text), so one push can create two execution routes that may repeat build/test work."
+        let why = "The callee's own push trigger starts it independently, while this caller's push trigger also invokes it for the same branch witness. GitHub does not deduplicate the two runs. The routes need not use identical secrets, permissions, or runner/runtime configuration, so this does not claim the runs are identical; the expensive work may nevertheless be repeated."
+        let suggestion = "Review whether the called workflow needs its own push trigger when callers already invoke it on overlapping pushes, or whether callers should stop invoking it on those pushes. Keep the validation, release gates, and publication behavior each route is responsible for."
+        let measurement_hint = "Measure the number of runs and total runner minutes for the same push commit before and after the change, and confirm required checks and any release or publication steps still complete from the intended route."
+        let ai_handoff = "Review job $quoted_job in ${workflow.relative_path} and the push trigger in ${callee.relative_path}. Preserve required checks, release gates, the triggering SHA, and publication behavior; do not assume both routes use identical secrets or permissions, and do not delete release validation without confirming another route still provides it. Verify which route should own the push validation."
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            suggestion,
+            measurement_hint,
+            ai_handoff,
+            62,
+        )
+        let node: Option<yaml.NodeId> = match workflow.doc.get(job.node, "uses") {
+            .Some(id) => .Some(id),
+            .None => .Some(job.node)
+        }
+        let diagnostic = build_diagnostic(
+            workflow,
+            reusable_workflow_duplicate_trigger_meta(),
+            node,
+            .Legacy(details),
+        )
+        let sources: Vec<DiagnosticSource> = Vec.new()
+        sources.push(rwdt_workflow_source(
+            workflow.relative_path.clone(),
+            diagnostic.location.clone(),
+        ))
+        let callee_location = get_location(callee, rwdt_get_push_node(callee))
+        sources.push(rwdt_workflow_source(
+            callee.relative_path.clone(),
+            callee_location,
+        ))
+        diagnostic.source = .Some(compose_diagnostic_sources(move sources))
+        diagnostics.push(diagnostic)
+        let _ = emitted_caller_jobs.insert(edge.caller_job_id.clone())
+    }
+    diagnostics
+}

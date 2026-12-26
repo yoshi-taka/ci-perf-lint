@@ -1,0 +1,40 @@
+namespace actions_performance_lint
+
+// Port of src/reporters-gitlab.ts: GitLab Code Quality JSON for the
+// merge-request widget.
+
+fn gitlab_severity(s: Severity) -> str {
+    match s {
+        .Error => "critical",
+        .Warning => "major",
+        .Suggestion => "minor"
+    }
+}
+
+fn field(name: str, value: str) -> str {
+    "\"$name\": ${json_str(value)}"
+}
+
+pub fn render_gitlab_code_quality(findings: Vec<Diagnostic>) -> str {
+    let out = "["
+    let first = true
+    for f in findings {
+        if !first {
+            out.push(",")
+        }
+        out.push("\n  {\n    ")
+        out.push(field("description", f.message))
+        out.push(",\n    ")
+        out.push(field("check_name", f.rule_id))
+        out.push(",\n    ")
+        out.push(field("fingerprint", finding_fingerprint(f)))
+        out.push(",\n    ")
+        out.push(field("severity", gitlab_severity(f.severity)))
+        out.push(",\n    \"location\": {\n      ")
+        out.push(field("path", f.location.path))
+        out.push(",\n      \"lines\": { \"begin\": ${f.location.line} }\n    }\n  }")
+        first = false
+    }
+    out.push("\n]\n")
+    out
+}

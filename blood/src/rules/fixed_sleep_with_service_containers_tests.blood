@@ -1,0 +1,102 @@
+namespace actions_performance_lint
+
+// Tests for fixed-sleep-with-service-containers.
+
+fn slp_wf_services(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    services:\n      postgres:\n        image: postgres:17\n    steps:\n$steps",
+    )?
+}
+
+fn slp_wf_plain(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n$steps",
+    )?
+}
+
+test "long fixed sleep with service containers warns" {
+    let w = slp_wf_services(
+        "      - uses: actions/checkout@v4\n      - run: sleep 45\n      - run: npm test\n",
+    )?
+    let findings = check_fixed_sleep_with_service_containers(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "fixed-sleep-with-service-containers"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 55
+    assert findings[0].message.contains("Job \"test\"")
+    assert findings[0].message.contains("45s")
+    assert findings[0].message.contains("postgres")
+    assert findings[0].suggestion.contains("health-cmd")
+}
+
+test "short fixed sleep suggests readiness polling" {
+    let w = slp_wf_services("      - run: sleep 5\n")?
+    let findings = check_fixed_sleep_with_service_containers(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Suggestion
+    assert findings[0].score == 40
+    assert findings[0].message.contains("5s")
+}
+
+test "retry loops, below-threshold sleeps and displayed text are ignored" {
+    let retry_loop = slp_wf_services("      - run: until pg_isready; do sleep 1; done\n")?
+    assert check_fixed_sleep_with_service_containers(retry_loop).len() == 0
+
+    let below = slp_wf_services("      - run: sleep 4\n")?
+    assert check_fixed_sleep_with_service_containers(below).len() == 0
+
+    let echo = slp_wf_services("      - run: echo \"sleep 45\"\n")?
+    assert check_fixed_sleep_with_service_containers(echo).len() == 0
+
+    let multiline_echo = slp_wf_services(
+        "      - run: |\n          echo \"start\n          sleep 45\"\n",
+    )?
+    assert check_fixed_sleep_with_service_containers(multiline_echo).len() == 0
+}
+
+test "real sleeps after echo or unrelated closed loops remain visible" {
+    let after_echo = slp_wf_services("      - run: echo start && sleep 45\n")?
+    let findings = check_fixed_sleep_with_service_containers(after_echo)
+    assert findings.len() == 1
+    assert findings[0].message.contains("45s")
+
+    let after_loop = slp_wf_services(
+        "      - run: |\n          for i in 1 2; do echo $$i; done\n          sleep 45\n",
+    )?
+    let loop_findings = check_fixed_sleep_with_service_containers(after_loop)
+    assert loop_findings.len() == 1
+    assert loop_findings[0].message.contains("45s")
+}
+
+test "service and disabled gating works" {
+    let no_services = slp_wf_plain("      - run: sleep 45\n")?
+    assert check_fixed_sleep_with_service_containers(no_services).len() == 0
+
+    let disabled_step = slp_wf_services("      - if: false\n        run: sleep 45\n")?
+    assert check_fixed_sleep_with_service_containers(disabled_step).len() == 0
+
+    let disabled_job = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    if: false\n    runs-on: ubuntu-latest\n    services:\n      postgres:\n        image: postgres:17\n    steps:\n      - run: sleep 45\n",
+    )?
+    assert check_fixed_sleep_with_service_containers(disabled_job).len() == 0
+}
+
+test "multiple sleeps emit one warning per job with distinct values" {
+    let w = slp_wf_services("      - run: sleep 5\n      - run: sleep 45\n")?
+    let findings = check_fixed_sleep_with_service_containers(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Warning
+    assert findings[0].message.contains("5s, 45s")
+
+    let decimal = slp_wf_services("      - run: sleep 5.5\n")?
+    let decimal_findings = check_fixed_sleep_with_service_containers(decimal)
+    assert decimal_findings.len() == 1
+    assert decimal_findings[0].message.contains("5.5s")
+}

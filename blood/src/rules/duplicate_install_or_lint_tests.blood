@@ -1,0 +1,60 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of duplicate-install-or-lint in the TS suite (no
+// dedicated TS test file exists).
+
+fn duplicate_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+test "duplicate-install-or-lint flags two jobs with the same install plus lint" {
+    let w = duplicate_workflow(
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install\n      - run: eslint .\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npx eslint .\n",
+    )?
+    let findings = check_duplicate_install_or_lint(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "duplicate-install-or-lint"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 58
+    assert findings[0].message.contains("Multiple jobs (a, b)")
+    assert findings[0].message.contains("npm")
+    assert findings[0].message.contains("eslint")
+}
+
+test "duplicate-install-or-lint needs one install manager and one shared tool" {
+    let different_manager = duplicate_workflow(
+        "on: push\njobs:\n  a:\n    steps:\n      - run: npm install\n      - run: eslint .\n  b:\n    steps:\n      - run: pnpm install\n      - run: eslint .\n",
+    )?
+    assert check_duplicate_install_or_lint(different_manager).len() == 0
+
+    let different_tool = duplicate_workflow(
+        "on: push\njobs:\n  a:\n    steps:\n      - run: npm install\n      - run: eslint .\n  b:\n    steps:\n      - run: npm install\n      - run: prettier --check .\n",
+    )?
+    assert check_duplicate_install_or_lint(different_tool).len() == 0
+}
+
+test "duplicate-install-or-lint separates different run signatures" {
+    let w = duplicate_workflow(
+        "on: push\njobs:\n  a:\n    steps:\n      - run: npm install\n      - run: eslint src\n  b:\n    steps:\n      - run: npm install\n      - run: eslint test\n",
+    )?
+    assert check_duplicate_install_or_lint(w).len() == 0
+}
+
+test "duplicate-install-or-lint skips matrix and reusable jobs" {
+    let matrix = duplicate_workflow(
+        "on: push\njobs:\n  a:\n    strategy:\n      matrix:\n        node: [20, 22]\n    steps:\n      - run: npm install\n      - run: eslint .\n  b:\n    steps:\n      - run: npm install\n      - run: eslint .\n",
+    )?
+    assert check_duplicate_install_or_lint(matrix).len() == 0
+
+    let reusable = duplicate_workflow(
+        "on: push\njobs:\n  a:\n    uses: org/repo/.github/workflows/ci.yml@main\n  b:\n    steps:\n      - run: npm install\n      - run: eslint .\n",
+    )?
+    assert check_duplicate_install_or_lint(reusable).len() == 0
+}
+
+test "duplicate-install-or-lint meta skips meta-check workflows" {
+    let m = duplicate_install_or_lint_meta()
+    assert m.id == "duplicate-install-or-lint"
+    assert m.skip_if.is_some()
+}

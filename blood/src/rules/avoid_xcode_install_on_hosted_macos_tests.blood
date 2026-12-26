@@ -1,0 +1,39 @@
+namespace actions_performance_lint
+
+test "xcode installs on hosted macos are flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: macos-14\n    steps:\n      - run: xcodes install 16.0\n      - run: xcodebuild -downloadPlatform iOS\n",
+    )?
+    let findings = check_avoid_xcode_install_on_hosted_macos(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avoid-xcode-install-on-hosted-macos"
+    assert findings[0].message.contains("requested Xcode 16.0")
+}
+
+test "xcode versions are extracted from install commands" {
+    assert requested_xcode_version("xcodes install --latest 15.2") == .Some("15.2")
+    assert requested_xcode_version("xcodes install Xcode 16.0 beta 2") == .Some("16.0 beta")
+    assert requested_xcode_version("mise install xcode@15.3") == .Some("15.3")
+    assert requested_xcode_version("curl -O https://example.com/Xcode_15.1.xip") == .Some("15.1")
+    assert requested_xcode_version("echo hi").is_none()
+}
+
+test "help flags suppress the finding" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: macos-14\n    steps:\n      - run: xcodes install --help\n",
+    )?
+    assert check_avoid_xcode_install_on_hosted_macos(w).len() == 0
+}
+
+test "xcode installs on non-macos runners are ignored" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: xcodes install 16.0\n",
+    )?
+    assert check_avoid_xcode_install_on_hosted_macos(w).len() == 0
+}

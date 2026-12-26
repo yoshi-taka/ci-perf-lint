@@ -1,0 +1,51 @@
+namespace actions_performance_lint
+
+fn exec_label(text: str) -> str {
+    let out = ""
+    let first = true
+    for part in shell_execution_texts(text, 0) {
+        if !first {
+            out.push(" | ")
+        }
+        out.push(part)
+        first = false
+    }
+    out
+}
+
+test "substitutions become separate execution texts" {
+    assert exec_label("echo $(date)") == "echo __shell_substitution__ | date"
+    assert exec_label("echo `date`") == "echo __shell_substitution__ | date"
+    assert exec_label("echo $(echo $(date))")
+        == "echo __shell_substitution__ | echo __shell_substitution__ | date"
+}
+
+test "quoted and non-execution forms stay literal" {
+    assert exec_label("echo '$(date)'") == "echo '$(date)'"
+    assert exec_label("echo plain") == "echo plain"
+    assert exec_label("echo $((1 + 2))") == ""
+    assert exec_label("cat <<EOF\n$(x)\nEOF") == ""
+    assert exec_label("echo $(unterminated") == ""
+    assert exec_label("echo 'unterminated") == ""
+}
+
+test "comments are dropped" {
+    assert exec_label("echo a # $(date)\necho b") == "echo a \necho b"
+}
+
+test "strip display commands keeps surrounding commands" {
+    assert strip_display_commands("echo hello && npm test") == "&& npm test"
+    assert strip_display_commands("/bin/echo x | npm test") == "| npm test"
+    assert strip_display_commands("printf '%s' x; npm test") == "; npm test"
+    assert strip_display_commands("command echo x && npm test") == "&& npm test"
+    assert strip_display_commands("builtin printf x && npm test") == "&& npm test"
+    assert strip_display_commands("FOO=bar echo x && npm test") == "&& npm test"
+    assert strip_display_commands("if echo x; then npm test; fi") == "; then npm test; fi"
+}
+
+test "strip display commands respects quoting and keeps non-display words" {
+    assert strip_display_commands("echo \"multi\nline\"\nnpm test") == "\nnpm test"
+    assert strip_display_commands("echo '$(npm test)' && npm test") == "&& npm test"
+    assert strip_display_commands("echo x && echo y") == "&&"
+    assert strip_display_commands("npm test\n# echo hi\necho done") == "npm test\n# echo hi\n"
+}

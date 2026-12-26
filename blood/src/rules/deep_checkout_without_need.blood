@@ -1,0 +1,159 @@
+namespace actions_performance_lint
+
+// Port of src/rules/deep-checkout-without-need.ts. Repository shallow-checkout
+// enrichment and Cargo build-script scan evidence wait for those modules; the
+// base decision logic matches TS without repository signals.
+
+pub fn deep_checkout_without_need_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "deep-checkout-without-need",
+        .Warning,
+        .Medium,
+        "docs/rules/deep-checkout-without-need.md",
+    )
+    m.requires_is_heavy = .Some(true)
+    m
+}
+
+fn dcwn_job_uses_nx_set_shas(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        let uses = ascii_lower(step.uses ?? "")
+        if uses.starts_with("nrwl/nx-set-shas@") {
+            return true
+        }
+    }
+    false
+}
+
+fn dcwn_job_uses_known_history_action(job: WorkflowJob) -> bool {
+    let prefixes = "e18e/action-dependency-diff@ chromaui/action@ lunariajs/action@ goreleaser/goreleaser-action@"
+        .split(" ")
+    for step in job.steps {
+        let uses = ascii_lower(step.uses ?? "")
+        for prefix in prefixes {
+            if uses.starts_with(prefix) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn dcwn_job_binds_diff_base_variable(_workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let needles = "github.base_ref|github.event.pull_request.base.sha|github.event.merge_group.base_sha|GITHUB_BASE_REF|GUARD_DIFF_BASE|BASE_SHA|BASE_REF|MERGE_BASE|DIFF_BASE|BASE_BRANCH"
+        .split("|")
+    for step in job.steps {
+        let env_value = step.field_value(_workflow, "env") ?? .Null
+        match env_value {
+            .Map(pairs) => {
+                for pair in pairs {
+                    match pair.value {
+                        .Str(value) => {
+                            for needle in needles {
+                                if value.contains(needle) {
+                                    return true
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn dcwn_job_has_unmodeled_shell(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if workflow_has_unmodeled_shell(workflow, job, step) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_deep_checkout_without_need(
+    workflow: WorkflowDocument,
+    _context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = deep_checkout_without_need_meta()
+    for job in workflow.jobs {
+        let uses_nx_set_shas = dcwn_job_uses_nx_set_shas(job)
+        let history_dependent = job_fact_has_history_dependent_command(workflow, job)
+        let opaque_repo_script = job_fact_has_opaque_repo_script_execution(workflow, job)
+        let unmodeled_shell = dcwn_job_has_unmodeled_shell(workflow, job)
+        let may_mutate = job_may_mutate_repository(workflow, job)
+        let looks_release = job_fact_looks_release_like(workflow, job)
+        let known_history_action = dcwn_job_uses_known_history_action(job)
+        let diff_base = dcwn_job_binds_diff_base_variable(workflow, job)
+        for step in job.steps {
+            if !uses_setup_action(step.uses, "actions/checkout@") {
+                continue
+            }
+            let fetch_depth = step.with_cache.get("fetch-depth")
+            let fetch_tags = step.with_cache.get("fetch-tags")
+            let zero_depth = match fetch_depth {
+                .Some(.Int(0)) => true,
+                .Some(.Str(s)) => s == "0",
+                _ => false
+            }
+            if !zero_depth {
+                continue
+            }
+            let tags_true = match fetch_tags {
+                .Some(.Bool(true)) => true,
+                .Some(.Str(s)) => s == "true",
+                _ => false
+            }
+            if tags_true {
+                continue
+            }
+            if (history_dependent && !uses_nx_set_shas)
+                || opaque_repo_script
+                || unmodeled_shell
+                || may_mutate
+                || looks_release
+                || known_history_action
+                || diff_base
+            {
+                continue
+            }
+            let message = if uses_nx_set_shas {
+                "actions/checkout uses fetch-depth: 0 in job \"${job.id}\", but nrwl/nx-set-shas computes base SHAs from event metadata — full history is unnecessary."
+            } else {
+                "actions/checkout uses fetch-depth: 0 in job \"${job.id}\", but no history-dependent command was detected."
+            }
+            let why = if uses_nx_set_shas {
+                "nrwl/nx-set-shas determines the affected range from the GitHub event payload, not from local git history. A shallow checkout (fetch-depth: 2) is sufficient, making fetch-depth: 0 unnecessary."
+            } else {
+                "Full history checkout (fetch-depth: 0) increases clone time and network usage. In many cases a bounded depth such as 100 or 1000 is sufficient, optionally combined with `fetch-tags: true` for versioning or changelog workflows. This rule only reports when the same job does not visibly run history-dependent git operations, commit-range tooling such as commitlint, release/version/tag logic, opaque repository scripts, or write-capable repository mutation steps."
+            }
+            let suggestion = if uses_nx_set_shas {
+                "Replace fetch-depth: 0 with fetch-depth: 2. The default shallow checkout plus nrwl/nx-set-shas provides enough context for nx affected commands."
+            } else {
+                "Confirm whether full history is required. If not, use the default shallow checkout. If this was added for tag-based versioning or changelog generation, prefer `fetch-tags: true` with a bounded `fetch-depth` such as 100 or 1000 where possible. If recent history is required, consider a bounded depth such as 100 or 1000. If history is required but file contents are not needed eagerly, keep the history depth and consider `filter: blob:none` instead."
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                message,
+                why,
+                suggestion,
+                "Compare checkout duration before and after the change, and verify any tag/version/changelog step still produces the same result.",
+                "Inspect ${workflow.relative_path} job \"${job.id}\" and evaluate whether fetch-depth: 0 can be replaced with a bounded depth (e.g. 100 or 1000) or fetch-tags: true with a shallower checkout.",
+                70,
+            )
+            let node: Option<yaml.NodeId> = match step.with_node {
+                .Some(n) => .Some(n),
+                .None => match step.uses_node {
+                    .Some(n) => .Some(n),
+                    .None => .Some(step.node)
+                }
+            }
+            let diagnostic = build_diagnostic(workflow, meta, node, .Legacy(details))
+            findings.push(enrich_deep_checkout(diagnostic, _context.clone(), workflow, job.clone()))
+        }
+    }
+    findings
+}

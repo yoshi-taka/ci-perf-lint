@@ -1,0 +1,235 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-ccache-action-1-2-20-on-windows.ts. The OS-guard
+// regex is approximated on lowercased text.
+
+pub fn prefer_ccache_action_1_2_20_on_windows_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-ccache-action-1-2-20-on-windows",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-ccache-action-1-2-20-on-windows.md",
+    )
+}
+
+fn is_windows_label(v: str) -> bool {
+    // ^windows-(?:latest|\d{4})(?:-|$)
+    if !starts_with_ci(v, "windows-") {
+        return false
+    }
+    let rest = v[8..]
+    if starts_with_ci(rest, "latest") {
+        return rest.len() == 6 || rest.byte(6) == 45
+    }
+    if rest.len() >= 4 && all_digits(rest[..4]) {
+        return rest.len() == 4 || rest.byte(4) == 45
+    }
+    false
+}
+
+fn matrix_record(d: YamlDoc, job: WorkflowJob) -> Option<YamlValue> {
+    let _ = d
+    let strategy: YamlValue = job.raw_value.get("strategy") ?? .Null
+    match strategy.get("matrix") ?? .Null {
+        .Map(_) => strategy.get("matrix"),
+        _ => .None
+    }
+}
+
+fn matrix_field_ref(label: str) -> Option<str> {
+    // ^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$
+    let t = label.trim()
+    if !t.starts_with("$${{") || !t.ends_with("}}") {
+        return .None
+    }
+    let body = t[3..t.len() - 2].trim()
+    if !body.starts_with("matrix.") {
+        return .None
+    }
+    let field = body[7..].trim()
+    if field.is_empty() {
+        return .None
+    }
+    let i: u64 = 0
+    while i < field.len() {
+        let b = field.byte(i)
+        if !((b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 45)
+        {
+            return .None
+        }
+        i += 1
+    }
+    .Some(field.clone())
+}
+
+fn excluded_value(excluded: YamlValue, field: str, value: str) -> bool {
+    match excluded {
+        .Seq(entries) => {
+            for entry in entries {
+                match entry {
+                    .Map(pairs) => {
+                        if pairs.len() == 1 && pairs[0].key == field {
+                            if pairs[0].value is .Str(s) && s == value {
+                                return true
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+pub fn job_has_windows_runner(d: YamlDoc, job: WorkflowJob) -> bool {
+    let runner = get_runs_on_spec(d, job)
+    if runner.labels.contains("self-hosted") {
+        return false
+    }
+    if runner.is_windows {
+        return true
+    }
+    let matrix = matrix_record(d, job) ?? .Null
+    match matrix {
+        .Map(_) => {}
+        _ => return false
+    }
+    for label in extract_labels(d, job) {
+        let .Some(field) = matrix_field_ref(label) else { continue }
+        let excluded = matrix.get("exclude") ?? .Null
+        match matrix.get(field) ?? .Null {
+            .Seq(items) => {
+                for item in items {
+                    if item is .Str(s) && !excluded_value(excluded, field, s) && is_windows_label(s) {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+        match matrix.get("include") ?? .Null {
+            .Seq(entries) => {
+                for entry in entries {
+                    if entry is .Map(_) {
+                        if entry.get(field) is .Some(.Str(s)) && is_windows_label(s) {
+                            return true
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn if_excludes_windows(if_text: str) -> bool {
+    // /runner\.os\s*(?:!=\s*['"]Windows['"]|==\s*['"](?:Linux|macOS)['"])/i
+    let t = ascii_lower(if_text)
+    if !t.contains("runner.os") {
+        return false
+    }
+    t.contains("!= 'windows'")
+        || t.contains("!= \"windows\"")
+        || t.contains("== 'linux'")
+        || t.contains("== \"linux\"")
+        || t.contains("== 'macos'")
+        || t.contains("== \"macos\"")
+}
+
+fn ccache_sets_content_check(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        let run = step.run ?? ""
+        for inv in shell_invocations(run, false) {
+            if inv.len() == 0 || inv[0] != "ccache" {
+                continue
+            }
+            let has_help = false
+            let i: u64 = 1
+            while i < inv.len() {
+                if in_strs(["--help", "-h", "--version"], inv[i]) {
+                    has_help = true
+                }
+                i += 1
+            }
+            if has_help {
+                continue
+            }
+            let j: u64 = 1
+            while j < inv.len() {
+                if inv[j] == "--set-config=compiler_check=content" {
+                    return true
+                }
+                if inv[j] == "--set-config" && j + 1 < inv.len() && inv[j + 1] == "compiler_check=content" {
+                    return true
+                }
+                j += 1
+            }
+        }
+    }
+    false
+}
+
+fn variant_allows(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    match step.with_node {
+        .Some(id) => match workflow.doc.value(id).get("variant") ?? .Null {
+            .Str(s) => s == "ccache",
+            .Null => true,
+            _ => false
+        },
+        .None => true
+    }
+}
+
+pub fn check_prefer_ccache_action_1_2_20_on_windows(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job)
+            || !job_has_windows_runner(workflow.doc, job)
+            || !job_allows_actions_cache_restore(workflow, job)
+        {
+            continue
+        }
+        let offenders = Vec.new()
+        let anchor: Option<yaml.NodeId> = .None
+        for step in job.steps {
+            if !cache_action_version_is_below(step, "hendrikmuhs/ccache-action", (1, 2, 20))
+                || !variant_allows(workflow, step)
+                || step_is_statically_disabled(workflow.doc, step)
+                || if_excludes_windows(step.if_cond ?? "")
+                || workflow_step_env(workflow, job, step).contains("CCACHE_COMPILERCHECK")
+            {
+                continue
+            }
+            offenders.push((step.uses ?? "").clone())
+            if anchor.is_none() {
+                anchor = .Some(step.uses_node ?? step.node)
+            }
+        }
+        if anchor.is_none() || ccache_sets_content_check(job) {
+            continue
+        }
+        let offenders_text = join_strs(offenders, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses ccache-action below 1.2.20 on a Windows runner: $offenders_text.",
+            "ccache-action 1.2.20 configures compiler_check=content on Windows. Visual Studio installations on different hosted runner images can give the same cl.exe different modification times, causing unnecessary cache misses or duplicate cache entries with older action defaults.",
+            "Upgrade hendrikmuhs/ccache-action to v1.2.20 or a later compatible release. Preserve cache keys and sizes, keep the ccache variant, and verify that Windows compiler checks use content rather than modification time.",
+            "Compare ccache hit/miss statistics and warm compilation duration across fresh Windows runners. Content hashing adds some overhead, so measure total build time.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and upgrade the old ccache-action refs for Windows legs to v1.2.20 or later. Preserve matrix conditions and cache inputs, verify compiler_check=content, and compare ccache statistics.",
+            55,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_ccache_action_1_2_20_on_windows_meta(),
+            anchor,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

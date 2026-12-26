@@ -1,0 +1,216 @@
+namespace actions_performance_lint
+
+// Repository-scoped Rust nextest advice. Cargo workspace membership is read
+// from the cached repository snapshot.
+
+struct RdnWorkspaceInfo {
+    has_workspace: bool
+    member_count: Option<u64>
+    uses_nextest: bool
+}
+
+fn rdn_toml_has_section(text: str, name: str) -> bool {
+    let stripped = pnx_strip_toml_comments(text)
+    for line in stripped.split("\n") {
+        let trimmed = line.trim().clone()
+        if trimmed == "[${name}]" || trimmed.starts_with("[${name}.") {
+            return true
+        }
+    }
+    false
+}
+
+fn rdn_collect_quoted_strings(segment: str, mut out: Vec<str>) {
+    let quote: u8 = 0
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < segment.len() {
+        let c = segment.byte(i)
+        if quote != 0 {
+            if c == quote {
+                if i > start {
+                    out.push(segment[start..i].clone())
+                }
+                quote = 0
+            }
+        } else if c == 34 || c == 39 {
+            quote = c
+            start = i + 1
+        }
+        i += 1
+    }
+}
+
+fn rdn_workspace_members(text: str) -> Vec<str> {
+    let stripped = pnx_strip_toml_comments(text)
+    let out: Vec<str> = Vec.new()
+    let collecting = false
+    let in_workspace = false
+    for line in stripped.split("\n") {
+        let trimmed = line.trim().clone()
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            if trimmed == "[workspace]" || trimmed.starts_with("[workspace.") {
+                // Only the workspace.members key is collected; other tables end it.
+            }
+        }
+        if !collecting {
+            if trimmed.starts_with("members") && trimmed.contains("=") {
+                let eq = trimmed.find("=") ?? trimmed.len()
+                let segment = if eq < trimmed.len() { trimmed[eq + 1..].trim().clone() } else { "".clone() }
+                rdn_collect_quoted_strings(segment.clone(), mut out)
+                collecting = !segment.contains("]")
+            }
+        } else {
+            rdn_collect_quoted_strings(trimmed.clone(), mut out)
+            if trimmed.contains("]") {
+                collecting = false
+            }
+        }
+    }
+    let _ = in_workspace;
+    out
+}
+
+fn rdn_glob_match(pattern: str, value: str) -> bool {
+    let p_parts = pattern.split("/")
+    let v_parts = value.split("/")
+    if p_parts.len() != v_parts.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < p_parts.len() {
+        let p = p_parts[i].clone()
+        if p != "*" && p != v_parts[i].clone() {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn rdn_member_count(scan: RepositoryScanContext, text: str) -> Option<u64> {
+    let has_workspace = rdn_toml_has_section(text.clone(), "workspace".clone())
+    if !has_workspace {
+        return .Some(0)
+    }
+    let has_package = rdn_toml_has_section(text.clone(), "package".clone())
+    let mut_count: u64 = if has_package { 1 } else { 0 }
+    let members = rdn_workspace_members(text)
+    for member in members {
+        if member.len() == 0 || member.starts_with("/") || member.contains("$")
+            || member.contains("`")
+        {
+            return .None
+        }
+        if member.contains("*") {
+            let matched: u64 = 0
+            for path in scan.cached_paths() {
+                if !path.ends_with("/Cargo.toml") {
+                    continue
+                }
+                let dir = path[..path.len() - 11].clone()
+                if rdn_glob_match(member.clone(), dir.clone()) {
+                    matched += 1
+                }
+            }
+            if matched == 0 {
+                return .None
+            }
+            mut_count += matched
+        } else {
+            let dir = mbc_posix_normalize(member.replace("\\", "/"))
+            if dir == "." {
+                if !has_package {
+                    continue
+                }
+            } else if !scan.cached_has("${dir}/Cargo.toml".clone()) {
+                return .None
+            }
+            mut_count += 1
+        }
+    }
+    if mut_count == 0 {
+        return .None
+    }
+    .Some(mut_count)
+}
+
+fn rdn_workspace_info(scan: RepositoryScanContext) -> Option<RdnWorkspaceInfo> {
+    let root_text = scan.cached_text("Cargo.toml".clone()) ?? return .None
+    let has_workspace = rdn_toml_has_section(root_text.clone(), "workspace".clone())
+    let member_count = rdn_member_count(scan.clone(), root_text.clone())
+    if has_workspace && member_count.is_none() {
+        return .None
+    }
+    let uses_nextest = scan.cached_has_text(".config/nextest.toml".clone())
+        || scan.cached_has_text("nextest.toml".clone())
+        || ascii_lower(pnx_strip_toml_comments(root_text)).contains("nextest")
+    .Some(RdnWorkspaceInfo {
+        has_workspace,
+        member_count,
+        uses_nextest,
+    })
+}
+
+fn rdn_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-nextest-for-heavy-rust-tests",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-nextest-for-heavy-rust-tests.md",
+    )
+}
+
+pub fn collect_prefer_nextest_for_heavy_rust_tests_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    if !scan.cached_has_text("Cargo.toml".clone()) {
+        return findings
+    }
+    let info_opt = rdn_workspace_info(scan.clone())
+    let .Some(info) = info_opt else { return findings }
+    if info.uses_nextest {
+        return findings
+    }
+    for workflow in workflows {
+        for job in workflow.jobs {
+            for step in job.steps {
+                if pnx_step_uses_nextest(step) {
+                    return findings
+                }
+            }
+        }
+    }
+    let member_count = info.member_count ?? 0
+    let looks_heavy = (info.has_workspace && member_count != 1) || member_count >= 3
+    if !looks_heavy {
+        return findings
+    }
+    let meta = rdn_meta()
+    let message = "Repository has a heavy-looking Rust test setup without visible cargo-nextest adoption.".clone()
+    let why = "cargo-nextest can reduce Rust test wall-clock time on larger workspaces and multi-binary test suites by running tests with a CI-oriented execution model. It does not replace doctests, so doctest coverage may need a separate cargo test --doc step.".clone()
+    let suggestion = "Trial cargo-nextest for this Rust test path, for example by installing cargo-nextest and replacing the heavy cargo test command with cargo nextest run while keeping cargo test --doc if doctests matter.".clone()
+    let measurement = "Compare cargo test versus cargo nextest run wall-clock time on the same runner, target set, and feature set before changing the default CI path.".clone()
+    let ai = "Review the repository Cargo.toml and Rust test setup. If the workspace has ${member_count} member(s), trial cargo nextest run with equivalent feature/workspace flags, and keep a separate cargo test --doc step if doctests are required.".clone()
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        "Cargo.toml".clone(),
+        message,
+        why,
+        suggestion,
+        measurement,
+        ai,
+        43,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = 1
+    diagnostic.location.column = 1
+    findings.push(diagnostic)
+    findings
+}

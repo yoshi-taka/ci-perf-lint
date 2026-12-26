@@ -1,0 +1,185 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/oxlint-type-check.ts.
+
+fn oxl_is_tsc_tool(tool: str) -> bool {
+    if tool == "tsc" {
+        return true
+    }
+    if !tool.starts_with("tsc@") {
+        return false
+    }
+    let rest = tool[4..]
+    if rest.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < rest.len() {
+        if rest.byte(i) == 47 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn oxl_tsc_value_options() -> Vec<str> {
+    "--outDir --outFile --rootDir --baseUrl --module --target --lib --types --moduleResolution --jsx --tsBuildInfoFile"
+        .split(" ")
+}
+
+/// Only explicit --noEmit proves that replacing tsc will not remove build output.
+pub fn text_runs_tsc_type_check(text: str) -> bool {
+    for words in tool_invocations(text) {
+        let tool = if words.len() > 0 { words[0] } else { "" }
+        if !oxl_is_tsc_tool(tool) {
+            continue
+        }
+        let options = invocation_options(words, oxl_tsc_value_options())
+        let has_help = false
+        for option in options {
+            if in_strs(["--help", "-h", "--version", "-v"], option.name) {
+                has_help = true
+            }
+        }
+        if has_help {
+            continue
+        }
+        let has_last = false
+        let last_index: u64 = 0
+        let last_value: Option<str> = .None
+        for option in options {
+            if option.name == "--noEmit" {
+                has_last = true
+                last_index = option.index
+                last_value = match option.value {
+                    .Some(v) => .Some(v.clone()),
+                    .None => .None
+                }
+            }
+        }
+        if !has_last {
+            continue
+        }
+        let value = match last_value {
+            .Some(v) => v,
+            .None => {
+                let next = if last_index + 1 < words.len() {
+                    words[last_index + 1]
+                } else {
+                    ""
+                }
+                if next == "true" || next == "false" {
+                    next.clone()
+                } else {
+                    "true".clone()
+                }
+            }
+        }
+        if value == "true" {
+            return true
+        }
+    }
+    false
+}
+
+fn oxl_meets_minimum_oxlint(eslint: EslintSignals) -> bool {
+    let major = match eslint.oxlint_major {
+        .Some(v) => v,
+        .None => return false
+    }
+    let minor = match eslint.oxlint_minor {
+        .Some(v) => v,
+        .None => return false
+    }
+    if major > 1 {
+        return true
+    }
+    major == 1 && minor >= 51
+}
+
+fn oxl_meets_typescript7(typescript: TypeScriptSignals) -> bool {
+    match typescript.major {
+        .Some(major) => major >= 7,
+        .None => false
+    }
+}
+
+fn oxl_render_suggestion(
+    oxlint_current: bool,
+    backend_present: bool,
+    typescript7: bool,
+    minimum_oxlint: Option<str>,
+    is_package: bool,
+) -> str {
+    let needs: Vec<str> = Vec.new()
+    if !oxlint_current {
+        let min = match minimum_oxlint {
+            .Some(m) => m,
+            .None => "1.51.0".clone()
+        }
+        let verb = if is_package { "verify/upgrade" } else { "upgrade" }
+        needs.push("$verb oxlint to a current release (>=$min; latest recommended)")
+    }
+    if !backend_present {
+        let verb = if is_package {
+            "verify/install a current backend:"
+        } else {
+            "add"
+        }
+        needs.push("$verb `oxlint-tsgolint@7` or `tsrs` as a dev dependency")
+    }
+    if !typescript7 {
+        let verb = if is_package { "verify/move" } else { "move" }
+        needs.push("$verb to TypeScript 7.0+ and migrate tsconfig options removed in TS7 (for example `baseUrl`)")
+    }
+    let evidence = if needs.len() == 0 {
+        let subject = if is_package { "This package" } else { "The repository" }
+        "$subject's oxlint and TypeScript already meet the type-check prerequisites."
+    } else {
+        let joined = join_strs(needs, ", and ")
+        "Prerequisites: $joined."
+    }
+    let instruction = if is_package {
+        "After verifying this package's prerequisites, identical projects/options and compiler diagnostics, fold type checking into the lint pass with `oxlint --type-aware --type-check`; only then remove the separate tsc type-check invocation.".clone()
+    } else {
+        "Fold type checking into the lint pass with `oxlint --type-aware --type-check` and drop the separate tsc type-check invocation.".clone()
+    }
+    "$instruction $evidence"
+}
+
+pub fn oxlint_type_check_why() -> str {
+    "Oxlint's type-aware mode runs a TypeScript type checker inside the same program as linting, so it can replace a separate `tsc --noEmit` step and avoid the duplicate setup and analysis. The backend is `tsgolint` v7 (the TypeScript 7 native compiler, typescript-go) or the newer `tsrs` Rust port, which oxlint 1.92+ prefers when installed; both cover 59 of 61 typescript-eslint type-aware rules, and tsgolint benchmarks 12-18x faster than ESLint plus typescript-eslint on large TypeScript codebases. TypeScript 7.0+ is required, and some legacy tsconfig options (for example `baseUrl`) are unsupported.".clone()
+}
+
+pub fn oxlint_type_check_measurement_hint() -> str {
+    "Compare CI type-check wall-clock time and reported type errors before and after folding tsc --noEmit into oxlint --type-aware --type-check.".clone()
+}
+
+pub fn oxlint_type_check_suggestion(
+    eslint: EslintSignals,
+    typescript: TypeScriptSignals,
+) -> str {
+    oxl_render_suggestion(
+        oxl_meets_minimum_oxlint(eslint),
+        eslint.has_oxlint_type_aware_backend,
+        oxl_meets_typescript7(typescript),
+        .None,
+        false,
+    )
+}
+
+pub fn oxlint_type_check_suggestion_for_package(
+    oxlint_current: bool,
+    backend_present: bool,
+    typescript7: bool,
+    minimum_oxlint: Option<str>,
+) -> str {
+    oxl_render_suggestion(
+        oxlint_current,
+        backend_present,
+        typescript7,
+        minimum_oxlint,
+        true,
+    )
+}

@@ -1,0 +1,50 @@
+namespace actions_performance_lint
+
+test "depot-xcode detects xcodebuild commands and disabling env" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: depot-macos-26\n    steps:\n      - run: xcodebuild -scheme App build\n      - run: xcrun xcodebuild COMPILATION_CACHE_ENABLE_CACHING=NO build\n",
+    )?
+    let job = w.jobs[0]
+    assert depot_xcode_job_runs_depot_macos_xcode(w, job)
+    assert depot_xcode_xcodebuild_step_indices(job).len() == 2
+    assert !depot_xcode_xcodebuild_disables_caching(job.steps[0])
+    assert depot_xcode_xcodebuild_disables_caching(job.steps[1])
+}
+
+test "depot-xcode detects opt-out and xcconfig overrides" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: depot-macos-26\n    env:\n      XCODE_XCCONFIG_FILE: Custom.xcconfig\n    steps:\n      - run: xcodebuild build\n",
+    )?
+    let job = w.jobs[0]
+    assert !depot_xcode_job_opts_out(w, job)
+    assert depot_xcode_xcconfig_override_node(w, job, 0) is .Some(_)
+
+    let opted = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: depot-macos-26\n    env:\n      DEPOT_XCODE_CACHE_ENABLED: 0\n      XCODE_XCCONFIG_FILE: Custom.xcconfig\n    steps:\n      - run: xcodebuild build\n",
+    )?
+    assert depot_xcode_job_opts_out(opted, opted.jobs[0])
+    assert depot_xcode_xcconfig_override_node(opted, opted.jobs[0], 0) is .Some(_)
+    assert check_depot_xcode_xcconfig_override(opted).len() == 0
+}
+
+test "depot-xcode ignores exported override after xcodebuild" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: depot-macos-26\n    steps:\n      - run: |\n          xcodebuild build\n          export XCODE_XCCONFIG_FILE=Custom.xcconfig\n",
+    )?
+    assert depot_xcode_xcconfig_override_node(w, w.jobs[0], 0) is .None
+
+    let before = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: depot-macos-26\n    steps:\n      - run: |\n          export XCODE_XCCONFIG_FILE=Custom.xcconfig\n          xcodebuild build\n",
+    )?
+    assert depot_xcode_xcconfig_override_node(before, before.jobs[0], 0) is .Some(_)
+}

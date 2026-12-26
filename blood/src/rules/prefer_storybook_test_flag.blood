@@ -1,0 +1,101 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-storybook-test-flag.ts.
+
+pub fn prefer_storybook_test_flag_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-storybook-test-flag",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-storybook-test-flag.md",
+    )
+}
+
+fn psf_yaml_env_string(value: YamlValue) -> str {
+    match value {
+        .Str(s) => s.clone(),
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Int(i) => "$i",
+        .Float(f) => "$f",
+        _ => "".clone()
+    }
+}
+
+fn psf_step_env_strings(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let env = workflow_step_env(workflow, job, step)
+    env.for_each { key, value =>
+        let _ = out.insert(key.clone(), psf_yaml_env_string(value))
+    }
+    out
+}
+
+fn psf_job_builds_storybook_for_tests(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let untuned_build = false
+    let test_consumer = false
+    for step in job.steps {
+        let env = psf_step_env_strings(workflow, job, step)
+        let run = step.run ?? ""
+        let commands = collect_storybook_commands(run, env)
+        if commands.builds.contains(false) {
+            untuned_build = true
+        }
+        let uses = step.uses ?? ""
+        let uses_consumer = uses.starts_with("chromaui/action@")
+            || uses.starts_with("chromatic-com/storybook@")
+        if commands.test_consumer || uses_consumer {
+            test_consumer = true
+        }
+    }
+    untuned_build && test_consumer
+}
+
+pub fn check_prefer_storybook_test_flag(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let version_spec = match context.frameworks.storybook_version_spec {
+        .Some(spec) => spec,
+        .None => return Vec.new()
+    }
+    if version_spec.is_empty() {
+        return Vec.new()
+    }
+    let .Some(major) = context.frameworks.storybook_major else { return Vec.new() }
+    let .Some(minor) = context.frameworks.storybook_minor else { return Vec.new() }
+
+    let test_flag_available = major > 7 || (major == 7 && minor >= 6)
+    if !test_flag_available {
+        return Vec.new()
+    }
+
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || !psf_job_builds_storybook_for_tests(workflow, job) {
+            continue
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" builds Storybook for tests without the --test flag.",
+            "Storybook 7.6+ supports a test build mode (`--test`, or `SB_TESTBUILD=true`) that skips docs, docgen, and sourcemaps. Storybook measured test builds 2-4x faster with it and the output is smaller. It is safe for builds consumed by the Storybook Test Runner or Chromatic that do not need docs.",
+            "Add --test to the Storybook build command (or set SB_TESTBUILD=true) when the build is only used for tests, not for publishing.",
+            "Compare build-storybook wall-clock time and output size with and without --test.",
+            "Review ${workflow.relative_path} job \"${job.id}\". If this Storybook build only feeds the Storybook Test Runner or Chromatic and does not need docs, add --test to the build command (or set SB_TESTBUILD=true). Do not add --test to a build that is published with docs.",
+            55,
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_storybook_test_flag_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

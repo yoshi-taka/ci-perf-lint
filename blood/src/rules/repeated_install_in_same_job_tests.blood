@@ -1,0 +1,44 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of repeated-install-in-same-job in the TS suite.
+
+fn ris_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n    steps:\n$steps")?
+}
+
+test "repeated-install flags duplicate installs in one job" {
+    let w = ris_wf("      - run: npm install\n      - run: npm install\n")?
+    let findings = check_repeated_install_in_same_job(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "repeated-install-in-same-job"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 74
+    assert findings[0].message.contains("npm install 2 times")
+    assert findings[0].message.contains("#1, #2")
+}
+
+test "repeated-install distinguishes scope, target, directory and job" {
+    let frozen = ris_wf("      - run: npm install\n      - run: npm ci\n")?
+    assert check_repeated_install_in_same_job(frozen).len() == 0
+
+    let filters = ris_wf("      - run: pnpm install --filter a\n      - run: pnpm install --filter b\n")?
+    assert check_repeated_install_in_same_job(filters).len() == 0
+
+    let directories = ris_wf(
+        "      - run: npm install\n        working-directory: a\n      - run: npm install\n        working-directory: b\n",
+    )?
+    assert check_repeated_install_in_same_job(directories).len() == 0
+
+    let jobs = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: npm install\n  b:\n    steps:\n      - run: npm install\n",
+    )?
+    assert check_repeated_install_in_same_job(jobs).len() == 0
+}
+
+test "repeated-install needs at least two installs" {
+    let w = ris_wf("      - run: npm install\n")?
+    assert check_repeated_install_in_same_job(w).len() == 0
+}

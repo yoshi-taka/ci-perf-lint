@@ -1,0 +1,733 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-release-downstream-success-guard.ts.
+// Repository precedent enrichment is deferred with the repository signals
+// port. Regular expressions are hand-written matchers.
+
+pub fn missing_release_downstream_success_guard_meta() -> RuleMeta {
+    RuleMeta.new(
+        "missing-release-downstream-success-guard",
+        .Warning,
+        .Medium,
+        "docs/rules/missing-release-downstream-success-guard.md",
+    )
+}
+
+fn mrdsg_is_word(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn mrdsg_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn mrdsg_is_quote(b: u8) -> bool {
+    b == 39 || b == 34
+}
+
+fn mrdsg_starts_at(text: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > text.len() {
+        return false
+    }
+    let k: u64 = 0
+    while k < needle.len() {
+        if text.byte(at + k) != needle.byte(k) {
+            return false
+        }
+        k += 1
+    }
+    true
+}
+
+fn mrdsg_find_from(text: str, needle: str, from: u64) -> Option<u64> {
+    if needle.is_empty() || from >= text.len() {
+        return .None
+    }
+    let i = from
+    while i + needle.len() <= text.len() {
+        if mrdsg_starts_at(text, i, needle) {
+            return .Some(i)
+        }
+        i = utf8_char_end(text, i)
+    }
+    .None
+}
+
+fn mrdsg_skip_spaces(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() && mrdsg_is_space(text.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+fn mrdsg_needs_result_equals(text: str, expected: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let .Some(idx) = mrdsg_find_from(text, "needs.", from) else { return false }
+        let id_start = idx + 6
+        let j = id_start
+        while j < text.len() && text.byte(j) != 46 {
+            j += 1
+        }
+        if j > id_start && mrdsg_starts_at(text, j, ".result") {
+            let k = mrdsg_skip_spaces(text, j + 7)
+            if mrdsg_starts_at(text, k, "==") {
+                k = mrdsg_skip_spaces(text, k + 2)
+                if k < text.len() && mrdsg_is_quote(text.byte(k)) {
+                    k += 1
+                    if mrdsg_starts_at(text, k, expected) {
+                        let after = k + expected.len()
+                        if after < text.len() && mrdsg_is_quote(text.byte(after)) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_has_needs_success_guard(if_text: str) -> bool {
+    mrdsg_needs_result_equals(if_text, "success")
+}
+
+fn mrdsg_has_pair(text: str, first: str, sep: str, second: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let .Some(idx) = mrdsg_find_from(text, first, from) else { return false }
+        let k = mrdsg_skip_spaces(text, idx + first.len())
+        if mrdsg_starts_at(text, k, sep) {
+            let k2 = mrdsg_skip_spaces(text, k + sep.len())
+            if mrdsg_starts_at(text, k2, second) {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_has_failure_cancelled_guard(if_text: str) -> bool {
+    mrdsg_has_pair(if_text, "!failure()", "&&", "!cancelled()")
+        || mrdsg_has_pair(if_text, "!cancelled()", "&&", "!failure()")
+}
+
+fn mrdsg_has_negative_call(text: str, name: str) -> bool {
+    let needle = "!$name"
+    let from: u64 = 0
+    while from < text.len() {
+        let .Some(idx) = mrdsg_find_from(text, needle, from) else { return false }
+        let k = mrdsg_skip_spaces(text, idx + needle.len())
+        if k < text.len() && text.byte(k) == 40 {
+            let k2 = mrdsg_skip_spaces(text, k + 1)
+            if k2 < text.len() && text.byte(k2) == 41 {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_has_negative_override(if_text: str) -> bool {
+    mrdsg_has_negative_call(if_text, "cancelled") || mrdsg_has_negative_call(if_text, "failure")
+}
+
+fn mrdsg_has_negative_status_override_with_success_guard(if_text: str) -> bool {
+    mrdsg_has_negative_override(if_text) && mrdsg_has_needs_success_guard(if_text)
+}
+
+fn mrdsg_has_call_with_boundary(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let .Some(idx) = mrdsg_find_from(text, name, from) else { return false }
+        let before_ok = idx == 0 || !mrdsg_is_word(text.byte(idx - 1))
+        if before_ok {
+            let k = mrdsg_skip_spaces(text, idx + name.len())
+            if k < text.len() && text.byte(k) == 40 {
+                let k2 = mrdsg_skip_spaces(text, k + 1)
+                if k2 < text.len() && text.byte(k2) == 41 {
+                    return true
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_has_status_function(if_text: str) -> bool {
+    mrdsg_has_call_with_boundary(if_text, "always")
+        || mrdsg_has_call_with_boundary(if_text, "failure")
+        || mrdsg_has_call_with_boundary(if_text, "cancelled")
+        || mrdsg_has_call_with_boundary(if_text, "success")
+}
+
+fn mrdsg_strip_expression_wrapper(if_text: str) -> str {
+    let t = if_text.trim().clone()
+    let start: u64 = 0
+    if t.starts_with("$${{") {
+        start = 3
+        while start < t.len() && mrdsg_is_space(t.byte(start)) {
+            start += 1
+        }
+    }
+    let end = t.len()
+    if end >= start + 2 && t.byte(end - 2) == 125 && t.byte(end - 1) == 125 {
+        end -= 2
+        while end > start && mrdsg_is_space(t.byte(end - 1)) {
+            end -= 1
+        }
+    }
+    if start <= end {
+        t[start..end].clone()
+    } else {
+        "".clone()
+    }
+}
+
+fn mrdsg_is_exact_success_condition(expr: str) -> bool {
+    if !expr.starts_with("success") {
+        return false
+    }
+    let k = mrdsg_skip_spaces(expr, 7)
+    if k < expr.len() && expr.byte(k) == 40 {
+        let k2 = mrdsg_skip_spaces(expr, k + 1)
+        return k2 < expr.len() && expr.byte(k2) == 41 && k2 + 1 == expr.len()
+    }
+    false
+}
+
+fn mrdsg_is_default_success_condition(if_text: str) -> bool {
+    let expr = mrdsg_strip_expression_wrapper(if_text)
+    !mrdsg_has_status_function(expr) || mrdsg_is_exact_success_condition(expr)
+}
+
+fn mrdsg_has_positive_status_function(if_text: str, name: str) -> bool {
+    let needle = "$name()"
+    let from: u64 = 0
+    while from < if_text.len() {
+        let .Some(idx) = mrdsg_find_from(if_text, needle, from) else { return false }
+        let before_ok = idx == 0
+            || (if_text.byte(idx - 1) != 33 && !mrdsg_is_word(if_text.byte(idx - 1)))
+        if before_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_is_needs_not_success_part(part: str) -> bool {
+    let t = part.trim().clone()
+    if !t.starts_with("needs.") {
+        return false
+    }
+    let k: u64 = 6
+    let id_start = k
+    while k < t.len() {
+        let b = t.byte(k)
+        let is_id = mrdsg_is_word(b) || b == 45
+        if !is_id {
+            break
+        }
+        k += 1
+    }
+    if k == id_start || !mrdsg_starts_at(t, k, ".result") {
+        return false
+    }
+    k = mrdsg_skip_spaces(t, k + 7)
+    if !mrdsg_starts_at(t, k, "!=") {
+        return false
+    }
+    k = mrdsg_skip_spaces(t, k + 2)
+    if k >= t.len() || !mrdsg_is_quote(t.byte(k)) {
+        return false
+    }
+    k += 1
+    if !mrdsg_starts_at(t, k, "success") {
+        return false
+    }
+    k += 7
+    if k >= t.len() || !mrdsg_is_quote(t.byte(k)) {
+        return false
+    }
+    k = mrdsg_skip_spaces(t, k + 1)
+    k == t.len()
+}
+
+fn mrdsg_has_word_success_call(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let .Some(idx) = mrdsg_find_from(text, "success()", from) else { return false }
+        let before_ok = idx == 0 || !mrdsg_is_word(text.byte(idx - 1))
+        if before_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_is_failure_or_cancellation_only_path(if_text: str) -> bool {
+    let expr = mrdsg_strip_expression_wrapper(if_text)
+    if !expr.contains("||") {
+        for part in expr.split("&&") {
+            if mrdsg_is_needs_not_success_part(part) {
+                return true
+            }
+        }
+    }
+    let has_failure_path = mrdsg_has_positive_status_function(if_text, "failure")
+    let has_cancelled_path = mrdsg_has_positive_status_function(if_text, "cancelled")
+    if !(has_failure_path || has_cancelled_path) {
+        return false
+    }
+    if if_text.contains("!failure()") || if_text.contains("!cancelled()") {
+        return false
+    }
+    if mrdsg_has_word_success_call(if_text) {
+        return false
+    }
+    !mrdsg_has_needs_success_guard(if_text)
+}
+
+fn mrdsg_has_needs_result_reference(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let .Some(idx) = mrdsg_find_from(text, "needs.", from) else { return false }
+        let k = idx + 6
+        if k < text.len() && text.byte(k) == 42 {
+            k += 1
+        } else {
+            let start = k
+            while k < text.len() {
+                let b = text.byte(k)
+                if mrdsg_is_word(b) || b == 45 {
+                    k += 1
+                } else {
+                    break
+                }
+            }
+            if k == start {
+                from = idx + 1
+                continue
+            }
+        }
+        if mrdsg_starts_at(text, k, ".result") {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_has_quoted_status_word(text: str) -> bool {
+    for word in "failure cancelled".split(" ") {
+        let from: u64 = 0
+        while from < text.len() {
+            let .Some(idx) = mrdsg_find_from(text, word, from) else { break }
+            let before_ok = idx > 0 && mrdsg_is_quote(text.byte(idx - 1))
+            let after = idx + word.len()
+            let after_ok = after < text.len() && mrdsg_is_quote(text.byte(after))
+            if before_ok && after_ok {
+                return true
+            }
+            from = idx + 1
+        }
+    }
+    false
+}
+
+fn mrdsg_is_status_aggregation_job(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if job.steps.len() == 0 {
+        return false
+    }
+    let checks_failure = false
+    for step in job.steps {
+        let has_uses = match step.uses {
+            .Some(u) => !u.is_empty(),
+            .None => false
+        }
+        if has_uses {
+            return false
+        }
+        let .Some(run) = step.run else { return false }
+        if run.is_empty() {
+            return false
+        }
+        let .Some(words) = static_shell_words(run) else { return false }
+        if words.len() != 2 || words[0] != "exit" {
+            return false
+        }
+        if words[1] != "0" && words[1] != "1" {
+            return false
+        }
+        if words[1] == "1" {
+            let if_text = step.if_cond ?? ""
+            if !mrdsg_has_needs_result_reference(if_text)
+                || !mrdsg_has_quoted_status_word(if_text)
+            {
+                return false
+            }
+            checks_failure = true
+        }
+    }
+    checks_failure
+}
+
+fn mrdsg_json_text(value: YamlValue) -> str {
+    let out = ""
+    match value {
+        .Null => out.push("null"),
+        .Bool(b) => out.push(if b { "true" } else { "false" }),
+        .Int(i) => out.push("$i"),
+        .Float(f) => out.push("$f"),
+        .Str(s) => {
+            out.push("\"")
+            out.push(s)
+            out.push("\"")
+        }
+        .Seq(items) => {
+            out.push("[")
+            let first = true
+            for item in items {
+                if !first {
+                    out.push(",")
+                }
+                out.push(mrdsg_json_text(YamlValue.dupe(item)))
+                first = false
+            }
+            out.push("]")
+        }
+        .Map(pairs) => {
+            out.push("{")
+            let first = true
+            for p in pairs {
+                if !first {
+                    out.push(",")
+                }
+                out.push("\"")
+                out.push(p.key.clone())
+                out.push("\":")
+                out.push(mrdsg_json_text(YamlValue.dupe(p.value)))
+                first = false
+            }
+            out.push("}")
+        }
+    }
+    out
+}
+
+fn mrdsg_step_env_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
+    match workflow.doc.value(step.node).get("env") {
+        .Some(.Map(_)) => {
+            let env_value: YamlValue = workflow.doc.value(step.node).get("env") ?? .Null
+            mrdsg_json_text(env_value)
+        }
+        .Some(.Seq(_)) => {
+            let env_value: YamlValue = workflow.doc.value(step.node).get("env") ?? .Null
+            mrdsg_json_text(env_value)
+        }
+        _ => "".clone()
+    }
+}
+
+fn mrdsg_remove_tokens(text: str, token: str) -> str {
+    if token.is_empty() {
+        return text.clone()
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if mrdsg_starts_at(text, i, token) {
+            i += token.len()
+            continue
+        }
+        let end = utf8_char_end(text, i)
+        out.push(text[i..end].clone())
+        i = end
+    }
+    out
+}
+
+fn mrdsg_has_ws_call(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let .Some(idx) = mrdsg_find_from(text, name, from) else { return false }
+        let k = mrdsg_skip_spaces(text, idx + name.len())
+        if k < text.len() && text.byte(k) == 40 {
+            let k2 = mrdsg_skip_spaces(text, k + 1)
+            if k2 < text.len() && text.byte(k2) == 41 {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_has_bang_ws_call(text: str, name: str) -> bool {
+    let needle = "!$name"
+    let from: u64 = 0
+    while from < text.len() {
+        let .Some(idx) = mrdsg_find_from(text, needle, from) else { return false }
+        let k = mrdsg_skip_spaces(text, idx + needle.len())
+        if k < text.len() && text.byte(k) == 40 {
+            let k2 = mrdsg_skip_spaces(text, k + 1)
+            if k2 < text.len() && text.byte(k2) == 41 {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_has_to_json_needs(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let .Some(idx) = mrdsg_find_from(text, "toJSON(", from) else { return false }
+        let k = mrdsg_skip_spaces(text, idx + 7)
+        if mrdsg_starts_at(text, k, "needs") {
+            let k2 = mrdsg_skip_spaces(text, k + 5)
+            if k2 < text.len() && text.byte(k2) == 41 {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_get_job_if_text(workflow: WorkflowDocument, job: WorkflowJob) -> str {
+    match job.raw(workflow).get("if") {
+        .Some(.Str(s)) => s.clone(),
+        _ => "".clone()
+    }
+}
+
+fn mrdsg_is_scripted_needs_verdict_job(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let if_raw = mrdsg_remove_tokens(mrdsg_get_job_if_text(workflow, job), "$${{")
+    let if_text = mrdsg_remove_tokens(if_raw, "}}")
+    if !mrdsg_has_ws_call(if_text, "always") && !mrdsg_has_bang_ws_call(if_text, "cancelled") {
+        return false
+    }
+    for step in job.steps {
+        let run = step.run ?? ""
+        let env_text = mrdsg_step_env_text(workflow, step)
+        let text = "$run $env_text"
+        let references_needs = mrdsg_has_to_json_needs(text)
+            || mrdsg_has_needs_result_reference(text)
+        if references_needs && mrdsg_has_quoted_status_word(text) {
+            return true
+        }
+    }
+    false
+}
+
+fn mrdsg_has_event_name_comparison(lower: str) -> bool {
+    let needle = "github.event_name"
+    let from: u64 = 0
+    while from < lower.len() {
+        let .Some(idx) = mrdsg_find_from(lower, needle, from) else { return false }
+        let k = mrdsg_skip_spaces(lower, idx + needle.len())
+        let op_ok = mrdsg_starts_at(lower, k, "==") || mrdsg_starts_at(lower, k, "!=")
+        if op_ok {
+            let k2 = mrdsg_skip_spaces(lower, k + 2)
+            if k2 < lower.len() && mrdsg_is_quote(lower.byte(k2)) {
+                let value_start = k2 + 1
+                let j = value_start
+                while j < lower.len() && !mrdsg_is_quote(lower.byte(j)) {
+                    j = utf8_char_end(lower, j)
+                }
+                if j > value_start && j < lower.len() {
+                    return true
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_has_outputs_reference(lower: str) -> bool {
+    let from: u64 = 0
+    while from < lower.len() {
+        let .Some(idx) = mrdsg_find_from(lower, "needs.", from) else { return false }
+        let j = idx + 6
+        while j < lower.len() && lower.byte(j) != 46 {
+            j += 1
+        }
+        if j > idx + 6 && mrdsg_starts_at(lower, j, ".outputs.") {
+            let k = j + 9
+            if k < lower.len() {
+                let b = lower.byte(k)
+                let valid = (b >= 97 && b <= 122)
+                    || (b >= 48 && b <= 57)
+                    || b == 95
+                    || b == 45
+                if valid {
+                    return true
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_has_optional_skip_bypass(if_text: str) -> bool {
+    let lower = ascii_lower(if_text)
+    mrdsg_has_event_name_comparison(lower)
+        || mrdsg_has_outputs_reference(lower)
+        || mrdsg_needs_result_equals(lower, "skipped")
+}
+
+fn mrdsg_contains_word(lower: str, token: str) -> bool {
+    let from: u64 = 0
+    while from < lower.len() {
+        let .Some(idx) = mrdsg_find_from(lower, token, from) else { return false }
+        let before_ok = idx == 0 || !mrdsg_is_word(lower.byte(idx - 1))
+        let after = idx + token.len()
+        let after_ok = after >= lower.len() || !mrdsg_is_word(lower.byte(after))
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mrdsg_is_reporting_or_upload_job(job: WorkflowJob) -> bool {
+    let lowered_id = ascii_lower(job.id)
+    for token in "report upload notify cleanup aggregat collect analytic analytics metric metrics alert alerts loggin logging"
+        .split(" ")
+    {
+        if mrdsg_contains_word(lowered_id, token) {
+            return true
+        }
+    }
+    for step in job.steps {
+        let uses = ascii_lower(step.uses ?? "")
+        for prefix in "datadog/ codecov/ coveralls/ aws-actions/configure-aws-credentials google-github-actions/auth google-github-actions/upload-cloud-storage"
+            .split(" ")
+        {
+            if uses.starts_with(prefix) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn mrdsg_workflow_looks_release_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    get_job_facts(workflow, job).looks_release_like
+        || get_workflow_facts_gha_pub(workflow).looks_release_like
+}
+
+fn mrdsg_job_has_needs(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.raw(workflow).get("needs") {
+        .Some(.Str(s)) => !s.trim().is_empty(),
+        .Some(.Seq(items)) => {
+            for entry in items {
+                if entry is .Str(s) {
+                    if !s.trim().is_empty() {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+pub fn check_missing_release_downstream_success_guard(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if !mrdsg_workflow_looks_release_like(workflow, job)
+            || !mrdsg_job_has_needs(workflow, job)
+        {
+            continue
+        }
+
+        let if_text = mrdsg_get_job_if_text(workflow, job)
+        if if_text.is_empty() || mrdsg_is_default_success_condition(if_text) {
+            continue
+        }
+
+        if mrdsg_is_failure_or_cancellation_only_path(if_text) {
+            continue
+        }
+
+        if mrdsg_is_reporting_or_upload_job(job)
+            || mrdsg_is_status_aggregation_job(workflow, job)
+            || mrdsg_is_scripted_needs_verdict_job(workflow, job)
+        {
+            continue
+        }
+
+        let has_failure_and_cancellation_guard = mrdsg_has_failure_cancelled_guard(if_text)
+        if mrdsg_has_optional_skip_bypass(if_text)
+            && (has_failure_and_cancellation_guard || mrdsg_has_needs_success_guard(if_text))
+        {
+            continue
+        }
+        if mrdsg_has_needs_success_guard(if_text)
+            && (has_failure_and_cancellation_guard
+                || mrdsg_has_negative_status_override_with_success_guard(if_text))
+        {
+            continue
+        }
+
+        let message = "Release-like downstream job \"${job.id}\" depends on upstream jobs without an explicit success guard."
+        let why = if has_failure_and_cancellation_guard {
+            "This job already avoids running after upstream failure or cancellation, so the remaining issue is mostly release readability: which upstream jobs must succeed versus which may intentionally be skipped is not explicit in `needs.*.result` terms."
+        } else {
+            "This job already overrides default dependency behavior with a status-based `if:` condition, so release intent is easier to reason about when it also explicitly gates on upstream success and avoids partial follow-up work after failure or cancellation."
+        }
+        let suggestion = if has_failure_and_cancellation_guard {
+            "If this downstream release job has optional skipped upstream paths, leave the broad failure/cancellation guard alone unless you can safely document the intended `needs.*.result` success or skipped cases."
+        } else {
+            "If this downstream release job really needs a status-based `if:`, confirm which upstream jobs must succeed, preserve any intentional skip-allowing branches, and only then add explicit success checks together with `!failure() && !cancelled()`."
+        }
+        let score: u64 = if has_failure_and_cancellation_guard { 9 } else { 73 }
+        let severity: Option<Severity> = if has_failure_and_cancellation_guard {
+            .Some(.Suggestion)
+        } else {
+            .None
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            suggestion,
+            "Simulate an upstream failure or cancellation and confirm the downstream release job is skipped instead of partially running.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and confirm which upstream jobs truly must succeed versus which may be intentionally skipped before tightening its release downstream guard.",
+            score,
+        )
+        details.severity = severity
+
+        let node: Option<yaml.NodeId> = match job.if_node {
+            .Some(n) => .Some(n),
+            .None => match job.id_node {
+                .Some(id) => .Some(id),
+                .None => .Some(job.node)
+            }
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            missing_release_downstream_success_guard_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

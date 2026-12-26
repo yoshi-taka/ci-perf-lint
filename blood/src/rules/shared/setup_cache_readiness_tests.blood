@@ -1,0 +1,29 @@
+namespace actions_performance_lint
+
+test "setup-cache-readiness checks go cache defaults and explicit inputs" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-go@v5\n        with:\n          go-version: '1.22'\n      - uses: actions/cache@v4\n        with:\n          path: ~/go/pkg/mod\n          key: go\n",
+    )?
+    let d = w.doc
+    let job = w.jobs[0]
+    assert setup_cache_has_checkout_inputs(d, job, 1)
+    assert manual_cache_can_overlap(d, job, 1, 2)
+}
+
+test "setup-cache-readiness abstains on setup before checkout and disabled cache" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-go@v5\n      - uses: actions/checkout@v4\n      - uses: actions/cache@v4\n        with:\n          path: ~/go/pkg/mod\n          key: go\n",
+    )?
+    assert !setup_cache_has_checkout_inputs(w.doc, w.jobs[0], 0)
+
+    let disabled = parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-go@v5\n        with:\n          cache: false\n      - uses: actions/cache@v4\n        with:\n          path: ~/go/pkg/mod\n          key: go\n",
+    )?
+    assert !setup_cache_has_checkout_inputs(disabled.doc, disabled.jobs[0], 1)
+}

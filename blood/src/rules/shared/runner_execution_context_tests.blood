@@ -1,0 +1,42 @@
+namespace actions_performance_lint
+
+test "known runner shells" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: x\n      - run: y\n        shell: pwsh\n      - run: z\n        shell: bash\n",
+    )?
+    assert step_has_known_runner_shell(w, w.jobs[0], w.jobs[0].steps[0])
+    assert !step_has_known_runner_shell(w, w.jobs[0], w.jobs[0].steps[1])
+    assert step_has_known_runner_shell(w, w.jobs[0], w.jobs[0].steps[2])
+}
+
+test "unresolved runner execution" {
+    let unknown_action = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: foo/bar@v1\n",
+    )?
+    assert job_has_unresolved_runner_execution(unknown_action, unknown_action.jobs[0])
+
+    let setup_only = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo hi\n",
+    )?
+    assert !job_has_unresolved_runner_execution(setup_only, setup_only.jobs[0])
+
+    let docker_push = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: docker push x\n",
+    )?
+    assert job_has_unresolved_runner_execution(docker_push, docker_push.jobs[0])
+
+    let docker_build = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: docker build .\n",
+    )?
+    assert !job_has_unresolved_runner_execution(docker_build, docker_build.jobs[0])
+}

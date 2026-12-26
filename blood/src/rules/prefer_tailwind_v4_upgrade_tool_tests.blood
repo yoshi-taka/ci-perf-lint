@@ -1,0 +1,153 @@
+namespace actions_performance_lint
+
+// Tests for prefer-tailwind-v4-upgrade-tool.
+
+fn tw_test_ctx(
+    version: Option<str>,
+    major: Option<u64>,
+    plugins: bool,
+    legacy: bool,
+    vite: bool,
+) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.tailwind.version_spec = match version {
+        .Some(v) => .Some(v.clone()),
+        .None => .None
+    }
+    ctx.tailwind.major = major
+    ctx.tailwind.uses_config_plugins = plugins
+    ctx.tailwind.has_legacy_browser_targets = legacy
+    ctx.frameworks.uses_vite = vite
+    ctx
+}
+
+test "tailwind v4 upgrade tool is suggested for v3 builds on Node 20+" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - uses: actions/setup-node@v6\n        with:\n          node-version: 20\n      - run: npm ci\n      - run: npm run build\n",
+    )?
+    let findings = check_prefer_tailwind_v4_upgrade_tool(
+        w,
+        tw_test_ctx(.Some("^3.4.17"), .Some(3), false, false, true),
+    )
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-tailwind-v4-upgrade-tool"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 56
+    assert findings[0].scope.is_none()
+    assert findings[0].message.contains("Tailwind CSS ^3.4.17")
+    assert findings[0].message.contains("Node 20")
+    assert findings[0].why.contains("@tailwindcss/vite")
+    assert findings[0].suggestion.contains("npx @tailwindcss/upgrade")
+}
+
+test "tailwind v4 upgrade tool scores lower without Vite" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: \"20\"\n      - run: npm run build\n",
+    )?
+    let findings = check_prefer_tailwind_v4_upgrade_tool(
+        w,
+        tw_test_ctx(.Some("^3.4.0"), .Some(3), false, false, false),
+    )
+    assert findings.len() == 1
+    assert findings[0].score == 50
+    assert !findings[0].why.contains("@tailwindcss/vite")
+}
+
+test "tailwind v4 upgrade tool requires Node 20 or newer" {
+    let node18 = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v6\n        with:\n          node-version: 18\n      - run: npm run build\n",
+    )?
+    assert check_prefer_tailwind_v4_upgrade_tool(
+        node18,
+        tw_test_ctx(.Some("^3.4.17"), .Some(3), false, false, true),
+    ).len() == 0
+
+    let non_numeric = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v6\n        with:\n          node-version: lts/*\n      - run: npm run build\n",
+    )?
+    assert check_prefer_tailwind_v4_upgrade_tool(
+        non_numeric,
+        tw_test_ctx(.Some("^3.4.17"), .Some(3), false, false, true),
+    ).len() == 0
+
+    let prefixed = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v6\n        with:\n          node-version: v22.x\n      - run: npm run build\n",
+    )?
+    let findings = check_prefer_tailwind_v4_upgrade_tool(
+        prefixed,
+        tw_test_ctx(.Some("^3.4.17"), .Some(3), false, false, true),
+    )
+    assert findings.len() == 1
+    assert findings[0].message.contains("Node v22.x")
+}
+
+test "tailwind v4 upgrade tool skips ineligible repository signals" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v6\n        with:\n          node-version: 22\n      - run: npm run build\n",
+    )?
+    assert check_prefer_tailwind_v4_upgrade_tool(
+        w,
+        tw_test_ctx(.None, .Some(3), false, false, true),
+    ).len() == 0
+    assert check_prefer_tailwind_v4_upgrade_tool(
+        w,
+        tw_test_ctx(.Some("^3.4.17"), .Some(2), false, false, true),
+    ).len() == 0
+    assert check_prefer_tailwind_v4_upgrade_tool(
+        w,
+        tw_test_ctx(.Some("^3.4.17"), .Some(3), true, false, true),
+    ).len() == 0
+    assert check_prefer_tailwind_v4_upgrade_tool(
+        w,
+        tw_test_ctx(.Some("^3.4.17"), .Some(3), false, true, true),
+    ).len() == 0
+}
+
+test "tailwind v4 upgrade tool requires heavy Tailwind-relevant work" {
+    let only_install = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v6\n        with:\n          node-version: 22\n      - run: npm ci\n",
+    )?
+    assert check_prefer_tailwind_v4_upgrade_tool(
+        only_install,
+        tw_test_ctx(.Some("^3.4.17"), .Some(3), false, false, true),
+    ).len() == 0
+
+    let vite = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v6\n        with:\n          node-version: 22\n      - run: vite build\n",
+    )?
+    assert check_prefer_tailwind_v4_upgrade_tool(
+        vite,
+        tw_test_ctx(.Some("^3.4.17"), .Some(3), false, false, true),
+    ).len() == 1
+}
+
+test "tailwind v4 upgrade tool anchors on the first Node 20+ setup step" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 18\n      - uses: actions/setup-node@v6\n        with:\n          node-version: 22\n      - run: npm run test\n",
+    )?
+    let findings = check_prefer_tailwind_v4_upgrade_tool(
+        w,
+        tw_test_ctx(.Some("^3.4.17"), .Some(3), false, false, false),
+    )
+    assert findings.len() == 1
+    assert findings[0].message.contains("Node 22")
+}

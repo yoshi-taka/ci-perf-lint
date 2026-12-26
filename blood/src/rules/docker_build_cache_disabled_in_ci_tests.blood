@@ -1,0 +1,37 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of docker-build-cache-disabled-in-ci in the TS suite.
+
+fn dbc_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n    steps:\n$steps")?
+}
+
+test "docker-build-cache-disabled flags --no-cache" {
+    let w = dbc_wf("      - run: docker build --no-cache -t app .\n")?
+    let findings = check_docker_build_cache_disabled_in_ci(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "docker-build-cache-disabled-in-ci"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 80
+    assert findings[0].message.contains("build")
+}
+
+test "docker-build-cache-disabled flags build-push no-cache input" {
+    let w = dbc_wf("      - uses: docker/build-push-action@v6\n        with:\n          no-cache: true\n")?
+    assert check_docker_build_cache_disabled_in_ci(w).len() == 1
+
+    let string_true = dbc_wf("      - uses: docker/build-push-action@v6\n        with:\n          no-cache: \"true\"\n")?
+    assert check_docker_build_cache_disabled_in_ci(string_true).len() == 1
+}
+
+test "docker-build-cache-disabled ignores normal builds and disabled steps" {
+    let normal = dbc_wf("      - run: docker build -t app .\n")?
+    assert check_docker_build_cache_disabled_in_ci(normal).len() == 0
+
+    let no_cache_false = dbc_wf("      - uses: docker/build-push-action@v6\n        with:\n          no-cache: false\n")?
+    assert check_docker_build_cache_disabled_in_ci(no_cache_false).len() == 0
+
+    let disabled = dbc_wf("      - run: docker build --no-cache .\n        if: false\n")?
+    assert check_docker_build_cache_disabled_in_ci(disabled).len() == 0
+}

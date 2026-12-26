@@ -1,0 +1,42 @@
+namespace actions_performance_lint
+
+test "sticky_cache without sticky disk is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=ubuntu\n    steps:\n      - uses: runs-on/action@v2\n        with:\n          sticky_cache: /mnt/cache\n",
+    )?
+    let findings = check_runs_on_cache_configuration_mismatch(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "runs-on-cache-configuration-mismatch"
+    assert findings[0].message.contains("sticky_cache")
+}
+
+test "sticky disk satisfies the cache" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=ubuntu,sticky=1\n    steps:\n      - uses: runs-on/action@v2\n        with:\n          sticky_cache: /mnt/cache\n",
+    )?
+    assert check_runs_on_cache_configuration_mismatch(w).len() == 0
+}
+
+test "container jobs cannot use sticky_cache" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=ubuntu,sticky=1\n    container: node:22\n    steps:\n      - uses: runs-on/action@v2\n        with:\n          sticky_cache: /mnt/cache\n",
+    )?
+    let findings = check_runs_on_cache_configuration_mismatch(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("container")
+}
+
+test "pool jobs are skipped" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=ubuntu,pool=1\n    steps:\n      - uses: runs-on/action@v2\n        with:\n          sticky_cache: /mnt/cache\n",
+    )?
+    assert check_runs_on_cache_configuration_mismatch(w).len() == 0
+}

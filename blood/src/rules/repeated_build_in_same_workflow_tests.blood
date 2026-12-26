@@ -1,0 +1,78 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of repeated-build-in-same-workflow in the TS suite.
+
+fn rbt_wf(jobs: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "name: CI\non: pull_request\njobs:\n$jobs")?
+}
+
+fn rbt_job(id: str, build_run: str) -> str {
+    "  $id:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - run: npm ci\n      - run: $build_run\n"
+}
+
+test "repeated-build-in-same-workflow reports identical build inputs" {
+    let first = rbt_job("lint", "npm run build")
+    let second = rbt_job("test", "npm run build")
+    let w = rbt_wf("$first$second")?
+    let findings = check_repeated_build_in_same_workflow(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "repeated-build-in-same-workflow"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 59
+    assert findings[0].message.contains("Jobs (lint, test)")
+    assert findings[0].message.contains("npm-build")
+    assert findings[0].suggestion.contains("preserving each job's downstream tests")
+    assert findings[0].why.contains("does not prove artifact equivalence")
+}
+
+test "repeated-build-in-same-workflow excludes differing visible inputs" {
+    let base = rbt_job("a", "npm run build")
+    let variants = [
+        "  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: main\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - run: npm ci\n      - run: npm run build\n",
+        "  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - run: npm install\n      - run: npm run build\n",
+        "  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n      - run: npm ci\n      - run: npm run build\n",
+        "  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - run: npm ci\n      - run: npm run build:types\n",
+    ]
+    for variant in variants {
+        let w = rbt_wf("$base$variant")?
+        assert check_repeated_build_in_same_workflow(w).len() == 0
+    }
+}
+
+test "repeated-build-in-same-workflow groups matching jobs and keeps distinct groups" {
+    let a = rbt_job("first", "npm run build")
+    let b = rbt_job("unrelated", "npm run build:types")
+    let c = rbt_job("second", "npm run build")
+    let typed1 = rbt_job("typed1", "npm run build:types")
+    let typed2 = rbt_job("typed2", "npm run build:types")
+    let w = rbt_wf("$a$b$c$typed1$typed2")?
+    let findings = check_repeated_build_in_same_workflow(w)
+    assert findings.len() == 2
+    assert findings[0].message.contains("first, second")
+    assert !findings[0].message.contains("unrelated")
+}
+
+test "repeated-build-in-same-workflow skips matrices, dynamic contexts and opaque steps" {
+    let matrix = rbt_wf(
+        "  a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        variant: [x, y]\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run build\n  b:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        variant: [x, y]\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run build\n",
+    )?
+    assert check_repeated_build_in_same_workflow(matrix).len() == 0
+
+    let dynamic = rbt_wf(
+        "  a:\n    runs-on: ubuntu-latest\n    env:\n      TARGET: $${{ github.job }}\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run build\n  b:\n    runs-on: ubuntu-latest\n    env:\n      TARGET: $${{ github.job }}\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run build\n",
+    )?
+    assert check_repeated_build_in_same_workflow(dynamic).len() == 0
+
+    let opaque = rbt_wf(
+        "  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run build\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run build\n      - uses: ./.github/actions/test\n",
+    )?
+    assert check_repeated_build_in_same_workflow(opaque).len() == 1
+}
+
+test "repeated-build-in-same-workflow ignores dependency-only caches" {
+    let plain = rbt_job("plain", "npm run build")
+    let cached = "  cached:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - run: npm ci\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm\n      - run: npm run build\n"
+    let all = rbt_wf("${plain}${cached}")?
+    assert check_repeated_build_in_same_workflow(all).len() == 1
+}

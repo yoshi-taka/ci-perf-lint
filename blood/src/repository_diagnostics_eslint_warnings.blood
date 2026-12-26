@@ -1,0 +1,600 @@
+namespace actions_performance_lint
+
+// Repository-scoped diagnostic: consider-eslint-warning-rules-off-in-ci.
+
+fn erw_cached(scan: RepositoryScanContext, relative: str) -> Option<str> {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_text(key)
+}
+
+fn erw_has(scan: RepositoryScanContext, relative: str) -> bool {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_has(key) || scan.cached_has_text(key)
+}
+
+fn erw_script_command(scripts: Vec<(str, str)>, name: str) -> Option<str> {
+    for pair in scripts {
+        if pair.0 == name {
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+fn erw_is_env_assignment(word: str) -> bool {
+    let eq = word.find("=") ?? word.len()
+    if eq == 0 || eq >= word.len() {
+        return false
+    }
+    let first = word.byte(0)
+    let alpha = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95
+    if !alpha { return false }
+    let i: u64 = 0
+    while i < eq {
+        let b = word.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+fn erw_unknown_flag(word: str, legacy: bool) -> bool {
+    if !legacy && word == "--quiet" {
+        return true
+    }
+    if word.starts_with("--quiet=") {
+        return true
+    }
+    if word.starts_with("--") {
+        let eq = word.find("=") ?? word.len()
+        let base = word[..eq].clone()
+        if base == "--max-warnings" || base == "--fix" || base == "--fix-dry-run"
+            || base == "--fix-type" || base == "--format" || base == "--output-file"
+            || base == "--config" || base == "--no-config-lookup" || base == "--no-eslintrc"
+            || base == "--rulesdir" || base == "--rule" || base == "--plugin"
+            || base == "--inspect-config" || base == "--print-config" || base == "--init"
+            || base == "--help" || base == "--version" || base == "--debug"
+            || base == "--stdin" || base == "--stdin-filename" || base == "--flag"
+            || base.starts_with("--suppress")
+        {
+            return true
+        }
+        return false
+    }
+    if word.starts_with("-") && word.len() >= 2 {
+        let c = word.byte(1)
+        if c == 99 || c == 102 || c == 111 || c == 118 || c == 104 {
+            return true
+        }
+    }
+    false
+}
+
+fn erw_runs_advisory(
+    text: str,
+    scripts: Vec<(str, str)>,
+    legacy: bool,
+    seen: Vec<str>,
+) -> bool {
+    let commands = shell_commands(text);
+    for words in commands.clone() {
+        let first = if words.len() > 0 { words[0].clone() } else { "".clone() }
+        if first == "cd" || first == "pushd" || first == "popd" {
+            return false
+        }
+        for word in words {
+            if word.contains("$") || word.contains("`") || word.contains("<") || word.contains(">")
+                || word.starts_with("ESLINT_USE_FLAT_CONFIG=")
+            {
+                return false
+            }
+        }
+    }
+    for words in commands {
+        let reject = false
+        for word in words.clone() {
+            if erw_unknown_flag(word, legacy) {
+                reject = true
+                break
+            }
+        }
+        if reject {
+            continue
+        }
+        let mut_index: u64 = 0
+        while mut_index < words.len() && erw_is_env_assignment(words[mut_index].clone()) {
+            mut_index += 1
+        }
+        if mut_index >= words.len() {
+            continue
+        }
+        let tool = words[mut_index].clone()
+        mut_index += 1
+        if tool == "eslint" {
+            return true
+        }
+        if tool == "npx" || tool == "bunx" {
+            if mut_index < words.len() && words[mut_index] == "eslint" {
+                return true
+            }
+            continue
+        }
+        if !(tool == "npm" || tool == "pnpm" || tool == "yarn" || tool == "bun") {
+            continue
+        }
+        if mut_index < words.len() && (words[mut_index] == "exec" || words[mut_index] == "x") {
+            if mut_index + 1 < words.len() && words[mut_index + 1] == "eslint" {
+                return true
+            }
+            continue
+        }
+        if mut_index < words.len() && (words[mut_index] == "run" || words[mut_index] == "run-script") {
+            mut_index += 1
+        }
+        if mut_index >= words.len() || mut_index + 1 != words.len() {
+            continue
+        }
+        let name = words[mut_index].clone()
+        if seen.contains(name.clone()) || seen.len() >= 8 {
+            continue
+        }
+        match erw_script_command(scripts.clone(), name.clone()) {
+            .Some(command) => {
+                let mut_next = seen.clone()
+                mut_next.push(name)
+                if erw_runs_advisory(command, scripts.clone(), legacy, mut_next) {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn erw_package_scripts(pkg: YamlValue) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    match pkg.get("scripts") ?? .Null {
+        .Map(pairs) => {
+            for p in pairs {
+                match p.value {
+                    .Str(s) => out.push((p.key.clone(), s.clone())),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn erw_severity_is_warn(value: YamlValue) -> bool {
+    let inner: YamlValue = match value {
+        .Seq(items) => {
+            if items.len() > 0 { items[0].clone() } else { .Null }
+        }
+        other => other
+    }
+    match inner {
+        .Str(s) => s == "warn",
+        .Int(i) => i == 1,
+        _ => false
+    }
+}
+
+fn erw_severity_valid(value: YamlValue) -> bool {
+    let inner: YamlValue = match value {
+        .Seq(items) => {
+            if items.len() > 0 { items[0].clone() } else { return false }
+        }
+        other => other
+    }
+    match inner {
+        .Str(s) => s == "off" || s == "warn" || s == "error",
+        .Int(i) => i == 0 || i == 1 || i == 2,
+        _ => false
+    }
+}
+
+fn erw_legacy_rules(rules: YamlValue) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match rules {
+        .Map(pairs) => {
+            for p in pairs {
+                if erw_severity_is_warn(p.value) {
+                    out.push(p.key.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn erw_legacy_warning_names(config: YamlValue) -> Vec<str> {
+    match config {
+        .Map(pairs) => {
+            for p in pairs {
+                if p.key == "extends" || p.key == "overrides" {
+                    return Vec.new()
+                }
+            }
+            for p in pairs {
+                if p.key == "root" {
+                    match p.value {
+                        .Bool(_) => {}
+                        _ => return Vec.new()
+                    }
+                } else if p.key == "rules" {
+                    match p.value.clone() {
+                        .Map(rule_pairs) => {
+                            let out: Vec<str> = Vec.new()
+                            for rule in rule_pairs {
+                                if !erw_severity_valid(rule.value) {
+                                    return Vec.new()
+                                }
+                                if erw_severity_is_warn(rule.value) {
+                                    out.push(rule.key.clone())
+                                }
+                            }
+                            return out
+                        }
+                        _ => return Vec.new()
+                    }
+                } else {
+                    return Vec.new()
+                }
+            }
+            Vec.new()
+        }
+        _ => Vec.new()
+    }
+}
+
+fn erw_flat_warning_names(text: str) -> Vec<str> {
+    // Heuristic literal flat config reader: scans `rules: { ... }` blocks and
+    // records quoted/literal warning severities. Spreads clear earlier rules.
+    let warnings: Vec<str> = Vec.new()
+    let n = text.len()
+    // Collect rule names that are set to warn/1 in order, tracking overrides.
+    let lower = ascii_lower(text)
+    let mut_pos: u64 = 0
+    let mut_found = false
+    while mut_pos < n {
+        let rel = lower[mut_pos..].find("rules") ?? n
+        if rel >= n { break }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || {
+            let b = lower.byte(idx - 1)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        let after = idx + 5
+        let after_ok = after >= n || {
+            let b = lower.byte(after)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        if !before_ok || !after_ok {
+            mut_pos = idx + 5
+            continue
+        }
+        let mut_i = after
+        while mut_i < n && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9 || lower.byte(mut_i) == 10) {
+            mut_i += 1
+        }
+        if mut_i >= n || lower.byte(mut_i) != 58 {
+            mut_pos = idx + 5
+            continue
+        }
+        mut_i += 1
+        while mut_i < n && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9 || lower.byte(mut_i) == 10) {
+            mut_i += 1
+        }
+        if mut_i >= n || text.byte(mut_i) != 123 {
+            mut_pos = idx + 5
+            continue
+        }
+        // Find matching closing brace.
+        let open = mut_i
+        let mut_depth: i64 = 0
+        let mut_j = open
+        while mut_j < n {
+            let ch = text.byte(mut_j)
+            if ch == 123 { mut_depth += 1 }
+            else if ch == 125 {
+                mut_depth -= 1
+                if mut_depth == 0 { break }
+            } else if ch == 34 || ch == 39 || ch == 96 {
+                let quote = ch
+                mut_j += 1
+                while mut_j < n {
+                    if text.byte(mut_j) == 92 { mut_j += 2; continue }
+                    if text.byte(mut_j) == quote { break }
+                    mut_j += 1
+                }
+            }
+            mut_j += 1
+        }
+        if mut_j >= n { break }
+        let block = text[open + 1..mut_j].clone()
+        let mut_bpos: u64 = 0
+        let bn = block.len()
+        while mut_bpos < bn {
+            // Skip whitespace and commas.
+            while mut_bpos < bn && {
+                let b = block.byte(mut_bpos)
+                b == 32 || b == 9 || b == 10 || b == 13 || b == 44
+            } {
+                mut_bpos += 1
+            }
+            if mut_bpos >= bn { break }
+            if block[mut_bpos..].starts_with("...") {
+                warnings.clear()
+                mut_bpos += 3
+                continue
+            }
+            // Parse key: quoted or bare identifier.
+            let mut_key = "".clone()
+            let kch = block.byte(mut_bpos)
+            if kch == 34 || kch == 39 || kch == 96 {
+                let quote = kch
+                mut_bpos += 1
+                let start = mut_bpos
+                while mut_bpos < bn && block.byte(mut_bpos) != quote {
+                    if block.byte(mut_bpos) == 92 { mut_bpos += 2; continue }
+                    mut_bpos += 1
+                }
+                mut_key = block[start..mut_bpos].clone()
+                if mut_bpos < bn { mut_bpos += 1 }
+            } else {
+                let start = mut_bpos
+                while mut_bpos < bn {
+                    let b = block.byte(mut_bpos)
+                    let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+                        || b == 95 || b == 45 || b == 47 || b == 46 || b == 64
+                    if !ok { break }
+                    mut_bpos += 1
+                }
+                mut_key = block[start..mut_bpos].clone()
+            }
+            if mut_key.len() == 0 {
+                mut_bpos += 1
+                continue
+            }
+            // Skip whitespace to colon.
+            while mut_bpos < bn && (block.byte(mut_bpos) == 32 || block.byte(mut_bpos) == 9) {
+                mut_bpos += 1
+            }
+            if mut_bpos >= bn || block.byte(mut_bpos) != 58 {
+                continue
+            }
+            mut_bpos += 1
+            while mut_bpos < bn && (block.byte(mut_bpos) == 32 || block.byte(mut_bpos) == 9 || block.byte(mut_bpos) == 10) {
+                mut_bpos += 1
+            }
+            if mut_bpos >= bn { break }
+            // Parse severity value (or array first element).
+            let mut_sev = "".clone()
+            if block.byte(mut_bpos) == 91 {
+                mut_bpos += 1
+                while mut_bpos < bn && (block.byte(mut_bpos) == 32 || block.byte(mut_bpos) == 9 || block.byte(mut_bpos) == 10) {
+                    mut_bpos += 1
+                }
+            }
+            if mut_bpos < bn && (block.byte(mut_bpos) == 34 || block.byte(mut_bpos) == 39) {
+                let q = block.byte(mut_bpos)
+                mut_bpos += 1
+                let start = mut_bpos
+                while mut_bpos < bn && block.byte(mut_bpos) != q {
+                    mut_bpos += 1
+                }
+                mut_sev = block[start..mut_bpos].clone()
+                if mut_bpos < bn { mut_bpos += 1 }
+            } else {
+                let start = mut_bpos
+                while mut_bpos < bn {
+                    let b = block.byte(mut_bpos)
+                    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 {
+                        mut_bpos += 1
+                    } else {
+                        break
+                    }
+                }
+                mut_sev = block[start..mut_bpos].clone()
+            }
+            let is_warn = mut_sev == "warn" || mut_sev == "1";
+            if is_warn {
+                if !warnings.contains(mut_key.clone()) {
+                    warnings.push(mut_key.clone())
+                }
+            } else {
+                // Non-warning overrides remove prior warning status.
+                let mut_l: Vec<str> = Vec.new()
+                for w in warnings.clone() {
+                    if w != mut_key { mut_l.push(w.clone()) }
+                }
+                warnings = mut_l
+            }
+            // Advance past rest of array/object literal value until comma at depth 0.
+            let mut_depth2: i64 = 0
+            while mut_bpos < bn {
+                let ch = block.byte(mut_bpos)
+                if ch == 40 || ch == 91 || ch == 123 {
+                    mut_depth2 += 1
+                } else if ch == 41 || ch == 93 || ch == 125 {
+                    if mut_depth2 == 0 { break }
+                    mut_depth2 -= 1
+                } else if ch == 44 && mut_depth2 == 0 {
+                    break
+                }
+                mut_bpos += 1
+            }
+        }
+        mut_found = true
+        mut_pos = mut_j + 1
+    }
+    let _ = mut_found
+    warnings
+}
+
+pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let major_opt = context.eslint.eslint_major
+    let .Some(major) = major_opt else { return findings }
+    let legacy = major < 9
+    let scan_opt = context.scan_context.clone()
+    let .Some(scan) = scan_opt else { return findings }
+    let pkg_text = erw_cached(scan.clone(), "package.json".clone()) ?? "".clone()
+    let pkg_opt = parse_package_json_object_text(pkg_text)
+    let pkg = pkg_opt ?? .Null
+    let scripts = erw_package_scripts(pkg.clone())
+    let runs_in_ci = {
+        let found = false
+        for workflow in workflows.clone() {
+            for job in workflow.jobs.clone() {
+                for step in job.steps.clone() {
+                    let wd = workflow_working_directory(workflow.clone(), job.clone(), step.clone())
+                    if wd != "." && wd != "./" {
+                        continue
+                    }
+                    let env = workflow_step_env(workflow.clone(), job.clone(), step.clone())
+                    let has_flat_env = env.contains("ESLINT_USE_FLAT_CONFIG".clone())
+                    if !has_flat_env {
+                        let run = step.run ?? ""
+                        if run.len() > 0
+                            && erw_runs_advisory(run, scripts.clone(), legacy, Vec.new())
+                        {
+                            found = true
+                            break
+                        }
+                    }
+                }
+                if found { break }
+            }
+            if found { break }
+        }
+        found
+    }
+    if !runs_in_ci {
+        return findings
+    }
+    let flat_configs = "eslint.config.js|eslint.config.mjs|eslint.config.cjs|eslint.config.ts|eslint.config.mts|eslint.config.cts"
+        .split("|")
+    let legacy_configs = ".eslintrc|.eslintrc.json|.eslintrc.js|.eslintrc.cjs|.eslintrc.yml|.eslintrc.yaml"
+        .split("|")
+    let configs: Vec<str> = Vec.new()
+    for file in flat_configs.clone() {
+        if erw_has(scan.clone(), file.clone()) {
+            configs.push(file.clone())
+        }
+    }
+    if legacy {
+        for file in legacy_configs.clone() {
+            if erw_has(scan.clone(), file.clone()) {
+                configs.push(file.clone())
+            }
+        }
+    }
+    if legacy {
+        for file in flat_configs.clone() {
+            if configs.contains(file.clone()) {
+                return findings
+            }
+        }
+    }
+    let package_config = legacy && match pkg.get("eslintConfig") ?? .Null {
+        .Null => false,
+        _ => true
+    }
+    let file = if configs.len() == 1 && !package_config {
+        configs[0].clone()
+    } else if configs.len() == 0 && package_config {
+        "package.json".clone()
+    } else {
+        return findings
+    }
+    let text = match erw_cached(scan.clone(), file.clone()) {
+        .Some(t) => t,
+        .None => return findings
+    }
+    let warnings: Vec<str> = if !legacy {
+        erw_flat_warning_names(text)
+    } else if file == "package.json" {
+        erw_legacy_warning_names(pkg.get("eslintConfig") ?? .Null)
+    } else if file.ends_with(".js") || file.ends_with(".cjs") {
+        // Legacy JS config heuristic is limited to module.exports object with rules.
+        let mut_js_ok = false
+        let warnings_js: Vec<str> = Vec.new()
+        let _ = warnings_js
+        if text.contains("module.exports") && text.contains("rules") {
+            // Treat literal JS config similarly to JSON rules blocks.
+            erw_flat_warning_names(text)
+        } else {
+            Vec.new()
+        }
+    } else {
+        let cfg_opt = parse_package_json_object_text(text)
+        match cfg_opt {
+            .Some(cfg) => erw_legacy_warning_names(cfg),
+            .None => return findings
+        }
+    }
+    if warnings.len() == 0 {
+        return findings
+    }
+    let message = if legacy {
+        "CI runs ESLint ${major} with ${warnings.len()} explicitly warning-level rule(s); --quiet does not skip their analysis before ESLint 9.".clone()
+    } else {
+        "CI runs ESLint ${major} with ${warnings.len()} explicitly warning-level rule(s), without --quiet or a warning threshold.".clone()
+    }
+    let why = if legacy {
+        "Before ESLint 9, --quiet only hides warnings: warning-level rules still execute. Local-only warnings can therefore add unnecessary CI work even when their output is hidden.".clone()
+    } else {
+        "ESLint 9 and later still run warning-level rules by default. Opting into --quiet skips their execution, unless --max-warnings is also supplied. Local-only warnings can therefore add unnecessary CI work.".clone()
+    }
+    let suggestion = if legacy {
+        "Review warning consumers in CI logs, reports and fixes. If warnings are local-only, turn those rules off in a CI-specific config while retaining local warnings and error rules. Adding --quiet is not a performance fix before ESLint 9. Check rule side effects such as markVariableAsUsed before disabling rules.".clone()
+    } else {
+        "Review warning consumers in CI logs, reports and fixes. If warnings are local-only, consider --quiet on the CI invocation, retaining local warnings. Do not combine it with --max-warnings for this optimization. Check rule side effects such as markVariableAsUsed before skipping warning rules.".clone()
+    }
+    let measurement = "Compare ESLint wall-clock time on identical CI inputs and runner resources. Confirm required error checks and reports remain correct; no speedup is guaranteed.".clone()
+    let ai = if legacy {
+        "Review ${file} and CI ESLint entrypoints. Disable local-only warning rules in a CI-specific config; do not suggest --quiet alone as an optimization on ESLint 8 or earlier. Keep local feedback and warning-based quality gates intact. Review markVariableAsUsed side effects. ESLint 9+ skips warning analysis with --quiet, but not when --max-warnings is supplied.".clone()
+    } else {
+        "Review ${file} and CI ESLint entrypoints. Consider --quiet only if warning output, fixes and rule side effects are not required in CI. Keep local feedback and warning-based quality gates intact. Review markVariableAsUsed side effects. ESLint 9+ skips warning analysis with --quiet, but not when --max-warnings is supplied.".clone()
+    }
+    let meta = RuleMeta.new(
+        "consider-eslint-warning-rules-off-in-ci",
+        .Suggestion,
+        .Medium,
+        "docs/rules/consider-eslint-warning-rules-off-in-ci.md",
+    )
+    let diagnostic = rd_build_diagnostic(
+        context.clone(),
+        meta,
+        file.clone(),
+        message,
+        why,
+        suggestion,
+        measurement,
+        ai,
+        25,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = 1
+    diagnostic.location.column = 1
+    findings.push(diagnostic)
+    findings
+}

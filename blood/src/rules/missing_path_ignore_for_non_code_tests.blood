@@ -1,0 +1,92 @@
+namespace actions_performance_lint
+
+// Mirrors the missing-path-ignore-for-non-code cases in the TS suite.
+
+test "missing-path-ignore-for-non-code flags heavy push workflow without non-code ignores" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non:\n  push:\n    branches: [main]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npm run build\n",
+    )?
+    let findings = check_missing_path_ignore_for_non_code(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-path-ignore-for-non-code"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 90
+    assert findings[0].message.contains("No docs or markdown-oriented paths-ignore rule")
+}
+
+test "missing-path-ignore-for-non-code respects docs purpose in name, path, and job name" {
+    let docs_name = parse_workflow(
+        "wf.yml",
+        "",
+        "name: Docs build\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    assert check_missing_path_ignore_for_non_code(docs_name).len() == 0
+
+    let docs_path = parse_workflow(
+        ".github/workflows/ci-docs.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    assert check_missing_path_ignore_for_non_code(docs_path).len() == 0
+
+    let docs_job = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  build:\n    name: Build documentation\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    assert check_missing_path_ignore_for_non_code(docs_job).len() == 0
+
+    let plain = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  build:\n    name: Build\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    assert check_missing_path_ignore_for_non_code(plain).len() == 1
+}
+
+test "missing-path-ignore-for-non-code accepts non-code ignores and skips excluded triggers" {
+    let ignored = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    branches: [main]\n    paths-ignore: [docs/**, '**/*.md']\njobs:\n  build:\n    steps:\n      - run: npm run build\n",
+    )?
+    assert check_missing_path_ignore_for_non_code(ignored).len() == 0
+
+    let filtered = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  pull_request:\n    paths: [src/**]\njobs:\n  build:\n    steps:\n      - run: npm run build\n",
+    )?
+    assert check_missing_path_ignore_for_non_code(filtered).len() == 0
+
+    let tag_only = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    tags: [v*]\njobs: {}\n",
+    )?
+    assert check_missing_path_ignore_for_non_code(tag_only).len() == 0
+
+    let closed = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  pull_request:\n    types: [closed]\njobs: {}\n",
+    )?
+    assert check_missing_path_ignore_for_non_code(closed).len() == 0
+
+    let schedule = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  schedule:\n    - cron: '0 0 * * *'\njobs: {}\n",
+    )?
+    assert check_missing_path_ignore_for_non_code(schedule).len() == 0
+}
+
+test "missing-path-ignore-for-non-code meta carries required features" {
+    let m = missing_path_ignore_for_non_code_meta()
+    assert m.id == "missing-path-ignore-for-non-code"
+    assert m.required_features.is_some()
+    assert m.skip_if.is_none()
+}

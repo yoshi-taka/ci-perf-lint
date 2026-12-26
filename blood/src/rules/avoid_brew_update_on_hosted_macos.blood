@@ -1,0 +1,72 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avoid-brew-update-on-hosted-macos.ts.
+
+pub fn avoid_brew_update_on_hosted_macos_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avoid-brew-update-on-hosted-macos",
+        .Warning,
+        .Medium,
+        "docs/rules/avoid-brew-update-on-hosted-macos.md",
+    )
+}
+
+fn step_runs_brew_update(step: WorkflowStep) -> bool {
+    let run = step.run ?? ""
+    for inv in shell_invocations(run, false) {
+        let tool = if inv.len() > 0 { inv[0] } else { "" }
+        let action = if inv.len() > 1 { inv[1] } else { "" }
+        if tool != "brew" || (action != "update" && action != "upgrade") {
+            continue
+        }
+        let has_help_flag = false
+        let i: u64 = 2
+        while i < inv.len() {
+            if in_strs(["--help", "-h", "--dry-run", "-n"], inv[i]) {
+                has_help_flag = true
+            }
+            i += 1
+        }
+        if !has_help_flag {
+            return true
+        }
+    }
+    false
+}
+
+fn brew_update_step_index(steps: Vec<WorkflowStep>) -> Option<u64> {
+    let i: u64 = 0
+    while i < steps.len() {
+        if step_runs_brew_update(steps[i]) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn check_avoid_brew_update_on_hosted_macos(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !job_runs_on_hosted_macos(workflow.doc, job) || job_uses_container(workflow.doc, job) {
+            continue
+        }
+        let .Some(index) = brew_update_step_index(job.steps) else { continue }
+        let step = job.steps[index]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs brew update or brew upgrade on a GitHub-hosted macOS runner.",
+            "GitHub-hosted macOS runner images are refreshed regularly. Updating Homebrew during every CI run can add avoidable setup time and make the job less reproducible.",
+            "Remove the Homebrew update or upgrade step unless the job explicitly requires a newer formula than the runner image provides. Check the runner image's Included Software list for toolchains such as Java, LLVM, GCC, CMake, or Ninja before upgrading them in CI.",
+            "Compare setup time and total job duration before and after removing the Homebrew update or upgrade step.",
+            "Review ${workflow.relative_path} job \"${job.id}\", check the selected macOS runner image's Included Software list for any toolchain being upgraded, and remove the Homebrew update or upgrade step unless this CI path intentionally validates the newest formula state or requires a newer package than the hosted macOS image provides.",
+            50,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            avoid_brew_update_on_hosted_macos_meta(),
+            .Some(step.run_node ?? step.node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

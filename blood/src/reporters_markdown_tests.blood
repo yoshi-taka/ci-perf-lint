@@ -1,0 +1,236 @@
+namespace actions_performance_lint
+
+fn md_test_report() -> ReportData {
+    let top_findings: Vec<Diagnostic> = Vec.new()
+    let top_aggregated: Vec<AggregatedFinding> = Vec.new()
+    let findings: Vec<Diagnostic> = Vec.new()
+    let workflows: Vec<WorkflowSummary> = Vec.new()
+    let compatibility: Vec<Diagnostic> = Vec.new()
+    let fix_first: Vec<str> = Vec.new()
+    let ai_handoff: Vec<str> = Vec.new()
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    let shared: Vec<SharedDiagnostic> = Vec.new()
+    let checks: Vec<ImpliedCheck> = Vec.new()
+    ReportData {
+        target_path: "/repo".clone(),
+        workflow_count: 2,
+        scanned_at: "2026-04-20T00:00:00.000Z".clone(),
+        top_findings: top_findings,
+        top_aggregated_findings: top_aggregated,
+        findings: findings,
+        workflows: workflows,
+        compatibility_findings: compatibility,
+        fix_first: fix_first,
+        ai_handoff: ai_handoff,
+        analysis_warnings: warnings,
+        measure_completeness: .None,
+        propagation_clusters: clusters,
+        shared_diagnostics: shared,
+        remediation_checks: checks,
+    }
+}
+
+fn md_test_diagnostic(rule_id: str, message: str) -> Diagnostic {
+    let f = Diagnostic.new(
+        rule_id,
+        .Warning,
+        ".github/workflows/ci.yml",
+        SourceLocation.new(".github/workflows/ci.yml", 3, 5),
+        message,
+    )
+    f.confidence = .High
+    f.docs_path = "docs/rules/${rule_id}.md"
+    f.why = "why text"
+    f.suggestion = "fix it"
+    f.measurement_hint = "measure it"
+    f.ai_handoff = "handoff it"
+    f
+}
+
+fn md_test_aggregated(rule_id: str) -> AggregatedFinding {
+    AggregatedFinding {
+        rule_id: rule_id.clone(),
+        workflow: ".github/workflows/ci.yml".clone(),
+        workflows: Vec.new(),
+        docs_path: "docs/rules/${rule_id}.md",
+        scope: .Some(.Repository),
+        source_kinds: Vec.new(),
+        messages: Vec.new(),
+        ai_handoffs: Vec.new(),
+        locations: Vec.new(),
+        jobs: Vec.new(),
+        why: "why text",
+        suggestion: "fix it",
+        measurement_hint: "measure it",
+        first_index: 0,
+        repair: .None,
+    }
+}
+
+fn md_test_priority_locations() -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out.push("package.json:1:1".clone())
+    out.push("packages/a/package.json:1:1".clone())
+    out.push("src/file-1.ts:1:1".clone())
+    out.push("src/file-2.ts:1:1".clone())
+    out.push("src/file-3.ts:1:1".clone())
+    out.push("src/file-4.ts:1:1".clone())
+    out.push("src/file-5.ts:1:1".clone())
+    out
+}
+
+test "markdown renderer shows no-findings summary" {
+    let report = md_test_report()
+    let md = render_markdown(report, RenderOptions.new())
+    assert md.starts_with("# ci-perf-lint")
+    assert md.contains("- No actionable findings in the current scan mode.")
+    assert md.contains("- Repo: /repo")
+    assert md.contains("- Workflows scanned: 2")
+    assert md.contains("- Scan time: 2026-04-20T00:00:00.000Z")
+    assert md.contains("- If you want advisory suggestions too, rerun with --mode exploratory.")
+    assert !md.contains("## Top Findings")
+}
+
+test "markdown renderer renders aggregated findings, remediation and handoff" {
+    let report = md_test_report()
+    report.fix_first.push("Add explicit file extensions.".clone())
+    report.fix_first.push("Re-run the linter.".clone())
+    report.ai_handoff.push("Review the imports.".clone())
+
+    let agg = md_test_aggregated("prefer-explicit-import-extensions")
+    agg.messages.push("Embedded Oxlint scan flagged an extensionless import.")
+    agg.why = "Extensionless imports make resolvers probe multiple files."
+    agg.suggestion = "Add explicit file extensions."
+    agg.measurement_hint = "Compare Vite startup before and after."
+    agg.locations = md_test_priority_locations()
+    agg.jobs.push("npm".clone())
+    agg.jobs.push("test".clone())
+    report.top_aggregated_findings.push(agg)
+
+    report.findings.push(md_test_diagnostic("missing-concurrency", "missing concurrency"))
+    report.findings.push(md_test_diagnostic("missing-timeout", "missing timeout"))
+    report.compatibility_findings.push(md_test_diagnostic("old-rule", "compatibility target"))
+
+    report.remediation_checks.push(ImpliedCheck {
+        source_rule_id: "prefer-explicit-import-extensions".clone(),
+        implied_rule_id: "prefer-other-rule".clone(),
+        reason: "Changing imports can affect formatter detection.".clone(),
+    })
+
+    let options = RenderOptions.new()
+    options.top_count = .Some(8)
+    let md = render_markdown(report, options)
+
+    assert md.contains("# ci-perf-lint")
+    assert md.contains("- Repository: `/repo`")
+    assert md.contains("- Workflows scanned: 2")
+    assert md.contains("- Scan time: 2026-04-20T00:00:00.000Z")
+    assert md.contains("## What To Fix First")
+    assert md.contains("1. Add explicit file extensions.")
+    assert md.contains("2. Re-run the linter.")
+    assert md.contains("_Only 1 rule group available in this scan mode (2 findings total)._")
+    assert md.contains("## Top Findings")
+    assert md.contains("### prefer-explicit-import-extensions")
+    assert !md.contains("- Workflow: `")
+    assert md.contains("- Location: `package.json:1:1`")
+    assert md.contains("- Scope: `repository-wide source/tooling`")
+    assert md.contains("- Affected locations: `package.json:1:1`, `packages/a/package.json:1:1`, `src/file-1.ts:1:1`, `src/file-2.ts:1:1`, `src/file-3.ts:1:1`, +2 more")
+    assert !md.contains("`src/file-4.ts:1:1`")
+    assert md.contains("- Affected jobs: \"npm\", \"test\"")
+    assert md.contains("- Rule docs: `https://ci-perf-lint.veritycost.com/rules/prefer-explicit-import-extensions`")
+    assert md.contains("- Context: prefer-explicit-import-extensions affects 2 packages across 7 locations (5 workflow/source locations); apply one consistent fix pattern where appropriate.")
+    assert md.contains("- Suggested action: Add explicit file extensions.")
+    assert md.contains("- Measurement hint: Compare Vite startup before and after.")
+    assert md.contains("- Use --findings-only for individual findings or --show-all-locations for every affected path.")
+    assert md.contains("## Remediation Stability")
+    assert md.contains("- `prefer-explicit-import-extensions` → `prefer-other-rule`: Changing imports can affect formatter detection.")
+    assert md.contains("## AI Handoff")
+    assert md.contains("- Review the imports.")
+    assert md.contains("Recognized 1 compatibility-test target(s), excluded from upgrade warnings. Use --findings-only or --format json for details.")
+
+    let all_options = RenderOptions.new()
+    all_options.show_all_locations = true
+    let all_md = render_markdown(report, all_options)
+    assert all_md.contains("`src/file-5.ts:1:1`")
+    assert !all_md.contains("+2 more")
+}
+
+test "markdown renderer lists workflows, locations and jobs for workflow findings" {
+    let report = md_test_report()
+    let agg = md_test_aggregated("missing-concurrency")
+    agg.scope = .Some(.Workflow)
+    agg.workflows.push(".github/workflows/ci.yml".clone())
+    agg.workflows.push(".github/workflows/release.yml".clone())
+    agg.locations.push("src/a.ts:1:1".clone())
+    agg.locations.push("src/b.ts:2:1".clone())
+    agg.jobs.push("test".clone())
+    report.top_aggregated_findings.push(agg)
+
+    let md = render_markdown(report, RenderOptions.new())
+    assert md.contains("- Workflow: `.github/workflows/ci.yml`")
+    assert md.contains("- Location: `src/a.ts:1:1`")
+    assert !md.contains("- Scope: `repository-wide source/tooling`")
+    assert md.contains("- Affected workflows: `.github/workflows/ci.yml`, `.github/workflows/release.yml`")
+    assert md.contains("- Affected locations: `src/a.ts:1:1`, `src/b.ts:2:1`")
+    assert md.contains("- Affected jobs: \"test\"")
+    assert md.contains("- Context: repeated missing-concurrency findings across multiple workflows; apply one consistent fix pattern where appropriate.")
+}
+
+test "markdown renderer omits ANSI codes even with TTY options" {
+    let report = md_test_report()
+    let agg = md_test_aggregated("missing-concurrency")
+    agg.locations.push("src/a.ts:1:1".clone())
+    agg.messages.push("missing concurrency".clone())
+    report.top_aggregated_findings.push(agg)
+    report.findings.push(md_test_diagnostic("missing-concurrency", "missing concurrency"))
+
+    let options = RenderOptions.new()
+    options.colors = true
+    options.hyperlinks = true
+    options.cwd = .Some("/repo".clone())
+    let md = render_markdown(report, options)
+    assert !md.contains(rr_esc())
+}
+
+test "findings-only markdown renders diagnostics and honors explicit topCount" {
+    let report = md_test_report()
+    let f1 = md_test_diagnostic("missing-concurrency", "missing concurrency")
+    f1.scope = .Some(.Workflow)
+    let f2 = md_test_diagnostic("prefer-explicit-import-extensions", "extensionless import")
+    f2.scope = .Some(.Repository)
+    f2.severity = .Suggestion
+    f2.confidence = .Medium
+    report.findings.push(f1)
+    report.compatibility_findings.push(f2)
+
+    let limited_options = RenderOptions.new()
+    limited_options.top_count = .Some(1)
+    limited_options.top_count_explicit = true
+    let limited = render_findings_only_markdown(report, limited_options)
+    assert limited.contains("# Findings")
+    assert limited.contains("## missing-concurrency")
+    assert limited.contains("- Workflow: `.github/workflows/ci.yml`")
+    assert limited.contains("- Location: `.github/workflows/ci.yml:3:5`")
+    assert limited.contains("- Severity: `warning`")
+    assert limited.contains("- Confidence: `high`")
+    assert limited.contains("- Rule docs: `https://ci-perf-lint.veritycost.com/rules/missing-concurrency`")
+    assert limited.contains("- Message: missing concurrency")
+    assert limited.contains("- Why it matters: why text")
+    assert limited.contains("- Suggested action: fix it")
+    assert limited.contains("- Measurement hint: measure it")
+    assert !limited.contains("## prefer-explicit-import-extensions")
+
+    let full = render_findings_only_markdown(report, RenderOptions.new())
+    assert full.contains("## missing-concurrency")
+    assert full.contains("## prefer-explicit-import-extensions")
+    assert full.contains("- Scope: `repository-wide source/tooling`")
+    assert full.contains("- Severity: `suggestion`")
+    assert full.contains("- Confidence: `medium`")
+}
+
+test "findings-only markdown renders the empty summary" {
+    let report = md_test_report()
+    let md = render_findings_only_markdown(report, RenderOptions.new())
+    assert md == "# Findings\n\n- No findings in the current scan mode."
+}
