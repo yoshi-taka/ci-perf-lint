@@ -120,3 +120,60 @@ jobs:
 
       - name: Self-audit workflows
         run: bun run dist/cli.js . --workflow-only --format text
+
+  blood:
+    name: Blood (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+    env:
+      BLOOD_VERSION: "0.0.23"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl --fail --location --silent --show-error \
+              --retry 4 --retry-delay 2 --retry-max-time 120 \
+              --connect-timeout 15 --max-time 120 \
+              "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
+              --output "$RUNNER_TEMP/install-blood.sh"
+            sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Blood check
+        working-directory: blood
+        run: blood check
+
+      - name: Blood test
+        working-directory: blood
+        run: blood test
+
+      - name: Blood release build
+        working-directory: blood
+        run: blood build --release -o "$RUNNER_TEMP/ci-perf-lint"
+
+      - name: Smoke test release binary
+        run: |
+          "$RUNNER_TEMP/ci-perf-lint" --version
+          "$RUNNER_TEMP/ci-perf-lint" . --workflow-only --format text > /dev/null
