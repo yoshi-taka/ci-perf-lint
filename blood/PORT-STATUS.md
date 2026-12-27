@@ -14,10 +14,20 @@ file. `blood check` and `blood test` must stay green after every slice.
   chains, pnpm v13 specifier entries), source-audit warnings/dynamic messages/
   JSX shadowing/template-interpolation snapshots, and external snapshot syntax
   validation.
-- `blood check` ok; `blood test` 1607 passed / 0 failed; `blood build --release`
-  ok; parity `--cli` 726 matched / 0 mismatched / 0 errors (693 targets);
-  corpus 13 matched / 0 mismatched; `bun run lint` and `bun run audit:static`
-  pass.
+- Second review pass: fixed comment-stripper loops and UTF-8 byte slicing,
+  lazy source-text loading with workflow-only source-read avoidance, removed
+  per-workflow full scan clones, indexed source-audit path resolution,
+  parent-indent YAML flow closers, SHA-pinned `uses:` version comments,
+  CI-targeted Dockerfile/stage selection, per-Dockerfile consecutive RUN,
+  `apt update && apt install` install-side checks, workspace direct-import
+  dependencies, step-name tool parsing, `npm run --flag`, workspace TS
+  versions, Babel safe plugin prefixes, multiline ESLint prettier configs,
+  make `$`, pushd/working-directory scoping, pnpm step ids, and Cargo member
+  globs.
+- `blood check` ok; `blood test` 1631 passed / 0 failed; `blood build --release`
+  ok; parity `--cli` 728 matched / 0 mismatched / 0 errors (695 targets);
+  corpus 13 matched / 0 mismatched; `bun run lint`, `bun run audit:static` and
+  TS full tests pass.
 
 ## Ported
 
