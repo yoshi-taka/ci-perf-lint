@@ -284,6 +284,7 @@ jobs:
             case "$arg" in
               --target=*apple-macos*|-target=*apple-macos*) ;;
               --target|-target) skip_next=1 ;;
+              --) ;;
               *) args+=("$arg") ;;
             esac
           done
