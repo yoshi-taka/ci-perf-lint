@@ -47,6 +47,12 @@ pub struct RepositoryScanContext {
     pub lock_bun_versions: Map<str, str>
     pub lock_bun_has_dependencies: bool
     pub lock_bun_dependencies: Set<str>
+    /// Parsed lockfile snapshots shared by dependency and peer readers.
+    pub lock_snapshots: Map<str, RootLockfileSnapshot>
+    pub lock_snapshot_attempted: Set<str>
+    /// Parsed pnpm importers: importer key (`.` or workspace dir) -> versions.
+    pub pnpm_lock_importers: Map<str, Map<str, str>>
+    pub pnpm_lock_importers_ready: Set<str>
 }
 
 fn rsc_is_ignored_dir(name: str) -> bool {
@@ -103,6 +109,10 @@ pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
         lock_bun_versions: Map.new(),
         lock_bun_has_dependencies: false,
         lock_bun_dependencies: Set.new(),
+        lock_snapshots: Map.new(),
+        lock_snapshot_attempted: Set.new(),
+        pnpm_lock_importers: Map.new(),
+        pnpm_lock_importers_ready: Set.new(),
     }
 }
 

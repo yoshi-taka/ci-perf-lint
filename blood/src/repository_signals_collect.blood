@@ -313,34 +313,48 @@ fn rsc_package_lock_version(scan: RepositoryScanContext, name: str) -> Option<st
 }
 
 fn rsc_pnpm_project_text(text: str) -> str {
-    // Keep the last YAML document (skip boot document) by tracking only its
-    // start offset, then convert tabs outside quoted scalars with chunk copies.
+    // Keep the last non-empty YAML document (skip a boot document and a
+    // trailing empty marker document), then convert tabs outside quoted
+    // scalars with chunk copies.
     let n = text.len()
-    let mut_start: u64 = 0
+    let bounds: Vec<(u64, u64)> = Vec.new()
+    let doc_start: u64 = 0
     let i: u64 = 0
     while i < n {
         if (i == 0 || text.byte(i - 1) == 10) && i + 2 < n
             && text.byte(i) == 45 && text.byte(i + 1) == 45 && text.byte(i + 2) == 45
-            && (i + 3 >= n || text.byte(i + 3) == 10 || text.byte(i + 3) == 13
-                || text.byte(i + 3) == 32 || text.byte(i + 3) == 9)
         {
-            let mut_s = i + 3
-            while mut_s < n
-                && (text.byte(mut_s) == 10 || text.byte(mut_s) == 13
-                    || text.byte(mut_s) == 32 || text.byte(mut_s) == 9)
-            {
-                mut_s += 1
+            let mut_j = i + 3
+            while mut_j < n && (text.byte(mut_j) == 32 || text.byte(mut_j) == 9) {
+                mut_j += 1
             }
-            mut_start = mut_s
-            i = mut_s
-            continue
+            if mut_j < n && text.byte(mut_j) == 13 {
+                mut_j += 1
+            }
+            if mut_j < n && text.byte(mut_j) == 10 {
+                bounds.push((doc_start, i))
+                doc_start = mut_j + 1
+                i = mut_j + 1
+                continue
+            }
         }
         i += 1
     }
-    if mut_start >= n {
+    bounds.push((doc_start, n))
+    let mut_start: u64 = 0
+    let mut_end: u64 = n
+    let mut_found = false
+    for bound in bounds {
+        if text[bound.0..bound.1].trim().len() > 0 {
+            mut_start = bound.0
+            mut_end = bound.1
+            mut_found = true
+        }
+    }
+    if !mut_found {
         return "".clone()
     }
-    let source = text[mut_start..].clone()
+    let source = text[mut_start..mut_end].clone()
     let out = ""
     let seg: u64 = 0
     let quote: u8 = 0
@@ -737,20 +751,104 @@ fn rsc_pnpm_find_importer(root: YamlValue, name: str) -> Option<YamlValue> {
     .None
 }
 
+fn rsc_pnpm_importer_versions_from_value(value: YamlValue) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for section in "devDependencies|dependencies|optionalDependencies|peerDependencies".split("|") {
+        match value.get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    let entry = pair.value.clone()
+                    let spec_ok = match entry.clone().get("specifier") {
+                        .Some(.Str(specifier)) => rlf_registry_spec(specifier.clone(), pair.key.clone()),
+                        .Some(_) => false,
+                        .None => true
+                    }
+                    if !spec_ok {
+                        continue
+                    }
+                    match rsc_pnpm_version_value(entry) {
+                        .Some(version) => {
+                            if !out.contains(pair.key.clone()) {
+                                let _ = out.insert(pair.key.clone(), version)
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn rsc_pnpm_ensure_importers(mut scan: RepositoryScanContext) {
+    if scan.pnpm_lock_importers_ready.contains("1".clone()) {
+        return
+    }
+    let _ = scan.pnpm_lock_importers_ready.insert("1".clone())
+    let snapshot_opt = rlf_load_snapshot_mut(mut scan, "pnpm-lock.yaml".clone())
+    let .Some(snapshot) = snapshot_opt else { return }
+    let data = snapshot.data.clone()
+    match data.clone().get("projects") {
+        .Some(projects) => {
+            match projects {
+                .Map(pairs) => {
+                    for pair in pairs {
+                        let map = rsc_pnpm_importer_versions_from_value(pair.value.clone())
+                        let _ = scan.pnpm_lock_importers.insert(pair.key.clone(), map)
+                    }
+                }
+                _ => {}
+            }
+        }
+        .None => {
+            match data.clone().get("importers") {
+                .Some(importers) => {
+                    match importers {
+                        .Map(pairs) => {
+                            for pair in pairs {
+                                let map = rsc_pnpm_importer_versions_from_value(pair.value.clone())
+                                let _ = scan.pnpm_lock_importers.insert(pair.key.clone(), map)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                .None => {
+                    let map = rsc_pnpm_importer_versions_from_value(data.clone())
+                    let _ = scan.pnpm_lock_importers.insert(".".clone(), map)
+                }
+            }
+        }
+    }
+    let root_map = match scan.pnpm_lock_importers.lookup(".".clone()) {
+        .Some(map) => map.clone(),
+        .None => Map.new()
+    }
+    scan.lock_pnpm_versions = root_map
+}
+
+fn rsc_pnpm_importers_ready(scan: RepositoryScanContext) -> bool {
+    scan.pnpm_lock_importers_ready.contains("1".clone())
+}
+
 fn rsc_pnpm_lock_version(scan: RepositoryScanContext, name: str) -> Option<str> {
-    if scan.lock_versions_ready {
+    if scan.lock_versions_ready || rsc_pnpm_importers_ready(scan.clone()) {
         if scan.lock_pnpm_versions.contains(name.clone()) {
             return .Some(scan.lock_pnpm_versions.get(name) ?? "")
         }
         return .None
     }
-    let text = scan.cached_text("pnpm-lock.yaml".clone()) ?? return .None
-    let normalized = rsc_pnpm_project_text(text)
-    let doc = YamlDoc.parse(normalized) catch { _ => return .None }
-    let root_id = doc.root() ?? return .None
-    let root = doc.value(root_id)
-    let entry = rsc_pnpm_find_importer(root, name) ?? return .None
-    rsc_pnpm_version_value(entry)
+    let work = scan.clone()
+    rsc_pnpm_ensure_importers(mut work)
+    match work.pnpm_lock_importers.lookup(".".clone()) {
+        .Some(map) => match map.lookup(name) {
+            .Some(version) => .Some(version),
+            .None => .None
+        },
+        .None => .None
+    }
 }
 
 fn rsc_yarn_header_selectors(header: str) -> Vec<str> {
@@ -1361,10 +1459,10 @@ fn rsc_populate_scan_caches(
         .Some(text) => { scan.lock_npm_versions = rsc_npm_versions_from_text(text) }
         .None => {}
     }
-    match scan.cached_text("pnpm-lock.yaml".clone()) {
-        .Some(text) => { scan.lock_pnpm_versions = rsc_pnpm_versions_from_text(text) }
-        .None => {}
-    }
+    let _ = rlf_load_snapshot_mut(mut scan, "package-lock.json".clone())
+    rsc_pnpm_ensure_importers(mut scan)
+    let _ = rlf_load_snapshot_mut(mut scan, "yarn.lock".clone())
+    let _ = rlf_load_snapshot_mut(mut scan, "bun.lock".clone())
     match scan.cached_text("yarn.lock".clone()) {
         .Some(text) => {
             scan.lock_yarn_classic = ascii_lower(text.clone()).contains("# yarn lockfile v1")
@@ -1400,39 +1498,147 @@ fn rsc_locked_version(scan: RepositoryScanContext, name: str, spec: str) -> Opti
     rsc_bun_lock_version(scan, name, spec)
 }
 
+fn rsc_pnpm_importer_lookup(scan: RepositoryScanContext, name: str, manifest: str) -> Option<str> {
+    let directory = rlf_manifest_directory(manifest)
+    let key = if directory.len() == 0 { ".".clone() } else { directory }
+    match scan.pnpm_lock_importers.lookup(key) {
+        .Some(map) => map.lookup(name),
+        .None => .None
+    }
+}
+
+fn rsc_pnpm_lock_version_for_manifest_mut(
+    mut scan: RepositoryScanContext,
+    name: str,
+    manifest: str,
+) -> Option<str> {
+    rsc_pnpm_ensure_importers(mut scan)
+    rsc_pnpm_importer_lookup(scan, name, manifest)
+}
+
 fn rsc_pnpm_lock_version_for_manifest(
     scan: RepositoryScanContext,
     name: str,
     manifest: str,
 ) -> Option<str> {
-    let text = scan.cached_text("pnpm-lock.yaml".clone()) ?? return .None
-    let normalized = rsc_pnpm_project_text(text)
-    let doc = YamlDoc.parse(normalized) catch { _ => return .None }
-    let root_id = doc.root() ?? return .None
-    let root = doc.value(root_id)
-    let importer_key = if manifest == "package.json" {
-        ".".clone()
-    } else if manifest.ends_with("/package.json") {
-        manifest[..manifest.len() - "/package.json".len()].clone()
-    } else {
-        ".".clone()
+    if rsc_pnpm_importers_ready(scan.clone()) {
+        return rsc_pnpm_importer_lookup(scan, name, manifest)
     }
-    let projects: Option<YamlValue> = match root.get("projects") {
-        .Some(v) => .Some(v),
-        .None => root.get("importers")
+    let work = scan.clone()
+    rsc_pnpm_lock_version_for_manifest_mut(mut work, name, manifest)
+}
+
+fn rsc_parse_npm_alias(spec: str) -> Option<(str, str)> {
+    if !spec.starts_with("npm:") {
+        return .None
     }
-    let .Some(projs) = projects else { return .None }
-    let .Some(importer) = projs.get(importer_key) else { return .None }
-    for section in rsc_pkg_sections() {
-        match importer.get(section) {
-            .Some(.Map(pairs)) => {
-                for pair in pairs {
-                    if pair.key == name {
-                        return rsc_pnpm_version_value(pair.value)
+    let rest = spec[4..].clone()
+    if !rest.starts_with("@") {
+        let at = rest.find("@") ?? return .None
+        if at == 0 || at + 1 >= rest.len() {
+            return .None
+        }
+        let alias_name = rest[..at].clone()
+        let alias_range = rest[at + 1..].clone()
+        return .Some((alias_name, alias_range))
+    }
+    let slash = rest.find("/") ?? return .None
+    let search = rest[slash + 1..].clone()
+    let rel = search.find("@") ?? return .None
+    let at = slash + 1 + rel
+    if rel == 0 || at + 1 >= rest.len() {
+        return .None
+    }
+    let alias_name = rest[..at].clone()
+    let alias_range = rest[at + 1..].clone()
+    .Some((alias_name, alias_range))
+}
+
+fn rsc_legacy_package_lock_fallback(scan: RepositoryScanContext, name: str) -> Option<str> {
+    let snapshot_opt = rlf_load_snapshot_copy(scan.clone(), "package-lock.json".clone())
+    let .Some(snapshot) = snapshot_opt else { return .None }
+    match snapshot.data.clone().get("lockfileVersion") {
+        .Some(.Int(n)) => {
+            if n < 1 || n > 3 {
+                return .None
+            }
+        }
+        .Some(_) => return .None,
+        .None => {}
+    }
+    match snapshot.data.clone().get("packages") {
+        .Some(packages) => {
+            if packages.get("".clone()).is_some() {
+                return .None
+            }
+        }
+        .None => {}
+    }
+    rsc_package_lock_version(scan, name)
+}
+
+fn rsc_is_protocol_spec(spec: str) -> bool {
+    spec.starts_with("file:") || spec.starts_with("link:") || spec.starts_with("workspace:")
+        || spec.starts_with("http:") || spec.starts_with("https:") || spec.starts_with("git")
+        || spec.starts_with("github:")
+}
+
+fn effective_dependency_version_spec_impl(
+    mut scan: RepositoryScanContext,
+    pkg: YamlValue,
+    names: Vec<str>,
+    directory: str,
+    enforce_bounds: bool,
+) -> Option<str> {
+    let manifest_pkg = rlf_package_without_peers(pkg)
+    for name in names {
+        let declared_opt = rlf_package_dep_spec(manifest_pkg.clone(), name.clone())
+        let .Some(declared) = declared_opt else { continue }
+        let mut_spec = declared.trim().clone()
+        if mut_spec.len() == 0 {
+            continue
+        }
+        if mut_spec.starts_with("npm:") {
+            match rsc_parse_npm_alias(mut_spec.clone()) {
+                .Some(alias) => {
+                    if alias.0 != name {
+                        continue
+                    }
+                    mut_spec = alias.1.clone()
+                }
+                .None => { return .None }
+            }
+        }
+        if rsc_is_protocol_spec(mut_spec.clone()) {
+            continue
+        }
+        match rlf_read_locked_version_mut(
+            mut scan,
+            manifest_pkg.clone(),
+            directory.clone(),
+            name.clone(),
+        ) {
+            .Some(locked) => {
+                if enforce_bounds && !version_spec_allows_locked(mut_spec.clone(), locked.clone()) {
+                    continue
+                }
+                return .Some(locked)
+            }
+            .None => {
+                if !enforce_bounds {
+                    match rsc_legacy_package_lock_fallback(scan.clone(), name.clone()) {
+                        .Some(legacy) => {
+                            if version_spec_has_bounds(mut_spec.clone()) {
+                                return .Some(legacy)
+                            }
+                        }
+                        .None => {}
                     }
                 }
             }
-            _ => {}
+        }
+        if version_spec_has_bounds(mut_spec.clone()) {
+            return .Some(mut_spec)
         }
     }
     .None
@@ -1444,13 +1650,18 @@ pub fn effective_dependency_version_spec_for_manifest(
     names: Vec<str>,
     manifest: str,
 ) -> Option<str> {
-    for name in names.clone() {
-        match rsc_pnpm_lock_version_for_manifest(scan, name, manifest.clone()) {
-            .Some(v) => return .Some(v),
-            .None => {}
-        }
-    }
-    effective_dependency_version_spec(scan, pkg, names)
+    let work = scan.clone()
+    effective_dependency_version_spec_for_manifest_mut(mut work, pkg, names, manifest)
+}
+
+pub fn effective_dependency_version_spec_for_manifest_mut(
+    mut scan: RepositoryScanContext,
+    pkg: YamlValue,
+    names: Vec<str>,
+    manifest: str,
+) -> Option<str> {
+    let directory = rlf_manifest_directory(manifest)
+    effective_dependency_version_spec_impl(mut scan, pkg, names, directory, true)
 }
 
 pub fn effective_dependency_version_spec(
@@ -1458,22 +1669,16 @@ pub fn effective_dependency_version_spec(
     pkg: YamlValue,
     names: Vec<str>,
 ) -> Option<str> {
-    let declared = rsc_version_spec_or_default(pkg, names.clone()) ?? return .None
-    let trimmed = declared.trim().clone()
-    if trimmed.starts_with("file:") || trimmed.starts_with("link:")
-        || trimmed.starts_with("workspace:") || trimmed.starts_with("http:")
-        || trimmed.starts_with("https:") || trimmed.starts_with("git")
-        || trimmed.starts_with("github:")
-    {
-        return .None
-    }
-    for name in names {
-        match rsc_locked_version(scan, name, trimmed.clone()) {
-            .Some(v) => return .Some(v),
-            .None => {}
-        }
-    }
-    .Some(trimmed)
+    let work = scan.clone()
+    effective_dependency_version_spec_mut(mut work, pkg, names)
+}
+
+pub fn effective_dependency_version_spec_mut(
+    mut scan: RepositoryScanContext,
+    pkg: YamlValue,
+    names: Vec<str>,
+) -> Option<str> {
+    effective_dependency_version_spec_impl(mut scan, pkg, names, "".clone(), false)
 }
 
 fn rsc_locked_spec(scan: RepositoryScanContext, pkg: YamlValue, names: Vec<str>) -> Option<str> {

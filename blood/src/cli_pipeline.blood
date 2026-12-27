@@ -11,6 +11,9 @@ fn cli_severity_rank(s: Severity) -> u64 {
 }
 
 pub fn cli_mode_included(f: Diagnostic, mode: str) -> bool {
+    if f.compatibility_test.is_some() {
+        return true
+    }
     mode == "exploratory" || f.severity != .Suggestion
 }
 
@@ -179,6 +182,9 @@ pub fn cli_fails_on_findings(findings: Vec<Diagnostic>, fail_on: str) -> bool {
         return false
     }
     for f in findings {
+        if f.compatibility_test.is_some() {
+            continue
+        }
         if cli_severity_rank(f.severity) >= threshold {
             return true
         }
@@ -252,11 +258,14 @@ pub fn cli_build_report_data(
     mode: str,
     show_all_locations: bool,
 ) -> ReportData {
+    let actionable_findings: Vec<Diagnostic> = findings.filter({ f => f.compatibility_test.is_none() })
+    let compatibility_findings: Vec<Diagnostic> = findings.filter({ f => f.compatibility_test.is_some() })
+    let actionable_display: Vec<Diagnostic> = display_findings.filter({ f => f.compatibility_test.is_none() })
     let aggregates: Vec<AggregatedFinding> = Vec.new()
     let fix_first: Vec<str> = Vec.new()
     let ai_handoffs: Vec<str> = Vec.new()
     let idx: u64 = 0
-    for f in display_findings {
+    for f in actionable_display.clone() {
         let messages: Vec<str> = Vec.new()
         messages.push(f.message.clone())
         let workflow_list: Vec<str> = Vec.new()
@@ -291,11 +300,11 @@ pub fn cli_build_report_data(
         target_path: target_path.clone(),
         workflow_count,
         scanned_at: "".clone(),
-        top_findings: display_findings.clone(),
+        top_findings: actionable_display.clone(),
         top_aggregated_findings: aggregates,
-        findings: findings.clone(),
+        findings: actionable_findings,
         workflows: Vec.new(),
-        compatibility_findings: Vec.new(),
+        compatibility_findings,
         fix_first,
         ai_handoff: ai_handoffs,
         analysis_warnings: Vec.new(),

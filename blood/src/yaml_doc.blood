@@ -137,6 +137,24 @@ pub struct YamlDoc {
 }
 
 pub fn YamlDoc.parse(text: str) -> YamlDoc fails { yaml.Error } {
+    let doc = yaml.parse(text)?
+    YamlDoc.from_parsed(doc, text)
+}
+
+/// Strict YAML parse for lockfiles: duplicate mapping keys and aliases are
+/// rejected instead of silently accepted (mirrors the TS uniqueKeys /
+/// maxAliasCount: 0 policy).
+pub fn YamlDoc.parse_strict(text: str) -> YamlDoc fails { yaml.Error } {
+    let options = yaml.Options {
+        allow_duplicate_keys: false,
+        validate_aliases: true,
+        max_alias_expansions: 0,
+    }
+    let doc = yaml.parse_with(text, options)?
+    YamlDoc.from_parsed(doc, text)
+}
+
+fn YamlDoc.from_parsed(doc: yaml.Doc, text: str) -> YamlDoc {
     let starts: Vec<u64> = Vec.new()
     starts.push(0)
     let si: u64 = 0
@@ -147,7 +165,7 @@ pub fn YamlDoc.parse(text: str) -> YamlDoc fails { yaml.Error } {
         si += 1
     }
     YamlDoc {
-        doc: yaml.parse(text)?,
+        doc: doc.clone(),
         src: text.clone(),
         line_starts: starts,
         extra_docs: Vec.new(),

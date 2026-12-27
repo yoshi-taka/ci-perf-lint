@@ -6,7 +6,16 @@ namespace actions_performance_lint
 
 pub fn render_text(findings: Vec<Diagnostic>, workflow_count: u64) -> str {
     let out = ""
+    let actionable: Vec<Diagnostic> = Vec.new()
+    let compat_count: u64 = 0
     for f in findings {
+        if f.compatibility_test.is_some() {
+            compat_count += 1
+        } else {
+            actionable.push(f.clone())
+        }
+    }
+    for f in actionable.clone() {
         out.push("${f.location.path}:${f.location.line}:${f.location.column}  ${f.severity.label()}  ${f.rule_id}  ${f.message}\n")
         if !f.why.is_empty() {
             out.push("  why: ${f.why}\n")
@@ -21,14 +30,17 @@ pub fn render_text(findings: Vec<Diagnostic>, workflow_count: u64) -> str {
     let errors: u64 = 0
     let warnings: u64 = 0
     let suggestions: u64 = 0
-    for f in findings {
+    for f in actionable.clone() {
         match f.severity {
             .Error => errors += 1,
             .Warning => warnings += 1,
             .Suggestion => suggestions += 1
         }
     }
-    out.push("\n$workflow_count workflow(s), ${findings.len()} finding(s) ($errors error, $warnings warning, $suggestions suggestion)\n")
+    out.push("\n$workflow_count workflow(s), ${actionable.len()} finding(s) ($errors error, $warnings warning, $suggestions suggestion)\n")
+    if compat_count > 0 {
+        out.push("Recognized $compat_count compatibility-test target(s), excluded from upgrade warnings. Use --findings-only or --format json for details.\n")
+    }
     out
 }
 

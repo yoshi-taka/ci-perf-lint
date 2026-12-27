@@ -1,0 +1,337 @@
+namespace actions_performance_lint
+
+// Port of test/boundary-root-lockfile-versions.test.ts and the strongest
+// official/upstream regressions. Exercises the cached root lockfile reader.
+
+fn rlf_test_manifest(deps_json: str) -> YamlValue {
+    parse_package_json_object_text(deps_json) ?? .Map(Vec.new())
+}
+
+fn rlf_test_read(text: str, file: str, manifest_json: str) -> Map<str, str> {
+    parse_root_lockfile_versions(text.clone(), file.clone(), rlf_test_manifest(manifest_json.clone()))
+}
+
+fn rlf_test_read_name(text: str, file: str, manifest_json: str, name: str) -> Option<str> {
+    let versions = rlf_test_read(text, file, manifest_json)
+    versions.lookup(name)
+}
+
+test "root lockfile reads npm lockfile versions 1 2 3" {
+    for lv in [1u64, 2, 3] {
+        let text = "{\"lockfileVersion\":$lv,\"dependencies\":{\"husky\":{\"version\":\"9.1.7\"}},\"packages\":{\"\":{\"devDependencies\":{\"husky\":\"^9.0.0\"}},\"node_modules/husky\":{\"version\":\"9.1.7\"}}}"
+        assert rlf_test_read_name(text, "package-lock.json".clone(), "{\"devDependencies\":{\"husky\":\"^9.0.0\"}}", "husky".clone()) == .Some("9.1.7".clone())
+    }
+}
+
+test "root lockfile npm scoped names do not borrow nested entries" {
+    let text = "{\"lockfileVersion\":3,\"packages\":{\"\":{\"dependencies\":{\"@scope/tool\":\"^9.0.0\"}},\"node_modules/@scope/tool\":{\"version\":\"9.1.7\"},\"node_modules/other/node_modules/@scope/tool\":{\"version\":\"9.9.9\"}}}"
+    assert rlf_test_read_name(text, "package-lock.json".clone(), "{\"dependencies\":{\"@scope/tool\":\"^9.0.0\"}}", "@scope/tool".clone()) == .Some("9.1.7".clone())
+}
+
+test "root lockfile rejects unsupported npm entries and stale aliases" {
+    let manifest = "{\"devDependencies\":{\"husky\":\"^9.0.0\"}}"
+    for entry in ["{\"link\":true,\"version\":\"9.1.7\"}", "{\"name\":\"another-package\",\"version\":\"9.1.7\"}", "{\"version\":\"9.1.7-beta.1\"}", "{\"version\":9}"] {
+        let text = "{\"lockfileVersion\":3,\"packages\":{\"\":{\"devDependencies\":{\"husky\":\"^9.0.0\"}},\"node_modules/husky\":$entry}}"
+        assert rlf_test_read_name(text, "package-lock.json".clone(), manifest.clone(), "husky".clone()).is_none()
+    }
+    let stale = "{\"lockfileVersion\":3,\"packages\":{\"\":{\"devDependencies\":{\"husky\":\"npm:other@^9.0.0\"}},\"node_modules/husky\":{\"version\":\"9.1.7\"}}}"
+    assert rlf_test_read_name(stale, "package-lock.json".clone(), manifest, "husky".clone()).is_none()
+}
+
+test "root lockfile reads bun comments and trailing commas and rejects bad tuples" {
+    let manifest = "{\"devDependencies\":{\"husky\":\"^9.0.0\"}}"
+    let text = "{\n  // root workspace only\n  \"workspaces\": {\"\": {\"devDependencies\": {\"husky\": \"^9.0.0\",},},},\n  \"packages\": {\"husky\": [\"husky@9.1.7\", \"https://example.test/a,}\", {},],},\n  /* ignored */\n}"
+    assert rlf_test_read_name(text, "bun.lock".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    for entry in ["other@9.1.7", "husky@workspace:packages/husky", "husky@9.1.7-beta.1"] {
+        let bad = "{\"workspaces\":{\"\":{\"devDependencies\":{\"husky\":\"^9.0.0\"}}},\"packages\":{\"husky\":[\"$entry\"]}}"
+        assert rlf_test_read_name(bad, "bun.lock".clone(), manifest.clone(), "husky".clone()).is_none()
+    }
+    let other = "{\"workspaces\":{\"packages/other\":{\"devDependencies\":{\"husky\":\"^9.0.0\"}}},\"packages\":{\"husky\":[\"husky@9.1.7\"]}}"
+    assert rlf_test_read(other, "bun.lock".clone(), manifest).lookup("husky".clone()).is_none()
+}
+
+test "root lockfile reads pnpm root entries peer suffixes and v13 projects" {
+    let manifest = "{\"devDependencies\":{\"husky\":\"^9.0.0\"}}"
+    let v6 = "lockfileVersion: '6.0'\ndevDependencies:\n  husky:\n    specifier: ^9.0.0\n    version: 9.1.7\n"
+    let v9 = "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      husky:\n        specifier: ^9.0.0\n        version: 9.1.7(typescript@5.0.0)\n"
+    assert rlf_test_read_name(v6, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    assert rlf_test_read_name(v9, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    let v13 = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky:\n        specifier: ^9.0.0\n        version: 9.1.7\n"
+    assert rlf_test_read_name(v13, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    let exact = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky: 9.1.7\n"
+    assert rlf_test_read_name(exact, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    let tabs = "{\n\tlockfileVersion: '13.0',\n\tprojects: {\n\t\t'.': {\n\t\t\tdevDependencies: {\n\t\t\t\thusky: 9.1.7,\n\t\t\t},\n\t\t},\n\t},\n}"
+    assert rlf_test_read_name(tabs, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    let two_doc = "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    packageManagerDependencies:\n      pnpm:\n        specifier: 13.0.0\n        version: 13.0.0\n---\nlockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky: 9.1.7\n"
+    assert rlf_test_read_name(two_doc, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    for version in ["link:../husky", "file:husky-9.1.7.tgz", "other@9.1.7", "9.1.7-beta.1"] {
+        let text = "importers:\n  .:\n    dependencies:\n      husky:\n        version: $version\n"
+        let m = "{\"dependencies\":{\"husky\":\"^9.0.0\"}}"
+        assert rlf_test_read_name(text, "pnpm-lock.yaml".clone(), m, "husky".clone()).is_none()
+    }
+}
+
+test "root lockfile reads yarn classic and berry selectors" {
+    let scoped_manifest = "{\"devDependencies\":{\"@scope/tool\":\"^8.0.0\"}}"
+    let classic = "# yarn lockfile v1\r\n\r\n\"@scope/tool@^8.0.0\", \"@scope/tool@^9.0.0\":\r\n  version \"9.1.7\"\r\n  dependencies:\r\n    other \"^1.0.0\"\r\n"
+    assert rlf_test_read_name(classic, "yarn.lock".clone(), scoped_manifest.clone(), "@scope/tool".clone()) == .Some("9.1.7".clone())
+    let manifest = "{\"devDependencies\":{\"husky\":\"^9.0.0\"}}"
+    let mismatch = "# yarn lockfile v1\n\nhusky@^8.0.0:\n  version \"9.1.7\"\n"
+    assert rlf_test_read_name(mismatch, "yarn.lock".clone(), manifest.clone(), "husky".clone()).is_none()
+    let ambiguous = "# yarn lockfile v1\n\nhusky@^9.0.0:\n  version \"9.1.7\"\nhusky@^9.0.0:\n  version \"9.2.0\"\n"
+    assert rlf_test_read_name(ambiguous, "yarn.lock".clone(), manifest.clone(), "husky".clone()).is_none()
+    let berry = "\"husky@npm:^8.0.0, husky@npm:^9.0.0\":\n  version: 9.1.7\n  resolution: \"husky@npm:9.1.7\"\n"
+    assert rlf_test_read_name(berry, "yarn.lock".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    for resolution in ["other@npm:9.1.7", "husky@workspace:."] {
+        let text = "\"husky@npm:^9.0.0\":\n  version: 9.1.7\n  resolution: \"$resolution\"\n"
+        assert rlf_test_read_name(text, "yarn.lock".clone(), manifest.clone(), "husky".clone()).is_none()
+    }
+}
+
+test "root lockfile malformed input aliases and duplicate keys are unknown" {
+    for file in ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"] {
+        assert rlf_test_read("{broken".clone(), file.clone(), "{\"dependencies\":{\"husky\":\"^9.0.0\"}}".clone()).len() == 0
+    }
+    let alias = "root: &root {dependencies: {husky: \"9.1.7\"}}\nimporters: {.: *root}\n"
+    let dup = "dependencies: {husky: \"9.1.7\", husky: \"9.2.0\"}\n"
+    let manifest = "{\"dependencies\":{\"husky\":\"^9.0.0\"}}"
+    assert rlf_test_read(alias, "pnpm-lock.yaml".clone(), manifest.clone()).len() == 0
+    assert rlf_test_read(dup, "pnpm-lock.yaml".clone(), manifest).len() == 0
+}
+
+test "root lockfile skips undeclared transitive packages and prototype names" {
+    let undeclared = "{\"lockfileVersion\":1,\"dependencies\":{\"husky\":{\"version\":\"9.1.7\"}}}"
+    assert rlf_test_read(undeclared.clone(), "package-lock.json".clone(), "{}".clone()).len() == 0
+    let proto = "{\"lockfileVersion\":3,\"packages\":{}}"
+    assert rlf_test_read(proto, "package-lock.json".clone(), "{\"dependencies\":{\"constructor\":\"^9.0.0\"}}".clone()).len() == 0
+}
+
+test "root lockfile reads every dependency section when earlier sections absent" {
+    let cases = [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies"
+    ]
+    for section in cases {
+        let root = "{\"$section\":{\"@scope/tool\":\"^1.0.0\"}}"
+        let npm_lock = "{\"lockfileVersion\":3,\"packages\":{\"\":$root,\"node_modules/@scope/tool\":{\"version\":\"1.2.3\"}}}"
+        let bun_lock = "{\"lockfileVersion\":1,\"workspaces\":{\"\":$root},\"packages\":{\"@scope/tool\":[\"@scope/tool@1.2.3\", \"\", {}, \"\"]}}"
+        let pnpm_lock = "{\"lockfileVersion\":\"9.0\",\"importers\":{\".\":{\"$section\":{\"@scope/tool\":{\"specifier\":\"^1.0.0\",\"version\":\"1.2.3\"}}}}}"
+        let berry = "\"@scope/tool@npm:^1.0.0\":\n  version: 1.2.3\n  resolution: \"@scope/tool@npm:1.2.3\"\n"
+        let classic = "# yarn lockfile v1\n\n\"@scope/tool@^1.0.0\":\n  version \"1.2.3\"\n"
+        assert rlf_test_read_name(npm_lock, "package-lock.json".clone(), root.clone(), "@scope/tool".clone()) == .Some("1.2.3".clone())
+        assert rlf_test_read_name(bun_lock, "bun.lock".clone(), root.clone(), "@scope/tool".clone()) == .Some("1.2.3".clone())
+        assert rlf_test_read_name(pnpm_lock, "pnpm-lock.yaml".clone(), root.clone(), "@scope/tool".clone()) == .Some("1.2.3".clone())
+        assert rlf_test_read_name(berry, "yarn.lock".clone(), root.clone(), "@scope/tool".clone()) == .Some("1.2.3".clone())
+        assert rlf_test_read_name(classic, "yarn.lock".clone(), root, "@scope/tool".clone()) == .Some("1.2.3".clone())
+    }
+}
+
+test "root lockfile missing root package-lock and bun entries are not evidence" {
+    let manifest = "{\"devDependencies\":{\"husky\":\"^9.0.0\"}}"
+    let npm_lock = "{\"lockfileVersion\":3,\"packages\":{\"node_modules/husky\":{\"version\":\"9.1.7\"}}}"
+    let bun_lock = "{\"lockfileVersion\":1,\"workspaces\":{},\"packages\":{\"husky\":[\"husky@9.1.7\"]}}"
+    assert rlf_test_read(npm_lock, "package-lock.json".clone(), manifest.clone()).len() == 0
+    assert rlf_test_read(bun_lock, "bun.lock".clone(), manifest).len() == 0
+}
+
+test "root lockfile bun root peers and dev dependencies stay direct" {
+    let root = "{\"devDependencies\":{\"@eslint/js\":\"^9.37.0\",\"@types/bun\":\"latest\",\"eslint\":\"^9.37.0\"},\"peerDependencies\":{\"typescript\":\"^5\"}}"
+    let text = "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": $root,\n    \"packages/pkg-a\": {\"name\": \"pkg-a\", \"dependencies\": {\"pkg-b\": \"workspace:*\"}},\n    \"packages/pkg-b\": {\"name\": \"pkg-b\", \"version\": \"1.0.0\"}\n  },\n  \"packages\": {\n    \"@eslint/js\": [\"@eslint/js@9.37.0\", \"\", {}, \"\"],\n    \"@types/bun\": [\"@types/bun@1.2.23\", \"\", {\"dependencies\": {\"bun-types\": \"1.2.23\"}}, \"\"],\n    \"eslint\": [\"eslint@9.37.0\", \"\", {}, \"\"],\n    \"typescript\": [\"typescript@5.9.3\", \"\", {}, \"\"],\n    \"bun-types\": [\"bun-types@1.2.23\", \"\", {}, \"\"],\n    \"pkg-a\": [\"pkg-a@workspace:packages/pkg-a\"],\n    \"pkg-b\": [\"pkg-b@workspace:packages/pkg-b\"]\n  }\n}"
+    let versions = rlf_test_read(text, "bun.lock".clone(), root)
+    assert versions.len() == 4
+    assert (versions.get("@eslint/js".clone()) ?? "") == "9.37.0"
+    assert (versions.get("@types/bun".clone()) ?? "") == "1.2.23"
+    assert (versions.get("eslint".clone()) ?? "") == "9.37.0"
+    assert (versions.get("typescript".clone()) ?? "") == "5.9.3"
+}
+
+test "root lockfile yarn metadata order does not change root evidence" {
+    let deps = "  dependencies:\n    another-package: npm:^2.0.0\n"
+    let meta = "  dependenciesMeta:\n    another-package:\n      optional: true\n"
+    for metadata_first in [true, false] {
+        let body = if metadata_first { "$meta$deps" } else { "$deps$meta" }
+        let text = "\"some-package@npm:^1.0.0\":\n  version: 1.2.3\n  resolution: some-package@npm:1.2.3\n$body\n\"another-package@npm:^2.0.0\":\n  version: 2.3.4\n  resolution: another-package@npm:2.3.4\n"
+        let manifest = "{\"dependencies\":{\"some-package\":\"^1.0.0\"}}"
+        let versions = rlf_test_read(text, "yarn.lock".clone(), manifest)
+        assert versions.len() == 1
+        assert (versions.get("some-package".clone()) ?? "") == "1.2.3"
+    }
+}
+
+test "root lockfile yarn classic grammar edge cases" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    for eol in ["\n", "\r\n", "\r"] {
+        let text = "# yarn lockfile v1${eol}widget@^1.0.0:${eol}  version \"1.2.3\"${eol}"
+        assert rlf_test_read_name(text, "yarn.lock".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    }
+    let case_marker = "# generated\n# YaRn LoCkFiLe V1\nwidget@^1.0.0:\n  version \"1.2.3\"\n"
+    assert rlf_test_read_name(case_marker, "yarn.lock".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    let berry_with_marker = "noise: \"# yarn lockfile v1\"\n\"widget@npm:^1.0.0\":\n  version: 1.2.3\n  resolution: \"widget@npm:1.2.3\"\n"
+    assert rlf_test_read_name(berry_with_marker, "yarn.lock".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    let nested = "# yarn lockfile v1\nwidget@^1.0.0:\n  version \"1.2.3\"\n  dependencies:\n    version \"9.9.9\"\n"
+    assert rlf_test_read_name(nested, "yarn.lock".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    let wrong_selector = "# yarn lockfile v1\nwidget@^0.0.0:\n  version \"1.2.3\"\n"
+    assert rlf_test_read_name(wrong_selector, "yarn.lock".clone(), manifest.clone(), "widget".clone()).is_none()
+    let ambiguous_keys = "# yarn lockfile v1\nwidget@^1.0.0:\n  version \"1.2.3\"\n  \"version\" \"1.9.9\"\n"
+    assert rlf_test_read_name(ambiguous_keys, "yarn.lock".clone(), manifest.clone(), "widget".clone()).is_none()
+    let indented = "# yarn lockfile v1\nwidget@^1.0.0:\n  version \"1.2.3\"\n"
+    let spaced_header = "\"widget@^0.0.0\" ,\t\"widget@^1.0.0\":\n  version\n"
+    assert rlf_test_read_name("${ "# yarn lockfile v1\n".clone() }${spaced_header}  version: \"1.2.3\"\n", "yarn.lock".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    assert rlf_test_read_name(indented, "yarn.lock".clone(), manifest, "widget".clone()) == .Some("1.2.3".clone())
+    let escaped = "# yarn lockfile v1\n\n\"\\u0077idget@^1.0.0\":\n  \"ver\\u0073ion\": \"1.2.\\u0033\"\n"
+    assert rlf_test_read_name(escaped, "yarn.lock".clone(), "{\"dependencies\":{\"widget\":\"^1.0.0\"}}".clone(), "widget".clone()) == .Some("1.2.3".clone())
+    let windows_resolved = "# yarn lockfile v1\nwidget@^1.0.0:\n  resolved \"C:\\\\registry\\\\widget.tgz\"\n  version \"1.2.3\"\n"
+    assert rlf_test_read_name(windows_resolved, "yarn.lock".clone(), "{\"dependencies\":{\"widget\":\"^1.0.0\"}}".clone(), "widget".clone()) == .Some("1.2.3".clone())
+}
+
+test "root lockfile official npm and pnpm identity rules" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    let v2_wins = "{\"lockfileVersion\":2,\"packages\":{\"\":$manifest,\"node_modules/widget\":{\"version\":\"1.2.3\"}},\"dependencies\":{\"widget\":{\"version\":\"9.9.9\"}}}"
+    assert rlf_test_read_name(v2_wins, "package-lock.json".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    let link_target = "{\"lockfileVersion\":3,\"packages\":{\"\":$manifest,\"node_modules/widget\":{\"resolved\":\"packages/widget\",\"link\":true},\"packages/widget\":{\"name\":\"widget\",\"version\":\"1.2.3\"}}}"
+    assert rlf_test_read_name(link_target, "package-lock.json".clone(), manifest.clone(), "widget".clone()).is_none()
+    let future_npm = "{\"lockfileVersion\":5,\"packages\":{\"\":$manifest,\"node_modules/widget\":{\"version\":\"1.2.3\"}}}"
+    assert rlf_test_read_name(future_npm, "package-lock.json".clone(), manifest.clone(), "widget".clone()).is_none()
+    let top = "{\"lockfileVersion\":1,\"workspaces\":{\"\":$manifest},\"packages\":{\"widget\":[\"widget@1.2.3\", \"\", {}, \"\"]}}"
+    let future_bun = "{\"lockfileVersion\":99,\"workspaces\":{\"\":$manifest},\"packages\":{\"widget\":[\"widget@1.2.3\", \"\", {}, \"\"]}}"
+    assert rlf_test_read_name(top, "bun.lock".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    assert rlf_test_read_name(future_bun, "bun.lock".clone(), manifest.clone(), "widget".clone()).is_none()
+    for resolution in ["file:../widget", "file:../widget.tgz", "workspace:packages/widget"] {
+        let text = "{\"lockfileVersion\":1,\"workspaces\":{\"\":$manifest},\"packages\":{\"widget\":[\"widget@$resolution\"]}}"
+        assert rlf_test_read_name(text, "bun.lock".clone(), manifest.clone(), "widget".clone()).is_none()
+    }
+    for version in ["1.2.3", "1.2.3(peer@2.0.0)", "1.2.3(peer@2.0.0(other@3.0.0))", "1.2.3(@scope/peer@2.0.0)(other@3.0.0)"] {
+        let text = "{\"lockfileVersion\":\"9.0\",\"importers\":{\".\":{\"dependencies\":{\"widget\":{\"specifier\":\"^1.0.0\",\"version\":\"$version\"}}}}}"
+        assert rlf_test_read_name(text, "pnpm-lock.yaml".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    }
+    for version in ["1.2.3(peer@2.0.0))", "1.2.3((peer@2.0.0)", "1.2.3()", "1.2.3(peer@2.0.0)garbage)"] {
+        let text = "{\"lockfileVersion\":\"9.0\",\"importers\":{\".\":{\"dependencies\":{\"widget\":{\"version\":\"$version\"}}}}}"
+        assert rlf_test_read_name(text, "pnpm-lock.yaml".clone(), manifest.clone(), "widget".clone()).is_none()
+    }
+    for specifier in ["npm:another@^1.0.0", "workspace:*", "file:../widget", "link:../widget"] {
+        let text = "{\"lockfileVersion\":\"9.0\",\"importers\":{\".\":{\"dependencies\":{\"widget\":{\"specifier\":\"$specifier\",\"version\":\"1.2.3\"}}}}}"
+        assert rlf_test_read_name(text, "pnpm-lock.yaml".clone(), manifest.clone(), "widget".clone()).is_none()
+    }
+    let catalogs = "{\"lockfileVersion\":\"9.0\",\"catalogs\":{\"tools\":{\"widget\":{\"specifier\":\"^1.0.0\",\"version\":\"1.9.9\"}}},\"importers\":{\".\":{\"dependencies\":{\"widget\":{\"specifier\":\"catalog:tools\",\"version\":\"1.2.3\"}}},\"packages/other\":{\"dependencies\":{\"widget\":{\"version\":\"1.8.8\"}}}}}"
+    assert rlf_test_read_name(catalogs, "pnpm-lock.yaml".clone(), "{\"dependencies\":{\"widget\":\"catalog:tools\"}}".clone(), "widget".clone()) == .Some("1.2.3".clone())
+}
+
+test "root lockfile unsupported protocols cannot borrow versions" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    let npm_source = "{\"lockfileVersion\":3,\"packages\":{\"\":$manifest,\"node_modules/widget\":{\"version\":\"1.2.3\"}}}"
+    let bun_source = "{\"lockfileVersion\":1,\"workspaces\":{\"\":$manifest},\"packages\":{\"widget\":[\"widget@1.2.3\", \"\", {}, \"\"]}}"
+    let pnpm_source = "{\"lockfileVersion\":\"9.0\",\"importers\":{\".\":{\"dependencies\":{\"widget\":{\"version\":\"1.2.3\"}}}}}"
+    let specs = ["portal:../widget", "exec:./script", "ssh://host/widget", "patch:widget@1.2.3#patch", "owner/repo", "npm:widget@", "npm:widget@owner/repo"]
+    for spec in specs {
+        let manifest_bad = "{\"dependencies\":{\"widget\":\"$spec\"}}"
+        assert rlf_test_read(npm_source.clone(), "package-lock.json".clone(), manifest_bad.clone()).len() == 0
+        assert rlf_test_read(bun_source.clone(), "bun.lock".clone(), manifest_bad.clone()).len() == 0
+        assert rlf_test_read(pnpm_source.clone(), "pnpm-lock.yaml".clone(), manifest_bad.clone()).len() == 0
+    }
+    assert rlf_test_read_name(npm_source, "package-lock.json".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    assert rlf_test_read_name(bun_source, "bun.lock".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    assert rlf_test_read_name(pnpm_source, "pnpm-lock.yaml".clone(), manifest, "widget".clone()) == .Some("1.2.3".clone())
+}
+
+test "root lockfile upstream pnpm yarn and bun regressions" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    let inline = "{\"lockfileVersion\":\"9.0\",\"importers\":{\".\":{\"dependencies\":{\"widget\":{\"specifier\":\"^1.0.0\",\"version\":\"1.2.3\"}}}},\"packages\":{\"widget@1.2.3\":{\"resolution\":{\"integrity\":\"sha512-example\"}}},\"snapshots\":{\"widget@1.2.3\":{}}}"
+    let normalized = "{\"lockfileVersion\":\"9.0\",\"importers\":{\".\":{\"dependencies\":{\"widget\":\"1.2.3\"},\"specifiers\":{\"widget\":\"^1.0.0\"}}},\"packages\":{\"widget@1.2.3\":{\"resolution\":{\"integrity\":\"sha512-example\"}}},\"snapshots\":{\"widget@1.2.3\":{}}}"
+    assert rlf_test_read_name(inline, "pnpm-lock.yaml".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    assert rlf_test_read_name(normalized, "pnpm-lock.yaml".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    let proto_root = "{\"lockfileVersion\":\"9.0\",\"importers\":{\"__proto__\":{\"dependencies\":{\"widget\":{\"specifier\":\"^9.0.0\",\"version\":\"9.9.9\"}}}}}"
+    assert rlf_test_read(proto_root, "pnpm-lock.yaml".clone(), manifest.clone()).len() == 0
+    let corrupt = "[default]\naws_secret_access_key = test-marker-not-a-real-key\n"
+    assert rlf_test_read(corrupt, "pnpm-lock.yaml".clone(), manifest.clone()).len() == 0
+    let explicit_key = "? \"widget@npm:^1.0.0, widget@npm:^0.0.1, widget@npm:^0.0.2, widget@npm:^0.0.3, widget@npm:^0.0.4, widget@npm:^0.0.5, widget@npm:^0.0.6, widget@npm:^0.0.7, widget@npm:^0.0.8, widget@npm:^0.0.9, widget@npm:^0.0.10, widget@npm:^0.0.11, widget@npm:^0.0.12, widget@npm:^0.0.13, widget@npm:^0.0.14, widget@npm:^0.0.15, widget@npm:^0.0.16, widget@npm:^0.0.17, widget@npm:^0.0.18, widget@npm:^0.0.19, widget@npm:^0.0.20, widget@npm:^0.0.21, widget@npm:^0.0.22, widget@npm:^0.0.23, widget@npm:^0.0.24, widget@npm:^0.0.25, widget@npm:^0.0.26, widget@npm:^0.0.27, widget@npm:^0.0.28, widget@npm:^0.0.29, widget@npm:^0.0.30, widget@npm:^0.0.31, widget@npm:^0.0.32, widget@npm:^0.0.33, widget@npm:^0.0.34, widget@npm:^0.0.35, widget@npm:^0.0.36, widget@npm:^0.0.37, widget@npm:^0.0.38, widget@npm:^0.0.39, widget@npm:^0.0.40, widget@npm:^0.0.41, widget@npm:^0.0.42, widget@npm:^0.0.43, widget@npm:^0.0.44, widget@npm:^0.0.45, widget@npm:^0.0.46, widget@npm:^0.0.47, widget@npm:^0.0.48, widget@npm:^0.0.49, widget@npm:^0.0.50, widget@npm:^0.0.51, widget@npm:^0.0.52, widget@npm:^0.0.53, widget@npm:^0.0.54, widget@npm:^0.0.55, widget@npm:^0.0.56, widget@npm:^0.0.57, widget@npm:^0.0.58, widget@npm:^0.0.59, widget@npm:^0.0.60, widget@npm:^0.0.61, widget@npm:^0.0.62, widget@npm:^0.0.63, widget@npm:^0.0.64, widget@npm:^0.0.65, widget@npm:^0.0.66, widget@npm:^0.0.67, widget@npm:^0.0.68, widget@npm:^0.0.69, widget@npm:^0.0.70, widget@npm:^0.0.71, widget@npm:^0.0.72, widget@npm:^0.0.73, widget@npm:^0.0.74, widget@npm:^0.0.75, widget@npm:^0.0.76, widget@npm:^0.0.77, widget@npm:^0.0.78, widget@npm:^0.0.79, widget@npm:^0.0.80, widget@npm:^0.0.81, widget@npm:^0.0.82, widget@npm:^0.0.83, widget@npm:^0.0.84, widget@npm:^0.0.85, widget@npm:^0.0.86, widget@npm:^0.0.87, widget@npm:^0.0.88, widget@npm:^0.0.89, widget@npm:^0.0.90, widget@npm:^0.0.91, widget@npm:^0.0.92, widget@npm:^0.0.93, widget@npm:^0.0.94, widget@npm:^0.0.95, widget@npm:^0.0.96, widget@npm:^0.0.97, widget@npm:^0.0.98, widget@npm:^0.0.99, widget@npm:^1.0.0\"\n:\n  version: 1.2.3\n  resolution: \"widget@npm:1.2.3\"\n"
+    assert rlf_test_read_name(explicit_key, "yarn.lock".clone(), manifest, "widget".clone()) == .Some("1.2.3".clone())
+    let duplicate_berry = "\"widget@npm:^1.0.0\":\n  version: 1.2.3\n  resolution: \"widget@npm:1.2.3\"\n\"widget@npm:^1.0.0\":\n  version: 1.2.3\n  resolution: \"widget@npm:1.2.3\"\n"
+    assert rlf_test_read(duplicate_berry, "yarn.lock".clone(), "{\"dependencies\":{\"widget\":\"^1.0.0\"}}".clone()).len() == 0
+}
+
+test "build repository context caches all pnpm importers once per scan" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-pnpm-cache")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/packages/app")?
+        std.sys.write_text(
+            "$root/package.json",
+            "{\"workspaces\":[\"packages/*\"],\"devDependencies\":{\"typescript\":\"5.4.1\"}}",
+        )?
+        std.sys.write_text(
+            "$root/packages/app/package.json",
+            "{\"devDependencies\":{\"typescript\":\"5.8.3\"}}",
+        )?
+        std.sys.write_text(
+            "$root/pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      typescript:\n        specifier: 5.4.1\n        version: 5.4.1\n  packages/app:\n    devDependencies:\n      typescript:\n        specifier: 5.8.3\n        version: 5.8.3\n",
+        )?
+        let ctx = build_repository_context(root.clone(), 1, 0, 0, .None)
+        let scan = ctx.scan_context ?? RepositoryScanContext.new(".")
+        assert scan.lock_snapshot_attempted.contains("pnpm-lock.yaml".clone())
+        assert scan.pnpm_lock_importers_ready.contains("1".clone())
+        assert scan.pnpm_lock_importers.len() == 2
+        assert scan.lock_pnpm_versions.contains("typescript".clone())
+        let root_pkg = parse_package_json_object_text(
+            "{\"workspaces\":[\"packages/*\"],\"devDependencies\":{\"typescript\":\"5.4.1\"}}",
+        ) ?? .Null
+        let app_pkg = parse_package_json_object_text(
+            "{\"devDependencies\":{\"typescript\":\"5.8.3\"}}",
+        ) ?? .Null
+        assert effective_dependency_version_spec(scan.clone(), root_pkg.clone(), "typescript".split("|")) == .Some("5.4.1".clone())
+        assert effective_dependency_version_spec_for_manifest(
+            scan.clone(),
+            app_pkg.clone(),
+            "typescript".split("|"),
+            "packages/app/package.json".clone(),
+        ) == .Some("5.8.3".clone())
+        let changed = scan.clone()
+        let _ = changed.text_cache.insert(
+            "pnpm-lock.yaml".clone(),
+            "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      typescript:\n        specifier: 5.4.1\n        version: 9.9.9\n  packages/app:\n    devDependencies:\n      typescript:\n        specifier: 5.8.3\n        version: 9.9.9\n".clone(),
+        )
+        assert effective_dependency_version_spec(changed.clone(), root_pkg.clone(), "typescript".split("|")) == .Some("5.4.1".clone())
+        assert effective_dependency_version_spec_for_manifest(
+            changed.clone(),
+            app_pkg,
+            "typescript".split("|"),
+            "packages/app/package.json".clone(),
+        ) == .Some("5.8.3".clone())
+        assert rsc_pnpm_lock_version_for_manifest(
+            changed,
+            "typescript".clone(),
+            "packages/app/package.json".clone(),
+        ) == .Some("5.8.3".clone())
+    }
+}
+
+test "root lockfile pnpm ignores a trailing empty document marker" {
+    let text = "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      husky: 9.1.7\n---\n"
+    let manifest = "{\"devDependencies\":{\"husky\":\"^9.0.0\"}}"
+    assert rlf_test_read_name(text, "pnpm-lock.yaml".clone(), manifest, "husky".clone()) == .Some("9.1.7".clone())
+}
+
+test "root lockfile yarn classic rejects invalid indentation" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    for indent in [" ", "   ", "\t"] {
+        let text = "# yarn lockfile v1\nwidget@^1.0.0:\n${indent}other@^9.0.0:\n  version \"9.9.9\"\n"
+        assert rlf_test_read(text, "yarn.lock".clone(), manifest.clone()).len() == 0
+    }
+}
+
+test "root lockfile upstream npm bun and pnpm metadata cases" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    let custom = "{\"lockfileVersion\":3,\"packages\":{\"\":$manifest,\"node_modules/widget\":{\"version\":\"1.2.3\",\"resolved\":\"https://registry.example/widget/-/widget-1.2.3.tgz\",\"integrity\":\"sha512-example\",\"os\":[\"!win32\"],\"cpu\":[\"arm64\"],\"libc\":[\"glibc\"]}}}"
+    assert rlf_test_read_name(custom, "package-lock.json".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    let root_entry = "{\"workspaces\":{\"\":$manifest},\"packages\":{\"widget\":[\"widget@1.2.3\", \"\", {}, \"\"],\"orphan\":[\"orphan@9.9.9\", \"\", {}, \"\"]}}"
+    assert rlf_test_read_name(root_entry, "bun.lock".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    let unused_first = "{\"workspaces\":{\"\":$manifest},\"packages\":{\"orphan\":[\"orphan@9.9.9\", \"\", {}, \"\"],\"widget\":[\"widget@1.2.3\", \"\", {}, \"\"]}}"
+    assert rlf_test_read_name(unused_first, "bun.lock".clone(), manifest.clone(), "widget".clone()) == .Some("1.2.3".clone())
+    let proto_with_root = "{\"lockfileVersion\":\"9.0\",\"importers\":{\"__proto__\":{\"dependencies\":{\"widget\":{\"specifier\":\"^9.0.0\",\"version\":\"9.9.9\"}}},\".\":{\"dependencies\":{\"widget\":{\"specifier\":\"^1.0.0\",\"version\":\"1.2.3\"}}}}}"
+    let versions = rlf_test_read(proto_with_root, "pnpm-lock.yaml".clone(), manifest)
+    assert versions.len() == 1
+    assert (versions.get("widget".clone()) ?? "") == "1.2.3"
+}

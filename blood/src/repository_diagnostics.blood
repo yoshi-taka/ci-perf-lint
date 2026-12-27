@@ -436,6 +436,14 @@ fn rd_ts5_meta() -> RuleMeta {
 }
 
 pub fn collect_prefer_typescript_7_native_compiler(context: RuleContext) -> Vec<Diagnostic> {
+    let workflows = context.all_workflows.clone()
+    collect_prefer_typescript_7_native_compiler_with_workflows(context, workflows)
+}
+
+pub fn collect_prefer_typescript_7_native_compiler_with_workflows(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
     let spec = match context.typescript.version_spec {
         .Some(s) => s.clone(),
         .None => return Vec.new()
@@ -454,6 +462,18 @@ pub fn collect_prefer_typescript_7_native_compiler(context: RuleContext) -> Vec<
     let scan = match context.scan_context {
     .Some(scan) => scan,
     .None => return Vec.new()
+    }
+    let compatibility = collect_typescript_compatibility_tests(workflows, scan.clone())
+    let mut_retained = false
+    compatibility.for_each { _manifest, entries =>
+        for entry in entries.clone() {
+            if entry.versions.contains(spec.clone()) {
+                mut_retained = true
+            }
+        }
+    }
+    if mut_retained {
+        return Vec.new()
     }
     let text = scan.cached_text(manifest.clone()) ?? ""
     let (line, column) = rd_typescript_dependency_location(text)
@@ -491,25 +511,61 @@ fn rd_ts5_why(spec: str, next_minor: u64) -> str {
     }
 }
 
+fn rd_join_version_list(versions: Vec<str>) -> str {
+    let out = ""
+    let i: u64 = 0
+    for version in versions {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(version.clone())
+        i += 1
+    }
+    out
+}
+
 pub fn collect_prefer_typescript_5_performance_milestone(
     context: RuleContext,
+) -> Vec<Diagnostic> {
+    let workflows = context.all_workflows.clone()
+    collect_prefer_typescript_5_performance_milestone_with_workflows(context, workflows)
+}
+
+pub fn collect_prefer_typescript_5_performance_milestone_with_workflows(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let scan = match context.scan_context {
     .Some(scan) => scan,
     .None => return Vec.new()
     }
+    let mut_scan = scan.clone()
+    let compatibility = collect_typescript_compatibility_tests(workflows, scan.clone())
     let findings = Vec.new()
     let manifests = scan.cached_workspace_package_json_paths()
     for manifest in manifests {
-        let text = scan.cached_text(manifest.clone()) ?? ""
+        let text = mut_scan.cached_text(manifest.clone()) ?? ""
         let pkg = match parse_package_json_object_text(text.clone()) {
             .Some(v) => v,
             .None => continue
         }
-        if pkg.get("types").is_some() || pkg.get("typings").is_some() {
+        let has_types = match pkg.clone().get("types") {
+            .Some(.Str(_)) => true,
+            _ => false
+        }
+        let has_typings = match pkg.clone().get("typings") {
+            .Some(.Str(_)) => true,
+            _ => false
+        }
+        if has_types || has_typings {
             continue
         }
-        let spec_opt = effective_dependency_version_spec(scan, pkg.clone(), "typescript".split("|"))
+        let spec_opt = effective_dependency_version_spec_for_manifest_mut(
+            mut mut_scan,
+            pkg.clone(),
+            "typescript".split("|"),
+            manifest.clone(),
+        )
         let .Some(spec) = spec_opt else { continue }
         if version_spec_is_below(spec.clone(), (5, 0, 0)) != .Some(false)
             || version_spec_is_below(spec.clone(), (6, 0, 0)) != .Some(true)
@@ -526,27 +582,93 @@ pub fn collect_prefer_typescript_5_performance_milestone(
             continue
         }
         let (line, column) = rd_typescript_dependency_location(text)
+        let mut_compat: Option<CompatibilityTestEvidence> = .None
+        match compatibility.lookup(manifest.clone()) {
+            .Some(entries) => {
+                for entry in entries.clone() {
+                    if mut_compat.is_none() && entry.versions.contains(spec.clone()) {
+                        mut_compat = .Some(entry.clone())
+                    }
+                }
+            }
+            .None => {}
+        }
+        if mut_compat.is_some() {
+            let compat = mut_compat ?? CompatibilityTestEvidence {
+                tool: "typescript".clone(),
+                workflow: "".clone(),
+                job: "".clone(),
+                versions: Vec.new(),
+            }
+            let versions_text = rd_join_version_list(compat.versions.clone())
+            let diagnostic = rd_build_diagnostic(
+                context.clone(),
+                rd_ts5_meta(),
+                manifest.clone(),
+                "${manifest} retains TypeScript ${spec} as a compatibility-test target in ${compat.workflow} job \"${compat.job}\" (tested versions: ${versions_text}).".clone(),
+                "This job explicitly installs multiple TypeScript versions in this package and then runs its compiler script. Updating the older test target would change the compatibility coverage, not merely improve tooling speed.".clone(),
+                "Preserve the existing compatibility-test targets. Change the version matrix only when the project's supported TypeScript versions change.".clone(),
+                "Confirm every declared version still reaches the package's compiler check; benchmark production tooling separately from compatibility targets.".clone(),
+                "Review ${manifest} and ${compat.workflow} job \"${compat.job}\". Preserve TypeScript compatibility coverage for ${versions_text}; do not replace an older test target solely for performance.".clone(),
+                0,
+                .Some(.Suggestion),
+                .None,
+            )
+            diagnostic.location.line = line
+            diagnostic.location.column = column
+            diagnostic.compatibility_test = .Some(compat.clone())
+            findings.push(diagnostic)
+            continue
+        }
+        let blockers = collect_peer_upgrade_blockers_mut(
+            mut mut_scan,
+            manifest.clone(),
+            "typescript".clone(),
+            spec.clone(),
+            (5, next_minor),
+        )
+        let blocked_by = ""
+        let bi: u64 = 0
+        for blocker in blockers.clone() {
+            if bi > 0 {
+                blocked_by.push(", ")
+            }
+            blocked_by.push("${blocker.dependency}@${blocker.version} (peer typescript ${blocker.range})")
+            bi += 1
+        }
+        let has_blockers = blockers.len() > 0
         let display = if manifest == "package.json" { "Repository".clone() } else { manifest.clone() }
-        let message = "$display is on TypeScript $spec, below the 5.$next_minor speed milestone."
-        let why = rd_ts5_why(spec.clone(), next_minor)
-        let suggestion = if next_minor == 9 {
+        let mut_message = "$display is on TypeScript $spec, below the 5.$next_minor speed milestone."
+        if has_blockers {
+            mut_message.push(" Updating TypeScript alone conflicts with resolved dependency peers.")
+        }
+        let mut_why = rd_ts5_why(spec.clone(), next_minor)
+        if has_blockers {
+            mut_why.push(" The selected package's resolved dependencies exclude the entire 5.${next_minor}.x line: ${blocked_by}.")
+        }
+        let suggestion = if has_blockers {
+            "Do not upgrade TypeScript alone. Review a coordinated update of ${blocked_by} before moving to TypeScript 5.${next_minor}.x; retain the current pin if it is required for compatibility testing.".clone()
+        } else if next_minor == 9 {
             "If upgrading is feasible, move TypeScript from $spec to at least 5.9.x.".clone()
         } else {
             "If upgrading is feasible, move TypeScript from $spec to at least 5.$next_minor.x before aiming for 5.9.x as the longer-term target.".clone()
         }
+        let ai_handoff = if has_blockers {
+            "Review ${manifest}: ${blocked_by} excludes TypeScript 5.${next_minor}.x. Do not upgrade TypeScript alone or widen peer ranges without evidence. Check whether this is an intentional compatibility test; preserve its target if so. Otherwise coordinate dependency upgrades and verify with the repository's approved checker.".clone()
+        } else if next_minor == 9 {
+            "Review $manifest's TypeScript dependency, not another workspace's. If compatibility allows, upgrade TypeScript from $spec to at least 5.9.x. Preserve compiler options and published declaration compatibility; verify the same files and diagnostics with the repository's approved checker.".clone()
+        } else {
+            "Review $manifest's TypeScript dependency, not another workspace's. If compatibility allows, upgrade TypeScript from $spec to at least 5.$next_minor.x as the next speed milestone, while keeping 5.9.x as the longer-term target. Preserve compiler options and published declaration compatibility; verify the same files and diagnostics with the repository's approved checker.".clone()
+        }
         let diagnostic = rd_build_diagnostic(
-            context,
+            context.clone(),
             rd_ts5_meta(),
             manifest.clone(),
-            message,
-            why,
+            mut_message,
+            mut_why,
             suggestion,
             "Compare type-check, transpile, and editor-facing build times before and after upgrading TypeScript to the next milestone release.".clone(),
-            if next_minor == 9 {
-                "Review $manifest's TypeScript dependency, not another workspace's. If compatibility allows, upgrade TypeScript from $spec to at least 5.9.x. Preserve compiler options and published declaration compatibility; verify the same files and diagnostics with the repository's approved checker.".clone()
-            } else {
-                "Review $manifest's TypeScript dependency, not another workspace's. If compatibility allows, upgrade TypeScript from $spec to at least 5.$next_minor.x as the next speed milestone, while keeping 5.9.x as the longer-term target. Preserve compiler options and published declaration compatibility; verify the same files and diagnostics with the repository's approved checker.".clone()
-            },
+            ai_handoff,
             if next_minor == 9 { 50 } else { 47 },
             .None,
             .None,
@@ -11461,9 +11583,9 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_gradle_formatter_apply_in_compile(context))
     findings.append_move(collect_gradle_repositories_without_content_filter(context))
     if has_js_ecosystem {
-        findings.append_move(collect_prefer_typescript_7_native_compiler(context))
+        findings.append_move(collect_prefer_typescript_7_native_compiler_with_workflows(context.clone(), workflows.clone()))
     }
-    findings.append_move(collect_prefer_typescript_5_performance_milestone(context))
+    findings.append_move(collect_prefer_typescript_5_performance_milestone_with_workflows(context.clone(), workflows.clone()))
     match context.scan_context {
         .Some(scan_value) => {
             let scan = scan_value.clone()
