@@ -12,6 +12,10 @@ CI Perf Lint scans CI workflows, source code, and tooling configuration for avoi
 
 Get a prioritized improvement plan, not just warnings: where the waste is, what to change, and how to verify the result.
 
+Watch the 30-second overview.
+
+https://github.com/user-attachments/assets/3d83ac05-d0c6-4d72-8f0b-7164ea37c687
+
 ## Quick start
 
 Run from your repository. No configuration required.
