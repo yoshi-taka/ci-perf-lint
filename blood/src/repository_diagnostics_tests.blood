@@ -4440,3 +4440,28 @@ test "direct import diagnostics identify literal dynamic imports with lazy advic
         assert f.location.column == 1
     }
 }
+
+test "gradle comment stripping handles multiple block comments and non-ASCII text" {
+    provide { std.sys.SystemFs } {
+        let ctx = rd_test_ctx([
+            ("settings.gradle".clone(), "/* 日本 */\ninclude 'a'\n/* 語 */\ninclude 'b'\n".clone()),
+        ])
+        let wfs = Vec.new()
+        wfs.push(rd_test_wf("./gradlew build")?)
+        let findings = collect_repository_diagnostics(ctx, wfs)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "gradle-parallel-not-enabled"
+    }
+}
+
+test "worker config comment stripping handles multiple block comments and non-ASCII text" {
+    let stripped = active_worker_config_text(
+        "/* 日本 */\nworkers: 2\n/* 語 */".clone(),
+        false,
+    )
+    assert stripped.contains("workers: 2")
+    let python = active_worker_config_text("# 日本\nworkers = 2\n".clone(), true)
+    assert python.contains("workers = 2")
+    let quoted = active_worker_config_text("const s = \"日本 /* not comment */\";\n/* 語 */".clone(), false)
+    assert quoted.contains("日本 /* not comment */")
+}
