@@ -309,6 +309,108 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  blood-windows-xwin:
+    name: Blood (windows-x86_64 xwin cross)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_VERSION: "0.0.24"
+      XWIN_VERSION: "0.10.0"
+      XWIN_SHA256: "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl --fail --location --silent --show-error \
+              --retry 4 --retry-delay 2 --retry-max-time 120 \
+              --connect-timeout 15 --max-time 120 \
+              "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
+              --output "$RUNNER_TEMP/install-blood.sh"
+            sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Install clang and lld
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          clang --version | head -n 2
+          command -v lld-link
+
+      - name: Install xwin and download MSVC CRT / Windows SDK
+        run: |
+          archive="$RUNNER_TEMP/xwin.tar.gz"
+          curl --fail --location --silent --show-error \
+            --retry 4 --retry-delay 2 --retry-max-time 120 \
+            --connect-timeout 15 --max-time 180 \
+            "https://github.com/Jake-Shadle/xwin/releases/download/${XWIN_VERSION}/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            --output "$archive"
+          echo "${XWIN_SHA256}  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/xwin-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/xwin-bin" --strip-components=1
+          "$RUNNER_TEMP/xwin-bin/xwin" --version
+          "$RUNNER_TEMP/xwin-bin/xwin" splat --accept-license --arch x86_64 --cache-dir "$RUNNER_TEMP/xwin-cache" --output "$RUNNER_TEMP/xwin"
+          find "$RUNNER_TEMP/xwin" -maxdepth 3 -type d | head -30
+
+      - name: Create xwin clang wrapper
+        run: |
+          mkdir -p "$RUNNER_TEMP/xwin-cc"
+          cat > "$RUNNER_TEMP/xwin-cc/clang" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          xwin="$RUNNER_TEMP/xwin"
+          args=()
+          skip_next=0
+          for arg in "$@"; do
+            if [ "$skip_next" = 1 ]; then
+              skip_next=0
+              continue
+            fi
+            case "$arg" in
+              --target=*windows*|-target=*windows*) ;;
+              --target|-target) skip_next=1 ;;
+              *) args+=("$arg") ;;
+            esac
+          done
+          includes=()
+          for dir in \
+            "$xwin/crt/include" \
+            "$xwin/sdk/include/ucrt" \
+            "$xwin/sdk/include/shared" \
+            "$xwin/sdk/include/um" \
+            "$xwin/sdk/include/winrt"; do
+            if [ -d "$dir" ]; then includes+=("-isystem" "$dir"); fi
+          done
+          libs=()
+          for dir in \
+            "$xwin/crt/lib/x86_64" \
+            "$xwin/sdk/lib/um/x86_64" \
+            "$xwin/sdk/lib/ucrt/x86_64"; do
+            if [ -d "$dir" ]; then libs+=("-L$dir"); fi
+          done
+          exec clang --target=x86_64-pc-windows-msvc "${includes[@]}" "${libs[@]}" "${args[@]}"
+          EOF
+          chmod +x "$RUNNER_TEMP/xwin-cc/clang"
+          "$RUNNER_TEMP/xwin-cc/clang" --version | head -n 3
+
+      - name: Cross-build Windows x86_64 with xwin
+        working-directory: blood
+        run: |
+          BLOOD_CC="$RUNNER_TEMP/xwin-cc/clang" blood build --release --target windows-x64 -o "$RUNNER_TEMP/ci-perf-lint.exe"
+          file "$RUNNER_TEMP/ci-perf-lint.exe"
+          file "$RUNNER_TEMP/ci-perf-lint.exe" | grep -qi "PE32+ executable"
+
   blood-windows:
     name: Blood (windows-x86_64)
     runs-on: windows-2025
