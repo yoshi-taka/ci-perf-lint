@@ -48,6 +48,8 @@ pub struct SalDirective {
     pub end: u64
     pub first_line: u64
     pub last_line: u64
+    pub scope_start: u64
+    pub scope_end: u64
 }
 
 struct SaaRef {
@@ -1310,6 +1312,7 @@ fn sal_collect_directives(
     source: str,
     comments: Vec<SalComment>,
     line_starts: Vec<u64>,
+    line_offset: u64,
 ) -> Vec<SalDirective> {
     let out: Vec<SalDirective> = Vec.new()
     for c in comments {
@@ -1349,8 +1352,10 @@ fn sal_collect_directives(
             has_rules: has_rules,
             start: c.start,
             end: c.end,
-            first_line: sal_line_at(line_starts.clone(), c.start),
-            last_line: sal_line_at(line_starts.clone(), c.end),
+            first_line: sal_line_at(line_starts.clone(), c.start + line_offset),
+            last_line: sal_line_at(line_starts.clone(), c.end + line_offset),
+            scope_start: 0,
+            scope_end: 0,
         })
     }
     out
@@ -1382,11 +1387,17 @@ pub fn sal_suppressed(
     directives: Vec<SalDirective>,
     kind: str,
     offset: u64,
+    line_offset: u64,
 ) -> bool {
     let _ = source
-    let line = sal_line_at(line_starts, offset)
+    let line = sal_line_at(line_starts, offset + line_offset)
     let disabled = false
     for d in directives {
+        if d.scope_end > d.scope_start
+            && (offset < d.scope_start || offset >= d.scope_end)
+        {
+            continue
+        }
         if d.has_rules {
             let mut_matched = false
             for r in d.rules {
@@ -1473,8 +1484,13 @@ fn sal_make_import(
     files: Vec<str>,
     move ref: SaaRef,
     dynamic: bool,
+    position_offset: u64,
 ) -> SourceImport {
-    let (line, column) = sal_position(source_text.clone(), line_starts.clone(), ref.start)
+    let (line, column) = sal_position(
+        source_text.clone(),
+        line_starts.clone(),
+        ref.start + position_offset,
+    )
     let shape = sal_path_shape(ref.source.clone())
     let has_extension = shape.1
     let normalized_has_extension = if shape.0 && has_extension && !shape.2
@@ -1493,6 +1509,7 @@ fn sal_make_import(
         directives.clone(),
         "restricted".clone(),
         ref.start,
+        position_offset,
     )
     let extensions_suppressed = sal_suppressed(
         source_text.clone(),
@@ -1500,6 +1517,7 @@ fn sal_make_import(
         directives.clone(),
         "extensions".clone(),
         ref.start,
+        position_offset,
     )
     let relative = shape.0
     let has_query = shape.2
@@ -1560,46 +1578,195 @@ fn sal_is_type_alias_import(source: str, tokens: Vec<SalToken>, idx: u64) -> boo
     false
 }
 
-fn sal_parse_file_audit(filename: str, source_text: str, files: Vec<str>) -> SourceFileAudit {
+fn sal_utf8_width_at(source: str, i: u64) -> u64 {
+    if i >= source.len() {
+        return 1
+    }
+    let b = source.byte(i)
+    if b >= 240 {
+        4
+    } else if b >= 224 {
+        3
+    } else if b >= 192 {
+        2
+    } else {
+        1
+    }
+}
+
+fn sal_tokens_plausible(source: str, tokens: Vec<SalToken>) -> bool {
+    let opens: Vec<u8> = Vec.new()
+    let mut_i: u64 = 0
+    while mut_i < tokens.len() {
+        let tok = tokens[mut_i]
+        if tok.kind == .Punct && tok.end - tok.start == 1 {
+            let b = source.byte(tok.start)
+            if b == 123 || b == 91 || b == 40 {
+                opens.push(b)
+            } else if b == 125 || b == 93 || b == 41 {
+                let want: u8 = if b == 125 { 123 } else if b == 93 { 91 } else { 40 }
+                if opens.len() == 0 {
+                    return false
+                }
+                let popped = opens.pop() catch { _ => 0u8 }
+                if popped != want {
+                    return false
+                }
+            }
+            if b == 35 && mut_i + 1 < tokens.len() {
+                let next = tokens[mut_i + 1]
+                if next.kind == .Punct && next.end - next.start == 1
+                    && source.byte(next.start) == 33 && tok.start + 1 == next.start
+                {
+                    return false
+                }
+            }
+        }
+        mut_i += 1
+    }
+    opens.len() == 0
+}
+
+fn sal_collect_template_token_imports(
+    source: str,
+    start: u64,
+    end: u64,
+    depth: u64,
+    mut refs: Vec<SaaRef>,
+) {
+    if depth > 64 {
+        return
+    }
+    let p = start
+    let stop = if end > source.len() { source.len() } else { end }
+    while p < stop {
+        let b = source.byte(p)
+        if b == 92 {
+            if p + 1 < stop {
+                p = utf8_char_end(source.clone(), p + 1)
+            } else {
+                p += 1
+            }
+            continue
+        }
+        if b == 36 && p + 1 < stop && source.byte(p + 1) == 123 {
+            let br = sal_skip_braced(source.clone(), p + 2, depth + 1)
+            if !br.1 {
+                break
+            }
+            let expr_end = if br.0 > 0 { br.0 - 1 } else { p + 2 }
+            sal_collect_template_expr_imports(
+                source.clone(),
+                p + 2,
+                expr_end,
+                depth + 1,
+                mut refs,
+            )
+            p = br.0
+            continue
+        }
+        p = utf8_char_end(source.clone(), p)
+    }
+}
+
+fn sal_collect_template_expr_imports(
+    source: str,
+    start: u64,
+    end: u64,
+    depth: u64,
+    mut refs: Vec<SaaRef>,
+) {
+    if depth > 64 || start >= end || end > source.len() {
+        return
+    }
+    let sub = source[start..end].clone()
+    let lex = sal_lex(sub.clone(), false)
+    if lex.error {
+        return
+    }
+    let tokens = lex.tokens
+    let i: u64 = 0
+    while i < tokens.len() {
+        let tok = tokens[i]
+        if tok.kind == .Ident && sub[tok.start..tok.end] == "import" && i + 2 < tokens.len()
+            && sal_tok_is_punct(sub.clone(), tokens.clone(), i + 1, 40)
+            && !(i > 0 && sal_tok_is_punct(sub.clone(), tokens.clone(), i - 1, 46))
+            && !sal_is_type_alias_import(sub.clone(), tokens.clone(), i)
+        {
+            let arg = tokens[i + 2]
+            if (arg.kind == .String || (arg.kind == .Template && !arg.has_expr)) && arg.closed {
+                match sal_token_string_value(sub.clone(), arg) {
+                    .Some(spec) => {
+                        refs.push(SaaRef {
+                            start: start + tok.start,
+                            source: spec,
+                            names: Vec.new(),
+                            locals: Vec.new(),
+                            is_namespace: true,
+                            runtime: true,
+                            wildcard: false,
+                        })
+                    }
+                    .None => {}
+                }
+            }
+        }
+        if tok.kind == .Template && tok.has_expr && tok.closed {
+            sal_collect_template_token_imports(
+                source.clone(),
+                start + tok.start + 1,
+                start + tok.end - 1,
+                depth + 1,
+                mut refs,
+            )
+        }
+        i += 1
+    }
+}
+
+fn sal_parse_unit_core(
+    filename: str,
+    parse_content: str,
+    files: Vec<str>,
+    position_source: str,
+    position_offset: u64,
+    position_line_starts: Vec<u64>,
+    jsx: bool,
+) -> SourceFileAudit {
     let audit = SourceFileAudit {
         imports: Vec.new(),
         wildcard_exports: Vec.new(),
         snapshots: Vec.new(),
         failed: false,
+        notes: Vec.new(),
     }
-    let parse_content = if filename.ends_with(".vue") || filename.ends_with(".svelte") || filename.ends_with(".astro") {
-        sal_component_script_mask(filename.clone(), source_text.clone())
-    } else {
-        source_text.clone()
-    }
-    let lower_name = ascii_lower(filename.clone())
-    let jsx = lower_name.ends_with(".tsx") || lower_name.ends_with(".jsx") || lower_name.ends_with(".vue")
-        || lower_name.ends_with(".svelte")
     let lex = sal_lex(parse_content.clone(), jsx)
-    if lex.error {
+    if lex.error || !sal_tokens_plausible(parse_content.clone(), lex.tokens.clone()) {
         audit.failed = true
         return audit
     }
+    let line_starts = position_line_starts.clone()
+    let directives = sal_collect_directives(
+        parse_content.clone(),
+        lex.comments.clone(),
+        line_starts.clone(),
+        position_offset,
+    )
     let scope_snapshots: Vec<SourceSnapshot> = Vec.new()
-    if source_text.contains("InlineSnapshot") {
-        let snap_lex = SalLexResult {
-            tokens: lex.tokens.clone(),
-            comments: lex.comments.clone(),
-            line_starts: lex.line_starts.clone(),
-            error: false,
-        }
+    if parse_content.contains("InlineSnapshot") {
         let scanned = ssa_scan_snapshots(
             filename.clone(),
-            source_text.clone(),
             parse_content.clone(),
-            snap_lex,
+            lex.tokens.clone(),
+            directives.clone(),
+            position_source.clone(),
+            position_offset,
+            line_starts.clone(),
         )
         for snap in scanned {
             scope_snapshots.push(snap.clone())
         }
     }
-    let line_starts = lex.line_starts
-    let directives = sal_collect_directives(parse_content.clone(), lex.comments, line_starts.clone())
     let tokens = lex.tokens
     let n = tokens.len()
     let i = 0
@@ -1623,10 +1790,8 @@ fn sal_parse_file_audit(filename: str, source_text: str, files: Vec<str>) -> Sou
             let next_is_dynamic = i + 1 < n && sal_tok_is_punct(parse_content.clone(), tokens.clone(), i + 1, 40)
             let prev_is_dot = i > 0 && sal_tok_is_punct(parse_content.clone(), tokens.clone(), i - 1, 46)
             if next_is_dynamic && !prev_is_dot && !sal_is_type_alias_import(parse_content.clone(), tokens.clone(), i) {
-                // Dynamic import: only literal string / no-expression template arguments are facts.
                 if i + 2 < n {
                     let arg = tokens[i + 2]
-                    let after_arg = i + 3
                     if (arg.kind == .String || (arg.kind == .Template && !arg.has_expr)) && arg.closed {
                         let source_val = sal_token_string_value(parse_content.clone(), arg)
                         match source_val {
@@ -1642,18 +1807,18 @@ fn sal_parse_file_audit(filename: str, source_text: str, files: Vec<str>) -> Sou
                                 }
                                 audit.imports.push(sal_make_import(
                                     filename.clone(),
-                                    parse_content.clone(),
+                                    position_source.clone(),
                                     line_starts.clone(),
                                     directives.clone(),
                                     files.clone(),
                                     move ref,
                                     true,
+                                    position_offset,
                                 ))
                             }
                             .None => {}
                         }
                     }
-                    let _ = after_arg
                 }
                 i += 1
                 continue
@@ -1665,12 +1830,13 @@ fn sal_parse_file_audit(filename: str, source_text: str, files: Vec<str>) -> Sou
                         .Some(ref) => {
                             audit.imports.push(sal_make_import(
                                 filename.clone(),
-                                parse_content.clone(),
+                                position_source.clone(),
                                 line_starts.clone(),
                                 directives.clone(),
                                 files.clone(),
                                 move ref,
                                 false,
+                                position_offset,
                             ))
                         }
                         .None => {}
@@ -1687,12 +1853,13 @@ fn sal_parse_file_audit(filename: str, source_text: str, files: Vec<str>) -> Sou
                             .Some(ref) => {
                                 audit.imports.push(sal_make_import(
                                     filename.clone(),
-                                    parse_content.clone(),
+                                    position_source.clone(),
                                     line_starts.clone(),
                                     directives.clone(),
                                     files.clone(),
                                     move ref,
                                     false,
+                                    position_offset,
                                 ))
                             }
                             .None => {}
@@ -1713,12 +1880,13 @@ fn sal_parse_file_audit(filename: str, source_text: str, files: Vec<str>) -> Sou
                         let wildcard_source = ref.source.clone()
                         audit.imports.push(sal_make_import(
                             filename.clone(),
-                            parse_content.clone(),
+                            position_source.clone(),
                             line_starts.clone(),
                             directives.clone(),
                             files.clone(),
                             move ref,
                             false,
+                            position_offset,
                         ))
                         if wildcard {
                             let suppressed = sal_suppressed(
@@ -1727,9 +1895,14 @@ fn sal_parse_file_audit(filename: str, source_text: str, files: Vec<str>) -> Sou
                                 directives.clone(),
                                 "barrel".clone(),
                                 start,
+                                position_offset,
                             )
                             if !suppressed {
-                                let (line, column) = sal_position(parse_content.clone(), line_starts.clone(), start)
+                                let (line, column) = sal_position(
+                                    position_source.clone(),
+                                    line_starts.clone(),
+                                    start + position_offset,
+                                )
                                 audit.wildcard_exports.push(SourceWildcardExport {
                                     relative_path: filename.clone(),
                                     line: line,
@@ -1747,11 +1920,44 @@ fn sal_parse_file_audit(filename: str, source_text: str, files: Vec<str>) -> Sou
         }
         i += 1
     }
-    if source_text.contains(".svg")
-        && (source_text.contains("ReactComponent") || source_text.contains("?react")
-            || source_text.contains("?vue") || source_text.contains("?component"))
+    let template_refs: Vec<SaaRef> = Vec.new()
+    for tok in tokens.clone() {
+        if tok.kind == .Template && tok.has_expr && tok.closed {
+            sal_collect_template_token_imports(
+                parse_content.clone(),
+                tok.start + 1,
+                tok.end - 1,
+                0,
+                mut template_refs,
+            )
+        }
+    }
+    for ref in template_refs {
+        let related = SaaRef {
+            start: ref.start,
+            source: ref.source.clone(),
+            names: ref.names.clone(),
+            locals: ref.locals.clone(),
+            is_namespace: ref.is_namespace,
+            runtime: ref.runtime,
+            wildcard: ref.wildcard,
+        }
+        audit.imports.push(sal_make_import(
+            filename.clone(),
+            position_source.clone(),
+            line_starts.clone(),
+            directives.clone(),
+            files.clone(),
+            move related,
+            true,
+            position_offset,
+        ))
+    }
+    if parse_content.contains(".svg")
+        && (parse_content.contains("ReactComponent") || parse_content.contains("?react")
+            || parse_content.contains("?vue") || parse_content.contains("?component"))
     {
-        let props = sal_jsx_props_used(source_text.clone(), tokens.clone())
+        let props = sal_jsx_props_used(parse_content.clone(), tokens.clone())
         if props.len() > 0 {
             let mut_i = 0
             while mut_i < audit.imports.len() {
@@ -1777,8 +1983,355 @@ fn sal_parse_file_audit(filename: str, source_text: str, files: Vec<str>) -> Sou
     audit
 }
 
+fn sal_synthetic_punct(start: u64) -> SalToken {
+    SalToken {
+        kind: .Punct,
+        start: start,
+        end: start + 1,
+        closed: true,
+        has_expr: false,
+    }
+}
+
+fn sal_index_in_ranges(i: u64, ranges: Vec<(u64, u64)>) -> bool {
+    for pair in ranges {
+        if i >= pair.0 && i < pair.1 {
+            return true
+        }
+    }
+    false
+}
+
+fn sal_component_shared_snapshots(
+    filename: str,
+    source_text: str,
+    source_line_starts: Vec<u64>,
+    units: Vec<SfcScriptUnit>,
+) -> Vec<SourceSnapshot> {
+    let out: Vec<SourceSnapshot> = Vec.new()
+    let mut_module_index: Option<u64> = .None
+    let mut_instance_index: Option<u64> = .None
+    let mut_i: u64 = 0
+    while mut_i < units.len() {
+        if units[mut_i].role == "module" && mut_module_index.is_none() {
+            mut_module_index = .Some(mut_i)
+        }
+        if units[mut_i].role == "instance" && mut_instance_index.is_none() {
+            mut_instance_index = .Some(mut_i)
+        }
+        mut_i += 1
+    }
+    let instance_index = match mut_instance_index {
+        .Some(v) => v,
+        .None => return out,
+    }
+    let instance_unit = units[instance_index].clone()
+    let inst_jsx = instance_unit.extension == ".tsx" || instance_unit.extension == ".jsx"
+    let inst_lex = sal_lex(instance_unit.source.clone(), inst_jsx)
+    if inst_lex.error {
+        return out
+    }
+    let inst_source = instance_unit.source.clone()
+    let inst_directives = sal_collect_directives(
+        inst_source.clone(),
+        inst_lex.comments.clone(),
+        source_line_starts.clone(),
+        0,
+    )
+    let mut_module_tokens: Vec<SalToken> = Vec.new()
+    let mut_module_source = "".clone()
+    let mut_directives: Vec<SalDirective> = Vec.new()
+    let mut_base_source = inst_source.clone()
+    let has_module = mut_module_index.is_some()
+    match mut_module_index {
+        .Some(mi) => {
+            let module_unit = units[mi].clone()
+            let mod_jsx = module_unit.extension == ".tsx" || module_unit.extension == ".jsx"
+            let mod_lex = sal_lex(module_unit.source.clone(), mod_jsx)
+            if mod_lex.error {
+                return out
+            }
+            mut_module_source = module_unit.source.clone()
+            mut_module_tokens = mod_lex.tokens.clone()
+            let mod_directives = sal_collect_directives(
+                module_unit.source.clone(),
+                mod_lex.comments.clone(),
+                source_line_starts.clone(),
+                0,
+            )
+            for d in mod_directives {
+                let mut_d = d.clone()
+                mut_d.scope_start = module_unit.start
+                mut_d.scope_end = module_unit.end
+                mut_directives.push(mut_d)
+            }
+            // Merge module and instance script text into one full-length source.
+            let start = instance_unit.start
+            let end = instance_unit.end
+            if start <= end && end <= mut_module_source.len() {
+                let merged = ""
+                if start > 0 {
+                    merged.push(mut_module_source[..start].clone())
+                }
+                merged.push(inst_source[start..end].clone())
+                if end < mut_module_source.len() {
+                    merged.push(mut_module_source[end..].clone())
+                }
+                mut_base_source = merged
+            }
+        }
+        .None => {}
+    }
+    for d in inst_directives {
+        let mut_d = d.clone()
+        mut_d.scope_start = instance_unit.start
+        mut_d.scope_end = instance_unit.end
+        mut_directives.push(mut_d)
+    }
+    // Hoist top-level import declarations from the instance body.
+    let inst_tokens = inst_lex.tokens.clone()
+    let hoisted: Vec<SalToken> = Vec.new()
+    let ranges: Vec<(u64, u64)> = Vec.new()
+    let mut_j: u64 = 0
+    let mut_depth: u64 = 0
+    while mut_j < inst_tokens.len() {
+        let tok = inst_tokens[mut_j]
+        if tok.kind == .Punct && tok.end - tok.start == 1 {
+            let ch = inst_source.byte(tok.start)
+            if ch == 123 {
+                mut_depth += 1
+            } else if ch == 125 && mut_depth > 0 {
+                mut_depth -= 1
+            }
+        }
+        if tok.kind == .Ident && mut_depth == 0
+            && inst_source[tok.start..tok.end] == "import"
+        {
+            let prev_dot = mut_j > 0
+                && sal_tok_is_punct(inst_source.clone(), inst_tokens.clone(), mut_j - 1, 46)
+            if !prev_dot {
+                let parsed = sal_parse_import_ref(inst_source.clone(), inst_tokens.clone(), mut_j)
+                if parsed.0 > 0 {
+                    let mut_end = mut_j + parsed.0
+                    if mut_end < inst_tokens.len()
+                        && sal_tok_is_punct(inst_source.clone(), inst_tokens.clone(), mut_end, 59)
+                    {
+                        mut_end += 1
+                    }
+                    let mut_k = mut_j
+                    while mut_k < mut_end {
+                        hoisted.push(inst_tokens[mut_k])
+                        mut_k += 1
+                    }
+                    ranges.push((mut_j, mut_end))
+                    mut_j = mut_end
+                    continue
+                }
+            }
+        }
+        mut_j += 1
+    }
+    let base_len = mut_base_source.len()
+    let combined_source = ""
+    combined_source.push(mut_base_source.clone())
+    combined_source.push("()=>{}")
+    let tokens: Vec<SalToken> = Vec.new()
+    if has_module {
+        for tok in mut_module_tokens {
+            tokens.push(tok)
+        }
+    }
+    for tok in hoisted {
+        tokens.push(tok)
+    }
+    tokens.push(sal_synthetic_punct(base_len))
+    tokens.push(sal_synthetic_punct(base_len + 1))
+    tokens.push(sal_synthetic_punct(base_len + 2))
+    tokens.push(sal_synthetic_punct(base_len + 3))
+    tokens.push(sal_synthetic_punct(base_len + 4))
+    let mut_idx: u64 = 0
+    while mut_idx < inst_tokens.len() {
+        if sal_index_in_ranges(mut_idx, ranges.clone()) {
+            mut_idx += 1
+            continue
+        }
+        if mut_depth >= 0 {
+            tokens.push(inst_tokens[mut_idx])
+        }
+        mut_idx += 1
+    }
+    tokens.push(sal_synthetic_punct(base_len + 5))
+    let scanned = ssa_scan_snapshots(
+        filename,
+        combined_source,
+        tokens,
+        mut_directives,
+        source_text,
+        0,
+        source_line_starts,
+    )
+    for snap in scanned {
+        out.push(snap.clone())
+    }
+    out
+}
+
+fn sal_parse_component_audit(
+    filename: str,
+    source_text: str,
+    files: Vec<str>,
+) -> SourceFileAudit {
+    let audit = SourceFileAudit {
+        imports: Vec.new(),
+        wildcard_exports: Vec.new(),
+        snapshots: Vec.new(),
+        failed: false,
+        notes: Vec.new(),
+    }
+    let scripts = sfc_extract_scripts(filename.clone(), source_text.clone())
+    let source_line_starts = sal_build_line_starts(source_text.clone())
+    let import_start = audit.imports.len()
+    for reference in scripts.references.clone() {
+        let (line, column) = sal_position(
+            source_text.clone(),
+            source_line_starts.clone(),
+            reference.offset,
+        )
+        audit.imports.push(SourceImport {
+            relative_path: filename.clone(),
+            source: reference.source.clone(),
+            line: line,
+            column: column,
+            names: Vec.new(),
+            is_namespace: false,
+            restricted: false,
+            extensions: false,
+            locals: Vec.new(),
+            jsx_props_used: false,
+            dynamic: false,
+        })
+    }
+    for note in scripts.incomplete.clone() {
+        audit.notes.push(note.clone())
+    }
+    let mut_script_failure = false
+    let units = scripts.units.clone()
+    for unit in scripts.units.clone() {
+        let jsx = unit.extension == ".tsx" || unit.extension == ".jsx"
+        let parsed = sal_parse_unit_core(
+            filename.clone(),
+            unit.source.clone(),
+            files.clone(),
+            source_text.clone(),
+            unit.position_offset,
+            source_line_starts.clone(),
+            jsx,
+        )
+        if parsed.failed {
+            if unit.role != "template" {
+                mut_script_failure = true
+            }
+            audit.notes.push("script parse failure".clone())
+            continue
+        }
+        for imp in parsed.imports {
+            audit.imports.push(imp.clone())
+        }
+        for ex in parsed.wildcard_exports {
+            audit.wildcard_exports.push(ex.clone())
+        }
+        if !unit.skip_snapshots {
+            for snap in parsed.snapshots {
+                audit.snapshots.push(snap.clone())
+            }
+        }
+    }
+    if scripts.shared_scope && !mut_script_failure {
+        let shared_snaps = sal_component_shared_snapshots(
+            filename.clone(),
+            source_text.clone(),
+            source_line_starts.clone(),
+            units,
+        )
+        for snap in shared_snaps {
+            audit.snapshots.push(snap.clone())
+        }
+    }
+    let sorted_imports: Vec<SourceImport> = Vec.new()
+    let import_count = audit.imports.len()
+    if import_start < import_count {
+        let order: Vec<u64> = Vec.new()
+        let mut_s: Vec<SourceImport> = Vec.new()
+        let mut_k: u64 = import_start
+        while mut_k < audit.imports.len() {
+            mut_s.push(audit.imports[mut_k].clone())
+            mut_k += 1
+        }
+        mut_k = 0
+        while mut_k < mut_s.len() {
+            order.push(mut_k)
+            mut_k += 1
+        }
+        // Stable insertion sort by line, column.
+        let mut_p: u64 = 1
+        while mut_p < mut_s.len() {
+            let current = mut_s[mut_p].clone()
+            let cur_order = order[mut_p]
+            let mut_q = mut_p
+            while mut_q > 0 {
+                let prev = mut_s[mut_q - 1].clone()
+                let before = prev.line > current.line
+                    || (prev.line == current.line && prev.column > current.column)
+                if !before {
+                    break
+                }
+                mut_s[mut_q] = prev
+                order[mut_q] = order[mut_q - 1]
+                mut_q -= 1
+            }
+            mut_s[mut_q] = current
+            order[mut_q] = cur_order
+            mut_p += 1
+        }
+        let seen: Vec<str> = Vec.new()
+        for imp in mut_s {
+            let key = "${imp.line}:${imp.column}:${imp.source}"
+            if seen.contains(key.clone()) {
+                continue
+            }
+            seen.push(key)
+            sorted_imports.push(imp.clone())
+        }
+    }
+    let mut_out_imports: Vec<SourceImport> = Vec.new()
+    let mut_a: u64 = 0
+    while mut_a < import_start {
+        mut_out_imports.push(audit.imports[mut_a].clone())
+        mut_a += 1
+    }
+    for imp in sorted_imports {
+        mut_out_imports.push(imp.clone())
+    }
+    audit.imports = mut_out_imports
+    audit
+}
+
 pub fn source_audit_parse_with_files(filename: str, source_text: str, files: Vec<str>) -> SourceFileAudit {
-    sal_parse_file_audit(filename, source_text, files)
+    let lower = ascii_lower(filename.clone())
+    if lower.ends_with(".vue") || lower.ends_with(".svelte") || lower.ends_with(".astro") {
+        return sal_parse_component_audit(filename, source_text, files)
+    }
+    let line_starts = sal_build_line_starts(source_text.clone())
+    let jsx = lower.ends_with(".tsx") || lower.ends_with(".jsx")
+    sal_parse_unit_core(
+        filename,
+        source_text.clone(),
+        files,
+        source_text,
+        0,
+        line_starts,
+        jsx,
+    )
 }
 
 fn sal_external_snapshots(filename: str, text: str) -> Vec<SourceExternalSnapshot> {

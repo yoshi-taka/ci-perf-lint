@@ -45,6 +45,7 @@ pub struct SourceFileAudit {
     pub wildcard_exports: Vec<SourceWildcardExport>
     pub snapshots: Vec<SourceSnapshot>
     pub failed: bool
+    pub notes: Vec<str>
 }
 
 fn sa_is_component_source(path: str) -> bool {
@@ -386,7 +387,12 @@ pub fn source_audit_find_large_barrels(
     )
 }
 
-pub fn collect_source_audit(mut scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs } {
+pub fn collect_source_audit(scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs } {
+    let owned = scan.clone()
+    collect_source_audit_with_warnings(mut owned)
+}
+
+pub fn collect_source_audit_with_warnings(mut scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs } {
     let imports: Vec<SourceImport> = Vec.new()
     let wildcards: Vec<SourceWildcardExport> = Vec.new()
     let snapshots: Vec<SourceSnapshot> = Vec.new()
@@ -409,7 +415,29 @@ pub fn collect_source_audit(mut scan: RepositoryScanContext) -> SourceAuditResul
         match scan.cached_text(path.clone()) {
             .Some(text) => {
                 let audit = source_audit_parse_with_files(path.clone(), text, files.clone())
+                if audit.notes.len() > 0 {
+                    let msg = "SFC audit partial in $path: "
+                    let ni: u64 = 0
+                    while ni < audit.notes.len() {
+                        if ni > 0 {
+                            msg.push("; ")
+                        }
+                        msg.push(audit.notes[ni].clone())
+                        ni += 1
+                    }
+                    msg.push(". Only supported script/template regions and static references were audited.")
+                    scan.warnings.push(AnalysisWarning.new(
+                        .ScanWarning,
+                        "source-audit".clone(),
+                        msg,
+                    ))
+                }
                 if audit.failed {
+                    scan.warnings.push(AnalysisWarning.new(
+                        .ScanWarning,
+                        "source-audit".clone(),
+                        "Source audit incomplete: skipped 0 Vue/Svelte/Astro files and 1 JS/TS read/parse failures. First failure: $path.".clone(),
+                    ))
                     continue
                 }
                 let _ = source_files.insert(path.clone())

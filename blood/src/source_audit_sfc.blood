@@ -1,9 +1,201 @@
 namespace actions_performance_lint
 
-// Extract Vue/Svelte/Astro script regions with original line layout. Template
-// expression auditing is intentionally out of scope here.
+// Static Vue/Svelte/Astro component extraction. Bounded parsing only; no
+// framework compiler or preprocessor is loaded. Spans are UTF-8 byte offsets
+// inside Blood and map back to UTF-16 columns through sal_position.
 
-fn sal_blank_preserve(source: str, start: u64, end: u64) -> str {
+pub struct SfcOmit {
+    pub start: u64
+    pub end: u64
+}
+
+pub struct SfcRegion {
+    pub start: u64
+    pub end: u64
+    pub language: str
+    pub role: str
+    pub statements: bool
+    pub declaration: bool
+    pub prefix: Option<str>
+    pub suffix: Option<str>
+    pub omit: Vec<SfcOmit>
+}
+
+pub struct SfcRef {
+    pub source: str
+    pub offset: u64
+}
+
+pub struct SfcExtractResult {
+    pub regions: Vec<SfcRegion>
+    pub references: Vec<SfcRef>
+    pub incomplete: Vec<str>
+}
+
+pub struct SfcScriptUnit {
+    pub source: str
+    pub position_offset: u64
+    pub extension: str
+    pub skip_snapshots: bool
+    pub role: str
+    pub start: u64
+    pub end: u64
+}
+
+pub struct SfcScripts {
+    pub units: Vec<SfcScriptUnit>
+    pub incomplete: Vec<str>
+    pub shared_scope: bool
+    pub references: Vec<SfcRef>
+}
+
+pub struct SfcSpan {
+    pub start: u64
+    pub end: u64
+}
+
+pub struct SfcHeaderToken {
+    pub start: u64
+    pub end: u64
+    pub word: str
+    pub group: u8
+    pub invalid: bool
+}
+
+pub struct SfcAttribute {
+    pub name: str
+    pub start: u64
+    pub end: u64
+    pub value: str
+    pub dynamic: bool
+    pub boolean: bool
+    pub name_start: u64
+}
+
+pub struct SfcTag {
+    pub name: str
+    pub closing: bool
+    pub self_closing: bool
+    pub end: u64
+    pub attributes: Vec<SfcAttribute>
+}
+
+pub struct SfcAstroRun {
+    pub jsx_enabled: bool
+    pub regions: Vec<SfcRegion>
+    pub references: Vec<SfcRef>
+    pub incomplete: Vec<str>
+    pub metadata: u64
+    pub attributes: u64
+    pub jsx_spans: Vec<SfcSpan>
+    pub jsx_cache_starts: Vec<u64>
+    pub jsx_cache_ends: Vec<u64>
+}
+
+pub struct SfcCompFrame {
+    pub name: str
+    pub block: bool
+    pub literal: bool
+}
+
+pub struct SfcCompRun {
+    pub svelte: bool
+    pub regions: Vec<SfcRegion>
+    pub references: Vec<SfcRef>
+    pub incomplete: Vec<str>
+    pub stack: Vec<SfcCompFrame>
+    pub scripts: Vec<str>
+    pub script_count: u64
+    pub expression_count: u64
+    pub template: bool
+    pub saw_template: bool
+}
+
+struct SfcSortedRegion {
+    reg: SfcRegion
+    order: u64
+}
+
+fn sfc_empty_region() -> SfcRegion {
+    SfcRegion {
+        start: 0,
+        end: 0,
+        language: "js".clone(),
+        role: "".clone(),
+        statements: false,
+        declaration: false,
+        prefix: .None,
+        suffix: .None,
+        omit: Vec.new(),
+    }
+}
+
+pub fn sfc_astro_run_disabled() -> SfcAstroRun {
+    SfcAstroRun {
+        jsx_enabled: false,
+        regions: Vec.new(),
+        references: Vec.new(),
+        incomplete: Vec.new(),
+        metadata: 0,
+        attributes: 0,
+        jsx_spans: Vec.new(),
+        jsx_cache_starts: Vec.new(),
+        jsx_cache_ends: Vec.new(),
+    }
+}
+
+pub fn sfc_bytes_eq(source: str, pos: u64, needle: str) -> bool {
+    if pos > source.len() || source.len() - pos < needle.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < needle.len() {
+        if source.byte(pos + i) != needle.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn sfc_string_contains(text: str, needle: str) -> bool {
+    if needle.len() == 0 {
+        return true
+    }
+    if text.len() < needle.len() {
+        return false
+    }
+    let i: u64 = 0
+    let stop = text.len() - needle.len()
+    while i <= stop {
+        if sfc_bytes_eq(text.clone(), i, needle.clone()) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn sfc_incomplete_unsafe(incomplete: Vec<str>) -> bool {
+    for note in incomplete {
+        if sfc_string_contains(note.clone(), "external".clone())
+            || sfc_string_contains(note.clone(), "language".clone())
+            || sfc_string_contains(note.clone(), "syntax".clone())
+            || sfc_string_contains(note.clone(), "span".clone())
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn sfc_language_valid(language: str) -> bool {
+    language == "js" || language == "jsx" || language == "ts" || language == "tsx"
+        || language == "javascript" || language == "typescript"
+}
+
+// Preserve exact byte length and line breaks; every other byte becomes a space.
+fn sfc_blank_range(source: str, start: u64, end: u64) -> str {
     let out = ""
     let i = start
     let stop = if end > source.len() { source.len() } else { end }
@@ -27,242 +219,267 @@ fn sal_blank_preserve(source: str, start: u64, end: u64) -> str {
     out
 }
 
-fn sal_byte_lower2(b: u8) -> u8 {
-    if b >= 65 && b <= 90 {
-        b + 32
+fn sfc_sorted_compare(a: SfcSortedRegion, b: SfcSortedRegion) -> Ordering {
+    if a.reg.start < b.reg.start {
+        .Less
+    } else if a.reg.start > b.reg.start {
+        .Greater
+    } else if a.order < b.order {
+        .Less
+    } else if a.order > b.order {
+        .Greater
     } else {
-        b
+        .Equal
     }
 }
 
-fn sal_find_ci_from(source: str, from: u64, needle: str) -> Option<u64> {
-    if from >= source.len() {
-        return .None
+pub fn sfc_build_units(
+    source: str,
+    regions: Vec<SfcRegion>,
+    combine: bool,
+    incomplete_in: Vec<str>,
+    references: Vec<SfcRef>,
+) -> SfcScripts {
+    let incomplete = incomplete_in.clone()
+    let valid: Vec<SfcRegion> = Vec.new()
+    for reg in regions {
+        let ok = sfc_language_valid(reg.language.clone())
+            && reg.end >= reg.start
+            && reg.end <= source.len()
+        if !ok {
+            incomplete.push("unsupported script language or source span".clone())
+        } else {
+            valid.push(reg.clone())
+        }
     }
-    let i = from
-    while i + needle.len() <= source.len() {
-        let matched = true
-        let k = 0
-        while k < needle.len() {
-            if sal_byte_lower2(source.byte(i + k)) != sal_byte_lower2(needle.byte(k)) {
-                matched = false
-                break
-            }
-            k += 1
+    let script_regions: Vec<SfcRegion> = Vec.new()
+    let expression_regions: Vec<SfcRegion> = Vec.new()
+    for reg in valid.clone() {
+        if reg.role == "template" {
+            expression_regions.push(reg.clone())
+        } else {
+            script_regions.push(reg.clone())
         }
-        if matched {
-            return .Some(i)
-        }
-        i += 1
     }
-    .None
-}
-
-fn sal_attr_value(header: str, name: str) -> Option<str> {
-    let lower = ascii_lower(header.clone())
-    let i = 0
-    while i < lower.len() {
-        let pos = sal_find_ci_from(lower.clone(), i, name.clone()) ?? lower.len()
-        if pos >= lower.len() {
-            return .None
-        }
-        let before_ok = pos == 0 || lower.byte(pos - 1) == 32 || lower.byte(pos - 1) == 9
-            || lower.byte(pos - 1) == 10 || lower.byte(pos - 1) == 13
-        let after = pos + name.len()
-        if !before_ok || after >= lower.len()
-            || !(lower.byte(after) == 61 || lower.byte(after) == 32 || lower.byte(after) == 9)
-        {
-            i = after
-            continue
-        }
-        let mut_k = after
-        while mut_k < lower.len() && (lower.byte(mut_k) == 32 || lower.byte(mut_k) == 9) {
-            mut_k += 1
-        }
-        if mut_k >= lower.len() || lower.byte(mut_k) != 61 {
-            return .None
-        }
-        mut_k += 1
-        while mut_k < lower.len() && (lower.byte(mut_k) == 32 || lower.byte(mut_k) == 9) {
-            mut_k += 1
-        }
-        if mut_k >= lower.len() {
-            return .None
-        }
-        let b = lower.byte(mut_k)
-        if b == 34 || b == 39 {
-            let mut_c = mut_k + 1
-            while mut_c < lower.len() && lower.byte(mut_c) != b {
-                mut_c += 1
-            }
-            if mut_c < lower.len() {
-                return .Some(header[mut_k + 1..mut_c].clone())
-            }
-            return .None
-        }
-        let mut_end = mut_k
-        while mut_end < lower.len() {
-            let eb = lower.byte(mut_end)
-            if eb == 32 || eb == 9 || eb == 10 || eb == 13 || eb == 47 || eb == 62 {
-                break
-            }
-            mut_end += 1
-        }
-        return .Some(header[mut_k..mut_end].clone())
+    let accepted: Vec<SfcSortedRegion> = Vec.new()
+    let mut_script_limit = if script_regions.len() < 16 { script_regions.len() } else { 16 }
+    let mut_i: u64 = 0
+    while mut_i < mut_script_limit {
+        accepted.push(SfcSortedRegion { reg: script_regions[mut_i].clone(), order: mut_i })
+        mut_i += 1
     }
-    .None
-}
-
-fn sal_attr_present(header: str, name: str) -> bool {
-    let lower = ascii_lower(header.clone())
-    let i = 0
-    while i < lower.len() {
-        let pos = sal_find_ci_from(lower.clone(), i, name.clone()) ?? lower.len()
-        if pos >= lower.len() {
-            return false
-        }
-        let before_ok = pos == 0 || lower.byte(pos - 1) == 32 || lower.byte(pos - 1) == 9
-            || lower.byte(pos - 1) == 10 || lower.byte(pos - 1) == 13
-        let after = pos + name.len()
-        let after_ok = after >= lower.len() || lower.byte(after) == 32 || lower.byte(after) == 9
-            || lower.byte(after) == 62 || lower.byte(after) == 47 || lower.byte(after) == 61
-        if before_ok && after_ok {
-            return true
-        }
-        i = after
+    let expr_limit = if expression_regions.len() < 128 { expression_regions.len() } else { 128 }
+    mut_i = 0
+    while mut_i < expr_limit {
+        accepted.push(SfcSortedRegion {
+            reg: expression_regions[mut_i].clone(),
+            order: 16 + mut_i,
+        })
+        mut_i += 1
     }
-    false
-}
-
-fn sal_script_lang_ok(header: str) -> bool {
-    match sal_attr_value(header.clone(), "lang".clone()) {
-        .Some(raw) => {
-            let lang = ascii_lower(raw.trim().clone())
-            lang == "js" || lang == "jsx" || lang == "ts" || lang == "tsx"
-                || lang == "javascript" || lang == "typescript"
-        }
-        .None => true
+    if script_regions.len() > 16 {
+        incomplete.push("more than 16 script regions".clone())
     }
-}
-
-fn sal_script_type_ok(header: str) -> bool {
-    match sal_attr_value(header.clone(), "type".clone()) {
-        .Some(raw) => {
-            let ty = ascii_lower(raw.trim().clone())
-            ty == "module" || ty == "text/javascript" || ty == "application/javascript"
-        }
-        .None => true
+    if expression_regions.len() > 128 {
+        incomplete.push("more than 128 template expressions".clone())
     }
-}
-
-pub fn sal_component_script_mask(filename: str, source: str) -> str {
-    let ranges_start: Vec<u64> = Vec.new()
-    let ranges_end: Vec<u64> = Vec.new()
-    let lower_name = ascii_lower(filename.clone())
-    let mut_scan_from: u64 = 0
-    if lower_name.ends_with(".astro") && source.starts_with("---") {
-        let after_open: u64 = 3
-        let close = sal_find_ci_from(source.clone(), after_open, "\n---".clone())
-        match close {
-            .Some(c) => {
-                let content_start = if after_open < source.len() && source.byte(after_open) == 10 {
-                    after_open + 1
-                } else if after_open + 1 < source.len() && source.byte(after_open) == 13
-                    && source.byte(after_open + 1) == 10
-                {
-                    after_open + 2
-                } else {
-                    after_open
-                }
-                if content_start <= c {
-                    ranges_start.push(content_start)
-                    ranges_end.push(c)
-                }
-                mut_scan_from = c + 1
-                if mut_scan_from < source.len() && source.byte(mut_scan_from) == 10 {
-                    mut_scan_from += 1
+    accepted.sort_by { a, b => sfc_sorted_compare(a.clone(), b.clone()) }
+    let unsafe_bindings = sfc_incomplete_unsafe(incomplete.clone())
+    let mut_script_count: u64 = 0
+    for entry in accepted.clone() {
+        if entry.reg.role != "template" {
+            mut_script_count += 1
+        }
+    }
+    let shared_scope = combine && mut_script_count > 1 && !unsafe_bindings
+    let skip_snapshots = combine && (shared_scope || unsafe_bindings)
+    if unsafe_bindings && combine {
+        incomplete.push("unknown cross-script bindings; snapshots skipped".clone())
+    }
+    let shared_blank = ""
+    let has_shared_blank = false
+    let units: Vec<SfcScriptUnit> = Vec.new()
+    for entry in accepted {
+        let reg = entry.reg.clone()
+        let role = reg.role.clone()
+        let prefix: str = if role == "template" {
+            match reg.prefix.clone() {
+                .Some(v) => v,
+                .None => {
+                    if reg.declaration {
+                        "{".clone()
+                    } else if reg.statements {
+                        "(()=>{".clone()
+                    } else {
+                        "(".clone()
+                    }
                 }
             }
-            .None => {}
+        } else {
+            "".clone()
         }
-    }
-    let i = mut_scan_from
-    while i < source.len() {
-        let tag_pos = sal_find_ci_from(source.clone(), i, "<script".clone()) ?? source.len()
-        if tag_pos >= source.len() {
-            break
-        }
-        let comment_pos = sal_find_ci_from(source.clone(), i, "<!--".clone()) ?? source.len()
-        if comment_pos < tag_pos {
-            let end = sal_find_ci_from(source.clone(), comment_pos + 4, "-->".clone()) ?? source.len()
-            i = if end < source.len() { end + 3 } else { source.len() }
-            continue
-        }
-        let after_tag = tag_pos + 7
-        if after_tag >= source.len() {
-            break
-        }
-        let b = source.byte(after_tag)
-        if !(b == 32 || b == 9 || b == 10 || b == 13 || b == 62 || b == 47) {
-            i = after_tag
-            continue
-        }
-        let header_end = source.len()
-        let mut_j = after_tag
-        let quote: u8 = 0
-        while mut_j < source.len() {
-            let hb = source.byte(mut_j)
-            if quote != 0 {
-                if hb == quote {
-                    quote = 0
+        let suffix: str = if role == "template" {
+            match reg.suffix.clone() {
+                .Some(v) => v,
+                .None => {
+                    if reg.declaration {
+                        "}".clone()
+                    } else if reg.statements {
+                        "})()".clone()
+                    } else {
+                        ")".clone()
+                    }
                 }
-            } else if hb == 34 || hb == 39 {
-                quote = hb
-            } else if hb == 62 {
-                header_end = mut_j
-                break
             }
-            mut_j += 1
+        } else {
+            "".clone()
         }
-        if header_end >= source.len() {
-            break
+        let absolute = shared_scope || reg.start < prefix.len()
+        let position_offset: u64 = if absolute {
+            0
+        } else if reg.start > prefix.len() + 1 {
+            reg.start - prefix.len() - 1
+        } else {
+            0
         }
-        let header = source[after_tag..header_end].clone()
-        let content_start = header_end + 1
-        let close_start = sal_find_ci_from(source.clone(), content_start, "</script".clone()) ?? source.len()
-        if close_start >= source.len() {
-            break
+        let limit = if absolute {
+            source.len()
+        } else {
+            let wanted = reg.end + suffix.len() + 1
+            if wanted < source.len() { wanted } else { source.len() }
         }
-        let close_end = sal_find_ci_from(source.clone(), close_start + 8, ">".clone()) ?? (source.len() - 1)
-        let has_src = sal_attr_present(header.clone(), "src".clone())
-        if !has_src && sal_script_lang_ok(header.clone()) && sal_script_type_ok(header.clone()) {
-            if content_start <= close_start {
-                ranges_start.push(content_start)
-                ranges_end.push(close_start)
+        let blank = if absolute {
+            if has_shared_blank {
+                shared_blank.clone()
+            } else {
+                shared_blank = sfc_blank_range(source.clone(), 0, source.len())
+                has_shared_blank = true
+                shared_blank.clone()
+            }
+        } else {
+            sfc_blank_range(source.clone(), position_offset, limit)
+        }
+        let begin = reg.start - position_offset
+        let end = reg.end - position_offset
+        let masked = ""
+        if begin > 0 {
+            let stop = if begin < blank.len() { begin } else { blank.len() }
+            masked.push(blank[..stop].clone())
+        }
+        if reg.end <= source.len() && reg.start <= reg.end {
+            masked.push(source[reg.start..reg.end].clone())
+        }
+        if end < blank.len() {
+            masked.push(blank[end..].clone())
+        }
+        for span in reg.omit.clone() {
+            let left = if span.start > position_offset { span.start - position_offset } else { 0 }
+            let right = if span.end > position_offset { span.end - position_offset } else { 0 }
+            let l = if left < masked.len() { left } else { masked.len() }
+            let r = if right < masked.len() { right } else { masked.len() }
+            let next = ""
+            if l > 0 {
+                next.push(masked[..l].clone())
+            }
+            if l < r {
+                next.push("0".clone())
+                if l + 1 < r {
+                    let bl = if l + 1 < blank.len() { l + 1 } else { blank.len() }
+                    let br = if r < blank.len() { r } else { blank.len() }
+                    if bl < br {
+                        next.push(blank[bl..br].clone())
+                    }
+                }
+            }
+            if r < masked.len() {
+                next.push(masked[r..].clone())
+            }
+            masked = next
+        }
+        let mut_masked = masked.clone()
+        if role == "template" {
+            if reg.start < prefix.len() {
+                incomplete.push("template expression scaffold span unavailable".clone())
+                mut_masked = blank.clone()
+            } else {
+                let target = end + suffix.len()
+                while mut_masked.len() < target {
+                    mut_masked.push(" ")
+                }
+                let out = ""
+                let pre_start = if begin > prefix.len() { begin - prefix.len() } else { 0 }
+                if pre_start > 0 && pre_start < mut_masked.len() {
+                    out.push(mut_masked[..pre_start].clone())
+                }
+                out.push(prefix.clone())
+                let be = if begin < mut_masked.len() { begin } else { mut_masked.len() }
+                let en = if end < mut_masked.len() { end } else { mut_masked.len() }
+                if be < en {
+                    out.push(mut_masked[be..en].clone())
+                }
+                out.push(suffix.clone())
+                let after = end + suffix.len()
+                if after < mut_masked.len() {
+                    out.push(mut_masked[after..].clone())
+                }
+                mut_masked = out
             }
         }
-        i = if close_end < source.len() { close_end + 1 } else { source.len() }
-    }
-    if ranges_start.len() == 0 {
-        return sal_blank_preserve(source.clone(), 0, source.len())
-    }
-    let out = ""
-    let cursor: u64 = 0
-    let r = 0
-    while r < ranges_start.len() {
-        let rs = ranges_start[r]
-        let re = ranges_end[r]
-        if rs > cursor {
-            out.push(sal_blank_preserve(source.clone(), cursor, rs))
+        let jsx = reg.language.ends_with("sx")
+        let typescript = reg.language == "ts" || reg.language == "tsx"
+            || reg.language == "typescript"
+        let extension = if typescript {
+            if jsx { ".tsx".clone() } else { ".ts".clone() }
+        } else {
+            if jsx { ".jsx".clone() } else { ".js".clone() }
         }
-        if re > rs {
-            out.push(source[rs..re].clone())
+        units.push(SfcScriptUnit {
+            source: mut_masked,
+            position_offset: position_offset,
+            extension: extension,
+            skip_snapshots: skip_snapshots || role == "template",
+            role: role,
+            start: reg.start,
+            end: reg.end,
+        })
+    }
+    SfcScripts {
+        units: units,
+        incomplete: incomplete,
+        shared_scope: shared_scope,
+        references: references.clone(),
+    }
+}
+
+pub fn sfc_extract_scripts(filename: str, source: str) -> SfcScripts {
+    if source.len() > 4 * 1024 * 1024 {
+        let incomplete: Vec<str> = Vec.new()
+        incomplete.push("component exceeds 4 MiB".clone())
+        return SfcScripts {
+            units: Vec.new(),
+            incomplete: incomplete,
+            shared_scope: false,
+            references: Vec.new(),
         }
-        cursor = re
-        r += 1
     }
-    if cursor < source.len() {
-        out.push(sal_blank_preserve(source.clone(), cursor, source.len()))
+    let lower = ascii_lower(filename.clone())
+    if lower.ends_with(".vue") || lower.ends_with(".svelte") {
+        let svelte = lower.ends_with(".svelte")
+        let result = sfc_component_extract(source.clone(), svelte)
+        return sfc_build_units(
+            source,
+            result.regions,
+            true,
+            result.incomplete,
+            result.references,
+        )
     }
-    out
+    let result = sfc_astro_extract(source.clone())
+    sfc_build_units(
+        source,
+        result.regions,
+        false,
+        result.incomplete,
+        result.references,
+    )
 }

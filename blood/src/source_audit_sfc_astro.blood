@@ -1,0 +1,587 @@
+namespace actions_performance_lint
+
+// Bounded Astro extraction. Native spans only; no Astro compiler is loaded.
+
+fn sfc_astro_note(mut ast: SfcAstroRun, message: str) {
+    if !ast.incomplete.contains(message.clone()) {
+        ast.incomplete.push(message.clone())
+    }
+}
+
+fn sfc_astro_syntax(mut ast: SfcAstroRun) -> SfcExtractResult {
+    let incomplete = ast.incomplete.clone()
+    incomplete.push("Astro syntax errors or unsupported boundaries".clone())
+    SfcExtractResult {
+        regions: Vec.new(),
+        references: Vec.new(),
+        incomplete: incomplete,
+    }
+}
+
+fn sfc_astro_add(mut ast: SfcAstroRun, reg: SfcRegion, attribute: bool) {
+    if attribute {
+        ast.attributes += 1
+        if ast.attributes > 128 {
+            sfc_astro_note(mut ast, "attribute expression budget exhausted".clone())
+            return
+        }
+    } else {
+        ast.metadata += 1
+        if ast.metadata > 145 {
+            sfc_astro_note(mut ast, "script/expression metadata budget exhausted".clone())
+            return
+        }
+    }
+    ast.regions.push(reg.clone())
+}
+
+fn sfc_astro_expression_empty(source: str, start: u64, end: u64) -> bool {
+    let i = start
+    while i < end {
+        let w = sfc_ws_len_at(source.clone(), i)
+        if w > 0 {
+            i += w
+            if i > end {
+                i = end
+            }
+            continue
+        }
+        let b = source.byte(i)
+        if b == 47 && i + 1 < end && source.byte(i + 1) == 47 {
+            i += 2
+            while i < end && sfc_line_break_len_at(source.clone(), i) == 0 {
+                i = utf8_char_end(source.clone(), i)
+            }
+            continue
+        }
+        if b == 47 && i + 1 < end && source.byte(i + 1) == 42 {
+            let close_opt = sfc_find_from(source.clone(), i + 2, "*/".clone())
+            match close_opt {
+                .Some(close) => {
+                    if close + 2 > end {
+                        return false
+                    }
+                    i = close + 2
+                    continue
+                }
+                .None => return false,
+            }
+        }
+        return false
+    }
+    true
+}
+
+fn sfc_astro_expression(
+    mut ast: SfcAstroRun,
+    source: str,
+    start: u64,
+    end: u64,
+    attribute: bool,
+) {
+    if sfc_astro_expression_empty(source.clone(), start, end) {
+        return
+    }
+    sfc_astro_add(mut ast, SfcRegion {
+        start: start,
+        end: end,
+        language: "tsx".clone(),
+        role: "template".clone(),
+        statements: false,
+        declaration: false,
+        prefix: .None,
+        suffix: .None,
+        omit: Vec.new(),
+    }, attribute)
+    sfc_astro_note(
+        mut ast,
+        "template imports audited; template snapshot provenance is not inferred".clone(),
+    )
+}
+
+fn sfc_astro_is_jsx_tag_start(source: str, index: u64) -> bool {
+    if index >= source.len() || source.byte(index) != 60 {
+        return false
+    }
+    let lp = index + 1
+    if lp < source.len() && source.byte(lp) == 47 {
+        lp += 1
+    }
+    if lp >= source.len() {
+        return false
+    }
+    let b = source.byte(lp)
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 62
+}
+
+fn sfc_astro_jsx_cache_get(ast: SfcAstroRun, start: u64) -> Option<u64> {
+    let i: u64 = 0
+    while i < ast.jsx_cache_starts.len() {
+        if ast.jsx_cache_starts[i] == start {
+            return .Some(ast.jsx_cache_ends[i])
+        }
+        i += 1
+    }
+    .None
+}
+
+fn sfc_astro_tag_at(
+    source: str,
+    start: u64,
+    depth: u64,
+    mut ast: SfcAstroRun,
+) -> Option<SfcTag> {
+    if start + 2 <= source.len() && source.byte(start) == 60 && source.byte(start + 1) == 62 {
+        return .Some(SfcTag {
+            name: "".clone(),
+            closing: false,
+            self_closing: false,
+            end: start + 2,
+            attributes: Vec.new(),
+        })
+    }
+    if start + 3 <= source.len() && source.byte(start) == 60
+        && source.byte(start + 1) == 47 && source.byte(start + 2) == 62
+    {
+        return .Some(SfcTag {
+            name: "".clone(),
+            closing: true,
+            self_closing: false,
+            end: start + 3,
+            attributes: Vec.new(),
+        })
+    }
+    sfc_tag_astro(source, start, depth, false, mut ast)
+}
+
+fn sfc_astro_attribute_expressions(
+    mut ast: SfcAstroRun,
+    source: str,
+    tag: SfcTag,
+) -> bool {
+    for attr in tag.attributes.clone() {
+        if !attr.dynamic {
+            continue
+        }
+        if attr.name.len() == 0 {
+            let lead = sfc_skip_ws(source.clone(), attr.start)
+            let start = if lead > attr.end { attr.end } else { lead }
+            let start = if start + 3 <= attr.end && sfc_bytes_eq(source.clone(), start, "...".clone()) {
+                start + 3
+            } else {
+                start
+            }
+            sfc_astro_expression(mut ast, source.clone(), start, attr.end, true)
+        } else {
+            let offset = attr.start
+            while offset < attr.end {
+                if source.byte(offset) != 123 {
+                    offset = utf8_char_end(source.clone(), offset)
+                    continue
+                }
+                let end_opt = sfc_expr_end(source.clone(), offset, 0, offset + 1, 0, mut ast)
+                let end = match end_opt {
+                    .Some(v) => v,
+                    .None => return false,
+                }
+                if end > attr.end {
+                    return false
+                }
+                sfc_astro_expression(mut ast, source.clone(), offset + 1, end - 1, true)
+                offset = end
+            }
+        }
+    }
+    true
+}
+
+pub fn sfc_astro_jsx_end(
+    source: str,
+    start: u64,
+    depth: u64,
+    mut ast: SfcAstroRun,
+) -> Option<u64> {
+    if depth >= 64 {
+        return .None
+    }
+    let cached = sfc_astro_jsx_cache_get(ast.clone(), start)
+    match cached {
+        .Some(v) => return .Some(v),
+        .None => {}
+    }
+    if ast.jsx_spans.len() >= 512 {
+        sfc_astro_note(mut ast, "JSX metadata budget exhausted".clone())
+        return .None
+    }
+    let stack: Vec<str> = Vec.new()
+    let index = start
+    while index < source.len() {
+        if sfc_bytes_eq(source.clone(), index, "<!--".clone()) {
+            let end_opt = sfc_find_from(source.clone(), index + 4, "-->".clone())
+            let end = match end_opt {
+                .Some(v) => v,
+                .None => return .None,
+            }
+            index = end + 3
+            continue
+        }
+        if source.byte(index) == 123 {
+            let end_opt = sfc_expr_end(source.clone(), index, depth + 1, index + 1, 0, mut ast)
+            let end = match end_opt {
+                .Some(v) => v,
+                .None => return .None,
+            }
+            sfc_astro_expression(mut ast, source.clone(), index + 1, end - 1, false)
+            index = end
+            continue
+        }
+        if source.byte(index) == 60 && sfc_astro_is_jsx_tag_start(source.clone(), index) {
+            let tag_opt = sfc_astro_tag_at(source.clone(), index, depth, mut ast)
+            let tag = match tag_opt {
+                .Some(v) => v,
+                .None => return .None,
+            }
+            if tag.closing {
+                if stack.len() == 0 {
+                    return .None
+                }
+                let popped = stack.pop() catch { _ => "".clone() }
+                if popped != tag.name {
+                    return .None
+                }
+            } else if !tag.self_closing && !sfc_is_void_tag(tag.name.clone()) {
+                if stack.len() >= 256 {
+                    return .None
+                }
+                stack.push(tag.name.clone())
+            }
+            if !tag.closing
+                && !sfc_astro_attribute_expressions(mut ast, source.clone(), tag.clone())
+            {
+                return .None
+            }
+            index = tag.end
+            if stack.len() == 0 {
+                ast.jsx_spans.push(SfcSpan { start: start, end: index })
+                ast.jsx_cache_starts.push(start)
+                ast.jsx_cache_ends.push(index)
+                return .Some(index)
+            }
+            continue
+        }
+        index = utf8_char_end(source.clone(), index)
+    }
+    .None
+}
+
+fn sfc_astro_script(mut ast: SfcAstroRun, source: str, tag: SfcTag, end: u64) {
+    let mut_has_src = false
+    let mut_src_value = "".clone()
+    let mut_src_dynamic = false
+    let mut_src_boolean = false
+    let mut_src_name_start: u64 = 0
+    let mut_any_dynamic = false
+    let mut_has_type = false
+    let mut_type_value = "".clone()
+    let mut_has_lang = false
+    let mut_lang_value = "".clone()
+    for attr in tag.attributes.clone() {
+        if attr.dynamic {
+            mut_any_dynamic = true
+        }
+        if attr.name == "src" {
+            mut_has_src = true
+            mut_src_value = attr.value.clone()
+            mut_src_dynamic = attr.dynamic
+            mut_src_boolean = attr.boolean
+            mut_src_name_start = attr.name_start
+        }
+        if attr.name == "type" {
+            mut_has_type = true
+            mut_type_value = attr.value.clone()
+        }
+        if attr.name == "lang" {
+            mut_has_lang = true
+            mut_lang_value = attr.value.clone()
+        }
+    }
+    if mut_has_src && mut_src_value.len() > 0 && !mut_src_dynamic && !mut_src_boolean {
+        if ast.references.len() < 128 {
+            ast.references.push(SfcRef {
+                source: mut_src_value.clone(),
+                offset: mut_src_name_start,
+            })
+        } else {
+            sfc_astro_note(mut ast, "external reference budget exhausted".clone())
+        }
+    }
+    if mut_has_src || mut_any_dynamic {
+        sfc_astro_note(mut ast, "external or dynamic script attributes".clone())
+        return
+    }
+    if mut_has_type && mut_type_value.len() > 0
+        && !(mut_type_value == "module" || mut_type_value == "text/javascript"
+            || mut_type_value == "application/javascript")
+    {
+        if !sfc_string_contains(mut_type_value.clone(), "json".clone()) {
+            sfc_astro_note(mut ast, "unsupported script type".clone())
+        }
+        return
+    }
+    if mut_has_lang && mut_lang_value.len() > 0
+        && !(mut_lang_value == "js" || mut_lang_value == "javascript"
+            || mut_lang_value == "ts" || mut_lang_value == "typescript"
+            || mut_lang_value == "jsx" || mut_lang_value == "tsx")
+    {
+        sfc_astro_note(mut ast, "unsupported script language".clone())
+        return
+    }
+    let language = if mut_has_lang {
+        mut_lang_value.clone()
+    } else if tag.attributes.len() > 0 {
+        "js".clone()
+    } else {
+        "ts".clone()
+    }
+    sfc_astro_add(mut ast, SfcRegion {
+        start: tag.end,
+        end: end,
+        language: language,
+        role: "".clone(),
+        statements: false,
+        declaration: false,
+        prefix: .None,
+        suffix: .None,
+        omit: Vec.new(),
+    }, false)
+}
+
+fn sfc_astro_opening_end(source: str) -> Option<u64> {
+    let i: u64 = 0
+    if i + 3 <= source.len() && source.byte(0) == 239 && source.byte(1) == 187
+        && source.byte(2) == 191
+    {
+        i = 3
+    }
+    while i < source.len() {
+        let w = sfc_ws_len_at(source.clone(), i)
+        if w == 0 {
+            break
+        }
+        i += w
+    }
+    if i + 3 > source.len() || source.byte(i) != 45 || source.byte(i + 1) != 45
+        || source.byte(i + 2) != 45
+    {
+        return .None
+    }
+    let after = i + 3
+    if after == source.len() {
+        return .Some(after)
+    }
+    if source.byte(after) == 10 {
+        return .Some(after)
+    }
+    if source.byte(after) == 13 && after + 1 < source.len() && source.byte(after + 1) == 10 {
+        return .Some(after)
+    }
+    .None
+}
+
+fn sfc_astro_fence_end(source: str, start: u64) -> Option<u64> {
+    if start + 3 > source.len() || source.byte(start) != 45 || source.byte(start + 1) != 45
+        || source.byte(start + 2) != 45
+    {
+        return .None
+    }
+    let mut_before = start
+    while mut_before > 0 {
+        let b = source.byte(mut_before - 1)
+        if b == 32 || b == 9 {
+            mut_before -= 1
+        } else {
+            break
+        }
+    }
+    if mut_before > 0 {
+        let prev = source.byte(mut_before - 1)
+        if prev != 10 && prev != 13 {
+            return .None
+        }
+    }
+    let mut_end = start + 3
+    while mut_end < source.len() {
+        let b = source.byte(mut_end)
+        if b == 32 || b == 9 {
+            mut_end += 1
+        } else {
+            break
+        }
+    }
+    if mut_end == source.len() || source.byte(mut_end) == 10 || source.byte(mut_end) == 13 {
+        return .Some(mut_end)
+    }
+    .None
+}
+
+pub fn sfc_astro_extract(source: str) -> SfcExtractResult {
+    let ast = SfcAstroRun {
+        jsx_enabled: true,
+        regions: Vec.new(),
+        references: Vec.new(),
+        incomplete: Vec.new(),
+        metadata: 0,
+        attributes: 0,
+        jsx_spans: Vec.new(),
+        jsx_cache_starts: Vec.new(),
+        jsx_cache_ends: Vec.new(),
+    }
+    let index: u64 = 0
+    let opening = sfc_astro_opening_end(source.clone())
+    match opening {
+        .Some(start) => {
+            let listed = sfc_header_tokens(source.clone(), start, source.len())
+            let mut_close_start: Option<u64> = .None
+            let mut_close_end: u64 = 0
+            for token in listed.tokens {
+                if token.invalid {
+                    return sfc_astro_syntax(mut ast)
+                }
+                let fence = sfc_astro_fence_end(source.clone(), token.start)
+                match fence {
+                    .Some(end) => {
+                        mut_close_start = .Some(token.start)
+                        mut_close_end = end
+                        break
+                    }
+                    .None => {}
+                }
+            }
+            match mut_close_start {
+                .Some(close_start) => {
+                    sfc_astro_add(mut ast, SfcRegion {
+                        start: start,
+                        end: close_start,
+                        language: "ts".clone(),
+                        role: "".clone(),
+                        statements: false,
+                        declaration: false,
+                        prefix: .None,
+                        suffix: .None,
+                        omit: Vec.new(),
+                    }, false)
+                    index = mut_close_end
+                }
+                .None => return sfc_astro_syntax(mut ast),
+            }
+        }
+        .None => {}
+    }
+    let stack: Vec<str> = Vec.new()
+    while index < source.len() {
+        if sfc_bytes_eq(source.clone(), index, "<!--".clone()) {
+            let end_opt = sfc_find_from(source.clone(), index + 4, "-->".clone())
+            let end = match end_opt {
+                .Some(v) => v,
+                .None => return sfc_astro_syntax(mut ast),
+            }
+            index = end + 3
+            continue
+        }
+        if source.byte(index) == 123 {
+            let end_opt = sfc_expr_end(source.clone(), index, 0, index + 1, 0, mut ast)
+            let end = match end_opt {
+                .Some(v) => v,
+                .None => return sfc_astro_syntax(mut ast),
+            }
+            sfc_astro_expression(mut ast, source.clone(), index + 1, end - 1, false)
+            index = end
+            continue
+        }
+        if source.byte(index) != 60 || !sfc_astro_is_jsx_tag_start(source.clone(), index) {
+            index = utf8_char_end(source.clone(), index)
+            continue
+        }
+        let tag_opt = sfc_astro_tag_at(source.clone(), index, 0, mut ast)
+        let tag = match tag_opt {
+            .Some(v) => v,
+            .None => return sfc_astro_syntax(mut ast),
+        }
+        index = tag.end
+        if tag.closing {
+            if stack.len() == 0 {
+                return sfc_astro_syntax(mut ast)
+            }
+            let popped = stack.pop() catch { _ => "".clone() }
+            if popped != tag.name {
+                return sfc_astro_syntax(mut ast)
+            }
+            continue
+        }
+        if !sfc_astro_attribute_expressions(mut ast, source.clone(), tag.clone()) {
+            return sfc_astro_syntax(mut ast)
+        }
+        if tag.name == "script" || tag.name == "style" {
+            let end_span = if tag.self_closing {
+                SfcSpan { start: tag.end, end: tag.end }
+            } else {
+                match sfc_raw_end(source.clone(), tag.name.clone(), tag.end) {
+                    .Some(v) => v,
+                    .None => return sfc_astro_syntax(mut ast),
+                }
+            }
+            if tag.name == "script" {
+                sfc_astro_script(mut ast, source.clone(), tag.clone(), end_span.start)
+            }
+            index = end_span.end
+        } else if !tag.self_closing && !sfc_is_void_tag(tag.name.clone()) {
+            if stack.len() >= 256 {
+                return sfc_astro_syntax(mut ast)
+            }
+            stack.push(tag.name.clone())
+        }
+    }
+    if stack.len() > 0 {
+        return sfc_astro_syntax(mut ast)
+    }
+    ast.jsx_spans.sort_by { a, b =>
+        if a.start < b.start {
+            .Less
+        } else if a.start > b.start {
+            .Greater
+        } else if a.end > b.end {
+            .Less
+        } else if a.end < b.end {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    let mut_i: u64 = 0
+    while mut_i < ast.regions.len() {
+        let reg = ast.regions[mut_i].clone()
+        if reg.role == "template" {
+            let omit: Vec<SfcOmit> = Vec.new()
+            let mut_last_end: u64 = 0
+            for span in ast.jsx_spans.clone() {
+                if span.start >= reg.start && span.end <= reg.end
+                    && span.start >= mut_last_end
+                {
+                    omit.push(SfcOmit { start: span.start, end: span.end })
+                    mut_last_end = span.end
+                }
+            }
+            if omit.len() > 0 {
+                let mut_region = reg.clone()
+                mut_region.omit = omit
+                ast.regions[mut_i] = mut_region
+            }
+        }
+        mut_i += 1
+    }
+    SfcExtractResult {
+        regions: ast.regions,
+        references: ast.references,
+        incomplete: ast.incomplete,
+    }
+}

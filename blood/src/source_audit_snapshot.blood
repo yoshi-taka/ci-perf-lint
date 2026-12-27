@@ -1375,16 +1375,17 @@ fn ssa_find_brace_back(source: str, tokens: Vec<SalToken>, close_idx: u64, open_
     ssa_find_open(source.clone(), tokens.clone(), close_idx, open_ch, close_ch)
 }
 
-fn ssa_scan_snapshots(
+pub fn ssa_scan_snapshots(
     filename: str,
-    source_text: str,
     parse_content: str,
-    lex: SalLexResult,
+    tokens: Vec<SalToken>,
+    directives: Vec<SalDirective>,
+    position_source: str,
+    position_offset: u64,
+    position_line_starts: Vec<u64>,
 ) -> Vec<SourceSnapshot> {
     let out: Vec<SourceSnapshot> = Vec.new()
-    let tokens = lex.tokens
-    let line_starts = lex.line_starts
-    let directives = sal_collect_directives(parse_content.clone(), lex.comments, line_starts.clone())
+    let line_starts = position_line_starts.clone()
     let mut_c = ssa_ctx_new()
     let scope_stack: Vec<i64> = Vec.new()
     scope_stack.push(0)
@@ -1814,11 +1815,16 @@ fn ssa_scan_snapshots(
             directives.clone(),
             "snapshot".clone(),
             s.start_offset,
+            position_offset,
         )
         if suppressed {
             continue
         }
-        let (line, column) = sal_position(parse_content.clone(), line_starts.clone(), s.start_offset)
+        let (line, column) = sal_position(
+            position_source.clone(),
+            line_starts.clone(),
+            s.start_offset + position_offset,
+        )
         out.push(SourceSnapshot {
             relative_path: filename.clone(),
             line: line,
