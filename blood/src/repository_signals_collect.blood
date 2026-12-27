@@ -2309,6 +2309,9 @@ fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text:
         ruby_minor: .None,
         ruby_version_spec: .None,
         uses_vite: false,
+        uses_astro: false,
+        uses_svelte_kit: false,
+        uses_solid_start: false,
         uses_turbo: false,
         uses_nx: false,
         uses_lerna: false,
@@ -2344,6 +2347,15 @@ fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text:
     f.uses_vite = rsc_dep_has(pkg.clone(), "vite")
         || rsc_root_has(scan, "vite.config.js|vite.config.mjs|vite.config.cjs|vite.config.ts|vite.config.mts|vite.config.cts".split("|"))
         || rsc_pkg_quoted_value_mentions_word(pkg_text.clone(), "vite".clone())
+    f.uses_astro = rsc_dep_has(pkg.clone(), "astro")
+        || rsc_root_has(scan, "astro.config.js|astro.config.mjs|astro.config.ts|astro.config.mts".split("|"))
+        || rsc_pkg_quoted_value_mentions_word(pkg_text.clone(), "astro".clone())
+    f.uses_svelte_kit = rsc_dep_has(pkg.clone(), "@sveltejs/kit")
+        || rsc_root_has(scan, "svelte.config.js|svelte.config.mjs|svelte.config.ts".split("|"))
+        || ascii_lower(pkg_text.clone()).contains("@sveltejs/kit")
+        || rsc_pkg_quoted_value_mentions_word(pkg_text.clone(), "svelte-kit".clone())
+    f.uses_solid_start = rsc_dep_has(pkg.clone(), "@solidjs/start")
+        || ascii_lower(pkg_text.clone()).contains("@solidjs/start")
     f.uses_turbo = rsc_dep_has(pkg.clone(), "turbo") || scan.path_exists(scan.resolve("turbo.json"))
     f.uses_nx = rsc_dep_has(pkg.clone(), "nx") || scan.path_exists(scan.resolve("nx.json"))
     f.uses_lerna = rsc_dep_has(pkg.clone(), "lerna") || scan.path_exists(scan.resolve("lerna.json"))

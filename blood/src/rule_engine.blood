@@ -29,6 +29,9 @@ pub struct FrameworksSignals {
     pub ruby_minor: Option<u64>
     pub ruby_version_spec: Option<str>
     pub uses_vite: bool
+    pub uses_astro: bool
+    pub uses_svelte_kit: bool
+    pub uses_solid_start: bool
     pub uses_turbo: bool
     pub uses_nx: bool
     pub uses_lerna: bool
@@ -226,6 +229,9 @@ pub fn RuleContext.new() -> RuleContext {
             ruby_minor: .None,
             ruby_version_spec: .None,
             uses_vite: false,
+            uses_astro: false,
+            uses_svelte_kit: false,
+            uses_solid_start: false,
             uses_turbo: false,
             uses_nx: false,
             uses_lerna: false,

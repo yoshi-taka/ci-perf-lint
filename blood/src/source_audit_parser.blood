@@ -1494,7 +1494,6 @@ fn sal_make_import(
     let shape = sal_path_shape(ref.source.clone())
     let has_extension = shape.1
     let normalized_has_extension = if shape.0 && has_extension && !shape.2
-        && !dynamic
         && files.len() > 0
         && sal_omitted_extension_resolves(filename.clone(), ref.source.clone(), files)
     {
@@ -2334,17 +2333,57 @@ pub fn source_audit_parse_with_files(filename: str, source_text: str, files: Vec
     )
 }
 
-fn sal_external_snapshots(filename: str, text: str) -> Vec<SourceExternalSnapshot> {
+fn sal_external_line_count(body: str) -> u64 {
+    let count: u64 = 1
+    let i: u64 = 0
+    while i < body.len() {
+        let b = body.byte(i)
+        if b == 13 {
+            count += 1
+            if i + 1 < body.len() && body.byte(i + 1) == 10 {
+                i += 1
+            }
+        } else if b == 10 {
+            count += 1
+        }
+        i += 1
+    }
+    count
+}
+
+fn sal_external_snapshots_checked(
+    filename: str,
+    text: str,
+) -> Option<Vec<SourceExternalSnapshot>> {
     let out: Vec<SourceExternalSnapshot> = Vec.new()
     let lex = sal_lex(text.clone(), false)
-    if lex.error {
-        return out
+    if lex.error || !sal_tokens_plausible(text.clone(), lex.tokens.clone()) {
+        return .None
     }
     let tokens = lex.tokens
     let line_starts = lex.line_starts
     let i: u64 = 0
-    while i + 5 < tokens.len() {
-        if sal_tok_is_ident(text.clone(), tokens.clone(), i, "exports".clone())
+    let brace_depth: u64 = 0
+    while i < tokens.len() {
+        let tok = tokens[i]
+        if tok.kind == .Punct && tok.end - tok.start == 1 {
+            let b = text.byte(tok.start)
+            if b == 123 {
+                brace_depth += 1
+                i += 1
+                continue
+            }
+            if b == 125 {
+                if brace_depth > 0 {
+                    brace_depth -= 1
+                }
+                i += 1
+                continue
+            }
+        }
+        if brace_depth == 0
+            && i + 5 < tokens.len()
+            && sal_tok_is_ident(text.clone(), tokens.clone(), i, "exports".clone())
             && sal_tok_is_punct(text.clone(), tokens.clone(), i + 1, 91)
             && tokens[i + 2].kind == .Template
             && tokens[i + 2].closed
@@ -2355,25 +2394,66 @@ fn sal_external_snapshots(filename: str, text: str) -> Vec<SourceExternalSnapsho
             && tokens[i + 5].closed
             && !tokens[i + 5].has_expr
         {
-            let name_tok = tokens[i + 2]
-            let body_tok = tokens[i + 5]
-            let name = sal_token_string_value(text.clone(), name_tok) ?? "".clone()
-            let body = sal_token_string_value(text.clone(), body_tok) ?? "".clone()
-            let lines = body.split("\n").len()
-            if lines > 300 {
-                let (ln, col) = sal_position(text.clone(), line_starts.clone(), tokens[i].start)
-                out.push(SourceExternalSnapshot {
-                    relative_path: filename.clone(),
-                    line: ln,
-                    column: col,
-                    name: name,
-                    line_count: lines,
-                })
+            let statement_start = if i == 0 {
+                true
+            } else {
+                let prev = tokens[i - 1]
+                let prev_is_semi = prev.kind == .Punct && prev.end - prev.start == 1
+                    && text.byte(prev.start) == 59
+                let prev_is_close = prev.kind == .Punct && prev.end - prev.start == 1
+                    && text.byte(prev.start) == 125
+                let gap_start = if prev.end < tok.start { prev.end } else { tok.start }
+                let gap = text[gap_start..tok.start].clone()
+                prev_is_semi || prev_is_close || gap.contains("\n".clone())
             }
-            i += 6
-            continue
+            let next_idx = i + 6
+            let statement_end = if next_idx >= tokens.len() {
+                true
+            } else {
+                let next = tokens[next_idx]
+                let next_is_semi = next.kind == .Punct && next.end - next.start == 1
+                    && text.byte(next.start) == 59
+                let body_tok = tokens[i + 5]
+                let gap_start = if body_tok.end < next.start { body_tok.end } else { next.start }
+                let gap = text[gap_start..next.start].clone()
+                next_is_semi || gap.contains("\n".clone()) || gap.contains("\r".clone())
+            }
+            if statement_start && statement_end {
+                let name_tok = tokens[i + 2]
+                let body_tok = tokens[i + 5]
+                let name = sal_token_string_value(text.clone(), name_tok) ?? "".clone()
+                let body = sal_token_string_value(text.clone(), body_tok) ?? "".clone()
+                let lines = sal_external_line_count(body)
+                if lines > 300 {
+                    let (ln, col) = sal_position(text.clone(), line_starts.clone(), tokens[i].start)
+                    out.push(SourceExternalSnapshot {
+                        relative_path: filename.clone(),
+                        line: ln,
+                        column: col,
+                        name: name,
+                        line_count: lines,
+                    })
+                }
+                i = next_idx
+                if i < tokens.len() {
+                    let next = tokens[i]
+                    if next.kind == .Punct && next.end - next.start == 1
+                        && text.byte(next.start) == 59
+                    {
+                        i += 1
+                    }
+                }
+                continue
+            }
         }
         i += 1
     }
-    out
+    .Some(out)
+}
+
+fn sal_external_snapshots(filename: str, text: str) -> Vec<SourceExternalSnapshot> {
+    match sal_external_snapshots_checked(filename, text) {
+        .Some(snaps) => snaps
+        .None => Vec.new()
+    }
 }

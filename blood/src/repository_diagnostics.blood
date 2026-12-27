@@ -786,7 +786,7 @@ fn rd_explicit_import_extensions_meta() -> RuleMeta {
 }
 
 pub fn collect_prefer_explicit_import_extensions(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
-    if !context.repository.looks_large_or_complex || !context.frameworks.uses_vite
+    if !context.repository.looks_large_or_complex || !(context.frameworks.uses_vite || context.frameworks.uses_astro || context.frameworks.uses_svelte_kit || context.frameworks.uses_solid_start)
         || context.primary_workflow_path.is_none()
     {
         return Vec.new()
@@ -808,7 +808,7 @@ fn collect_prefer_explicit_import_extensions_with_audit(
     audit: SourceAuditResult,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    if !context.repository.looks_large_or_complex || !context.frameworks.uses_vite
+    if !context.repository.looks_large_or_complex || !(context.frameworks.uses_vite || context.frameworks.uses_astro || context.frameworks.uses_svelte_kit || context.frameworks.uses_solid_start)
         || context.primary_workflow_path.is_none()
     {
         return findings
@@ -1322,16 +1322,25 @@ fn collect_direct_import_repository_diagnostics_with_audit(
             if !entry.restricted || !matched {
                 continue
             }
-            let context_text = "Runtime import or re-export from '${entry.source}'."
+            let context_text = if entry.dynamic {
+                "Literal dynamic import from '${entry.source}'.".clone()
+            } else {
+                "Runtime import or re-export from '${entry.source}'.".clone()
+            }
+            let lazy_caution = if entry.dynamic {
+                " Preserve lazy loading and promise/namespace behavior; narrow dynamic subpaths only after checking consumers and the exported API.".clone()
+            } else {
+                "".clone()
+            }
             let diagnostic = rd_build_diagnostic(
                 context,
                 meta.clone(),
                 entry.relative_path.clone(),
                 "Source import audit flagged ${entry.relative_path} for ${rule.flagged_description}. $context_text".clone(),
                 rule.why.clone(),
-                rule.suggestion.clone(),
+                "${rule.suggestion}$lazy_caution".clone(),
                 rule.measurement_hint.clone(),
-                rule.ai_handoff.clone(),
+                "${rule.ai_handoff}$lazy_caution".clone(),
                 rule.score,
                 .None,
                 .None,
@@ -1377,12 +1386,12 @@ pub fn collect_large_jest_snapshot(context: RuleContext) -> Vec<Diagnostic> need
         return findings
     }
     let audit = collect_source_audit(mut scan)
-    collect_large_jest_snapshot_with_audit(context, scan, audit)
+    collect_large_jest_snapshot_with_audit(context, mut scan, audit)
 }
 
 fn collect_large_jest_snapshot_with_audit(
     context: RuleContext,
-    scan: RepositoryScanContext,
+    mut scan: RepositoryScanContext,
     audit: SourceAuditResult,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
@@ -1423,7 +1432,7 @@ fn collect_large_jest_snapshot_with_audit(
         diagnostic.location.column = snap.column
         findings.push(diagnostic)
     }
-    for snap in collect_external_jest_snapshots(scan) {
+    for snap in collect_external_jest_snapshots_with_warnings(mut scan) {
         let diagnostic = rd_build_diagnostic(
             context,
             meta.clone(),
@@ -2544,15 +2553,25 @@ fn collect_extra_direct_import_repository_diagnostics_with_audit(
             if rule.rule_id == "avoid-mui-barrel-imports" && nextjs_mui {
                 mut_why.push(" This repository appears to use Next.js 13.5 or newer, where Next.js can optimize package imports automatically, so do not add Babel plugins just for this; treat path imports and `no-restricted-imports` as cleanup and guardrails for non-Next tooling too.")
             }
+            let context_text = if entry.dynamic {
+                "Literal dynamic import from '${entry.source}'.".clone()
+            } else {
+                "Runtime import or re-export from '${entry.source}'.".clone()
+            }
+            let lazy_caution = if entry.dynamic {
+                " Preserve lazy loading and promise/namespace behavior; narrow dynamic subpaths only after checking consumers and the exported API.".clone()
+            } else {
+                "".clone()
+            }
             let diagnostic = rd_build_diagnostic(
                 context,
                 meta.clone(),
                 entry.relative_path.clone(),
-                "Source import audit flagged ${entry.relative_path} for ${rule.flagged_description}. Runtime import or re-export from '${entry.source}'.".clone(),
+                "Source import audit flagged ${entry.relative_path} for ${rule.flagged_description}. $context_text".clone(),
                 mut_why,
-                rule.suggestion.clone(),
+                "${rule.suggestion}$lazy_caution".clone(),
                 rule.measurement_hint.clone(),
-                rule.ai_handoff.clone(),
+                "${rule.ai_handoff}$lazy_caution".clone(),
                 rule.score,
                 .None,
                 .None,
@@ -11595,7 +11614,7 @@ pub fn collect_repository_diagnostics(
                 findings.append_move(collect_prefer_explicit_import_extensions_with_audit(context, scan.clone(), audit.clone()))
                 findings.append_move(collect_direct_import_repository_diagnostics_with_audit(context, scan.clone(), audit.clone()))
                 findings.append_move(collect_extra_direct_import_repository_diagnostics_with_audit(context, scan.clone(), audit.clone()))
-                findings.append_move(collect_large_jest_snapshot_with_audit(context, scan, audit))
+                findings.append_move(collect_large_jest_snapshot_with_audit(context, mut scan, audit))
             }
         }
         .None => {}

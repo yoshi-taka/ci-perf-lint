@@ -184,6 +184,26 @@ test "explicit import extension diagnostic flags extensionless relative imports"
         small.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
         small.scan_context = .Some(RepositoryScanContext.new("."))
         assert collect_prefer_explicit_import_extensions(small).len() == 0
+
+        let family: [str; 3] = ["astro", "svelte", "solid"]
+        for name in family {
+            let ctx2 = RuleContext.new()
+            ctx2.repository.looks_large_or_complex = true
+            if name == "astro" { ctx2.frameworks.uses_astro = true }
+            if name == "svelte" { ctx2.frameworks.uses_svelte_kit = true }
+            if name == "solid" { ctx2.frameworks.uses_solid_start = true }
+            ctx2.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+            let scan2 = RepositoryScanContext.new(".")
+            let _ = scan2.known_paths.insert("package.json".clone())
+            let _ = scan2.text_cache.insert("package.json".clone(), "{}".clone())
+            let _ = scan2.known_paths.insert("src/a.ts".clone())
+            let _ = scan2.text_cache.insert(
+                "src/a.ts".clone(),
+                "import { x } from \"./foo\";\n".clone(),
+            )
+            ctx2.scan_context = .Some(scan2)
+            assert collect_prefer_explicit_import_extensions(ctx2.clone()).len() == 1
+        }
     }
 }
 
@@ -4401,4 +4421,22 @@ test "dockerfile runtime copies builder rootfs repository diagnostic" {
         ("main.go".clone(), "package main\nfunc main() {}\n".clone()),
     ])
     assert collect_dockerfile_runtime_copies_builder_rootfs_repository(ok_ctx, wfs).len() == 0
+}
+
+test "direct import diagnostics identify literal dynamic imports with lazy advice" {
+    provide { std.sys.SystemFs } {
+        let ctx = rd_test_ctx([
+            ("package.json".clone(), "{\"dependencies\":{\"date-fns\":\"^4.0.0\"}}".clone()),
+            ("src/a.ts".clone(), "import(\"date-fns\");".clone()),
+        ])
+        let findings = collect_direct_import_repository_diagnostics(ctx)
+        assert findings.len() == 1
+        let f = findings[0]
+        assert f.rule_id == "prefer-direct-date-fns-imports"
+        assert f.message.contains("Literal dynamic import from 'date-fns'.")
+        assert f.suggestion.contains("Preserve lazy loading and promise/namespace behavior")
+        assert f.ai_handoff.contains("Preserve lazy loading and promise/namespace behavior")
+        assert f.location.line == 1
+        assert f.location.column == 1
+    }
 }
