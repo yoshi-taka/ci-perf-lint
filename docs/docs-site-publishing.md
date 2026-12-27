@@ -9,7 +9,7 @@ This repo keeps docs site source and product code together.
 - CSS, browser JavaScript, and static assets: `site/public/`
 - Public guides: `docs/docker-cache-mount-persistence.md` and `docs/source-import-audit.md`
 
-The site has **no package dependencies**. It uses Bun 1.4.4+ and its built-in
+The site has **no package dependencies**. It uses Bun 1.5+ and its built-in
 Markdown renderer. There is no framework, generated Markdown copy, or manual
 page registry. Do not edit `site/dist/` by hand.
 
@@ -115,7 +115,7 @@ For Cloudflare Workers Builds (configured in Cloudflare, not `wrangler.toml`):
   a site build. Do not watch root `package.json` or `bun.lock`, so a version bump
   alone does not rebuild the site. If the root docs scripts or build environment
   change without a watched-file change, explicitly trigger a manual build.
-- Build environment: `BUN_VERSION=1.4.4`, `SKIP_DEPENDENCY_INSTALL=1`
+- Build environment: `BUN_VERSION=1.5`, `SKIP_DEPENDENCY_INSTALL=1`
 - `SKIP_DEPENDENCY_INSTALL=1` skips automatic project dependency installation;
   the site builder has no package dependencies. `bunx wrangler deploy` still
   obtains the deployment CLI separately.

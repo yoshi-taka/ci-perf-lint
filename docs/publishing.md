@@ -159,6 +159,6 @@ tag push との差分:
 
 ## 補足
 
-- **CI 上の Bun version**: `1.4.4` 固定。ローカルと異なる場合は `publish.yml` の `bun-version` を更新すること。
+- **CI 上の Bun version**: `1.5` 固定。ローカルと異なる場合は `publish.yml` の `bun-version` を更新すること。
 - **publish → docs deploy**: stable tag の publish job 成功後、`docs` job がその commit を `docs-main` に非 force push。Cloudflare Workers Builds が静的サイトをビルド・配信する。`main` push・prerelease・手動publishでは更新しない。初期設定・Pages移行は [Docs Site Publishing](docs-site-publishing.md) を参照。
 - **publish 失敗時**: tag workflow は同じ version のまま再実行できる。公開済みならpublishをスキップする。registry の通信・認証エラーは「未公開」とみなさず停止する。dispatch で再実行する場合は意図せず再 bump しないよう入力を確認する。
