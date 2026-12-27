@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { peerRangeBlocksMinor } from "../src/repository-dependency-versions.ts";
+import { loadLockfile, peerRangeBlocksMinor } from "../src/repository-dependency-versions.ts";
+import { RepositoryScanContext } from "../src/repository-scan-context.ts";
 import { analyzeRepository } from "../src/repo.ts";
 import { createTempDirTracker, writeRepositoryFiles } from "./helpers.ts";
 
@@ -265,3 +266,15 @@ test.each(["{broken", '{"lockfileVersion":1}', '{"lockfileVersion":99}'])(
     expect(findings[0]?.suggestion).not.toContain("Do not upgrade TypeScript alone");
   },
 );
+
+test("shared lockfile snapshot is reused across dependency and peer readers", async () => {
+  const root = await dirs.create("apl-peer-shared-lock-");
+  await writeRepositoryFiles(root, {
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\npackages: {}\n",
+  });
+  const context = new RepositoryScanContext(root, []);
+  const first = await loadLockfile(context, "pnpm-lock.yaml");
+  const second = await loadLockfile(context, "pnpm-lock.yaml");
+  expect(first?.snapshot).toBeDefined();
+  expect(second).toBe(first);
+});

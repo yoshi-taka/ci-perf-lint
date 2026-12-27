@@ -1,9 +1,12 @@
 import path from "node:path";
-import { parseDocument } from "./yaml/index.ts";
-import { createLockfileVersionReader, pnpmProjectLockfileText } from "./root-lockfile-versions.ts";
+import {
+  createLockfileVersionReaderFromSnapshot,
+  type LockfileSnapshot,
+} from "./root-lockfile-versions.ts";
 import { packageJsonDependencyVersionSpec } from "./repository-package-helpers.ts";
 import {
   effectiveDependencyVersionSpec,
+  loadLockfile,
   peerRangeBlocksMinor,
   versionRangeAllowsVersion,
 } from "./repository-dependency-versions.ts";
@@ -22,100 +25,74 @@ type PeerReader = (
   name: string,
   version: string,
 ) => RecordValue | undefined;
-const cache = new WeakMap<
-  RepositoryScanContext,
-  Map<LockfileName, Promise<PeerReader | undefined>>
->();
-
-function createPeerReader(text: string, fileName: LockfileName): PeerReader | undefined {
-  try {
-    let data: RecordValue;
-    if (fileName === "package-lock.json") {
-      data = record(JSON.parse(text));
-      if (data.lockfileVersion !== 2 && data.lockfileVersion !== 3) {
-        return undefined;
-      }
+function createPeerReader(
+  snapshot: LockfileSnapshot | undefined,
+  fileName: LockfileName,
+): PeerReader | undefined {
+  if (!snapshot) {
+    return undefined;
+  }
+  const data = record(snapshot.data);
+  if (fileName === "package-lock.json") {
+    if (data.lockfileVersion !== 2 && data.lockfileVersion !== 3) {
+      return undefined;
+    }
+  } else {
+    const lockfileVersion = String(data.lockfileVersion);
+    if (lockfileVersion !== "9.0" && lockfileVersion !== "13.0" && lockfileVersion !== "13") {
+      return undefined;
+    }
+  }
+  const versions = createLockfileVersionReaderFromSnapshot(fileName, snapshot);
+  const packages = record(data.packages);
+  return (manifest, directory, name, version) => {
+    // The importer, not another workspace's installation, must select this version.
+    if (versions(manifest, directory, name).get(name) !== version) {
+      return undefined;
+    }
+    let entry: RecordValue;
+    if (fileName === "pnpm-lock.yaml") {
+      entry = record(packages[`${name}@${version}`]);
     } else {
-      const document = parseDocument(pnpmProjectLockfileText(text), { uniqueKeys: true });
-      if (document.errors.length) {
-        return undefined;
+      let current = directory;
+      for (;;) {
+        const key = `${current ? `${current}/` : ""}node_modules/${name}`;
+        if (Object.hasOwn(packages, key) || current === "") {
+          entry = record(packages[key]);
+          break;
+        }
+        current = current.includes("/") ? current.slice(0, current.lastIndexOf("/")) : "";
       }
-      data = record(document.toJS({ maxAliasCount: 0 }));
-      const lockfileVersion = String(data.lockfileVersion);
-      if (lockfileVersion !== "9.0" && lockfileVersion !== "13.0" && lockfileVersion !== "13") {
+      if (
+        entry.version !== version ||
+        entry.link === true ||
+        (entry.name !== undefined && entry.name !== name)
+      ) {
         return undefined;
       }
     }
-    const versions = createLockfileVersionReader(text, fileName);
-    const packages = record(data.packages);
-    return (manifest, directory, name, version) => {
-      // The importer, not another workspace's installation, must select this version.
-      if (versions(manifest, directory, name).get(name) !== version) {
-        return undefined;
-      }
-      let entry: RecordValue;
-      if (fileName === "pnpm-lock.yaml") {
-        entry = record(packages[`${name}@${version}`]);
+    // v13 records each peer's declared range beside the resolved version.
+    const peers = record(entry.peerDependencies);
+    const ranges: RecordValue = {};
+    for (const [peerName, peer] of Object.entries(peers)) {
+      if (typeof peer === "string") {
+        ranges[peerName] = peer;
       } else {
-        let current = directory;
-        for (;;) {
-          const key = `${current ? `${current}/` : ""}node_modules/${name}`;
-          if (Object.hasOwn(packages, key) || current === "") {
-            entry = record(packages[key]);
-            break;
-          }
-          current = current.includes("/") ? current.slice(0, current.lastIndexOf("/")) : "";
-        }
-        if (
-          entry.version !== version ||
-          entry.link === true ||
-          (entry.name !== undefined && entry.name !== name)
-        ) {
-          return undefined;
+        // A resolved version without a declared range (`below: true`) is not
+        // a consumer contract, so it is not peer-range evidence.
+        const specifier = record(peer).specifier;
+        if (typeof specifier === "string") {
+          ranges[peerName] = specifier;
         }
       }
-      // v13 records each peer's declared range beside the resolved version.
-      const peers = record(entry.peerDependencies);
-      const ranges: RecordValue = {};
-      for (const [peerName, peer] of Object.entries(peers)) {
-        if (typeof peer === "string") {
-          ranges[peerName] = peer;
-        } else {
-          // A resolved version without a declared range (`below: true`) is not
-          // a consumer contract, so it is not peer-range evidence.
-          const specifier = record(peer).specifier;
-          if (typeof specifier === "string") {
-            ranges[peerName] = specifier;
-          }
-        }
-      }
-      return ranges;
-    };
-  } catch {
-    return undefined;
-  }
+    }
+    return ranges;
+  };
 }
 
 async function loadPeers(context: RepositoryScanContext, fileName: LockfileName) {
-  let loads = cache.get(context);
-  if (!loads) {
-    loads = new Map();
-    cache.set(context, loads);
-  }
-  const existing = loads.get(fileName);
-  if (existing) {
-    return existing;
-  }
-  const load = (async () => {
-    const filePath = context.resolve(fileName);
-    if (!(await context.pathExists(filePath))) {
-      return undefined;
-    }
-    const text = await context.readTextFileOrWarn(filePath);
-    return text ? createPeerReader(text, fileName) : undefined;
-  })();
-  loads.set(fileName, load);
-  return load;
+  const loaded = await loadLockfile(context, fileName);
+  return loaded ? createPeerReader(loaded.snapshot, fileName) : undefined;
 }
 
 interface PeerUpgradeBlocker {

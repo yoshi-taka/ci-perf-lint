@@ -1,15 +1,26 @@
 import path from "node:path";
-import { createLockfileVersionReader } from "./root-lockfile-versions.ts";
+import {
+  createLockfileVersionReaderFromSnapshot,
+  parseLockfileSnapshot,
+  type LockfileSnapshot,
+} from "./root-lockfile-versions.ts";
 import type { RepositoryScanContext } from "./repository-scan-context.ts";
 import { packageJsonDependencyVersionSpec } from "./repository-package-helpers.ts";
 
 const lockfileNames = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"] as const;
+interface LoadedLockfile {
+  snapshot: LockfileSnapshot | undefined;
+  reader: ReturnType<typeof createLockfileVersionReaderFromSnapshot>;
+}
 const cache = new WeakMap<
   RepositoryScanContext,
-  Map<string, Promise<ReturnType<typeof createLockfileVersionReader> | undefined>>
+  Map<string, Promise<LoadedLockfile | undefined>>
 >();
 
-async function loadLockfile(context: RepositoryScanContext, fileName: string) {
+export async function loadLockfile(
+  context: RepositoryScanContext,
+  fileName: string,
+): Promise<LoadedLockfile | undefined> {
   let loads = cache.get(context);
   if (!loads) {
     loads = new Map();
@@ -28,7 +39,11 @@ async function loadLockfile(context: RepositoryScanContext, fileName: string) {
     if (!text) {
       return undefined;
     }
-    return createLockfileVersionReader(text, fileName);
+    const snapshot = parseLockfileSnapshot(text, fileName);
+    return {
+      snapshot,
+      reader: createLockfileVersionReaderFromSnapshot(fileName, snapshot),
+    };
   })();
   loads.set(fileName, load);
   return load;
@@ -49,7 +64,7 @@ export async function readLockedDependencyVersion(
     if (!lockfile) {
       continue;
     }
-    const version = lockfile(entry.value, directory, packageName).get(packageName);
+    const version = lockfile.reader(entry.value, directory, packageName).get(packageName);
     if (version) {
       return version;
     }
