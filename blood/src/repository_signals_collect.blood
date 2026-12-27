@@ -2978,6 +2978,74 @@ fn rsc_prime_inventory(mut scan: RepositoryScanContext, files: Vec<str>) {
     scan.tf_paths = tf_files
 }
 
+fn rsc_package_declares_typescript(pkg: YamlValue) -> bool {
+    for section in "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|") {
+        match pkg.clone().get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    if pair.key == "typescript" {
+                        match pair.value {
+                            .Str(spec) => {
+                                if !spec.trim().is_empty() {
+                                    return true
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn rsc_collect_typescript_signals(
+    mut scan: RepositoryScanContext,
+) -> TypeScriptSignals needs { std.sys.Fs } {
+    let signals = TypeScriptSignals.new()
+    let manifests: Vec<str> = Vec.new()
+    manifests.push("package.json".clone())
+    let children: Vec<str> = Vec.new()
+    for manifest in scan.workspace_manifests.clone() {
+        if manifest != "package.json" && !children.contains(manifest.clone()) {
+            children.push(manifest.clone())
+        }
+    }
+    children.sort()
+    for child in children {
+        manifests.push(child.clone())
+    }
+    for manifest in manifests {
+        let entry = scan.load_package_json(manifest.clone())
+        let .Some(pkg) = entry.value else { continue }
+        if signals.version_spec.is_some() {
+            continue
+        }
+        if !rsc_package_declares_typescript(pkg.clone()) {
+            continue
+        }
+        let spec_opt = effective_dependency_version_spec_for_manifest_mut(
+            mut scan,
+            pkg,
+            "typescript".split("|"),
+            manifest.clone(),
+        )
+        match spec_opt {
+            .Some(spec) => {
+                signals.version_spec = .Some(spec.clone())
+                signals.manifest_path = .Some(manifest.clone())
+                let (major, minor) = rsc_parse_spec(spec)
+                signals.major = major
+                signals.minor = minor
+            }
+            .None => {}
+        }
+    }
+    signals
+}
+
 pub fn build_repository_context(
     repo_root: str,
     workflow_count: u64,
@@ -3218,17 +3286,7 @@ pub fn build_repository_context(
     context.native_packages = rsc_collect_native_packages(scan, pkg_value.clone())
     context.jest = rsc_collect_jest(scan, pkg_value.clone())
     context.tailwind = rsc_collect_tailwind(scan, pkg_value.clone(), pkg_text.clone())
-    let ts_spec = rsc_locked_spec(scan, pkg_value.clone(), "typescript".split("|"))
-    match ts_spec {
-        .Some(spec) => {
-            context.typescript.version_spec = .Some(spec.clone())
-            context.typescript.manifest_path = .Some("package.json".clone())
-            let (major, minor) = rsc_parse_spec(spec)
-            context.typescript.major = major
-            context.typescript.minor = minor
-        }
-        .None => {}
-    }
+    context.typescript = rsc_collect_typescript_signals(mut scan)
     context.repository.docker.has_bake_file = scan.path_exists(scan.resolve("docker-bake.hcl"))
         || scan.path_exists(scan.resolve("docker-bake.json"))
         || scan.path_exists(scan.resolve("docker-bake.override.hcl"))

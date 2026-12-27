@@ -1238,7 +1238,7 @@ fn rd_direct_import_rules() -> Vec<RdDirectImportRule> {
     rules
 }
 
-fn rd_dependency_has(scan: RepositoryScanContext, dep: str) -> bool {
+fn rd_root_dependency_has(scan: RepositoryScanContext, dep: str) -> bool {
     if scan.package_dep_specs_ready {
         if scan.package_dep_specs.contains(dep.clone()) {
             return true
@@ -1276,6 +1276,135 @@ fn rd_dependency_has(scan: RepositoryScanContext, dep: str) -> bool {
     false
 }
 
+fn rd_package_json_basename(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    if slash < path.len() {
+        path[slash + 1..].clone()
+    } else {
+        path.clone()
+    }
+}
+
+fn rd_normalize_manifest_path(path: str) -> str {
+    let mut_text = path.replace("\\", "/")
+    while mut_text.starts_with("./") {
+        mut_text = mut_text[2..].clone()
+    }
+    mut_text
+}
+
+fn rd_direct_import_package_allowed(path: str) -> bool {
+    if rd_package_json_basename(path.clone()) != "package.json" {
+        return false
+    }
+    let segments = path.split("/")
+    if segments.len() <= 1 {
+        return true
+    }
+    let last = segments.len() - 1
+    let mut_i: u64 = 0
+    while mut_i < last {
+        let segment = segments[mut_i].trim()
+        if segment == "node_modules" || segment == "vendor" || segment == "dist"
+            || segment == "build" || segment == "coverage" || segment == ".next"
+        {
+            return false
+        }
+        mut_i += 1
+    }
+    true
+}
+
+fn rd_cached_package_value(scan: RepositoryScanContext, path: str) -> Option<YamlValue> {
+    let cached = scan.package_json_values.get(path.clone()) ?? .Null
+    if cached is .Null {
+        let text = scan.cached_text(path) ?? return .None
+        parse_package_json_object_text(text)
+    } else {
+        .Some(cached.clone())
+    }
+}
+
+fn rd_add_package_dependency_names(mut names: Set<str>, pkg: YamlValue) {
+    for section in "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|") {
+        match pkg.clone().get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    let _ = names.insert(pair.key.clone())
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Dependency names union across the root manifest and nested/workspace
+/// manifests, matching the TS restricted-import dependency index.
+fn rd_package_dependency_names_all(scan: RepositoryScanContext) -> Set<str> {
+    let names: Set<str> = Set.new()
+    if scan.package_dep_specs_ready {
+        scan.package_dep_specs.for_each { key, _spec =>
+            let _ = names.insert(key.clone())
+        }
+    }
+    let path_set: Set<str> = Set.new()
+    let _ = path_set.insert("package.json".clone())
+    for raw in scan.cached_paths() {
+        let path = rd_normalize_manifest_path(raw)
+        if rd_direct_import_package_allowed(path.clone()) {
+            let _ = path_set.insert(path)
+        }
+    }
+    for raw in scan.workspace_manifests.clone() {
+        let path = rd_normalize_manifest_path(raw)
+        if rd_direct_import_package_allowed(path.clone()) {
+            let _ = path_set.insert(path)
+        }
+    }
+    let sorted: Vec<str> = Vec.new()
+    path_set.for_each { path =>
+        sorted.push(path.clone())
+    }
+    sorted.sort()
+    let limit = if sorted.len() > 200 { 200 } else { sorted.len() }
+    let mut_index: u64 = 0
+    while mut_index < limit {
+        let path = sorted[mut_index].clone()
+        mut_index += 1
+        if path == "package.json" {
+            match rd_cached_package_value(scan.clone(), path) {
+                .Some(pkg) => rd_add_package_dependency_names(mut names, pkg),
+                .None => {}
+            }
+            continue
+        }
+        match rd_cached_package_value(scan.clone(), path) {
+            .Some(pkg) => rd_add_package_dependency_names(mut names, pkg),
+            .None => {}
+        }
+    }
+    names
+}
+
+fn rd_dependency_names_has(names: Set<str>, dep: str) -> bool {
+    if names.contains(dep.clone()) {
+        return true
+    }
+    if !dep.starts_with("@") && dep.contains("/") {
+        let slash = dep.find("/") ?? dep.len()
+        let alt = dep[..slash].clone()
+        if alt.len() > 0 && names.contains(alt) {
+            return true
+        }
+    }
+    false
+}
+
+fn rd_dependency_has(scan: RepositoryScanContext, dep: str) -> bool {
+    let names = rd_package_dependency_names_all(scan)
+    rd_dependency_names_has(names, dep)
+}
+
 pub fn collect_direct_import_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let scan = match context.scan_context {
         .Some(scan) => scan.clone(),
@@ -1297,8 +1426,9 @@ fn collect_direct_import_repository_diagnostics_with_audit(
     if !rd_source_context_present(scan) {
         return findings
     }
+    let dependency_names = rd_package_dependency_names_all(scan.clone())
     for rule in rd_direct_import_rules() {
-        if !rd_dependency_has(scan, rule.dep.clone()) {
+        if !rd_dependency_names_has(dependency_names.clone(), rule.dep.clone()) {
             continue
         }
         let meta = if rule.rule_id == "avoid-lucide-dynamic-icon" {
@@ -1382,8 +1512,8 @@ pub fn collect_large_jest_snapshot(context: RuleContext) -> Vec<Diagnostic> need
     if !rd_source_context_present(scan) {
         return findings
     }
-    if !(rd_dependency_has(scan, "jest".clone())
-        || rd_dependency_has(scan, "@jest/globals".clone()))
+    if !(rd_root_dependency_has(scan.clone(), "jest".clone())
+        || rd_root_dependency_has(scan.clone(), "@jest/globals".clone()))
     {
         return findings
     }
@@ -1403,8 +1533,8 @@ fn collect_large_jest_snapshot_with_audit(
     if !rd_source_context_present(scan) {
         return findings
     }
-    if !(rd_dependency_has(scan, "jest".clone())
-        || rd_dependency_has(scan, "@jest/globals".clone()))
+    if !(rd_root_dependency_has(scan.clone(), "jest".clone())
+        || rd_root_dependency_has(scan.clone(), "@jest/globals".clone()))
     {
         return findings
     }
@@ -2401,40 +2531,47 @@ fn rd_extra_direct_import_rules() -> Vec<RdExtraDirectImportRule> {
     rules
 }
 
-fn rd_has_effect_dependency(scan: RepositoryScanContext) -> bool {
-    let text = scan.cached_text("package.json".clone()) ?? return false
-    let pkg = parse_package_json_object_text(text) ?? return false
-    let sections = "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|")
-    for section in sections {
-        match pkg.get(section) {
-            .Some(.Map(pairs)) => {
-                for pair in pairs {
-                    if pair.key == "effect" {
-                        return true
-                    }
-                    if pair.key.starts_with("@effect/") {
-                        let rest = pair.key["@effect/".len()..].clone()
-                        if rest.len() > 0 && !rest.contains("/") {
-                            return true
-                        }
-                    }
-                }
+fn rd_names_have_effect_dependency(names: Set<str>) -> bool {
+    let found = false
+    names.for_each { key =>
+        if key == "effect" {
+            found = true
+        } else if key.starts_with("@effect/") {
+            let rest = key["@effect/".len()..].clone()
+            if rest.len() > 0 && !rest.contains("/") {
+                found = true
             }
-            _ => {}
         }
     }
-    false
+    found
 }
 
-fn rd_extra_rule_enabled(scan: RepositoryScanContext, rule: RdExtraDirectImportRule) -> bool {
+fn rd_has_effect_dependency(scan: RepositoryScanContext) -> bool {
+    rd_names_have_effect_dependency(rd_package_dependency_names_all(scan))
+}
+
+fn rd_extra_rule_enabled(
+    scan: RepositoryScanContext,
+    dependency_names: Set<str>,
+    rule: RdExtraDirectImportRule,
+) -> bool {
     if rule.match_kind == "svg" {
         return true
     }
     if rule.match_kind == "effect" {
-        return rd_has_effect_dependency(scan)
+        return rd_names_have_effect_dependency(dependency_names)
+    }
+    if rule.rule_id == "avoid-mui-barrel-imports" {
+        // TS gates the MUI barrel rule on repositoryUsesMui (root manifest only).
+        for dep in rule.deps.clone() {
+            if rd_root_dependency_has(scan.clone(), dep) {
+                return true
+            }
+        }
+        return false
     }
     for dep in rule.deps.clone() {
-        if rd_dependency_has(scan, dep) {
+        if rd_dependency_names_has(dependency_names.clone(), dep) {
             return true
         }
     }
@@ -2538,8 +2675,9 @@ fn collect_extra_direct_import_repository_diagnostics_with_audit(
         }
         .None => false
     }
+    let dependency_names = rd_package_dependency_names_all(scan.clone())
     for rule in rd_extra_direct_import_rules() {
-        if !rd_extra_rule_enabled(scan, rule.clone()) {
+        if !rd_extra_rule_enabled(scan.clone(), dependency_names.clone(), rule.clone()) {
             continue
         }
         let is_suggestion_rule = rule.rule_id == "avoid-mui-barrel-imports"
@@ -10938,6 +11076,42 @@ fn rd_script_mentions_babel(text: str) -> bool {
     false
 }
 
+fn rd_babel_plugin_safe(name: str) -> bool {
+    if name == "@babel/plugin-transform-runtime"
+        || name == "@babel/plugin-syntax-dynamic-import"
+        || name == "@babel/plugin-syntax-import-meta"
+        || name == "@babel/plugin-proposal-class-properties"
+        || name == "@babel/plugin-proposal-optional-chaining"
+        || name == "@babel/plugin-proposal-nullish-coalescing-operator"
+        || name == "@babel/plugin-transform-modules-commonjs"
+    {
+        return true
+    }
+    name.starts_with("@babel/plugin-transform-")
+        || name.starts_with("@babel/plugin-syntax-")
+        || name.starts_with("@babel/plugin-proposal-")
+}
+
+fn rd_babel_quoted_contents(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let n = text.len()
+    let mut_i: u64 = 0
+    while mut_i < n {
+        let b = text.byte(mut_i)
+        if b == 34 || b == 39 || b == 96 {
+            let quote = text[mut_i..mut_i + 1].clone()
+            let rel = text[mut_i + 1..].find(quote) ?? (n - mut_i - 1)
+            if mut_i + 1 + rel < n {
+                out.push(text[mut_i + 1..mut_i + 1 + rel].clone())
+                mut_i += rel + 2
+                continue
+            }
+        }
+        mut_i += 1
+    }
+    out
+}
+
 pub fn collect_recommend_swc_over_babel(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let scan = match context.scan_context {
@@ -10953,7 +11127,7 @@ pub fn collect_recommend_swc_over_babel(context: RuleContext) -> Vec<Diagnostic>
     let mut_skip = false
     for dep in ["babel-plugin-macros", "@emotion/babel-plugin", "babel-plugin-styled-components",
         "babel-plugin-relay", "@lingui/babel-plugin", "babel-plugin-formatjs",
-        "babel-plugin-i18next-extract", "babel-plugin-polyglot", "core-js"] {
+        "babel-plugin-i18next-extract", "babel-plugin-polyglot", "i18next-parser", "core-js"] {
         if rd_package_dep_spec(scan, dep.clone()).is_some() {
             mut_skip = true
         }
@@ -10965,17 +11139,10 @@ pub fn collect_recommend_swc_over_babel(context: RuleContext) -> Vec<Diagnostic>
                 match pkg.get(section) {
                     .Some(.Map(pairs)) => {
                         for pair in pairs {
-                            if pair.key.starts_with("@babel/plugin-") {
-                                let safe = pair.key == "@babel/plugin-transform-runtime"
-                                    || pair.key == "@babel/plugin-syntax-dynamic-import"
-                                    || pair.key == "@babel/plugin-syntax-import-meta"
-                                    || pair.key == "@babel/plugin-proposal-class-properties"
-                                    || pair.key == "@babel/plugin-proposal-optional-chaining"
-                                    || pair.key == "@babel/plugin-proposal-nullish-coalescing-operator"
-                                    || pair.key == "@babel/plugin-transform-modules-commonjs"
-                                if !safe {
-                                    mut_skip = true
-                                }
+                            if pair.key.starts_with("@babel/plugin-")
+                                && !rd_babel_plugin_safe(pair.key.clone())
+                            {
+                                mut_skip = true
                             }
                         }
                     }
@@ -10995,15 +11162,9 @@ pub fn collect_recommend_swc_over_babel(context: RuleContext) -> Vec<Diagnostic>
                 mut_config_text = text.clone()
                 mut_uses_babel = true
                 let lower = ascii_lower(text);
-                for pair in rd_find_quoted_contents(text.clone()) {
-                    let content_lower = ascii_lower(pair.0.clone())
-                    if content_lower.contains("babel-plugin-")
-                        && !content_lower.contains("babel-plugin-macros")
-                        && !content_lower.contains("babel-plugin-styled-components")
-                        && !content_lower.contains("babel-plugin-relay")
-                        && !content_lower.contains("babel-plugin-formatjs")
-                        && !content_lower.contains("babel-plugin-i18next-extract")
-                        && !content_lower.contains("babel-plugin-polyglot")
+                for content in rd_babel_quoted_contents(text.clone()) {
+                    if content.contains("plugin")
+                        && !rd_babel_plugin_safe(content.clone())
                     {
                         mut_skip = true
                     }

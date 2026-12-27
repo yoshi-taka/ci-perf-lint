@@ -29,7 +29,7 @@ test "eslint prettier repository diagnostic tolerates non-ASCII config text" {
     assert findings.len() == 1
     assert findings[0].rule_id == "avoid-eslint-plugin-prettier"
     assert findings[0].location.line == 2
-    assert findings[0].location.column == 29
+    assert findings[0].location.column == 28
 }
 
 test "blacksmith builder shell check does not trap on bare redirection" {

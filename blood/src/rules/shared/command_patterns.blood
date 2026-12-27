@@ -280,8 +280,14 @@ pub fn detect_simple_npm_run_from_text(text: str) -> Option<NpmRunDetection> {
     }
     let script = t[script_start..j].clone()
     let tail = t[j..].trim()
-    if !tail.is_empty() && !tail.starts_with("--") {
-        return .None
+    if !tail.is_empty() {
+        if !tail.starts_with("--") {
+            return .None
+        }
+        // The TS matcher accepts only `--` or `-- <rest>`, not `--flag`.
+        if tail.len() > 2 && !tt_is_space_byte(tail.byte(2)) {
+            return .None
+        }
     }
     let replacement = if tail.is_empty() {
         "node --run $script".clone()

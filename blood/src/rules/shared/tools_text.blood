@@ -1,41 +1,182 @@
 namespace actions_performance_lint
 
-// First slice of src/rules/shared/tools-text.ts: the lint-tool matcher table.
-// The remaining detect* helpers follow in later slices.
+// Port of src/rules/shared/tools-text.ts: command-position lint, build and
+// Python tool detection (step names are intentionally ignored, as in TS).
+
+fn tt_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn tt_is_space_byte(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn tt_word_at(s: str, index: u64, word: str) -> Option<u64> {
+    if index > s.len() || s.len() - index < word.len() {
+        return .None
+    }
+    if !s[index..].starts_with(word.clone()) {
+        return .None
+    }
+    if index > 0 && tt_is_word_byte(s.byte(index - 1)) {
+        return .None
+    }
+    let end = index + word.len()
+    if end < s.len() && tt_is_word_byte(s.byte(end)) {
+        return .None
+    }
+    .Some(end)
+}
+
+fn tt_skip_spaces(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && tt_is_space_byte(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+fn tt_word_after_spaces(s: str, from: u64, word: str) -> Option<u64> {
+    let start = tt_skip_spaces(s, from)
+    if start == from {
+        return .None
+    }
+    tt_word_at(s, start, word)
+}
+
+fn tt_starts_sequence(s: str, words: Vec<str>) -> bool {
+    let pos = 0
+    let first = true
+    for word in words {
+        let found: Option<u64> = if first {
+            tt_word_at(s, 0, word.clone())
+        } else {
+            tt_word_after_spaces(s, pos, word.clone())
+        }
+        let .Some(next) = found else { return false }
+        pos = next
+        first = false
+    }
+    true
+}
+
+fn tt_contains_word_from(s: str, word: str, from: u64) -> bool {
+    let wlen = word.len()
+    if wlen == 0 || s.len() < wlen {
+        return false
+    }
+    let start = from
+    let mut_i = start
+    while mut_i + wlen <= s.len() {
+        if s[mut_i..mut_i + wlen].clone() == word {
+            let before_ok = mut_i == 0 || !tt_is_word_byte(s.byte(mut_i - 1))
+            let after = mut_i + wlen
+            let after_ok = after >= s.len() || !tt_is_word_byte(s.byte(after))
+            if before_ok && after_ok {
+                return true
+            }
+        }
+        mut_i += 1
+    }
+    false
+}
+
+fn tt_starts_tsc(s: str) -> bool {
+    if !s.starts_with("tsc") {
+        return false
+    }
+    if s.len() == 3 {
+        return true
+    }
+    tt_is_space_byte(s.byte(3))
+}
+
+fn tt_starts_nx_build(s: str) -> bool {
+    let .Some(after_nx) = tt_word_at(s, 0, "nx".clone()) else { return false }
+    if tt_word_after_spaces(s, after_nx, "build".clone()).is_some() {
+        return true
+    }
+    if tt_word_after_spaces(s, after_nx, "run-many".clone()) is .Some(after_run_many) {
+        if tt_word_after_spaces(s, after_run_many, "build".clone()).is_some() {
+            return true
+        }
+    }
+    if tt_word_after_spaces(s, after_nx, "affected".clone()) is .Some(after_affected) {
+        return tt_contains_word_from(s, "build".clone(), after_affected)
+    }
+    false
+}
+
+fn tt_starts_maven_package(s: str) -> bool {
+    let after: Option<u64> = match tt_word_at(s, 0, "mvn".clone()) {
+        .Some(end) => .Some(end),
+        .None => tt_word_at(s, 0, "./mvnw".clone())
+    }
+    let .Some(after_prefix) = after else { return false }
+    tt_contains_word_from(s, "package".clone(), after_prefix)
+        || tt_contains_word_from(s, "install".clone(), after_prefix)
+}
+
+fn tt_starts_gradle_build(s: str) -> bool {
+    let after: Option<u64> = match tt_word_at(s, 0, "gradle".clone()) {
+        .Some(end) => .Some(end),
+        .None => tt_word_at(s, 0, "./gradlew".clone())
+    }
+    let .Some(after_prefix) = after else { return false }
+    tt_contains_word_from(s, "build".clone(), after_prefix)
+        || tt_contains_word_from(s, "assemble".clone(), after_prefix)
+}
+
+fn tt_lower_commands(text: str) -> Vec<str> {
+    let commands: Vec<str> = Vec.new()
+    for words in shell_invocations(text, false) {
+        commands.push(ascii_lower(join_strs(words, " ")))
+    }
+    for words in shell_invocations(text, true) {
+        commands.push(ascii_lower(join_strs(words, " ")))
+    }
+    commands
+}
 
 fn lint_tool_names() -> Vec<str> {
     "eslint prettier oxlint biome markdownlint actionlint shellcheck yamllint".split(" ")
 }
 
-fn lint_tool_has_flag_form(tool: str) -> bool {
-    tool == "actionlint" || tool == "shellcheck" || tool == "yamllint"
-}
-
-/// `(?:^|\s)(?:npx\s+)?<tool>(?:\s|$)` or `--<tool>(?:\s|$)`, approximated on
-/// whitespace tokens.
-fn lint_tool_mentioned(text: str, tool: str) -> bool {
-    for token in text.replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" ") {
-        let t = token.trim()
-        if t == tool {
-            return true
-        }
-        if lint_tool_has_flag_form(tool) && t == "--$tool" {
-            return true
-        }
-        if tool == "biome" && t == "@biomejs/biome" {
-            return true
-        }
-        if tool == "markdownlint" && (t == "markdownlint-cli" || t == "markdownlint-cli2") {
+fn lint_tool_matches_token(token: str, tool: str) -> bool {
+    if token == tool {
+        return true
+    }
+    if tool == "biome" && token == "@biomejs/biome" {
+        return true
+    }
+    if tool == "markdownlint"
+        && (token == "markdownlint-cli" || token == "markdownlint-cli2")
+    {
+        return true
+    }
+    if tool == "eslint" || tool == "prettier" || tool == "actionlint"
+        || tool == "shellcheck" || tool == "yamllint"
+    {
+        let flag = "--$tool"
+        if token == flag {
             return true
         }
     }
     false
 }
 
+/// Command-position lint-tool detection matching the TS matcher table order.
 pub fn detect_lint_tool_from_text(text: str) -> Option<str> {
+    let invocations = shell_invocations(text, true)
     for tool in lint_tool_names() {
-        if lint_tool_mentioned(text, tool) {
-            return .Some(tool.clone())
+        for words in invocations.clone() {
+            if words.len() == 0 {
+                continue
+            }
+            let token = ascii_lower(words[0])
+            if lint_tool_matches_token(token, tool.clone()) {
+                return .Some(tool.clone())
+            }
         }
     }
     .None
@@ -47,10 +188,13 @@ fn python_tool_names() -> Vec<str> {
 
 /// Command-position detection for the Python formatter/linter tools.
 pub fn detect_python_tool_from_text(text: str) -> Option<str> {
-    for inv in shell_invocations(text, true) {
-        let command = if inv.len() > 0 { inv[0] } else { "" }
-        for tool in python_tool_names() {
-            if command == tool {
+    let invocations = shell_invocations(text, true)
+    for tool in python_tool_names() {
+        for words in invocations.clone() {
+            if words.len() == 0 {
+                continue
+            }
+            if ascii_lower(words[0]) == tool {
                 return .Some(tool.clone())
             }
         }
@@ -58,81 +202,95 @@ pub fn detect_python_tool_from_text(text: str) -> Option<str> {
     .None
 }
 
-fn phrase_present(text: str, phrase: str) -> bool {
-    let from: u64 = 0
-    while from < text.len() {
-        let idx = find_ci(text, phrase, from) ?? text.len()
-        if idx >= text.len() {
-            return false
-        }
-        let prev_ok = idx == 0 || !is_word_byte(text.byte(idx - 1))
-        let end = idx + phrase.len()
-        let next_ok = end >= text.len() || !is_word_byte(text.byte(end))
-        if prev_ok && next_ok {
-            return true
-        }
-        from = idx + 1
-    }
-    false
-}
-
 /// First matching build-tool label from the TS matcher table, in its order.
 pub fn detect_build_tool_from_text(text: str) -> Option<str> {
-    let t = ascii_lower(text)
-    if phrase_present(t, "npm run build") {
-        return .Some("npm-build".clone())
+    let commands = tt_lower_commands(text)
+    for cmd in commands.clone() {
+        if tt_starts_sequence(cmd, "npm run build".split(" ")) {
+            return .Some("npm-build".clone())
+        }
     }
-    if phrase_present(t, "pnpm build") || phrase_present(t, "pnpm run build") {
-        return .Some("pnpm-build".clone())
+    for cmd in commands.clone() {
+        if tt_starts_sequence(cmd, "pnpm build".split(" "))
+            || tt_starts_sequence(cmd, "pnpm run build".split(" "))
+        {
+            return .Some("pnpm-build".clone())
+        }
     }
-    if phrase_present(t, "yarn build") {
-        return .Some("yarn-build".clone())
+    for cmd in commands.clone() {
+        if tt_starts_sequence(cmd, "yarn build".split(" ")) {
+            return .Some("yarn-build".clone())
+        }
     }
-    if phrase_present(t, "bun run build") {
-        return .Some("bun-build".clone())
+    for cmd in commands.clone() {
+        if tt_starts_sequence(cmd, "bun run build".split(" ")) {
+            return .Some("bun-build".clone())
+        }
     }
-    if phrase_present(t, "tsc") {
-        return .Some("tsc".clone())
+    for cmd in commands.clone() {
+        if tt_starts_tsc(cmd) {
+            return .Some("tsc".clone())
+        }
     }
-    if phrase_present(t, "vite build") {
-        return .Some("vite-build".clone())
+    for cmd in commands.clone() {
+        if tt_starts_sequence(cmd, "vite build".split(" ")) {
+            return .Some("vite-build".clone())
+        }
     }
-    if phrase_present(t, "next build") {
-        return .Some("next-build".clone())
+    for cmd in commands.clone() {
+        if tt_starts_sequence(cmd, "next build".split(" ")) {
+            return .Some("next-build".clone())
+        }
     }
-    if phrase_present(t, "turbo run build") {
-        return .Some("turbo-build".clone())
+    for cmd in commands.clone() {
+        if tt_starts_sequence(cmd, "turbo run build".split(" ")) {
+            return .Some("turbo-build".clone())
+        }
     }
-    if phrase_present(t, "nx build") || phrase_present(t, "nx run-many build") {
-        return .Some("nx-build".clone())
+    for cmd in commands.clone() {
+        if tt_starts_nx_build(cmd) {
+            return .Some("nx-build".clone())
+        }
     }
-    if phrase_present(t, "webpack") {
-        return .Some("webpack".clone())
+    for cmd in commands.clone() {
+        if tt_word_at(cmd, 0, "webpack".clone()).is_some() {
+            return .Some("webpack".clone())
+        }
     }
-    if phrase_present(t, "rollup") {
-        return .Some("rollup".clone())
+    for cmd in commands.clone() {
+        if tt_word_at(cmd, 0, "rollup".clone()).is_some() {
+            return .Some("rollup".clone())
+        }
     }
-    if phrase_present(t, "esbuild") {
-        return .Some("esbuild".clone())
+    for cmd in commands.clone() {
+        if tt_word_at(cmd, 0, "esbuild".clone()).is_some() {
+            return .Some("esbuild".clone())
+        }
     }
-    if (t.starts_with("mvn") || t.starts_with("./mvnw"))
-        && (phrase_present(t, "package") || phrase_present(t, "install"))
-    {
-        return .Some("maven-package".clone())
+    for cmd in commands.clone() {
+        if tt_starts_maven_package(cmd) {
+            return .Some("maven-package".clone())
+        }
     }
-    if (t.starts_with("gradle") || t.starts_with("./gradlew"))
-        && (phrase_present(t, "build") || phrase_present(t, "assemble"))
-    {
-        return .Some("gradle-build".clone())
+    for cmd in commands.clone() {
+        if tt_starts_gradle_build(cmd) {
+            return .Some("gradle-build".clone())
+        }
     }
-    if phrase_present(t, "dotnet build") {
-        return .Some("dotnet-build".clone())
+    for cmd in commands.clone() {
+        if tt_starts_sequence(cmd, "dotnet build".split(" ")) {
+            return .Some("dotnet-build".clone())
+        }
     }
-    if phrase_present(t, "go build") {
-        return .Some("go-build".clone())
+    for cmd in commands.clone() {
+        if tt_starts_sequence(cmd, "go build".split(" ")) {
+            return .Some("go-build".clone())
+        }
     }
-    if phrase_present(t, "cargo build") {
-        return .Some("cargo-build".clone())
+    for cmd in commands {
+        if tt_starts_sequence(cmd, "cargo build".split(" ")) {
+            return .Some("cargo-build".clone())
+        }
     }
     .None
 }
@@ -440,15 +598,18 @@ pub fn uses_language_install(step_text: str) -> bool {
 // ── step-shaped detectors (name + run) ──────
 
 pub fn detect_lint_tool_from_step(name: str, run: str) -> Option<str> {
-    detect_lint_tool_from_text("$name $run")
+    let _ = name
+    detect_lint_tool_from_text(run)
 }
 
 pub fn detect_build_tool_from_step(name: str, run: str) -> Option<str> {
-    detect_build_tool_from_text("$name $run")
+    let _ = name
+    detect_build_tool_from_text(run)
 }
 
 pub fn detect_python_tool_from_step(name: str, run: str) -> Option<str> {
-    detect_python_tool_from_text("$name $run")
+    let _ = name
+    detect_python_tool_from_text(run)
 }
 
 // ── bootstrap / installer tables ────────────

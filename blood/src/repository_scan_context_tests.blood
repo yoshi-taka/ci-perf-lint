@@ -298,3 +298,35 @@ test "ignores quotes inside pnpm v13 comments when normalizing tabs" {
     let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
     assert rsc_pnpm_lock_version(scan, "husky".clone()) == .Some("9.1.7".clone())
 }
+
+test "workspace manifests feed the TypeScript version signal and TS7 diagnostic" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-ws-ts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.write_text(
+            "$root/package.json",
+            "{\"private\":true,\"workspaces\":[\"packages/*\"]}",
+        )?
+        std.sys.Fs.make_dir_all("$root/packages/app")?
+        std.sys.write_text(
+            "$root/packages/app/package.json",
+            "{\"name\":\"app\",\"devDependencies\":{\"typescript\":\"5.8.5\"}}",
+        )?
+        let ctx = build_repository_context(
+            root.clone(),
+            1,
+            0,
+            0,
+            .Some(".github/workflows/ci.yml".clone()),
+        )
+        assert ctx.typescript.version_spec == .Some("5.8.5".clone())
+        assert ctx.typescript.manifest_path == .Some("packages/app/package.json".clone())
+        assert ctx.typescript.major == .Some(5)
+        assert ctx.typescript.minor == .Some(8)
+        let findings = collect_prefer_typescript_7_native_compiler(ctx)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "prefer-typescript-7-native-compiler"
+        assert findings[0].location.path == "packages/app/package.json"
+    }
+}

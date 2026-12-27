@@ -275,6 +275,62 @@ test "direct import diagnostics cover UI and icon package patterns" {
     }
 }
 
+test "direct import diagnostics read dependencies from nested workspace manifests" {
+    provide { std.sys.SystemFs } {
+        let ctx = RuleContext.new()
+        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("package.json".clone())
+        let _ = scan.text_cache.insert("package.json".clone(), "{}\n".clone())
+        let _ = scan.known_paths.insert("packages/web/package.json".clone())
+        let _ = scan.text_cache.insert(
+            "packages/web/package.json".clone(),
+            "{\"dependencies\":{\"date-fns\":\"4.0.0\",\"react-bootstrap\":\"^2.10.0\",\"effect\":\"^3.10.0\",\"@mui/material\":\"^5.0.0\"}}".clone(),
+        )
+        let _ = scan.known_paths.insert("packages/web/src/app.tsx".clone())
+        let _ = scan.text_cache.insert(
+            "packages/web/src/app.tsx".clone(),
+            "import { format } from \"date-fns\";\nimport { Button } from \"react-bootstrap\";\nimport { Effect } from \"effect\";\nimport { Box } from \"@mui/material\";\n".clone(),
+        )
+        ctx.scan_context = .Some(scan)
+        let direct = collect_direct_import_repository_diagnostics(ctx.clone())
+        let direct_ids: Vec<str> = Vec.new()
+        for f in direct {
+            direct_ids.push(f.rule_id.clone())
+        }
+        assert direct_ids.contains("prefer-direct-date-fns-imports".clone())
+        let extra = collect_extra_direct_import_repository_diagnostics(ctx.clone())
+        let extra_ids: Vec<str> = Vec.new()
+        for f in extra {
+            extra_ids.push(f.rule_id.clone())
+        }
+        assert extra_ids.contains("prefer-direct-react-bootstrap-imports".clone())
+        assert extra_ids.contains("prefer-direct-effect-imports".clone())
+        // TS gates avoid-mui-barrel-imports on root package.json evidence.
+        assert !extra_ids.contains("avoid-mui-barrel-imports".clone())
+
+        let via_workspace = RuleContext.new()
+        via_workspace.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        let manifest_scan = RepositoryScanContext.new(".")
+        let _ = manifest_scan.known_paths.insert("package.json".clone())
+        let _ = manifest_scan.text_cache.insert("package.json".clone(), "{}\n".clone())
+        let _ = manifest_scan.known_paths.insert("packages/web/src/app.tsx".clone())
+        let _ = manifest_scan.text_cache.insert(
+            "packages/web/src/app.tsx".clone(),
+            "import { format } from \"date-fns\";\n".clone(),
+        )
+        let _ = manifest_scan.workspace_manifests.push("packages/web/package.json".clone())
+        let _ = manifest_scan.text_cache.insert(
+            "packages/web/package.json".clone(),
+            "{\"dependencies\":{\"date-fns\":\"4.0.0\"}}".clone(),
+        )
+        via_workspace.scan_context = .Some(manifest_scan)
+        let ws_findings = collect_direct_import_repository_diagnostics(via_workspace)
+        assert ws_findings.len() == 1
+        assert ws_findings[0].rule_id == "prefer-direct-date-fns-imports"
+    }
+}
+
 test "large file repository diagnostic aggregates data and binaries with score tiers" {
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
@@ -2397,6 +2453,45 @@ test "recommend SWC over Babel diagnostic" {
     let _ = plain.known_paths.insert("package.json".clone())
     let _ = plain.text_cache.insert("package.json".clone(), "{}".clone())
     ctx.scan_context = .Some(plain)
+    assert collect_recommend_swc_over_babel(ctx).len() == 0
+
+    let safe_prefixes = RepositoryScanContext.new(".")
+    let _ = safe_prefixes.known_paths.insert("package.json".clone())
+    let _ = safe_prefixes.text_cache.insert(
+        "package.json".clone(),
+        "{\"devDependencies\":{\"@babel/core\":\"^7.25.0\",\"@babel/plugin-transform-arrow-functions\":\"^7.25.0\",\"@babel/plugin-syntax-typescript\":\"^7.25.0\",\"@babel/plugin-proposal-class-properties\":\"^7.25.0\"}}".clone(),
+    )
+    let _ = safe_prefixes.known_paths.insert(".babelrc".clone())
+    let _ = safe_prefixes.text_cache.insert(
+        ".babelrc".clone(),
+        "[\"@babel/plugin-transform-arrow-functions\",\"@babel/plugin-syntax-dynamic-import\"]".clone(),
+    )
+    ctx.scan_context = .Some(safe_prefixes)
+    let safe = collect_recommend_swc_over_babel(ctx.clone())
+    assert safe.len() == 1
+    assert safe[0].rule_id == "recommend-swc-over-babel"
+
+    let custom_dep = RepositoryScanContext.new(".")
+    let _ = custom_dep.known_paths.insert("package.json".clone())
+    let _ = custom_dep.text_cache.insert(
+        "package.json".clone(),
+        "{\"devDependencies\":{\"@babel/core\":\"^7.25.0\",\"@babel/plugin-custom-transform\":\"^1.0.0\"}}".clone(),
+    )
+    ctx.scan_context = .Some(custom_dep)
+    assert collect_recommend_swc_over_babel(ctx.clone()).len() == 0
+
+    let custom_config = RepositoryScanContext.new(".")
+    let _ = custom_config.known_paths.insert("package.json".clone())
+    let _ = custom_config.text_cache.insert(
+        "package.json".clone(),
+        "{\"devDependencies\":{\"@babel/core\":\"^7.25.0\"}}".clone(),
+    )
+    let _ = custom_config.known_paths.insert("babel.config.json".clone())
+    let _ = custom_config.text_cache.insert(
+        "babel.config.json".clone(),
+        "{\"presets\":[\"@babel/preset-env\"],\"plugins\":[\"@babel/plugin-custom-transform\"]}".clone(),
+    )
+    ctx.scan_context = .Some(custom_config)
     assert collect_recommend_swc_over_babel(ctx).len() == 0
 }
 

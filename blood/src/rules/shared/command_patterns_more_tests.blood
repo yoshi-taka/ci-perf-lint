@@ -19,6 +19,23 @@ test "npm run detection" {
     assert detect_simple_npm_run_from_text("pnpm run build").is_none()
     assert detect_simple_npm_run_from_text("npm run build\nnpm test").is_none()
     assert detect_simple_npm_run_from_text("npm run build extra").is_none()
+    assert detect_simple_npm_run_from_text("npm run x --flag").is_none()
+    assert detect_simple_npm_run_from_text("npm run x --foo=1").is_none()
+    assert detect_simple_npm_run_from_text("npm run x -x").is_none()
+    match detect_simple_npm_run_from_text("npm run x -- --flag") {
+        .Some(d) => {
+            assert d.script == "x"
+            assert d.replacement == "node --run x -- --flag"
+        }
+        .None => assert false
+    }
+    match detect_simple_npm_run_from_text("npm run x --") {
+        .Some(d) => {
+            assert d.script == "x"
+            assert d.replacement == "node --run x --"
+        }
+        .None => assert false
+    }
 }
 
 test "static shell words" {

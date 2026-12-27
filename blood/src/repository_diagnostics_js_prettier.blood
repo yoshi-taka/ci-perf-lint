@@ -166,61 +166,327 @@ fn jsp_find_literal_ci(text: str, needle: str) -> Option<u64> {
     }
 }
 
-fn jsp_find_prettier_rule_enabled(text: str) -> Option<u64> {
+fn jsp_is_ws_byte(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn jsp_skip_ws(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() && jsp_is_ws_byte(text.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+fn jsp_is_quote_byte(b: u8) -> bool {
+    b == 34 || b == 39 || b == 96
+}
+
+fn jsp_ident_byte(b: u8) -> bool {
+    jsp_is_word_byte(b) || b == 36
+}
+
+/// Parse the setting value starting after the key's colon and report whether
+/// it disables the rule. Mirrors the TS rule-setting regex and normalizer.
+fn jsp_prettier_setting_disabled(text: str, after_colon: u64) -> bool {
+    let n = text.len()
+    let first = jsp_skip_ws(text, after_colon)
+    if first >= n {
+        return false
+    }
+    let start: u64 = 0
+    let mut_end: u64 = n
+    if text.byte(first) == 91 {
+        let close: u64 = if text[first + 1..].contains("]") {
+            first + 1 + (text[first + 1..].find("]") ?? 0)
+        } else {
+            n
+        }
+        mut_end = close
+        start = jsp_skip_ws(text, first + 1)
+    } else {
+        let mut_i = first
+        let mut_found = false
+        while mut_i < n {
+            let b = text.byte(mut_i)
+            if b == 44 || b == 125 || b == 10 {
+                mut_end = mut_i
+                mut_found = true
+                break
+            }
+            mut_i += 1
+        }
+        if !mut_found {
+            mut_end = n
+        }
+        start = first
+    }
+    // trim trailing whitespace like String.prototype.trim
+    while mut_end > start && jsp_is_ws_byte(text.byte(mut_end - 1)) {
+        mut_end -= 1
+    }
+    if start >= mut_end {
+        return false
+    }
+    let first_value = text.byte(start)
+    if first_value == 48 {
+        if start + 1 >= mut_end {
+            return true
+        }
+        return !jsp_is_word_byte(text.byte(start + 1))
+    }
+    let value_start = if jsp_is_quote_byte(first_value) { start + 1 } else { start }
+    if value_start + 3 > mut_end {
+        return false
+    }
+    if ascii_lower(text[value_start..value_start + 3].clone()) != "off" {
+        return false
+    }
+    let mut_after = value_start + 3
+    if mut_after < mut_end && jsp_is_quote_byte(text.byte(mut_after)) {
+        mut_after += 1
+    }
+    if mut_after >= mut_end {
+        return true
+    }
+    let b = text.byte(mut_after)
+    jsp_is_ws_byte(b) || b == 44 || b == 93
+}
+
+/// Returns (hasEnabled, enabledIndexAtOpeningQuote, hasDisabled).
+fn jsp_prettier_rule_state(text: str) -> (bool, Option<u64>, bool) {
     let n = text.len()
     let mut_pos: u64 = 0
+    let has_enabled = false
+    let enabled_index: Option<u64> = .None
+    let has_disabled = false
     while mut_pos < n {
         let rel = text[mut_pos..].find("prettier/prettier") ?? n
         if rel >= n {
-            return .None
+            break
         }
         let idx = mut_pos + rel
-        let before_ok = idx > 0 && (text.byte(idx - 1) == 34 || text.byte(idx - 1) == 39 || text.byte(idx - 1) == 96)
+        let before_ok = idx > 0 && jsp_is_quote_byte(text.byte(idx - 1))
         let after = idx + 17
-        let after_ok = after < n && (text.byte(after) == 34 || text.byte(after) == 39 || text.byte(after) == 96)
+        let after_ok = after < n && jsp_is_quote_byte(text.byte(after))
         if before_ok && after_ok {
-            let mut_i = after + 1
-            while mut_i < n && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
-                mut_i += 1
-            }
+            let mut_i = jsp_skip_ws(text, after + 1)
             if mut_i < n && text.byte(mut_i) == 58 {
                 mut_i += 1
-                while mut_i < n && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
-                    mut_i += 1
-                }
-                if mut_i < n && text.byte(mut_i) == 91 {
-                    mut_i += 1
-                    while mut_i < n && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
-                        mut_i += 1
-                    }
-                }
-                let disabled = if mut_i >= n {
-                    false
-                } else if text.byte(mut_i) == 48 {
-                    let next = if mut_i + 1 < n { text.byte(mut_i + 1) } else { 0 }
-                    !jsp_is_word_byte(next)
-                } else {
-                    let raw_tail = ascii_lower(text[mut_i..].clone())
-                    let lower_tail = if raw_tail.starts_with("\"") || raw_tail.starts_with("'")
-                        || raw_tail.starts_with("`")
-                    {
-                        raw_tail[1..].clone()
-                    } else {
-                        raw_tail.clone()
-                    };
-                    lower_tail.starts_with("off\"") || lower_tail.starts_with("off'")
-                        || lower_tail.starts_with("off`") || lower_tail.starts_with("off,")
-                        || lower_tail.starts_with("off]") || lower_tail.starts_with("off\n")
-                        || lower_tail.starts_with("off ")
-                };
-                if !disabled {
-                    return .Some(idx)
+                let disabled = jsp_prettier_setting_disabled(text, mut_i)
+                if disabled {
+                    has_disabled = true
+                } else if !has_enabled {
+                    has_enabled = true
+                    enabled_index = .Some(idx - 1)
                 }
             }
         }
         mut_pos = idx + 17
     }
-    .None
+    (has_enabled, enabled_index, has_disabled)
+}
+
+fn jsp_find_prettier_rule_enabled(text: str) -> Option<u64> {
+    let state = jsp_prettier_rule_state(text)
+    state.1
+}
+
+fn jsp_quoted_literal_mentioned(text: str, needle: str) -> bool {
+    let n = text.len()
+    let lower = ascii_lower(text.clone())
+    let lower_needle = ascii_lower(needle.clone())
+    let mut_pos: u64 = 0
+    while mut_pos < n {
+        let rel = lower[mut_pos..].find(lower_needle.clone()) ?? n
+        if rel >= n {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx > 0 && jsp_is_quote_byte(text.byte(idx - 1))
+        let after = idx + lower_needle.len()
+        let after_ok = after < n && jsp_is_quote_byte(text.byte(after))
+        if before_ok && after_ok {
+            return true
+        }
+        mut_pos = idx + 1
+    }
+    false
+}
+
+fn jsp_binding_used_outside(
+    text: str,
+    binding_start: u64,
+    binding_end: u64,
+    binding: str,
+    exclude_start: u64,
+    exclude_end: u64,
+) -> bool {
+    if binding.len() == 0 {
+        return false
+    }
+    let _ = binding_end
+    let n = text.len()
+    let mut_i: u64 = 0
+    while mut_i + binding.len() <= n {
+        if mut_i != binding_start && text[mut_i..mut_i + binding.len()].clone() == binding {
+            if mut_i >= exclude_start && mut_i < exclude_end {
+                mut_i += 1
+                continue
+            }
+            let before_ok = mut_i == 0 || !jsp_ident_byte(text.byte(mut_i - 1))
+            let after = mut_i + binding.len()
+            let after_ok = after >= n || !jsp_ident_byte(text.byte(after))
+            if before_ok && after_ok {
+                return true
+            }
+        }
+        mut_i += 1
+    }
+    false
+}
+
+/// Flat config `import x from "eslint-plugin-prettier/recommended"` or
+/// `const x = require("...")` counts only when the binding is used elsewhere.
+fn jsp_flat_recommended_used(text: str) -> bool {
+    let needle = "eslint-plugin-prettier/recommended"
+    let lower = ascii_lower(text.clone())
+    let n = text.len()
+    let mut_pos: u64 = 0
+    while mut_pos < n {
+        let rel = lower[mut_pos..].find(needle.clone()) ?? n
+        if rel >= n {
+            return false
+        }
+        let idx = mut_pos + rel
+        mut_pos = idx + 1
+        if idx == 0 || !jsp_is_quote_byte(text.byte(idx - 1)) {
+            continue
+        }
+        let after_lit = idx + needle.len()
+        if after_lit >= n || !jsp_is_quote_byte(text.byte(after_lit)) {
+            continue
+        }
+        // Find the token before the opening quote (from / require()).
+        let mut_q = idx - 1
+        while mut_q > 0 && jsp_is_ws_byte(lower.byte(mut_q - 1)) {
+            mut_q -= 1
+        }
+        let mut_handled = false
+        // import binding from "..."
+        if mut_q >= 4 && lower[mut_q - 4..mut_q].clone() == "from"
+            && (mut_q == 4 || !jsp_ident_byte(lower.byte(mut_q - 5)))
+        {
+            let mut_b = mut_q - 4
+            while mut_b > 0 && jsp_is_ws_byte(lower.byte(mut_b - 1)) {
+                mut_b -= 1
+            }
+            let binding_end = mut_b
+            while mut_b > 0 && jsp_ident_byte(lower.byte(mut_b - 1)) {
+                mut_b -= 1
+            }
+            if mut_b < binding_end {
+                let mut_kw = mut_b
+                while mut_kw > 0 && jsp_is_ws_byte(lower.byte(mut_kw - 1)) {
+                    mut_kw -= 1
+                }
+                if mut_kw >= 6 && lower[mut_kw - 6..mut_kw].clone() == "import"
+                    && (mut_kw == 6 || !jsp_ident_byte(lower.byte(mut_kw - 7)))
+                {
+                    let binding = text[mut_b..binding_end].clone()
+                    if jsp_binding_used_outside(
+                        text,
+                        mut_b,
+                        binding_end,
+                        binding,
+                        mut_kw - 6,
+                        after_lit + 1,
+                    ) {
+                        return true
+                    }
+                    mut_handled = true
+                }
+            }
+        }
+        if mut_handled {
+            continue
+        }
+        // const/let/var binding = require("...")
+        if mut_q > 0 && lower.byte(mut_q - 1) == 40 {
+            let require_end = mut_q - 1
+            if require_end >= 7
+                && lower[require_end - 7..require_end].clone() == "require"
+                && (require_end == 7 || !jsp_ident_byte(lower.byte(require_end - 8)))
+            {
+                let mut_eq = require_end - 7
+                while mut_eq > 0 && jsp_is_ws_byte(lower.byte(mut_eq - 1)) {
+                    mut_eq -= 1
+                }
+                if mut_eq > 0 && lower.byte(mut_eq - 1) == 61 {
+                    let mut_b = mut_eq - 1
+                    while mut_b > 0 && jsp_is_ws_byte(lower.byte(mut_b - 1)) {
+                        mut_b -= 1
+                    }
+                    let binding_end = mut_b
+                    while mut_b > 0 && jsp_ident_byte(lower.byte(mut_b - 1)) {
+                        mut_b -= 1
+                    }
+                    if mut_b < binding_end {
+                        let mut_kw = mut_b
+                        while mut_kw > 0 && jsp_is_ws_byte(lower.byte(mut_kw - 1)) {
+                            mut_kw -= 1
+                        }
+                        let kw_ok = if mut_kw >= 3 && lower[mut_kw - 3..mut_kw].clone() == "var"
+                            && (mut_kw == 3 || !jsp_ident_byte(lower.byte(mut_kw - 4)))
+                        {
+                            true
+                        } else if mut_kw >= 5 && lower[mut_kw - 5..mut_kw].clone() == "const"
+                            && (mut_kw == 5 || !jsp_ident_byte(lower.byte(mut_kw - 6)))
+                        {
+                            true
+                        } else if mut_kw >= 3 && lower[mut_kw - 3..mut_kw].clone() == "let"
+                            && (mut_kw == 3 || !jsp_ident_byte(lower.byte(mut_kw - 4)))
+                        {
+                            true
+                        } else {
+                            false
+                        }
+                        if kw_ok {
+                            let kw_len = if mut_kw >= 5
+                                && lower[mut_kw - 5..mut_kw].clone() == "const"
+                            {
+                                5
+                            } else {
+                                3
+                            }
+                            let binding = text[mut_b..binding_end].clone()
+                            if jsp_binding_used_outside(
+                                text,
+                                mut_b,
+                                binding_end,
+                                binding,
+                                mut_kw - kw_len,
+                                after_lit + 1,
+                            ) {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn jsp_recommended_mentioned(text: str) -> bool {
+    if jsp_find_literal_ci(text.clone(), "plugin:prettier/recommended".clone()) is .Some(_) {
+        return true
+    }
+    if jsp_quoted_literal_mentioned(text.clone(), "prettier/recommended".clone()) {
+        return true
+    }
+    jsp_flat_recommended_used(text)
 }
 
 fn jsp_eslint_config_files() -> Vec<str> {
@@ -258,17 +524,14 @@ pub fn collect_avoid_eslint_plugin_prettier_repository(context: RuleContext) -> 
         match jsp_cached(scan, name.clone()) {
             .Some(text) => {
                 let blanked = jsp_blank_comments(text);
-                let rec_idx: Option<u64> = {
-                    let a = jsp_find_literal_ci(blanked.clone(), "plugin:prettier/recommended".clone())
-                    match a {
-                        .Some(v) => .Some(v),
-                        .None => jsp_find_literal_ci(blanked.clone(), "eslint-plugin-prettier/recommended".clone())
-                    }
-                }
-                if rec_idx is .Some(_) {
+                let state = jsp_prettier_rule_state(blanked.clone())
+                let file_disables_rule = state.2
+                if !file_disables_rule
+                    && jsp_recommended_mentioned(blanked.clone())
+                {
                     recommended = true
                 }
-                if jsp_find_prettier_rule_enabled(blanked.clone()) is .Some(_) {
+                if state.0 {
                     rule = true
                 }
             }

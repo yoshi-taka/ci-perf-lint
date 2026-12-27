@@ -37,4 +37,7 @@ test "node run rule skips hooks and unsupported scripts" {
     assert f.len() == 1
     assert f[0].message.contains("package script \"build\"")
     assert f[0].ai_handoff.contains("node --run build -- --watch")
+
+    let flag = pnr_test_wf(22, "npm run build --flag")?
+    assert check_prefer_node_run_over_npm_run(flag, RuleContext.new()).len() == 0
 }

@@ -38,10 +38,13 @@ test "manual cache step and docker build inputs" {
     assert docker.docker_platforms == .Some("linux/amd64")
 }
 
-test "lint and build tools come from name and run text" {
-    let w = steps("      - name: lint\n        run: npx eslint .\n      - run: cargo build\n")?
+test "lint and build tools come from run text without step names" {
+    let w = steps("      - name: lint\n        run: npx eslint .\n      - run: cargo build\n      - name: eslint prettier tsc build\n        run: echo hello\n")?
     assert get_step_facts(w.doc, w.jobs[0].steps[0]).lint_tool == .Some("eslint")
     assert get_step_facts(w.doc, w.jobs[0].steps[1]).build_tool == .Some("cargo-build")
+    let echo = get_step_facts(w.doc, w.jobs[0].steps[2])
+    assert echo.lint_tool.is_none()
+    assert echo.build_tool.is_none()
 }
 
 test "docker run build facts" {

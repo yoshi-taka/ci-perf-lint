@@ -5,7 +5,8 @@ test "lint tool detection" {
     assert detect_lint_tool_from_text("prettier --check .") == .Some("prettier")
     assert detect_lint_tool_from_text("npx @biomejs/biome check") == .Some("biome")
     assert detect_lint_tool_from_text("markdownlint-cli2 docs") == .Some("markdownlint")
-    assert detect_lint_tool_from_text("run --shellcheck") == .Some("shellcheck")
+    assert detect_lint_tool_from_text("run --shellcheck") == .None
+    assert detect_lint_tool_from_text("echo eslint") == .None
     assert detect_lint_tool_from_text("cargo build") == .None
     assert detect_lint_tool_from_text("eslint\t.") == .Some("eslint")
 }
@@ -78,10 +79,14 @@ test "global installs are ignored in project mode" {
     assert fam_label(detect_project_install_command_from_text("npm install typescript")) == "npm"
 }
 
-test "step-shaped detectors include the step name" {
-    assert detect_lint_tool_from_step("eslint check", "") == .Some("eslint")
+test "step-shaped detectors ignore the step name" {
+    assert detect_lint_tool_from_step("eslint check", "") == .None
+    assert detect_lint_tool_from_step("lint", "npx eslint .") == .Some("eslint")
+    assert detect_build_tool_from_step("build", "") == .None
     assert detect_build_tool_from_step("build", "cargo build") == .Some("cargo-build")
-    assert detect_python_tool_from_step("black format", "") == .Some("black")
+    assert detect_build_tool_from_step("build", "echo npm run build") == .None
+    assert detect_python_tool_from_step("black format", "") == .None
+    assert detect_python_tool_from_step("format", "black .") == .Some("black")
 }
 
 test "redundant bootstrap tool detection" {
