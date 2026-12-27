@@ -7320,6 +7320,22 @@ fn rd_dockerfile_is_test_or_example_path(path: str) -> bool {
 }
 
 fn rd_dockerfile_paths(scan: RepositoryScanContext) -> Vec<str> {
+    match scan.docker_build_targets.clone() {
+        .Some(targets) => {
+            let targeted: Vec<str> = Vec.new()
+            for target in targets {
+                let path = target.dockerfile.clone()
+                if !rd_dockerfile_is_test_or_example_path(path.clone())
+                    && !targeted.contains(path.clone())
+                {
+                    targeted.push(path.clone())
+                }
+            }
+            targeted.sort()
+            return targeted
+        }
+        .None => {}
+    }
     if scan.inventory_ready {
         let filtered: Vec<str> = Vec.new()
         for path in scan.dockerfile_paths.clone() {
@@ -7348,6 +7364,20 @@ fn rd_dockerfile_paths(scan: RepositoryScanContext) -> Vec<str> {
     }
     out.sort()
     out
+}
+
+fn rd_find_docker_target(scan: RepositoryScanContext, path: str) -> Option<DcxTarget> {
+    match scan.docker_build_targets.clone() {
+        .Some(targets) => {
+            for target in targets {
+                if target.dockerfile == path {
+                    return .Some(target.clone())
+                }
+            }
+        }
+        .None => {}
+    }
+    .None
 }
 
 fn rd_docker_parse_instructions(text: str) -> Vec<RdDockerInstr> {
@@ -10901,6 +10931,17 @@ pub fn collect_docker_cache_copy_path_mismatch(context: RuleContext) -> Vec<Diag
         "docs/rules/docker-cache-copy-path-mismatch.md",
     )
     for path in rd_dockerfile_paths(scan) {
+        let target_opt = rd_find_docker_target(scan.clone(), path.clone())
+        let mut_inferred = false
+        let mut_conf: Option<Confidence> = .None
+        match target_opt.clone() {
+            .Some(t) => {
+                mut_inferred = t.build_context_inferred
+                mut_conf = .Some(t.confidence)
+            }
+            .None => {}
+        }
+        if mut_inferred { continue }
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         for ins in instructions {
@@ -10936,7 +10977,7 @@ pub fn collect_docker_cache_copy_path_mismatch(context: RuleContext) -> Vec<Diag
                 "Review the COPY instruction at ${path}:${ins.start_line}. The file $source does not exist in the repository; found $alt_path instead. Update the COPY path to match the actual filename, or adjust the repository layout if the file is expected to be generated earlier in the build.".clone(),
                 65,
                 .None,
-                .None,
+                mut_conf.clone(),
             )
             diagnostic.location.line = ins.start_line
             findings.push(diagnostic)
@@ -11362,6 +11403,31 @@ pub fn collect_repository_diagnostics(
             if facts.tool_presence.get("hasDockerBuild") ?? false {
                 found = true
                 break
+            }
+        }
+        if !found {
+            match context.scan_context {
+                .Some(scan) => {
+                    match scan.docker_build_targets.clone() {
+                        .Some(targets) => {
+                            if targets.len() > 0 {
+                                found = true
+                            }
+                        }
+                        .None => {}
+                    }
+                    if !found {
+                        for doc in scan.circleci_docs.clone() {
+                            if circleci_has_docker_build_evidence(doc.clone())
+                                || circleci_has_opaque_orb_signal(doc)
+                            {
+                                found = true
+                                break
+                            }
+                        }
+                    }
+                }
+                .None => {}
             }
         }
         found

@@ -1348,6 +1348,32 @@ fn drs_normalize_file_value(value: Option<str>) -> Option<str> {
     }
 }
 
+fn drs_collect_scan_targets(
+    workflows: Vec<WorkflowDocument>,
+    scan: RepositoryScanContext,
+) -> Vec<DrsTarget> {
+    match scan.docker_build_targets.clone() {
+        .Some(targets) => {
+            let out: Vec<DrsTarget> = Vec.new()
+            for target in targets {
+                if rd_dockerfile_is_test_or_example_path(target.dockerfile.clone()) {
+                    continue
+                }
+                out.push(DrsTarget {
+                    workflow: target.workflow.clone(),
+                    context: target.context.clone(),
+                    dockerfile: target.dockerfile.clone(),
+                    target_stage: target.target_stage.clone(),
+                    job_id: "".clone(),
+                    step_index: 0,
+                })
+            }
+            out
+        }
+        .None => drs_collect_targets(workflows, scan.repo_root.clone())
+    }
+}
+
 fn drs_collect_targets(
     workflows: Vec<WorkflowDocument>,
     repo_root: str,
@@ -1705,7 +1731,7 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository(
     .None => return findings
     }
     let repo_root = scan.repo_root.clone()
-    let targets = drs_collect_targets(workflows, repo_root.clone())
+    let targets = drs_collect_scan_targets(workflows, scan.clone())
     if targets.len() == 0 {
         return findings
     }

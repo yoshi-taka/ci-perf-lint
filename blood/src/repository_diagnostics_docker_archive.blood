@@ -1288,7 +1288,7 @@ pub fn collect_dockerfile_extracts_copied_archive_repository(
     .Some(scan) => scan,
     .None => return findings
     }
-    let targets = drs_collect_targets(workflows, scan.repo_root.clone())
+    let targets = drs_collect_scan_targets(workflows, scan.clone())
     if targets.len() == 0 {
         return findings
     }

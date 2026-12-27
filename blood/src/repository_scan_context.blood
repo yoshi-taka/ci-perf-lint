@@ -24,6 +24,10 @@ pub struct RepositoryScanContext {
     /// Sorted full inventory shared by path-filtering collectors.
     pub sorted_paths: Vec<str>
     pub dockerfile_paths: Vec<str>
+    pub circleci_docs: Vec<CircleCiDocument>
+    pub gitlab_docs: Vec<GitlabCiDocument>
+    pub buildkite_docs: Vec<BuildkitePipeline>
+    pub docker_build_targets: Option<Vec<DcxTarget>>
     pub tf_paths: Vec<str>
     pub inventory_files: Vec<str>
     pub inventory_ready: bool
@@ -79,6 +83,10 @@ pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
         tracked_paths: .None,
         sorted_paths: Vec.new(),
         dockerfile_paths: Vec.new(),
+        circleci_docs: Vec.new(),
+        gitlab_docs: Vec.new(),
+        buildkite_docs: Vec.new(),
+        docker_build_targets: .None,
         tf_paths: Vec.new(),
         inventory_files: Vec.new(),
         inventory_ready: false,

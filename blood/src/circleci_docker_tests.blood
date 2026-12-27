@@ -1,0 +1,262 @@
+namespace actions_performance_lint
+
+fn ccdt_make_scan(
+    root: str,
+    doc: CircleCiDocument,
+    dockerfiles: Vec<str>,
+    texts: Vec<(str, str)>,
+) -> RepositoryScanContext {
+    let scan = RepositoryScanContext.new(root.clone())
+    scan.inventory_ready = true
+    scan.circleci_docs.push(doc.clone())
+    for path in dockerfiles.clone() {
+        scan.dockerfile_paths.push(path.clone())
+        let _ = scan.known_paths.insert(path.clone())
+    }
+    for entry in texts {
+        let _ = scan.known_paths.insert(entry.0.clone())
+        let _ = scan.text_cache.insert(entry.0.clone(), entry.1.clone())
+    }
+    let _ = scan.known_paths.insert("package.json".clone())
+    scan
+}
+
+fn ccdt_targets(scan: RepositoryScanContext) -> Vec<DcxTarget> {
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    rdcx_collect_scan_targets(scan, Vec.new(), mut warnings)
+}
+
+test "CircleCI Docker evidence expands orb parameters and setup_remote_docker" {
+    let source = "version: 2.1\norbs:\n  acme: acme/private-orb@1\njobs:\n  build:\n    parameters:\n      path:\n        type: string\n        default: \".\"\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - acme/build:\n          dockerfile: <<parameters.path>>/Dockerfile\n  remote:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - setup_remote_docker\nworkflows:\n  ci:\n    jobs:\n      - build:\n          path: \".\"\n      - remote\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let evidence = collect_circleci_docker_evidence(doc.clone())
+    assert circleci_has_docker_build_evidence(doc.clone())
+    let mut_found = false
+    for entry in evidence {
+        if entry.reason == "orb-dockerfile-parameter"
+            && entry.dockerfile == .Some("./Dockerfile".clone())
+            && entry.context == .None
+        {
+            mut_found = true
+        }
+    }
+    assert mut_found
+    assert evidence.len() == 2
+    let empty = parse_circleci("/repo/.circleci/config.yml", "/repo", "version: 2.1\nworkflows:\n  ci:\n  empty: 0\n")?
+    assert collect_circleci_docker_evidence(empty).len() == 0
+}
+
+test "CircleCI opaque orb signal excludes special orbs" {
+    let source = "version: 2.1\norbs:\n  acme: acme/private-orb@1\n  resume: circleci/continuation@1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - acme/build\n      - resume/continue:\n          configuration_path: ci/next.yml\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert circleci_has_opaque_orb_signal(doc.clone())
+    let only_special = "version: 2.1\nsetup: true\norbs:\n  resume: circleci/continuation@1\njobs:\n  setup:\n    steps:\n      - resume/continue:\n          configuration_path: ci/next.yml\nworkflows:\n  setup:\n    jobs: [setup]\n"
+    let special = parse_circleci("/repo/.circleci/config.yml", "/repo", only_special)?
+    assert !circleci_has_opaque_orb_signal(special)
+}
+
+test "CircleCI config discovery follows continuation path filtering and pack jobs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-cc-discovery")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/.circleci/src/jobs")?
+        std.sys.Fs.make_dir_all("$root/ci")?
+        std.sys.write_text(
+            "$root/.circleci/config.yml",
+            "version: 2.1\nsetup: true\norbs:\n  resume: circleci/continuation@1.1.0\n  paths: circleci/path-filtering@1.0.0\njobs:\n  setup:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - checkout\n      - resume/continue:\n          configuration_path: ci/continue.yml\nworkflows:\n  setup:\n    jobs:\n      - setup\n      - paths/filter:\n          mapping: \"src/.* build true ci/path.yml\"\n",
+        )?
+        std.sys.write_text("$root/ci/continue.yml", "version: 2.1\njobs: {}\n")?
+        std.sys.write_text("$root/ci/path.yml", "version: 2.1\njobs: {}\n")?
+        std.sys.write_text(
+            "$root/.circleci/config.yml",
+            "version: 2.1\nsetup: true\norbs:\n  resume: circleci/continuation@1.1.0\n  paths: circleci/path-filtering@1.0.0\njobs:\n  setup:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - checkout\n      - run: circleci config pack .circleci/src > .circleci/generated.yml\n      - resume/continue:\n          configuration_path: .circleci/generated.yml\nworkflows:\n  setup:\n    jobs:\n      - setup\n      - paths/filter:\n          mapping: \"src/.* build true ci/path.yml\"\n",
+        )?
+        std.sys.write_text(
+            "$root/.circleci/src/jobs/build.yml",
+            "docker:\n  - image: cimg/base:stable\nsteps:\n  - checkout:\n      method: full\n  - run: docker build .\n",
+        )?
+        let result = circleci_discover_configs("$root/.circleci/config.yml", root.clone())
+        assert result.configs.len() == 3
+        let mut_saw_pack = false
+        let mut_saw_path = false
+        for cfg in result.configs {
+            if cfg.job_name == "build" && cfg.discovered {
+                mut_saw_pack = true
+                assert cfg.path == "$root/.circleci/src/jobs/build.yml".clone()
+            }
+            if cfg.path == "$root/ci/path.yml".clone() {
+                mut_saw_path = true
+                assert cfg.discovered
+            }
+        }
+        assert mut_saw_pack && mut_saw_path
+        let fragment = std.sys.Fs.read_text("$root/.circleci/src/jobs/build.yml".clone())?
+        let doc = parse_circleci_fragment("$root/.circleci/src/jobs/build.yml", root.clone(), fragment, "build".clone())?
+        assert doc.jobs.len() == 1
+        assert doc.jobs[0].name == "build"
+        assert doc.jobs[0].steps.len() == 2
+    }
+}
+
+test "CircleCI config discovery warns on unsafe missing and cyclic paths" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-cc-warn")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/.circleci")?
+        let template = "version: 2.1\nsetup: true\norbs:\n  resume: circleci/continuation@1.1.0\njobs:\n  setup:\n    steps:\n      - resume/continue:\n          configuration_path: PATH\nworkflows:\n  setup:\n    jobs: [setup]\n"
+        std.sys.write_text(
+            "$root/.circleci/config.yml",
+            template.replace("PATH", "../outside.yml".clone()),
+        )?
+        let unsafe = circleci_discover_configs("$root/.circleci/config.yml", root.clone())
+        assert unsafe.configs.len() == 1
+        let mut_saw_outside = false
+        for w in unsafe.warnings {
+            if w.message.contains("outside the repository") {
+                mut_saw_outside = true
+            }
+        }
+        assert mut_saw_outside
+        std.sys.write_text(
+            "$root/.circleci/config.yml",
+            template.replace("PATH", "$$CONFIG".clone()),
+        )?
+        let dynamic = circleci_discover_configs("$root/.circleci/config.yml", root.clone())
+        let mut_saw_dynamic = false
+        for w in dynamic.warnings {
+            if w.message.contains("dynamic, absolute or external") {
+                mut_saw_dynamic = true
+            }
+        }
+        assert mut_saw_dynamic
+        std.sys.write_text(
+            "$root/.circleci/config.yml",
+            template.replace("PATH", "ci/missing.yml".clone()),
+        )?
+        let missing = circleci_discover_configs("$root/.circleci/config.yml", root.clone())
+        let mut_saw_missing = false
+        for w in missing.warnings {
+            if w.message.contains("missing or generated at runtime") {
+                mut_saw_missing = true
+            }
+        }
+        assert mut_saw_missing
+        std.sys.Fs.make_dir_all("$root/ci")?
+        std.sys.write_text(
+            "$root/.circleci/config.yml",
+            template.replace("PATH", "ci/next.yml".clone()),
+        )?
+        std.sys.write_text(
+            "$root/ci/next.yml",
+            template.replace("PATH", ".circleci/config.yml".clone()),
+        )?
+        let cycle = circleci_discover_configs("$root/.circleci/config.yml", root.clone())
+        assert cycle.configs.len() == 2
+        let mut_saw_cycle = false
+        for w in cycle.warnings {
+            if w.message.contains("cycle") {
+                mut_saw_cycle = true
+            }
+        }
+        assert mut_saw_cycle
+    }
+}
+
+test "CircleCI explicit orb dockerfile target drives Dockerfile diagnostics" {
+    let source = "version: 2.1\norbs:\n  acme: acme/private-orb@1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - acme/build:\n          dockerfile: docker/Dockerfile\n          path: .\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let dockerfile = "FROM eclipse-temurin:latest\nCOPY build.gradle.kts .\nRUN ./gradlew dependencies\n"
+    let root_dockerfile = "FROM ubuntu:latest\n"
+    let scan = ccdt_make_scan(
+        ".".clone(),
+        doc,
+        ["docker/Dockerfile".clone(), "Dockerfile".clone()],
+        [
+            ("docker/Dockerfile".clone(), dockerfile.clone()),
+            ("Dockerfile".clone(), root_dockerfile.clone()),
+            ("build.gradle".clone(), "plugins { id(\"java\") }\n".clone()),
+        ],
+    )
+    let scan = scan
+    scan.docker_build_targets = .Some(ccdt_targets(scan.clone()))
+    assert scan.docker_build_targets.is_some()
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
+    ctx.scan_context = .Some(scan)
+    let mismatch = collect_docker_cache_copy_path_mismatch(ctx.clone())
+    assert mismatch.len() == 1
+    assert mismatch[0].location.path == "docker/Dockerfile"
+    assert mismatch[0].confidence == .Medium
+    let floating = collect_dockerfile_single_instruction_rules(ctx)
+    let mut_saw_docker = false
+    let mut_saw_root = false
+    for f in floating {
+        if f.rule_id == "dockerfile-base-image-uses-floating-tag" {
+            if f.location.path == "docker/Dockerfile" {
+                mut_saw_docker = true
+            }
+            if f.location.path == "Dockerfile" {
+                mut_saw_root = true
+            }
+        }
+    }
+    assert mut_saw_docker
+    assert !mut_saw_root
+}
+
+test "CircleCI opaque orb and setup_remote_docker fall back to repository Dockerfiles" {
+    let opaque_source = "version: 2.1\norbs:\n  acme: acme/private-orb@1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - acme/build\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let opaque = parse_circleci("/repo/.circleci/config.yml", "/repo", opaque_source)?
+    let scan = ccdt_make_scan(
+        ".".clone(),
+        opaque,
+        ["Dockerfile".clone(), "examples/Dockerfile".clone()],
+        [
+            ("Dockerfile".clone(), "FROM ubuntu:latest\nRUN echo build\n".clone()),
+            ("examples/Dockerfile".clone(), "FROM ubuntu:latest\n".clone()),
+        ],
+    )
+    scan.docker_build_targets = .Some(ccdt_targets(scan.clone()))
+    let targets = scan.docker_build_targets.clone() ?? Vec.new()
+    assert targets.len() == 1
+    assert targets[0].dockerfile == "Dockerfile"
+    assert targets[0].confidence == .Low
+    assert !targets[0].build_context_inferred
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
+    ctx.scan_context = .Some(scan)
+    let ignore = collect_dockerignore_diagnostics(ctx.clone(), Vec.new())
+    assert ignore.len() == 1
+    assert ignore[0].rule_id == "missing-dockerignore-for-build-context"
+    assert ignore[0].confidence == .Low
+    let floating = collect_dockerfile_single_instruction_rules(ctx)
+    assert floating.filter({ f => f.rule_id == "dockerfile-base-image-uses-floating-tag" }).len() == 1
+
+    let remote_source = "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - checkout\n      - setup_remote_docker\n      - run: echo building\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let remote = parse_circleci("/repo/.circleci/config.yml", "/repo", remote_source)?
+    let remote_scan = ccdt_make_scan(
+        ".".clone(),
+        remote,
+        ["Dockerfile".clone()],
+        [("Dockerfile".clone(), "FROM ubuntu:latest\nRUN echo build\n".clone())],
+    )
+    let remote_scan = remote_scan
+    remote_scan.docker_build_targets = .Some(ccdt_targets(remote_scan.clone()))
+    let remote_targets = remote_scan.docker_build_targets.clone() ?? Vec.new()
+    assert remote_targets.len() == 1
+    assert remote_targets[0].dockerfile == "Dockerfile"
+    assert remote_targets[0].confidence == .Low
+}
+
+test "CircleCI discovered config skips custom-step and executor jobs" {
+    let source = "version: 2.1\ncommands:\n  history:\n    steps:\n      - run: git log\njobs:\n  custom:\n    steps:\n      - checkout: {method: full}\n      - history\n  executor:\n    executor: shared\n    steps:\n      - checkout: {method: full}\n  simple:\n    docker: [{image: cimg/node:24}]\n    steps:\n      - checkout: {method: full}\nworkflows:\n  ci:\n    jobs: [custom, executor, simple]\n"
+    let doc = parse_circleci("/repo/ci/continue.yml", "/repo", source)?
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let prepared = prepare_discovered_circleci_config(doc, mut warnings)
+    assert prepared.jobs.len() == 1
+    assert prepared.jobs[0].name == "simple"
+    assert warnings.len() == 1
+    assert warnings[0].message.contains("custom, executor")
+}

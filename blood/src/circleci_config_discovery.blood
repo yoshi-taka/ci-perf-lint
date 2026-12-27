@@ -1,0 +1,987 @@
+namespace actions_performance_lint
+
+// Port of src/circleci-config-discovery.ts and src/circleci-config-references.ts.
+
+pub struct CircleciConfigInput {
+    pub path: str
+    pub job_name: str
+    pub discovered: bool
+}
+
+pub struct CircleciDiscoveryResult {
+    pub configs: Vec<CircleciConfigInput>
+    pub warnings: Vec<AnalysisWarning>
+}
+
+struct CcdPathRef {
+    value: str
+    scope: str
+}
+
+struct CcdPackRef {
+    directory: str
+    output: str
+    scope: str
+    append: bool
+}
+
+struct CcdGeneratedRef {
+    value: str
+    scope: str
+}
+
+struct CcdRefs {
+    setup: bool
+    paths: Vec<CcdPathRef>
+    packs: Vec<CcdPackRef>
+    generated: Vec<CcdGeneratedRef>
+    warnings: Vec<str>
+}
+
+pub fn CcdRefs.new() -> CcdRefs {
+    CcdRefs {
+        setup: false,
+        paths: Vec.new(),
+        packs: Vec.new(),
+        generated: Vec.new(),
+        warnings: Vec.new(),
+    }
+}
+
+fn ccd_push_warning(mut warnings: Vec<AnalysisWarning>, source: str, message: str) {
+    warnings.push(AnalysisWarning.new(
+        .ScanWarning,
+        source.clone(),
+        "CircleCI config: ${message}",
+    ))
+}
+
+fn ccd_is_dynamic_or_external(value: str) -> bool {
+    if value.len() == 0 {
+        return true
+    }
+    if value.starts_with("/") || value.starts_with("\\") {
+        return true
+    }
+    if value.len() >= 3 && value.byte(1) == 58 && value.byte(2) == 47 {
+        let b0 = value.byte(0)
+        if (b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) {
+            return true
+        }
+    }
+    let lower = ascii_lower(value.clone())
+    // scheme prefix: [a-z][a-z0-9+.-]*:
+    let mut_scheme = false
+    let sb = lower.byte(0)
+    if sb >= 97 && sb <= 122 {
+        mut_scheme = true
+        let i: u64 = 1
+        while i < lower.len() {
+            let b = lower.byte(i)
+            if b == 58 {
+                break
+            }
+            let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+                || b == 43 || b == 46 || b == 45
+            if !ok {
+                mut_scheme = false
+                break
+            }
+            i += 1
+        }
+    }
+    if mut_scheme {
+        return true
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 36 || b == 96 || b == 42 || b == 63 || b == 91 || b == 93
+            || b == 123 || b == 125 || b == 60 || b == 62 || b == 126
+        {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn ccd_rel_from_root(root_abs: str, target_abs: str) -> str {
+    if target_abs == root_abs {
+        return ".".clone()
+    }
+    let prefix = if root_abs == "/" {
+        "/".clone()
+    } else {
+        "${root_abs}/".clone()
+    }
+    if target_abs.starts_with(prefix.clone()) {
+        return target_abs[prefix.len()..].clone()
+    }
+    target_abs.clone()
+}
+
+fn ccd_path_inside(root_abs: str, target_abs: str) -> bool {
+    if target_abs == root_abs {
+        return true
+    }
+    let prefix = if root_abs == "/" {
+        "/".clone()
+    } else {
+        "${root_abs}/".clone()
+    }
+    target_abs.starts_with(prefix)
+}
+
+fn ccd_has_git_segment(rel: str) -> bool {
+    for part in rel.split("/") {
+        if part == ".git" {
+            return true
+        }
+    }
+    false
+}
+
+fn ccd_display_path(repo_root: str, root_abs: str, abs_path: str) -> str {
+    let rel = ccd_rel_from_root(root_abs, abs_path)
+    let root = repo_root.trim().clone()
+    let trimmed = if root.len() > 1 && root.ends_with("/") {
+        root[..root.len() - 1].clone()
+    } else {
+        root
+    }
+    if trimmed.len() == 0 || trimmed == "." {
+        rel
+    } else if rel == "." {
+        trimmed
+    } else {
+        "${trimmed}/${rel}"
+    }
+}
+
+fn ccd_literal_path(
+    value: str,
+    source_rel: str,
+    root_abs: str,
+    mut warnings: Vec<AnalysisWarning>,
+) -> Option<(str, str)> {
+    if ccd_is_dynamic_or_external(value.clone()) {
+        ccd_push_warning(
+            mut warnings,
+            source_rel,
+            "dynamic, absolute or external configuration path was not resolved.",
+        )
+        return .None
+    }
+    let joined = "${root_abs}/${value}"
+    let target = mbc_posix_normalize(joined)
+    if !ccd_path_inside(root_abs.clone(), target.clone()) {
+        ccd_push_warning(
+            mut warnings,
+            source_rel,
+            "configuration path outside the repository or in .git was rejected.",
+        )
+        return .None
+    }
+    let rel = ccd_rel_from_root(root_abs.clone(), target.clone())
+    if ccd_has_git_segment(rel.clone()) {
+        ccd_push_warning(
+            mut warnings,
+            source_rel,
+            "configuration path outside the repository or in .git was rejected.",
+        )
+        return .None
+    }
+    .Some((target, rel))
+}
+
+fn ccd_local_path(
+    value: str,
+    source_rel: str,
+    root_abs: str,
+    directory: bool,
+    mut warnings: Vec<AnalysisWarning>,
+) -> Option<(str, str)> needs { std.sys.Fs } {
+    let literal = match ccd_literal_path(value.clone(), source_rel.clone(), root_abs.clone(), mut warnings) {
+        .Some(v) => v,
+        .None => return .None
+    }
+    let target = literal.0.clone()
+    let stat_result = try std.sys.Fs.stat(target.clone())
+    match stat_result {
+        .Ok(st) => {
+            let kind_ok = if directory {
+                st.kind == .Dir
+            } else {
+                st.kind == .File
+            }
+            if !kind_ok {
+                ccd_push_warning(
+                    mut warnings,
+                    source_rel,
+                    "unsafe or wrong-type configuration path was rejected: ${value}",
+                )
+                return .None
+            }
+        }
+        .Err(_) => {
+            ccd_push_warning(
+                mut warnings,
+                source_rel,
+                "configuration is missing or generated at runtime: ${value}",
+            )
+            return .None
+        }
+    }
+    let resolved = std.path.resolve(target.clone()) catch { _ => {
+        ccd_push_warning(
+            mut warnings,
+            source_rel,
+            "configuration is missing or generated at runtime: ${value}",
+        )
+        return .None
+    } }
+    if !ccd_path_inside(root_abs.clone(), resolved.clone()) {
+        ccd_push_warning(
+            mut warnings,
+            source_rel,
+            "unsafe or wrong-type configuration path was rejected: ${value}",
+        )
+        return .None
+    }
+    let resolved_rel = ccd_rel_from_root(root_abs.clone(), resolved)
+    if ccd_has_git_segment(resolved_rel.clone()) {
+        ccd_push_warning(
+            mut warnings,
+            source_rel,
+            "unsafe or wrong-type configuration path was rejected: ${value}",
+        )
+        return .None
+    }
+    .Some((target, literal.1.clone()))
+}
+
+fn ccd_is_setup_value(value: YamlValue) -> bool {
+    match value {
+        .Bool(b) => b,
+        .Str(s) => s == "true",
+        _ => false
+    }
+}
+
+fn ccd_steps_invoke(
+    name: str,
+    args: YamlValue,
+    scope: str,
+    aliases: Map<str, str>,
+    mut refs: CcdRefs,
+) {
+    let slash = name.find("/") ?? name.len()
+    if slash == 0 || slash >= name.len() {
+        return
+    }
+    let alias = name[..slash].clone()
+    let command = name[slash + 1..].clone()
+    let kind = match aliases.lookup(alias.clone()) {
+        .Some(k) => k.clone(),
+        .None => return
+    }
+    if kind == "continuation" && command == "continue" {
+        let mut_path = ""
+        match args.get("configuration_path") {
+            .Some(.Str(s)) => { mut_path = s.clone() }
+            _ => {}
+        }
+        refs.paths.push(CcdPathRef { value: mut_path, scope: scope.clone() })
+    } else if kind == "path-filtering"
+        && (command == "filter" || command == "set-parameters")
+    {
+        let config_path = match args.get("config-path") {
+            .None => ".circleci/continue_config.yml".clone(),
+            .Some(.Str(s)) => s.clone(),
+            .Some(_) => "".clone()
+        }
+        refs.paths.push(CcdPathRef { value: config_path, scope: scope.clone() })
+        match args.get("mapping") {
+            .Some(.Str(mapping)) => {
+                for raw in mapping.split("\n") {
+                    let trimmed = raw.trim().clone()
+                    if trimmed.len() == 0 || trimmed.starts_with("#") {
+                        continue
+                    }
+                    let columns = ccd_split_whitespace(trimmed)
+                    if columns.len() == 4 {
+                        refs.paths.push(CcdPathRef {
+                            value: columns[3].clone(),
+                            scope: scope.clone(),
+                        })
+                    } else if columns.len() != 3 {
+                        refs.warnings.push("complex path-filtering mapping was not resolved.".clone())
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn ccd_split_whitespace(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    let start: u64 = 0
+    let in_word = false
+    while i < text.len() {
+        let b = text.byte(i)
+        let ws = b == 32 || b == 9 || b == 10 || b == 13
+        if ws {
+            if in_word {
+                out.push(text[start..i].clone())
+            }
+            in_word = false
+            i += 1
+            continue
+        }
+        if !in_word {
+            start = i
+            in_word = true
+        }
+        i += 1
+    }
+    if in_word {
+        out.push(text[start..i].clone())
+    }
+    out
+}
+
+fn ccd_process_run(
+    name: str,
+    value: YamlValue,
+    scope: str,
+    mut refs: CcdRefs,
+) {
+    if name != "run" {
+        return
+    }
+    let command = match value.clone() {
+        .Str(s) => s.clone(),
+        .Map(_) => match value.get("command") {
+            .Some(.Str(s)) => s.clone(),
+            _ => return
+        },
+        _ => return
+    }
+    let commands = shell_commands(command)
+    let mut_cwd = match value.get("working_directory") {
+        .Some(_) => true,
+        .None => false
+    }
+    for words in commands.clone() {
+        if words.len() > 0 {
+            let first = words[0].clone()
+            if first == "cd" || first == "pushd" || first == "popd"
+                || first == "source" || first == "."
+            {
+                mut_cwd = true
+            }
+        }
+    }
+    for words in commands {
+        let redirect = words.index_of(">".clone()) ?? words.len()
+        if redirect < words.len() {
+            let next_is_redirect = redirect + 1 < words.len() && words[redirect + 1] == ">"
+            let idx = redirect + if next_is_redirect { 2 } else { 1 }
+            let target = if idx < words.len() { words[idx].clone() } else { "".clone() }
+            refs.generated.push(CcdGeneratedRef { value: target, scope: scope.clone() })
+        }
+        if words.len() < 3 || words[0] != "circleci" || words[1] != "config"
+            || words[2] != "pack"
+        {
+            continue
+        }
+        if !mut_cwd && words.len() == 6 && words[4] == ">" {
+            refs.packs.push(CcdPackRef {
+                directory: words[3].clone(),
+                output: words[5].clone(),
+                scope: scope.clone(),
+                append: false,
+            })
+        } else if !mut_cwd && words.len() == 7 && words[4] == ">"
+            && words[5] == ">"
+        {
+            refs.packs.push(CcdPackRef {
+                directory: words[3].clone(),
+                output: words[6].clone(),
+                scope: scope.clone(),
+                append: true,
+            })
+        } else {
+            refs.warnings.push(
+                "pack command with changed/unknown cwd or without a single literal redirected output was not resolved.".clone(),
+            )
+        }
+    }
+}
+
+fn ccd_walk_steps(
+    value: YamlValue,
+    scope: str,
+    aliases: Map<str, str>,
+    mut refs: CcdRefs,
+    depth: u64,
+) {
+    match value {
+        .Seq(items) => {
+            if depth > 30 {
+                return
+            }
+            for step in items {
+                match step {
+                    .Str(name) => {
+                        ccd_steps_invoke(name.clone(), .Null, scope.clone(), aliases.clone(), mut refs)
+                    }
+                    .Map(pairs) => {
+                        for pair in pairs {
+                            let name = pair.key.clone()
+                            let args = pair.value.clone()
+                            ccd_steps_invoke(name.clone(), args.clone(), scope.clone(), aliases.clone(), mut refs)
+                            if (name == "when" || name == "unless") && args is .Map(_) {
+                                match args.get("steps") {
+                                    .Some(nested) => ccd_walk_steps(
+                                        nested,
+                                        scope.clone(),
+                                        aliases.clone(),
+                                        mut refs,
+                                        depth + 1,
+                                    ),
+                                    .None => {}
+                                }
+                            }
+                            if name == "run" {
+                                ccd_process_run(name.clone(), args, scope.clone(), mut refs)
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn ccd_collect_references(source: str) -> CcdRefs {
+    let refs = CcdRefs.new()
+    let doc = YamlDoc.parse(source) catch { _ => return refs }
+    let .Some(root) = doc.root() else { return refs }
+    if doc.kind(root) != .Map {
+        return refs
+    }
+    let root_value = doc.value(root)
+    let setup = match doc.get(root, "setup") {
+        .Some(node) => ccd_is_setup_value(doc.scalar_value(node)),
+        .None => false
+    }
+    if !setup {
+        return refs
+    }
+    refs.setup = true
+    let aliases: Map<str, str> = Map.new()
+    match root_value.get("orbs") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                match pair.value {
+                    .Str(reference) => {
+                        let at = reference.rfind("@") ?? reference.len()
+                        let full = if at > 0 && at < reference.len() {
+                            reference[..at].clone()
+                        } else {
+                            reference.clone()
+                        }
+                        if (full == "circleci/continuation" || full == "circleci/path-filtering")
+                            && at > 0 && at + 1 < reference.len()
+                        {
+                            let suffix = reference[at + 1..].clone()
+                            if suffix.len() > 0 && !ccd_split_whitespace(suffix).is_empty() {
+                                let kind = if full == "circleci/continuation" {
+                                    "continuation".clone()
+                                } else {
+                                    "path-filtering".clone()
+                                }
+                                let _ = aliases.insert(pair.key.clone(), kind)
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    match root_value.get("jobs") {
+        .Some(.Map(jobs)) => {
+            for job in jobs {
+                match job.value {
+                    .Map(_) => {
+                        let steps = match job.value.get("steps") {
+                            .Some(s) => s,
+                            .None => continue
+                        }
+                        let mut_custom_checkout = false
+                        match steps.clone() {
+                            .Seq(items) => {
+                                for step in items {
+                                    match step.get("checkout") {
+                                        .Some(checkout) => {
+                                            if checkout is .Map(_) {
+                                                match checkout.get("path") {
+                                                    .Some(_) => { mut_custom_checkout = true }
+                                                    .None => {}
+                                                }
+                                            }
+                                        }
+                                        .None => {}
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        if mut_custom_checkout {
+                            refs.warnings.push(
+                                "references under a custom checkout path were not resolved.".clone(),
+                            )
+                            continue
+                        }
+                        let scope = "job:${job.key}"
+                        ccd_walk_steps(steps, scope, aliases.clone(), mut refs, 0)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    match root_value.get("workflows") {
+        .Some(.Map(workflows)) => {
+            for workflow in workflows {
+                match workflow.value.get("jobs") {
+                    .Some(jobs) => {
+                        let scope = "workflow:${workflow.key}"
+                        ccd_walk_steps(jobs, scope, aliases.clone(), mut refs, 0)
+                    }
+                    .None => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    if refs.paths.len() == 0 {
+        refs.warnings.push(
+            "setup continuation was not statically resolved; generators and reusable commands are not executed.".clone(),
+        )
+    }
+    refs
+}
+
+struct CcdState {
+    repo_root: str
+    root_abs: str
+    entry_abs: str
+    inputs: Vec<CircleciConfigInput>
+    input_abs: Vec<str>
+    active: Vec<str>
+    warnings: Vec<AnalysisWarning>
+}
+
+fn ccd_add_input(
+    mut state: CcdState,
+    abs: str,
+    display: str,
+    job_name: str,
+    discovered: bool,
+) {
+    if state.input_abs.contains(abs.clone()) {
+        return
+    }
+    state.input_abs.push(abs.clone())
+    state.inputs.push(CircleciConfigInput {
+        path: display.clone(),
+        job_name: job_name.clone(),
+        discovered,
+    })
+}
+
+fn ccd_packed_jobs(
+    mut state: CcdState,
+    directory: str,
+    source_abs: str,
+) needs { std.sys.Fs } {
+    let source_rel = ccd_rel_from_root(state.root_abs.clone(), source_abs.clone())
+    let pack_root = match ccd_local_path(
+        directory.clone(),
+        source_rel.clone(),
+        state.root_abs.clone(),
+        true,
+        mut state.warnings,
+    ) {
+        .Some(v) => v,
+        .None => return
+    }
+    ccd_push_warning(
+        mut state.warnings,
+        source_rel.clone(),
+        "pack job fragments are audited separately; commands, executors and workflow/parameter composition are not expanded.",
+    )
+    let jobs_value = mbc_posix_normalize("${directory}/jobs")
+    let jobs_dir = match ccd_local_path(
+        jobs_value,
+        source_rel.clone(),
+        state.root_abs.clone(),
+        true,
+        mut state.warnings,
+    ) {
+        .Some(v) => v,
+        .None => return
+    }
+    let jobs_abs = jobs_dir.0.clone()
+    let jobs_rel = jobs_dir.1.clone()
+    let entries = std.sys.Fs.list(jobs_abs.clone()) catch { _ => return }
+    let names: Vec<str> = Vec.new()
+    let counts: Map<str, u64> = Map.new()
+    for entry in entries {
+        if entry.kind != .File {
+            continue
+        }
+        let lower = ascii_lower(entry.name.clone())
+        if !(lower.ends_with(".yml") || lower.ends_with(".yaml")) {
+            continue
+        }
+        names.push(entry.name.clone())
+        let stem_name = ccd_stem(entry.name.clone())
+        let prev = counts.lookup(stem_name.clone()) ?? 0
+        let _ = counts.insert(stem_name, prev + 1)
+    }
+    names.sort()
+    for name in names {
+        let stem = ccd_stem(name.clone())
+        if (counts.lookup(stem.clone()) ?? 0) > 1 {
+            ccd_push_warning(
+                mut state.warnings,
+                source_rel.clone(),
+                "duplicate pack job definition was not audited: ${stem}",
+            )
+            continue
+        }
+        if state.inputs.len() >= 150 {
+            ccd_push_warning(
+                mut state.warnings,
+                source_rel.clone(),
+                "configuration traversal limit reached; analysis is incomplete.",
+            )
+            break
+        }
+        let abs = "${jobs_abs}/${name}"
+        let display = ccd_display_path(state.repo_root.clone(), state.root_abs.clone(), abs.clone())
+        ccd_add_input(mut state, abs, display, stem, true)
+    }
+}
+
+fn ccd_stem(name: str) -> str {
+    let lower = ascii_lower(name.clone())
+    if lower.ends_with(".yaml") {
+        name[..name.len() - 5].clone()
+    } else if lower.ends_with(".yml") {
+        name[..name.len() - 4].clone()
+    } else {
+        name.clone()
+    }
+}
+
+fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs } {
+    if state.active.contains(file_abs.clone()) {
+        let rel = ccd_rel_from_root(state.root_abs.clone(), file_abs.clone())
+        ccd_push_warning(
+            mut state.warnings,
+            rel,
+            "configuration cycle detected; repeated edge was not followed.",
+        )
+        return
+    }
+    if state.input_abs.contains(file_abs.clone()) {
+        return
+    }
+    let file_rel = ccd_rel_from_root(state.root_abs.clone(), file_abs.clone())
+    if depth > 30 || state.inputs.len() >= 150 {
+        ccd_push_warning(
+            mut state.warnings,
+            file_rel,
+            "configuration traversal limit reached; analysis is incomplete.",
+        )
+        return
+    }
+    let is_entry = file_abs == state.entry_abs
+    let display = ccd_display_path(state.repo_root.clone(), state.root_abs.clone(), file_abs.clone())
+    ccd_add_input(mut state, file_abs.clone(), display, "".clone(), !is_entry)
+    state.active.push(file_abs.clone())
+    let stat_result = try std.sys.Fs.stat(file_abs.clone())
+    let size = match stat_result {
+        .Ok(st) => st.len,
+        .Err(_) => 0
+    }
+    if size > 5_000_000 {
+        let _ = state.active.pop() catch { _ => "".clone() }
+        return
+    }
+    let source = std.sys.Fs.read_text(file_abs.clone()) catch { _ => {
+        let _ = state.active.pop() catch { _ => "".clone() }
+        return
+    } }
+    let refs = ccd_collect_references(source)
+    if !refs.setup {
+        let _ = state.active.pop() catch { _ => "".clone() }
+        return
+    }
+    for msg in refs.warnings.clone() {
+        ccd_push_warning(mut state.warnings, file_rel.clone(), msg)
+    }
+    if refs.paths.len() > 0 {
+        ccd_push_warning(
+            mut state.warnings,
+            file_rel.clone(),
+            "static continuation candidates are inspected; runtime conditions, parameters and orb expansion are not evaluated.",
+        )
+    }
+    let candidates: Vec<CcdPathRef> = Vec.new()
+    let seen_keys: Vec<str> = Vec.new()
+    for ref in refs.paths.clone() {
+        let key = "${ref.scope}::${ref.value}"
+        if !seen_keys.contains(key.clone()) {
+            seen_keys.push(key)
+            candidates.push(ref.clone())
+        }
+    }
+    if candidates.len() > 150 {
+        ccd_push_warning(
+            mut state.warnings,
+            file_rel.clone(),
+            "configuration reference limit reached; analysis is incomplete.",
+        )
+    }
+    let mut_limit: u64 = 0
+    for ref in candidates {
+        if mut_limit >= 150 {
+            break
+        }
+        mut_limit += 1
+        let literal = match ccd_literal_path(
+            ref.value.clone(),
+            file_rel.clone(),
+            state.root_abs.clone(),
+            mut state.warnings,
+        ) {
+            .Some(v) => v,
+            .None => continue
+        }
+        let candidate = literal.0.clone()
+        let mut_producers: Vec<CcdPackRef> = Vec.new()
+        for pack in refs.packs.clone() {
+            if pack.scope != ref.scope {
+                continue
+            }
+            let pack_out = mbc_posix_normalize("${state.root_abs}/${pack.output}")
+            if pack_out == candidate {
+                mut_producers.push(pack.clone())
+            }
+        }
+        let mut_generated_count: u64 = 0
+        for output in refs.generated.clone() {
+            if output.scope != ref.scope {
+                continue
+            }
+            let gen_abs = mbc_posix_normalize("${state.root_abs}/${output.value}")
+            if gen_abs == candidate {
+                mut_generated_count += 1
+            }
+        }
+        if mut_producers.len() > 1 {
+            ccd_push_warning(
+                mut state.warnings,
+                file_rel.clone(),
+                "multiple pack producers for a configuration were not resolved.",
+            )
+            continue
+        }
+        if mut_producers.len() == 1 {
+            let producer = mut_producers[0].clone()
+            if mut_generated_count != 1 {
+                ccd_push_warning(
+                    mut state.warnings,
+                    file_rel.clone(),
+                    "configuration with multiple output writers was not resolved.",
+                )
+                continue
+            }
+            if producer.append {
+                if std.sys.Fs.exists(candidate.clone()) catch { _ => false } {
+                    ccd_push_warning(
+                        mut state.warnings,
+                        file_rel.clone(),
+                        "pack appends to existing configuration; composition was not resolved.",
+                    )
+                    continue
+                }
+            }
+            ccd_packed_jobs(mut state, producer.directory.clone(), file_abs.clone())
+            continue
+        }
+        if mut_generated_count > 0 {
+            ccd_push_warning(
+                mut state.warnings,
+                file_rel.clone(),
+                "runtime-generated configuration was not read as a checked-in static file: ${ref.value}",
+            )
+            continue
+        }
+        let target = match ccd_local_path(
+            ref.value.clone(),
+            file_rel.clone(),
+            state.root_abs.clone(),
+            false,
+            mut state.warnings,
+        ) {
+            .Some(v) => v.0.clone(),
+            .None => continue
+        }
+        ccd_visit(mut state, target, depth + 1)
+    }
+    let _ = state.active.pop() catch { _ => "".clone() }
+}
+
+/// Discover local static CircleCI configuration continuations and pack jobs.
+pub fn collect_circleci_configs(
+    entry_path: str,
+    repo_root: str,
+    initial_warnings: Vec<AnalysisWarning>,
+) -> CircleciDiscoveryResult needs { std.sys.Fs } {
+    let discovered = circleci_discover_configs(entry_path, repo_root)
+    let warnings = initial_warnings.clone()
+    for w in discovered.warnings.clone() {
+        warnings.push(w.clone())
+    }
+    CircleciDiscoveryResult {
+        configs: discovered.configs,
+        warnings,
+    }
+}
+
+/// Internal entry that preserves discovery state across recursion.
+pub fn circleci_discover_configs(
+    entry_path: str,
+    repo_root: str,
+) -> CircleciDiscoveryResult needs { std.sys.Fs } {
+    let root_abs = std.path.resolve(repo_root.clone()) catch {
+        _ => mbc_posix_normalize(repo_root.clone())
+    }
+    let entry_abs = std.path.resolve(entry_path.clone()) catch {
+        _ => mbc_posix_normalize(entry_path.clone())
+    }
+    let state = CcdState {
+        repo_root: repo_root.clone(),
+        root_abs,
+        entry_abs: entry_abs.clone(),
+        inputs: Vec.new(),
+        input_abs: Vec.new(),
+        active: Vec.new(),
+        warnings: Vec.new(),
+    }
+    let final_state = ccd_discover_run(mut state, entry_abs)
+    final_state.inputs.sort_by { a, b =>
+        if a.path < b.path { .Less } else if a.path > b.path { .Greater } else { .Equal }
+    }
+    CircleciDiscoveryResult {
+        configs: final_state.inputs.clone(),
+        warnings: final_state.warnings.clone(),
+    }
+}
+
+fn ccd_discover_run(mut state: CcdState, entry_abs: str) -> CcdState needs { std.sys.Fs } {
+    ccd_visit(mut state, entry_abs, 0)
+    state.clone()
+}
+
+fn ccd_simple_step_name(name: str) -> bool {
+    if name == "checkout" || name == "run" || name == "save_cache"
+        || name == "restore_cache" || name == "store_artifacts"
+        || name == "store_test_results" || name == "persist_to_workspace"
+        || name == "attach_workspace" || name == "add_ssh_keys"
+        || name == "setup_remote_docker"
+    {
+        return true
+    }
+    false
+}
+
+pub fn prepare_discovered_circleci_config(
+    doc: CircleCiDocument,
+    mut warnings: Vec<AnalysisWarning>,
+) -> CircleCiDocument {
+    let kept: Vec<CircleCiJob> = Vec.new()
+    let skipped: Vec<str> = Vec.new()
+    for job in doc.jobs.clone() {
+        let mut_skip = false
+        for step in job.steps.clone() {
+            if step.step_type.contains("/") {
+                mut_skip = true
+            }
+        }
+        if job.has_executor {
+            mut_skip = true
+        }
+        if !mut_skip {
+            for raw in job.raw_step_types.clone() {
+                if raw.contains("/") {
+                    continue
+                }
+                if !ccd_simple_step_name(raw.clone()) {
+                    mut_skip = true
+                    break
+                }
+            }
+        }
+        if mut_skip {
+            skipped.push(job.name.clone())
+        } else {
+            kept.push(job.clone())
+        }
+    }
+    if skipped.len() > 0 {
+        let names = ""
+        let i: u64 = 0
+        while i < skipped.len() {
+            if i > 0 {
+                names.push(", ")
+            }
+            names.push(skipped[i].clone())
+            i += 1
+        }
+        warnings.push(AnalysisWarning.new(
+            .ScanWarning,
+            doc.relative_path.clone(),
+            "CircleCI config: jobs requiring executor/custom-step/conditional expansion were not audited: ${names}.",
+        ))
+    }
+    let out = doc.clone()
+    out.jobs = kept
+    out
+}
+
+pub fn circleci_has_docker_build_evidence(doc: CircleCiDocument) -> bool {
+    doc.docker_evidence.len() > 0
+}
+
+pub fn circleci_has_opaque_orb_signal(doc: CircleCiDocument) -> bool {
+    doc.opaque_orb_signal
+}
+
+pub fn collect_circleci_docker_evidence(doc: CircleCiDocument) -> Vec<CircleCiDockerEvidence> {
+    doc.docker_evidence.clone()
+}

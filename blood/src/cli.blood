@@ -87,24 +87,13 @@ fn cli_repo_has_bake_file(repo_root: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-fn cli_scan_gitlab_paths(
-    paths: Vec<str>,
+fn cli_scan_gitlab_docs(
+    docs: Vec<GitlabCiDocument>,
     repo_root: str,
     has_bake_file: bool,
     repo_ctx: RuleContext,
+    parse_ms: u64,
 ) -> CliGitlabScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    let docs: Vec<GitlabCiDocument> = Vec.new()
-    let parse_ms: u64 = 0
-    for path in paths {
-        let source = std.sys.Fs.read_text(path.clone()) catch { _ => continue }
-        let timer = std.time.Timer.start()
-        let parsed = try parse_gitlab_ci(path, repo_root.clone(), source)
-        parse_ms += timer.elapsed_ms()
-        match parsed {
-            .Ok(doc) => docs.push(doc),
-            .Err(e) => std.sys.Stdio.eprintln(e.message)
-        }
-    }
     let count = docs.len()
     let eval_timer = std.time.Timer.start()
     let scan = RepositoryScanContext.new(repo_root.clone())
@@ -268,25 +257,56 @@ fn cli_collect_circleci_paths(target: str) -> Vec<str> needs { std.sys.Fs } {
     paths
 }
 
-struct CliCircleCiScanResult {
-    findings: Vec<Diagnostic>
-    workflow_count: u64
+
+struct CliCircleCiParsedDocs {
+    docs: Vec<CircleCiDocument>
     parse_ms: u64
-    eval_ms: u64
 }
 
-fn cli_scan_circleci_paths(
-    paths: Vec<str>,
+fn cli_discover_circleci_configs(
+    entry_paths: Vec<str>,
     repo_root: str,
-    has_bake_file: bool,
-    repo_ctx: RuleContext,
-) -> CliCircleCiScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+) -> (Vec<CircleciConfigInput>, Vec<AnalysisWarning>) needs { std.sys.Fs } {
+    let configs: Vec<CircleciConfigInput> = Vec.new()
+    let seen: Vec<str> = Vec.new()
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    for entry in entry_paths {
+        let result = circleci_discover_configs(entry, repo_root.clone())
+        for w in result.warnings.clone() {
+            warnings.push(w.clone())
+        }
+        for cfg in result.configs {
+            if !seen.contains(cfg.path.clone()) {
+                seen.push(cfg.path.clone())
+                configs.push(cfg.clone())
+            }
+        }
+    }
+    configs.sort_by { a, b =>
+        if a.path < b.path { .Less } else if a.path > b.path { .Greater } else { .Equal }
+    }
+    (configs, warnings)
+}
+
+fn cli_parse_circleci_inputs(
+    inputs: Vec<CircleciConfigInput>,
+    repo_root: str,
+) -> CliCircleCiParsedDocs needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let docs: Vec<CircleCiDocument> = Vec.new()
     let parse_ms: u64 = 0
-    for path in paths {
-        let source = std.sys.Fs.read_text(path.clone()) catch { _ => continue }
+    for input in inputs {
+        let source = std.sys.Fs.read_text(input.path.clone()) catch { _ => continue }
         let timer = std.time.Timer.start()
-        let parsed = try parse_circleci(path, repo_root.clone(), source)
+        let parsed = if input.job_name.len() > 0 {
+            try parse_circleci_fragment(
+                input.path.clone(),
+                repo_root.clone(),
+                source,
+                input.job_name.clone(),
+            )
+        } else {
+            try parse_circleci(input.path.clone(), repo_root.clone(), source)
+        }
         parse_ms += timer.elapsed_ms()
         match parsed {
             .Ok(doc) => {
@@ -301,11 +321,75 @@ fn cli_scan_circleci_paths(
                     let plural = if doc.unresolved_orbs.len() == 1 { "".clone() } else { "s".clone() }
                     std.sys.Stdio.eprintln("Warning: CircleCI orb source was not fetched; ${doc.unresolved_orbs.len()} orb reference${plural} remain opaque (${refs}). Docker and Gradle findings may be incomplete.")
                 }
-                docs.push(doc)
+                if input.discovered {
+                    let prep_warnings: Vec<AnalysisWarning> = Vec.new()
+                    let prepared = prepare_discovered_circleci_config(doc, mut prep_warnings)
+                    for w in prep_warnings {
+                        std.sys.Stdio.eprintln("Warning: ${w.source}: ${w.message}")
+                    }
+                    docs.push(prepared)
+                } else {
+                    docs.push(doc)
+                }
             }
             .Err(e) => std.sys.Stdio.eprintln(e.message)
         }
     }
+    CliCircleCiParsedDocs { docs, parse_ms }
+}
+
+fn cli_parse_gitlab_docs(
+    paths: Vec<str>,
+    repo_root: str,
+) -> (Vec<GitlabCiDocument>, u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let docs: Vec<GitlabCiDocument> = Vec.new()
+    let parse_ms: u64 = 0
+    for path in paths {
+        let source = std.sys.Fs.read_text(path.clone()) catch { _ => continue }
+        let timer = std.time.Timer.start()
+        let parsed = try parse_gitlab_ci(path, repo_root.clone(), source)
+        parse_ms += timer.elapsed_ms()
+        match parsed {
+            .Ok(doc) => docs.push(doc),
+            .Err(e) => std.sys.Stdio.eprintln(e.message)
+        }
+    }
+    (docs, parse_ms)
+}
+
+fn cli_parse_buildkite_docs(
+    paths: Vec<str>,
+    repo_root: str,
+) -> (Vec<BuildkitePipeline>, u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let docs: Vec<BuildkitePipeline> = Vec.new()
+    let parse_ms: u64 = 0
+    for path in paths {
+        let source = std.sys.Fs.read_text(path.clone()) catch { _ => continue }
+        let timer = std.time.Timer.start()
+        let parsed = try parse_buildkite_pipeline(path, repo_root.clone(), source)
+        parse_ms += timer.elapsed_ms()
+        match parsed {
+            .Ok(doc) => docs.push(doc),
+            .Err(e) => std.sys.Stdio.eprintln(e.message)
+        }
+    }
+    (docs, parse_ms)
+}
+
+struct CliCircleCiScanResult {
+    findings: Vec<Diagnostic>
+    workflow_count: u64
+    parse_ms: u64
+    eval_ms: u64
+}
+
+fn cli_scan_circleci_docs(
+    docs: Vec<CircleCiDocument>,
+    repo_root: str,
+    has_bake_file: bool,
+    repo_ctx: RuleContext,
+    parse_ms: u64,
+) -> CliCircleCiScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let count = docs.len()
     let eval_timer = std.time.Timer.start()
     let scan = match repo_ctx.scan_context.clone() {
@@ -433,24 +517,13 @@ struct CliBuildkiteScanResult {
     eval_ms: u64
 }
 
-fn cli_scan_buildkite_paths(
-    paths: Vec<str>,
+fn cli_scan_buildkite_docs(
+    docs: Vec<BuildkitePipeline>,
     repo_root: str,
     has_bake_file: bool,
     repo_ctx: RuleContext,
+    parse_ms: u64,
 ) -> CliBuildkiteScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
-    let docs: Vec<BuildkitePipeline> = Vec.new()
-    let parse_ms: u64 = 0
-    for path in paths {
-        let source = std.sys.Fs.read_text(path.clone()) catch { _ => continue }
-        let timer = std.time.Timer.start()
-        let parsed = try parse_buildkite_pipeline(path, repo_root.clone(), source)
-        parse_ms += timer.elapsed_ms()
-        match parsed {
-            .Ok(doc) => docs.push(doc),
-            .Err(e) => std.sys.Stdio.eprintln(e.message)
-        }
-    }
     let count = docs.len()
     let eval_timer = std.time.Timer.start()
     let findings: Vec<Diagnostic> = Vec.new()
@@ -632,6 +705,9 @@ fn cli_scan_paths(
     other_ci_paths: Vec<str>,
     visibility: Option<str>,
     workflow_only: bool,
+    circleci_docs: Vec<CircleCiDocument>,
+    gitlab_docs: Vec<GitlabCiDocument>,
+    buildkite_docs: Vec<BuildkitePipeline>,
 ) -> CliScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env } {
     let findings: Vec<Diagnostic> = Vec.new()
     let workflows: Vec<WorkflowDocument> = Vec.new()
@@ -697,6 +773,27 @@ fn cli_scan_paths(
         primary_path,
     )
     context.repository_visibility = visibility.clone()
+    match context.scan_context.clone() {
+        .Some(scan) => {
+            scan.circleci_docs = circleci_docs.clone()
+            scan.gitlab_docs = gitlab_docs.clone()
+            scan.buildkite_docs = buildkite_docs.clone()
+            if !workflow_only {
+                let target_warnings: Vec<AnalysisWarning> = Vec.new()
+                let targets = rdcx_collect_scan_targets(
+                    scan.clone(),
+                    workflows.clone(),
+                    mut target_warnings,
+                )
+                scan.docker_build_targets = .Some(targets)
+                for w in target_warnings {
+                    std.sys.Stdio.eprintln("Warning: ${w.source}: ${w.message}")
+                }
+            }
+            context.scan_context = .Some(scan)
+        }
+        .None => {}
+    }
     if !workflow_only {
         let activity = collect_prefer_inner_loop_activity(context, workflows)
         context.inner_loop_activity = .Some(activity)
@@ -883,22 +980,61 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         return 0
     }
 
+    let discovery = cli_discover_circleci_configs(circleci_paths.clone(), repo_root.clone())
+    let circleci_inputs = discovery.0.clone()
+    for w in discovery.1 {
+        std.sys.Stdio.eprintln("Warning: ${w.source}: ${w.message}")
+    }
+    let circleci_config_paths: Vec<str> = Vec.new()
+    for input in circleci_inputs.clone() {
+        circleci_config_paths.push(input.path.clone())
+    }
     let other_ci_paths: Vec<str> = Vec.new()
     for p in gitlab_paths.clone() { other_ci_paths.push(p.clone()) }
     for p in buildkite_paths.clone() { other_ci_paths.push(p.clone()) }
-    for p in circleci_paths.clone() { other_ci_paths.push(p.clone()) }
+    for p in circleci_config_paths.clone() { other_ci_paths.push(p.clone()) }
     let has_bake_file = cli_repo_has_bake_file(repo_root.clone())
+    let gitlab_parsed = cli_parse_gitlab_docs(gitlab_paths.clone(), repo_root.clone())
+    let gitlab_docs = gitlab_parsed.0.clone()
+    let gitlab_parse_ms = gitlab_parsed.1
+    let buildkite_parsed = cli_parse_buildkite_docs(buildkite_paths.clone(), repo_root.clone())
+    let buildkite_docs = buildkite_parsed.0.clone()
+    let buildkite_parse_ms = buildkite_parsed.1
+    let circleci_parsed = cli_parse_circleci_inputs(circleci_inputs.clone(), repo_root.clone())
+    let circleci_docs = circleci_parsed.docs.clone()
+    let circleci_parse_ms = circleci_parsed.parse_ms
     let scan = cli_scan_paths(
         paths,
         repo_root.clone(),
         other_ci_paths,
         options.assume_visibility.clone(),
         options.workflow_only,
+        circleci_docs.clone(),
+        gitlab_docs.clone(),
+        buildkite_docs.clone(),
     )
     let repo_ctx = scan.context.clone()
-    let gitlab_scan = cli_scan_gitlab_paths(gitlab_paths, repo_root.clone(), has_bake_file, repo_ctx.clone())
-    let buildkite_scan = cli_scan_buildkite_paths(buildkite_paths, repo_root.clone(), has_bake_file, repo_ctx.clone())
-    let circleci_scan = cli_scan_circleci_paths(circleci_paths, repo_root, has_bake_file, repo_ctx)
+    let gitlab_scan = cli_scan_gitlab_docs(
+        gitlab_docs,
+        repo_root.clone(),
+        has_bake_file,
+        repo_ctx.clone(),
+        gitlab_parse_ms,
+    )
+    let buildkite_scan = cli_scan_buildkite_docs(
+        buildkite_docs,
+        repo_root.clone(),
+        has_bake_file,
+        repo_ctx.clone(),
+        buildkite_parse_ms,
+    )
+    let circleci_scan = cli_scan_circleci_docs(
+        circleci_docs,
+        repo_root,
+        has_bake_file,
+        repo_ctx,
+        circleci_parse_ms,
+    )
     let combined_findings = scan.findings
     combined_findings.append_move(gitlab_scan.findings)
     combined_findings.append_move(buildkite_scan.findings)
