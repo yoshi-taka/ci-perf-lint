@@ -368,7 +368,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/xwin-bin"
           tar -xzf "$archive" -C "$RUNNER_TEMP/xwin-bin" --strip-components=1
           "$RUNNER_TEMP/xwin-bin/xwin" --version
-          "$RUNNER_TEMP/xwin-bin/xwin" --arch x86_64 --cache-dir "$RUNNER_TEMP/xwin-cache" splat --output "$RUNNER_TEMP/xwin"
+          "$RUNNER_TEMP/xwin-bin/xwin" --arch x86_64 --arch aarch64 --cache-dir "$RUNNER_TEMP/xwin-cache" splat --output "$RUNNER_TEMP/xwin"
           find "$RUNNER_TEMP/xwin" -maxdepth 3 -type d | head -30
 
       - name: Create xwin clang wrapper
@@ -378,6 +378,8 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           xwin="$RUNNER_TEMP/xwin"
+          arch="${XWIN_ARCH:-x86_64}"
+          triple="${XWIN_TRIPLE:-x86_64-pc-windows-msvc}"
           args=()
           skip_next=0
           for arg in "$@"; do
@@ -402,12 +404,12 @@ jobs:
           done
           libs=()
           for dir in \
-            "$xwin/crt/lib/x86_64" \
-            "$xwin/sdk/lib/um/x86_64" \
-            "$xwin/sdk/lib/ucrt/x86_64"; do
+            "$xwin/crt/lib/$arch" \
+            "$xwin/sdk/lib/um/$arch" \
+            "$xwin/sdk/lib/ucrt/$arch"; do
             if [ -d "$dir" ]; then libs+=("-L$dir"); fi
           done
-          exec clang --target=x86_64-pc-windows-msvc "${includes[@]}" "${libs[@]}" "${args[@]}"
+          exec clang --target="$triple" "${includes[@]}" "${libs[@]}" "${args[@]}"
           EOF
           chmod +x "$RUNNER_TEMP/xwin-cc/clang"
           "$RUNNER_TEMP/xwin-cc/clang" --version | head -n 3
@@ -415,9 +417,16 @@ jobs:
       - name: Cross-build Windows x86_64 with xwin
         working-directory: blood
         run: |
-          BLOOD_CC="$RUNNER_TEMP/xwin-cc/clang" blood build --release --target windows-x64 -o "$RUNNER_TEMP/ci-perf-lint.exe"
-          file "$RUNNER_TEMP/ci-perf-lint.exe"
-          file "$RUNNER_TEMP/ci-perf-lint.exe" | grep -qi "PE32+ executable"
+          XWIN_ARCH=x86_64 XWIN_TRIPLE=x86_64-pc-windows-msvc BLOOD_CC="$RUNNER_TEMP/xwin-cc/clang" blood build --release --target windows-x64 -o "$RUNNER_TEMP/ci-perf-lint-x64.exe"
+          file "$RUNNER_TEMP/ci-perf-lint-x64.exe"
+          file "$RUNNER_TEMP/ci-perf-lint-x64.exe" | grep -qi "PE32+ executable"
+
+      - name: Cross-build Windows arm64 with xwin
+        working-directory: blood
+        run: |
+          XWIN_ARCH=aarch64 XWIN_TRIPLE=aarch64-pc-windows-msvc BLOOD_CC="$RUNNER_TEMP/xwin-cc/clang" blood build --release --target windows-arm64 -o "$RUNNER_TEMP/ci-perf-lint-arm64.exe"
+          file "$RUNNER_TEMP/ci-perf-lint-arm64.exe"
+          file "$RUNNER_TEMP/ci-perf-lint-arm64.exe" | grep -qi "PE32+ executable.*Aarch64"
 
   blood-windows:
     name: Blood (windows-x86_64)
