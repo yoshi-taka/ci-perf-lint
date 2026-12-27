@@ -82,4 +82,6 @@ The macOS arm64 job (`macos-latest`) is build-test only and opt-in via
 runners are capacity-constrained and repeatedly cancel after the 15-minute
 queue wait. Run the macOS verification locally or enable that input when a
 runner is available. The Linux toolchain is cached under `~/.blood`, the
-Windows toolchain under `C:\blood-toolchain`.
+Windows toolchain under `D:\blood-toolchain`. The Windows checkout is
+sparse-scoped to `blood/` because the repository contains Windows-reserved
+paths (`src/repository-signals/aux.ts`).

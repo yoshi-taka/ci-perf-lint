@@ -37,7 +37,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
 
       - name: Cache Bun dependencies
         uses: actions/cache@v5
@@ -94,7 +94,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
 
       - name: Cache Bun dependencies
         uses: actions/cache@v5
@@ -238,17 +238,21 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          # The repository has Windows-reserved paths under src/; Blood tests
+          # only need the self-contained package.
+          sparse-checkout: blood
 
       - name: Cache LLVM
         uses: actions/cache@v5
         with:
-          path: C:\blood-ci-tools\llvm-${{ env.LLVM_VERSION }}
+          path: D:\blood-ci-tools\llvm-${{ env.LLVM_VERSION }}
           key: win-llvm-${{ env.LLVM_VERSION }}-x64-${{ env.LLVM_WIN64_SHA256 }}
 
       - name: Provision LLVM
         shell: pwsh
         run: |
-          $llvmRoot = "C:\blood-ci-tools\llvm-$($env:LLVM_VERSION)"
+          $llvmRoot = "D:\blood-ci-tools\llvm-$($env:LLVM_VERSION)"
           $llvmBin = Join-Path $llvmRoot "bin"
           if (-not (Test-Path -LiteralPath (Join-Path $llvmBin "clang.exe"))) {
             New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
@@ -278,17 +282,17 @@ jobs:
       - name: Cache Blood toolchain
         uses: actions/cache@v5
         with:
-          path: C:\blood-toolchain
+          path: D:\blood-toolchain
           key: blood-win-x64-${{ env.BLOOD_VERSION }}
 
       - name: Install Blood
         shell: pwsh
         run: |
-          $bin = "C:\blood-toolchain\bin"
+          $bin = "D:\blood-toolchain\bin"
           if (-not (Test-Path -LiteralPath (Join-Path $bin "blood.exe"))) {
             $installer = Join-Path $env:RUNNER_TEMP "install-blood.ps1"
             Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $installer
-            pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot "C:\blood-toolchain" -NoPathUpdate -SkipDoctor
+            pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot "D:\blood-toolchain" -NoPathUpdate -SkipDoctor
             if ($LASTEXITCODE -ne 0) { throw "Blood installer failed ($LASTEXITCODE)" }
           }
           $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -309,4 +313,4 @@ jobs:
       - name: Smoke test release binary
         run: |
           & "$env:RUNNER_TEMP\ci-perf-lint.exe" --version
-          & "$env:RUNNER_TEMP\ci-perf-lint.exe" . --workflow-only --format text | Out-Null
+          & "$env:RUNNER_TEMP\ci-perf-lint.exe" --list-rules | Out-Null
