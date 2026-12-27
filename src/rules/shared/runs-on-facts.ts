@@ -86,6 +86,7 @@ interface RunsOnLabelSpec {
   readonly pool: boolean;
   readonly runner?: string;
   readonly sticky: boolean;
+  readonly runtimeDynamic: boolean;
   readonly hasMatrixReference: boolean;
   readonly unknownKeys: readonly string[];
   readonly repeatedKeys: readonly string[];
@@ -94,7 +95,27 @@ interface RunsOnLabelSpec {
 const runsOnLabelSpecCache = new WeakMap<WorkflowJob, RunsOnLabelSpec>();
 
 const matrixReference =
-  /\b(?:matrix\.[A-Za-z_][\w-]*|strategy\.job-index\b|strategy\.job_index\b)/i;
+  /\b(?:matrix\.[A-Za-z_][\w-]*|matrix\s*\[\s*(?:'[^']*'|"[^"]*"|[^\]]+)\s*\]|strategy\.job-index\b|strategy\.job_index\b)/i;
+
+// Expressions whose value has a fixed label-safe shape; anything else (inputs,
+// vars, needs, env, matrix, event payloads) can add separators or sticky=.
+const deterministicLabelExpression =
+  /^(?:github\.(?:run_id|run_number|run_attempt|job|action)|strategy\.job-index|strategy\.job_index)$/i;
+
+function hasRuntimeDynamicLabel(labels: readonly string[]): boolean {
+  for (const label of labels) {
+    const expressions = [...label.matchAll(/\$\{\{([\s\S]*?)\}\}/g)];
+    if (expressions.length === 0 && label.includes("${{")) {
+      return true;
+    }
+    for (const expression of expressions) {
+      if (!deterministicLabelExpression.test(expression[1]!.trim())) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 /** Split on RunsOn's separators, ignoring `/` and `,` inside `${{ ... }}`. */
 function splitRunsOnEntry(entry: string): string[] {
@@ -165,6 +186,7 @@ export function getRunsOnLabelSpec(job: WorkflowJob): RunsOnLabelSpec {
     pool: keyCounts.has("pool"),
     runner,
     sticky: keyCounts.has("sticky"),
+    runtimeDynamic: hasRuntimeDynamicLabel(labels),
     hasMatrixReference: labels.some((label) => matrixReference.test(label)),
     unknownKeys: [...keyCounts.keys()].filter((key) => !runsOnLabelKeys.has(key)),
     repeatedKeys: [...keyCounts].filter(([, count]) => count > 1).map(([key]) => key),

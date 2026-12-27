@@ -16,8 +16,7 @@ import {
   tmpfsCoversDataDir,
   type DbType,
 } from "./db-io-decision.ts";
-import { shellInvocations } from "./shell-invocations.ts";
-import { shellCommandSegments } from "./command-patterns.ts";
+import { shellInvocationsWithWorkingDirectory } from "./shell-working-directory.ts";
 
 interface ComposeInvocation {
   args: string[];
@@ -27,7 +26,7 @@ interface ComposeInvocation {
   profiles: string[];
   noDeps: boolean;
   /** Directory relative to the step working directory, from earlier `cd`s. */
-  workingDirectory: string;
+  workingDirectory: string | undefined;
 }
 
 export interface ComposeServiceState {
@@ -158,22 +157,16 @@ function parseComposeArgs(args: string[]): Omit<ComposeInvocation, "workingDirec
 
 export function parseComposeInvocations(step: WorkflowStep): ComposeInvocation[] {
   const invocations: ComposeInvocation[] = [];
-  let workingDirectory = "";
-  // Walk command segments in order so a `cd` only applies after its position.
-  for (const segment of shellCommandSegments(step.run ?? "")) {
-    for (const words of shellInvocations(segment, false)) {
-      const [tool, action, ...args] = words;
-      if ((tool === "cd" || tool === "pushd") && action && !action.startsWith("-")) {
-        workingDirectory = path.posix.normalize(path.posix.join(workingDirectory, action));
-        continue;
-      }
-      if (tool !== "docker" || action !== "compose") {
-        continue;
-      }
-      const invocation = parseComposeArgs(args);
-      if (invocation) {
-        invocations.push({ ...invocation, workingDirectory });
-      }
+  // Walk commands in order so cd/pushd/popd and subshell/if scopes apply only
+  // where the shell applies them.
+  for (const { words, workingDirectory } of shellInvocationsWithWorkingDirectory(step.run ?? "")) {
+    const [tool, action, ...args] = words;
+    if (tool !== "docker" || action !== "compose") {
+      continue;
+    }
+    const invocation = parseComposeArgs(args);
+    if (invocation) {
+      invocations.push({ ...invocation, workingDirectory });
     }
   }
   return invocations;
@@ -218,6 +211,11 @@ function composeBaseDirectories(
   invocation: ComposeInvocation,
 ): string[] {
   const base = stepWorkingDirectory(job, step);
+  // An unknown directory (dynamic or absolute cd) cannot prove the compose
+  // file location; keep the step base as the conservative fallback.
+  if (invocation.workingDirectory === undefined) {
+    return [base];
+  }
   return invocation.workingDirectory
     ? [path.posix.normalize(path.posix.join(base, invocation.workingDirectory))]
     : [base];

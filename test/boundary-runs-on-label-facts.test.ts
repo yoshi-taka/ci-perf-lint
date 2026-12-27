@@ -59,6 +59,20 @@ test("detects matrix and job-index references", () => {
     spec("runs-on=${{ github.run_id }}-${{ strategy.job-index }}/cpu=4").hasMatrixReference,
   ).toBe(true);
   expect(spec("runs-on=${{ github.run_id }}/cpu=4").hasMatrixReference).toBe(false);
+  expect(spec("runs-on=${{ github.run_id }}-${{ matrix['shard'] }}/cpu=4").hasMatrixReference).toBe(
+    true,
+  );
+  expect(spec('runs-on=${{ github.run_id }}-${{ matrix["shard"] }}/cpu=4').hasMatrixReference).toBe(
+    true,
+  );
+});
+
+test("distinguishes runtime-dynamic label expressions from fixed run identifiers", () => {
+  expect(spec("runs-on=${{ github.run_id }}/runner=2cpu-linux-x64").runtimeDynamic).toBe(false);
+  expect(spec("runs-on=${{ github.run_id }}/runner=${{ inputs.runner }}").runtimeDynamic).toBe(
+    true,
+  );
+  expect(spec("runs-on=${{ github.run_id }}/${{ inputs.label }}").runtimeDynamic).toBe(true);
 });
 
 test("does not split separators inside expressions", () => {

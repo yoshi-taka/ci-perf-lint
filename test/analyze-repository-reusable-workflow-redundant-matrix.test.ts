@@ -178,6 +178,51 @@ describe(rule.id, () => {
     expect(findingsOf(report)).toHaveLength(0);
   });
 
+  test("flags an include-only matrix with multiple entries", async () => {
+    const report = await analyze(
+      workflowFiles({
+        strategy: {
+          matrix: { include: [{ node: 20 }, { os: "ubuntu-latest" }] },
+        },
+        uses: "./.github/workflows/test.yml",
+      }),
+    );
+    const findings = findingsOf(report);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("2 matrix legs");
+  });
+
+  test("flags object-valued matrix axes", async () => {
+    const report = await analyze(
+      workflowFiles({
+        strategy: {
+          matrix: {
+            target: [
+              { name: "api", shard: 1 },
+              { name: "web", shard: 2 },
+            ],
+          },
+        },
+        uses: "./.github/workflows/test.yml",
+      }),
+    );
+    const findings = findingsOf(report);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("2 matrix legs");
+  });
+
+  test("flags a fromJSON axis expression", async () => {
+    const report = await analyze(
+      workflowFiles({
+        strategy: {
+          matrix: { shard: "${{ fromJSON(needs.plan.outputs.shards) }}" },
+        },
+        uses: "./.github/workflows/test.yml",
+      }),
+    );
+    expect(findingsOf(report)).toHaveLength(1);
+  });
+
   test("flags a dynamic matrix with no matrix references", async () => {
     const report = await analyze(
       workflowFiles({

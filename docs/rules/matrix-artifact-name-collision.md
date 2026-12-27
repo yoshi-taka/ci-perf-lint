@@ -36,4 +36,4 @@ Compare the number of matrix legs with the number of distinct artifact names in 
 
 ## Limits
 
-A `matrix.*` condition only suppresses the finding when the literal matrix and simple equality/inequality comparisons prove that exactly one leg remains. With several axes, pinning one axis is not enough. Disjunctions, negations, bare references, `include` entries and dynamic axes are not assumed to gate the step. Names that use `env` or step outputs are not resolved. Single-leg matrices are excluded heuristically from the static matrix shape.
+A `matrix.*` condition only suppresses the finding when the literal matrix and simple equality/inequality comparisons prove that exactly one leg remains. With several axes, pinning one axis is not enough. Disjunctions, negations, bare references and dynamic axes are not assumed to gate the step; `include` entries are expanded with the axes, so an include that adds a surviving leg prevents the gate from proving a single leg. Names that use `env` or step outputs are not resolved. Single-leg matrices are excluded heuristically from the static matrix shape.

@@ -14,7 +14,7 @@ RunsOn recommends including a matrix value or the job index in the run ID:
 
 ## What it flags
 
-A GitHub Actions matrix job on a RunsOn Flex runner whose `runs-on` value contains no `matrix.*`, `strategy.job-index` or `strategy.job_index` reference. A matrix that statically has one combination is not flagged.
+A GitHub Actions matrix job on a RunsOn Flex runner whose `runs-on` value contains no `matrix.*` (including `matrix['shard']`), `strategy.job-index` or `strategy.job_index` reference. A matrix that statically has one combination, including an include-only single leg, and a matrix with `max-parallel: 1` are not flagged.
 
 Not flagged:
 

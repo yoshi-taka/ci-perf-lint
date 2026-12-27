@@ -1,3 +1,5 @@
+import { expandMatrixCombinations, matrixExpansionIsUnresolved } from "./matrix-expansion.ts";
+
 export interface MatrixArtifactDecisionInput {
   hasMatrix: boolean;
   mayHaveMultipleLegs: boolean;
@@ -73,37 +75,30 @@ export function matrixConditionNarrowsToOneLeg(
   matrix: unknown,
   conditions: readonly (string | undefined)[],
 ): boolean {
-  if (!isRecord(matrix)) {
+  if (!isRecord(matrix) || matrixExpansionIsUnresolved(matrix)) {
     return false;
   }
-  const axes = new Map<string, string[]>();
-  for (const [name, values] of Object.entries(matrix)) {
-    if (name === "include" || name === "exclude") {
-      continue;
-    }
-    if (!Array.isArray(values)) {
-      return false;
-    }
-    const texts = values.map(scalarText);
-    if (texts.length === 0 || texts.some((value) => value === undefined)) {
-      return false;
-    }
-    axes.set(name.toLowerCase(), texts as string[]);
-  }
-  if (axes.size === 0) {
+  const combinations = expandMatrixCombinations(matrix);
+  if (!combinations || combinations.length === 0) {
     return false;
   }
-  // include can add legs, so it cannot be ignored when proving a single leg.
-  if (
-    matrix.include !== undefined &&
-    (!Array.isArray(matrix.include) || matrix.include.length > 0)
-  ) {
-    return false;
+  const legs: Map<string, string>[] = [];
+  for (const combination of combinations) {
+    const leg = new Map<string, string>();
+    for (const [key, value] of Object.entries(combination)) {
+      if (typeof value === "string" && value.includes("${{")) {
+        return false;
+      }
+      const text = scalarText(value);
+      if (text === undefined) {
+        return false;
+      }
+      leg.set(key.toLowerCase(), text);
+    }
+    legs.push(leg);
   }
 
-  const allowed = new Map<string, Set<string>>(
-    [...axes].map(([name, values]) => [name, new Set(values)]),
-  );
+  let remaining = legs;
   let sawMatrixCondition = false;
   for (const condition of conditions) {
     if (!condition || !/\bmatrix\./i.test(condition)) {
@@ -115,29 +110,13 @@ export function matrixConditionNarrowsToOneLeg(
     }
     sawMatrixCondition = true;
     for (const constraint of constraints) {
-      const current = allowed.get(constraint.axis);
-      if (!current) {
-        return false;
-      }
-      allowed.set(
-        constraint.axis,
-        new Set(
-          [...current].filter((value) =>
-            constraint.operator === "==" ? value === constraint.value : value !== constraint.value,
-          ),
-        ),
-      );
+      remaining = remaining.filter((leg) => {
+        const current = leg.get(constraint.axis);
+        return constraint.operator === "=="
+          ? current === constraint.value
+          : current !== undefined && current !== constraint.value;
+      });
     }
   }
-  if (!sawMatrixCondition) {
-    return false;
-  }
-  let legs = 1;
-  for (const values of allowed.values()) {
-    legs *= values.size;
-    if (legs !== 1) {
-      return false;
-    }
-  }
-  return legs === 1;
+  return sawMatrixCondition && remaining.length === 1;
 }

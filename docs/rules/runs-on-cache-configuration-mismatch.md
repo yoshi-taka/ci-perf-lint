@@ -20,6 +20,7 @@ Not flagged:
 
 - Fleet labels (`runs-on/fleet=...`), whose runner configuration lives in Terraform.
 - Pool jobs (`pool=`), which take the pool runner's configuration.
+- Runtime-dynamic labels such as `${{ inputs.runner }}` for the missing `sticky=` claim, because the expression can supply `sticky=` at run time. Container jobs are still flagged.
 
 ## Suggested action
 

@@ -94,6 +94,11 @@ const packageManagerBuiltins: Readonly<Record<string, ReadonlySet<string>>> = {
 
 const DEFAULT_MAX_DEPTH = 4;
 
+/** Subcommands that name package-manager operations, not package scripts. */
+export function isPackageManagerBuiltin(manager: string, name: string): boolean {
+  return packageManagerBuiltins[manager]?.has(name) ?? false;
+}
+
 /** package.json `scripts` as a name -> command map. */
 export function packageScriptMap(packageJson: unknown): ReadonlyMap<string, string> {
   const scripts =

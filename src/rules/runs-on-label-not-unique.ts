@@ -4,6 +4,10 @@ import type { WorkflowDocument, WorkflowJob } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { getRunsOnLabelSpec } from "./shared/runs-on-facts.ts";
 import { shouldFlagRunsOnMatrixLabel } from "./shared/runs-on-decisions.ts";
+import {
+  expandMatrixCombinations,
+  matrixExpansionIsUnresolved,
+} from "./shared/matrix-expansion.ts";
 import { jobHasMatrix } from "./shared/workflow-jobs.ts";
 
 const meta = {
@@ -16,27 +20,24 @@ const meta = {
 /** A matrix with a single combination cannot overlap with itself. */
 function matrixCanRunEntriesConcurrently(job: WorkflowJob): boolean {
   const strategy = job.raw.strategy;
-  const matrix =
-    strategy && typeof strategy === "object" && !Array.isArray(strategy)
-      ? (strategy as Record<string, unknown>).matrix
-      : undefined;
+  if (!strategy || typeof strategy !== "object" || Array.isArray(strategy)) {
+    return true;
+  }
+  const record = strategy as Record<string, unknown>;
+  const maxParallel = record["max-parallel"];
+  if (maxParallel === 1 || maxParallel === "1") {
+    return false;
+  }
+  const matrix = record.matrix;
   if (!matrix || typeof matrix !== "object" || Array.isArray(matrix)) {
     // Dynamic or unknown matrices cannot be proven to have one combination.
     return true;
   }
-  const record = matrix as Record<string, unknown>;
-  for (const [key, value] of Object.entries(record)) {
-    if (key === "exclude") {
-      continue;
-    }
-    if (!Array.isArray(value) || value.length > 1) {
-      return true;
-    }
-    if (key === "include" && value.length > 0) {
-      return true;
-    }
+  if (matrixExpansionIsUnresolved(matrix)) {
+    return true;
   }
-  return false;
+  const combinations = expandMatrixCombinations(matrix);
+  return combinations === undefined ? true : combinations.length > 1;
 }
 
 export const runsOnLabelNotUniqueRule = {

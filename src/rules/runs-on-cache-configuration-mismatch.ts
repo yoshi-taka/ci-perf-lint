@@ -43,7 +43,8 @@ export const runsOnCacheConfigurationMismatchRule = {
       const stickySteps = actionSteps.filter((step) => hasInput(step.with?.sticky_cache));
       const issues = runsOnStickyCacheIssues({
         stickyCache: stickySteps.length > 0,
-        stickyDisk: spec.sticky,
+        // A runtime-dynamic label can supply sticky= at run time; do not claim it is missing.
+        stickyDisk: spec.sticky || spec.runtimeDynamic,
         customRunner: Boolean(spec.runner && !builtInRunner.test(spec.runner)),
         container: Boolean(job.raw.container),
       });

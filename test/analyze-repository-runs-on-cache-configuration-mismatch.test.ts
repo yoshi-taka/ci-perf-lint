@@ -76,6 +76,33 @@ describe(ruleId, () => {
     expect(matches[0]?.message).toContain("container");
   });
 
+  test.each([
+    "runs-on=${{ github.run_id }}/runner=${{ inputs.runner }}",
+    "runs-on=${{ github.run_id }}/${{ inputs.label }}",
+  ])("does not claim sticky= is missing for a runtime-dynamic label: %s", async (runsOn) => {
+    expect(
+      await findings(
+        oneJobWorkflow({
+          "runs-on": runsOn,
+          steps: [{ uses: "runs-on/action@v2", with: { sticky_cache: "go" } }],
+        }),
+      ),
+    ).toHaveLength(0);
+  });
+
+  test("still flags a container job with a runtime-dynamic label", async () => {
+    const matches = await findings(
+      oneJobWorkflow({
+        "runs-on": "runs-on=${{ github.run_id }}/runner=${{ inputs.runner }}",
+        container: "node:24",
+        steps: [{ uses: "runs-on/action@v2", with: { sticky_cache: "go" } }],
+      }),
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.message).toContain("container");
+    expect(matches[0]?.message).not.toContain("sticky=");
+  });
+
   test("does not flag a custom runner that can define the sticky disk", async () => {
     expect(
       await findings(

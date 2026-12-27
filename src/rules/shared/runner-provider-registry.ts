@@ -360,9 +360,12 @@ export function expressionValueLiterals(label: string): string[] {
     .map((literal) => literal.value.toLowerCase());
 }
 
-function matchesEntry(label: string, entry: RunnerProviderEntry): boolean {
+function labelCandidates(label: string): readonly string[] {
   const lowered = label.toLowerCase();
-  const candidates = [lowered, ...expressionValueLiterals(lowered)];
+  return [lowered, ...expressionValueLiterals(lowered)];
+}
+
+function matchesCandidates(candidates: readonly string[], entry: RunnerProviderEntry): boolean {
   return entry.matchers.some((matcher) =>
     candidates.some((candidate) => matcherMatches(candidate, matcher)),
   );
@@ -370,7 +373,8 @@ function matchesEntry(label: string, entry: RunnerProviderEntry): boolean {
 
 /** Identify a provider from one label. Expressions keep a known fixed prefix usable. */
 function matchRunnerProviderLabel(label: string): RunnerProviderEntry | undefined {
-  return runnerProviderEntries.find((entry) => matchesEntry(label, entry));
+  const candidates = labelCandidates(label);
+  return runnerProviderEntries.find((entry) => matchesCandidates(candidates, entry));
 }
 
 /** Identify the first provider named by a label set. */
@@ -387,7 +391,7 @@ export function matchRunnerProvider(labels: readonly string[]): RunnerProviderEn
 /** Used by existing provider-specific helpers to avoid duplicate patterns. */
 export function matchesRunnerProvider(label: string, id: string): boolean {
   const entry = entriesById.get(id);
-  return Boolean(entry && matchesEntry(label, entry));
+  return Boolean(entry && matchesCandidates(labelCandidates(label), entry));
 }
 
 /** Vendor evidence from the workflow location, before any runner label is read. */

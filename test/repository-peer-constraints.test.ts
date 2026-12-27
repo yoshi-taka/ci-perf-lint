@@ -43,6 +43,7 @@ function filesFor(
     spec?: string;
     peerOnly?: boolean;
     peerBelowOnly?: boolean;
+    specifierOnly?: boolean;
   } = {},
 ): Record<string, string> {
   const {
@@ -51,6 +52,7 @@ function filesFor(
     spec = "20.0.0",
     peerOnly = false,
     peerBelowOnly = false,
+    specifierOnly = false,
   } = options;
   const child = {
     devDependencies: { typescript: "5.8.3", ...(!peerOnly ? { [compiler]: spec } : {}) },
@@ -88,10 +90,19 @@ importers:
 \t\t'packages/app': {
 \t\t\tdevDependencies: {
 \t\t\t\ttypescript: 5.8.3,
-\t\t\t\t'${compiler}': {
+\t\t\t\t'${compiler}': ${
+      specifierOnly
+        ? `{
+\t\t\t\t\tspecifier: '${spec}',
+\t\t\t\t\twith: {
+\t\t\t\t\t\tpeer: '1.0.0',
+\t\t\t\t\t},
+\t\t\t\t}`
+        : `{
 \t\t\t\t\tspecifier: '${spec}',
 \t\t\t\t\tversion: '${version}',
-\t\t\t\t},
+\t\t\t\t}`
+    },
 \t\t\t},
 \t\t},
 \t},
@@ -186,6 +197,13 @@ test("npm selects the child's nearest install rather than root peer metadata", a
   files["package-lock.json"] = JSON.stringify(lock);
   const findings = await analyze(files);
   expect(findings[0]?.suggestion).not.toContain("Do not upgrade TypeScript alone");
+});
+
+test("pnpm v13 exact specifier with peer bindings and no version constrains upgrades", async () => {
+  const findings = await analyze(filesFor("pnpm13", { specifierOnly: true }));
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.suggestion).toContain("Do not upgrade TypeScript alone");
+  expect(findings[0]?.suggestion).toContain(">=5.8 <5.9");
 });
 
 test("pnpm v13 resolved-only peers do not constrain an upgrade", async () => {

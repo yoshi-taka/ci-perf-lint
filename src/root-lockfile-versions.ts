@@ -133,7 +133,16 @@ function pnpmProjectLockfileText(text: string): string {
       }
       continue;
     }
-    if (char === "'" || char === '"') {
+    if (char === "#" && (index === 0 || /\s/.test(source[index - 1]!))) {
+      result += char;
+      while (
+        index + 1 < source.length &&
+        source[index + 1] !== "\n" &&
+        source[index + 1] !== "\r"
+      ) {
+        result += source[++index];
+      }
+    } else if (char === "'" || char === '"') {
       quote = char;
       result += char;
     } else {
@@ -240,9 +249,38 @@ function pnpmVersion(value: unknown): string | undefined {
   return depth === 0 ? match[1] : undefined;
 }
 
-/** A pnpm dependency entry carries a version directly or as its exact specifier. */
+function pnpmSpecifierVersion(specifier: unknown): string | undefined {
+  if (typeof specifier !== "string") {
+    return undefined;
+  }
+  const direct = pnpmVersion(specifier);
+  if (direct) {
+    return direct;
+  }
+  if (specifier.startsWith("npm:")) {
+    const target = specifier.slice("npm:".length);
+    const separator = target.lastIndexOf("@");
+    if (separator > 0) {
+      return pnpmVersion(target.slice(separator + 1));
+    }
+  }
+  return undefined;
+}
+
+/**
+ * A pnpm dependency entry carries a version directly, or omits it when the
+ * exact specifier already determines the version (including entries with a
+ * `with` peer-binding map).
+ */
 export function pnpmDependencyVersion(entry: unknown): string | undefined {
-  return pnpmVersion(typeof entry === "string" ? entry : own(entry, "version"));
+  if (typeof entry === "string") {
+    return pnpmSpecifierVersion(entry);
+  }
+  const version = own(entry, "version");
+  if (version !== undefined) {
+    return pnpmVersion(version);
+  }
+  return pnpmSpecifierVersion(own(entry, "specifier"));
 }
 
 /** Parse once, then read only the selected manifest/importer; never execute packages. */

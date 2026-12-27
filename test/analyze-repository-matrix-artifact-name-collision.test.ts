@@ -88,6 +88,16 @@ describe(ruleId, () => {
     expect(matches).toHaveLength(1);
   });
 
+  test("accepts an axis gate when include only augments existing legs", async () => {
+    expect(
+      await findings(
+        matrixJob({ os: ["ubuntu-latest", "windows-latest"], include: [{ node: 20 }] }, [
+          upload({ name: "coverage", path: "coverage/" }, { if: "matrix.os == 'ubuntu-latest'" }),
+        ]),
+      ),
+    ).toHaveLength(0);
+  });
+
   test("accepts a gate that pins every axis", async () => {
     expect(
       await findings(

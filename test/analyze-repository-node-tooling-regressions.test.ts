@@ -163,6 +163,96 @@ describe("prefer-jest-30-for-jest-29 test script evidence", () => {
       expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
     }
   });
+
+  test.each([
+    "pnpm -r test",
+    "npm --workspaces test",
+    "yarn workspaces foreach -A run test",
+    "yarn workspaces foreach -A npm test",
+    "pnpm --filter app... test",
+    "pnpm --filter ./packages/* test",
+    "pnpm --filter @scope/* test",
+  ])("%s selects the workspace test script", async (run) => {
+    const repo = splitTestRepo();
+    const app = repo["packages/app/package.json"];
+    app.name = "@scope/app";
+    const report = await analyze({
+      ...repo,
+      ".github/workflows/ci.yml": workflow([{ run }]),
+    });
+    expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
+  });
+
+  test("pnpm -w test parses test as the script, not the -w value", async () => {
+    const report = await analyze({
+      ...splitTestRepo(),
+      ".github/workflows/ci.yml": workflow([{ run: "pnpm -w test" }]),
+    });
+    expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(0);
+  });
+
+  test("pnpm -w test still finds a root Jest test script", async () => {
+    const report = await analyze({
+      "package.json": jestRepo("jest --coverage"),
+      ".github/workflows/ci.yml": workflow([{ run: "pnpm -w test" }]),
+    });
+    expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
+  });
+
+  test("repeated workspace selectors are all considered", async () => {
+    const report = await analyze({
+      "package.json": {
+        private: true,
+        workspaces: ["packages/*"],
+        scripts: { test: "node --test" },
+      },
+      "packages/other/package.json": {
+        name: "other",
+        scripts: { test: "node --test" },
+        devDependencies: { jest: "29.7.0", typescript: "5.4.5", jsdom: "26.0.0" },
+      },
+      "packages/app/package.json": {
+        name: "app",
+        scripts: { test: "jest" },
+        devDependencies: { jest: "29.7.0", typescript: "5.4.5", jsdom: "26.0.0" },
+      },
+      ".github/workflows/ci.yml": workflow([{ run: "npm test -w other -w app" }]),
+    });
+    expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
+  });
+
+  test("cd before the package-manager command selects the target manifest", async () => {
+    for (const run of ["cd packages/app && npm test", "(cd packages/app && npm test)"]) {
+      const report = await analyze({
+        ...splitTestRepo(),
+        ".github/workflows/ci.yml": workflow([{ run }]),
+      });
+      expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
+    }
+  });
+
+  test("does not resolve scripts after an absolute or dynamic cd", async () => {
+    for (const run of ["cd /tmp && npm test", "cd $APP_DIR && npm test"]) {
+      const report = await analyze({
+        "package.json": jestRepo("jest"),
+        ".github/workflows/ci.yml": workflow([{ run }]),
+      });
+      expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(0);
+    }
+  });
+
+  test("follows package script chains to test", async () => {
+    for (const ci of ["npm test", "npm run test", "npm run lint && npm test"]) {
+      const repo = jestRepo("jest");
+      const packageJson = repo as Record<string, unknown>;
+      packageJson.scripts = { test: "jest", lint: "eslint .", ci };
+      const report = await analyze({
+        "package.json": packageJson,
+        ".github/workflows/ci.yml": workflow([{ run: "npm run ci" }]),
+      });
+      expect(workflowFindings(report, "prefer-jest-30-for-jest-29")).toHaveLength(1);
+    }
+  });
 });
 
 describe("npm-script expansion builtins", () => {

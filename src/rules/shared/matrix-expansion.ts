@@ -60,3 +60,36 @@ export function expandMatrixCombinations(matrix: unknown): Record<string, unknow
   }
   return [...expanded, ...standalone];
 }
+
+/**
+ * Whether a matrix has axes or lists whose shape cannot be known statically,
+ * so any leg count derived from `expandMatrixCombinations` would be a guess.
+ * Object-valued axis entries still have a known count; expression strings do not.
+ */
+export function matrixExpansionIsUnresolved(matrix: unknown): boolean {
+  if (!matrix || typeof matrix !== "object" || Array.isArray(matrix)) {
+    return true;
+  }
+  const record = matrix as Record<string, unknown>;
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "include" || key === "exclude") {
+      if (value === undefined) {
+        continue;
+      }
+      if (!Array.isArray(value)) {
+        return true;
+      }
+      if (value.some((entry) => typeof entry === "string" && entry.includes("${{"))) {
+        return true;
+      }
+      continue;
+    }
+    if (!Array.isArray(value)) {
+      return true;
+    }
+    if (value.some((entry) => typeof entry === "string" && entry.includes("${{"))) {
+      return true;
+    }
+  }
+  return false;
+}

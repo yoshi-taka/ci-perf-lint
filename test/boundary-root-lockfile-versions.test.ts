@@ -143,6 +143,51 @@ describe("minimal root lockfile readers", () => {
     expect(read("pnpm-lock.yaml", text)).toBe("9.1.7");
   });
 
+  test("reads an exact pnpm v13 specifier with peer bindings and no version", () => {
+    const text = [
+      "lockfileVersion: '13.0'",
+      "projects:",
+      "  .:",
+      "    devDependencies:",
+      "      husky:",
+      "        specifier: 9.1.7",
+      "        with:",
+      "          peer: 1.0.0",
+    ].join("\n");
+    expect(read("pnpm-lock.yaml", text)).toBe("9.1.7");
+  });
+
+  test("does not read a range pnpm v13 specifier without a version as a version", () => {
+    const text = [
+      "lockfileVersion: '13.0'",
+      "projects:",
+      "  .:",
+      "    devDependencies:",
+      "      husky:",
+      "        specifier: ^9.0.0",
+      "        with:",
+      "          peer: 1.0.0",
+    ].join("\n");
+    expect(read("pnpm-lock.yaml", text)).toBeUndefined();
+  });
+
+  test("ignores quotes inside pnpm v13 comments when normalizing tabs", () => {
+    const text = [
+      "# don't treat this apostrophe as a quoted scalar",
+      "{",
+      "\tlockfileVersion: '13.0',",
+      "\tprojects: {",
+      "\t\t'.': {",
+      "\t\t\tdevDependencies: {",
+      "\t\t\t\thusky: 9.1.7,",
+      "\t\t\t},",
+      "\t\t},",
+      "\t},",
+      "}",
+    ].join("\n");
+    expect(read("pnpm-lock.yaml", text)).toBe("9.1.7");
+  });
+
   test("reads tab-indented JSON-like pnpm v13 YAML with trailing commas", () => {
     const text = [
       "{",

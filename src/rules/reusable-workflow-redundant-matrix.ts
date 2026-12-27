@@ -4,6 +4,10 @@ import type { WorkflowDocument } from "../workflow.ts";
 import { getNode } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { shouldFlagReusableMatrix } from "./shared/reusable-workflow-matrix-decision.ts";
+import {
+  expandMatrixCombinations,
+  matrixExpansionIsUnresolved,
+} from "./shared/matrix-expansion.ts";
 
 const meta = {
   id: "reusable-workflow-redundant-matrix",
@@ -16,77 +20,8 @@ function normalizePath(value: string): string {
   return value.trim().replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isMatrixRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isLiteralScalar(value: unknown): value is string | number | boolean {
-  return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
-}
-
-const MAX_EXPANDED_LEGS = 4096;
-
-/**
- * Number of legs for a fully literal matrix, or undefined when it cannot be
- * expanded statically. Exclusions are removed first, then each include entry
- * either augments an existing leg or becomes a new one.
- */
-function literalMatrixLegCount(matrix: unknown): number | undefined {
-  if (!isRecord(matrix)) {
-    return undefined;
-  }
-  const axes: { name: string; values: unknown[] }[] = [];
-  for (const [name, values] of Object.entries(matrix)) {
-    if (name === "include" || name === "exclude") {
-      continue;
-    }
-    if (!Array.isArray(values) || !values.every(isLiteralScalar)) {
-      return undefined;
-    }
-    axes.push({ name, values });
-  }
-  const include = matrix.include;
-  const exclude = matrix.exclude;
-  if (
-    (include !== undefined &&
-      (!Array.isArray(include) ||
-        !include.every(
-          (entry) => isRecord(entry) && Object.values(entry).every(isLiteralScalar),
-        ))) ||
-    (exclude !== undefined &&
-      (!Array.isArray(exclude) ||
-        !exclude.every((entry) => isRecord(entry) && Object.values(entry).every(isLiteralScalar))))
-  ) {
-    return undefined;
-  }
-
-  let combinations: Record<string, unknown>[] = axes.length > 0 ? [{}] : [];
-  for (const axis of axes) {
-    if (combinations.length * axis.values.length > MAX_EXPANDED_LEGS) {
-      return undefined;
-    }
-    combinations = combinations.flatMap((combination) =>
-      axis.values.map((value) => ({ ...combination, [axis.name]: value })),
-    );
-  }
-  for (const entry of (exclude ?? []) as Record<string, unknown>[]) {
-    combinations = combinations.filter(
-      (combination) => !Object.entries(entry).every(([key, value]) => combination[key] === value),
-    );
-  }
-
-  const merged: Record<string, unknown>[] = [];
-  const merges = (entry: Record<string, unknown>, target: Record<string, unknown>) =>
-    Object.entries(entry).every(([key, value]) => !(key in target) || target[key] === value);
-  for (const entry of (include ?? []) as Record<string, unknown>[]) {
-    if (
-      !combinations.some((combination) => merges(entry, combination)) &&
-      !merged.some((combination) => merges(entry, combination))
-    ) {
-      merged.push({ ...entry });
-    }
-  }
-  return combinations.length + merged.length;
 }
 
 // Axes that mean "run it again on purpose", such as flake sampling.
@@ -143,18 +78,23 @@ export const reusableWorkflowRedundantMatrixRule = {
         strategy && typeof strategy === "object" && !Array.isArray(strategy)
           ? (strategy as Record<string, unknown>).matrix
           : undefined;
-      const literalLegs = literalMatrixLegCount(matrixRecord);
-      // A dynamic expression is still assumed multi-leg. A literal matrix uses
-      // its actual leg count, and one that cannot be expanded is not asserted
-      // to be multi-leg.
-      const multiLeg =
-        typeof matrixRecord === "string"
-          ? true
-          : literalLegs !== undefined
-            ? literalLegs > 1
-            : matrixRecord === undefined
-              ? edge.matrix.axes.length === 0 || edge.matrix.axes.some((axis) => axis.count > 1)
-              : false;
+      const dynamicMatrix =
+        typeof matrixRecord === "string" ||
+        (isMatrixRecord(matrixRecord) && matrixExpansionIsUnresolved(matrixRecord));
+      const combinations =
+        isMatrixRecord(matrixRecord) && !dynamicMatrix
+          ? expandMatrixCombinations(matrixRecord)
+          : undefined;
+      const literalLegs = combinations?.length;
+      // A dynamic matrix is still assumed multi-leg. A literal matrix uses its
+      // actual leg count, including include-only matrices and object-valued axes.
+      const multiLeg = dynamicMatrix
+        ? true
+        : literalLegs !== undefined
+          ? literalLegs > 1
+          : matrixRecord === undefined
+            ? edge.matrix.axes.length === 0 || edge.matrix.axes.some((axis) => axis.count > 1)
+            : false;
       const axisNames =
         matrixRecord && typeof matrixRecord === "object" && !Array.isArray(matrixRecord)
           ? Object.keys(matrixRecord as Record<string, unknown>).filter(

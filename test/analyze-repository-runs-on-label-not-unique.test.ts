@@ -71,12 +71,62 @@ describe(ruleId, () => {
     }
   });
 
+  test("accepts bracket matrix syntax in the label", async () => {
+    expect(
+      await findings(
+        oneJobWorkflow({
+          "runs-on": "runs-on=${{ github.run_id }}-${{ matrix['shard'] }}/runner=2cpu-linux-x64",
+          strategy: { matrix: { shard: ["api", "web"] } },
+          steps: [{ uses: "actions/checkout@v4" }],
+        }),
+      ),
+    ).toHaveLength(0);
+  });
+
   test("does not flag a matrix with a single combination", async () => {
     expect(
       await findings(
         oneJobWorkflow({
           "runs-on": "runs-on=${{ github.run_id }}/runner=2cpu-linux-x64",
           strategy: { matrix: { shard: ["api"] } },
+          steps: [{ uses: "actions/checkout@v4" }],
+        }),
+      ),
+    ).toHaveLength(0);
+  });
+
+  test("does not flag a single-leg include-only matrix", async () => {
+    expect(
+      await findings(
+        oneJobWorkflow({
+          "runs-on": "runs-on=${{ github.run_id }}/runner=2cpu-linux-x64",
+          strategy: { matrix: { include: [{ shard: "api" }] } },
+          steps: [{ uses: "actions/checkout@v4" }],
+        }),
+      ),
+    ).toHaveLength(0);
+  });
+
+  test("flags a multi-leg include-only matrix", async () => {
+    expect(
+      await findings(
+        oneJobWorkflow({
+          "runs-on": "runs-on=${{ github.run_id }}/runner=2cpu-linux-x64",
+          strategy: {
+            matrix: { include: [{ shard: "api" }, { os: "ubuntu-latest" }] },
+          },
+          steps: [{ uses: "actions/checkout@v4" }],
+        }),
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("does not flag max-parallel: 1", async () => {
+    expect(
+      await findings(
+        oneJobWorkflow({
+          "runs-on": "runs-on=${{ github.run_id }}/runner=2cpu-linux-x64",
+          strategy: { "max-parallel": 1, matrix: { shard: ["api", "web"] } },
           steps: [{ uses: "actions/checkout@v4" }],
         }),
       ),

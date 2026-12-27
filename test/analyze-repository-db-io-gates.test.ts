@@ -273,6 +273,64 @@ describe(ruleId, () => {
     expect(matches).toHaveLength(1);
   });
 
+  test("a cd inside a subshell does not leak to later commands", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          steps: [{ run: "(cd sub && docker compose up -d)\ndocker compose up -d" }],
+        },
+      }),
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n",
+      "sub/compose.yml": "services:\n  web:\n    image: nginx:alpine\n",
+    });
+    expect(matches).toHaveLength(1);
+  });
+
+  test("a cd inside an if block does not leak to later commands", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          steps: [{ run: "if [ -d sub ]; then cd sub; fi\ndocker compose up -d" }],
+        },
+      }),
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n",
+      "sub/compose.yml": "services:\n  web:\n    image: nginx:alpine\n",
+    });
+    expect(matches).toHaveLength(1);
+  });
+
+  test("popd restores the directory saved by pushd", async () => {
+    const matches = await findings({
+      ".github/workflows/ci.yml": workflow({
+        test: {
+          "runs-on": "ubuntu-latest",
+          steps: [{ run: "pushd sub\npopd\ndocker compose up -d" }],
+        },
+      }),
+      "compose.yml": "services:\n  db:\n    image: postgres:17\n",
+      "sub/compose.yml": "services:\n  web:\n    image: nginx:alpine\n",
+    });
+    expect(matches).toHaveLength(1);
+  });
+
+  test.each(["cd /tmp", "cd $TARGET_DIR", "cd ~"])(
+    "%s does not become a literal repository subdirectory",
+    async (cd) => {
+      const matches = await findings({
+        ".github/workflows/ci.yml": workflow({
+          test: {
+            "runs-on": "ubuntu-latest",
+            steps: [{ run: `${cd}\ndocker compose up -d` }],
+          },
+        }),
+        "compose.yml": "services:\n  db:\n    image: postgres:17\n",
+      });
+      expect(matches).toHaveLength(1);
+    },
+  );
+
   test("an explicit service target starts a profile service", async () => {
     const matches = await findings({
       ".github/workflows/ci.yml": workflow({
