@@ -1,0 +1,268 @@
+namespace actions_performance_lint
+
+// Extract Vue/Svelte/Astro script regions with original line layout. Template
+// expression auditing is intentionally out of scope here.
+
+fn sal_blank_preserve(source: str, start: u64, end: u64) -> str {
+    let out = ""
+    let i = start
+    let stop = if end > source.len() { source.len() } else { end }
+    while i < stop {
+        let b = source.byte(i)
+        if b == 10 || b == 13 {
+            out.push(source[i..i + 1].clone())
+            i += 1
+            continue
+        }
+        if b == 226 && i + 2 < stop && source.byte(i + 1) == 128
+            && (source.byte(i + 2) == 168 || source.byte(i + 2) == 169)
+        {
+            out.push(source[i..i + 3].clone())
+            i += 3
+            continue
+        }
+        out.push(" ")
+        i += 1
+    }
+    out
+}
+
+fn sal_byte_lower2(b: u8) -> u8 {
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+fn sal_find_ci_from(source: str, from: u64, needle: str) -> Option<u64> {
+    if from >= source.len() {
+        return .None
+    }
+    let i = from
+    while i + needle.len() <= source.len() {
+        let matched = true
+        let k = 0
+        while k < needle.len() {
+            if sal_byte_lower2(source.byte(i + k)) != sal_byte_lower2(needle.byte(k)) {
+                matched = false
+                break
+            }
+            k += 1
+        }
+        if matched {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn sal_attr_value(header: str, name: str) -> Option<str> {
+    let lower = ascii_lower(header.clone())
+    let i = 0
+    while i < lower.len() {
+        let pos = sal_find_ci_from(lower.clone(), i, name.clone()) ?? lower.len()
+        if pos >= lower.len() {
+            return .None
+        }
+        let before_ok = pos == 0 || lower.byte(pos - 1) == 32 || lower.byte(pos - 1) == 9
+            || lower.byte(pos - 1) == 10 || lower.byte(pos - 1) == 13
+        let after = pos + name.len()
+        if !before_ok || after >= lower.len()
+            || !(lower.byte(after) == 61 || lower.byte(after) == 32 || lower.byte(after) == 9)
+        {
+            i = after
+            continue
+        }
+        let mut_k = after
+        while mut_k < lower.len() && (lower.byte(mut_k) == 32 || lower.byte(mut_k) == 9) {
+            mut_k += 1
+        }
+        if mut_k >= lower.len() || lower.byte(mut_k) != 61 {
+            return .None
+        }
+        mut_k += 1
+        while mut_k < lower.len() && (lower.byte(mut_k) == 32 || lower.byte(mut_k) == 9) {
+            mut_k += 1
+        }
+        if mut_k >= lower.len() {
+            return .None
+        }
+        let b = lower.byte(mut_k)
+        if b == 34 || b == 39 {
+            let mut_c = mut_k + 1
+            while mut_c < lower.len() && lower.byte(mut_c) != b {
+                mut_c += 1
+            }
+            if mut_c < lower.len() {
+                return .Some(header[mut_k + 1..mut_c].clone())
+            }
+            return .None
+        }
+        let mut_end = mut_k
+        while mut_end < lower.len() {
+            let eb = lower.byte(mut_end)
+            if eb == 32 || eb == 9 || eb == 10 || eb == 13 || eb == 47 || eb == 62 {
+                break
+            }
+            mut_end += 1
+        }
+        return .Some(header[mut_k..mut_end].clone())
+    }
+    .None
+}
+
+fn sal_attr_present(header: str, name: str) -> bool {
+    let lower = ascii_lower(header.clone())
+    let i = 0
+    while i < lower.len() {
+        let pos = sal_find_ci_from(lower.clone(), i, name.clone()) ?? lower.len()
+        if pos >= lower.len() {
+            return false
+        }
+        let before_ok = pos == 0 || lower.byte(pos - 1) == 32 || lower.byte(pos - 1) == 9
+            || lower.byte(pos - 1) == 10 || lower.byte(pos - 1) == 13
+        let after = pos + name.len()
+        let after_ok = after >= lower.len() || lower.byte(after) == 32 || lower.byte(after) == 9
+            || lower.byte(after) == 62 || lower.byte(after) == 47 || lower.byte(after) == 61
+        if before_ok && after_ok {
+            return true
+        }
+        i = after
+    }
+    false
+}
+
+fn sal_script_lang_ok(header: str) -> bool {
+    match sal_attr_value(header.clone(), "lang".clone()) {
+        .Some(raw) => {
+            let lang = ascii_lower(raw.trim().clone())
+            lang == "js" || lang == "jsx" || lang == "ts" || lang == "tsx"
+                || lang == "javascript" || lang == "typescript"
+        }
+        .None => true
+    }
+}
+
+fn sal_script_type_ok(header: str) -> bool {
+    match sal_attr_value(header.clone(), "type".clone()) {
+        .Some(raw) => {
+            let ty = ascii_lower(raw.trim().clone())
+            ty == "module" || ty == "text/javascript" || ty == "application/javascript"
+        }
+        .None => true
+    }
+}
+
+pub fn sal_component_script_mask(filename: str, source: str) -> str {
+    let ranges_start: Vec<u64> = Vec.new()
+    let ranges_end: Vec<u64> = Vec.new()
+    let lower_name = ascii_lower(filename.clone())
+    let mut_scan_from: u64 = 0
+    if lower_name.ends_with(".astro") && source.starts_with("---") {
+        let after_open: u64 = 3
+        let close = sal_find_ci_from(source.clone(), after_open, "\n---".clone())
+        match close {
+            .Some(c) => {
+                let content_start = if after_open < source.len() && source.byte(after_open) == 10 {
+                    after_open + 1
+                } else if after_open + 1 < source.len() && source.byte(after_open) == 13
+                    && source.byte(after_open + 1) == 10
+                {
+                    after_open + 2
+                } else {
+                    after_open
+                }
+                if content_start <= c {
+                    ranges_start.push(content_start)
+                    ranges_end.push(c)
+                }
+                mut_scan_from = c + 1
+                if mut_scan_from < source.len() && source.byte(mut_scan_from) == 10 {
+                    mut_scan_from += 1
+                }
+            }
+            .None => {}
+        }
+    }
+    let i = mut_scan_from
+    while i < source.len() {
+        let tag_pos = sal_find_ci_from(source.clone(), i, "<script".clone()) ?? source.len()
+        if tag_pos >= source.len() {
+            break
+        }
+        let comment_pos = sal_find_ci_from(source.clone(), i, "<!--".clone()) ?? source.len()
+        if comment_pos < tag_pos {
+            let end = sal_find_ci_from(source.clone(), comment_pos + 4, "-->".clone()) ?? source.len()
+            i = if end < source.len() { end + 3 } else { source.len() }
+            continue
+        }
+        let after_tag = tag_pos + 7
+        if after_tag >= source.len() {
+            break
+        }
+        let b = source.byte(after_tag)
+        if !(b == 32 || b == 9 || b == 10 || b == 13 || b == 62 || b == 47) {
+            i = after_tag
+            continue
+        }
+        let header_end = source.len()
+        let mut_j = after_tag
+        let quote: u8 = 0
+        while mut_j < source.len() {
+            let hb = source.byte(mut_j)
+            if quote != 0 {
+                if hb == quote {
+                    quote = 0
+                }
+            } else if hb == 34 || hb == 39 {
+                quote = hb
+            } else if hb == 62 {
+                header_end = mut_j
+                break
+            }
+            mut_j += 1
+        }
+        if header_end >= source.len() {
+            break
+        }
+        let header = source[after_tag..header_end].clone()
+        let content_start = header_end + 1
+        let close_start = sal_find_ci_from(source.clone(), content_start, "</script".clone()) ?? source.len()
+        if close_start >= source.len() {
+            break
+        }
+        let close_end = sal_find_ci_from(source.clone(), close_start + 8, ">".clone()) ?? (source.len() - 1)
+        let has_src = sal_attr_present(header.clone(), "src".clone())
+        if !has_src && sal_script_lang_ok(header.clone()) && sal_script_type_ok(header.clone()) {
+            if content_start <= close_start {
+                ranges_start.push(content_start)
+                ranges_end.push(close_start)
+            }
+        }
+        i = if close_end < source.len() { close_end + 1 } else { source.len() }
+    }
+    if ranges_start.len() == 0 {
+        return sal_blank_preserve(source.clone(), 0, source.len())
+    }
+    let out = ""
+    let cursor: u64 = 0
+    let r = 0
+    while r < ranges_start.len() {
+        let rs = ranges_start[r]
+        let re = ranges_end[r]
+        if rs > cursor {
+            out.push(sal_blank_preserve(source.clone(), cursor, rs))
+        }
+        if re > rs {
+            out.push(source[rs..re].clone())
+        }
+        cursor = re
+        r += 1
+    }
+    if cursor < source.len() {
+        out.push(sal_blank_preserve(source.clone(), cursor, source.len()))
+    }
+    out
+}

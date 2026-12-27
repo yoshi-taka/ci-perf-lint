@@ -17,7 +17,7 @@ test "source audit parser extracts static imports and wildcard exports" {
     assert audit.imports[1].line == 2
     assert audit.imports[2].source == "./c"
     assert audit.imports[2].is_namespace
-    assert !audit.imports[2].restricted
+    assert audit.imports[2].restricted
     assert audit.wildcard_exports.len() == 1
     assert audit.wildcard_exports[0].source == "./c"
     assert audit.wildcard_exports[0].line == 3
@@ -179,13 +179,13 @@ test "source audit imports cover defaults, re-exports, and type-only imports" {
     assert audit.imports[1].names.contains("x".clone())
     assert audit.imports[2].source == "effect"
     assert !audit.imports[2].restricted
-    assert audit.imports[2].names.contains("Foo".clone())
+    assert audit.imports[2].names.len() == 0
     assert audit.imports[3].source == "./re"
     assert audit.imports[3].restricted
     assert audit.imports[3].names.contains("y".clone())
     assert audit.imports[4].source == "./star"
     assert audit.imports[4].is_namespace
-    assert !audit.imports[4].restricted
+    assert audit.imports[4].restricted
     assert audit.wildcard_exports.len() == 1
 }
 

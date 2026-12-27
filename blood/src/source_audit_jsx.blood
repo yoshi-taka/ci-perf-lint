@@ -1,0 +1,277 @@
+namespace actions_performance_lint
+
+// JSX component-prop usage facts for SVG component import filtering.
+
+fn sajx_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 36 || b >= 128
+}
+
+fn sajx_ident_char(b: u8) -> bool {
+    sajx_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+fn sajx_push_unique(mut out: Vec<str>, name: str) {
+    if name.len() > 0 && !out.contains(name.clone()) {
+        out.push(name.clone())
+    }
+}
+
+fn sajx_collect_expr_idents(
+    source: str,
+    start_offset: u64,
+    end_offset: u64,
+    mut out: Vec<str>,
+) {
+    if start_offset >= end_offset || end_offset > source.len() {
+        return
+    }
+    let sub = source[start_offset..end_offset].clone()
+    let lex = sal_lex(sub, false)
+    for t in lex.tokens {
+        if t.kind == .Ident {
+            let name = sub[t.start..t.end].clone()
+            if name != "true" && name != "false" && name != "null" && name != "undefined" && name != "typeof" && name != "new" && name != "await" {
+                sajx_push_unique(mut out, name)
+            }
+        }
+    }
+}
+
+fn sajx_collect_span(
+    source: str,
+    start: u64,
+    end: u64,
+    tokens: Vec<SalToken>,
+    mut used: Vec<str>,
+    mut prop_refs: Vec<str>,
+) {
+    let i = start
+    while i < end {
+        let b = source.byte(i)
+        if b == 34 || b == 39 {
+            let quote = b
+            i += 1
+            while i < end && source.byte(i) != quote {
+                i += 1
+            }
+            if i < end {
+                i += 1
+            }
+            continue
+        }
+        if b == 123 {
+            let skip = sal_skip_braced(source.clone(), i + 1, 0)
+            i = skip.0
+            continue
+        }
+        if b == 60 {
+            let mut_j = i + 1
+            if mut_j < end && source.byte(mut_j) == 47 {
+                // closing tag
+                while mut_j < end && source.byte(mut_j) != 62 {
+                    mut_j += 1
+                }
+                i = if mut_j < end { mut_j + 1 } else { end }
+                continue
+            }
+            if mut_j < end && source.byte(mut_j) == 62 {
+                i = mut_j + 1
+                continue
+            }
+            if mut_j >= end || !sajx_ident_start(source.byte(mut_j)) {
+                i += 1
+                continue
+            }
+            let name_start = mut_j
+            mut_j += 1
+            while mut_j < end && (sajx_ident_char(source.byte(mut_j)) || source.byte(mut_j) == 46 || source.byte(mut_j) == 58 || source.byte(mut_j) == 45) {
+                mut_j += 1
+            }
+            let tag_name = source[name_start..mut_j].clone()
+            let component = tag_name.len() > 0 && ((tag_name.byte(0) >= 65 && tag_name.byte(0) <= 90) || tag_name.contains("."))
+            // Collect attribute expression identifiers for component elements first.
+            let before_props = prop_refs.len()
+            let _ = before_props
+            let mut_attr_scan = mut_j
+            let mut_attr_props: Vec<str> = Vec.new()
+            // Find tag end, collecting brace expressions.
+            let mut_k = mut_j
+            let has_attrs = false
+            while mut_k < end {
+                let ab = source.byte(mut_k)
+                if ab == 32 || ab == 9 || ab == 10 || ab == 13 || ab == 11 || ab == 12 {
+                    mut_k += 1
+                    continue
+                }
+                if ab == 62 {
+                    break
+                }
+                if ab == 47 && mut_k + 1 < end && source.byte(mut_k + 1) == 62 {
+                    break
+                }
+                let _ = has_attrs
+                if ab == 123 {
+                    let expr_start = mut_k
+                    let skip = sal_skip_braced(source.clone(), mut_k + 1, 0)
+                    if component {
+                        sajx_collect_expr_idents(
+                            source.clone(),
+                            expr_start,
+                            skip.0,
+                            mut mut_attr_props,
+                        )
+                    }
+                    mut_k = skip.0
+                    continue
+                }
+                if ab == 34 || ab == 39 {
+                    let quote = ab
+                    mut_k += 1
+                    while mut_k < end && source.byte(mut_k) != quote {
+                        mut_k += 1
+                    }
+                    if mut_k < end {
+                        mut_k += 1
+                    }
+                    continue
+                }
+                mut_k += 1
+            }
+            let after_open = if mut_k < end { mut_k + 1 } else { end }
+            let self_closing = mut_k > mut_j && source.byte(mut_k - 1) == 47
+            let attr_end = if self_closing { mut_k - 1 } else { mut_k }
+            let attr_text = if attr_end > mut_j { source[mut_j..attr_end].clone() } else { "".clone() }
+            let any_attr = attr_text.trim().len() > 0
+            if component {
+                if any_attr {
+                    sajx_push_unique(mut used, tag_name.clone())
+                    for p in mut_attr_props {
+                        sajx_push_unique(mut prop_refs, p.clone())
+                    }
+                }
+            } else if any_attr && !tag_name.contains(".") && !tag_name.contains(":") {
+                sajx_push_unique(mut used, tag_name.clone())
+            }
+            let _ = mut_attr_scan
+            i = after_open
+            continue
+        }
+        if b >= 128 {
+            i = utf8_char_end(source.clone(), i)
+        } else {
+            i += 1
+        }
+    }
+    let _ = used
+    let _ = prop_refs
+}
+
+pub fn sal_jsx_props_used(source: str, tokens: Vec<SalToken>) -> Vec<str> {
+    let used: Vec<str> = Vec.new()
+    let prop_refs: Vec<str> = Vec.new()
+    let i = 0
+    while i < tokens.len() {
+        if tokens[i].kind == .Jsx {
+            sajx_collect_span(
+                source.clone(),
+                tokens[i].start,
+                tokens[i].end,
+                tokens.clone(),
+                mut used,
+                mut prop_refs,
+            )
+        }
+        i += 1
+    }
+    for p in prop_refs {
+        sajx_push_unique(mut used, p.clone())
+    }
+    // Remove names shadowed by local declarations/parameters anywhere in the file.
+    let shadowed: Vec<str> = Vec.new()
+    sajx_collect_shadowed(source.clone(), tokens.clone(), mut shadowed)
+    let out: Vec<str> = Vec.new()
+    for name in used {
+        if !shadowed.contains(name.clone()) {
+            out.push(name.clone())
+        }
+    }
+    out
+}
+
+fn sajx_collect_shadowed(
+    source: str,
+    tokens: Vec<SalToken>,
+    mut out: Vec<str>,
+) {
+    let n = tokens.len()
+    let i = 0
+    while i < n {
+        let t = tokens[i]
+        if t.kind != .Ident {
+            i += 1
+            continue
+        }
+        let word = source[t.start..t.end].clone()
+        if word == "var" || word == "let" || word == "const" {
+            let mut_j = i + 1
+            while mut_j < n {
+                if ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 59)
+                    || ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 41)
+                    || ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 125)
+                {
+                    break
+                }
+                if ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 44) {
+                    mut_j += 1
+                    continue
+                }
+                let pat_end = ssa_find_decl_boundary(source.clone(), tokens.clone(), mut_j)
+                if pat_end <= mut_j {
+                    mut_j += 1
+                    continue
+                }
+                ssa_collect_pattern(source.clone(), tokens.clone(), mut_j, pat_end, mut out)
+                let mut_after = pat_end
+                if mut_after < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_after, 58) {
+                    mut_after = ssa_find_type_end(source.clone(), tokens.clone(), mut_after + 1)
+                }
+                if mut_after < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_after, 61) {
+                    let init_end = ssa_find_init_end(source.clone(), tokens.clone(), mut_after + 1)
+                    if init_end < n && ssa_tok_punct(source.clone(), tokens.clone(), init_end, 44) {
+                        mut_j = init_end + 1
+                        continue
+                    }
+                    mut_j = init_end
+                    if mut_j < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 59) {
+                        break
+                    }
+                    mut_j += 1
+                    continue
+                }
+                mut_j = mut_after + 1
+            }
+        } else if word == "function" || word == "class" || word == "catch" {
+            let mut_j = i + 1
+            if word == "function" && mut_j < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 42) {
+                mut_j += 1
+            }
+            if mut_j < n && tokens[mut_j].kind == .Ident {
+                sajx_push_unique(mut out, source[tokens[mut_j].start..tokens[mut_j].end].clone())
+                mut_j += 1
+            }
+            if (word == "function" || word == "catch") && mut_j < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 40) {
+                let close = ssa_find_close(source.clone(), tokens.clone(), mut_j, 40, 41) ?? (n - 1)
+                let mut_ps = mut_j + 1
+                while mut_ps < close {
+                    let pcomma = ssa_top_comma(source.clone(), tokens.clone(), mut_ps, close) ?? close
+                    if pcomma > mut_ps {
+                        let pe = ssa_find_top_assign(source.clone(), tokens.clone(), mut_ps, pcomma)
+                        ssa_collect_pattern(source.clone(), tokens.clone(), mut_ps, pe, mut out)
+                    }
+                    mut_ps = if pcomma < close { pcomma + 1 } else { close }
+                }
+            }
+        }
+        i += 1
+    }
+}

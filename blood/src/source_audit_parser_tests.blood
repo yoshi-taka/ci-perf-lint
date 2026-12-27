@@ -1,0 +1,148 @@
+namespace actions_performance_lint
+
+test "source audit lexer parses tight syntax and multiple declarations per line" {
+    let audit = source_audit_parse(
+        "a.ts",
+        "import{a as b}from\"pkg\";import \"side\";export{x as y}from\"./re\";export * from \"./star\";",
+    )
+    assert audit.imports.len() == 4
+    assert audit.imports[0].source == "pkg"
+    assert audit.imports[0].names.contains("a".clone())
+    assert audit.imports[0].restricted
+    assert audit.imports[1].source == "side"
+    assert !audit.imports[1].restricted
+    assert audit.imports[2].names.contains("x".clone())
+    assert audit.imports[2].restricted
+    assert audit.imports[3].is_namespace
+    assert audit.imports[3].restricted
+    assert audit.imports[0].column == 1
+    assert audit.imports[1].column == 25
+    assert audit.wildcard_exports.len() == 1
+}
+
+test "source audit ignores prose and strings that look like imports or directives" {
+    let audit = source_audit_parse(
+        "a.ts",
+        "// eslint-disable-next-line no-restricted-imports prose\nconst s = \"import { x } from \\\"antd\\\"\";\nconst t = 'eslint-disable no-restricted-imports';\nimport { y } from \"antd\";\n",
+    )
+    assert audit.imports.len() == 1
+    assert audit.imports[0].source == "antd"
+    assert audit.imports[0].restricted
+}
+
+test "source audit parses dynamic imports with trivia and rejects non-literal arguments" {
+    let audit = source_audit_parse(
+        "a.ts",
+        "const a = import /* reason */ (\n\"./child\"\n);\nimport(`./tpl`);\nimport(`./$${x}`);\nimport(x);\ntype T = import(\"./types\").T;\n",
+    )
+    assert audit.imports.len() == 2
+    assert audit.imports[0].source == "./child"
+    assert audit.imports[0].dynamic
+    assert audit.imports[0].extensions
+    assert audit.imports[1].source == "./tpl"
+    assert audit.imports[1].extensions
+}
+
+test "source audit supports type-only specifiers and string import/export names" {
+    let audit = source_audit_parse(
+        "a.ts",
+        "import type { T } from \"effect\";\nimport { type A, B as C } from \"pkg\";\nexport { \"x-y\" as renamed } from \"date-fns\";\nexport type { Q } from \"q\";\n",
+    )
+    assert audit.imports.len() == 4
+    assert !audit.imports[0].restricted
+    assert audit.imports[0].names.len() == 0
+    assert audit.imports[1].restricted
+    assert audit.imports[1].names.contains("B".clone())
+    assert !audit.imports[1].names.contains("A".clone())
+    assert audit.imports[2].restricted
+    assert audit.imports[2].names.contains("x-y".clone())
+    assert !audit.imports[3].restricted
+}
+
+test "source audit suppression directives are comment-scoped and support ranges" {
+    let audit = source_audit_parse(
+        "a.ts",
+        "/* eslint-disable no-restricted-imports */\nimport { A } from \"antd\";\n/* eslint-enable no-restricted-imports */\nimport { B } from \"antd\";\n// eslint-disable-next-line import/extensions -- reason\nimport { c } from \"./c\";\nimport { d } from \"./d\";\n",
+    )
+    assert audit.imports.len() == 4
+    assert !audit.imports[0].restricted
+    assert audit.imports[1].restricted
+    assert !audit.imports[2].extensions
+    assert audit.imports[3].extensions
+}
+
+test "source audit parses TSX around JSX text and attributes" {
+    let audit = source_audit_parse(
+        "src/App.tsx",
+        "import { Button } from \"antd\";\nexport function App(){ return <div title=\"don't\">can't import {x} from \"nope\"<Button label=\"ok\"/></div>; }\n",
+    )
+    assert audit.imports.len() == 1
+    assert audit.imports[0].source == "antd"
+}
+
+test "source audit external snapshots require exact top-level syntax and parse escapes" {
+    let text = "// exports[`ignored`] = `x`;\nconst x = 1;\nexports[`big\\u0020name`] = `\n"
+    let i: u64 = 0
+    while i < 302 {
+        text.push("l$i\n")
+        i += 1
+    }
+    text.push("`;\n")
+    let snaps = source_audit_parse_external_snapshots("__snapshots__/a.snap", text)
+    assert snaps.len() == 1
+    assert snaps[0].name == "big name"
+    assert snaps[0].line == 3
+}
+
+test "source audit resolves dotted omitted extensions through repository files" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("src/app.controller.ts".clone())
+    let _ = scan.known_paths.insert("src/a.ts".clone())
+    let _ = scan.text_cache.insert(
+        "src/a.ts".clone(),
+        "import { x } from \"./app.controller\";\n".clone(),
+    )
+    let audit = collect_source_audit(scan)
+    assert audit.imports.len() == 1
+    assert audit.imports[0].extensions
+}
+
+test "source audit extracts Astro frontmatter and body scripts" {
+    let audit = source_audit_parse(
+        "src/Page.astro",
+        "---\nimport { Button } from \"antd\";\n---\n<Button />\n<script>\nimport { Card } from \"antd\";\n</script>\n",
+    )
+    assert audit.imports.len() == 2
+    assert audit.imports[0].source == "antd"
+    assert audit.imports[0].line == 2
+    assert audit.imports[1].line == 6
+}
+
+test "source audit skips unsupported component scripts and commented scripts" {
+    let audit = source_audit_parse(
+        "src/App.vue",
+        "<!-- <script>\nimport { A } from \"antd\";\n</script> -->\n<script lang=\"coffee\">\nimport { B } from \"antd\";\n</script>\n<script setup lang=\"ts\">\nimport { C } from \"antd\";\n</script>\n",
+    )
+    assert audit.imports.len() == 1
+    assert audit.imports[0].names.contains("C".clone())
+    assert audit.imports[0].line == 8
+}
+
+test "source audit marks SVG component imports used with JSX props" {
+    let used = source_audit_parse(
+        "src/App.tsx",
+        "import Svg from \"./icon.svg?react\";\nexport const A = () => <Svg width={1} />;\n",
+    )
+    assert used.imports.len() == 1
+    assert used.imports[0].jsx_props_used
+    let no_props = source_audit_parse(
+        "src/App.tsx",
+        "import Svg from \"./icon.svg?react\";\nexport const A = () => <Svg />;\n",
+    )
+    assert !no_props.imports[0].jsx_props_used
+    let shadowed = source_audit_parse(
+        "src/App.tsx",
+        "import Svg from \"./icon.svg?react\";\nexport function f(Svg) { return <Svg width={1} />; }\n",
+    )
+    assert !shadowed.imports[0].jsx_props_used
+}

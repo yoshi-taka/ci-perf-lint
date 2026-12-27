@@ -1,0 +1,83 @@
+namespace actions_performance_lint
+
+fn ssa_test_call(name: str) -> str {
+    let out = "${name}(value).toMatchInlineSnapshot(\""
+    let i: u64 = 0
+    while i < 51 {
+        if i > 0 {
+            out.push("\\n")
+        }
+        out.push("line")
+        i += 1
+    }
+    out.push("\");")
+    out
+}
+
+fn ssa_test_count(source: str) -> u64 {
+    source_audit_parse("a.test.ts", source).snapshots.len()
+}
+
+test "source audit snapshot keeps readonly aliases and wrappers" {
+    let call = ssa_test_call("check")
+    let cases = "let check=expect; $call|var check=expect; $call|const check=(value)=>expect(value); $call|const check=function(value) { return expect(value); }; $call|function check(value) { return expect(value); } $call|import * as globals from \"@jest/globals\"; const check=(value)=>globals.expect(value); $call|const check=expect; $call|import {expect as original} from \"@jest/globals\"; const check=original; $call|import * as globals from \"@jest/globals\"; const check=globals.expect; $call|import * as globals from \"@jest/globals\"; const check=globals[\"expect\"]; $call|import * as globals from \"@jest/globals\"; const {expect:check}=globals; $call|import * as globals from \"@jest/globals\"; const {\"expect\":check}=globals; $call|const first=expect; const second=first; const check=second; $call|const outer=expect; function f() { const check=outer; $call }".split("|")
+    for source in cases {
+        assert ssa_test_count(source.clone()) == 1
+    }
+}
+
+test "source audit snapshot rejects mutable ambiguous and wrapped aliases" {
+    let call = ssa_test_call("check")
+    let cases = "var check=expect; var check=custom; $call|let check=expect; check=other; $call|const check=async value=>expect(value); $call|const check=function*(value) { return expect(value); }; $call|const check=(value,other)=>expect(value); $call|const check=value=>expect(transform(value)); $call|function check(value) { sideEffect(); return expect(value); } $call|function check(expect) { return expect(expect); } $call|function f(expect) { const check=expect; $call }|expect=custom; const check=expect; $call|const check=expect; expect=custom; $call|const check=expect; check=custom; $call|const check=expect; function mutate() { check=custom; } $call|const check=expect.bind(undefined); $call|const check=unknown; $call|const check=later; const later=expect; $call|function f() { $call } const check=expect;|const check=other; const other=check; $call|import * as globals from \"@jest/globals\"; const {expect:check=custom}=globals; $call|import * as globals from \"@jest/globals\"; function f(globals) { const check=globals.expect; $call }|import * as globals from \"@jest/globals\"; globals.expect=custom; const check=globals.expect; $call".split("|")
+    for source in cases {
+        assert ssa_test_count(source.clone()) == 0
+    }
+}
+
+test "source audit snapshot handles shadowed writes locally" {
+    let call = ssa_test_call("check")
+    let source = "const check=expect; function f(check) { check=other; $call } $call"
+    assert ssa_test_count(source) == 1
+    let source2 = "const first=expect; const check=first; first=custom; $call"
+    assert ssa_test_count(source2) == 0
+}
+
+test "source audit snapshot rejects shadowed and written bindings" {
+    let call = ssa_test_call("expect")
+    let cases = "function f(expect=custom) { $call }|function f(...expect) { $call }|function f({...expect}) { $call }|function f([,expect]) { $call }|function f() { { var expect; } $call }|for(let expect of values) { $call }|for(let expect in values) { $call }|switch(value) { case 1: let expect=custom; $call }|class expect { static f() { $call } }|const f=function expect() { $call };|expect++; $call|({expect}=custom); $call|[expect]=custom; $call|for(expect of values) {} $call|for(expect in values) {} $call".split("|")
+    for source in cases {
+        assert ssa_test_count(source.clone()) == 0
+    }
+    let ok_cases = "function unrelated() {} $call|class Unrelated {} $call|const Unrelated=class expect {}; $call|const f=function expect() {}; $call|function f([,unrelated]) {} $call|const unrelated={}; unrelated.x++; $call|import type {expect} from \"@jest/globals\"; $call".split("|")
+    for source in ok_cases {
+        assert ssa_test_count(source.clone()) == 1
+    }
+    assert ssa_test_count("expect(value)[\"toMatchInlineSnapshot\"](\"x\");") == 0
+    assert ssa_test_count("import {\"expect\" as check} from \"@jest/globals\"; check(value).toMatchInlineSnapshot(\"x\");") == 0
+}
+
+test "source audit snapshot namespace support and rejection" {
+    let call = ssa_test_call("jest.expect")
+    assert ssa_test_count("import * as jest from \"@jest/globals\"; $call") == 1
+    let call2 = ssa_test_call("jest[\"expect\"]")
+    assert ssa_test_count("import * as jest from \"@jest/globals\"; $call2") == 1
+    let call3 = ssa_test_call("jest.expect")
+    assert ssa_test_count("import * as jest from \"other\"; $call3") == 0
+    assert ssa_test_count("import * as jest from \"@jest/globals\"; function f(jest) { $call3 }") == 0
+    assert ssa_test_count("import * as jest from \"@jest/globals\"; jest.expect=custom; $call3") == 0
+    assert ssa_test_count("import * as jest from \"@jest/globals\"; jest[method]=custom; $call3") == 0
+}
+
+test "source audit snapshot argument rules and suppression" {
+    let big = ssa_test_call("expect").clone()
+    let body = big["expect(value).toMatchInlineSnapshot(".len()..]
+    // body starts with the quoted large literal.
+    let ok = "expect(value).toMatchInlineSnapshot($body"
+    assert ssa_test_count(ok.clone()) == 1
+    let throw_ok = "expect(value).toThrowErrorMatchingInlineSnapshot($body"
+    assert ssa_test_count(throw_ok) == 1
+    let bad_cases = "expect(value)[method](literal);|expect(value)[1](literal);|expect(value).toMatchInlineSnapshot();|expect(value).toMatchInlineSnapshot({}, literal, other);|expect(value).toThrowErrorMatchingInlineSnapshot({}, literal);|expect(value).toMatchInlineSnapshot(variable);|import expect from \"other-library\"; ${big}|import * as expect from \"other-library\"; ${big}|// eslint-disable-next-line jest/no-large-snapshots\n${big}".split("|")
+    for source in bad_cases {
+        assert ssa_test_count(source.clone()) == 0
+    }
+}

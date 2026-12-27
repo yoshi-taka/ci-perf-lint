@@ -1,0 +1,1826 @@
+namespace actions_performance_lint
+
+// Lexer + module/declaration parser for source audit. This replaces line-prefix
+// matching with a real JavaScript/TypeScript token stream: comments, strings,
+// templates, regex literals and JSX are skipped by syntax, and static imports /
+// re-exports / dynamic imports are parsed from tokens with source offsets.
+
+@derive(Copy, Eq, Show)
+pub enum SalKind {
+    Ident
+    String
+    Template
+    Number
+    Punct
+    Regex
+    Jsx
+}
+
+@derive(Copy)
+pub struct SalToken {
+    pub kind: SalKind
+    pub start: u64
+    pub end: u64
+    pub closed: bool
+    pub has_expr: bool
+}
+
+pub struct SalComment {
+    pub start: u64
+    pub end: u64
+    pub value_start: u64
+    pub value_end: u64
+    pub line: bool
+}
+
+pub struct SalLexResult {
+    pub tokens: Vec<SalToken>
+    pub comments: Vec<SalComment>
+    pub line_starts: Vec<u64>
+    pub error: bool
+}
+
+pub struct SalDirective {
+    pub action: u8
+    pub rules: Vec<str>
+    pub has_rules: bool
+    pub start: u64
+    pub end: u64
+    pub first_line: u64
+    pub last_line: u64
+}
+
+struct SaaRef {
+    start: u64
+    source: str
+    names: Vec<str>
+    locals: Vec<str>
+    is_namespace: bool
+    runtime: bool
+    wildcard: bool
+}
+
+fn sal_is_lf_at(source: str, i: u64) -> u64 {
+    if i >= source.len() {
+        return 0
+    }
+    let b = source.byte(i)
+    if b == 10 || b == 13 {
+        if b == 13 && i + 1 < source.len() && source.byte(i + 1) == 10 {
+            return 2
+        }
+        return 1
+    }
+    if b == 226 && i + 2 < source.len()
+        && source.byte(i + 1) == 128
+        && (source.byte(i + 2) == 168 || source.byte(i + 2) == 169)
+    {
+        return 3
+    }
+    0
+}
+
+fn sal_build_line_starts(source: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    out.push(0)
+    let i = 0
+    while i < source.len() {
+        let w = sal_is_lf_at(source, i)
+        if w > 0 {
+            i += w
+            out.push(i)
+            continue
+        }
+        i = utf8_char_end(source, i)
+    }
+    out
+}
+
+fn sal_line_index(line_starts: Vec<u64>, offset: u64) -> u64 {
+    if line_starts.len() == 0 {
+        return 0
+    }
+    let mut_l: u64 = 0
+    let mut_h = line_starts.len()
+    while mut_l + 1 < mut_h {
+        let mid = (mut_l + mut_h) / 2
+        if line_starts[mid] <= offset {
+            mut_l = mid
+        } else {
+            mut_h = mid
+        }
+    }
+    mut_l
+}
+
+fn sal_line_at(line_starts: Vec<u64>, offset: u64) -> u64 {
+    sal_line_index(line_starts, offset) + 1
+}
+
+fn sal_utf8_width(b: u8) -> u64 {
+    if b >= 240 {
+        4
+    } else if b >= 224 {
+        3
+    } else if b >= 192 {
+        2
+    } else {
+        1
+    }
+}
+
+fn sal_position(source: str, line_starts: Vec<u64>, offset: u64) -> (u64, u64) {
+    let idx = sal_line_index(line_starts, offset)
+    let start = if idx < line_starts.len() { line_starts[idx] } else { 0 }
+    let end = if offset > source.len() { source.len() } else { offset }
+    let col: u64 = 1
+    let i = start
+    while i < end {
+        let b = source.byte(i)
+        let w = sal_utf8_width(b)
+        let cp_units = if w == 4 { 2 } else { 1 }
+        col += cp_units
+        i += w
+    }
+    (idx + 1, col)
+}
+
+fn sal_is_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 36 || b >= 128
+}
+
+fn sal_is_ident_continue(b: u8) -> bool {
+    sal_is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+fn sal_scan_string(source: str, start: u64) -> (u64, bool) {
+    let quote = source.byte(start)
+    let i = start + 1
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == 92 {
+            if i + 1 >= source.len() {
+                return (source.len(), false)
+            }
+            let w = sal_is_lf_at(source, i + 1)
+            if w > 0 {
+                i += 1 + w
+            } else {
+                i = utf8_char_end(source, i + 1)
+            }
+            continue
+        }
+        if b == quote {
+            return (i + 1, true)
+        }
+        if sal_is_lf_at(source, i) > 0 {
+            return (i, false)
+        }
+        i = utf8_char_end(source, i)
+    }
+    (source.len(), false)
+}
+
+fn sal_regex_allowed_word(word: str) -> bool {
+    let allowed = "return throw case delete void typeof instanceof in of new yield await else do".split(" ")
+    for w in allowed {
+        if w == word {
+            return true
+        }
+    }
+    false
+}
+
+fn sal_prev_ident_word(source: str, has_prev: bool, prev_kind: SalKind, prev_start: u64, prev_end: u64) -> str {
+    if !has_prev || prev_kind != .Ident {
+        return ""
+    }
+    source[prev_start..prev_end].clone()
+}
+
+fn sal_regex_allowed(
+    source: str,
+    has_prev: bool,
+    prev_kind: SalKind,
+    prev_start: u64,
+    prev_end: u64,
+) -> bool {
+    if !has_prev {
+        return true
+    }
+    if prev_kind == .Ident {
+        let word = sal_prev_ident_word(source, has_prev, prev_kind, prev_start, prev_end)
+        return sal_regex_allowed_word(word)
+    }
+    if prev_kind == .Punct {
+        let ch = source.byte(prev_start)
+        return !(ch == 41 || ch == 93 || ch == 46)
+    }
+    false
+}
+
+fn sal_expr_allowed(
+    source: str,
+    has_prev: bool,
+    prev_kind: SalKind,
+    prev_start: u64,
+    prev_end: u64,
+) -> bool {
+    if !has_prev {
+        return true
+    }
+    if prev_kind == .Ident {
+        let word = sal_prev_ident_word(source, has_prev, prev_kind, prev_start, prev_end)
+        return sal_regex_allowed_word(word)
+    }
+    if prev_kind == .Punct {
+        let ch = source.byte(prev_start)
+        return ch == 40 || ch == 91 || ch == 123 || ch == 44 || ch == 59 || ch == 61
+            || ch == 58 || ch == 63 || ch == 33 || ch == 38 || ch == 124 || ch == 43
+            || ch == 45 || ch == 42 || ch == 37 || ch == 60 || ch == 62 || ch == 126
+    }
+    false
+}
+
+fn sal_scan_regex(source: str, start: u64) -> (u64, bool) {
+    let i = start + 1
+    let in_class = false
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == 92 {
+            if i + 1 >= source.len() {
+                return (source.len(), false)
+            }
+            i = utf8_char_end(source, i + 1)
+            continue
+        }
+        if sal_is_lf_at(source, i) > 0 {
+            return (i, false)
+        }
+        if b == 91 {
+            in_class = true
+            i += 1
+            continue
+        }
+        if b == 93 {
+            in_class = false
+            i += 1
+            continue
+        }
+        if b == 47 && !in_class {
+            i += 1
+            while i < source.len() && sal_is_ident_continue(source.byte(i)) {
+                i += 1
+            }
+            return (i, true)
+        }
+        i = utf8_char_end(source, i)
+    }
+    (source.len(), false)
+}
+
+fn sal_scan_template(source: str, start: u64, depth: u64) -> (u64, bool, bool) {
+    if depth > 64 {
+        return (source.len(), false, true)
+    }
+    let i = start + 1
+    let has_expr = false
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == 92 {
+            if i + 1 >= source.len() {
+                return (source.len(), false, has_expr)
+            }
+            i = utf8_char_end(source, i + 1)
+            continue
+        }
+        if b == 96 {
+            return (i + 1, true, has_expr)
+        }
+        if b == 36 && i + 1 < source.len() && source.byte(i + 1) == 123 {
+            has_expr = true
+            let expr = sal_skip_braced(source, i + 2, depth + 1)
+            if !expr.1 {
+                return (source.len(), false, true)
+            }
+            i = expr.0
+            continue
+        }
+        i = utf8_char_end(source, i)
+    }
+    (source.len(), false, has_expr)
+}
+
+fn sal_skip_braced(source: str, start: u64, depth: u64) -> (u64, bool) {
+    if depth > 96 {
+        return (source.len(), false)
+    }
+    let i = start
+    let brace_depth: u64 = 1
+    let can_regex = true
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
+            i += 1
+            continue
+        }
+        if b == 47 && i + 1 < source.len() {
+            let nb = source.byte(i + 1)
+            if nb == 47 {
+                i += 2
+                while i < source.len() && sal_is_lf_at(source, i) == 0 {
+                    i = utf8_char_end(source, i)
+                }
+                continue
+            }
+            if nb == 42 {
+                i += 2
+                let found = false
+                while i + 1 < source.len() {
+                    if source.byte(i) == 42 && source.byte(i + 1) == 47 {
+                        i += 2
+                        found = true
+                        break
+                    }
+                    i = utf8_char_end(source, i)
+                }
+                if !found {
+                    return (source.len(), false)
+                }
+                continue
+            }
+            if can_regex && nb != 61 {
+                let re = sal_scan_regex(source, i)
+                if re.1 {
+                    i = re.0
+                    continue
+                }
+            }
+            i += 1
+            continue
+        }
+        if b == 34 || b == 39 {
+            let s = sal_scan_string(source, i)
+            if !s.1 {
+                return (source.len(), false)
+            }
+            i = s.0
+            continue
+        }
+        if b == 96 {
+            let t = sal_scan_template(source, i, depth + 1)
+            if !t.1 {
+                return (source.len(), false)
+            }
+            i = t.0
+            continue
+        }
+        if b == 123 {
+            brace_depth += 1
+            i += 1
+            continue
+        }
+        if b == 125 {
+            brace_depth -= 1
+            i += 1
+            if brace_depth == 0 {
+                return (i, true)
+            }
+            continue
+        }
+        if sal_is_ident_start(b) {
+            let word_start = i
+            i = utf8_char_end(source, i)
+            while i < source.len() && sal_is_ident_continue(source.byte(i)) {
+                i = utf8_char_end(source, i)
+            }
+            let word = source[word_start..i].clone()
+            let _ = sal_regex_allowed_word(word)
+            continue
+        }
+        if sal_is_lf_at(source, i) > 0 {
+            i += sal_is_lf_at(source, i)
+            continue
+        }
+        i = utf8_char_end(source, i)
+    }
+    (source.len(), false)
+}
+
+fn sal_jsx_name_char(b: u8) -> bool {
+    sal_is_ident_continue(b) || b == 46 || b == 58 || b == 45
+}
+
+fn sal_skip_jsx_open(source: str, start: u64, depth: u64) -> Option<(u64, str, bool)> {
+    let i = start + 1
+    if i >= source.len() {
+        return .None
+    }
+    let mut_name = ""
+    let mut_fragment = false
+    if source.byte(i) == 62 {
+        mut_fragment = true
+        i += 1
+    } else {
+        if !sal_is_ident_start(source.byte(i)) && source.byte(i) != 62 {
+            return .None
+        }
+        if source.byte(i) == 47 || source.byte(i) == 62 {
+            return .None
+        }
+        let name_start = i
+        if !sal_is_ident_start(source.byte(i)) {
+            return .None
+        }
+        i += 1
+        while i < source.len() && sal_jsx_name_char(source.byte(i)) {
+            i += 1
+        }
+        mut_name = source[name_start..i].clone()
+    }
+    // Skip attributes until `>` or `/>`.
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 11 || b == 12 || b == 13 {
+            i += 1
+            continue
+        }
+        if b == 62 {
+            return .Some((i + 1, mut_name, false))
+        }
+        if b == 47 && i + 1 < source.len() && source.byte(i + 1) == 62 {
+            if mut_fragment {
+                return .None
+            }
+            return .Some((i + 2, mut_name, true))
+        }
+        if b == 123 {
+            let expr = sal_skip_braced(source, i + 1, depth + 1)
+            if !expr.1 {
+                return .None
+            }
+            i = expr.0
+            continue
+        }
+        if b == 34 || b == 39 {
+            let quote = b
+            i += 1
+            while i < source.len() && source.byte(i) != quote {
+                i = utf8_char_end(source, i)
+            }
+            if i >= source.len() {
+                return .None
+            }
+            i += 1
+            continue
+        }
+        if sal_is_lf_at(source, i) > 0 {
+            i += sal_is_lf_at(source, i)
+            continue
+        }
+        i = utf8_char_end(source, i)
+    }
+    .None
+}
+
+fn sal_skip_jsx_close(source: str, start: u64, depth: u64) -> Option<(u64, str)> {
+    let i = start + 2
+    while i < source.len() && (source.byte(i) == 32 || source.byte(i) == 9 || source.byte(i) == 10 || source.byte(i) == 13) {
+        i += 1
+    }
+    if i < source.len() && source.byte(i) == 62 {
+        return .Some((i + 1, "".clone()))
+    }
+    if i >= source.len() || !sal_is_ident_start(source.byte(i)) {
+        return .None
+    }
+    let name_start = i
+    i += 1
+    while i < source.len() && sal_jsx_name_char(source.byte(i)) {
+        i += 1
+    }
+    let name = source[name_start..i].clone()
+    while i < source.len() && (source.byte(i) == 32 || source.byte(i) == 9 || source.byte(i) == 10 || source.byte(i) == 13) {
+        i += 1
+    }
+    if i >= source.len() || source.byte(i) != 62 {
+        return .None
+    }
+    .Some((i + 1, name))
+}
+
+fn sal_skip_jsx(source: str, start: u64, depth: u64) -> Option<u64> {
+    if depth > 64 {
+        return .None
+    }
+    let open = sal_skip_jsx_open(source, start, depth)
+    let mut_i = match open {
+        .Some(v) => v
+        .None => return .None
+    }
+    let open_end = mut_i.0
+    let open_name = mut_i.1
+    let self_closing = mut_i.2
+    if self_closing {
+        return .Some(open_end)
+    }
+    let i = open_end
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == 123 {
+            let expr = sal_skip_braced(source, i + 1, depth + 1)
+            if !expr.1 {
+                return .None
+            }
+            i = expr.0
+            continue
+        }
+        if b == 60 {
+            if i + 1 < source.len() && source.byte(i + 1) == 47 {
+                let close = sal_skip_jsx_close(source, i, depth + 1)
+                match close {
+                    .Some(v) => {
+                        if v.1 == open_name {
+                            return .Some(v.0)
+                        }
+                        return .None
+                    }
+                    .None => return .None
+                }
+            }
+            if i + 1 < source.len() && (source.byte(i + 1) == 62 || sal_is_ident_start(source.byte(i + 1))) {
+                let child = sal_skip_jsx(source, i, depth + 1)
+                match child {
+                    .Some(end) => {
+                        i = end
+                        continue
+                    }
+                    .None => return .None
+                }
+            }
+            i += 1
+            continue
+        }
+        let lf = sal_is_lf_at(source, i)
+        if lf > 0 {
+            i += lf
+            continue
+        }
+        i = utf8_char_end(source, i)
+    }
+    .None
+}
+
+pub fn sal_lex(source: str, jsx: bool) -> SalLexResult {
+    let tokens: Vec<SalToken> = Vec.new()
+    let comments: Vec<SalComment> = Vec.new()
+    let line_starts = sal_build_line_starts(source)
+    let error = false
+    let has_prev = false
+    let prev_kind = SalKind.Punct
+    let prev_start: u64 = 0
+    let prev_end: u64 = 0
+    let i: u64 = 0
+    if source.len() >= 3 && source.byte(0) == 239 && source.byte(1) == 187 && source.byte(2) == 191 {
+        i = 3
+    }
+    while i < source.len() {
+        let b = source.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 11 || b == 12 || b == 13 {
+            i += 1
+            continue
+        }
+        let lf = sal_is_lf_at(source, i)
+        if lf > 0 {
+            i += lf
+            continue
+        }
+        if b == 47 && i + 1 < source.len() {
+            let nb = source.byte(i + 1)
+            if nb == 47 {
+                let value_start = i + 2
+                let mut_j = value_start
+                while mut_j < source.len() && sal_is_lf_at(source, mut_j) == 0 {
+                    mut_j = utf8_char_end(source, mut_j)
+                }
+                comments.push(SalComment {
+                    start: i,
+                    end: mut_j,
+                    value_start: value_start,
+                    value_end: mut_j,
+                    line: true,
+                })
+                i = mut_j
+                continue
+            }
+            if nb == 42 {
+                let value_start = i + 2
+                let mut_j = value_start
+                let found = false
+                while mut_j + 1 < source.len() {
+                    if source.byte(mut_j) == 42 && source.byte(mut_j + 1) == 47 {
+                        found = true
+                        break
+                    }
+                    mut_j = utf8_char_end(source, mut_j)
+                }
+                if !found {
+                    error = true
+                    comments.push(SalComment {
+                        start: i,
+                        end: source.len(),
+                        value_start: value_start,
+                        value_end: source.len(),
+                        line: false,
+                    })
+                    i = source.len()
+                    break
+                }
+                comments.push(SalComment {
+                    start: i,
+                    end: mut_j + 2,
+                    value_start: value_start,
+                    value_end: mut_j,
+                    line: false,
+                })
+                i = mut_j + 2
+                continue
+            }
+            if nb != 61 && sal_regex_allowed(source, has_prev, prev_kind, prev_start, prev_end) {
+                let re = sal_scan_regex(source, i)
+                if re.1 {
+                    tokens.push(SalToken {
+                        kind: .Regex,
+                        start: i,
+                        end: re.0,
+                        closed: true,
+                        has_expr: false,
+                    })
+                    prev_kind = .Regex
+                    prev_start = i
+                    prev_end = re.0
+                    has_prev = true
+                    i = re.0
+                    continue
+                }
+            }
+        }
+        if b == 34 || b == 39 {
+            let s = sal_scan_string(source, i)
+            if !s.1 {
+                error = true
+                i = source.len()
+                break
+            }
+            tokens.push(SalToken {
+                kind: .String,
+                start: i,
+                end: s.0,
+                closed: true,
+                has_expr: false,
+            })
+            prev_kind = .String
+            prev_start = i
+            prev_end = s.0
+            has_prev = true
+            i = s.0
+            continue
+        }
+        if b == 96 {
+            let t = sal_scan_template(source, i, 0)
+            if !t.1 {
+                error = true
+                i = source.len()
+                break
+            }
+            tokens.push(SalToken {
+                kind: .Template,
+                start: i,
+                end: t.0,
+                closed: true,
+                has_expr: t.2,
+            })
+            prev_kind = .Template
+            prev_start = i
+            prev_end = t.0
+            has_prev = true
+            i = t.0
+            continue
+        }
+        if b == 60 && jsx && sal_expr_allowed(source, has_prev, prev_kind, prev_start, prev_end) {
+            let jsx_end = sal_skip_jsx(source, i, 0)
+            match jsx_end {
+                .Some(end) => {
+                    tokens.push(SalToken {
+                        kind: .Jsx,
+                        start: i,
+                        end: end,
+                        closed: true,
+                        has_expr: false,
+                    })
+                    prev_kind = .Jsx
+                    prev_start = i
+                    prev_end = end
+                    has_prev = true
+                    i = end
+                    continue
+                }
+                .None => {}
+            }
+        }
+        if sal_is_ident_start(b) {
+            let t_end = utf8_char_end(source, i)
+            let mut_j = t_end
+            while mut_j < source.len() && sal_is_ident_continue(source.byte(mut_j)) {
+                mut_j = utf8_char_end(source, mut_j)
+            }
+            tokens.push(SalToken {
+                kind: .Ident,
+                start: i,
+                end: mut_j,
+                closed: true,
+                has_expr: false,
+            })
+            prev_kind = .Ident
+            prev_start = i
+            prev_end = mut_j
+            has_prev = true
+            i = mut_j
+            continue
+        }
+        if b >= 48 && b <= 57 {
+            let mut_j = i + 1
+            while mut_j < source.len() {
+                let nb = source.byte(mut_j)
+                if sal_is_ident_continue(nb) || nb == 46 {
+                    mut_j = utf8_char_end(source, mut_j)
+                } else {
+                    break
+                }
+            }
+            tokens.push(SalToken {
+                kind: .Number,
+                start: i,
+                end: mut_j,
+                closed: true,
+                has_expr: false,
+            })
+            prev_kind = .Number
+            prev_start = i
+            prev_end = mut_j
+            has_prev = true
+            i = mut_j
+            continue
+        }
+        let w = utf8_char_end(source, i)
+        tokens.push(SalToken {
+            kind: .Punct,
+            start: i,
+            end: w,
+            closed: true,
+            has_expr: false,
+        })
+        prev_kind = .Punct
+        prev_start = i
+        prev_end = w
+        has_prev = true
+        i = w
+    }
+    SalLexResult { tokens: tokens, comments: comments, line_starts: line_starts, error: error }
+}
+
+fn sal_hex_value(b: u8) -> i64 {
+    if b >= 48 && b <= 57 {
+        return (b - 48).to_i64()
+    }
+    if b >= 65 && b <= 70 {
+        return (b - 55).to_i64()
+    }
+    if b >= 97 && b <= 102 {
+        return (b - 87).to_i64()
+    }
+    -1
+}
+
+fn sal_push_cp(mut out: str, cp: u32) {
+    let buf: Vec<u8> = Vec.new()
+    if cp <= 127 {
+        buf.push(cp.to_u8())
+    } else if cp <= 2047 {
+        buf.push((192 + (cp >> 6)).to_u8())
+        buf.push((128 + (cp & 63)).to_u8())
+    } else if cp <= 65535 {
+        buf.push((224 + (cp >> 12)).to_u8())
+        buf.push((128 + ((cp >> 6) & 63)).to_u8())
+        buf.push((128 + (cp & 63)).to_u8())
+    } else if cp <= 1114111 {
+        buf.push((240 + (cp >> 18)).to_u8())
+        buf.push((128 + ((cp >> 12) & 63)).to_u8())
+        buf.push((128 + ((cp >> 6) & 63)).to_u8())
+        buf.push((128 + (cp & 63)).to_u8())
+    } else {
+        buf.push(63)
+    }
+    out.push(std.text.from_utf8_lossy(buf.view_of()))
+}
+
+fn sal_decode_literal(source: str, start: u64, end: u64, template: bool) -> Option<str> {
+    let out = ""
+    let i = start
+    while i < end {
+        let b = source.byte(i)
+        if template && b == 13 {
+            out.push("\n")
+            if i + 1 < end && source.byte(i + 1) == 10 {
+                i += 2
+            } else {
+                i += 1
+            }
+            continue
+        }
+        if b != 92 {
+            let w = utf8_char_end(source, i)
+            let stop = if w > end { end } else { w }
+            out.push(source[i..stop].clone())
+            i = stop
+            continue
+        }
+        if i + 1 >= end {
+            return .None
+        }
+        let nb = source.byte(i + 1)
+        let lf = sal_is_lf_at(source, i + 1)
+        if lf > 0 {
+            i += 1 + lf
+            continue
+        }
+        if nb == 110 {
+            out.push("\n")
+            i += 2
+            continue
+        }
+        if nb == 114 {
+            sal_push_cp(mut out, 13)
+            i += 2
+            continue
+        }
+        if nb == 116 {
+            sal_push_cp(mut out, 9)
+            i += 2
+            continue
+        }
+        if nb == 98 {
+            sal_push_cp(mut out, 8)
+            i += 2
+            continue
+        }
+        if nb == 102 {
+            sal_push_cp(mut out, 12)
+            i += 2
+            continue
+        }
+        if nb == 118 {
+            sal_push_cp(mut out, 11)
+            i += 2
+            continue
+        }
+        if nb == 48 {
+            sal_push_cp(mut out, 0)
+            i += 2
+            continue
+        }
+        if nb == 120 && i + 3 < end {
+            let h1 = sal_hex_value(source.byte(i + 2))
+            let h2 = sal_hex_value(source.byte(i + 3))
+            if h1 >= 0 && h2 >= 0 {
+                sal_push_cp(mut out, (h1 * 16 + h2).to_u32())
+                i += 4
+                continue
+            }
+        }
+        if nb == 117 && i + 2 < end {
+            if source.byte(i + 2) == 123 {
+                let mut_j = i + 3
+                let cp: u32 = 0
+                let count: u64 = 0
+                let good = true
+                while mut_j < end && source.byte(mut_j) != 125 {
+                    let hv = sal_hex_value(source.byte(mut_j))
+                    if hv < 0 || count >= 6 {
+                        good = false
+                        break
+                    }
+                    cp = cp * 16 + hv.to_u32()
+                    count += 1
+                    mut_j += 1
+                }
+                if good && count > 0 && mut_j < end && source.byte(mut_j) == 125 {
+                    sal_push_cp(mut out, cp)
+                    i = mut_j + 1
+                    continue
+                }
+            } else if i + 5 < end {
+                let h1 = sal_hex_value(source.byte(i + 2))
+                let h2 = sal_hex_value(source.byte(i + 3))
+                let h3 = sal_hex_value(source.byte(i + 4))
+                let h4 = sal_hex_value(source.byte(i + 5))
+                if h1 >= 0 && h2 >= 0 && h3 >= 0 && h4 >= 0 {
+                    sal_push_cp(mut out, (h1 * 4096 + h2 * 256 + h3 * 16 + h4).to_u32())
+                    i += 6
+                    continue
+                }
+            }
+        }
+        let w = utf8_char_end(source, i + 1)
+        let stop = if w > end { end } else { w }
+        out.push(source[i + 1..stop].clone())
+        i = stop
+    }
+    .Some(out)
+}
+
+fn sal_token_string_value(source: str, tok: SalToken) -> Option<str> {
+    if tok.kind == .String && tok.closed {
+        return sal_decode_literal(source, tok.start + 1, tok.end - 1, false)
+    }
+    if tok.kind == .Template && tok.closed && !tok.has_expr {
+        return sal_decode_literal(source, tok.start + 1, tok.end - 1, true)
+    }
+    .None
+}
+
+fn sal_tok_is_ident(source: str, tokens: Vec<SalToken>, idx: u64, word: str) -> bool {
+    if idx >= tokens.len() {
+        return false
+    }
+    let tok = tokens[idx]
+    if tok.kind != .Ident || tok.end - tok.start != word.len() {
+        return false
+    }
+    source[tok.start..tok.end] == word
+}
+
+fn sal_tok_is_punct(source: str, tokens: Vec<SalToken>, idx: u64, ch: u8) -> bool {
+    if idx >= tokens.len() {
+        return false
+    }
+    let tok = tokens[idx]
+    if tok.kind != .Punct || tok.end - tok.start != 1 {
+        return false
+    }
+    source.byte(tok.start) == ch
+}
+
+fn sal_tok_ident_text(source: str, tokens: Vec<SalToken>, idx: u64) -> Option<str> {
+    if idx >= tokens.len() {
+        return .None
+    }
+    let tok = tokens[idx]
+    if tok.kind != .Ident {
+        return .None
+    }
+    .Some(source[tok.start..tok.end].clone())
+}
+
+fn sal_parse_import_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (u64, Option<SaaRef>) {
+    let n = tokens.len()
+    let mut_i = start_idx + 1
+    if mut_i >= n {
+        return (0, .None)
+    }
+    let start_offset = tokens[start_idx].start
+    let decl_type = false
+    if sal_tok_is_ident(source, tokens, mut_i, "type".clone()) {
+        let next = mut_i + 1
+        if next < n {
+            let nt = tokens[next]
+            if nt.kind == .Ident {
+                let w = source[nt.start..nt.end].clone()
+                if w != "from" {
+                    decl_type = true
+                    mut_i = next
+                }
+            } else if nt.kind == .Punct {
+                let pc = source.byte(nt.start)
+                if pc == 123 || pc == 42 {
+                    decl_type = true
+                    mut_i = next
+                }
+            }
+        }
+    }
+    let names: Vec<str> = Vec.new()
+    let locals: Vec<str> = Vec.new()
+    let is_namespace = false
+    let spec_total: u64 = 0
+    let value_count: u64 = 0
+    if mut_i < n && tokens[mut_i].kind == .String {
+        let tok = tokens[mut_i]
+        let spec = sal_token_string_value(source, tok) ?? return (0, .None)
+        mut_i += 1
+        let ref = SaaRef {
+            start: start_offset,
+            source: spec,
+            names: names,
+            locals: locals,
+            is_namespace: is_namespace,
+            runtime: !decl_type,
+            wildcard: false,
+        }
+        return (mut_i - start_idx, .Some(ref))
+    }
+    if mut_i < n && tokens[mut_i].kind == .Ident {
+        let tok = tokens[mut_i]
+        let local = source[tok.start..tok.end].clone()
+        spec_total += 1
+        if !decl_type {
+            names.push("default".clone())
+            locals.push(local)
+            value_count += 1
+        }
+        mut_i += 1
+        if mut_i < n && sal_tok_is_punct(source, tokens, mut_i, 44) {
+            mut_i += 1
+        }
+    }
+    if mut_i < n && sal_tok_is_punct(source, tokens, mut_i, 42) {
+        mut_i += 1
+        if !(sal_tok_is_ident(source, tokens, mut_i, "as".clone()) && mut_i + 1 < n && tokens[mut_i + 1].kind == .Ident) {
+            return (0, .None)
+        }
+        let local_tok = tokens[mut_i + 1]
+        let local = source[local_tok.start..local_tok.end].clone()
+        spec_total += 1
+        if !decl_type {
+            is_namespace = true
+            locals.push(local)
+            value_count += 1
+        }
+        mut_i += 2
+        if mut_i < n && sal_tok_is_punct(source, tokens, mut_i, 44) {
+            mut_i += 1
+        }
+    } else if mut_i < n && sal_tok_is_punct(source, tokens, mut_i, 123) {
+        mut_i += 1
+        let done = false
+        while mut_i < n && !done {
+            if sal_tok_is_punct(source, tokens, mut_i, 125) {
+                mut_i += 1
+                break
+            }
+            if sal_tok_is_punct(source, tokens, mut_i, 44) {
+                mut_i += 1
+                continue
+            }
+            let spec_type = false
+            if sal_tok_is_ident(source, tokens, mut_i, "type".clone()) && mut_i + 1 < n {
+                let nt = tokens[mut_i + 1]
+                if nt.kind == .Ident && !(sal_tok_is_ident(source, tokens, mut_i + 1, "as".clone())) {
+                    spec_type = true
+                    mut_i += 1
+                } else if nt.kind == .String {
+                    spec_type = true
+                    mut_i += 1
+                }
+            }
+            if mut_i >= n {
+                return (0, .None)
+            }
+            let itok = tokens[mut_i]
+            let imported = if itok.kind == .Ident {
+                source[itok.start..itok.end].clone()
+            } else if itok.kind == .String {
+                sal_token_string_value(source, itok) ?? return (0, .None)
+            } else {
+                return (0, .None)
+            }
+            mut_i += 1
+            let local = imported.clone()
+            if sal_tok_is_ident(source, tokens, mut_i, "as".clone()) && mut_i + 1 < n && tokens[mut_i + 1].kind == .Ident {
+                let lt = tokens[mut_i + 1]
+                local = source[lt.start..lt.end].clone()
+                mut_i += 2
+            }
+            spec_total += 1
+            if !decl_type && !spec_type {
+                names.push(imported)
+                locals.push(local)
+                value_count += 1
+            }
+            if sal_tok_is_punct(source, tokens, mut_i, 44) {
+                mut_i += 1
+            }
+        }
+    }
+    if !sal_tok_is_ident(source, tokens, mut_i, "from".clone()) {
+        return (0, .None)
+    }
+    mut_i += 1
+    if mut_i >= n || tokens[mut_i].kind != .String {
+        return (0, .None)
+    }
+    let spec = sal_token_string_value(source, tokens[mut_i]) ?? return (0, .None)
+    mut_i += 1
+    let runtime = !decl_type && (spec_total == 0 || value_count > 0)
+    let ref = SaaRef {
+        start: start_offset,
+        source: spec,
+        names: names,
+        locals: locals,
+        is_namespace: is_namespace,
+        runtime: runtime,
+        wildcard: false,
+    }
+    (mut_i - start_idx, .Some(ref))
+}
+
+fn sal_parse_export_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (u64, Option<SaaRef>) {
+    let n = tokens.len()
+    let mut_i = start_idx + 1
+    if mut_i >= n {
+        return (0, .None)
+    }
+    let start_offset = tokens[start_idx].start
+    let decl_type = false
+    if sal_tok_is_ident(source, tokens, mut_i, "type".clone()) && mut_i + 1 < n {
+        if sal_tok_is_punct(source, tokens, mut_i + 1, 123) || sal_tok_is_punct(source, tokens, mut_i + 1, 42) {
+            decl_type = true
+            mut_i += 1
+        }
+    }
+    if sal_tok_is_punct(source, tokens, mut_i, 42) {
+        mut_i += 1
+        if sal_tok_is_ident(source, tokens, mut_i, "as".clone()) && mut_i + 1 < n {
+            let nt = tokens[mut_i + 1]
+            if nt.kind == .Ident || nt.kind == .String {
+                mut_i += 2
+            }
+        }
+        if !sal_tok_is_ident(source, tokens, mut_i, "from".clone()) {
+            return (0, .None)
+        }
+        mut_i += 1
+        if mut_i >= n || tokens[mut_i].kind != .String {
+            return (0, .None)
+        }
+        let spec = sal_token_string_value(source, tokens[mut_i]) ?? return (0, .None)
+        mut_i += 1
+        let runtime = !decl_type
+        let ref = SaaRef {
+            start: start_offset,
+            source: spec,
+            names: Vec.new(),
+            locals: Vec.new(),
+            is_namespace: runtime,
+            runtime: runtime,
+            wildcard: true,
+        }
+        return (mut_i - start_idx, .Some(ref))
+    }
+    if !sal_tok_is_punct(source, tokens, mut_i, 123) {
+        return (0, .None)
+    }
+    mut_i += 1
+    let names: Vec<str> = Vec.new()
+    while mut_i < n {
+        if sal_tok_is_punct(source, tokens, mut_i, 125) {
+            mut_i += 1
+            break
+        }
+        if sal_tok_is_punct(source, tokens, mut_i, 44) {
+            mut_i += 1
+            continue
+        }
+        let spec_type = false
+        if sal_tok_is_ident(source, tokens, mut_i, "type".clone()) && mut_i + 1 < n {
+            let nt = tokens[mut_i + 1]
+            if nt.kind == .Ident && !(sal_tok_is_ident(source, tokens, mut_i + 1, "as".clone())) {
+                spec_type = true
+                mut_i += 1
+            } else if nt.kind == .String {
+                spec_type = true
+                mut_i += 1
+            }
+        }
+        if mut_i >= n {
+            return (0, .None)
+        }
+        let lt = tokens[mut_i]
+        let local_name = if lt.kind == .Ident {
+            source[lt.start..lt.end].clone()
+        } else if lt.kind == .String {
+            sal_token_string_value(source, lt) ?? return (0, .None)
+        } else {
+            return (0, .None)
+        }
+        mut_i += 1
+        if sal_tok_is_ident(source, tokens, mut_i, "as".clone()) && mut_i + 1 < n {
+            let at = tokens[mut_i + 1]
+            if at.kind == .Ident || at.kind == .String {
+                mut_i += 2
+            }
+        }
+        if !decl_type && !spec_type {
+            names.push(local_name)
+        }
+        if sal_tok_is_punct(source, tokens, mut_i, 44) {
+            mut_i += 1
+        }
+    }
+    if mut_i >= n || !sal_tok_is_ident(source, tokens, mut_i, "from".clone()) {
+        return (0, .None)
+    }
+    mut_i += 1
+    if mut_i >= n || tokens[mut_i].kind != .String {
+        return (0, .None)
+    }
+    let spec = sal_token_string_value(source, tokens[mut_i]) ?? return (0, .None)
+    mut_i += 1
+    let runtime = !decl_type && names.len() > 0
+    let ref = SaaRef {
+        start: start_offset,
+        source: spec,
+        names: names,
+        locals: Vec.new(),
+        is_namespace: false,
+        runtime: runtime,
+        wildcard: false,
+    }
+    (mut_i - start_idx, .Some(ref))
+}
+
+fn sal_comment_value(source: str, c: SalComment) -> str {
+    source[c.value_start..c.value_end].clone()
+}
+
+fn sal_trim_left_ws(text: str) -> str {
+    let i = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    text[i..].clone()
+}
+
+fn sal_trim_ws(text: str) -> str {
+    let s = sal_trim_left_ws(text)
+    let end = s.len()
+    while end > 0 {
+        let b = s.byte(end - 1)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    s[..end].clone()
+}
+
+fn sal_directive_action(rest: str) -> Option<(u8, u64)> {
+    let actions = "disable-next-line|disable-line|disable|enable".split("|")
+    for act in actions {
+        if rest.starts_with(act.clone()) {
+            let end = act.len()
+            if end < rest.len() {
+                let nb = rest.byte(end)
+                if sal_is_ident_continue(nb) {
+                    continue
+                }
+            }
+            let code: u8 = if act == "disable-next-line" {
+                2
+            } else if act == "disable-line" {
+                3
+            } else if act == "disable" {
+                0
+            } else {
+                1
+            }
+            return .Some((code, end))
+        }
+    }
+    .None
+}
+
+fn sal_collect_directives(
+    source: str,
+    comments: Vec<SalComment>,
+    line_starts: Vec<u64>,
+) -> Vec<SalDirective> {
+    let out: Vec<SalDirective> = Vec.new()
+    for c in comments {
+        let value = sal_comment_value(source, c.clone())
+        let trimmed = sal_trim_left_ws(value)
+        let start_rest = if trimmed.starts_with("eslint-") {
+            trimmed["eslint-".len()..].clone()
+        } else if trimmed.starts_with("oxlint-") {
+            trimmed["oxlint-".len()..].clone()
+        } else {
+            continue
+        }
+        let act = match sal_directive_action(start_rest) {
+            .Some(v) => v
+            .None => continue,
+        }
+        let after = if act.1 < start_rest.len() {
+            start_rest[act.1..].clone()
+        } else {
+            "".clone()
+        }
+        let reason_idx = after.find(" -- ") ?? after.len()
+        let rule_text = sal_trim_ws(after[..reason_idx].clone())
+        let rules: Vec<str> = Vec.new()
+        let has_rules = rule_text.len() > 0
+        if has_rules {
+            for part in rule_text.split(",") {
+                let r = sal_trim_ws(part.clone())
+                if r.len() > 0 {
+                    rules.push(r)
+                }
+            }
+        }
+        out.push(SalDirective {
+            action: act.0,
+            rules: rules,
+            has_rules: has_rules,
+            start: c.start,
+            end: c.end,
+            first_line: sal_line_at(line_starts.clone(), c.start),
+            last_line: sal_line_at(line_starts.clone(), c.end),
+        })
+    }
+    out
+}
+
+fn sal_rule_alias_matches(rule: str, kind: str) -> bool {
+    if kind == "snapshot" {
+        return rule == "jest/no-large-snapshots"
+            || rule == "eslint-plugin-jest/no-large-snapshots"
+            || rule == "no-large-snapshots"
+    }
+    if kind == "restricted" {
+        return rule == "no-restricted-imports" || rule == "eslint/no-restricted-imports"
+    }
+    if kind == "extensions" {
+        return rule == "import/extensions"
+            || rule == "import-x/extensions"
+            || rule == "eslint-plugin-import/extensions"
+    }
+    if kind == "barrel" {
+        return rule == "oxc/no-barrel-file" || rule == "no-barrel-file"
+    }
+    false
+}
+
+pub fn sal_suppressed(
+    source: str,
+    line_starts: Vec<u64>,
+    directives: Vec<SalDirective>,
+    kind: str,
+    offset: u64,
+) -> bool {
+    let _ = source
+    let line = sal_line_at(line_starts, offset)
+    let disabled = false
+    for d in directives {
+        if d.has_rules {
+            let mut_matched = false
+            for r in d.rules {
+                if sal_rule_alias_matches(r, kind) {
+                    mut_matched = true
+                }
+            }
+            if !mut_matched {
+                continue
+            }
+        }
+        if d.action == 2 && d.last_line + 1 == line {
+            return true
+        }
+        if d.action == 3 && d.first_line <= line && line <= d.last_line {
+            return true
+        }
+        if d.end <= offset {
+            if d.action == 0 {
+                disabled = true
+            } else if d.action == 1 {
+                disabled = false
+            }
+        }
+    }
+    disabled
+}
+
+fn sal_path_shape(source: str) -> (bool, bool, bool) {
+    let mut_path_end = source.len()
+    if source.contains("?") {
+        let q = source.find("?") ?? source.len()
+        if q < mut_path_end {
+            mut_path_end = q
+        }
+    }
+    if source.contains("#") {
+        let h = source.find("#") ?? source.len()
+        if h < mut_path_end {
+            mut_path_end = h
+        }
+    }
+    let pathname = source[..mut_path_end].clone()
+    let relative = source == "." || source == ".."
+        || source.starts_with("./") || source.starts_with("../")
+    let has_query = source.contains("?") || source.contains("#")
+    let mut_has_extension = false
+    if pathname.contains(".") {
+        let d = pathname.rfind(".") ?? 0
+        let mut_slash_end = pathname.len()
+        let slash = if pathname.contains("/") {
+            pathname.rfind("/") ?? 0
+        } else {
+            mut_slash_end
+        }
+        if d + 1 < pathname.len() && (slash >= pathname.len() || d > slash) {
+            mut_has_extension = true
+        }
+    }
+    (relative, mut_has_extension, has_query)
+}
+
+fn sal_omitted_extension_resolves(filename: str, request: str, files: Vec<str>) -> bool {
+    let dir = sa_posix_dirname(filename)
+    let target = sa_posix_join(dir, request)
+    if files.contains(target.clone()) {
+        return false
+    }
+    let exts = ".ts|.tsx|.mts|.cts|.js|.jsx|.mjs|.cjs".split("|")
+    let count: u64 = 0
+    for ext in exts {
+        if files.contains("$target$ext") {
+            count += 1
+        }
+    }
+    count == 1
+}
+
+fn sal_make_import(
+    filename: str,
+    source_text: str,
+    line_starts: Vec<u64>,
+    directives: Vec<SalDirective>,
+    files: Vec<str>,
+    move ref: SaaRef,
+    dynamic: bool,
+) -> SourceImport {
+    let (line, column) = sal_position(source_text.clone(), line_starts.clone(), ref.start)
+    let shape = sal_path_shape(ref.source.clone())
+    let has_extension = shape.1
+    let normalized_has_extension = if shape.0 && has_extension && !shape.2
+        && !dynamic
+        && files.len() > 0
+        && sal_omitted_extension_resolves(filename.clone(), ref.source.clone(), files)
+    {
+        false
+    } else {
+        has_extension
+    }
+    let has_bindings = ref.is_namespace || ref.names.len() > 0
+    let restricted_suppressed = sal_suppressed(
+        source_text.clone(),
+        line_starts.clone(),
+        directives.clone(),
+        "restricted".clone(),
+        ref.start,
+    )
+    let extensions_suppressed = sal_suppressed(
+        source_text.clone(),
+        line_starts.clone(),
+        directives.clone(),
+        "extensions".clone(),
+        ref.start,
+    )
+    let relative = shape.0
+    let has_query = shape.2
+    let restricted = ref.runtime && has_bindings && !restricted_suppressed
+    let extensions = ref.runtime
+        && relative
+        && !normalized_has_extension
+        && !has_query
+        && !extensions_suppressed
+    SourceImport {
+        relative_path: filename.clone(),
+        source: ref.source,
+        line: line,
+        column: column,
+        names: ref.names,
+        is_namespace: ref.is_namespace,
+        restricted: restricted,
+        extensions: extensions,
+        locals: ref.locals,
+        jsx_props_used: false,
+        dynamic: dynamic,
+    }
+}
+
+fn sal_is_type_alias_import(source: str, tokens: Vec<SalToken>, idx: u64) -> bool {
+    if idx == 0 {
+        return false
+    }
+    let k = idx
+    while k > 0 {
+        let prev = tokens[k - 1]
+        if prev.kind == .Punct && prev.end - prev.start == 1 {
+            let ch = source.byte(prev.start)
+            if ch == 59 || ch == 123 || ch == 125 {
+                break
+            }
+        }
+        k -= 1
+    }
+    if sal_tok_is_ident(source.clone(), tokens.clone(), k, "type".clone()) {
+        return true
+    }
+    if sal_tok_is_ident(source.clone(), tokens.clone(), k, "export".clone())
+        && sal_tok_is_ident(source.clone(), tokens.clone(), k + 1, "type".clone())
+    {
+        return true
+    }
+    if sal_tok_is_ident(source.clone(), tokens.clone(), k, "declare".clone()) {
+        if sal_tok_is_ident(source.clone(), tokens.clone(), k + 1, "type".clone()) {
+            return true
+        }
+        if sal_tok_is_ident(source.clone(), tokens.clone(), k + 1, "export".clone())
+            && sal_tok_is_ident(source.clone(), tokens.clone(), k + 2, "type".clone())
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn sal_parse_file_audit(filename: str, source_text: str, files: Vec<str>) -> SourceFileAudit {
+    let audit = SourceFileAudit {
+        imports: Vec.new(),
+        wildcard_exports: Vec.new(),
+        snapshots: Vec.new(),
+        failed: false,
+    }
+    let parse_content = if filename.ends_with(".vue") || filename.ends_with(".svelte") || filename.ends_with(".astro") {
+        sal_component_script_mask(filename.clone(), source_text.clone())
+    } else {
+        source_text.clone()
+    }
+    let lower_name = ascii_lower(filename.clone())
+    let jsx = lower_name.ends_with(".tsx") || lower_name.ends_with(".jsx") || lower_name.ends_with(".vue")
+        || lower_name.ends_with(".svelte")
+    let lex = sal_lex(parse_content.clone(), jsx)
+    if lex.error {
+        audit.failed = true
+        return audit
+    }
+    let scope_snapshots: Vec<SourceSnapshot> = Vec.new()
+    if source_text.contains("InlineSnapshot") {
+        let snap_lex = SalLexResult {
+            tokens: lex.tokens.clone(),
+            comments: lex.comments.clone(),
+            line_starts: lex.line_starts.clone(),
+            error: false,
+        }
+        let scanned = ssa_scan_snapshots(
+            filename.clone(),
+            source_text.clone(),
+            parse_content.clone(),
+            snap_lex,
+        )
+        for snap in scanned {
+            scope_snapshots.push(snap.clone())
+        }
+    }
+    let line_starts = lex.line_starts
+    let directives = sal_collect_directives(parse_content.clone(), lex.comments, line_starts.clone())
+    let tokens = lex.tokens
+    let n = tokens.len()
+    let i = 0
+    let depth: u64 = 0
+    while i < n {
+        let tok = tokens[i]
+        if tok.kind == .Punct && tok.end - tok.start == 1 {
+            let ch = parse_content.byte(tok.start)
+            if ch == 123 {
+                depth += 1
+            } else if ch == 125 && depth > 0 {
+                depth -= 1
+            }
+        }
+        if tok.kind != .Ident {
+            i += 1
+            continue
+        }
+        let word = parse_content[tok.start..tok.end].clone()
+        if word == "import" {
+            let next_is_dynamic = i + 1 < n && sal_tok_is_punct(parse_content.clone(), tokens.clone(), i + 1, 40)
+            let prev_is_dot = i > 0 && sal_tok_is_punct(parse_content.clone(), tokens.clone(), i - 1, 46)
+            if next_is_dynamic && !prev_is_dot && !sal_is_type_alias_import(parse_content.clone(), tokens.clone(), i) {
+                // Dynamic import: only literal string / no-expression template arguments are facts.
+                if i + 2 < n {
+                    let arg = tokens[i + 2]
+                    let after_arg = i + 3
+                    if (arg.kind == .String || (arg.kind == .Template && !arg.has_expr)) && arg.closed {
+                        let source_val = sal_token_string_value(parse_content.clone(), arg)
+                        match source_val {
+                            .Some(spec) => {
+                                let ref = SaaRef {
+                                    start: tok.start,
+                                    source: spec,
+                                    names: Vec.new(),
+                                    locals: Vec.new(),
+                                    is_namespace: true,
+                                    runtime: true,
+                                    wildcard: false,
+                                }
+                                audit.imports.push(sal_make_import(
+                                    filename.clone(),
+                                    parse_content.clone(),
+                                    line_starts.clone(),
+                                    directives.clone(),
+                                    files.clone(),
+                                    move ref,
+                                    true,
+                                ))
+                            }
+                            .None => {}
+                        }
+                    }
+                    let _ = after_arg
+                }
+                i += 1
+                continue
+            }
+            if depth == 0 && !prev_is_dot && i + 1 < n && tokens[i + 1].kind != .Punct {
+                let parsed = sal_parse_import_ref(parse_content.clone(), tokens.clone(), i)
+                if parsed.0 > 0 {
+                    match parsed.1 {
+                        .Some(ref) => {
+                            audit.imports.push(sal_make_import(
+                                filename.clone(),
+                                parse_content.clone(),
+                                line_starts.clone(),
+                                directives.clone(),
+                                files.clone(),
+                                move ref,
+                                false,
+                            ))
+                        }
+                        .None => {}
+                    }
+                    i += parsed.0
+                    continue
+                }
+            } else if depth == 0 && !prev_is_dot && i + 1 < n && tokens[i + 1].kind == .Punct {
+                let pc = parse_content.byte(tokens[i + 1].start)
+                if pc == 123 || pc == 42 {
+                    let parsed = sal_parse_import_ref(parse_content.clone(), tokens.clone(), i)
+                    if parsed.0 > 0 {
+                        match parsed.1 {
+                            .Some(ref) => {
+                                audit.imports.push(sal_make_import(
+                                    filename.clone(),
+                                    parse_content.clone(),
+                                    line_starts.clone(),
+                                    directives.clone(),
+                                    files.clone(),
+                                    move ref,
+                                    false,
+                                ))
+                            }
+                            .None => {}
+                        }
+                        i += parsed.0
+                        continue
+                    }
+                }
+            }
+        }
+        if word == "export" && depth == 0 {
+            let parsed = sal_parse_export_ref(parse_content.clone(), tokens.clone(), i)
+            if parsed.0 > 0 {
+                match parsed.1 {
+                    .Some(ref) => {
+                        let start = ref.start
+                        let wildcard = ref.wildcard
+                        let wildcard_source = ref.source.clone()
+                        audit.imports.push(sal_make_import(
+                            filename.clone(),
+                            parse_content.clone(),
+                            line_starts.clone(),
+                            directives.clone(),
+                            files.clone(),
+                            move ref,
+                            false,
+                        ))
+                        if wildcard {
+                            let suppressed = sal_suppressed(
+                                parse_content.clone(),
+                                line_starts.clone(),
+                                directives.clone(),
+                                "barrel".clone(),
+                                start,
+                            )
+                            if !suppressed {
+                                let (line, column) = sal_position(parse_content.clone(), line_starts.clone(), start)
+                                audit.wildcard_exports.push(SourceWildcardExport {
+                                    relative_path: filename.clone(),
+                                    line: line,
+                                    column: column,
+                                    source: wildcard_source,
+                                })
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+                i += parsed.0
+                continue
+            }
+        }
+        i += 1
+    }
+    if source_text.contains(".svg")
+        && (source_text.contains("ReactComponent") || source_text.contains("?react")
+            || source_text.contains("?vue") || source_text.contains("?component"))
+    {
+        let props = sal_jsx_props_used(source_text.clone(), tokens.clone())
+        if props.len() > 0 {
+            let mut_i = 0
+            while mut_i < audit.imports.len() {
+                let locals = audit.imports[mut_i].locals.clone()
+                let mut_used = false
+                for local in locals {
+                    if props.contains(local.clone()) {
+                        mut_used = true
+                    }
+                }
+                if mut_used {
+                    let mut_imp = audit.imports[mut_i].clone()
+                    mut_imp.jsx_props_used = true
+                    audit.imports[mut_i] = mut_imp
+                }
+                mut_i += 1
+            }
+        }
+    }
+    for snap in scope_snapshots {
+        audit.snapshots.push(snap.clone())
+    }
+    audit
+}
+
+pub fn source_audit_parse_with_files(filename: str, source_text: str, files: Vec<str>) -> SourceFileAudit {
+    sal_parse_file_audit(filename, source_text, files)
+}
+
+fn sal_external_snapshots(filename: str, text: str) -> Vec<SourceExternalSnapshot> {
+    let out: Vec<SourceExternalSnapshot> = Vec.new()
+    let lex = sal_lex(text.clone(), false)
+    if lex.error {
+        return out
+    }
+    let tokens = lex.tokens
+    let line_starts = lex.line_starts
+    let i: u64 = 0
+    while i + 5 < tokens.len() {
+        if sal_tok_is_ident(text.clone(), tokens.clone(), i, "exports".clone())
+            && sal_tok_is_punct(text.clone(), tokens.clone(), i + 1, 91)
+            && tokens[i + 2].kind == .Template
+            && tokens[i + 2].closed
+            && !tokens[i + 2].has_expr
+            && sal_tok_is_punct(text.clone(), tokens.clone(), i + 3, 93)
+            && sal_tok_is_punct(text.clone(), tokens.clone(), i + 4, 61)
+            && tokens[i + 5].kind == .Template
+            && tokens[i + 5].closed
+            && !tokens[i + 5].has_expr
+        {
+            let name_tok = tokens[i + 2]
+            let body_tok = tokens[i + 5]
+            let name = sal_token_string_value(text.clone(), name_tok) ?? "".clone()
+            let body = sal_token_string_value(text.clone(), body_tok) ?? "".clone()
+            let lines = body.split("\n").len()
+            if lines > 300 {
+                let (ln, col) = sal_position(text.clone(), line_starts.clone(), tokens[i].start)
+                out.push(SourceExternalSnapshot {
+                    relative_path: filename.clone(),
+                    line: ln,
+                    column: col,
+                    name: name,
+                    line_count: lines,
+                })
+            }
+            i += 6
+            continue
+        }
+        i += 1
+    }
+    out
+}
