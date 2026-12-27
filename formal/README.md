@@ -157,6 +157,29 @@ positive witness and two broken-model controls, and compares all 32 Boolean
 inputs with `shouldFlagAppleCrossCompileOnMacos`. Command parsing and runner
 resolution are outside the model and covered by ordinary tests.
 
+### Blood-only rule gates (local, optional)
+
+Blood-only rules have no TypeScript reference implementation, so these Z3 models
+check the post-parse Boolean gate contracts and are paired with the Blood unit
+tests that cover parsing/path/version cases:
+
+- `bun run --cwd formal verify:missing-blood-cache` — warning requires Blood
+  check/test/build evidence and an enabled cache step covering the portable cache
+  paths; disabled/reusable jobs and non-covering paths stay quiet. Blood tests
+  cover command/path/Windows guidance.
+- `bun run --cwd formal verify:reftable-checkout` — warning requires known,
+  >=1000 refs plus full-history checkout on an eligible non-Windows hosted job
+  without explicit ref-storage input or prior reftable config. Blood tests cover
+  checkout version parsing, config command parsing, thresholds and abstention.
+- `bun run --cwd formal verify:submodule-filter` — warning requires explicit
+  non-empty filter + submodules on an eligible non-Windows hosted checkout.
+  Blood tests cover input parsing and version handling.
+
+Each script includes positive/negative witnesses, broken-model controls and
+exhaustive Boolean comparison with its small reference decision function. The
+models do not parse YAML or prove the Blood implementation; ordinary Blood tests
+bridge those layers.
+
 ### Fast Cache Action recommendation (local, optional)
 
 `bun run --cwd formal verify:fast-cache-action` runs

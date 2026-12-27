@@ -88,7 +88,8 @@ sparse-scoped to `blood/` because the repository contains Windows-reserved
 paths (`src/repository-signals/aux.ts`).
 
 Supported release matrix is native Linux x86_64/arm64 and Windows x86_64
-(plus opt-in local/CI macOS arm64 verification). Cross-compilation from a
-single host still requires a target linker and sysroot (e.g. `lld`/mold and
-glibc/musl or `xwin`); experimental Zig/xwin CI jobs are intentionally not
-part of the supported matrix.
+(plus opt-in local/CI macOS arm64 verification). Cross-compilation is not
+required for CI: each supported platform builds its own binary on its runner.
+Optional `TARGET` cross-compilation still requires a target linker and sysroot
+(e.g. `lld`/mold and glibc/musl or `xwin`); experimental Zig/xwin CI jobs are
+intentionally not part of the supported matrix.

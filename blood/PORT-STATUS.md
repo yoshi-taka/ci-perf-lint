@@ -29,8 +29,11 @@ file. `blood check` and `blood test` must stay green after every slice.
 - Repository signals/scanning: `repository_signals` (`RepositorySignals`,
   `DockerSignals`) + `RuleContext` fields; synchronous `RepositoryScanContext`,
   repository signal collectors, source audit, and CLI wiring are ported (see
-  repository scan/signals foundation below). Remaining source-audit AST
-  approximations are documented in code.
+  repository scan/signals foundation below). Source audit now uses a token
+  lexer + module declaration parser, scope-aware inline snapshot analyzer,
+  component script extraction, JSX prop facts and strict external snapshots;
+  optional non-ported pieces are listed in
+  `docs/internal/source-audit-port-gap-2026-12-27.md`.
 - Rules registered in `rules/registry.blood`: **241** rules id list
   (including Blood-only `prefer-reftable-checkout-for-many-refs` and
   `prefer-submodule-filter-propagation`);
@@ -96,7 +99,10 @@ file. `blood check` and `blood test` must stay green after every slice.
   parsing (default/named/namespace/re-export/type-only import classification,
   local aliases, JSX-props-used suppression for SVG component imports),
   reference resolution, barrel detection, and inline+external snapshot
-  scanning; remaining full oxc-parser AST approximations stay in TS.
+  scanning. Blood has its own token parser (not an oxc dependency) with
+  scope-aware snapshot provenance; remaining optional gaps (SFC template
+  expressions, full tsconfig/workspace package resolution, TS performance
+  plumbing) are documented in `docs/internal/source-audit-port-gap-2026-12-27.md`.
 - Repository scan/signals foundation: synchronous `RepositoryScanContext`
   (path resolve/exists/read, package.json parse/dependency index, sorted walk,
   workspace manifests, preloaded config/file cache) and lean preloaded-cache
@@ -115,7 +121,7 @@ file. `blood check` and `blood test` must stay green after every slice.
   and scheduled-heavy-workflow-without-throttling. Native package signals,
   Gemfile-derived Rails/Ruby versions, Husky hook command counts, and
   reusable-workflow graph wiring are collected in CLI scans. Remaining
-  rules/evidence layers and source-audit approximations remain in TS.
+  rules/evidence layers stay in TS; source audit is Blood-native.
 - Output: `reporters_text`, `reporters_json`, `reporters_github`,
   `reporters_gitlab`, `reporters_fingerprint`, `reporters_sarif`,
   `reporters_markdown`, `reporters_handoff`, plus CLI option parsing
@@ -390,7 +396,7 @@ file. `blood check` and `blood test` must stay green after every slice.
   rule, orb-backed command internals). All registered repository diagnostics
   are ported; full-mode fixture parity across all 629 fixtures now matches the
   TS CLI on normalized finding fields, checked by `blood/scripts/parity.ts`.
-- Tests: `blood check` ok; `blood test` 1399 passed / 0 failed; release build
+- Tests: `blood check` ok; `blood test` 1423 passed / 0 failed; release build
   ok.
 
 ## Parity harness and crash fixes (2026-12-27)
@@ -426,7 +432,7 @@ file. `blood check` and `blood test` must stay green after every slice.
 
 - Toolchain: Blood 0.0.24 (upgraded from 0.0.23); current 0.0.25 local runs
   also pass check/test and fixture parity (629/629).
-- Toolchain: Blood 0.0.25 (0.0.24 minimum for cross-build notes below); `blood check` ok; `blood test` 1399 passed / 0 failed; `blood build --release`
+- Toolchain: Blood 0.0.25 (0.0.24 minimum for cross-build notes below); `blood check` ok; `blood test` 1423 passed / 0 failed; `blood build --release`
   ok; workflow-only self-audit exits 0 with 0 findings.
 
 ## Final parity and quality pass (2026-12-27)
@@ -449,7 +455,7 @@ file. `blood check` and `blood test` must stay green after every slice.
   workflow YAML parsing, source audit/component masking, and shell scanners.
 - Added `ddcostopsaas` and `actions-performance-lint` to
   `blood/parity-corpus.json` (13 pinned repos total).
-- Final verification: `blood check` ok; `blood test` 1399 passed / 0 failed;
+- Final verification: `blood check` ok; `blood test` 1423 passed / 0 failed;
   `blood build --release` ok; parity 726 matched / 0 mismatched / 0 errors
   (693 fixture/golden/CLI targets) and corpus 13 matched / 0 mismatched;
   `bun run lint` + `bun run audit:static` pass on the merged main tree.
@@ -536,17 +542,21 @@ Buildkite-specific rule files plus all 3 Buildkite general rules
 `missing-if-changed`), CircleCI 8/8 rule files plus
 `consider-faster-ci-provider` for CircleCI jobs. All 83 `circleci-*` and 18
 `buildkite-*` fixtures match TS in full mode. All registered repository
-diagnostics are now ported; remaining source-audit approximations are listed in
-the ported section.
+diagnostics are now ported; source audit is Blood-native (token parser,
+scope-aware snapshots, SFC scripts, JSX props) with optional gaps recorded in
+`docs/internal/source-audit-port-gap-2026-12-27.md`.
 
 ## Next
 
-1. Close residual CircleCI/Buildkite model edges (matrix/expression resolution
-   across all rules, orb-backed command details) and any remaining source-audit
-   AST approximations.
-2. Extend packaging beyond host-platform archives if release targets need
-   cross-compiled artifacts/signing (requires an ELF-capable cross linker and
-   Linux sysroot on the build host; lld/mold can substitute for GNU ld).
+1. Optional residual model edges: CircleCI Docker orb parameter evidence in
+   repository diagnostics, and non-relative tsconfig/workspace barrel resolution
+   (see `docs/internal/source-audit-port-gap-2026-12-27.md`). CircleCI/Buildkite
+   matrix/expression/orb boundary model gaps were closed beyond TS parity;
+   unresolved orbs remain opaque as in TS.
+2. Packaging targets are the per-platform native CI binaries (Linux x86_64,
+   Linux arm64, Windows x86_64; macOS arm64 opt-in) plus signing. Cross-compiling
+   from one host is not a requirement; optional `TARGET` builds need an
+   ELF-capable linker/sysroot on the build host.
 
 ## Distribution
 
