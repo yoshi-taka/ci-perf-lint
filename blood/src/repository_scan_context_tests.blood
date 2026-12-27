@@ -221,6 +221,43 @@ test "workspace manifest discovery reads pnpm-workspace literal packages" {
     }
 }
 
+test "estimate_ref_count counts heads, remotes, and tags" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-refs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.write_text("$root/file.txt", "x\n")?
+        let init_cmd = std.sys.argv_command(["git".clone(), "-C".clone(), root.clone(), "init".clone(), "-q".clone()])
+        let _ = std.sys.Process.run(init_cmd)?
+        let add_cmd = std.sys.argv_command(["git".clone(), "-C".clone(), root.clone(), "add".clone(), "file.txt".clone()])
+        let _ = std.sys.Process.run(add_cmd)?
+        let commit_cmd = std.sys.argv_command([
+            "git".clone(), "-C".clone(), root.clone(),
+            "-c".clone(), "user.name=T".clone(), "-c".clone(), "user.email=t@example.invalid".clone(),
+            "-c".clone(), "commit.gpgsign=false".clone(),
+            "commit".clone(), "-q".clone(), "-m".clone(), "init".clone(),
+        ])
+        let _ = std.sys.Process.run(commit_cmd)?
+        let branch_cmd = std.sys.argv_command(["git".clone(), "-C".clone(), root.clone(), "branch".clone(), "feature".clone()])
+        let _ = std.sys.Process.run(branch_cmd)?
+        let tag_cmd = std.sys.argv_command([
+            "git".clone(), "-C".clone(), root.clone(),
+            "-c".clone(), "tag.gpgsign=false".clone(),
+            "tag".clone(), "v1".clone(),
+        ])
+        let _ = std.sys.Process.run(tag_cmd)?
+        let remote_cmd = std.sys.argv_command([
+            "git".clone(), "-C".clone(), root.clone(),
+            "update-ref".clone(), "refs/remotes/origin/main".clone(), "HEAD".clone(),
+        ])
+        let _ = std.sys.Process.run(remote_cmd)?
+        let scan = RepositoryScanContext.new(root.clone())
+        assert scan.estimate_ref_count() == .Some(4)
+        let outside = RepositoryScanContext.new("/private/var/folders/does-not-exist/apl-refs")
+        assert outside.estimate_ref_count().is_none()
+    }
+}
+
 test "walk_files reuses precomputed inventory and filters subdirectories" {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let scan = RepositoryScanContext.new(".")

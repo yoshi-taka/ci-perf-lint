@@ -7,11 +7,15 @@ let match: RegExpExecArray | null
 while ((match = re.exec(ts))) {
   ids.push(match[1]!)
 }
+// Blood-only rules that are intentionally not ported back to TS.
+for (const id of ["prefer-reftable-checkout-for-many-refs"]) {
+  if (!ids.includes(id)) ids.push(id)
+}
 
 let out = `namespace actions_performance_lint
 
 // Generated from src/rule-engine/rule-id.ts (RULE_REGISTRY) by
-// scripts/gen_rule_ids.ts. Do not edit by hand.
+// scripts/gen_rule_ids.ts, plus Blood-only rule ids. Do not edit by hand.
 
 pub fn rule_ids() -> Vec<str> {
     "${ids.join(" ")}".split(" ")

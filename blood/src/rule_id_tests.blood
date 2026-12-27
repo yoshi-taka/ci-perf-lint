@@ -1,10 +1,11 @@
 namespace actions_performance_lint
 
-test "rule registry mirrors the TS RULE_REGISTRY" {
-    assert rule_ids().len() == 238
+test "rule registry mirrors the TS RULE_REGISTRY plus Blood-only rules" {
+    assert rule_ids().len() == 239
     assert is_registered_rule_id("missing-concurrency")
     assert is_registered_rule_id("prefer-uv-pip-over-pip")
     assert is_registered_rule_id("prefer-unused-code-check-in-ci")
+    assert is_registered_rule_id("prefer-reftable-checkout-for-many-refs")
     assert !is_registered_rule_id("not-a-rule")
     assert !is_registered_rule_id("")
 }

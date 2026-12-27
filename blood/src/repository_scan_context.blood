@@ -29,6 +29,8 @@ pub struct RepositoryScanContext {
     pub inventory_ready: bool
     /// Visible file count matching the TS warmed scanner index, when computed.
     pub estimated_files: Option<u64>
+    /// Local ref count from `git for-each-ref` for refs/heads, refs/remotes, refs/tags.
+    pub estimated_refs: Option<u64>
     pub workspace_manifests_ready: bool
     /// Root package.json dependency name -> declared spec.
     pub package_dep_specs: Map<str, str>
@@ -81,6 +83,7 @@ pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
         inventory_files: Vec.new(),
         inventory_ready: false,
         estimated_files: .None,
+        estimated_refs: .None,
         workspace_manifests_ready: false,
         package_dep_specs: Map.new(),
         package_dep_specs_ready: false,
@@ -719,6 +722,33 @@ pub fn RepositoryScanContext.estimate_visible_file_count(
 /// Count of visible repository files. Blood precomputes the file inventory in
 /// build_repository_context (the TS estimatedFileCount warmed-index path), so
 /// rules can read the count without filesystem capabilities.
+/// Count local branches, remote-tracking branches and tags via one git
+/// for-each-ref call. Returns `.None` outside a git repository or on failure.
+pub fn RepositoryScanContext.estimate_ref_count(
+    scan: RepositoryScanContext,
+) -> Option<u64> needs { std.sys.Process } {
+    let cmd = std.sys.command("git".clone())
+    std.sys.arg(mut cmd, "-C".clone())
+    std.sys.arg(mut cmd, scan.repo_root.clone())
+    std.sys.arg(mut cmd, "for-each-ref".clone())
+    std.sys.arg(mut cmd, "--format=%(refname)".clone())
+    std.sys.arg(mut cmd, "refs/heads".clone())
+    std.sys.arg(mut cmd, "refs/remotes".clone())
+    std.sys.arg(mut cmd, "refs/tags".clone())
+    let out = std.sys.Process.run(cmd) catch { _ => return .None }
+    let count: u64 = 0
+    for line in out.stdout.split("\n") {
+        if line.trim().len() > 0 {
+            count += 1
+        }
+    }
+    .Some(count)
+}
+
+pub fn RepositoryScanContext.estimated_ref_count(scan: RepositoryScanContext) -> Option<u64> {
+    scan.estimated_refs
+}
+
 pub fn RepositoryScanContext.estimated_file_count(scan: RepositoryScanContext) -> Option<u64> {
     match scan.estimated_files {
         .Some(n) => return .Some(n),

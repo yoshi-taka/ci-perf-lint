@@ -283,6 +283,7 @@ Current rule registry:
 - `prefer-pyright-performance-milestone`
 - `prefer-python-3-11`
 - `prefer-rails-performance-milestone`
+- `prefer-reftable-checkout-for-many-refs`
 - `prefer-ruby-3-yjit`
 - `prefer-ruff-format-over-black`
 - `prefer-ruff-import-sorting-over-isort`

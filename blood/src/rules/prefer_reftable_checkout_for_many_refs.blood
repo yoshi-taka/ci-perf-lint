@@ -1,0 +1,280 @@
+namespace actions_performance_lint
+
+// Blood-only rule: full-history checkouts in repositories with many refs can
+// spend time writing/updating files-format refs. Suggest enabling Git's
+// reftable backend before actions/checkout.
+
+pub fn prefer_reftable_checkout_for_many_refs_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "prefer-reftable-checkout-for-many-refs",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-reftable-checkout-for-many-refs.md",
+    )
+    m.max_findings = .Some(3)
+    m
+}
+
+const rrc_ref_threshold: u64 = 1000
+const rrc_large_repo_file_threshold: u64 = 1000
+
+/// Version-aware eligibility covers the checkout majors whose `git init`
+/// path has been verified (v2.7.0 through v7.0.1). Older v1 and unknown
+/// future majors are skipped rather than guessed.
+fn rrc_parse_major_version(text: str) -> Option<u64> {
+    let normalized = ascii_lower(text.trim().clone())
+    if !normalized.starts_with("v") {
+        return .None
+    }
+    let rest = normalized[1..].clone()
+    let mut_i: u64 = 0
+    while mut_i < rest.len() {
+        let b = rest.byte(mut_i)
+        if b < 48 || b > 57 {
+            break
+        }
+        mut_i += 1
+    }
+    if mut_i == 0 {
+        return .None
+    }
+    let major = std.num.parse_u64(rest[..mut_i].clone()) catch { _ => return .None }
+    if major < 2 || major > 7 {
+        return .None
+    }
+    .Some(major)
+}
+
+fn rrc_checkout_major_from_comment(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+) -> Option<u64> {
+    let node = match step.uses_node {
+        .Some(n) => n,
+        .None => return .None
+    }
+    let loc = workflow.doc.location(workflow.relative_path.clone(), node)
+    if loc.line < 1 {
+        return .None
+    }
+    let lines = workflow.doc.src.split("\n")
+    if loc.line > lines.len() {
+        return .None
+    }
+    let line = lines[loc.line - 1]
+    let hash = line.rfind("#") ?? line.len()
+    if hash >= line.len() {
+        return .None
+    }
+    let comment = line[hash + 1..].trim().clone()
+    rrc_parse_major_version(comment)
+}
+
+fn rrc_checkout_major(workflow: WorkflowDocument, step: WorkflowStep) -> Option<u64> {
+    let uses = step.uses ?? ""
+    if !starts_with_ci(uses.clone(), "actions/checkout@") {
+        return .None
+    }
+    let at = uses.rfind("@") ?? uses.len()
+    if at >= uses.len() {
+        return .None
+    }
+    let tag = uses[at + 1..].trim().clone()
+    match rrc_parse_major_version(tag.clone()) {
+        .Some(major) => return .Some(major),
+        .None => {}
+    }
+    // SHA-pinned actions often document the upstream major in a trailing
+    // `# vN` comment; use it only when the comment carries an explicit vN.
+    rrc_checkout_major_from_comment(workflow, step)
+}
+
+fn rrc_fetch_depth_is_zero(step: WorkflowStep) -> bool {
+    match step.with_cache.get("fetch-depth") ?? .Null {
+        .Int(n) => n == 0,
+        .Float(f) => f == 0.0,
+        .Str(s) => s.trim() == "0",
+        _ => false
+    }
+}
+
+fn rrc_has_explicit_ref_storage_input(step: WorkflowStep) -> bool {
+    match step.with_cache.get("ref-storage-format") {
+        .Some(_) => return true,
+        .None => {}
+    }
+    match step.with_cache.get("ref-format") {
+        .Some(_) => true,
+        .None => false
+    }
+}
+
+fn rrc_is_read_only_config_flag(word: str) -> bool {
+    word == "--get"
+        || word == "--get-all"
+        || word == "--get-regexp"
+        || word == "--list"
+        || word == "-l"
+        || word == "--unset"
+        || word == "--unset-all"
+        || word == "--remove-section"
+}
+
+/// Detect assignments to the new or legacy reftable default config key.
+/// Returns `.Some(true)` for reftable, `.Some(false)` for another value.
+fn rrc_reftable_config_assignment(args: Vec<str>) -> Option<bool> {
+    let key_index: Option<u64> = .None
+    let mut_i: u64 = 0
+    while mut_i < args.len() {
+        let word = args[mut_i]
+        if key_index.is_none()
+            && (word == "init.defaultRefStorageFormat"
+                || word == "init.defaultRefFormat"
+                || word.starts_with("init.defaultRefStorageFormat=")
+                || word.starts_with("init.defaultRefFormat="))
+        {
+            key_index = .Some(mut_i)
+        }
+        mut_i += 1
+    }
+    let .Some(index) = key_index else { return .None }
+    let mut_j: u64 = 0
+    while mut_j < args.len() {
+        if rrc_is_read_only_config_flag(args[mut_j].clone()) {
+            return .None
+        }
+        mut_j += 1
+    }
+    let key = args[index]
+    let raw_value: Option<str> = if key.contains("=") {
+        let eq = key.find("=") ?? 0
+        .Some(key[eq + 1..].clone())
+    } else if index + 1 < args.len() {
+        .Some(args[index + 1].clone())
+    } else {
+        .None
+    }
+    let .Some(raw) = raw_value else { return .None }
+    .Some(ascii_lower(raw.trim().clone()) == "reftable")
+}
+
+fn rrc_args_have_global_scope(args: Vec<str>) -> bool {
+    for word in args {
+        if word == "--global" || word == "--system" {
+            return true
+        }
+    }
+    false
+}
+
+fn rrc_update_reftable_state(run: str, current: bool) -> bool {
+    let state = current
+    for words in shell_invocations(run, true) {
+        if words.len() < 2 || words[0] != "git" || words[1] != "config" {
+            continue
+        }
+        let args = words.slice(2, words.len())
+        if !rrc_args_have_global_scope(args.clone()) {
+            continue
+        }
+        match rrc_reftable_config_assignment(args.clone()) {
+            .Some(enabled) => state = enabled,
+            .None => {}
+        }
+    }
+    state
+}
+
+fn rrc_job_find_checkout(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Option<WorkflowStep> {
+    let reftable_enabled = false
+    for step in job.steps {
+        if step_is_statically_disabled(workflow.doc, step) {
+            continue
+        }
+        match step.run {
+            .Some(run) => {
+                reftable_enabled = rrc_update_reftable_state(run, reftable_enabled)
+            }
+            .None => {}
+        }
+        if !starts_with_ci(step.uses ?? "", "actions/checkout@") {
+            continue
+        }
+        if rrc_checkout_major(workflow, step).is_none() {
+            continue
+        }
+        if !rrc_fetch_depth_is_zero(step)
+            || rrc_has_explicit_ref_storage_input(step)
+            || reftable_enabled
+        {
+            continue
+        }
+        return .Some(step.clone())
+    }
+    .None
+}
+
+pub fn check_prefer_reftable_checkout_for_many_refs(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan = match context.scan_context {
+        .Some(scan) => scan,
+        .None => return findings
+    }
+    let ref_count = match scan.estimated_ref_count() {
+        .Some(count) => count,
+        .None => return findings
+    }
+    if ref_count < rrc_ref_threshold {
+        return findings
+    }
+    let file_count = match scan.estimated_file_count() {
+        .Some(count) => count,
+        .None => 0
+    }
+    let score: u64 = if file_count >= rrc_large_repo_file_threshold { 58 } else { 50 }
+    let meta = prefer_reftable_checkout_for_many_refs_meta()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow
+            || job_is_statically_disabled(workflow, job)
+            || job_uses_container(workflow.doc, job)
+            || !job_runs_on_standard_hosted_runner(workflow.doc, job)
+        {
+            continue
+        }
+        let spec = get_runs_on_spec(workflow.doc, job)
+        if spec.is_windows {
+            continue
+        }
+        let checkout = match rrc_job_find_checkout(workflow, job) {
+            .Some(step) => step,
+            .None => continue
+        }
+        let major = rrc_checkout_major(workflow, checkout) ?? 0
+        let uses_label = checkout.uses ?? "actions/checkout".clone()
+        let anchor_node: Option<yaml.NodeId> = match checkout.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(checkout.node)
+        }
+        let message = "Job \"${job.id}\" runs ${uses_label} with fetch-depth: 0 while the repository has ${ref_count} refs without reftable ref storage.".clone()
+        let why = "Git's reftable backend stores many branches, remote-tracking refs and tags compactly and reduces the cost of ref updates and reads. A full-history actions/checkout fetches all branches and tags, so repositories with many refs can spend noticeable time in files-format ref handling. Verified actions/checkout v2.7.0 through v7.0.1 initialize with plain git init and copy ~/.gitconfig (v6+ only adds an optional --object-format=sha256 flag), so a pre-checkout global config applies across those majors; v1 and unknown future majors are skipped. Reftable requires Git 2.45+ on the runner.".clone()
+        let suggestion = "Before actions/checkout, configure reftable for newly initialized repositories: run `git config --global init.defaultRefStorageFormat reftable` and, for Git versions before 2.54, `git config --global init.defaultRefFormat reftable`. Keep fetch-depth: 0 only when all history/refs are actually required. Verify `git --version` is 2.45+ and that downstream Git tooling supports reftable.".clone()
+        let measurement = "Compare checkout step duration, ref update time and git operation time with and without reftable on the same runner and repository, and verify fetch/status/log integrity.".clone()
+        let ai = "Review ${workflow.relative_path} job \"${job.id}\" and its ${uses_label} checkout (major version ${major}). Because it uses fetch-depth: 0 in a repository with ${ref_count} refs, consider adding a pre-checkout step that sets both init.defaultRefStorageFormat and init.defaultRefFormat to reftable when the runner Git is 2.45+ and downstream tools are compatible. Preserve fetch-depth: 0 if full history is truly required; verify checkout behavior and timing.".clone()
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            suggestion,
+            measurement,
+            ai,
+            score,
+        )
+        findings.push(build_diagnostic(workflow, meta, anchor_node, .Legacy(details)))
+    }
+    findings
+}

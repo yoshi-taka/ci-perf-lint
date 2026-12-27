@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 test "every registered rule has metadata and a runner" {
     let ids = registered_workflow_rule_ids()
-    assert ids.len() == 190
+    assert ids.len() == 191
     for id in ids {
         match rule_meta_for(id) {
             .Some(meta) => assert meta.id == id,

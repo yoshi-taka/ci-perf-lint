@@ -2725,6 +2725,7 @@ pub fn build_repository_context(
     let scan = RepositoryScanContext.new(repo_root)
     scan.tracked_paths = scan.tracked_files()
     scan.estimated_files = scan.estimate_visible_file_count()
+    scan.estimated_refs = scan.estimate_ref_count()
     let all_files = scan.walk_files(".")
     rsc_prime_inventory(mut scan, all_files.clone())
     if scan.estimated_files.is_none() {
