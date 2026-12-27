@@ -302,6 +302,7 @@ Current rule registry:
 - `prefer-storybook-6-minor-performance-milestone`
 - `prefer-storybook-7-minor-performance-milestone`
 - `prefer-storybook-test-flag`
+- `prefer-submodule-filter-propagation`
 - `prefer-tailwind-v4-upgrade-tool`
 - `prefer-test-reporter-2-3-for-xml`
 - `prefer-tsrs-over-tsgolint`

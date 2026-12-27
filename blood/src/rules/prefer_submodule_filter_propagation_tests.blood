@@ -1,0 +1,137 @@
+namespace actions_performance_lint
+
+fn psp_test_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n$steps",
+    )?
+}
+
+test "submodule filter propagation flags explicit filter with submodules" {
+    let w = psp_test_wf(
+        "      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: true\n",
+    )?
+    let findings = check_prefer_submodule_filter_propagation(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-submodule-filter-propagation"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 46
+    assert findings[0].message.contains("Job \"build\"")
+    assert findings[0].message.contains("actions/checkout@v7")
+    assert findings[0].message.contains("filter \"blob:none\"")
+    assert findings[0].suggestion.contains("does not propagate")
+    assert findings[0].suggestion.contains("PR #2508")
+    assert findings[0].suggestion.contains("Git 2.36+")
+    assert findings[0].suggestion.contains("git submodule update --init --recursive --filter=<same-filter>")
+    assert findings[0].suggestion.contains("Preserve fetch-depth")
+    assert findings[0].location.line == 7
+    assert prefer_submodule_filter_propagation_meta().max_findings == .Some(3)
+}
+
+test "submodule filter propagation accepts recursive and other explicit filters" {
+    let cases = "true|recursive|Recursive|TRUE".split("|")
+    for submodules in cases {
+        let w = psp_test_wf(
+            "      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: $submodules\n",
+        )?
+        assert check_prefer_submodule_filter_propagation(w).len() == 1
+    }
+    let limit = psp_test_wf(
+        "      - uses: actions/checkout@v4\n        with:\n          filter: blob:limit=1m\n          submodules: recursive\n",
+    )?
+    let findings = check_prefer_submodule_filter_propagation(limit)
+    assert findings.len() == 1
+    assert findings[0].message.contains("blob:limit=1m")
+    let mixed_case = psp_test_wf(
+        "      - uses: actions/checkout@v6\n        with:\n          Filter: blob:none\n          Submodules: recursive\n",
+    )?
+    assert check_prefer_submodule_filter_propagation(mixed_case).len() == 1
+}
+
+test "submodule filter propagation skips sparse auto filter and disabled submodules" {
+    let sparse_only = psp_test_wf(
+        "      - uses: actions/checkout@v7\n        with:\n          sparse-checkout: src\n          submodules: recursive\n",
+    )?
+    assert check_prefer_submodule_filter_propagation(sparse_only).len() == 0
+    let sparse_explicit = psp_test_wf(
+        "      - uses: actions/checkout@v7\n        with:\n          sparse-checkout: src\n          filter: blob:none\n          submodules: recursive\n",
+    )?
+    assert check_prefer_submodule_filter_propagation(sparse_explicit).len() == 1
+    let empty_filters = "filter: \"\"|filter: \"   \"".split("|")
+    for line in empty_filters {
+        let w = psp_test_wf(
+            "      - uses: actions/checkout@v7\n        with:\n          $line\n          submodules: true\n",
+        )?
+        assert check_prefer_submodule_filter_propagation(w).len() == 0
+    }
+    let submodule_cases = "submodules: false|submodules: \"false\"|submodules: $${{ inputs.submodules }}".split("|")
+    for line in submodule_cases {
+        let w = psp_test_wf(
+            "      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          $line\n",
+        )?
+        assert check_prefer_submodule_filter_propagation(w).len() == 0
+    }
+    let absent = psp_test_wf(
+        "      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n",
+    )?
+    assert check_prefer_submodule_filter_propagation(absent).len() == 0
+    let no_filter = psp_test_wf(
+        "      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+    )?
+    assert check_prefer_submodule_filter_propagation(no_filter).len() == 0
+}
+
+test "submodule filter propagation is version-aware for actions/checkout" {
+    let supported = ["v2.7.0", "v4.4.0", "v5.1.0", "v6.1.0", "v7.0.1", "v7"]
+    for version in supported {
+        let w = psp_test_wf(
+            "      - uses: actions/checkout@$version\n        with:\n          filter: blob:none\n          submodules: true\n",
+        )?
+        assert check_prefer_submodule_filter_propagation(w).len() == 1
+    }
+    let unsupported = ["v1.2.0", "v8.0.0", "main", "0123456789abcdef0123456789abcdef01234567"]
+    for tag in unsupported {
+        let w = psp_test_wf(
+            "      - uses: actions/checkout@$tag\n        with:\n          filter: blob:none\n          submodules: true\n",
+        )?
+        assert check_prefer_submodule_filter_propagation(w).len() == 0
+    }
+    let sha_v6 = psp_test_wf(
+        "      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2\n        with:\n          filter: blob:none\n          submodules: true\n",
+    )?
+    assert check_prefer_submodule_filter_propagation(sha_v6).len() == 1
+    let sha_v1 = psp_test_wf(
+        "      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v1\n        with:\n          filter: blob:none\n          submodules: true\n",
+    )?
+    assert check_prefer_submodule_filter_propagation(sha_v1).len() == 0
+}
+
+test "submodule filter propagation skips unsupported jobs and disabled steps" {
+    let w = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "on: push\njobs:\n  windows:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: true\n  selfHosted:\n    runs-on: [self-hosted, linux]\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: true\n  disabled:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: true\n  container:\n    runs-on: ubuntu-latest\n    container: ubuntu:24.04\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: true\n  reusable:\n    uses: ./.github/workflows/other.yml\n  disabledStep:\n    runs-on: ubuntu-latest\n    steps:\n      - if: false\n        uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: true\n  otherAction:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: useblacksmith/checkout@v2\n        with:\n          filter: blob:none\n          submodules: true\n  multi:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: true\n      - uses: actions/checkout@v7\n        with:\n          filter: blob:limit=1m\n          submodules: recursive\n  mac:\n    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: true\n",
+    )?
+    let findings = check_prefer_submodule_filter_propagation(w)
+    assert findings.len() == 2
+    assert findings[0].message.contains("Job \"multi\"")
+    assert findings[0].message.contains("blob:none")
+    assert findings[1].message.contains("Job \"mac\"")
+}
+
+test "submodule filter propagation follows standard hosted runner gating" {
+    let unresolved = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: $${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: true\n",
+    )?
+    assert check_prefer_submodule_filter_propagation(unresolved).len() == 0
+    let ubuntu = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          filter: blob:none\n          submodules: true\n",
+    )?
+    assert check_prefer_submodule_filter_propagation(ubuntu).len() == 1
+}

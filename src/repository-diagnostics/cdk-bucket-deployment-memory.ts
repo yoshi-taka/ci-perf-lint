@@ -72,8 +72,8 @@ function positionAt(content: string, index: number): { line: number; column: num
 
 type RgResult = { kind: "files"; files: string[] } | { kind: "error" };
 
-/** Grep engines tried in order: ripgrep, then the bgrep drop-in. */
-const GREP_BINARIES: readonly string[] = ["rg", "bgrep"];
+/** File scanner: bgrep (Blood's ripgrep-compatible searcher). */
+const GREP_BINARIES: readonly string[] = ["bgrep"];
 
 async function findBucketDeploymentFiles(repoRoot: string): Promise<RgResult> {
   for (const binary of GREP_BINARIES) {

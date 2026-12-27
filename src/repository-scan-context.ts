@@ -29,8 +29,8 @@ interface WalkFilesOptions {
 const WALK_DIRECTORY_LIMIT = 50;
 const WALK_FILE_LIMIT = 500;
 
-/** Grep engines tried in order: ripgrep, then the bgrep drop-in. */
-const GREP_BINARIES: readonly string[] = ["rg", "bgrep"];
+/** File-list scanner: bgrep (Blood's ripgrep-compatible searcher). */
+const GREP_BINARIES: readonly string[] = ["bgrep"];
 
 const DEFAULT_IGNORED_DIRECTORIES = new Set([
   ".git",
@@ -209,7 +209,9 @@ export class RepositoryScanContext {
         // git not available
       }
     }
-    return null;
+    // Non-git trees or a failing git fallback still need a count for rules
+    // that gate on repository size; walk without the small-tree cap.
+    return (await this.walkFiles(".")).length;
   }
 
   warn(source: string, message: string): void {

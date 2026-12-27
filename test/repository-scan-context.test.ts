@@ -14,7 +14,7 @@ async function git(repoRoot: string, ...args: string[]): Promise<void> {
 }
 
 function hasGrepBinary(): boolean {
-  return ["rg", "bgrep"].some((binary) => Bun.spawnSync(["which", binary]).exitCode === 0);
+  return Bun.spawnSync(["which", "bgrep"]).exitCode === 0;
 }
 
 afterEach(async () => {
@@ -285,7 +285,7 @@ describe("RepositoryScanContext", () => {
         expect(count).toBe(2);
         expect(ranGitLsFiles).toBe(false);
       } else {
-        expect(count).toBe(null);
+        expect(count).toBe(2);
         expect(ranGitLsFiles).toBe(true);
       }
     } finally {
@@ -306,7 +306,7 @@ describe("RepositoryScanContext", () => {
     Bun.spawn = ((cmd: string[], options: Parameters<typeof Bun.spawn>[1]) => {
       spawns.push(cmd.join(" "));
       // Simulate Bun's ENOENT behavior when neither grep engine is installed.
-      if (cmd[0] === "rg" || cmd[0] === "bgrep") {
+      if (cmd[0] === "bgrep") {
         throw new Error(`Executable not found in $PATH: "${cmd[0]}"`);
       }
       return originalBunSpawn(cmd, options);
@@ -315,9 +315,8 @@ describe("RepositoryScanContext", () => {
       const count = await context.estimatedFileCount();
 
       // git ls-files answers with the staged-only count; the untracked b.txt is
-      // invisible to the fallback, which is why the warmed rg index is preferred.
+      // invisible to the fallback, which is why the warmed bgrep index is preferred.
       expect(count).toBe(1);
-      expect(spawns.some((cmd) => cmd.startsWith("rg --files"))).toBe(true);
       expect(spawns.some((cmd) => cmd.startsWith("bgrep --files"))).toBe(true);
       expect(spawns.some((cmd) => cmd.includes("ls-files"))).toBe(true);
     } finally {

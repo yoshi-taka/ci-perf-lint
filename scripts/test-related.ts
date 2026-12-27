@@ -22,13 +22,8 @@ function changedFiles(base: string): string[] {
 }
 
 function testFilesMatching(needle: string): string[] {
-  for (const binary of ["rg", "bgrep"]) {
-    const output = run(binary, ["--files-with-matches", "--fixed-strings", needle, "test"]);
-    if (output) {
-      return output.split("\n").filter(Boolean);
-    }
-  }
-  return [];
+  const output = run("bgrep", ["--files-with-matches", "--fixed-strings", needle, "test"]);
+  return output ? output.split("\n").filter(Boolean) : [];
 }
 
 function allTests(): string[] {

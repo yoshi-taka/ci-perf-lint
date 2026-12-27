@@ -287,19 +287,27 @@ fn rsc_git_file_list(
 
 /// Git-aware file inventory (tracked + untracked non-ignored files, including
 /// hidden files) with fallback to the bounded filesystem walk.
-fn rsc_git_inventory(
-    scan: RepositoryScanContext,
-) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
-    let extra = "--cached --others --exclude-standard".split(" ")
-    let files = rsc_git_file_list(scan, extra) ?? return .None
-    let out: Vec<str> = Vec.new()
-    for file in files {
-        if !rsc_path_has_ignored_dir(file.clone()) {
-            out.push(file.clone())
+fn rsc_walk_inventory(scan: RepositoryScanContext) -> Vec<str> needs { std.sys.Fs } {
+    let opts = walk.Options.new([scan.repo_root.clone()])
+    opts.hidden = true
+    opts.sorted = true
+    opts.enter_git = false
+    opts.gitignore = walk.GitIgnorePolicy.RepoOnly
+    let w = walk.Walk.new(opts)
+    let files: Vec<str> = Vec.new()
+    loop {
+        match w.next() {
+            .Some(entry) => {
+                if entry.kind is std.sys.FileKind.File
+                    && !rsc_path_has_ignored_dir(entry.rel.clone())
+                {
+                    files.push(entry.rel.clone())
+                }
+            }
+            .None => break
         }
     }
-    out.sort()
-    .Some(out)
+    files
 }
 
 /// Tracked-only file list, matching the large-file collector's `git ls-files`
@@ -319,7 +327,7 @@ pub fn RepositoryScanContext.tracked_files(
 pub fn RepositoryScanContext.walk_files(
     scan: RepositoryScanContext,
     relative_dir: str,
-) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = Vec.new()
     let rel = relative_dir.trim().clone()
     if scan.inventory_ready {
@@ -335,29 +343,16 @@ pub fn RepositoryScanContext.walk_files(
         }
         return out
     }
-    let (abs, prefix) = if rel == "." || rel.len() == 0 {
-        (scan.repo_root.clone(), "".clone())
+    let prefix = if rel == "." || rel.len() == 0 {
+        "".clone()
     } else {
-        (scan.resolve(rel), rel)
+        "${rel}/".clone()
     }
-    match rsc_git_inventory(scan) {
-        .Some(files) => {
-            let file_prefix = if prefix.len() == 0 {
-                "".clone()
-            } else {
-                "${prefix}/"
-            }
-            for file in files {
-                if file_prefix.len() == 0 || file.starts_with(file_prefix.clone()) {
-                    out.push(file.clone())
-                }
-            }
-            return out
+    for file in rsc_walk_inventory(scan) {
+        if prefix.len() == 0 || file.starts_with(prefix.clone()) {
+            out.push(file.clone())
         }
-        .None => {}
     }
-    rsc_collect_files(abs, prefix, mut out)
-    out.sort()
     out
 }
 
@@ -693,30 +688,13 @@ fn rsc_relative_to_root(scan: RepositoryScanContext, line: str) -> str {
     normalized
 }
 
-/// Mirror the TS warmed scanner index (rg/bgrep --files --hidden) and drop
-/// ignored directories. Requires process capability; call from scan setup.
+/// Mirror the TS warmed scanner index using the embedded Blood `walk`
+/// library (no external bgrep process) and drop ignored directories.
 pub fn RepositoryScanContext.estimate_visible_file_count(
     scan: RepositoryScanContext,
-) -> Option<u64> needs { std.sys.Process } {
-    for binary in ["rg", "bgrep"] {
-        let cmd = std.sys.command(binary.clone())
-        std.sys.arg(mut cmd, "--files".clone())
-        std.sys.arg(mut cmd, "--hidden".clone())
-        std.sys.arg(mut cmd, scan.repo_root.clone())
-        let out = std.sys.Process.run(cmd) catch { _ => continue }
-        let count: u64 = 0
-        for line in out.stdout.split("\n") {
-            if line.len() == 0 {
-                continue
-            }
-            let rel = rsc_relative_to_root(scan, line.clone())
-            if !rsc_path_has_ignored_dir(rel.clone()) {
-                count += 1
-            }
-        }
-        return .Some(count)
-    }
-    .None
+) -> Option<u64> needs { std.sys.Fs } {
+    let files = rsc_walk_inventory(scan)
+    .Some(files.len())
 }
 
 /// Count of visible repository files. Blood precomputes the file inventory in

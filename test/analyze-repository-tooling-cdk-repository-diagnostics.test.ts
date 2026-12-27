@@ -168,14 +168,14 @@ describe("analyzeRepository repo-aware and tooling rules: cdk repository diagnos
 
   test("falls back when rg is unavailable and still detects BucketDeployment usage", async () => {
     Bun.spawnSync = ((cmd, options) => {
-      if (Array.isArray(cmd) && cmd[0] === "rg") {
+      if (Array.isArray(cmd) && cmd[0] === "bgrep") {
         return {
           stdout: new Uint8Array(),
           stderr: new Uint8Array(),
           success: false,
           exitCode: null,
           signalCode: null,
-          error: new Error("spawn rg ENOENT"),
+          error: new Error("spawn bgrep ENOENT"),
         };
       }
 
@@ -221,7 +221,7 @@ describe("analyzeRepository repo-aware and tooling rules: cdk repository diagnos
 
   test("returns early when rg finds no BucketDeployment usage (exit code 1, no fallback)", async () => {
     Bun.spawnSync = ((cmd, options) => {
-      if (Array.isArray(cmd) && cmd[0] === "rg") {
+      if (Array.isArray(cmd) && cmd[0] === "bgrep") {
         return {
           stdout: new Uint8Array(),
           stderr: new Uint8Array(),

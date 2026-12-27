@@ -8,7 +8,7 @@ while ((match = re.exec(ts))) {
   ids.push(match[1]!)
 }
 // Blood-only rules that are intentionally not ported back to TS.
-for (const id of ["prefer-reftable-checkout-for-many-refs"]) {
+for (const id of ["prefer-reftable-checkout-for-many-refs", "prefer-submodule-filter-propagation"]) {
   if (!ids.includes(id)) ids.push(id)
 }
 

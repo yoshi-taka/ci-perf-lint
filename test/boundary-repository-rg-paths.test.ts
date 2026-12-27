@@ -17,9 +17,9 @@ async function isolatedContext(rgPath: string | null, useBun: boolean) {
   // controls both the Bun and node spawn branches. A null rgPath injects a
   // nonexistent path: Bun.spawn throws and the node branch emits an "error"
   // event, exercising the ENOENT fallback instead of a probe-absence shortcut.
-  const injected = rgPath ?? path.join(path.sep, "apl-definitely-missing", "rg");
+  const injected = rgPath ?? path.join(path.sep, "apl-definitely-missing", "bgrep");
   const changed = source.replace(
-    'const GREP_BINARIES: readonly string[] = ["rg", "bgrep"];',
+    'const GREP_BINARIES: readonly string[] = ["bgrep"];',
     `const GREP_BINARIES: readonly string[] = [${JSON.stringify(injected)}];`,
   );
   expect(changed).not.toBe(source);

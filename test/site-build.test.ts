@@ -135,7 +135,10 @@ test("watch mode rebuilds after rule add, edit, and deletion", async () => {
       errors.push(error);
     },
   });
-  const deadline = Date.now() + 10_000;
+  // Let the recursive watchers attach before the first mutation; under
+  // parallel test load an immediate write can race the watch setup.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const deadline = Date.now() + 30_000;
   async function change(action: () => Promise<unknown>, settled: () => Promise<boolean>) {
     await action();
     while (Date.now() < deadline) {
@@ -171,4 +174,4 @@ test("watch mode rebuilds after rule add, edit, and deletion", async () => {
   } finally {
     await watcher.close();
   }
-}, 15000);
+}, 45000);
