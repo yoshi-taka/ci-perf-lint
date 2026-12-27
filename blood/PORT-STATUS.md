@@ -460,6 +460,10 @@ file. `blood check` and `blood test` must stay green after every slice.
   `workflow_dispatch` input `macos=true` because GitHub-hosted arm64 standard
   runners repeatedly cancel at the 15-minute queue limit; local macOS build
   passed with 0.0.24.
+- CI runs `blood pkg fetch` before check/test/build; `git` pulls transitive
+  `diff` whose provenance receipt is written by `pkg fetch` into the cached
+  `v1/pkgs` store. Compiler cache (`objs/` and `v1/pkgs/` only) is cached per
+  platform with OS/arch + Blood version + lock hash keys.
 
 ## Verification snapshot (2026-12-26)
 

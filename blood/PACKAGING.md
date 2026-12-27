@@ -73,9 +73,10 @@ TypeScript CLI. Do not commit generated `dist/` artifacts.
 `.github/workflows/ci.yml` has a `blood` matrix job that installs the pinned
 Blood `0.0.25` toolchain and runs native checks on Linux x86_64
 (`ubuntu-24.04`) and Linux arm64 (`ubuntu-24.04-arm`), plus a Windows x86_64
-job on `windows-2025` (pinned LLVM 21.1.8, PowerShell installer). Both run
-`blood check`, `blood test`, `blood build --release`, then `--version` and a
-workflow-only self-audit smoke run.
+job on `windows-2025` (pinned LLVM 21.1.8, PowerShell installer). All jobs run
+`blood pkg fetch` (to verify and materialize locked dependencies into the
+compiler cache), then `blood check`, `blood test` (Linux/Windows),
+`blood build --release`, and a `--version` + workflow-only self-audit smoke run.
 
 The macOS arm64 job (`macos-latest`) is build-test only and opt-in via
 `workflow_dispatch` input `macos=true`: GitHub-hosted macOS arm64 standard

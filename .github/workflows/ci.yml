@@ -78,6 +78,10 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
 
+      - name: Fetch Blood packages
+        working-directory: blood
+        run: blood pkg fetch
+
       - name: Blood check
         working-directory: blood
         run: blood check
@@ -141,6 +145,10 @@ jobs:
           fi
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
+
+      - name: Fetch Blood packages
+        working-directory: blood
+        run: blood pkg fetch
 
       - name: Blood release build
         working-directory: blood
@@ -241,6 +249,10 @@ jobs:
           }
           $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & (Join-Path $bin "blood.exe") --version
+
+      - name: Fetch Blood packages
+        working-directory: blood
+        run: blood pkg fetch
 
       - name: Blood check
         working-directory: blood
