@@ -72,6 +72,18 @@
 - Suggested action: If this install path is expensive enough to justify it, try the setup action cache or one explicit dependency cache strategy for this job and keep it only if total job time improves.
 - Measurement hint: Compare total job duration, not just install duration, before and after enabling cache.
 
+## prefer-fast-cache-action
+
+- Workflow: `.github/workflows/cache.yml`
+- Location: `.github/workflows/cache.yml:52:15`
+- Severity: `warning`
+- Confidence: `medium`
+- Rule docs: `https://ci-perf-lint.veritycost.com/rules/prefer-fast-cache-action`
+- Message: Job "python_manual_cache" uses `actions/cache@v4`.
+- Why it matters: Fast Cache Action is a streaming replacement for actions/cache with the same `with:` options and outputs, including the /restore and /save sub-actions. Its restore benchmarks report shorter restore times than actions/cache; the actual gain depends on archive size, cache state and runner. It also supports macOS, Linux and Windows. Verify compatibility and measure your workload before switching.
+- Suggested action: Consider replacing actions/cache with yoshi-taka/fast-cache-action (or its /restore and /save sub-actions) while keeping the same paths, keys, restore-keys, cache-hit conditions and outputs. Pin a reviewed release and verify that the runner platform and cache compatibility match your workflow before switching.
+- Measurement hint: Compare restore/save duration and total job time with the same keys, paths, runner and cache state. Verify cache-hit outputs and restored files on each supported runner.
+
 ## missing-dependency-cache
 
 - Workflow: `.github/workflows/cache.yml`

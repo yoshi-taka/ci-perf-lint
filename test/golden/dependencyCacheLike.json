@@ -108,6 +108,24 @@
     "score": 49
   },
   {
+    "ruleId": "prefer-fast-cache-action",
+    "severity": "warning",
+    "confidence": "medium",
+    "docsPath": "docs/rules/prefer-fast-cache-action.md",
+    "workflow": ".github/workflows/cache.yml",
+    "location": {
+      "path": ".github/workflows/cache.yml",
+      "line": 52,
+      "column": 15
+    },
+    "message": "Job \"python_manual_cache\" uses `actions/cache@v4`.",
+    "why": "Fast Cache Action is a streaming replacement for actions/cache with the same `with:` options and outputs, including the /restore and /save sub-actions. Its restore benchmarks report shorter restore times than actions/cache; the actual gain depends on archive size, cache state and runner. It also supports macOS, Linux and Windows. Verify compatibility and measure your workload before switching.",
+    "suggestion": "Consider replacing actions/cache with yoshi-taka/fast-cache-action (or its /restore and /save sub-actions) while keeping the same paths, keys, restore-keys, cache-hit conditions and outputs. Pin a reviewed release and verify that the runner platform and cache compatibility match your workflow before switching.",
+    "measurementHint": "Compare restore/save duration and total job time with the same keys, paths, runner and cache state. Verify cache-hit outputs and restored files on each supported runner.",
+    "aiHandoff": "Review .github/workflows/cache.yml job \"python_manual_cache\" and the actions/cache@v4 steps. Replace them with yoshi-taka/fast-cache-action or its /restore and /save sub-actions only after checking platform support, preserving inputs, outputs, cache-hit conditions and existing cache behavior. Do not change cache keys or paths.",
+    "score": 44
+  },
+  {
     "ruleId": "missing-dependency-cache",
     "severity": "suggestion",
     "confidence": "medium",

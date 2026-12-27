@@ -78,7 +78,7 @@ describe("analyzeRepository workflow and execution rules: general", () => {
     ).length;
 
     expect(report.workflowCount).toBe(45);
-    expect(report.findings.length).toBeLessThan(80);
+    expect(report.findings.length).toBeLessThan(81);
     expect(ruleIds.has("missing-paths-filter")).toBe(true);
     expect(ruleIds.has("missing-concurrency")).toBe(true);
     expect(concurrencyCount).toBeLessThan(10);

@@ -128,10 +128,12 @@ import { preferDownloadArtifactV8ForArchivesRule } from "./prefer-download-artif
 import { preferDynamodbLocal31Rule } from "./prefer-dynamodb-local-3-1.ts";
 import { preferElixirParallelDepsCompileRule } from "./prefer-elixir-parallel-deps-compile.ts";
 import { preferEslintConcurrencyRule } from "./prefer-eslint-concurrency.ts";
+import { preferFastCacheActionRule } from "./prefer-fast-cache-action.ts";
 import { preferFrozenLockfileRule } from "./prefer-frozen-lockfile.ts";
 import { preferInstallAction238ForNextestRule } from "./prefer-install-action-2-38-for-nextest.ts";
 import { preferJest30ForJest29Rule } from "./prefer-jest-30-for-jest-29.ts";
 import { preferLefthookForComplexGitHooksRule } from "./prefer-lefthook-for-complex-git-hooks.ts";
+import { preferLinuxCrossCompileForAppleBuildRule } from "./prefer-linux-cross-compile-for-apple-build.ts";
 import { preferLocalstackAlternativesRule } from "./prefer-localstack-alternatives.ts";
 import { preferLocalstackPerformanceMilestoneRule } from "./prefer-localstack-performance-milestone.ts";
 import { preferMiseOverNvmInCiRule } from "./prefer-mise-over-nvm-in-ci.ts";
@@ -334,10 +336,12 @@ export const allRules = [
   preferElasticmqNativeImageRule,
   preferElixirParallelDepsCompileRule,
   preferEslintConcurrencyRule,
+  preferFastCacheActionRule,
   preferFrozenLockfileRule,
   preferInstallAction238ForNextestRule,
   preferJest30ForJest29Rule,
   preferLefthookForComplexGitHooksRule,
+  preferLinuxCrossCompileForAppleBuildRule,
   preferLocalstackAlternativesRule,
   preferLocalstackPerformanceMilestoneRule,
   preferMiseOverNvmInCiRule,

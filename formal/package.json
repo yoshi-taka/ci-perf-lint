@@ -32,6 +32,8 @@
     "verify:runner-provider-rule": "bun runner-provider-rule.ts",
     "verify:cache-key": "bun cache-key-missing-runner-os.ts",
     "verify:prek": "bun prefer-prek-over-pre-commit.ts",
+    "verify:fast-cache-action": "bun prefer-fast-cache-action.ts",
+    "verify:apple-cross-compile": "bun prefer-linux-cross-compile-for-apple-build.ts",
     "verify:node-modules-cache": "bun node-modules-cache.ts",
     "verify:cache-key-per-run": "bun cache-key-per-run.ts",
     "verify:db-io-reduce": "bun db-io-reduce.ts",
