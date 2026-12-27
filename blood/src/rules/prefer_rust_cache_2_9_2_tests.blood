@@ -40,3 +40,36 @@ test "new rust-cache, save-if false and cache-mode read are not flagged" {
     )?
     assert check_prefer_rust_cache_2_9_2(read_only).len() == 0
 }
+
+test "SHA-pinned rust-cache uses trailing version comments" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    let old_sha = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: Swatinem/rust-cache@${sha} # v2.9.1\n",
+    )?
+    let findings = check_prefer_rust_cache_2_9_2(old_sha)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-rust-cache-2-9-2"
+
+    let ratchet = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: Swatinem/rust-cache@${sha} # ratchet:Swatinem/rust-cache@v2.8.2\n",
+    )?
+    assert check_prefer_rust_cache_2_9_2(ratchet).len() == 1
+
+    let fixed_sha = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: Swatinem/rust-cache@${sha} # v2.9.2\n",
+    )?
+    assert check_prefer_rust_cache_2_9_2(fixed_sha).len() == 0
+
+    let other_comment = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: Swatinem/rust-cache@${sha} # actions/checkout@v2.9.1\n",
+    )?
+    assert check_prefer_rust_cache_2_9_2(other_comment).len() == 0
+}

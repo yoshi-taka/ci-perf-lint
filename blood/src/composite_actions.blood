@@ -85,6 +85,7 @@ fn ca_encode_step(slot: u32, step: WorkflowStep) -> WorkflowStep {
         name_node: yd_encode_option(slot, step.name_node),
         uses: step.uses.clone(),
         uses_node: yd_encode_option(slot, step.uses_node),
+        uses_comment: step.uses_comment.clone(),
         run: step.run.clone(),
         run_node: yd_encode_option(slot, step.run_node),
         if_cond: step.if_cond.clone(),

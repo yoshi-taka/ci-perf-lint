@@ -53,7 +53,7 @@ priv fn skip_flow_ws(src: [u8], mut p: Parser, block_indent: i32) fails { Error 
                 p.pos = nw
                 continue
             }
-            if sp.to_i32() <= block_indent {
+            if sp.to_i32() <= block_indent && nc != ']' && nc != '}' {
                 fail make_err(src, .InvalidIndent, nw, "flow continuation line not indented enough")
             }
             p.pos = nw

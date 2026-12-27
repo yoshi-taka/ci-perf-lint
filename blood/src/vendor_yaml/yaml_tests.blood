@@ -379,6 +379,30 @@ test "flow collections, single-pair maps, adjacent JSON-like values, and edge ca
     assert expect_err("[\"a\"#bad]", .Syntax)
 }
 
+test "flow collections close at parent key indentation" {
+    let text: str = "matrix:\n  name: [\n    \"windows-py310\",\n    \"ubuntu-py312\",\n  ]\n  config: {\n    x: 1,\n  }\n"
+    let d: Doc = parse(text)?
+    let r: NodeId = root_of(d)
+    let matrix: NodeId = child_of(d, r, "matrix")
+    let name: NodeId = child_of(d, matrix, "name")
+    assert d.child_count(name) == 2u64
+    assert expect_some_str(d.as_str(elem_of(d, name, 0u64)), "windows-py310")
+    assert expect_some_str(d.as_str(elem_of(d, name, 1u64)), "ubuntu-py312")
+    let config: NodeId = child_of(d, matrix, "config")
+    assert expect_some_i64(d.as_i64(child_of(d, config, "x")), 1i64)
+
+    let nested: Doc = parse("matrix:\n  list: [\n    [1,\n    ],\n  ]\n")?
+    let nr: NodeId = root_of(nested)
+    let nmatrix: NodeId = child_of(nested, nr, "matrix")
+    let list: NodeId = child_of(nested, nmatrix, "list")
+    let inner: NodeId = elem_of(nested, list, 0u64)
+    assert nested.child_count(inner) == 1u64
+    assert expect_some_i64(nested.as_i64(elem_of(nested, inner, 0u64)), 1i64)
+
+    // Unindented content lines are still rejected.
+    assert expect_err("a: [\n1\n]\n", .InvalidIndent)
+}
+
 test "anchors, aliases, tags, directives, and multi-document streams" {
     let text: str = "%YAML 1.2\n%TAG !e! tag:example.com,2000:app/\n---\n&m\n&k a: !e!foo%21 &v bar\nref: *v\nrev: !local &r baz\nseq: &s\n  - 1\nempty_a: &ea\nnext: 2\n...\n---\nsecond\n"
     let d: Doc = parse_all(text)?

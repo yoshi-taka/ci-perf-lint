@@ -19,3 +19,123 @@ test "cache action version comparison" {
     // A different action never matches.
     assert !cache_action_version_is_below(v3, "actions/setup-java", (4, 0, 0))
 }
+
+fn cav_test_uses(source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n${source}",
+    )?
+}
+
+test "cache action version reads SHA comments and annotations" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    let inline = cav_test_uses(
+        "      - uses: Swatinem/rust-cache@${sha} # v2.9.1\n",
+    )?
+    let step = inline.jobs[0].steps[0]
+    assert step.uses_comment == .Some(" v2.9.1")
+    assert cache_action_version_is_below(step, "Swatinem/rust-cache", (2, 9, 2))
+    assert !cache_action_version_is_below(step, "Swatinem/rust-cache", (2, 9, 1))
+    assert !cache_action_version_is_below(step, "Swatinem/rust-cache", (2, 8, 0))
+
+    let ratchet = cav_test_uses(
+        "      - uses: Swatinem/rust-cache@${sha} # ratchet:Swatinem/rust-cache@v2.9.1\n",
+    )?
+    assert cache_action_version_is_below(ratchet.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let pin = cav_test_uses(
+        "      - uses: Swatinem/rust-cache@${sha} # pin v2.9.1\n",
+    )?
+    assert cache_action_version_is_below(pin.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let action_comment = cav_test_uses(
+        "      - uses: Swatinem/rust-cache@${sha} # Swatinem/rust-cache@v2.9.1\n",
+    )?
+    assert cache_action_version_is_below(action_comment.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+}
+
+test "cache action version ignores non-matching SHA comments" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    for comment in [
+        "",
+        " # nothing",
+        " # v2.9.1-rc.1",
+        " # actions/checkout@v2.9.1",
+        " # rust-cache@v2.9.1",
+        " # ratchet:actions/checkout@v2.9.1",
+        " # pin v2.9.2",
+        " # v2.10.0",
+    ] {
+        let w = cav_test_uses(
+            "      - uses: Swatinem/rust-cache@${sha}${comment}\n",
+        )?
+        assert !cache_action_version_is_below(
+            w.jobs[0].steps[0],
+            "Swatinem/rust-cache",
+            (2, 9, 2),
+        )
+    }
+    let misleading = cav_test_uses(
+        "      - uses: Swatinem/rust-cache@v2.9.2 # v2.9.1\n",
+    )?
+    assert !cache_action_version_is_below(misleading.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let branch = cav_test_uses(
+        "      - uses: Swatinem/rust-cache@main # v2.9.1\n",
+    )?
+    assert !cache_action_version_is_below(branch.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let bare = cav_test_uses(
+        "      - uses: Swatinem/rust-cache@v2 # v2.9.1\n",
+    )?
+    assert !cache_action_version_is_below(bare.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let upper = cav_test_uses(
+        "      - uses: Swatinem/rust-cache@V2.9.1\n",
+    )?
+    assert !cache_action_version_is_below(upper.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+}
+
+test "cache action version handles quoted, multiline, and flow uses comments" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    let quoted = cav_test_uses(
+        "      - uses: \"Swatinem/rust-cache@${sha}\" # v2.9.1\n",
+    )?
+    assert cache_action_version_is_below(quoted.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let single = cav_test_uses(
+        "      - uses: 'Swatinem/rust-cache@${sha}' # v2.9.1\n",
+    )?
+    assert cache_action_version_is_below(single.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let next_line = cav_test_uses(
+        "      - uses:\n          Swatinem/rust-cache@${sha} # v2.9.1\n",
+    )?
+    assert cache_action_version_is_below(next_line.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let continuation = cav_test_uses(
+        "      - uses: Swatinem/rust-cache@${sha}\n          # v2.9.1\n",
+    )?
+    assert cache_action_version_is_below(continuation.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let shallow = cav_test_uses(
+        "      - uses: Swatinem/rust-cache@${sha}\n        # v2.9.1\n",
+    )?
+    assert !cache_action_version_is_below(shallow.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let flow = cav_test_uses(
+        "      - { uses: Swatinem/rust-cache@${sha}, # v2.9.1\n        }\n",
+    )?
+    assert cache_action_version_is_below(flow.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let flow_quoted = cav_test_uses(
+        "      - { uses: \"Swatinem/rust-cache@${sha}\", # v2.9.1\n        }\n",
+    )?
+    assert cache_action_version_is_below(flow_quoted.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+
+    let flow_end = cav_test_uses(
+        "      - { uses: Swatinem/rust-cache@${sha} } # v2.9.1\n",
+    )?
+    assert !cache_action_version_is_below(flow_end.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
+}

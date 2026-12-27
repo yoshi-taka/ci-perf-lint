@@ -349,6 +349,132 @@ pub fn YamlDoc.scalar_text(d: YamlDoc, id: yaml.NodeId) -> Option<str> {
     doc.as_str(yd_local_id(resolved))
 }
 
+fn yd_line_end(src: str, from: u64) -> u64 {
+    let n = src.len()
+    let i = from
+    while i < n {
+        let b = src.byte(i)
+        if b == 10 || b == 13 { return i }
+        i += 1
+    }
+    n
+}
+
+fn yd_after_break(src: str, pos: u64) -> u64 {
+    let n = src.len()
+    if pos >= n { return n }
+    if src.byte(pos) == 13 {
+        if pos + 1u64 < n && src.byte(pos + 1u64) == 10 { return pos + 2u64 }
+        return pos + 1u64
+    }
+    if src.byte(pos) == 10 { return pos + 1u64 }
+    pos
+}
+
+fn yd_scalar_token_end(src: str, start: u64, style: yaml.ScalarStyle) -> u64 {
+    let n = src.len()
+    if style is .Double {
+        let i = start + 1u64
+        while i < n {
+            let b = src.byte(i)
+            if b == 92 {
+                i += 2u64
+            } else if b == 34 {
+                return i + 1u64
+            } else {
+                i += 1u64
+            }
+        }
+        return n
+    }
+    if style is .Single {
+        let i = start + 1u64
+        while i < n {
+            if src.byte(i) == 39 {
+                if i + 1u64 < n && src.byte(i + 1u64) == 39 {
+                    i += 2u64
+                } else {
+                    return i + 1u64
+                }
+            } else {
+                i += 1u64
+            }
+        }
+        return n
+    }
+    let i = start
+    while i < n {
+        let b = src.byte(i)
+        if b == 10 || b == 13 { return i }
+        if b == 35 && (i == start || src.byte(i - 1u64) == 32 || src.byte(i - 1u64) == 9) {
+            return i
+        }
+        if b == 44 || b == 91 || b == 93 || b == 123 || b == 125 { return i }
+        i += 1u64
+    }
+    n
+}
+
+/// Trailing comment attached to a scalar node, matching the TS YAML AST's `comment`
+/// field for same-line comments and indented continuation comment lines.
+pub fn YamlDoc.scalar_comment(
+    d: YamlDoc,
+    id: yaml.NodeId,
+    parent_indent: i32,
+) -> Option<str> {
+    let resolved = d.node(id)
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(resolved)
+    let src = yd_src_of(d, slot)
+    let n = src.len()
+    let start = doc.source_start(local)
+    if start >= n { return .None }
+    let style = doc.scalar_style(local)
+    let end = yd_scalar_token_end(src, start, style)
+    let line_end = yd_line_end(src, end)
+    let j = end
+    while j < n && (src.byte(j) == 32 || src.byte(j) == 9) { j += 1u64 }
+    if j < n && src.byte(j) == 44 {
+        j += 1u64
+        while j < n && (src.byte(j) == 32 || src.byte(j) == 9) { j += 1u64 }
+    }
+    let comment: Option<str> = .None
+    if j < line_end && src.byte(j) == 35 {
+        let raw = src[j + 1u64..line_end]
+        comment = .Some(if raw.len() == 0u64 { " ".clone() } else { raw.clone() })
+    }
+    let next = yd_after_break(src, line_end)
+    while next < n {
+        let probe = next
+        let col: u64 = 0u64
+        let spaces: u64 = 0u64
+        while probe < n && src.byte(probe) == 32 {
+            probe += 1u64
+            col += 1u64
+            spaces += 1u64
+        }
+        if probe < n && src.byte(probe) == 9 {
+            if spaces == 0u64 { break }
+            while probe < n && (src.byte(probe) == 32 || src.byte(probe) == 9) {
+                probe += 1u64
+                col += 1u64
+            }
+        }
+        if probe >= n || src.byte(probe) != 35 { break }
+        if col.to_i32() <= parent_indent { break }
+        let le = yd_line_end(src, probe)
+        let raw = src[probe + 1u64..le]
+        let text = if raw.len() == 0u64 { " ".clone() } else { raw.clone() }
+        comment = match comment {
+            .Some(existing) => .Some("${existing}\n${text}"),
+            .None => .Some(text)
+        }
+        next = yd_after_break(src, le)
+    }
+    comment
+}
+
 fn is_null_text(t: str) -> bool {
     t == "" || t == "~" || t == "null" || t == "Null" || t == "NULL"
 }

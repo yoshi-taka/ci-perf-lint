@@ -3,9 +3,8 @@ namespace actions_performance_lint
 // Port of src/rules/shared/cache-action-versions.ts.
 //
 // Moving tags cannot establish whether a patch-level performance fix is
-// missing. The TS version also reads a pin/ratchet annotation from the uses
-// node's comment; the yaml bridge does not expose comments, so annotations
-// are not modeled here (documented divergence).
+// missing. A 40-char commit SHA can still be classified from its trailing
+// pin/ratchet YAML comment.
 
 pub struct VersionTriple {
     pub major: Option<u64>
@@ -33,7 +32,7 @@ fn digits_u64_opt(s: str) -> Option<u64> {
 /// Parses `^v(\d+)(?:\.(\d+)(?:\.(\d+))?)?$` (kind 0), the two-part form
 /// (kind 1) or the full form (kind 2).
 fn parse_ref(ref: str, kind: u64) -> Option<VersionTriple> {
-    if ref.is_empty() || (ref.byte(0) != 118 && ref.byte(0) != 86) {
+    if ref.is_empty() || ref.byte(0) != 118 {
         return .None
     }
     let parts = ref[1..].clone().split(".")
@@ -57,10 +56,50 @@ fn parse_ref(ref: str, kind: u64) -> Option<VersionTriple> {
 }
 
 fn bare_major(ref: str) -> Option<u64> {
-    if ref.len() < 2 || (ref.byte(0) != 118 && ref.byte(0) != 86) {
+    if ref.len() < 2 || ref.byte(0) != 118 {
         return .None
     }
     digits_u64_opt(ref[1..])
+}
+
+fn cav_is_hex_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+fn cav_is_sha40(text: str) -> bool {
+    if text.len() != 40 {
+        return false
+    }
+    let i: u64 = 0
+    while i < text.len() {
+        if !cav_is_hex_byte(text.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn cav_is_space_byte(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 11 || b == 12 || b == 13
+}
+
+/// Mirrors `comment.trim().replace(/^(?:ratchet:|pin\s+)/, "")`.
+fn cav_strip_annotation(comment: str) -> str {
+    let trimmed = comment.trim()
+    if trimmed.starts_with("ratchet:") {
+        return trimmed[8..].clone()
+    }
+    if trimmed.starts_with("pin") {
+        let i: u64 = 3
+        while i < trimmed.len() && cav_is_space_byte(trimmed.byte(i)) {
+            i += 1
+        }
+        if i > 3 {
+            return trimmed[i..].clone()
+        }
+    }
+    trimmed.clone()
 }
 
 pub fn cache_action_version_is_below(
@@ -81,6 +120,15 @@ pub fn cache_action_version_is_below(
         return false
     }
     let ref = uses[action.len() + 1..]
+    let annotation = cav_strip_annotation(step.uses_comment ?? "")
+    let annotated_ref = if annotation.len() > action.len()
+        && starts_with_ci(annotation, action)
+        && annotation.byte(action.len()) == 64u8
+    {
+        annotation[action.len() + 1u64..].clone()
+    } else {
+        annotation.clone()
+    }
 
     // A major milestone can classify v5/v5.7; patch milestones still require
     // full versions.
@@ -97,15 +145,19 @@ pub fn cache_action_version_is_below(
         return major < min_major
     }
 
-    let .Some(version) = parse_ref(ref, kind) else { return false }
-    if (version.major ?? 0) != min_major {
-        return (version.major ?? 0) < min_major
+    let version = parse_ref(ref, kind)
+    if version is .None && cav_is_sha40(ref) {
+        version = parse_ref(annotated_ref, kind)
     }
-    if (version.minor ?? 0) != min_minor {
-        return (version.minor ?? 0) < min_minor
+    let .Some(parsed) = version else { return false }
+    if (parsed.major ?? 0) != min_major {
+        return (parsed.major ?? 0) < min_major
     }
-    if (version.patch ?? 0) != min_patch {
-        return (version.patch ?? 0) < min_patch
+    if (parsed.minor ?? 0) != min_minor {
+        return (parsed.minor ?? 0) < min_minor
+    }
+    if (parsed.patch ?? 0) != min_patch {
+        return (parsed.patch ?? 0) < min_patch
     }
     false
 }

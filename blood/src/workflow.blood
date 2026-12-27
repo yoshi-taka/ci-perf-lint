@@ -14,6 +14,7 @@ pub struct WorkflowStep {
     pub name_node: Option<yaml.NodeId>
     pub uses: Option<str>
     pub uses_node: Option<yaml.NodeId>
+    pub uses_comment: Option<str>
     pub run: Option<str>
     pub run_node: Option<yaml.NodeId>
     pub if_cond: Option<str>
@@ -117,6 +118,28 @@ pub fn wf_seq_node(d: YamlDoc, id: Option<yaml.NodeId>) -> Option<yaml.NodeId> {
     }
 }
 
+fn step_field_comment(
+    d: YamlDoc,
+    item: yaml.NodeId,
+    target: Option<yaml.NodeId>,
+) -> Option<str> {
+    let .Some(t) = target else { return .None }
+    let count = d.len(item)
+    let indent: i32 = -1i32
+    let i: u64 = 0u64
+    while i < count {
+        if d.pair_value(item, i) is .Some(v) && v == t {
+            if d.pair_key(item, i) is .Some(k) {
+                let loc = d.location("", k)
+                indent = loc.column.to_i32() - 1i32
+            }
+            break
+        }
+        i += 1u64
+    }
+    d.scalar_comment(t, indent)
+}
+
 fn parse_steps(d: YamlDoc, node: Option<yaml.NodeId>) -> Vec<WorkflowStep> {
     let steps = Vec.new()
     let .Some(seq) = wf_seq_node(d, node) else { return steps }
@@ -137,6 +160,7 @@ fn parse_steps(d: YamlDoc, node: Option<yaml.NodeId>) -> Vec<WorkflowStep> {
                     name_node,
                     uses: wf_scalar_string(d, uses_node),
                     uses_node,
+                    uses_comment: step_field_comment(d, item, uses_node),
                     run: wf_scalar_string(d, run_node),
                     run_node,
                     if_cond: wf_scalar_string(d, if_node),
