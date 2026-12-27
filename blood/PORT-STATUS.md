@@ -3,6 +3,22 @@
 Port of the TypeScript linter into `blood/src/*.blood`, one TS module per Blood
 file. `blood check` and `blood test` must stay green after every slice.
 
+## Verification snapshot (2026-12-28)
+
+- Closed remaining parity gaps: full Vue/Svelte/Astro SFC extraction/template
+  expressions/shared-scope snapshots, tsconfig/jsconfig/workspace package
+  resolution, CircleCI Docker evidence and config continuation discovery,
+  pnpm lockfile scan caching plus peer constraints and TypeScript compatibility
+  matrix, TS rule-regression ports (matrix expansion/artifact gates, shell cwd
+  scoping, RunsOn bracket/single-leg/runtime labels, Jest 30 command/script
+  chains, pnpm v13 specifier entries), source-audit warnings/dynamic messages/
+  JSX shadowing/template-interpolation snapshots, and external snapshot syntax
+  validation.
+- `blood check` ok; `blood test` 1607 passed / 0 failed; `blood build --release`
+  ok; parity `--cli` 726 matched / 0 mismatched / 0 errors (693 targets);
+  corpus 13 matched / 0 mismatched; `bun run lint` and `bun run audit:static`
+  pass.
+
 ## Ported
 
 - Foundation: `severity`, `types`, `diagnostic_source`, `reification`,
@@ -31,8 +47,9 @@ file. `blood check` and `blood test` must stay green after every slice.
   repository signal collectors, source audit, and CLI wiring are ported (see
   repository scan/signals foundation below). Source audit now uses a token
   lexer + module declaration parser, scope-aware inline snapshot analyzer,
-  component script extraction, JSX prop facts and strict external snapshots;
-  optional non-ported pieces are listed in
+  full Vue/Svelte/Astro script/template/shared-scope extraction, tsconfig/
+  jsconfig/workspace package resolution, JSX prop facts, warning emission and
+  strict external snapshots; architecture-specific residuals are listed in
   `docs/internal/source-audit-port-gap-2026-12-27.md`.
 - Rules registered in `rules/registry.blood`: **241** rules id list
   (including Blood-only `prefer-reftable-checkout-for-many-refs` and
@@ -100,9 +117,11 @@ file. `blood check` and `blood test` must stay green after every slice.
   local aliases, JSX-props-used suppression for SVG component imports),
   reference resolution, barrel detection, and inline+external snapshot
   scanning. Blood has its own token parser (not an oxc dependency) with
-  scope-aware snapshot provenance; remaining optional gaps (SFC template
-  expressions, full tsconfig/workspace package resolution, TS performance
-  plumbing) are documented in `docs/internal/source-audit-port-gap-2026-12-27.md`.
+  scope-aware snapshot provenance, full SFC/template extraction, tsconfig/
+  jsconfig/workspace package resolution, and scan warning emission; remaining
+  architecture-specific differences (Oxc exact syntax rejection, worker pool
+  and report-level warning transport) are documented in
+  `docs/internal/source-audit-port-gap-2026-12-27.md`.
 - Repository scan/signals foundation: synchronous `RepositoryScanContext`
   (path resolve/exists/read, package.json parse/dependency index, sorted walk,
   workspace manifests, preloaded config/file cache) and lean preloaded-cache

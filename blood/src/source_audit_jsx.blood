@@ -207,6 +207,29 @@ fn sajx_collect_shadowed(
     let i = 0
     while i < n {
         let t = tokens[i]
+        if t.kind == .Punct && t.end - t.start == 1 && source.byte(t.start) == 61
+            && i + 1 < n && ssa_tok_punct(source.clone(), tokens.clone(), i + 1, 62)
+        {
+            let prev = i - 1
+            if i > 0 && tokens[prev].kind == .Ident {
+                sajx_push_unique(mut out, source[tokens[prev].start..tokens[prev].end].clone())
+            } else if i > 0 && ssa_tok_punct(source.clone(), tokens.clone(), prev, 41) {
+                match ssa_find_open(source.clone(), tokens.clone(), prev, 40, 41) {
+                    .Some(open) => {
+                        let mut_ps = open + 1
+                        while mut_ps < prev {
+                            let pcomma = ssa_top_comma(source.clone(), tokens.clone(), mut_ps, prev) ?? prev
+                            if pcomma > mut_ps {
+                                let pe = ssa_find_top_assign(source.clone(), tokens.clone(), mut_ps, pcomma)
+                                ssa_collect_pattern(source.clone(), tokens.clone(), mut_ps, pe, mut out)
+                            }
+                            mut_ps = if pcomma < prev { pcomma + 1 } else { prev }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
         if t.kind != .Ident {
             i += 1
             continue

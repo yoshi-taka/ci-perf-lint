@@ -287,3 +287,18 @@ test "shared lockfile snapshot is cached and reused" {
     let snap = second ?? RootLockfileSnapshot { data: .Null, classic_yarn: Map.new(), classic: false }
     assert rlf_snapshot_version(snap, "pnpm-lock.yaml".clone(), manifest, "".clone(), "widget".clone()) == .Some("1.2.3".clone())
 }
+
+test "pnpm v13 exact specifier with peer bindings and no version constrains upgrades" {
+    let tab = "\t"
+    let child = "{\"devDependencies\":{\"typescript\":\"5.8.3\",\"@angular/compiler-cli\":\"20.0.0\"}}"
+    let lock = "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    packageManagerDependencies:\n      pnpm:\n        specifier: 13.0.0\n        version: 13.0.0\n---\n{\n${tab}lockfileVersion: '13.0',\n${tab}projects: {\n${tab}${tab}'packages/app': {\n${tab}${tab}${tab}devDependencies: {\n${tab}${tab}${tab}${tab}typescript: 5.8.3,\n${tab}${tab}${tab}${tab}'@angular/compiler-cli': {\n${tab}${tab}${tab}${tab}${tab}specifier: '20.0.0',\n${tab}${tab}${tab}${tab}${tab}with: {\n${tab}${tab}${tab}${tab}${tab}${tab}peer: '1.0.0',\n${tab}${tab}${tab}${tab}${tab}},\n${tab}${tab}${tab}${tab}},\n${tab}${tab}${tab}},\n${tab}${tab}},\n${tab}},\n${tab}packages: {\n${tab}${tab}'@angular/compiler-cli@20.0.0': {\n${tab}${tab}${tab}integrity: 'sha512-example',\n${tab}${tab}${tab}peerDependencies: {\n${tab}${tab}${tab}${tab}typescript: {\n${tab}${tab}${tab}${tab}${tab}specifier: '>=5.8 <5.9',\n${tab}${tab}${tab}${tab}${tab}version: 5.8.3,\n${tab}${tab}${tab}${tab}},\n${tab}${tab}${tab}},\n${tab}${tab}},\n${tab}},\n}\n"
+    let files: Vec<(str, str)> = [
+        ("package.json".clone(), "{\"workspaces\":[\"packages/*\"]}".clone()),
+        ("packages/app/package.json".clone(), child),
+        ("pnpm-lock.yaml".clone(), lock)
+    ]
+    let findings = pc_ts5_findings_for_files(files)
+    assert findings.len() == 1
+    assert findings[0].suggestion.contains("Do not upgrade TypeScript alone")
+    assert findings[0].suggestion.contains(">=5.8 <5.9")
+}

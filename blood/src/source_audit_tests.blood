@@ -678,3 +678,25 @@ test "source audit ignores generated snapshot source but keeps external snapshot
         assert snaps.len() == 2
     }
 }
+
+test "source audit retains more than 2 MiB of import facts without truncation" {
+    provide { std.sys.SystemFs } {
+        let text = ""
+        let i: u64 = 0
+        while i < 17000 {
+            if i > 0 { text.push("\n") }
+            text.push("import {format as value$i} from \"date-fns\";")
+            i += 1
+        }
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("src/large.ts".clone())
+        let _ = scan.text_cache.insert("src/large.ts".clone(), text)
+        let audit = collect_source_audit_with_warnings(mut scan)
+        assert audit.imports.len() == 17000
+        let last = audit.imports[16999]
+        assert last.line == 17000
+        assert last.restricted
+        assert last.names.contains("format".clone())
+        assert scan.warnings.len() == 0
+    }
+}

@@ -147,4 +147,15 @@ test "source audit marks SVG component imports used with JSX props" {
         "import Svg from \"./icon.svg?react\";\nexport function f(Svg) { return <Svg width={1} />; }\n",
     )
     assert !shadowed.imports[0].jsx_props_used
+    let arrow_shadowed = source_audit_parse(
+        "src/App.tsx",
+        "import Svg from \"./icon.svg?react\";\nexport const Wrap = (Svg) => <Svg width={1} />;\n",
+    )
+    assert !arrow_shadowed.imports[0].jsx_props_used
+    let spread = source_audit_parse(
+        "src/App.tsx",
+        "import Svg from \"./icon.svg?react\";\nexport const App = (props) => <Wrap {...props}><Svg {...props} /></Wrap>;\n",
+    )
+    assert spread.imports.len() == 1
+    assert spread.imports[0].jsx_props_used
 }

@@ -81,3 +81,16 @@ test "source audit snapshot argument rules and suppression" {
         assert ssa_test_count(source.clone()) == 0
     }
 }
+
+test "source audit snapshot scans template expression interpolation" {
+    let call = ssa_test_call("expect")
+    let expr = call[..call.len() - 1].clone()
+    let source = "const holder = `prefix $${"
+    source.push(expr.clone())
+    source.push("} suffix`;")
+    assert ssa_test_count(source) == 1
+    let nested = "const holder = `a $${ b ? "
+    nested.push(expr)
+    nested.push(" : other } c`;")
+    assert ssa_test_count(nested) == 1
+}

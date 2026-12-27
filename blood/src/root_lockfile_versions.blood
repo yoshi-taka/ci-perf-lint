@@ -699,16 +699,35 @@ fn rlf_pnpm_version(raw: str) -> Option<str> {
     .Some(prefix)
 }
 
-fn rlf_pnpm_dependency_version(entry: YamlValue) -> Option<str> {
-    let raw_opt: Option<str> = match entry.clone() {
-        .Str(s) => .Some(s.clone()),
-        _ => match rlf_own(entry.clone(), "version") {
-            .Some(.Str(s)) => .Some(s.clone()),
-            _ => .None
+fn rlf_pnpm_specifier_version(specifier: str) -> Option<str> {
+    match rlf_pnpm_version(specifier.clone()) {
+        .Some(v) => return .Some(v.clone()),
+        .None => {}
+    }
+    if specifier.starts_with("npm:") {
+        let target = specifier["npm:".len()..].clone()
+        let separator = target.rfind("@") ?? 0
+        if separator > 0 && separator < target.len() {
+            return rlf_pnpm_version(target[separator + 1..].clone())
         }
     }
-    let .Some(raw) = raw_opt else { return .None }
-    rlf_pnpm_version(raw)
+    .None
+}
+
+fn rlf_pnpm_dependency_version(entry: YamlValue) -> Option<str> {
+    match entry.clone() {
+        .Str(s) => return rlf_pnpm_specifier_version(s),
+        _ => {}
+    }
+    match rlf_own(entry.clone(), "version") {
+        .Some(.Str(version)) => return rlf_pnpm_version(version),
+        .Some(_) => return .None,
+        .None => {}
+    }
+    match rlf_own(entry, "specifier") {
+        .Some(.Str(specifier)) => rlf_pnpm_specifier_version(specifier),
+        _ => .None
+    }
 }
 
 pub fn rlf_parse_snapshot(text: str, file_name: str) -> Option<RootLockfileSnapshot> {

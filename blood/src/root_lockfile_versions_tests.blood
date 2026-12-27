@@ -60,6 +60,12 @@ test "root lockfile reads pnpm root entries peer suffixes and v13 projects" {
     assert rlf_test_read_name(v13, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
     let exact = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky: 9.1.7\n"
     assert rlf_test_read_name(exact, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    let specifier_only = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky:\n        specifier: 9.1.7\n        with:\n          peer: 1.0.0\n"
+    assert rlf_test_read_name(specifier_only.clone(), "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    let range_specifier = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky:\n        specifier: ^9.0.0\n        with:\n          peer: 1.0.0\n"
+    assert rlf_test_read_name(range_specifier, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()).is_none()
+    let alias_specifier = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky:\n        specifier: npm:husky@9.1.7\n        with:\n          peer: 1.0.0\n"
+    assert rlf_test_read_name(alias_specifier, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
     let tabs = "{\n\tlockfileVersion: '13.0',\n\tprojects: {\n\t\t'.': {\n\t\t\tdevDependencies: {\n\t\t\t\thusky: 9.1.7,\n\t\t\t},\n\t\t},\n\t},\n}"
     assert rlf_test_read_name(tabs, "pnpm-lock.yaml".clone(), manifest.clone(), "husky".clone()) == .Some("9.1.7".clone())
     let two_doc = "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    packageManagerDependencies:\n      pnpm:\n        specifier: 13.0.0\n        version: 13.0.0\n---\nlockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky: 9.1.7\n"

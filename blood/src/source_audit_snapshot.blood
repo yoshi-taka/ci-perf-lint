@@ -1375,6 +1375,82 @@ fn ssa_find_brace_back(source: str, tokens: Vec<SalToken>, close_idx: u64, open_
     ssa_find_open(source.clone(), tokens.clone(), close_idx, open_ch, close_ch)
 }
 
+fn ssa_template_expr_ranges(
+    source: str,
+    start: u64,
+    end: u64,
+    mut ranges: Vec<(u64, u64)>,
+) {
+    let p = start + 1
+    let stop = if end > 0 { end - 1 } else { 0 }
+    while p < stop {
+        let b = source.byte(p)
+        if b == 92 {
+            if p + 1 < stop {
+                p = utf8_char_end(source.clone(), p + 1)
+            } else {
+                p += 1
+            }
+            continue
+        }
+        if b == 36 && p + 1 < stop && source.byte(p + 1) == 123 {
+            let br = sal_skip_braced(source.clone(), p + 2, 0)
+            if !br.1 {
+                break
+            }
+            let expr_end = if br.0 > 0 { br.0 - 1 } else { p + 2 }
+            ranges.push((p + 2, expr_end))
+            p = br.0
+            continue
+        }
+        p = utf8_char_end(source.clone(), p)
+    }
+}
+
+fn ssa_expand_template_tokens(
+    source: str,
+    tokens: Vec<SalToken>,
+    depth: u64,
+) -> Vec<SalToken> {
+    if depth > 64 {
+        return tokens.clone()
+    }
+    let out: Vec<SalToken> = Vec.new()
+    for tok in tokens {
+        out.push(tok)
+        if tok.kind != .Template || !tok.has_expr || !tok.closed {
+            continue
+        }
+        let ranges: Vec<(u64, u64)> = Vec.new()
+        ssa_template_expr_ranges(source.clone(), tok.start, tok.end, mut ranges)
+        for range in ranges {
+            if range.1 <= range.0 || range.1 > source.len() {
+                continue
+            }
+            let sub = source[range.0..range.1].clone()
+            let lex = sal_lex(sub, false)
+            if lex.error {
+                continue
+            }
+            let shifted: Vec<SalToken> = Vec.new()
+            for inner in lex.tokens {
+                shifted.push(SalToken {
+                    kind: inner.kind,
+                    start: inner.start + range.0,
+                    end: inner.end + range.0,
+                    closed: inner.closed,
+                    has_expr: inner.has_expr,
+                })
+            }
+            let expanded = ssa_expand_template_tokens(source.clone(), shifted, depth + 1)
+            for inner in expanded {
+                out.push(inner)
+            }
+        }
+    }
+    out
+}
+
 pub fn ssa_scan_snapshots(
     filename: str,
     parse_content: str,
@@ -1386,6 +1462,7 @@ pub fn ssa_scan_snapshots(
 ) -> Vec<SourceSnapshot> {
     let out: Vec<SourceSnapshot> = Vec.new()
     let line_starts = position_line_starts.clone()
+    let tokens = ssa_expand_template_tokens(parse_content.clone(), tokens, 0)
     let mut_c = ssa_ctx_new()
     let scope_stack: Vec<i64> = Vec.new()
     scope_stack.push(0)
