@@ -129,6 +129,9 @@ function jobLooksScopedBuildOrRelease(workflow: WorkflowDocument, job: WorkflowJ
   return workflowLooksReleaseLike(workflow, job) || isHeavyJob(job);
 }
 
+const sparseIndexNote =
+  " If the checkout is large and cone mode is used with visible git index operations, also consider sparse-index (`git config index.sparse true && git sparse-checkout reapply`); it speeds index reads/writes, not checkout/fetch, and needs compatible Git/tools.";
+
 export const preferSparseCheckoutForScopedWorkflowRule = {
   meta,
   check(workflow: WorkflowDocument, _context: RuleContext) {
@@ -195,8 +198,8 @@ export const preferSparseCheckoutForScopedWorkflowRule = {
                 ? `This build or release path appears to use only ${scopePrefixes.map((prefix) => `"${prefix}"`).join(", ")}, but it also switches branches or re-checks out the repository. Sparse-checkout may still reduce working-tree materialization cost, though this multi-checkout flow needs manual review.`
                 : `This build or release path appears to use only ${scopePrefixes.map((prefix) => `"${prefix}"`).join(", ")}, so sparse-checkout could reduce checkout cost. Visible git-sensitive workflow logic exists, but an obvious full-history requirement is not visible here.`,
             suggestion: hasFullHistorySignal
-              ? "Keep fetch-depth: 0 if history is required, but add checkout sparse-checkout entries for the visible subtrees this job actually uses."
-              : "Add checkout sparse-checkout entries for the visible subtrees this job actually uses, and preserve any branch, release, or git-metadata behavior the workflow depends on.",
+              ? `Keep fetch-depth: 0 if history is required, but add checkout sparse-checkout entries for the visible subtrees this job actually uses.${sparseIndexNote}`
+              : `Add checkout sparse-checkout entries for the visible subtrees this job actually uses, and preserve any branch, release, or git-metadata behavior the workflow depends on.${sparseIndexNote}`,
             measurementHint: hasFullHistorySignal
               ? "Compare checkout duration, transferred data, and total job time before and after adding sparse-checkout while keeping the same history depth."
               : "Compare checkout duration, transferred data, and total job time before and after adding sparse-checkout, and verify that any branch or release workflow logic still behaves the same.",

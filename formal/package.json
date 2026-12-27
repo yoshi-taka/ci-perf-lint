@@ -27,6 +27,8 @@
     "verify:pdm-workflow-context": "bun pdm-workflow-context.ts",
     "verify:hatch-workflow-context": "bun hatch-workflow-context.ts",
     "verify:rust-test-projects": "bun rust-test-projects.ts",
+    "verify:nextest-makefile-tracing": "bun nextest-makefile-tracing.ts",
+    "verify:vcpkg-binary-cache": "bun vcpkg-binary-cache.ts",
     "verify:cargo-workspaces": "bun cargo-workspaces.ts",
     "verify:avrea-rules": "bun avrea-rules.ts",
     "verify:runner-provider-rule": "bun runner-provider-rule.ts",
@@ -34,6 +36,8 @@
     "verify:prek": "bun prefer-prek-over-pre-commit.ts",
     "verify:fast-cache-action": "bun prefer-fast-cache-action.ts",
     "verify:apple-cross-compile": "bun prefer-linux-cross-compile-for-apple-build.ts",
+    "verify:parallel-checkout": "bun prefer-parallel-checkout-for-large-checkout.ts",
+    "verify:parallel-submodule-fetch": "bun prefer-parallel-submodule-fetch.ts",
     "verify:node-modules-cache": "bun node-modules-cache.ts",
     "verify:cache-key-per-run": "bun cache-key-per-run.ts",
     "verify:db-io-reduce": "bun db-io-reduce.ts",
@@ -48,7 +52,9 @@
     "verify:buildkite-parallelism": "bun buildkite-parallelism.ts",
     "verify:npm-audit-scope": "bun npm-audit-scope.ts",
     "verify:docker-load": "bun docker-load.ts",
-    "verify:pnpm-lockfile": "bun pnpm-lockfile.ts"
+    "verify:pnpm-lockfile": "bun pnpm-lockfile.ts",
+    "verify:missing-make-j-flag": "bun missing-make-j-flag.ts",
+    "verify:wasteful-package-install-in-container": "bun wasteful-package-install-in-container.ts"
   },
   "devDependencies": {
     "z3-solver": "5.4.1"

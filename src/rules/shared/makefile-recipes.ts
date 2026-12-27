@@ -96,17 +96,17 @@ function expandedRecipesForTargets(parsed: ParsedMakefile, targets: readonly str
   return recipes;
 }
 
-/** Variable-expanded recipes behind every make invocation in a step's run text. */
-export async function collectStepMakefileRecipes(
+/** Variable-expanded recipes per make invocation, keeping its working directory. */
+export async function collectStepMakefileRecipeGroups(
   workflow: WorkflowDocument,
   job: WorkflowJob,
   step: WorkflowStep,
   scanContext?: RepositoryScanContext,
-): Promise<string[]> {
+): Promise<{ directory?: string; recipes: string[] }[]> {
   if (!scanContext || !step.run) {
     return [];
   }
-  const recipes: string[] = [];
+  const groups: { directory?: string; recipes: string[] }[] = [];
   for (const command of collectMakeBuildCommands(
     step.run,
     workflowStepEnv(workflow, job, step),
@@ -119,7 +119,21 @@ export async function collectStepMakefileRecipes(
     if (!parsed) {
       continue;
     }
-    recipes.push(...expandedRecipesForTargets(parsed, command.targets));
+    const recipes = expandedRecipesForTargets(parsed, command.targets);
+    if (recipes.length > 0) {
+      groups.push({ directory: command.directory, recipes });
+    }
   }
-  return recipes;
+  return groups;
+}
+
+/** Variable-expanded recipes behind every make invocation in a step's run text. */
+export async function collectStepMakefileRecipes(
+  workflow: WorkflowDocument,
+  job: WorkflowJob,
+  step: WorkflowStep,
+  scanContext?: RepositoryScanContext,
+): Promise<string[]> {
+  const groups = await collectStepMakefileRecipeGroups(workflow, job, step, scanContext);
+  return groups.flatMap((group) => group.recipes);
 }

@@ -1,0 +1,16 @@
+name: rust
+
+on:
+  pull_request:
+
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        test_task: [check, zjit-check]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: make -s ${{ matrix.test_task }}

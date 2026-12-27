@@ -1,12 +1,18 @@
+import path from "node:path";
 import type { Diagnostic, RuleMeta } from "../types.ts";
 import type { RuleContext } from "../rule-engine.ts";
 import type { RepositoryScanContext } from "../repository-scan-context.ts";
 import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts";
+import { getMapValue } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { collectMakeBuildCommands, type MakeBuildCommand } from "./shared/make-build-commands.ts";
 import { workflowStepEnv, workflowWorkingDirectory } from "./shared/workflow-command-context.ts";
 import { collectRecipeChain, detectInternalParallelTool } from "./shared/makefile-parser.ts";
 import { loadMakefileForMakeCommand } from "./shared/makefile-recipes.ts";
+import { githubEnvironmentRawValues } from "./shared/shell-environment-evidence.ts";
+import { stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { isMap } from "../yaml/index.ts";
+import { localCompositeActionSteps } from "../composite-actions.ts";
 
 const meta = {
   id: "missing-make-j-flag",
@@ -38,6 +44,48 @@ async function stepTargetIsInternalParallel(
   });
 }
 
+const RUNTIME_ENV_NAMES = new Set(["MAKEFLAGS", "GNUMAKEFLAGS", "CMAKE_BUILD_PARALLEL_LEVEL"]);
+
+function applyRuntimeEnvironmentWrite(run: string, runtimeEnv: Record<string, string>): void {
+  const updates = githubEnvironmentRawValues(run);
+  for (const [name, value] of Object.entries(updates)) {
+    if (RUNTIME_ENV_NAMES.has(name)) {
+      runtimeEnv[name] = value;
+    }
+  }
+}
+
+function repositoryRoot(
+  workflow: WorkflowDocument,
+  scanContext: RepositoryScanContext | undefined,
+): string {
+  return scanContext?.repoRoot ?? path.resolve(path.dirname(workflow.path), "../..");
+}
+
+async function applyStepRuntimeEnvironment(
+  workflow: WorkflowDocument,
+  step: WorkflowStep,
+  runtimeEnv: Record<string, string>,
+  scanContext?: RepositoryScanContext,
+): Promise<void> {
+  if (stepIsStaticallyDisabled(step)) {
+    return;
+  }
+  applyRuntimeEnvironmentWrite(step.run ?? "", runtimeEnv);
+  if (!step.uses) {
+    return;
+  }
+  const actionSteps = await localCompositeActionSteps(
+    repositoryRoot(workflow, scanContext),
+    step.uses,
+  );
+  for (const actionStep of actionSteps) {
+    if (!stepIsStaticallyDisabled(actionStep)) {
+      applyRuntimeEnvironmentWrite(actionStep.run ?? "", runtimeEnv);
+    }
+  }
+}
+
 interface DelinquentStep {
   step: WorkflowStep;
   kind: "make" | "cmake";
@@ -50,10 +98,13 @@ async function collectDelinquentSteps(
 ): Promise<DelinquentStep[]> {
   const result: DelinquentStep[] = [];
   const generators = new Map<string, string | undefined>();
+  const runtimeEnv: Record<string, string> = {};
   for (const step of job.steps) {
+    const stepEnv = isMap(step.node) ? getMapValue(step.node, "env") : undefined;
+    const env = { ...workflowStepEnv(workflow, job, step), ...runtimeEnv, ...stepEnv };
     for (const command of collectMakeBuildCommands(
       step.run ?? "",
-      workflowStepEnv(workflow, job, step),
+      env,
       workflowWorkingDirectory(workflow, job, step),
     )) {
       if (command.kind === "cmake-configure") {
@@ -83,6 +134,7 @@ async function collectDelinquentSteps(
         result.push({ step, kind: command.kind });
       }
     }
+    await applyStepRuntimeEnvironment(workflow, step, runtimeEnv, scanContext);
   }
   return result;
 }

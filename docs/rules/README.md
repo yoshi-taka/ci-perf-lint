@@ -268,6 +268,8 @@ Current rule registry:
 - `prefer-oxlint-type-check-over-tsc`
 - `prefer-pandas-3-1`
 - `prefer-pandas-v2-or-polars`
+- `prefer-parallel-checkout-for-large-checkout`
+- `prefer-parallel-submodule-fetch`
 - `prefer-pnpm-12-10`
 - `prefer-pnpm-setup-for-store-only-cache`
 - `prefer-polars-2-1`

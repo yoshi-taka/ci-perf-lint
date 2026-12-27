@@ -102,6 +102,22 @@ runs:
     expect(findings).toHaveLength(1);
   });
 
+  test("expands repository-local $/ action references", async () => {
+    const report = await analyze({
+      ".github/workflows/ci.yml": callerWorkflow.replace(
+        "./.github/actions/setup",
+        "$/.github/actions/setup",
+      ),
+      ".github/actions/setup/action.yml": offendingComposite,
+    });
+
+    const findings = report.findings.filter(
+      (finding) => finding.ruleId === "node-modules-cache-with-npm-ci",
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.location.path).toBe(".github/actions/setup/action.yml");
+  });
+
   test("does not expand a non-composite action", async () => {
     const report = await analyze({
       ".github/workflows/ci.yml": callerWorkflow,

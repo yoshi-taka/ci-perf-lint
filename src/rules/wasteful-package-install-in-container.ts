@@ -3,13 +3,16 @@ import type { RuleContext } from "../rule-engine.ts";
 import type { WorkflowDocument, WorkflowStep } from "../workflow.ts";
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { jobUsesContainer } from "./shared/workflow-jobs.ts";
-import { setDifference } from "../set-algebra.ts";
 import {
   toolInvocations,
   invocationOperands,
   invocationOptions,
 } from "./shared/tool-command-evidence.ts";
 import { dependencyInstallCommands } from "./shared/dependency-install-evidence.ts";
+import {
+  packageUsageEvidence,
+  shouldFlagUnusedInstalledPackage,
+} from "./shared/container-package-usage.ts";
 
 const meta = {
   id: "wasteful-package-install-in-container",
@@ -46,29 +49,15 @@ function extractPackagesFromInstall(run: string): string[] {
   ];
 }
 
-function packagesUsedLater(
+function unusedPackagesLater(
   packages: string[],
   steps: WorkflowStep[],
   startIndex: number,
-): Set<string> {
-  const used = new Set<string>();
-  const laterTools = new Set(
-    steps
-      .slice(startIndex + 1)
-      .flatMap((step) =>
-        toolInvocations(step.run ?? "").map(([tool]) =>
-          (tool ?? "").split("/").at(-1)!.toLowerCase(),
-        ),
-      ),
+): string[] {
+  const later = steps.slice(startIndex + 1);
+  return packages.filter((pkg) =>
+    shouldFlagUnusedInstalledPackage(packageUsageEvidence(pkg, later)),
   );
-
-  for (const pkg of packages) {
-    if (laterTools.has(pkg.toLowerCase())) {
-      used.add(pkg);
-    }
-  }
-
-  return used;
 }
 
 export const wastefulPackageInstallInContainerRule = {
@@ -95,8 +84,7 @@ export const wastefulPackageInstallInContainerRule = {
           continue;
         }
 
-        const used = packagesUsedLater(packages, job.steps, i);
-        const unused = [...setDifference(packages, used)];
+        const unused = unusedPackagesLater(packages, job.steps, i);
         if (unused.length === 0) {
           continue;
         }

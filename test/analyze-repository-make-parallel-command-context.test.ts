@@ -3,7 +3,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { stringify } from "yaml";
 import { analyzeRepository } from "../src/repo.ts";
-import { createTempDirTracker } from "./helpers.ts";
+import { fixtures } from "./fixtures.ts";
+import { createTempDirTracker, memoizedAnalyzeRepository } from "./helpers.ts";
 
 const tempDirs = createTempDirTracker();
 afterEach(() => tempDirs.cleanup());
@@ -150,6 +151,215 @@ describe("Make parallel controls and command context", () => {
       ),
     ).toHaveLength(1);
   });
+  test.each([
+    {
+      name: "workflow GNUMAKEFLAGS enables parallel make",
+      job: { steps: [{ run: "make build" }] },
+      workflow: { env: { GNUMAKEFLAGS: "-sj4" } },
+      expected: false,
+    },
+    {
+      name: "job GNUMAKEFLAGS enables parallel make",
+      job: { env: { GNUMAKEFLAGS: "-sj$((1 + $(nproc)))" }, steps: [{ run: "make build" }] },
+      expected: false,
+    },
+    {
+      name: "step MAKEFLAGS enables parallel make",
+      job: { steps: [{ run: "make build", env: { MAKEFLAGS: "-j4" } }] },
+      expected: false,
+    },
+    {
+      name: "empty step GNUMAKEFLAGS clears workflow tuning",
+      job: {
+        steps: [{ run: "make build", env: { GNUMAKEFLAGS: "" } }],
+      },
+      workflow: { env: { GNUMAKEFLAGS: "-sj4" } },
+      expected: true,
+    },
+    {
+      name: "MAKEFLAGS survives an empty GNUMAKEFLAGS override",
+      job: { env: { GNUMAKEFLAGS: "" }, steps: [{ run: "make build" }] },
+      workflow: { env: { MAKEFLAGS: "-j4" } },
+      expected: false,
+    },
+    {
+      name: "serial GNUMAKEFLAGS does not suppress the finding",
+      job: { env: { GNUMAKEFLAGS: "-s" }, steps: [{ run: "make build" }] },
+      expected: true,
+    },
+  ])("$name", async ({ job, workflow, expected }) => {
+    expect(await scan(job, { workflow })).toHaveLength(expected ? 1 : 0);
+  });
+
+  test("GITHUB_ENV GNUMAKEFLAGS from an earlier step applies to later make", async () => {
+    expect(
+      await scan({
+        steps: [
+          { run: 'echo "GNUMAKEFLAGS=-sj$((1 + $(nproc)))" >> "$GITHUB_ENV"' },
+          { run: "make build" },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  test.each([
+    { name: "archive", run: 'echo "GNUMAKEFLAGS=-sj$((1 + $(nproc)))" >> "$GITHUB_ENV"' },
+    {
+      name: "windows expression",
+      run: 'echo "GNUMAKEFLAGS=-j$((2 * NUMBER_OF_PROCESSORS))" >> $GITHUB_ENV',
+    },
+    {
+      name: "macOS expression",
+      run: 'echo "MAKEFLAGS=-j$((1 + $(sysctl -n hw.activecpu)))" >> "$GITHUB_ENV"',
+    },
+  ])("runtime environment flags: $name", async ({ run }) => {
+    expect(await scan({ steps: [{ run }, { run: "make build" }] })).toEqual([]);
+  });
+
+  test("a later GITHUB_ENV write does not tune an earlier make", async () => {
+    expect(
+      await scan({
+        steps: [{ run: "make build" }, { run: 'echo "GNUMAKEFLAGS=-sj4" >> "$GITHUB_ENV"' }],
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("GITHUB_ENV writes are cleared by step env", async () => {
+    expect(
+      await scan({
+        steps: [
+          { run: 'echo "GNUMAKEFLAGS=-sj4" >> "$GITHUB_ENV"' },
+          { run: "make build", env: { GNUMAKEFLAGS: "" } },
+        ],
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("GITHUB_ENV writes are isolated per job", async () => {
+    const root = await tempDirs.create("apl-make-env-isolation-");
+    const dir = path.join(root, ".github", "workflows");
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      path.join(dir, "ci.yml"),
+      stringify({
+        name: "Build CI",
+        on: "push",
+        jobs: {
+          tuned: {
+            "runs-on": "ubuntu-latest",
+            steps: [{ run: 'echo "GNUMAKEFLAGS=-sj4" >> "$GITHUB_ENV"' }, { run: "make build" }],
+          },
+          serial: {
+            "runs-on": "ubuntu-latest",
+            steps: [{ run: "make build" }],
+          },
+        },
+      }),
+    );
+    const report = await analyzeRepository({
+      cwd: root,
+      targetPath: ".",
+      mode: "strict",
+      topCount: 100,
+    });
+    const findings = report.findings.filter((finding) => finding.ruleId === ruleId);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain('Job "serial"');
+  });
+
+  test("printed GITHUB_ENV writes do not suppress make findings", async () => {
+    expect(
+      await scan({
+        steps: [{ run: `echo 'echo "GNUMAKEFLAGS=-sj4" >> $GITHUB_ENV'` }, { run: "make build" }],
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("statically disabled GITHUB_ENV writes do not establish flags", async () => {
+    expect(
+      await scan({
+        steps: [
+          { run: 'echo "GNUMAKEFLAGS=-sj4" >> "$GITHUB_ENV"', if: false },
+          { run: "make build" },
+        ],
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("empty GITHUB_ENV override clears earlier runtime parallelism", async () => {
+    expect(
+      await scan({
+        steps: [
+          { run: 'echo "GNUMAKEFLAGS=-sj4" >> "$GITHUB_ENV"' },
+          { run: 'echo "GNUMAKEFLAGS=" >> "$GITHUB_ENV"' },
+          { run: "make build" },
+        ],
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("composite action environment writes apply to each caller job", async () => {
+    const files = {
+      ".github/actions/setup-env/action.yml": `name: setup-env
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "GNUMAKEFLAGS=-sj4" >> "$GITHUB_ENV"
+`,
+    };
+    const first = await scan(
+      {
+        steps: [{ uses: "./.github/actions/setup-env" }, { run: "make build" }],
+      },
+      { files },
+    );
+    expect(first).toEqual([]);
+    const second = await scan(
+      {
+        steps: [{ uses: "$/.github/actions/setup-env" }, { run: "make build" }],
+      },
+      { files },
+    );
+    expect(second).toEqual([]);
+  });
+
+  test("composite action without parallel env keeps genuine finding", async () => {
+    const findings = await scan(
+      {
+        steps: [{ uses: "./.github/actions/setup-env" }, { run: "make build" }],
+      },
+      {
+        files: {
+          ".github/actions/setup-env/action.yml": `name: setup-env
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "GNUMAKEFLAGS=-s" >> "$GITHUB_ENV"
+`,
+        },
+      },
+    );
+    expect(findings).toHaveLength(1);
+  });
+
+  test.each(["make-parallel-env-ok", "make-parallel-env-like"] as const)(
+    "fixture %s",
+    async (fixture) => {
+      const report = await memoizedAnalyzeRepository({
+        cwd: fixtures[
+          fixture === "make-parallel-env-ok" ? "makeParallelEnvOk" : "makeParallelEnvLike"
+        ],
+        targetPath: ".",
+        topCount: 100,
+        mode: "strict",
+      });
+      const findings = report.findings.filter((finding) => finding.ruleId === ruleId);
+      expect(findings).toHaveLength(fixture === "make-parallel-env-ok" ? 0 : 1);
+    },
+  );
+
   test.each(["vercel", "wrangler", "amplify"])(
     "repository command parsing: %s",
     async (surface) => {

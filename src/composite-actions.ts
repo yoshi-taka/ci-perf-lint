@@ -14,12 +14,13 @@ interface ExpansionState {
   expanded: Set<string>;
 }
 
-/** Repo-root-relative directory of a local `uses: ./...` reference. */
+/** Repo-root-relative directory of a local `uses: ./...` or `$/...` reference. */
 function localActionPath(uses: string): string | undefined {
-  if (!uses.startsWith("./")) {
+  const prefix = uses.startsWith("./") ? "./" : uses.startsWith("$/") ? "$/" : undefined;
+  if (!prefix) {
     return undefined;
   }
-  const normalized = path.posix.normalize(uses.slice(2)).replace(/\/+$/, "");
+  const normalized = path.posix.normalize(uses.slice(prefix.length)).replace(/\/+$/, "");
   if (
     !normalized ||
     normalized === "." ||
@@ -129,4 +130,26 @@ export async function expandCompositeActionSteps(
   }
 
   return documents;
+}
+
+/**
+ * Local composite action steps for one caller reference, for rules that need
+ * caller-specific side effects (such as GITHUB_ENV writes) even when the
+ * action's diagnostic locations were already audited once elsewhere.
+ */
+export async function localCompositeActionSteps(
+  repoRoot: string,
+  uses: string | undefined,
+): Promise<WorkflowStep[]> {
+  const actionPath = uses ? localActionPath(uses) : undefined;
+  if (!actionPath) {
+    return [];
+  }
+  const state: ExpansionState = { repoRoot, cache: new Map(), expanded: new Set() };
+  const steps = await loadCompositeAction(state, actionPath);
+  if (!steps) {
+    return [];
+  }
+  state.expanded.add(actionPath);
+  return expandSteps(state, steps, new Set([actionPath]), 0);
 }

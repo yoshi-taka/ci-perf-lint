@@ -150,6 +150,8 @@ import { preferNodeRunOverNpmRunRule } from "./prefer-node-run-over-npm-run.ts";
 import { preferOxfmtOverPrettierRule } from "./prefer-oxfmt-over-prettier.ts";
 import { preferOxlintOverEslintRule } from "./prefer-oxlint-over-eslint.ts";
 import { preferOxlintTypeCheckOverTscRule } from "./prefer-oxlint-type-check-over-tsc.ts";
+import { preferParallelCheckoutForLargeCheckoutRule } from "./prefer-parallel-checkout-for-large-checkout.ts";
+import { preferParallelSubmoduleFetchRule } from "./prefer-parallel-submodule-fetch.ts";
 import { preferPnpm1210Rule } from "./prefer-pnpm-12-10.ts";
 import { preferPnpmSetupForStoreOnlyCacheRule } from "./prefer-pnpm-setup-for-store-only-cache.ts";
 import { preferPrekOverPreCommitRule } from "./prefer-prek-over-pre-commit.ts";
@@ -358,6 +360,8 @@ export const allRules = [
   preferOxfmtOverPrettierRule,
   preferOxlintOverEslintRule,
   preferOxlintTypeCheckOverTscRule,
+  preferParallelCheckoutForLargeCheckoutRule,
+  preferParallelSubmoduleFetchRule,
   preferPnpm1210Rule,
   preferPnpmSetupForStoreOnlyCacheRule,
   preferPrekOverPreCommitRule,

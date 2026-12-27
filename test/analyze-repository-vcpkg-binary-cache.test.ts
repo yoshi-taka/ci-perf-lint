@@ -28,4 +28,29 @@ describe("vcpkg-install-without-binary-cache", () => {
       report.findings.some((finding) => finding.ruleId === "vcpkg-install-without-binary-cache"),
     ).toBe(false);
   });
+
+  test("recognizes prior GITHUB_ENV writes from PowerShell, bash and composite actions", async () => {
+    const report = await getWorkflowFocusedFixtureReport(fixtures.vcpkgGithubEnvCacheOk, options);
+
+    expect(
+      report.findings.filter((finding) => finding.ruleId === "vcpkg-install-without-binary-cache"),
+    ).toEqual([]);
+  });
+
+  test("keeps findings after install, for empty values, and for disabled setup steps", async () => {
+    const report = await getWorkflowFocusedFixtureReport(
+      fixtures.vcpkgGithubEnvAfterInstallLike,
+      options,
+    );
+
+    const findings = report.findings.filter(
+      (finding) => finding.ruleId === "vcpkg-install-without-binary-cache",
+    );
+    expect(findings).toHaveLength(3);
+    expect(findings.map((finding) => finding.message).join("\n")).toContain(
+      'Job "env_after_install"',
+    );
+    expect(findings.map((finding) => finding.message).join("\n")).toContain('Job "empty_env"');
+    expect(findings.map((finding) => finding.message).join("\n")).toContain('Job "disabled_setup"');
+  });
 });

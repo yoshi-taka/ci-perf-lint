@@ -1,0 +1,32 @@
+name: CI
+
+on: push
+
+jobs:
+  workflow-env:
+    runs-on: ubuntu-latest
+    env:
+      GNUMAKEFLAGS: -sj4
+    steps:
+      - uses: actions/checkout@v4
+      - run: make build
+
+  composite-env:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-env
+      - run: make build
+
+  dollar-local-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: $/.github/actions/setup-env
+      - run: make build
+
+  macos-step-env:
+    runs-on: macos-latest
+    steps:
+      - run: make build
+        env:
+          MAKEFLAGS: -j4

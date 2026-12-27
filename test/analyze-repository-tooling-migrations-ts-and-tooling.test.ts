@@ -354,6 +354,33 @@ describe("migrations: typescript and developer tooling", () => {
     expect(ruleIds.has("prefer-nextest-for-heavy-rust-tests")).toBe(false);
   });
 
+  test("recognizes nextest adoption through a matrix-expanded Makefile target", async () => {
+    const report = await getFixtureReport(fixtures.rustNextestMakefileOk, {
+      targetPath: ".",
+      topCount: 20,
+    });
+
+    expect(
+      report.findings.filter(
+        (candidate) => candidate.ruleId === "prefer-nextest-for-heavy-rust-tests",
+      ),
+    ).toEqual([]);
+  });
+
+  test("traces cargo test in a resolved Makefile recipe", async () => {
+    const report = await getFixtureReport(fixtures.rustNextestMakefileLike, {
+      targetPath: ".",
+      topCount: 20,
+    });
+
+    const hits = report.findings.filter(
+      (candidate) => candidate.ruleId === "prefer-nextest-for-heavy-rust-tests",
+    );
+    const workflowHit = hits.find((hit) => hit.scope !== "repository");
+    expect(workflowHit?.message).toContain('Job "make_tests"');
+    expect(workflowHit?.message).toContain("through a Makefile recipe");
+  });
+
   async function rustWorkspaceRepo(workflowLines: string[], cargoToml?: string) {
     const fixtureRoot = await tempDirs.create("apl-cargo-shear-");
     await mkdir(path.join(fixtureRoot, ".github", "workflows"), { recursive: true });

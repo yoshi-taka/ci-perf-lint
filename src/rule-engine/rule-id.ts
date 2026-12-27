@@ -165,6 +165,8 @@ export const RULE_REGISTRY = {
   "prefer-numpy-2-5": { kind: "repository" },
   "prefer-pandas-v2-or-polars": { kind: "repository" },
   "prefer-pandas-3-1": { kind: "repository" },
+  "prefer-parallel-checkout-for-large-checkout": { kind: "workflow" },
+  "prefer-parallel-submodule-fetch": { kind: "workflow" },
   "prefer-polars-2-1": { kind: "repository" },
   "prefer-prisma-4-minor-performance-milestone": { kind: "repository" },
   "prefer-prisma-5-minor-performance-milestone": { kind: "repository" },

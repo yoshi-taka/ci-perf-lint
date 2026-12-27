@@ -125,6 +125,28 @@ inputs with `shouldPreferPrek`. This is a post-parse Boolean model: command
 parsing, workflow structure and prek compatibility are outside it and are
 covered by ordinary tests instead.
 
+### Large checkout parallel checkout recommendation (local, optional)
+
+`bun run --cwd formal verify:parallel-checkout` runs
+`formal/prefer-parallel-checkout-for-large-checkout.ts` with Z3. It checks that
+the warning requires all five evidence gates (large checkout, supported hosted
+Linux/macOS runner, checkout present, no existing checkout.workers config, no
+sparse-checkout), includes a positive witness and two broken-model controls,
+and compares all 32 Boolean inputs with `shouldRecommendParallelCheckout`.
+File counting and git-config parsing are outside the model and covered by
+ordinary tests.
+
+### Parallel submodule fetch recommendation (local, optional)
+
+`bun run --cwd formal verify:parallel-submodule-fetch` runs
+`formal/prefer-parallel-submodule-fetch.ts` with Z3. It checks that the warning
+requires all five evidence gates (multiple submodules, enabled job, supported
+hosted runner, checkout fetching submodules, no visible parallel fetch
+configuration), includes a positive witness and two broken-model controls, and
+compares all 32 Boolean inputs with `shouldRecommendParallelSubmoduleFetch`.
+`.gitmodules` counting, runner resolution and git-config parsing are outside
+the model and covered by ordinary tests.
+
 ### Apple cross-compile on macOS runner (local, optional)
 
 `bun run --cwd formal verify:apple-cross-compile` runs

@@ -31,6 +31,9 @@ async function scan(jobs: Record<string, unknown>, files: Record<string, string>
     hits: report.findings.filter(
       (f) => f.ruleId === "prefer-nextest-for-heavy-rust-tests" && f.scope !== "repository",
     ),
+    repositoryHits: report.findings.filter(
+      (f) => f.ruleId === "prefer-nextest-for-heavy-rust-tests" && f.scope === "repository",
+    ),
   };
 }
 
@@ -319,4 +322,124 @@ test("a positional TESTNAME after --lib is a focused filter", async () => {
     { "Cargo.toml": manifest },
   );
   expect(hits).toEqual([]);
+});
+
+const workspaceManifest = '[workspace]\nmembers=["a","b"]\n';
+
+test("Makefile nextest adoption silences repository advice but not plain cargo test", async () => {
+  const { hits, repositoryHits } = await scan(
+    {
+      literal: job([{ run: "cargo test --workspace" }]),
+      make: job([{ run: "make nextest" }]),
+    },
+    {
+      "Cargo.toml": workspaceManifest,
+      "a/Cargo.toml": '[package]\nname="a"\nversion="0.1.0"\n',
+      "b/Cargo.toml": '[package]\nname="b"\nversion="0.1.0"\n',
+      Makefile: "nextest:\n\tcargo nextest run --workspace\n",
+    },
+  );
+  expect(hits).toHaveLength(1);
+  expect(hits[0]?.message).toContain('Job "literal"');
+  expect(repositoryHits).toEqual([]);
+});
+
+test("matrix-expanded make target resolves included nextest recipe", async () => {
+  const { hits, repositoryHits } = await scan(
+    {
+      make: job([{ run: "make -s ${{ matrix.test_task }}" }], {
+        strategy: { matrix: { test_task: ["check", "zjit-check"] } },
+      }),
+    },
+    {
+      "Cargo.toml": workspaceManifest,
+      "a/Cargo.toml": '[package]\nname="a"\nversion="0.1.0"\n',
+      "b/Cargo.toml": '[package]\nname="b"\nversion="0.1.0"\n',
+      Makefile: "CARGO ?= cargo\ninclude zjit/zjit.mk\n",
+      "zjit/zjit.mk":
+        "zjit-check:\n\t$(MAKE) zjit-test\nzjit-test:\n\t$(CARGO) nextest run --workspace\n",
+    },
+  );
+  expect(hits).toEqual([]);
+  expect(repositoryHits).toEqual([]);
+});
+
+test("literal recipe cargo test is traced with its make directory", async () => {
+  const { hits, repositoryHits } = await scan(
+    {
+      make: job([{ run: "make test" }]),
+    },
+    {
+      "Cargo.toml": workspaceManifest,
+      "a/Cargo.toml": '[package]\nname="a"\nversion="0.1.0"\n',
+      "b/Cargo.toml": '[package]\nname="b"\nversion="0.1.0"\n',
+      Makefile: "CARGO ?= cargo\ntest:\n\t$(CARGO) test --workspace\n",
+    },
+  );
+  expect(hits).toHaveLength(1);
+  expect(hits[0]?.message).toContain("through a Makefile recipe");
+  expect(repositoryHits).toHaveLength(1);
+});
+
+test("opaque Makefile scripts abstain from proof while repository advice remains", async () => {
+  const { hits, repositoryHits } = await scan(
+    { make: job([{ run: "make test" }]) },
+    {
+      "Cargo.toml": workspaceManifest,
+      "a/Cargo.toml": '[package]\nname="a"\nversion="0.1.0"\n',
+      "b/Cargo.toml": '[package]\nname="b"\nversion="0.1.0"\n',
+      Makefile: "test:\n\t./scripts/test.sh\n",
+    },
+  );
+  expect(hits).toEqual([]);
+  expect(repositoryHits).toHaveLength(1);
+});
+
+test("printed nextest text in a Makefile recipe is not adoption evidence", async () => {
+  const { hits, repositoryHits } = await scan(
+    { make: job([{ run: "make test" }]) },
+    {
+      "Cargo.toml": workspaceManifest,
+      "a/Cargo.toml": '[package]\nname="a"\nversion="0.1.0"\n',
+      "b/Cargo.toml": '[package]\nname="b"\nversion="0.1.0"\n',
+      Makefile: "test:\n\techo 'cargo nextest run --workspace'\n",
+    },
+  );
+  expect(hits).toEqual([]);
+  expect(repositoryHits).toHaveLength(1);
+});
+
+test.each([
+  {
+    name: "cargo miri nextest run",
+    step: { run: "cargo miri nextest run --manifest-path zjit/Cargo.toml" },
+  },
+  {
+    name: "install-action tool input",
+    step: { uses: "taiki-e/install-action@v2", with: { tool: "nextest@0.9" } },
+  },
+])("visible nextest adoption suppresses repository advice: $name", async ({ step }) => {
+  const { hits, repositoryHits } = await scan(
+    { test: job([step]) },
+    {
+      "Cargo.toml": workspaceManifest,
+      "a/Cargo.toml": '[package]\nname="a"\nversion="0.1.0"\n',
+      "b/Cargo.toml": '[package]\nname="b"\nversion="0.1.0"\n',
+    },
+  );
+  expect(hits).toEqual([]);
+  expect(repositoryHits).toEqual([]);
+});
+
+test("printed miri nextest text is not repository adoption evidence", async () => {
+  const { hits, repositoryHits } = await scan(
+    { test: job([{ run: "echo 'cargo miri nextest run'" }]) },
+    {
+      "Cargo.toml": workspaceManifest,
+      "a/Cargo.toml": '[package]\nname="a"\nversion="0.1.0"\n',
+      "b/Cargo.toml": '[package]\nname="b"\nversion="0.1.0"\n',
+    },
+  );
+  expect(hits).toEqual([]);
+  expect(repositoryHits).toHaveLength(1);
 });
