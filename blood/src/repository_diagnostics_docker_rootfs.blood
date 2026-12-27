@@ -9,6 +9,7 @@ struct DrsTarget {
     target_stage: Option<str>
     job_id: str
     step_index: u64
+    build_context_inferred: bool
 }
 
 struct DrsCopy {
@@ -1356,21 +1357,34 @@ fn drs_collect_scan_targets(
         .Some(targets) => {
             let out: Vec<DrsTarget> = Vec.new()
             for target in targets {
-                if rd_dockerfile_is_test_or_example_path(target.dockerfile.clone()) {
-                    continue
-                }
                 out.push(DrsTarget {
                     workflow: target.workflow.clone(),
                     context: target.context.clone(),
                     dockerfile: target.dockerfile.clone(),
                     target_stage: target.target_stage.clone(),
-                    job_id: "".clone(),
+                    job_id: target.job_id.clone(),
                     step_index: 0,
+                    build_context_inferred: target.build_context_inferred,
                 })
             }
             out
         }
-        .None => drs_collect_targets(workflows, scan.repo_root.clone())
+        .None => {
+            let mut_dummy: Vec<AnalysisWarning> = Vec.new()
+            let mut_targets: Vec<DrsTarget> = Vec.new()
+            for target in rdcx_collect_scan_targets(scan.clone(), workflows, mut mut_dummy) {
+                mut_targets.push(DrsTarget {
+                    workflow: target.workflow.clone(),
+                    context: target.context.clone(),
+                    dockerfile: target.dockerfile.clone(),
+                    target_stage: target.target_stage.clone(),
+                    job_id: target.job_id.clone(),
+                    step_index: 0,
+                    build_context_inferred: target.build_context_inferred,
+                })
+            }
+            mut_targets
+        }
     }
 }
 
@@ -1427,6 +1441,7 @@ fn drs_collect_targets(
                         target_stage,
                         job_id: job.id.clone(),
                         step_index,
+                        build_context_inferred: false,
                     })
                     step_index += 1
                     continue
@@ -1480,6 +1495,7 @@ fn drs_collect_targets(
                         target_stage,
                         job_id: job.id.clone(),
                         step_index,
+                        build_context_inferred: false,
                     })
                 }
                 step_index += 1
@@ -1738,6 +1754,9 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository(
     let meta = drs_meta()
     let emitted: Vec<str> = Vec.new()
     for target in targets {
+        if target.build_context_inferred {
+            continue
+        }
         let file = target.dockerfile.clone()
         if emitted.contains(file.clone()) {
             continue

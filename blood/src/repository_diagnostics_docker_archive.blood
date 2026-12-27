@@ -1295,6 +1295,9 @@ pub fn collect_dockerfile_extracts_copied_archive_repository(
     let meta = da_meta()
     let emitted: Vec<str> = Vec.new()
     for target in targets {
+        if target.build_context_inferred {
+            continue
+        }
         let file = target.dockerfile.clone()
         if emitted.contains(file.clone()) {
             continue

@@ -7606,13 +7606,10 @@ fn rd_dockerfile_paths(scan: RepositoryScanContext) -> Vec<str> {
             let targeted: Vec<str> = Vec.new()
             for target in targets {
                 let path = target.dockerfile.clone()
-                if !rd_dockerfile_is_test_or_example_path(path.clone())
-                    && !targeted.contains(path.clone())
-                {
+                if !targeted.contains(path.clone()) {
                     targeted.push(path.clone())
                 }
             }
-            targeted.sort()
             return targeted
         }
         .None => {}
@@ -7659,6 +7656,66 @@ fn rd_find_docker_target(scan: RepositoryScanContext, path: str) -> Option<DcxTa
         .None => {}
     }
     .None
+}
+
+fn rd_metadata_targets(scan: RepositoryScanContext) -> Vec<DcxTarget> {
+    match scan.docker_build_targets.clone() {
+        .Some(targets) => targets,
+        .None => {
+            let out: Vec<DcxTarget> = Vec.new()
+            for path in rd_dockerfile_paths(scan.clone()) {
+                out.push(DcxTarget {
+                    workflow: "".clone(),
+                    job_id: "".clone(),
+                    context: ".".clone(),
+                    dockerfile: path.clone(),
+                    target_stage: .None,
+                    confidence: .Medium,
+                    build_context_inferred: false,
+                    cache_mount_persistence: .None,
+                    confidence_explicit: false,
+                })
+            }
+            out
+        }
+    }
+}
+
+fn rdrt_to_rd_docker(instr: RdrtInstr) -> RdDockerInstr {
+    let text = instr.text.clone()
+    let space = text.find(" ") ?? text.find("\t") ?? text.len()
+    let args = if space < text.len() {
+        text[space..].trim().clone()
+    } else {
+        "".clone()
+    }
+    RdDockerInstr {
+        keyword: instr.keyword.clone(),
+        args,
+        start_line: instr.start_line,
+    }
+}
+
+fn rd_conf_override(conf: Confidence, explicit: bool) -> Option<Confidence> {
+    if explicit {
+        .Some(conf)
+    } else {
+        .None
+    }
+}
+
+fn rd_docker_flags_equal(left: Vec<(str, str)>, right: Vec<(str, str)>) -> bool {
+    if left.len() != right.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < left.len() {
+        if left[i].0 != right[i].0 || left[i].1 != right[i].1 {
+            return false
+        }
+        i += 1
+    }
+    true
 }
 
 fn rd_docker_parse_instructions(text: str) -> Vec<RdDockerInstr> {
@@ -7731,98 +7788,70 @@ pub fn collect_dockerfile_consecutive_run_instructions(context: RuleContext) -> 
         .Medium,
         "docs/rules/dockerfile-consecutive-run-instructions.md",
     )
-    for path in rd_dockerfile_paths(scan) {
+    for path in rd_dockerfile_paths(scan.clone()) {
         let text = scan.cached_text(path.clone()) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
-        let group_lines: Vec<u64> = Vec.new()
-        let group_flags = "".clone()
-        let group_active = false
+        let instructions = rdrt_parse_instructions(text)
+        let groups: Vec<Vec<u64>> = Vec.new()
+        let current: Vec<u64> = Vec.new()
+        let current_flags: Vec<(str, str)> = Vec.new()
         for ins in instructions {
             if ins.keyword == "run" {
-                let parsed = rd_docker_run_flags(ins.args.clone())
-                let flags = parsed.0
-                if group_active && flags != group_flags {
-                    if group_lines.len() > 1 {
-                        let first_line = group_lines[0]
-                        // emit later; store groups? handle directly by building diagnostic each group
-                        let detail = ""
-                        for ln in group_lines.clone() {
-                            if detail.len() > 0 { detail.push(", ") }
-                            detail.push("$ln")
-                        }
-                        let diagnostic = rd_build_diagnostic(
-                            context,
-                            meta.clone(),
-                            path.clone(),
-                            "Dockerfile $path has consecutive RUN instructions at lines $detail.".clone(),
-                            "Separate RUN instructions create separate filesystem layers. Files downloaded in one layer and deleted in another remain in the earlier layer; separate package index updates and installs can also reuse stale metadata. Independent operations may benefit from separate cache boundaries.".clone(),
-                            "Consider combining related consecutive RUN instructions with &&, especially download/cleanup or package update/install operations. Keep stable and frequently changing work separate when that improves cache reuse; preserve shell and BuildKit mount semantics.".clone(),
-                            "Compare final image size and cold and warm build times before and after combining related RUN instructions.".clone(),
-                            "Review consecutive RUN instructions in $path. Combine only related operations when beneficial, preserving failure handling, shell state, and BuildKit mount semantics. Retain independent cache boundaries where useful.".clone(),
-                            48,
-                            .None,
-                            .None,
-                        )
-                        diagnostic.location.line = first_line
-                        findings.push(diagnostic)
+                let flags = ins.flags.clone()
+                if current.len() > 0 && !rd_docker_flags_equal(flags.clone(), current_flags.clone()) {
+                    if current.len() > 1 {
+                        groups.push(current.clone())
                     }
-                    group_lines = Vec.new()
+                    current.clear()
                 }
-                group_flags = flags
-                group_active = true
-                group_lines.push(ins.start_line)
+                current_flags = flags
+                current.push(ins.start_line)
             } else {
-                if group_lines.len() > 1 {
-                    let first_line = group_lines[0]
-                    let detail = ""
-                    for ln in group_lines.clone() {
-                        if detail.len() > 0 { detail.push(", ") }
-                        detail.push("$ln")
-                    }
-                    let diagnostic = rd_build_diagnostic(
-                        context,
-                        meta.clone(),
-                        path.clone(),
-                        "Dockerfile $path has consecutive RUN instructions at lines $detail.".clone(),
-                        "Separate RUN instructions create separate filesystem layers. Files downloaded in one layer and deleted in another remain in the earlier layer; separate package index updates and installs can also reuse stale metadata. Independent operations may benefit from separate cache boundaries.".clone(),
-                        "Consider combining related consecutive RUN instructions with &&, especially download/cleanup or package update/install operations. Keep stable and frequently changing work separate when that improves cache reuse; preserve shell and BuildKit mount semantics.".clone(),
-                        "Compare final image size and cold and warm build times before and after combining related RUN instructions.".clone(),
-                        "Review consecutive RUN instructions in $path. Combine only related operations when beneficial, preserving failure handling, shell state, and BuildKit mount semantics. Retain independent cache boundaries where useful.".clone(),
-                        48,
-                        .None,
-                        .None,
-                    )
-                    diagnostic.location.line = first_line
-                    findings.push(diagnostic)
+                if current.len() > 1 {
+                    groups.push(current.clone())
                 }
-                group_lines = Vec.new()
-                group_flags = "".clone()
-                group_active = false
+                current.clear()
+                current_flags = Vec.new()
             }
         }
-        if group_lines.len() > 1 {
-            let first_line = group_lines[0]
-            let detail = ""
-            for ln in group_lines.clone() {
-                if detail.len() > 0 { detail.push(", ") }
-                detail.push("$ln")
-            }
-            let diagnostic = rd_build_diagnostic(
-                context,
-                meta.clone(),
-                path.clone(),
-                "Dockerfile $path has consecutive RUN instructions at lines $detail.".clone(),
-                "Separate RUN instructions create separate filesystem layers. Files downloaded in one layer and deleted in another remain in the earlier layer; separate package index updates and installs can also reuse stale metadata. Independent operations may benefit from separate cache boundaries.".clone(),
-                "Consider combining related consecutive RUN instructions with &&, especially download/cleanup or package update/install operations. Keep stable and frequently changing work separate when that improves cache reuse; preserve shell and BuildKit mount semantics.".clone(),
-                "Compare final image size and cold and warm build times before and after combining related RUN instructions.".clone(),
-                "Review consecutive RUN instructions in $path. Combine only related operations when beneficial, preserving failure handling, shell state, and BuildKit mount semantics. Retain independent cache boundaries where useful.".clone(),
-                48,
-                .None,
-                .None,
-            )
-            diagnostic.location.line = first_line
-            findings.push(diagnostic)
+        if current.len() > 1 {
+            groups.push(current.clone())
         }
+        if groups.len() == 0 {
+            continue
+        }
+        let first_line = groups[0][0]
+        let detail = ""
+        let gi: u64 = 0
+        while gi < groups.len() {
+            if gi > 0 {
+                detail.push("; ")
+            }
+            let group = groups[gi].clone()
+            let li: u64 = 0
+            while li < group.len() {
+                if li > 0 {
+                    detail.push(", ")
+                }
+                detail.push("${group[li]}")
+                li += 1
+            }
+            gi += 1
+        }
+        let diagnostic = rd_build_diagnostic(
+            context,
+            meta.clone(),
+            path.clone(),
+            "Dockerfile $path has consecutive RUN instructions at lines $detail.".clone(),
+            "Separate RUN instructions create separate filesystem layers. Files downloaded in one layer and deleted in another remain in the earlier layer; separate package index updates and installs can also reuse stale metadata. Independent operations may benefit from separate cache boundaries.".clone(),
+            "Consider combining related consecutive RUN instructions with &&, especially download/cleanup or package update/install operations. Keep stable and frequently changing work separate when that improves cache reuse; preserve shell and BuildKit mount semantics.".clone(),
+            "Compare final image size and cold and warm build times before and after combining related RUN instructions.".clone(),
+            "Review consecutive RUN instructions in $path. Combine only related operations when beneficial, preserving failure handling, shell state, and BuildKit mount semantics. Retain independent cache boundaries where useful.".clone(),
+            48,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = first_line
+        findings.push(diagnostic)
     }
     findings
 }
@@ -8592,16 +8621,14 @@ pub fn collect_dockerfile_apt_install_without_version_pin(context: RuleContext) 
         .Medium,
         "docs/rules/dockerfile-apt-install-without-version-pin.md",
     )
-    for path in rd_dockerfile_paths(scan) {
+    for path in rd_dockerfile_paths(scan.clone()) {
         let text = scan.cached_text(path.clone()) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
+        let instructions = rdrt_parse_instructions(text)
         let offender_lines: Vec<u64> = Vec.new()
         let offender_packages: Vec<str> = Vec.new()
         for ins in instructions {
-            if ins.keyword != "run" {
-                continue
-            }
-            let packages = rd_docker_apt_unpinned_for_instruction(ins.args.clone())
+            let .Some(run) = dfa_unwrap_onbuild_run(ins.clone()) else { continue }
+            let packages = dfa_collect_unpinned_packages(run)
             if packages.len() > 0 {
                 offender_lines.push(ins.start_line)
                 let detail = ""
@@ -8642,7 +8669,6 @@ pub fn collect_dockerfile_apt_install_without_version_pin(context: RuleContext) 
     }
     findings
 }
-
 
 fn rd_docker_non_runtime_path(path: str) -> bool {
     let lower = ascii_lower(path.clone())
@@ -9038,36 +9064,76 @@ pub fn collect_dockerfile_useradd_high_uid_without_no_log_init(context: RuleCont
         .Medium,
         "docs/rules/dockerfile-useradd-high-uid-without-no-log-init.md",
     )
-    for path in rd_dockerfile_paths(scan) {
+    let logs_paths: Vec<str> = ["/var/log/lastlog".clone(), "/var/log/faillog".clone()].to_vec()
+    let emitted: Vec<str> = Vec.new()
+    for target in rd_metadata_targets(scan.clone()) {
+        let path = target.dockerfile.clone()
+        if emitted.contains(path.clone()) {
+            continue
+        }
         let text = scan.cached_text(path.clone()) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
+        let instructions = dfs_image_stage_instructions(
+            rdrt_parse_instructions(text),
+            target.target_stage.clone(),
+            logs_paths.clone(),
+        )
         let offender_lines: Vec<u64> = Vec.new()
         let offender_uids: Vec<str> = Vec.new()
-        for ins in instructions {
-            if ins.keyword != "run" {
-                continue
-            }
-            let uids = rd_docker_useradd_offsets(ins.args.clone())
-            if uids.len() == 0 {
-                continue
-            }
-            let lower_args = ascii_lower(ins.args.clone())
-            let cleaned_logs = lower_args.contains("/var/log/lastlog") && lower_args.contains("/var/log/faillog")
-            if cleaned_logs {
-                continue
-            }
-            for uid in uids {
-                offender_lines.push(ins.start_line)
-                offender_uids.push(uid.clone())
+        for ins in instructions.clone() {
+            let commands = dfa_docker_run_commands(ins.clone())
+            let ci: u64 = 0
+            while ci < commands.len() {
+                let tokens = commands[ci].clone()
+                match dfa_risky_useradd_uid(tokens.clone()) {
+                    .Some(uid) => {
+                        let cleaned = true
+                        for log_path in logs_paths.clone() {
+                            let mut_log_cleaned = false
+                            let ni = ci + 1
+                            while ni < commands.len() {
+                                let next_tokens = commands[ni].clone()
+                                let direct = dfa_direct_command(next_tokens.clone())
+                                if direct.name == "rm"
+                                    && !direct.args.contains("--help".clone())
+                                    && !direct.args.contains("--version".clone())
+                                {
+                                    if dfa_removes_directory(
+                                        next_tokens.clone(),
+                                        log_path.clone(),
+                                        ins.text.clone(),
+                                    ) || direct.args.contains(log_path.clone())
+                                    {
+                                        mut_log_cleaned = true
+                                        break
+                                    }
+                                }
+                                ni += 1
+                            }
+                            if !mut_log_cleaned {
+                                cleaned = false
+                                break
+                            }
+                        }
+                        if !cleaned {
+                            offender_lines.push(ins.start_line)
+                            offender_uids.push(uid)
+                        }
+                    }
+                    .None => {}
+                }
+                ci += 1
             }
         }
         if offender_lines.len() == 0 {
             continue
         }
         let details = ""
+        let uid_line_list = ""
         for i in 0..offender_lines.len() {
             if i > 0 { details.push("; ") }
             details.push("line ${offender_lines[i]}: UID ${offender_uids[i]}")
+            if i > 0 { uid_line_list.push(", ") }
+            uid_line_list.push("${offender_lines[i]}")
         }
         let diagnostic = rd_build_diagnostic(
             context,
@@ -9077,17 +9143,17 @@ pub fn collect_dockerfile_useradd_high_uid_without_no_log_init(context: RuleCont
             "useradd can initialize sparse lastlog/faillog entries at offsets determined by the UID. Image layer export can expand these files, adding avoidable storage and transfer work; the effect depends on the base image and exporter.".clone(),
             "Add --no-log-init (or -l) to high-UID useradd commands when login accounting is unnecessary in the container. Preserve the UID, group, home directory and account behavior.".clone(),
             "Compare image layer/export size, export duration and push/pull time, and verify the account's UID, permissions and runtime behavior.".clone(),
-            "Review useradd at ${details} in $path. Verify the base's useradd implementation and log-init configuration, then add --no-log-init if login accounting is unnecessary. Preserve account identifiers and runtime permissions.".clone(),
+            "Review useradd at lines ${uid_line_list} in $path. Verify the base's useradd implementation and log-init configuration, then add --no-log-init if login accounting is unnecessary. Preserve account identifiers and runtime permissions.".clone(),
             65,
             .None,
             .None,
         )
         diagnostic.location.line = offender_lines[0]
         findings.push(diagnostic)
+        emitted.push(path)
     }
     findings
 }
-
 
 fn rd_docker_apt_lists_mounted(args: str) -> bool {
     let lower = ascii_lower(args.clone())
@@ -9210,24 +9276,67 @@ pub fn collect_dockerfile_apt_install_without_cleanup_or_cache_mount(context: Ru
         .Medium,
         "docs/rules/dockerfile-apt-install-without-cleanup-or-cache-mount.md",
     )
-    for path in rd_dockerfile_paths(scan) {
+    let lists_path = "/var/lib/apt/lists".clone()
+    let affected: Vec<str> = Vec.new()
+    affected.push(lists_path.clone())
+    let emitted: Vec<str> = Vec.new()
+    for target in rd_metadata_targets(scan.clone()) {
+        let path = target.dockerfile.clone()
+        if emitted.contains(path.clone()) {
+            continue
+        }
         let text = scan.cached_text(path.clone()) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
+        let instructions = dfs_image_stage_instructions(
+            rdrt_parse_instructions(text),
+            target.target_stage.clone(),
+            affected.clone(),
+        )
         let lines: Vec<u64> = Vec.new()
-        for ins in instructions {
-            if ins.keyword != "run" {
+        let cleanup_evidence: Vec<str> = Vec.new()
+        for ins in instructions.clone() {
+            if dfa_cache_is_mounted(lists_path.clone(), ins.clone(), true) {
                 continue
             }
-            if rd_docker_apt_lists_mounted(ins.args.clone()) {
-                continue
+            let pending = false
+            for tokens in dfa_docker_run_commands(ins.clone()) {
+                let direct = dfa_direct_command(tokens.clone())
+                if direct.name == "apt" || direct.name == "apt-get" || direct.name == "aptitude" {
+                    let mut_skip = false
+                    for arg in direct.args.clone() {
+                        if dfa_apt_simulation_arg(arg.clone()) || arg.contains("Dir::") {
+                            mut_skip = true
+                        }
+                    }
+                    if !mut_skip {
+                        let index: u64 = 0
+                        while index < direct.args.len() && direct.args[index].starts_with("-") {
+                            if direct.args[index] == "-o" || direct.args[index] == "--option" {
+                                index += 2
+                            } else {
+                                index += 1
+                            }
+                        }
+                        if index < direct.args.len()
+                            && (direct.args[index] == "update" || direct.args[index] == "install")
+                        {
+                            pending = true
+                        }
+                    }
+                }
+                if dfa_removes_directory(tokens, lists_path.clone(), ins.text.clone()) {
+                    pending = false
+                }
             }
-            if !rd_docker_has_apt_work(ins.args.clone()) {
-                continue
+            if pending {
+                lines.push(ins.start_line)
+                let caches: Vec<str> = Vec.new()
+                caches.push(lists_path.clone())
+                cleanup_evidence.push(dfa_describe_later_cleanup(
+                    instructions.clone(),
+                    ins.clone(),
+                    caches,
+                ))
             }
-            if rd_docker_apt_lists_cleaned(ins.args.clone()) {
-                continue
-            }
-            lines.push(ins.start_line)
         }
         if lines.len() == 0 {
             continue
@@ -9237,11 +9346,15 @@ pub fn collect_dockerfile_apt_install_without_cleanup_or_cache_mount(context: Ru
             if i > 0 { line_list.push(", ") }
             line_list.push("${lines[i]}")
         }
+        let mut_cleanup = "".clone()
+        for piece in cleanup_evidence.clone() {
+            mut_cleanup.push(piece.clone())
+        }
         let diagnostic = rd_build_diagnostic(
             context,
             meta.clone(),
             path.clone(),
-            "Dockerfile $path runs apt package work without cleaning apt lists after it in the same layer or mounting the lists directory at lines $line_list.".clone(),
+            "Dockerfile $path runs apt package work without cleaning apt lists after it in the same layer or mounting the lists directory at lines $line_list.$mut_cleanup".clone(),
             "apt lists retained in an output stage increase image layer storage and transfer costs. Cleaning in a later RUN, or mounting only /var/cache/apt, does not remove lists already stored under /var/lib/apt/lists.".clone(),
             "Clean /var/lib/apt/lists after apt update/install in the same RUN, or use a BuildKit cache mount covering /var/lib/apt/lists. Mount /var/cache/apt separately when downloaded package reuse matters.".clone(),
             "Compare image layer size and cold and warm Docker build times, including push and pull, after cleaning or mounting apt metadata.".clone(),
@@ -9252,10 +9365,10 @@ pub fn collect_dockerfile_apt_install_without_cleanup_or_cache_mount(context: Ru
         )
         diagnostic.location.line = lines[0]
         findings.push(diagnostic)
+        emitted.push(path)
     }
     findings
 }
-
 
 fn rd_docker_strip_quotes(token: str) -> str {
     let t = token.trim().clone()
@@ -9778,27 +9891,110 @@ fn rd_docker_emit_cache_mount_finding(
     diagnostic
 }
 
+struct RdInstallProbes {
+    node_lockfile: bool
+    cargo: bool
+    go_mod: bool
+    maven: bool
+    gradle: bool
+    gemfile: bool
+}
+
+fn rd_probe_file(scan: RepositoryScanContext, context: str, name: str) -> bool {
+    let rel = if context == "." || context.len() == 0 {
+        name.clone()
+    } else {
+        "${context}/${name}".clone()
+    }
+    scan.cached_has(rel.clone()) || scan.cached_has_text(rel)
+}
+
+fn rd_install_probes(scan: RepositoryScanContext, context: str) -> RdInstallProbes {
+    let node_lockfile = rd_probe_file(scan.clone(), context.clone(), "package-lock.json".clone())
+        || rd_probe_file(scan.clone(), context.clone(), "pnpm-lock.yaml".clone())
+        || rd_probe_file(scan.clone(), context.clone(), "yarn.lock".clone())
+        || rd_probe_file(scan.clone(), context.clone(), "bun.lock".clone())
+        || rd_probe_file(scan.clone(), context.clone(), "bun.lockb".clone())
+        || rd_probe_file(scan.clone(), context.clone(), "uv.lock".clone())
+    let cargo = rd_probe_file(scan.clone(), context.clone(), "Cargo.toml".clone())
+    let go_mod = rd_probe_file(scan.clone(), context.clone(), "go.mod".clone())
+    let maven = rd_probe_file(scan.clone(), context.clone(), "pom.xml".clone())
+    let gradle = rd_probe_file(scan.clone(), context.clone(), "build.gradle".clone())
+        || rd_probe_file(scan.clone(), context.clone(), "build.gradle.kts".clone())
+        || rd_probe_file(scan.clone(), context.clone(), "settings.gradle".clone())
+        || rd_probe_file(scan.clone(), context.clone(), "settings.gradle.kts".clone())
+    let gemfile = rd_probe_file(scan.clone(), context.clone(), "Gemfile".clone())
+    RdInstallProbes { node_lockfile, cargo, go_mod, maven, gradle, gemfile }
+}
+
 pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
     .None => return findings
     }
-    let has_cargo = rd_docker_has_manifest(scan, "Cargo.toml".split("|"))
-    let has_go = rd_docker_has_manifest(scan, "go.mod".split("|"))
-    let has_maven = rd_docker_has_manifest(scan, "pom.xml".split("|"))
-    let has_gradle = rd_docker_has_manifest(scan, "build.gradle|build.gradle.kts|settings.gradle|settings.gradle.kts".split("|"))
-    let has_gem = rd_docker_has_manifest(scan, "Gemfile".split("|"))
-    let rules: Vec<(str, str, bool, u64)> = Vec.new()
-    rules.push(("cargo-release".clone(), "dockerfile-cargo-build-release-without-cache-mount".clone(), has_cargo, 78))
-    rules.push(("go-mod-download".clone(), "dockerfile-go-mod-download-without-cache-mount".clone(), has_go, 77))
-    rules.push(("go-build".clone(), "dockerfile-go-build-without-cache-mount".clone(), has_go, 78))
-    rules.push(("maven-go-offline".clone(), "dockerfile-maven-go-offline-without-cache-mount".clone(), has_maven, 77))
-    rules.push(("maven-build".clone(), "dockerfile-maven-build-without-cache-mount".clone(), has_maven, 78))
-    rules.push(("gradle-dependencies".clone(), "dockerfile-gradle-dependencies-without-cache-mount".clone(), has_gradle, 77))
-    rules.push(("gradle-build".clone(), "dockerfile-gradle-build-without-cache-mount".clone(), has_gradle, 78))
-    rules.push(("bundle-install".clone(), "dockerfile-bundle-install-without-cache-mount".clone(), has_gem, 77))
-    for path in rd_dockerfile_paths(scan) {
+    let entries: Vec<(str, bool, bool, bool, bool, bool)> = Vec.new()
+    let target_list = rd_metadata_targets(scan.clone())
+    let has_targets = scan.docker_build_targets.is_some()
+    if has_targets {
+        let ordered: Vec<DcxTarget> = Vec.new()
+        for target in target_list.clone() {
+            if target.cache_mount_persistence.is_some() {
+                ordered.push(target.clone())
+            }
+        }
+        for target in target_list.clone() {
+            if target.cache_mount_persistence.is_none() {
+                ordered.push(target.clone())
+            }
+        }
+        let seen: Vec<str> = Vec.new()
+        for target in ordered {
+            if target.build_context_inferred {
+                continue
+            }
+            let path = target.dockerfile.clone()
+            if seen.contains(path.clone()) {
+                continue
+            }
+            seen.push(path.clone())
+            if target.cache_mount_persistence.is_none() {
+                continue
+            }
+            let probes = rd_install_probes(scan.clone(), target.context.clone())
+            if !probes.node_lockfile && !probes.cargo && !probes.go_mod && !probes.maven
+                && !probes.gradle && !probes.gemfile
+            {
+                continue
+            }
+            entries.push((path, probes.cargo, probes.go_mod, probes.maven, probes.gradle, probes.gemfile))
+        }
+    } else {
+        let has_cargo = rd_docker_has_manifest(scan.clone(), "Cargo.toml".split("|"))
+        let has_go = rd_docker_has_manifest(scan.clone(), "go.mod".split("|"))
+        let has_maven = rd_docker_has_manifest(scan.clone(), "pom.xml".split("|"))
+        let has_gradle = rd_docker_has_manifest(scan.clone(), "build.gradle|build.gradle.kts|settings.gradle|settings.gradle.kts".split("|"))
+        let has_gem = rd_docker_has_manifest(scan.clone(), "Gemfile".split("|"))
+        for path in rd_dockerfile_paths(scan.clone()) {
+            entries.push((path.clone(), has_cargo, has_go, has_maven, has_gradle, has_gem))
+        }
+    }
+    for entry in entries {
+        let path = entry.0.clone()
+        let has_cargo = entry.1
+        let has_go = entry.2
+        let has_maven = entry.3
+        let has_gradle = entry.4
+        let has_gem = entry.5
+        let rules: Vec<(str, str, bool, u64)> = Vec.new()
+        rules.push(("cargo-release".clone(), "dockerfile-cargo-build-release-without-cache-mount".clone(), has_cargo, 78))
+        rules.push(("go-mod-download".clone(), "dockerfile-go-mod-download-without-cache-mount".clone(), has_go, 77))
+        rules.push(("go-build".clone(), "dockerfile-go-build-without-cache-mount".clone(), has_go, 78))
+        rules.push(("maven-go-offline".clone(), "dockerfile-maven-go-offline-without-cache-mount".clone(), has_maven, 77))
+        rules.push(("maven-build".clone(), "dockerfile-maven-build-without-cache-mount".clone(), has_maven, 78))
+        rules.push(("gradle-dependencies".clone(), "dockerfile-gradle-dependencies-without-cache-mount".clone(), has_gradle, 77))
+        rules.push(("gradle-build".clone(), "dockerfile-gradle-build-without-cache-mount".clone(), has_gradle, 78))
+        rules.push(("bundle-install".clone(), "dockerfile-bundle-install-without-cache-mount".clone(), has_gem, 77))
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         for rule in rules.clone() {
@@ -10361,11 +10557,10 @@ pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<
     .Some(scan) => scan,
     .None => return findings
     }
-    for path in rd_dockerfile_paths(scan) {
+    for path in rd_dockerfile_paths(scan.clone()) {
         let text = scan.cached_text(path.clone()) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
+        let instructions = rdrt_parse_instructions(text)
         let aliases: Vec<str> = Vec.new()
-        // Base image floating tag.
         let mut_floating_line: u64 = 0
         for ins in instructions.clone() {
             if ins.keyword != "from" { continue }
@@ -10381,6 +10576,7 @@ pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<
             let lower_image = ascii_lower(image.clone())
             if !aliases.contains(lower_image.clone()) && rd_docker_floating_tag(image) {
                 mut_floating_line = ins.start_line
+                break
             }
             if mut_tokens.len() >= 3 && ascii_lower(mut_tokens[1].clone()) == "as" {
                 let alias = ascii_lower(mut_tokens[2].clone())
@@ -10410,117 +10606,126 @@ pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<
             diag.location.line = mut_floating_line
             findings.push(diag)
         }
-        // Apt recommends / upgrade, apk cache, ADD local.
+        let mut_recommends_line: u64 = 0
+        let mut_upgrade_line: u64 = 0
+        let mut_apk_line: u64 = 0
         for ins in instructions.clone() {
-            if ins.keyword != "run" { continue }
-            match rd_docker_apt_command_action(ins.args.clone()) {
-                .Some(pair) => {
-                    let action = pair.0
-                    let recommends = pair.1
-                    if action == "install" && recommends {
-                        let meta = RuleMeta.new(
-                            "dockerfile-apt-install-without-no-install-recommends",
-                            .Warning,
-                            .Medium,
-                            "docs/rules/dockerfile-apt-install-without-no-install-recommends.md",
-                        )
-                        let diag = rd_build_diagnostic(
-                            context,
-                            meta,
-                            path.clone(),
-                            "Dockerfile $path installs apt packages without `--no-install-recommends`.".clone(),
-                            "Recommended apt packages often pull in extra files that are not needed at runtime. Larger image layers take longer to build, push, pull, and scan in CI.".clone(),
-                            "Add `--no-install-recommends` to apt install commands unless the recommended packages are intentionally required.".clone(),
-                            "Compare final image size and package install time before and after adding --no-install-recommends.".clone(),
-                            "Review $path and add `--no-install-recommends` to apt install commands unless the recommended dependencies are explicitly needed.".clone(),
-                            72,
-                            .None,
-                            .None,
-                        )
-                        diag.location.line = ins.start_line
-                        findings.push(diag)
-                    }
-                    if action == "upgrade" || action == "dist-upgrade" || action == "full-upgrade" {
-                        let meta = RuleMeta.new(
-                            "dockerfile-apt-upgrade",
-                            .Warning,
-                            .Medium,
-                            "docs/rules/dockerfile-apt-upgrade.md",
-                        )
-                        let diag = rd_build_diagnostic(
-                            context,
-                            meta,
-                            path.clone(),
-                            "Dockerfile $path runs an apt upgrade during the image build.".clone(),
-                            "Upgrading packages inside the build re-downloads and rewrites layers on top of the base image, defeats the base image's tested package set, and makes the build non-reproducible. It also invalidates the cache for every later layer.".clone(),
-                            "Remove apt upgrade, dist-upgrade or full-upgrade from the Dockerfile and rebuild from an updated base image instead. Install only the packages the image needs.".clone(),
-                            "Compare image build time, layer size and cache hit rate before and after removing the upgrade, and confirm the updated base image carries the needed fixes.".clone(),
-                            "Review $path. Remove apt upgrade, dist-upgrade or full-upgrade from RUN instructions and rely on an updated base image. Do not remove apt-get update or required package installs.".clone(),
-                            74,
-                            .None,
-                            .None,
-                        )
-                        diag.location.line = ins.start_line
-                        findings.push(diag)
-                    }
-                }
-                .None => {}
+            if mut_recommends_line == 0 && dfa_installs_apt_with_recommends(ins.clone()) {
+                mut_recommends_line = ins.start_line
             }
-            if rd_docker_apk_install_without_cache(ins.args.clone()) {
-                let meta = RuleMeta.new(
-                    "dockerfile-apk-add-without-no-cache-or-cache-mount",
-                    .Warning,
-                    .Medium,
-                    "docs/rules/dockerfile-apk-add-without-no-cache-or-cache-mount.md",
-                )
-                let diag = rd_build_diagnostic(
-                    context,
-                    meta,
-                    path.clone(),
-                    "Dockerfile $path runs `apk add` without `--no-cache` or a visible BuildKit apk cache mount.".clone(),
-                    "apk package indexes and cache data can increase image layer size. When cache reuse is useful, a BuildKit cache mount keeps that data out of the image while preserving rebuild speed.".clone(),
-                    "Use `apk add --no-cache` for simple runtime installs, or add a BuildKit cache mount such as `--mount=type=cache,target=/var/cache/apk` when package cache reuse matters.".clone(),
-                    "Compare image layer size and Docker rebuild time before and after using --no-cache or an apk cache mount.".clone(),
-                    "Review $path and update the apk package install to use `--no-cache`, or add `--mount=type=cache,target=/var/cache/apk` when cache reuse is intentional.".clone(),
-                    72,
-                    .None,
-                    .None,
-                )
-                diag.location.line = ins.start_line
-                findings.push(diag)
+            if mut_upgrade_line == 0 && dfa_upgrades_apt(ins.clone()) {
+                mut_upgrade_line = ins.start_line
+            }
+            if mut_apk_line == 0 && dfa_installs_apk_without_cache_control(ins.clone()) {
+                mut_apk_line = ins.start_line
+            }
+            if mut_recommends_line > 0 && mut_upgrade_line > 0 && mut_apk_line > 0 {
+                break
             }
         }
+        if mut_recommends_line > 0 {
+            let meta = RuleMeta.new(
+                "dockerfile-apt-install-without-no-install-recommends",
+                .Warning,
+                .Medium,
+                "docs/rules/dockerfile-apt-install-without-no-install-recommends.md",
+            )
+            let diag = rd_build_diagnostic(
+                context,
+                meta,
+                path.clone(),
+                "Dockerfile $path installs apt packages without `--no-install-recommends`.".clone(),
+                "Recommended apt packages often pull in extra files that are not needed at runtime. Larger image layers take longer to build, push, pull, and scan in CI.".clone(),
+                "Add `--no-install-recommends` to apt install commands unless the recommended packages are intentionally required.".clone(),
+                "Compare final image size and package install time before and after adding --no-install-recommends.".clone(),
+                "Review $path and add `--no-install-recommends` to apt install commands unless the recommended dependencies are explicitly needed.".clone(),
+                72,
+                .None,
+                .None,
+            )
+            diag.location.line = mut_recommends_line
+            findings.push(diag)
+        }
+        if mut_upgrade_line > 0 {
+            let meta = RuleMeta.new(
+                "dockerfile-apt-upgrade",
+                .Warning,
+                .Medium,
+                "docs/rules/dockerfile-apt-upgrade.md",
+            )
+            let diag = rd_build_diagnostic(
+                context,
+                meta,
+                path.clone(),
+                "Dockerfile $path runs an apt upgrade during the image build.".clone(),
+                "Upgrading packages inside the build re-downloads and rewrites layers on top of the base image, defeats the base image's tested package set, and makes the build non-reproducible. It also invalidates the cache for every later layer.".clone(),
+                "Remove apt upgrade, dist-upgrade or full-upgrade from the Dockerfile and rebuild from an updated base image instead. Install only the packages the image needs.".clone(),
+                "Compare image build time, layer size and cache hit rate before and after removing the upgrade, and confirm the updated base image carries the needed fixes.".clone(),
+                "Review $path. Remove apt upgrade, dist-upgrade or full-upgrade from RUN instructions and rely on an updated base image. Do not remove apt-get update or required package installs.".clone(),
+                74,
+                .None,
+                .None,
+            )
+            diag.location.line = mut_upgrade_line
+            findings.push(diag)
+        }
+        if mut_apk_line > 0 {
+            let meta = RuleMeta.new(
+                "dockerfile-apk-add-without-no-cache-or-cache-mount",
+                .Warning,
+                .Medium,
+                "docs/rules/dockerfile-apk-add-without-no-cache-or-cache-mount.md",
+            )
+            let diag = rd_build_diagnostic(
+                context,
+                meta,
+                path.clone(),
+                "Dockerfile $path runs `apk add` without `--no-cache` or a visible BuildKit apk cache mount.".clone(),
+                "apk package indexes and cache data can increase image layer size. When cache reuse is useful, a BuildKit cache mount keeps that data out of the image while preserving rebuild speed.".clone(),
+                "Use `apk add --no-cache` for simple runtime installs, or add a BuildKit cache mount such as `--mount=type=cache,target=/var/cache/apk` when package cache reuse matters.".clone(),
+                "Compare image layer size and Docker rebuild time before and after using --no-cache or an apk cache mount.".clone(),
+                "Review $path and update the apk package install to use `--no-cache`, or add `--mount=type=cache,target=/var/cache/apk` when cache reuse is intentional.".clone(),
+                72,
+                .None,
+                .None,
+            )
+            diag.location.line = mut_apk_line
+            findings.push(diag)
+        }
+        let mut_add_line: u64 = 0
         for ins in instructions.clone() {
             if ins.keyword != "add" { continue }
             if rd_docker_add_local_source(ins.args.clone()) {
-                let meta = RuleMeta.new(
-                    "dockerfile-add-without-clear-need",
-                    .Warning,
-                    .Medium,
-                    "docs/rules/dockerfile-add-without-clear-need.md",
-                )
-                let diag = rd_build_diagnostic(
-                    context,
-                    meta,
-                    path.clone(),
-                    "Dockerfile $path uses `ADD` for local files where `COPY` is likely enough.".clone(),
-                    "`ADD` has extra behavior for remote URLs and archive extraction. For ordinary local files, `COPY` is more explicit and avoids accidentally expanding the amount of data or work included in an image layer.".clone(),
-                    "Use `COPY` for local files and directories. Keep `ADD` only when archive extraction or remote fetch semantics are intentional.".clone(),
-                    "Compare build context behavior and final image layers after replacing local ADD instructions with COPY.".clone(),
-                    "Review $path and replace local-file `ADD` instructions with `COPY` unless archive extraction or remote fetching is intentional.".clone(),
-                    64,
-                    .None,
-                    .None,
-                )
-                diag.location.line = ins.start_line
-                findings.push(diag)
+                mut_add_line = ins.start_line
                 break
             }
+        }
+        if mut_add_line > 0 {
+            let meta = RuleMeta.new(
+                "dockerfile-add-without-clear-need",
+                .Warning,
+                .Medium,
+                "docs/rules/dockerfile-add-without-clear-need.md",
+            )
+            let diag = rd_build_diagnostic(
+                context,
+                meta,
+                path.clone(),
+                "Dockerfile $path uses `ADD` for local files where `COPY` is likely enough.".clone(),
+                "`ADD` has extra behavior for remote URLs and archive extraction. For ordinary local files, `COPY` is more explicit and avoids accidentally expanding the amount of data or work included in an image layer.".clone(),
+                "Use `COPY` for local files and directories. Keep `ADD` only when archive extraction or remote fetch semantics are intentional.".clone(),
+                "Compare build context behavior and final image layers after replacing local ADD instructions with COPY.".clone(),
+                "Review $path and replace local-file `ADD` instructions with `COPY` unless archive extraction or remote fetching is intentional.".clone(),
+                64,
+                .None,
+                .None,
+            )
+            diag.location.line = mut_add_line
+            findings.push(diag)
         }
     }
     findings
 }
-
 
 fn rd_docker_rpm_command(tool: str, words: Vec<str>) -> Option<(bool, bool)> {
     // Returns (install, clean) for a tool command (words exclude executable).
@@ -10601,94 +10806,165 @@ pub fn collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(context: Ru
         .Medium,
         "docs/rules/dockerfile-rpm-install-without-cleanup-or-cache-mount.md",
     )
-    for path in rd_dockerfile_paths(scan) {
+    let rpm_paths: Vec<str> = ["/var/cache/yum".clone(), "/var/cache/dnf".clone(), "/var/cache/libdnf5".clone(), "/var/cache/zypp".clone()].to_vec()
+    let emitted: Vec<str> = Vec.new()
+    for target in rd_metadata_targets(scan.clone()) {
+        let path = target.dockerfile.clone()
+        if emitted.contains(path.clone()) {
+            continue
+        }
         let text = scan.cached_text(path.clone()) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
+        let instructions = dfs_image_stage_instructions(
+            rdrt_parse_instructions(text),
+            target.target_stage.clone(),
+            rpm_paths.clone(),
+        )
         let offender_lines: Vec<u64> = Vec.new()
         let offender_tools: Vec<str> = Vec.new()
-        for ins in instructions {
-            if ins.keyword != "run" { continue }
-            let lower_all = ascii_lower(ins.args.clone())
-            let mounted = lower_all.contains("--mount") && lower_all.contains("type=cache")
-                && (lower_all.contains("/var/cache/yum") || lower_all.contains("/var/cache/dnf")
-                    || lower_all.contains("/var/cache/libdnf5") || lower_all.contains("/var/cache/zypp"))
-            if mounted { continue }
-            let parsed = rd_docker_run_flags(ins.args.clone())
-            let installed_tools: Vec<str> = Vec.new()
-            let cleaned_tools: Vec<str> = Vec.new()
-            for segment in shell_command_segments(parsed.1.clone()) {
-                let words_opt = static_shell_words(segment)
-                let .Some(words) = words_opt else { continue }
-                let mut_i: u64 = 0
-                while mut_i < words.len() {
-                    let w = words[mut_i].clone()
-                    if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) || w.starts_with("-") {
-                        mut_i += 1
-                    } else { break }
-                }
-                if mut_i >= words.len() { continue }
-                let exe_raw = words[mut_i].clone()
-                let exe = if exe_raw.contains("/") {
-                    let slash = exe_raw.rfind("/") ?? 0
-                    exe_raw[slash + 1..].clone()
-                } else { exe_raw.clone() }
-                if exe != "yum" && exe != "dnf" && exe != "microdnf" && exe != "zypper" { continue }
-                let rest: Vec<str> = Vec.new()
-                let mut_j = mut_i + 1
-                while mut_j < words.len() { rest.push(words[mut_j].clone()); mut_j += 1 }
-                match rd_docker_rpm_command(exe.clone(), rest) {
-                    .Some(pair) => {
-                        if pair.0 && !installed_tools.contains(exe.clone()) {
-                            installed_tools.push(exe.clone())
-                        }
-                        if pair.1 && !cleaned_tools.contains(exe.clone()) {
-                            cleaned_tools.push(exe.clone())
+        let cleanup_evidence: Vec<str> = Vec.new()
+        for ins in instructions.clone() {
+            let pending: Vec<(str, Vec<str>)> = Vec.new()
+            for tokens in dfa_docker_run_commands(ins.clone()) {
+                let command_opt = dfa_rpm_command(tokens.clone())
+                match command_opt.clone() {
+                    .Some(command) => {
+                        if command.install {
+                            let retained: Vec<str> = Vec.new()
+                            for cache in command.paths.clone() {
+                                if !dfa_cache_is_mounted(cache.clone(), ins.clone(), true) {
+                                    retained.push(cache.clone())
+                                }
+                            }
+                            if retained.len() > 0 {
+                                let mut_key = "${command.name}:".clone()
+                                let pi: u64 = 0
+                                while pi < command.paths.len() {
+                                    if pi > 0 {
+                                        mut_key.push(",")
+                                    }
+                                    mut_key.push(command.paths[pi].clone())
+                                    pi += 1
+                                }
+                                let mut_replaced = false
+                                let ei: u64 = 0
+                                while ei < pending.len() {
+                                    if pending[ei].0 == mut_key {
+                                        pending[ei].1 = retained.clone()
+                                        mut_replaced = true
+                                    }
+                                    ei += 1
+                                }
+                                if !mut_replaced {
+                                    pending.push((mut_key, retained))
+                                }
+                            }
                         }
                     }
                     .None => {}
                 }
-            }
-            let mut_retained: Vec<str> = Vec.new()
-            for tool in installed_tools.clone() {
-                if !cleaned_tools.contains(tool.clone()) {
-                    mut_retained.push(tool.clone())
+                let snapshot = pending.clone()
+                for entry in snapshot {
+                    let key = entry.0.clone()
+                    let entry_paths = entry.1.clone()
+                    let native = match command_opt.clone() {
+                        .Some(cmd) => {
+                            let mut_expected_key = "${cmd.name}:".clone()
+                            let pi: u64 = 0
+                            while pi < cmd.paths.len() {
+                                if pi > 0 {
+                                    mut_expected_key.push(",")
+                                }
+                                mut_expected_key.push(cmd.paths[pi].clone())
+                                pi += 1
+                            }
+                            cmd.clean && key == mut_expected_key
+                        }
+                        .None => false
+                    }
+                    let remaining: Vec<str> = Vec.new()
+                    for cache in entry_paths.clone() {
+                        if !dfa_removes_directory(tokens.clone(), cache.clone(), ins.text.clone()) {
+                            remaining.push(cache.clone())
+                        }
+                    }
+                    let keep = !(native || remaining.len() == 0)
+                    let mut_found = false
+                    let ei: u64 = 0
+                    while ei < pending.len() {
+                        if pending[ei].0 == key {
+                            mut_found = true
+                            if keep {
+                                pending[ei].1 = remaining.clone()
+                            } else {
+                                let fallback_pair: (str, Vec<str>) = ("".clone(), Vec.new())
+                                let _ = pending.remove(ei) catch { _ => fallback_pair }
+                            }
+                            break
+                        }
+                        ei += 1
+                    }
+                    let _ = mut_found
                 }
             }
-            if mut_retained.len() > 0 {
+            if pending.len() > 0 {
+                let tools: Vec<str> = Vec.new()
+                let pairs: Vec<(str, str)> = Vec.new()
+                for entry in pending.clone() {
+                    let colon = if entry.0.contains(":") { entry.0.find(":") ?? entry.0.len() } else { entry.0.len() }
+                    let tool = entry.0[..colon].clone()
+                    if !tools.contains(tool.clone()) {
+                        tools.push(tool.clone())
+                    }
+                    for cache in entry.1.clone() {
+                        pairs.push((tool.clone(), cache.clone()))
+                    }
+                }
+                cleanup_evidence.push(dfa_describe_later_rpm_cleanup(
+                    instructions.clone(),
+                    ins.clone(),
+                    pairs,
+                ))
                 offender_lines.push(ins.start_line)
                 let list = ""
-                for i in 0..mut_retained.len() {
+                for i in 0..tools.len() {
                     if i > 0 { list.push(", ") }
-                    list.push(mut_retained[i].clone())
+                    list.push(tools[i].clone())
                 }
                 offender_tools.push(list)
             }
         }
         if offender_lines.len() == 0 { continue }
         let details = ""
+        let rpm_line_list = ""
         for i in 0..offender_lines.len() {
             if i > 0 { details.push("; ") }
             details.push("line ${offender_lines[i]}: ${offender_tools[i]}")
+            if i > 0 { rpm_line_list.push(", ") }
+            rpm_line_list.push("${offender_lines[i]}")
+        }
+        let mut_cleanup = "".clone()
+        for piece in cleanup_evidence.clone() {
+            mut_cleanup.push(piece.clone())
         }
         let diagnostic = rd_build_diagnostic(
             context,
             meta.clone(),
             path.clone(),
-            "Dockerfile $path retains RPM package metadata/cache after installs: $details.".clone(),
+            "Dockerfile $path retains RPM package metadata/cache after installs: $details.$mut_cleanup".clone(),
             "RPM package managers can leave repository metadata and downloaded cache data in output image layers. Later-layer cleanup cannot reclaim those bytes, increasing image storage, push, pull and extraction work.".clone(),
             "Run the matching yum/dnf/microdnf clean all or zypper clean --all after the last install in the same RUN, or mount the effective cache directories with BuildKit. Preserve intentional package-cache reuse outside image layers.".clone(),
             "Compare output image layer size and cold and warm Docker build, push and pull times after cleaning or externally mounting RPM metadata/cache.".clone(),
-            "Review RPM installs in $path at ${offender_lines[0]}. Clean the same manager's effective cache after the last install in the same RUN or mount its full cache paths. Preserve package versions, install options, stage inheritance and rebuild reuse.".clone(),
+            "Review RPM installs in $path at lines ${rpm_line_list}. Clean the same manager's effective cache after the last install in the same RUN or mount its full cache paths. Preserve package versions, install options, stage inheritance and rebuild reuse.".clone(),
             72,
             .None,
             .None,
         )
         diagnostic.location.line = offender_lines[0]
         findings.push(diagnostic)
+        emitted.push(path)
     }
     findings
 }
-
 
 fn rd_gradle_scripts_for_rules(scan: RepositoryScanContext) -> Vec<str> {
     let out: Vec<str> = Vec.new()
@@ -11238,24 +11514,41 @@ pub fn collect_docker_cache_copy_path_mismatch(context: RuleContext) -> Vec<Diag
         .High,
         "docs/rules/docker-cache-copy-path-mismatch.md",
     )
-    for path in rd_dockerfile_paths(scan) {
-        let target_opt = rd_find_docker_target(scan.clone(), path.clone())
-        let mut_inferred = false
-        let mut_conf: Option<Confidence> = .None
-        match target_opt.clone() {
-            .Some(t) => {
-                mut_inferred = t.build_context_inferred
-                mut_conf = .Some(t.confidence)
-            }
-            .None => {}
+    let seen: Vec<str> = Vec.new()
+    for target in rd_metadata_targets(scan.clone()) {
+        let path = target.dockerfile.clone()
+        if target.build_context_inferred {
+            continue
         }
-        if mut_inferred { continue }
+        if seen.contains(path.clone()) {
+            continue
+        }
+        seen.push(path.clone())
         let text = scan.cached_text(path.clone()) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
+        let instructions = rdrt_parse_instructions(text)
+        let reachable_opt = dfs_reachable_instruction_lines(
+            instructions.clone(),
+            target.target_stage.clone(),
+        )
         for ins in instructions {
             if ins.keyword != "copy" { continue }
-            let lower_args = ascii_lower(ins.args.clone())
-            if lower_args.contains("--from") { continue }
+            let has_from = false
+            for flag in ins.flags.clone() {
+                if flag.0 == "from" {
+                    has_from = true
+                }
+            }
+            if has_from {
+                continue
+            }
+            match reachable_opt.clone() {
+                .Some(lines) => {
+                    if !lines.contains(ins.start_line) {
+                        continue
+                    }
+                }
+                .None => {}
+            }
             let mut_tokens: Vec<str> = Vec.new()
             for tok in ins.args.split(" ") {
                 let t = tok.trim().clone()
@@ -11285,7 +11578,7 @@ pub fn collect_docker_cache_copy_path_mismatch(context: RuleContext) -> Vec<Diag
                 "Review the COPY instruction at ${path}:${ins.start_line}. The file $source does not exist in the repository; found $alt_path instead. Update the COPY path to match the actual filename, or adjust the repository layout if the file is expected to be generated earlier in the build.".clone(),
                 65,
                 .None,
-                mut_conf.clone(),
+                rd_conf_override(target.confidence, target.confidence_explicit),
             )
             diagnostic.location.line = ins.start_line
             findings.push(diagnostic)
@@ -11576,9 +11869,34 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
         .Medium,
         "docs/rules/dockerfile-unused-build-stage.md",
     )
-    for path in rd_dockerfile_paths(scan) {
-        let text = scan.cached_text(path.clone()) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
+    let targets = rd_metadata_targets(scan.clone())
+    let grouped_paths: Vec<str> = Vec.new()
+    let grouped_stages: Vec<Vec<Option<str>>> = Vec.new()
+    for target in targets {
+        let mut_index: i64 = -1
+        let gi: u64 = 0
+        while gi < grouped_paths.len() {
+            if grouped_paths[gi] == target.dockerfile {
+                mut_index = gi.to_i64()
+                break
+            }
+            gi += 1
+        }
+        if mut_index >= 0 {
+            let idx = mut_index.to_u64()
+            grouped_stages[idx].push(target.target_stage.clone())
+        } else {
+            grouped_paths.push(target.dockerfile.clone())
+            let stages_vec: Vec<Option<str>> = Vec.new()
+            stages_vec.push(target.target_stage.clone())
+            grouped_stages.push(stages_vec)
+        }
+    }
+    let pidx: u64 = 0
+    while pidx < grouped_paths.len() {
+        let path = grouped_paths[pidx].clone()
+        let text = scan.cached_text(path.clone()) ?? { pidx += 1; continue }
+        let instructions = rdrt_parse_instructions(text)
         let stages: Vec<RdDockerStage> = Vec.new()
         let idx: u64 = 0
         while idx < instructions.len() {
@@ -11596,14 +11914,21 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
                     }
                 }
                 let alias = if mut_tokens.len() >= 3 && ascii_lower(mut_tokens[1].clone()) == "as" {
-                    mut_tokens[2].clone()
+                    ascii_lower(mut_tokens[2].clone())
                 } else {
                     "".clone()
                 }
+                let text_space = ins.text.find(" ") ?? ins.text.find("\t") ?? ins.text.len()
+                let raw = if text_space < ins.text.len() {
+                    ins.text[text_space..].trim().clone()
+                } else {
+                    "".clone()
+                }
+                let from_text = if raw.len() > 0 { "FROM ${raw}".clone() } else { "FROM".clone() }
                 stages.push(RdDockerStage {
                     idx: stages.len(),
                     from_line: ins.start_line,
-                    from_text: ins.args.trim().clone(),
+                    from_text,
                     alias,
                     instr_start: idx,
                     instr_end: instructions.len(),
@@ -11611,60 +11936,44 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
             }
             idx += 1
         }
-        if stages.len() <= 1 { continue }
-        let final_idx = stages.len() - 1
-        let reachable: Vec<u64> = Vec.new()
-        let stack: Vec<u64> = Vec.new()
-        reachable.push(final_idx)
-        stack.push(final_idx)
-        while stack.len() > 0 {
-            let cur = stack.pop() catch { _ => 0 }
-            let stage = stages[cur].clone()
-            let mut_refs: Vec<u64> = Vec.new()
-            // FROM alias reference
-            let from_tokens: Vec<str> = Vec.new()
-            for tok in stage.from_text.split(" ") {
-                let t = tok.trim().clone()
-                if t.len() > 0 && !t.starts_with("--") { from_tokens.push(t) }
-            }
-            if from_tokens.len() > 0 {
-                let image_lower = ascii_lower(from_tokens[0].clone())
-                for other in stages.clone() {
-                    if other.idx < stage.idx && ascii_lower(other.alias.clone()) == image_lower
-                        && other.alias.len() > 0
-                    {
-                        mut_refs.push(other.idx)
-                    }
-                }
-            }
-            let mut_i = stage.instr_start
-            while mut_i < stage.instr_end && mut_i < instructions.len() {
-                let ins = instructions[mut_i].clone()
-                for ref_text in rd_docker_stage_refs_from_text(ins.args.clone()) {
-                    for other in stages.clone() {
-                        if other.idx >= stage.idx { continue }
-                        if (other.alias.len() > 0 && ascii_lower(other.alias.clone()) == ref_text)
-                            || "${other.idx}" == ref_text
-                        {
-                            mut_refs.push(other.idx)
+        if stages.len() <= 1 {
+            pidx += 1
+            continue
+        }
+        let reachable_stages: Vec<u64> = Vec.new()
+        let resolved = true
+        for target_stage in grouped_stages[pidx].clone() {
+            match dfs_reachable_instruction_lines(instructions.clone(), target_stage) {
+                .Some(lines) => {
+                    for stage in stages.clone() {
+                        if lines.contains(stage.from_line) && !reachable_stages.contains(stage.idx) {
+                            reachable_stages.push(stage.idx)
                         }
                     }
                 }
-                mut_i += 1
-            }
-            for r in mut_refs {
-                if !reachable.contains(r) {
-                    reachable.push(r)
-                    stack.push(r)
+                .None => {
+                    resolved = false
+                    break
                 }
             }
         }
+        if !resolved {
+            pidx += 1
+            continue
+        }
         for stage in stages {
-            if reachable.contains(stage.idx) { continue }
+            if reachable_stages.contains(stage.idx) {
+                continue
+            }
             let label = if stage.alias.len() > 0 {
                 "stage \"${stage.alias}\"".clone()
             } else {
                 "stage ${stage.idx + 1} (${stage.from_text})".clone()
+            }
+            let ai_stage = if stage.alias.len() > 0 {
+                stage.alias.clone()
+            } else {
+                "#${stage.idx + 1}".clone()
             }
             let diagnostic = rd_build_diagnostic(
                 context,
@@ -11674,7 +11983,7 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
                 "BuildKit skips stages that no reachable stage or requested target references. Instructions in an unused stage therefore do not affect the image, and stale cache priming or invalid COPY paths there can stay hidden indefinitely.".clone(),
                 "Remove the unused stage, or reference it with `COPY --from=<stage>` or `FROM <stage>` if its output is intended to be used. If CI builds it explicitly with `--target`, keep that target in the build targets.".clone(),
                 "After removing or wiring the stage, confirm the image build and cache hit behavior are unchanged.".clone(),
-                "Review ${path}:${stage.from_line}. The Dockerfile $label is not reachable from the final image or any CI build target. Remove it, or add a COPY/FROM reference if the stage is intended to run.".clone(),
+                "Review ${path}:${stage.from_line}. The Dockerfile stage ${ai_stage} is not reachable from the final image or any CI build target. Remove it, or add a COPY/FROM reference if the stage is intended to run.".clone(),
                 35,
                 .None,
                 .None,
@@ -11683,6 +11992,7 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
             diagnostic.location.column = 1
             findings.push(diagnostic)
         }
+        pidx += 1
     }
     findings
 }

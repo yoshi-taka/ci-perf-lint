@@ -1,0 +1,409 @@
+namespace actions_performance_lint
+
+// Port of collectDockerfileStages / collectReachableDockerfileInstructionIndexes
+// and collectImageStageInstructions from src/repository-diagnostics/dockerfile-instructions.ts.
+
+struct DfsCopyRef {
+    from: u64
+    sources: Vec<str>
+}
+
+struct DfsStage {
+    parent: Option<u64>
+    instructions: Vec<RdrtInstr>
+    copies: Vec<DfsCopyRef>
+    unresolved: bool
+    references_unresolved: bool
+}
+
+fn dfs_aliases_lookup(aliases: Map<str, u64>, key: str) -> Option<u64> {
+    if aliases.contains(key.clone()) {
+        let value = aliases.get(key) ?? 0
+        return .Some(value)
+    }
+    .None
+}
+
+fn dfs_numeric_stage(value: str) -> Option<u64> {
+    if value.len() == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b < 48 || b > 57 {
+            return .None
+        }
+        i += 1
+    }
+    let parsed = std.num.parse_u64(value.clone()) catch { _ => return .None }
+    .Some(parsed)
+}
+
+fn dfs_source_matches_affected(source: str, affected_paths: Vec<str>) -> bool {
+    for ch in ["$", "*", "?"] {
+        if source.contains(ch) {
+            return false
+        }
+    }
+    let resolved = if source.starts_with("/") {
+        mbc_posix_normalize(source.clone())
+    } else {
+        mbc_posix_normalize("${source}".clone())
+    }
+    let mut_dir = resolved.clone()
+    if mut_dir.ends_with("/") && mut_dir.len() > 0 {
+        mut_dir = mut_dir[..mut_dir.len() - 1].clone()
+    }
+    for affected in affected_paths {
+        if affected == mut_dir {
+            return true
+        }
+        if affected.starts_with("${mut_dir}/".clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn dfs_visit_image_stage(
+    stages: Vec<DfsStage>,
+    index: u64,
+    affected_paths: Vec<str>,
+    _included_in: Vec<u64>,
+) -> Option<Vec<u64>> {
+    let included: Vec<u64> = Vec.new()
+    let pending: Vec<u64> = Vec.new()
+    pending.push(index)
+    let pi: u64 = 0
+    while pi < pending.len() {
+        let cur = pending[pi]
+        pi += 1
+        if included.contains(cur) {
+            continue
+        }
+        let stage = stages[cur].clone()
+        if stage.unresolved || stage.references_unresolved {
+            return .None
+        }
+        included.push(cur)
+        match stage.parent {
+            .Some(parent) => {
+                if !included.contains(parent) {
+                    pending.push(parent)
+                }
+            }
+            .None => {}
+        }
+        for entry in stage.copies {
+            let matches = false
+            for source in entry.sources {
+                if dfs_source_matches_affected(source, affected_paths.clone()) {
+                    matches = true
+                    break
+                }
+            }
+            if matches {
+                if !included.contains(entry.from) {
+                    pending.push(entry.from)
+                }
+            }
+        }
+    }
+    .Some(included)
+}
+
+fn dfs_image_stage_instructions(
+    instructions: Vec<RdrtInstr>,
+    target_stage: Option<str>,
+    affected_paths: Vec<str>,
+) -> Vec<RdrtInstr> {
+    let stages: Vec<DfsStage> = Vec.new()
+    let aliases: Map<str, u64> = Map.new()
+    for instr in instructions {
+        if instr.keyword == "from" {
+            match rdrt_from_image(instr.clone()) {
+                .Some(from_image) => {
+                    let unresolved = from_image.contains("$")
+                    let parent: Option<u64> = if unresolved {
+                        .None
+                    } else {
+                        match dfs_aliases_lookup(aliases.clone(), ascii_lower(from_image.clone())) {
+                            .Some(index) => .Some(index),
+                            .None => match dfs_numeric_stage(from_image.clone()) {
+                                .Some(v) => if v < stages.len() { .Some(v) } else { .None },
+                                .None => .None
+                            }
+                        }
+                    }
+                    let index = stages.len()
+                    stages.push(DfsStage {
+                        parent,
+                        instructions: {
+                            let list: Vec<RdrtInstr> = Vec.new()
+                            list.push(instr.clone())
+                            list
+                        },
+                        copies: Vec.new(),
+                        unresolved,
+                        references_unresolved: false,
+                    })
+                    match rdrt_alias_from_args(instr.clone()) {
+                        .Some(alias) => {
+                            if aliases.contains(alias.clone()) {
+                                return Vec.new()
+                            }
+                            let _ = aliases.insert(alias, index)
+                        }
+                        .None => {}
+                    }
+                    continue
+                }
+                .None => {}
+            }
+        }
+        if stages.len() == 0 {
+            continue
+        }
+        let ci = stages.len() - 1
+        let mut_stage = stages[ci].clone()
+        mut_stage.instructions.push(instr.clone())
+        match drs_parse_copy(instr.clone()) {
+            .Some(copy) => {
+                let source_stage: Option<str> = .None
+                for flag in instr.flags.clone() {
+                    if flag.0 == "from" {
+                        source_stage = .Some(flag.1.clone())
+                    }
+                }
+                match source_stage {
+                    .Some(raw_source) => {
+                        if raw_source.contains("$") {
+                            mut_stage.references_unresolved = true
+                        } else {
+                            let lower = ascii_lower(raw_source.clone())
+                            let index_opt: Option<u64> = match dfs_aliases_lookup(aliases.clone(), lower) {
+                                .Some(v) => .Some(v),
+                                .None => dfs_numeric_stage(raw_source.clone())
+                            }
+                            match index_opt {
+                                .Some(index) => {
+                                    if index + 1 < stages.len() {
+                                        if stages[index].unresolved {
+                                            mut_stage.references_unresolved = true
+                                        } else {
+                                            mut_stage.copies.push(DfsCopyRef {
+                                                from: index,
+                                                sources: copy.sources,
+                                            })
+                                        }
+                                    }
+                                }
+                                .None => {}
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+        stages[ci] = mut_stage
+    }
+    if stages.len() == 0 {
+        return Vec.new()
+    }
+    let output_opt: Option<u64> = match target_stage.clone() {
+        .None => .Some(stages.len() - 1),
+        .Some(t) => {
+            if t.len() == 0 {
+                .Some(stages.len() - 1)
+            } else {
+                dfs_aliases_lookup(aliases.clone(), ascii_lower(t))
+            }
+        }
+    }
+    let .Some(output) = output_opt else { return Vec.new() }
+    if output >= stages.len() {
+        return Vec.new()
+    }
+    let included_opt = dfs_visit_image_stage(
+        stages.clone(),
+        output,
+        affected_paths,
+        Vec.new(),
+    )
+    let .Some(included) = included_opt else { return Vec.new() }
+    let out: Vec<RdrtInstr> = Vec.new()
+    let si: u64 = 0
+    while si < stages.len() {
+        if included.contains(si) {
+            for instr in stages[si].instructions.clone() {
+                out.push(instr.clone())
+            }
+        }
+        si += 1
+    }
+    out
+}
+
+fn dfs_reachable_instruction_lines(
+    instructions: Vec<RdrtInstr>,
+    target_stage: Option<str>,
+) -> Option<Vec<u64>> {
+    let stages: Vec<DfsStage> = Vec.new()
+    let aliases: Map<str, u64> = Map.new()
+    let mut_current: i64 = -1
+    for instr in instructions.clone() {
+        if instr.keyword == "from" {
+            let .Some(image) = rdrt_from_image(instr.clone()) else { return .None }
+            if image.contains("$") {
+                return .None
+            }
+            let parent: Option<u64> = match dfs_aliases_lookup(aliases.clone(), ascii_lower(image.clone())) {
+                .Some(v) => .Some(v),
+                .None => dfs_numeric_stage(image.clone())
+            }
+            match parent {
+                .Some(p) => {
+                    if p >= stages.len() {
+                        return .None
+                    }
+                }
+                .None => {}
+            }
+            let alias = rdrt_alias_from_args(instr.clone());
+            match alias.clone() {
+                .Some(a) => {
+                    if aliases.contains(a.clone()) {
+                        return .None
+                    }
+                }
+                .None => {}
+            }
+            let index = stages.len()
+            stages.push(DfsStage {
+                parent,
+                instructions: {
+                    let list: Vec<RdrtInstr> = Vec.new()
+                    list.push(instr.clone())
+                    list
+                },
+                copies: Vec.new(),
+                unresolved: false,
+                references_unresolved: false,
+            })
+            match alias {
+                .Some(a) => {
+                    let _ = aliases.insert(a, index)
+                }
+                .None => {}
+            }
+            mut_current = index.to_i64()
+            continue
+        }
+        if mut_current < 0 {
+            continue
+        }
+        let ci = mut_current.to_u64()
+        let mut_stage = stages[ci].clone()
+        mut_stage.instructions.push(instr.clone())
+        // Stage references via COPY --from and RUN --mount=...,from=...
+        let refs: Vec<str> = Vec.new()
+        for flag in instr.flags.clone() {
+            if flag.0 == "from" && flag.1.len() > 0 {
+                refs.push(flag.1.clone())
+            } else if flag.0 == "mount" {
+                for part in flag.1.split(",") {
+                    if part.starts_with("from=") {
+                        let value = part[5..].clone()
+                        if value.len() > 0 {
+                            refs.push(value)
+                        }
+                    }
+                }
+            }
+        }
+        for ref_value in refs {
+            if ref_value.contains("$") {
+                continue
+            }
+            let lower = ascii_lower(ref_value.clone())
+            let index_opt: Option<u64> = match dfs_aliases_lookup(aliases.clone(), lower) {
+                .Some(v) => .Some(v),
+                .None => dfs_numeric_stage(ref_value.clone())
+            }
+            match index_opt {
+                .Some(index) => {
+                    if index + 1 < stages.len() {
+                        // Store references as copies without source restrictions for reachability.
+                        let sources: Vec<str> = Vec.new()
+                        sources.push("/".clone())
+                        mut_stage.copies.push(DfsCopyRef {
+                            from: index,
+                            sources,
+                        })
+                    }
+                }
+                .None => {}
+            }
+        }
+        stages[ci] = mut_stage
+    }
+    if stages.len() == 0 {
+        return .None
+    }
+    let output_opt: Option<u64> = match target_stage.clone() {
+        .None => .Some(stages.len() - 1),
+        .Some(t) => {
+            if t.len() == 0 {
+                .Some(stages.len() - 1)
+            } else {
+                match dfs_aliases_lookup(aliases.clone(), ascii_lower(t)) {
+                    .Some(v) => .Some(v),
+                    .None => dfs_numeric_stage(t)
+                }
+            }
+        }
+    }
+    let .Some(output) = output_opt else { return .None }
+    if output >= stages.len() {
+        return .None
+    }
+    let lines: Vec<u64> = Vec.new()
+    let mut_included: Vec<u64> = Vec.new()
+    let mut_pending: Vec<u64> = Vec.new()
+    mut_pending.push(output)
+    let pi: u64 = 0
+    while pi < mut_pending.len() {
+        let cur = mut_pending[pi]
+        if !mut_included.contains(cur) {
+            mut_included.push(cur)
+            let stage = stages[cur].clone()
+            match stage.parent {
+                .Some(parent) => {
+                    if !mut_included.contains(parent) {
+                        mut_pending.push(parent)
+                    }
+                }
+                .None => {}
+            }
+            for copy in stage.copies {
+                if !mut_included.contains(copy.from) {
+                    mut_pending.push(copy.from)
+                }
+            }
+        }
+        pi += 1
+    }
+    let si: u64 = 0
+    while si < stages.len() {
+        if mut_included.contains(si) {
+            for instr in stages[si].instructions.clone() {
+                lines.push(instr.start_line.clone())
+            }
+        }
+        si += 1
+    }
+    .Some(lines)
+}

@@ -841,6 +841,9 @@ pub fn collect_dockerfile_compiled_build_copies_source_layer_repository(
         "docs/rules/dockerfile-compiled-build-copies-source-layer.md",
     )
     for target in targets {
+        if target.build_context_inferred {
+            continue
+        }
         if seen.contains(target.dockerfile.clone()) {
             continue
         }

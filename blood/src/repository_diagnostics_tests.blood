@@ -1927,7 +1927,7 @@ test "Dockerfile high UID useradd diagnostics" {
         "FROM ubuntu:22.04\nRUN useradd -r -u 100001 appuser\n".clone(),
     )
     ctx.scan_context = .Some(system)
-    assert collect_dockerfile_useradd_high_uid_without_no_log_init(ctx.clone()).len() == 0
+    assert collect_dockerfile_useradd_high_uid_without_no_log_init(ctx.clone()).len() == 1
 
     let short_opt = RepositoryScanContext.new(".")
     let _ = short_opt.known_paths.insert("Dockerfile".clone())
@@ -2257,7 +2257,7 @@ test "Dockerfile RPM cache cleanup diagnostic" {
     let _ = clean.known_paths.insert("Dockerfile".clone())
     let _ = clean.text_cache.insert(
         "Dockerfile".clone(),
-        "FROM fedora:40\nRUN dnf install -y curl && dnf clean all\nRUN --mount=type=cache,target=/var/cache/dnf dnf install -y jq\n".clone(),
+        "FROM fedora:40\nRUN dnf install -y curl && dnf clean all\nRUN --mount=type=cache,target=/var/cache dnf install -y jq\n".clone(),
     )
     ctx.scan_context = .Some(clean)
     assert collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(ctx.clone()).len() == 0
@@ -4621,4 +4621,122 @@ test "worker config comment stripping handles multiple block comments and non-AS
     assert python.contains("workers = 2")
     let quoted = active_worker_config_text("const s = \"日本 /* not comment */\";\n/* 語 */".clone(), false)
     assert quoted.contains("日本 /* not comment */")
+}
+
+test "Dockerfile targeting audits only CI targets and requested stages" {
+    let wf = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "name: docker\non: push\njobs:\n  image:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          context: .\n          target: base\n",
+    )?
+    let wfs: Vec<WorkflowDocument> = Vec.new()
+    wfs.push(wf.clone())
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("Dockerfile".clone())
+    let _ = scan.known_paths.insert("other/Dockerfile".clone())
+    let _ = scan.text_cache.insert("Dockerfile".clone(), "FROM ubuntu:24.04 AS base\nRUN apt-get update\nFROM scratch AS runtime\nCOPY --from=base /app /app\n".clone())
+    let _ = scan.text_cache.insert("other/Dockerfile".clone(), "FROM node:latest\n".clone())
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    scan.docker_build_targets = .Some(rdcx_collect_scan_targets(scan.clone(), wfs.clone(), mut warnings))
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+    ctx.scan_context = .Some(scan)
+    let targets = ctx.scan_context.clone() ?? RepositoryScanContext.new(".")
+    let target_list = targets.docker_build_targets.clone() ?? Vec.new()
+    assert target_list.len() == 1
+    assert target_list[0].dockerfile == "Dockerfile"
+    let apt = collect_dockerfile_apt_install_without_cleanup_or_cache_mount(ctx.clone())
+    assert apt.len() == 1
+    assert apt[0].location.path == "Dockerfile"
+    let single = collect_dockerfile_single_instruction_rules(ctx.clone())
+    assert !single.any({ f => f.location.path == "other/Dockerfile" })
+
+    let untargeted = RepositoryScanContext.new(".")
+    let _ = untargeted.known_paths.insert("Dockerfile".clone())
+    let _ = untargeted.text_cache.insert("Dockerfile".clone(), "FROM node:latest\n".clone())
+    untargeted.docker_build_targets = .Some(Vec.new())
+    ctx.scan_context = .Some(untargeted)
+    assert collect_dockerfile_single_instruction_rules(ctx.clone()).len() == 0
+}
+
+test "Dockerfile consecutive RUN groups emit one finding per Dockerfile" {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("Dockerfile".clone())
+    let _ = scan.text_cache.insert(
+        "Dockerfile".clone(),
+        "FROM alpine:3.22\nRUN --network=none echo first\nRUN --network=none echo second\nRUN --network=default echo third\nRUN --network=default echo fourth\n".clone(),
+    )
+    ctx.scan_context = .Some(scan)
+    let f = collect_dockerfile_consecutive_run_instructions(ctx.clone())
+    assert f.len() == 1
+    assert f[0].location.line == 2
+    assert f[0].message == "Dockerfile Dockerfile has consecutive RUN instructions at lines 2, 3; 4, 5."
+    assert f[0].score == 48
+    assert f[0].severity == .Suggestion
+    assert f[0].confidence == .Medium
+
+    let heredoc = RepositoryScanContext.new(".")
+    let _ = heredoc.known_paths.insert("Dockerfile".clone())
+    let _ = heredoc.text_cache.insert(
+        "Dockerfile".clone(),
+        "FROM alpine:3.22\nRUN <<EOF\necho first\nRUN echo text\nEOF\n".clone(),
+    )
+    ctx.scan_context = .Some(heredoc)
+    assert collect_dockerfile_consecutive_run_instructions(ctx).len() == 0
+}
+
+test "Dockerfile apt update and install rules inspect the install command" {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("Dockerfile".clone())
+    let _ = scan.text_cache.insert(
+        "Dockerfile".clone(),
+        "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y curl\nRUN apt-get update && apt-get dist-upgrade -y\n".clone(),
+    )
+    ctx.scan_context = .Some(scan)
+    let single = collect_dockerfile_single_instruction_rules(ctx.clone())
+    let recommends = single.filter({ f => f.rule_id == "dockerfile-apt-install-without-no-install-recommends" })
+    assert recommends.len() == 1
+    assert recommends[0].location.line == 2
+    let upgrade = single.filter({ f => f.rule_id == "dockerfile-apt-upgrade" })
+    assert upgrade.len() == 1
+    assert upgrade[0].location.line == 3
+
+    let suppressed = RepositoryScanContext.new(".")
+    let _ = suppressed.known_paths.insert("Dockerfile".clone())
+    let _ = suppressed.text_cache.insert(
+        "Dockerfile".clone(),
+        "FROM debian:bookworm-slim\nRUN apt-get update && apt-get --no-install-recommends install -y curl\nRUN apt-get update && apt-get install -y curl\n".clone(),
+    )
+    ctx.scan_context = .Some(suppressed)
+    let s = collect_dockerfile_single_instruction_rules(ctx.clone())
+    let s_rec = s.filter({ f => f.rule_id == "dockerfile-apt-install-without-no-install-recommends" })
+    assert s_rec.len() == 1
+    assert s_rec[0].location.line == 3
+
+    let version = RepositoryScanContext.new(".")
+    let _ = version.known_paths.insert("Dockerfile".clone())
+    let _ = version.text_cache.insert(
+        "Dockerfile".clone(),
+        "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y curl=1.2.* git\n".clone(),
+    )
+    ctx.scan_context = .Some(version)
+    let vf = collect_dockerfile_apt_install_without_version_pin(ctx.clone())
+    assert vf.len() == 1
+    assert vf[0].location.line == 2
+    assert vf[0].message.contains("line 2: git")
+
+    let cleanup = RepositoryScanContext.new(".")
+    let _ = cleanup.known_paths.insert("Dockerfile".clone())
+    let _ = cleanup.text_cache.insert(
+        "Dockerfile".clone(),
+        "FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y curl\nRUN rm -rf /var/lib/apt/lists/*\n".clone(),
+    )
+    ctx.scan_context = .Some(cleanup)
+    let cf = collect_dockerfile_apt_install_without_cleanup_or_cache_mount(ctx)
+    assert cf.len() == 1
+    assert cf[0].message.contains("Later cleanup cannot reclaim earlier-layer bytes: RUN line 2 -> RUN line 3 (/var/lib/apt/lists).")
 }

@@ -105,26 +105,121 @@ fn rdrt_parse_json_string_array(raw: str) -> Option<Vec<str>> {
     .Some(out)
 }
 
+fn rdrt_heredoc_markers(header: str) -> Option<Vec<(str, bool)>> {
+    let out: Vec<(str, bool)> = Vec.new()
+    let i: u64 = 0
+    let quote: u8 = 0
+    while i < header.len() {
+        let b = header.byte(i)
+        if b == 92 && quote != 39 {
+            i += 2
+            continue
+        }
+        if quote != 0 {
+            if b == quote {
+                quote = 0
+            }
+            i += 1
+            continue
+        }
+        if b == 34 || b == 39 {
+            quote = b
+            i += 1
+            continue
+        }
+        if b == 60 && i + 1 < header.len() && header.byte(i + 1) == 60 {
+            if i + 2 < header.len() && header.byte(i + 2) == 60 {
+                i += 3
+                continue
+            }
+            let mut_j = i + 2
+            let strip_tabs = mut_j < header.len() && header.byte(mut_j) == 45
+            if strip_tabs {
+                mut_j += 1
+            }
+            while mut_j < header.len() && (header.byte(mut_j) == 32 || header.byte(mut_j) == 9) {
+                mut_j += 1
+            }
+            let start = mut_j
+            let mut_delim = "".clone()
+            let mut_quote: u8 = 0
+            while mut_j < header.len() {
+                let c = header.byte(mut_j)
+                if mut_quote != 0 {
+                    if c == mut_quote {
+                        break
+                    }
+                    mut_delim.push(header[mut_j..mut_j + 1].clone())
+                    mut_j += 1
+                    continue
+                }
+                if c == 34 || c == 39 {
+                    mut_quote = c
+                    mut_j += 1
+                    continue
+                }
+                if c == 32 || c == 9 || c == 10 || c == 13 || c == 59 || c == 38 || c == 124 {
+                    break
+                }
+                mut_delim.push(header[mut_j..mut_j + 1].clone())
+                mut_j += 1
+            }
+            if mut_delim.len() == 0 {
+                return .None
+            }
+            if !mut_delim.contains("<") {
+                out.push((mut_delim, strip_tabs))
+            }
+            i = if mut_j > start { mut_j } else { i + 2 }
+            continue
+        }
+        i += 1
+    }
+    .Some(out)
+}
+
+fn rdrt_strip_cr(line: str) -> str {
+    if line.ends_with("\r") {
+        line[..line.len() - 1].clone()
+    } else {
+        line.clone()
+    }
+}
+
 fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
     let out: Vec<RdrtInstr> = Vec.new()
     let lines = rdrt_split_lines(text)
     let i: u64 = 0
     while i < lines.len() {
         let line_no = i + 1
-        let combined = lines[i].trim().clone()
+        let combined = rdrt_strip_cr(lines[i].clone()).trim().clone()
         i += 1
         if combined.len() == 0 || combined.starts_with("#") {
             continue
         }
-        while combined.ends_with("\\") && i < lines.len() {
-            combined = combined[..combined.len() - 1].trim().clone()
-            let next = lines[i].trim().clone()
-            i += 1
-            if next.starts_with("#") {
-                continue
+        // Join backslash-continued lines, skipping blank and comment lines.
+        loop {
+            if !combined.ends_with("\\") {
+                break
             }
-            combined.push(" ")
-            combined.push(next)
+            combined = combined[..combined.len() - 1].trim().clone()
+            let found = false
+            while i < lines.len() {
+                let next = rdrt_strip_cr(lines[i].clone()).trim().clone()
+                i += 1
+                if next.len() == 0 || next.starts_with("#") {
+                    continue
+                }
+                if combined.len() > 0 {
+                    combined.push(" ")
+                }
+                combined.push(next)
+                found = true
+                break
+            }
+            if !found {
+                break
+            }
         }
         let space = combined.find(" ") ?? combined.find("\t") ?? combined.len()
         let keyword = ascii_lower(combined[..space].trim().clone())
@@ -158,9 +253,61 @@ fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
                         json_strings.push(v.clone())
                     }
                 }
-                .None => {
-                    // Keep raw arguments for non-command instructions; command
-                    // parsing will treat malformed JSON as opaque.
+                .None => {}
+            }
+        }
+        // Skip heredoc bodies so they never become Dockerfile instructions.
+        let header_for_heredoc = if keyword == "run" || keyword == "copy" || keyword == "add"
+            || keyword == "onbuild"
+        {
+            if keyword == "onbuild" {
+                mut_rest.clone()
+            } else {
+                raw.clone()
+            }
+        } else {
+            "".clone()
+        }
+        if header_for_heredoc.contains("<<") && !header_for_heredoc.starts_with("[") {
+            match rdrt_heredoc_markers(header_for_heredoc.clone()) {
+                .None => {}
+                .Some(markers) => {
+                    let body: Vec<str> = Vec.new()
+                    for marker in markers {
+                        let closed = false
+                        while i < lines.len() {
+                            let body_line = rdrt_strip_cr(lines[i].clone())
+                            i += 1
+                            body.push(body_line.clone())
+                            let compare = if marker.1 {
+                                let mut_k: u64 = 0
+                                while mut_k < body_line.len() && body_line.byte(mut_k) == 9 {
+                                    mut_k += 1
+                                }
+                                body_line[mut_k..].clone()
+                            } else {
+                                body_line
+                            }
+                            if compare == marker.0 {
+                                closed = true
+                                break
+                            }
+                        }
+                        if !closed {
+                            break
+                        }
+                    }
+                    if body.len() > 0 {
+                        mut_rest.push("\n")
+                        let bi: u64 = 0
+                        while bi < body.len() {
+                            if bi > 0 {
+                                mut_rest.push("\n")
+                            }
+                            mut_rest.push(body[bi].clone())
+                            bi += 1
+                        }
+                    }
                 }
             }
         }
