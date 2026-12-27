@@ -370,6 +370,10 @@ jobs:
               --target=*windows*|-target=*windows*) ;;
               --target|-target) skip_next=1 ;;
               -fms-runtime-lib=*) ;;
+              -march=x86-*)
+                march="${arg#-march=}"
+                args+=("-march=${march//-/_}")
+                ;;
               --) ;;
               *) args+=("$arg") ;;
             esac
