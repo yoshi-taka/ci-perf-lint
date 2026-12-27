@@ -31,7 +31,7 @@ file. `blood check` and `blood test` must stay green after every slice.
   repository signal collectors, source audit, and CLI wiring are ported (see
   repository scan/signals foundation below). Remaining source-audit AST
   approximations are documented in code.
-- Rules registered in `rules/registry.blood`: **240** rules id list
+- Rules registered in `rules/registry.blood`: **241** rules id list
   (including Blood-only `prefer-reftable-checkout-for-many-refs` and
   `prefer-submodule-filter-propagation`);
   `rule_meta_for` and `evaluate_workflow_rule` cover all of them. Recent
@@ -390,7 +390,7 @@ file. `blood check` and `blood test` must stay green after every slice.
   rule, orb-backed command internals). All registered repository diagnostics
   are ported; full-mode fixture parity across all 629 fixtures now matches the
   TS CLI on normalized finding fields, checked by `blood/scripts/parity.ts`.
-- Tests: `blood check` ok; `blood test` 1395 passed / 0 failed; release build
+- Tests: `blood check` ok; `blood test` 1399 passed / 0 failed; release build
   ok.
 
 ## Parity harness and crash fixes (2026-12-27)
@@ -426,7 +426,7 @@ file. `blood check` and `blood test` must stay green after every slice.
 
 - Toolchain: Blood 0.0.24 (upgraded from 0.0.23); current 0.0.25 local runs
   also pass check/test and fixture parity (629/629).
-- Toolchain: Blood 0.0.25 (0.0.24 minimum for cross-build notes below); `blood check` ok; `blood test` 1395 passed / 0 failed; `blood build --release`
+- Toolchain: Blood 0.0.25 (0.0.24 minimum for cross-build notes below); `blood check` ok; `blood test` 1399 passed / 0 failed; `blood build --release`
   ok; workflow-only self-audit exits 0 with 0 findings.
 
 ## Final parity and quality pass (2026-12-27)
@@ -449,7 +449,7 @@ file. `blood check` and `blood test` must stay green after every slice.
   workflow YAML parsing, source audit/component masking, and shell scanners.
 - Added `ddcostopsaas` and `actions-performance-lint` to
   `blood/parity-corpus.json` (13 pinned repos total).
-- Final verification: `blood check` ok; `blood test` 1395 passed / 0 failed;
+- Final verification: `blood check` ok; `blood test` 1399 passed / 0 failed;
   `blood build --release` ok; parity 726 matched / 0 mismatched / 0 errors
   (693 fixture/golden/CLI targets) and corpus 13 matched / 0 mismatched;
   `bun run lint` + `bun run audit:static` pass on the merged main tree.

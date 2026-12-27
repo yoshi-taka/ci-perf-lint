@@ -147,6 +147,21 @@ interface Finding {
   [key: string]: unknown;
 }
 
+// Blood-only rules intentionally have no TypeScript implementation and are
+// excluded from legacy TS/Blood parity comparisons.
+const BLOOD_ONLY_RULES = new Set([
+  "prefer-reftable-checkout-for-many-refs",
+  "prefer-submodule-filter-propagation",
+  "missing-blood-cache",
+]);
+
+function excludeBloodOnlyRules(findings: Finding[]): Finding[] {
+  return findings.filter((finding) => {
+    const id = finding.ruleId;
+    return typeof id !== "string" || !BLOOD_ONLY_RULES.has(id);
+  });
+}
+
 const NORMALIZED_FIELDS = [
   "ruleId",
   "severity",
@@ -347,8 +362,8 @@ async function compareTarget(
   if (typeof bloodFindings === "string") {
     return { target, ok: false, error: bloodFindings, durationMs };
   }
-  const tsNorm = normalizeFindings(tsFindings);
-  const bloodNorm = normalizeFindings(bloodFindings);
+  const tsNorm = normalizeFindings(excludeBloodOnlyRules(tsFindings));
+  const bloodNorm = normalizeFindings(excludeBloodOnlyRules(bloodFindings));
   if (tsNorm === bloodNorm) {
     return { target, ok: true, tsCount: tsFindings.length, bloodCount: bloodFindings.length, durationMs };
   }

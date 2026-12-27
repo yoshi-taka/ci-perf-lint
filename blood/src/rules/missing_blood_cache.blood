@@ -1,0 +1,151 @@
+namespace actions_performance_lint
+
+// Blood-only rule: cache the compiler cache/store, not only the toolchain
+// directory, for CI jobs that run blood check/test/build.
+
+pub fn missing_blood_cache_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "missing-blood-cache",
+        .Warning,
+        .Medium,
+        "docs/rules/missing-blood-cache.md",
+    )
+    m.max_findings = .Some(3)
+    m
+}
+
+fn mbc_runs_blood(run: str) -> bool {
+    for words in shell_invocations(run, true) {
+        if words.len() < 2 {
+            continue
+        }
+        let prog = ascii_lower(words[0].clone())
+        let is_blood = prog == "blood"
+            || prog.ends_with("/blood")
+            || prog.ends_with("\\blood")
+            || prog.ends_with("/blood.exe")
+            || prog.ends_with("\\blood.exe")
+        if !is_blood {
+            continue
+        }
+        let sub = ascii_lower(words[1].clone())
+        if sub == "check" || sub == "test" || sub == "build" {
+            return true
+        }
+    }
+    false
+}
+
+fn mbc_is_cache_step(step: WorkflowStep) -> bool {
+    let uses = ascii_lower(step.uses ?? "")
+    uses.starts_with("actions/cache@")
+        || uses.starts_with("actions/cache/restore@")
+        || uses.starts_with("actions/cache/save@")
+        || uses.starts_with("yoshi-taka/fast-cache-action@")
+        || uses.starts_with("yoshi-taka/fast-cache-action/restore@")
+        || uses.starts_with("yoshi-taka/fast-cache-action/save@")
+}
+
+fn mbc_path_covers_blood_cache(path: str) -> bool {
+    let lower = ascii_lower(path.replace("\\", "/").clone())
+    if lower.contains("v1/ws")
+        && !lower.contains("objs")
+        && !lower.contains("v1/pkgs")
+    {
+        return false
+    }
+    lower.contains(".cache/blood")
+        || lower.contains("blood/cache")
+        || lower.contains("blood-cache")
+        || lower.contains("blood_cache")
+        || lower.contains("blood_cache_dir")
+}
+
+fn mbc_cache_paths(step: WorkflowStep) -> Vec<str> {
+    let paths: Vec<str> = Vec.new()
+    match step.with_cache.get("path") {
+        .Some(.Str(s)) => paths.push(s.clone()),
+        .Some(.Seq(items)) => {
+            for item in items {
+                match item {
+                    .Str(s) => paths.push(s.clone()),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    paths
+}
+
+fn mbc_has_blood_cache_step(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if step_is_statically_disabled(workflow.doc, step) || !mbc_is_cache_step(step) {
+            continue
+        }
+        for path in mbc_cache_paths(step.clone()) {
+            if mbc_path_covers_blood_cache(path.clone()) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn check_missing_blood_cache(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = missing_blood_cache_meta()
+    let _ = context
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let mut_runs_blood = false
+        for step in job.steps {
+            if step_is_statically_disabled(workflow.doc, step) {
+                continue
+            }
+            match step.run {
+                .Some(run) => {
+                    if mbc_runs_blood(run) {
+                        mut_runs_blood = true
+                        break
+                    }
+                }
+                .None => {}
+            }
+        }
+        if !mut_runs_blood || mbc_has_blood_cache_step(workflow, job.clone()) {
+            continue
+        }
+        let spec = get_runs_on_spec(workflow.doc, job)
+        let windows = spec.is_windows
+        let cache_path = if windows {
+            "D:\\blood-cache\\objs, D:\\blood-cache\\v1\\pkgs".clone()
+        } else {
+            "~/.cache/blood/objs, ~/.cache/blood/v1/pkgs".clone()
+        }
+        let message = "Job \"${job.id}\" runs Blood without caching its compiler cache (`$cache_path`).".clone()
+        let why = "Since Blood 0.0.23 the compiler cache/store lives outside the toolchain directory: ~/.cache/blood on Linux/macOS and %LOCALAPPDATA%\\blood\\cache on Windows. Caching only ~/.blood or D:\\blood-toolchain restores the executable but leaves objs/, v1/pkgs/ and test/cohort artifacts cold, so check/test/build recompute or relink work on every fresh runner. Cache the portable compiler-cache subpaths instead of the whole cache; avoid caching v1/ws on Windows because its workspace key includes the checkout path's FileId and is reset on a fresh runner.".clone()
+        let suggestion = if windows {
+            "Set BLOOD_CACHE_DIR: D:\\blood-cache and cache only D:\\blood-cache\\objs and D:\\blood-cache\\v1\\pkgs with a key containing OS/arch, the Blood version and a lockfile/source hash plus restore-keys. Keep the toolchain cache (D:\\blood-toolchain or ~/.blood) separate, do not cache the workspace store (v1/ws), and optionally prune with `blood cache prune --max-gb`.".clone()
+        } else {
+            "Cache ~/.cache/blood/objs and ~/.cache/blood/v1/pkgs (or equivalent BLOOD_CACHE_DIR subpaths) with a key containing OS/arch, the Blood version and a lockfile/source hash plus restore-keys. The ~/.blood toolchain cache alone does not include the compiler cache/store; optionally prune with `blood cache prune --max-gb`.".clone()
+        }
+        let measurement = "Compare blood check/test/build wall time on a cold vs restored cache, and measure cache restore/save time and archive size on the same runner. Verify changed sources still rebuild the affected objects/tests and that cached binaries work.".clone()
+        let ai = "Review ${workflow.relative_path} job \"${job.id}\": it runs Blood check/test/build but no cache covers the Blood compiler cache. Add a cache step for portable compiler-cache subpaths (${cache_path}) keyed by OS/arch, Blood version, package/lock hash and restore-keys; on Windows set BLOOD_CACHE_DIR to a D: path and avoid caching v1/ws. Preserve existing toolchain caches and measure cold vs warm restore/total time.".clone()
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            suggestion,
+            measurement,
+            ai,
+            40,
+        )
+        findings.push(build_diagnostic(workflow, meta.clone(), .Some(job.node), .Legacy(details)))
+    }
+    findings
+}

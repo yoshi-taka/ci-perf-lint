@@ -54,6 +54,17 @@ jobs:
           path: ~/.blood
           key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
 
+      - name: Cache Blood compiler cache
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: |
+            ~/.cache/blood/objs
+            ~/.cache/blood/v1/pkgs
+          key: blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-${{ github.sha }}
+          restore-keys: |
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
+
       - name: Install Blood
         run: |
           if [ ! -x "$HOME/.blood/bin/blood" ]; then
@@ -107,6 +118,17 @@ jobs:
           path: ~/.blood
           key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
 
+      - name: Cache Blood compiler cache
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: |
+            ~/.cache/blood/objs
+            ~/.cache/blood/v1/pkgs
+          key: blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-${{ github.sha }}
+          restore-keys: |
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
+
       - name: Install Blood
         run: |
           if [ ! -x "$HOME/.blood/bin/blood" ]; then
@@ -135,6 +157,7 @@ jobs:
     timeout-minutes: 45
     env:
       BLOOD_VERSION: "0.0.25"
+      BLOOD_CACHE_DIR: D:\blood-cache
       LLVM_VERSION: "21.1.8"
       LLVM_WIN64_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
       LLVM_WIN64_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
@@ -194,6 +217,17 @@ jobs:
         with:
           path: D:\blood-toolchain
           key: blood-win-x64-${{ env.BLOOD_VERSION }}
+
+      - name: Cache Blood compiler cache
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: |
+            D:\blood-cache\objs
+            D:\blood-cache\v1\pkgs
+          key: blood-cache-win-x64-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-${{ github.sha }}
+          restore-keys: |
+            blood-cache-win-x64-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+            blood-cache-win-x64-${{ env.BLOOD_VERSION }}-
 
       - name: Install Blood
         shell: pwsh

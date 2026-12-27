@@ -1,0 +1,77 @@
+namespace actions_performance_lint
+
+fn mbc_test_wf(runs_on: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  build:\n    runs-on: $runs_on\n    steps:\n$steps",
+    )?
+}
+
+test "missing blood cache rule flags blood jobs without compiler cache" {
+    let w = mbc_test_wf(
+        "ubuntu-latest",
+        "      - uses: actions/checkout@v7\n      - run: blood check\n      - run: blood test\n      - run: blood build --release\n",
+    )?
+    let findings = check_missing_blood_cache(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-blood-cache"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 40
+    assert findings[0].message.contains("Job \"build\"")
+    assert findings[0].message.contains(".cache/blood/objs")
+    assert findings[0].suggestion.contains("~/.cache/blood/objs")
+    assert findings[0].suggestion.contains("~/.cache/blood/v1/pkgs")
+    assert findings[0].suggestion.contains("blood cache prune")
+    assert findings[0].why.contains("0.0.23")
+    assert missing_blood_cache_meta().max_findings == .Some(3)
+}
+
+test "missing blood cache rule recognizes cache steps and paths" {
+    let cases = "      - uses: actions/cache@v5\n        with:\n          path: ~/.cache/blood/objs\n          key: x^~^      - uses: yoshi-taka/fast-cache-action@v0.4.1\n        with:\n          path: |\n            ~/.cache/blood/objs\n            ~/.cache/blood/v1/pkgs\n          key: x^~^      - uses: actions/cache/restore@v5\n        with:\n          path: ~/.cache/blood\n          key: x^~^      - uses: actions/cache@v5\n        with:\n          path: $${{ env.BLOOD_CACHE_DIR }}/objs\n          key: x".split("^~^")
+    for cache_steps in cases {
+        let w = mbc_test_wf(
+            "ubuntu-latest",
+            "      - uses: actions/checkout@v7\n$cache_steps\n      - run: blood test\n",
+        )?
+        assert check_missing_blood_cache(w, RuleContext.new()).len() == 0
+    }
+    let ws_only = mbc_test_wf(
+        "ubuntu-latest",
+        "      - uses: actions/cache@v5\n        with:\n          path: ~/.cache/blood/v1/ws\n          key: x\n      - run: blood test\n",
+    )?
+    assert check_missing_blood_cache(ws_only, RuleContext.new()).len() == 1
+    let disabled_cache = mbc_test_wf(
+        "ubuntu-latest",
+        "      - if: false\n        uses: actions/cache@v5\n        with:\n          path: ~/.cache/blood/objs\n          key: x\n      - run: blood test\n",
+    )?
+    assert check_missing_blood_cache(disabled_cache, RuleContext.new()).len() == 1
+}
+
+test "missing blood cache rule ignores non-blood commands and disabled jobs" {
+    let no_blood = mbc_test_wf(
+        "ubuntu-latest",
+        "      - run: echo blood test\n      - run: npm test\n      - run: blood --version\n",
+    )?
+    assert check_missing_blood_cache(no_blood, RuleContext.new()).len() == 0
+    let disabled = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  build:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - run: blood test\n  reusable:\n    uses: ./.github/workflows/reuse.yml\n",
+    )?
+    assert check_missing_blood_cache(disabled, RuleContext.new()).len() == 0
+}
+
+test "missing blood cache rule gives windows-specific cache guidance" {
+    let w = mbc_test_wf(
+        "windows-2025",
+        "      - run: blood test\n",
+    )?
+    let findings = check_missing_blood_cache(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].message.contains("D:\\blood-cache\\objs")
+    assert findings[0].suggestion.contains("D:\\blood-cache\\objs")
+    assert findings[0].suggestion.contains("D:\\blood-cache\\v1\\pkgs")
+    assert findings[0].suggestion.contains("v1/ws")
+}

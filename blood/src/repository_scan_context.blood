@@ -700,27 +700,18 @@ pub fn RepositoryScanContext.estimate_visible_file_count(
 /// Count of visible repository files. Blood precomputes the file inventory in
 /// build_repository_context (the TS estimatedFileCount warmed-index path), so
 /// rules can read the count without filesystem capabilities.
-/// Count local branches, remote-tracking branches and tags via one git
-/// for-each-ref call. Returns `.None` outside a git repository or on failure.
+/// Count local branches, remote-tracking branches and tags with the embedded
+/// Blood git library. Returns `.None` outside a git repository, on failure, or
+/// for unsupported ref storage such as reftable (treat as already reftable and
+/// skip the recommendation).
 pub fn RepositoryScanContext.estimate_ref_count(
     scan: RepositoryScanContext,
-) -> Option<u64> needs { std.sys.Process } {
-    let cmd = std.sys.command("git".clone())
-    std.sys.arg(mut cmd, "-C".clone())
-    std.sys.arg(mut cmd, scan.repo_root.clone())
-    std.sys.arg(mut cmd, "for-each-ref".clone())
-    std.sys.arg(mut cmd, "--format=%(refname)".clone())
-    std.sys.arg(mut cmd, "refs/heads".clone())
-    std.sys.arg(mut cmd, "refs/remotes".clone())
-    std.sys.arg(mut cmd, "refs/tags".clone())
-    let out = std.sys.Process.run(cmd) catch { _ => return .None }
-    let count: u64 = 0
-    for line in out.stdout.split("\n") {
-        if line.trim().len() > 0 {
-            count += 1
-        }
-    }
-    .Some(count)
+) -> Option<u64> needs { std.sys.Fs } {
+    let repo = git.open(scan.repo_root.clone()) catch { _ => return .None }
+    let heads = git.refs.list_refs(repo.clone(), "refs/heads".clone()) catch { _ => return .None }
+    let remotes = git.refs.list_refs(repo.clone(), "refs/remotes".clone()) catch { _ => return .None }
+    let tags = git.refs.list_refs(repo, "refs/tags".clone()) catch { _ => return .None }
+    .Some(heads.len() + remotes.len() + tags.len())
 }
 
 pub fn RepositoryScanContext.estimated_ref_count(scan: RepositoryScanContext) -> Option<u64> {

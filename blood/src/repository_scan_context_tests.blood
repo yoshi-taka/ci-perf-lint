@@ -227,7 +227,12 @@ test "estimate_ref_count counts heads, remotes, and tags" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.r#test.TempDir.path(tmp)
         std.sys.write_text("$root/file.txt", "x\n")?
-        let init_cmd = std.sys.argv_command(["git".clone(), "-C".clone(), root.clone(), "init".clone(), "-q".clone()])
+        let init_cmd = std.sys.argv_command([
+            "git".clone(), "-C".clone(), root.clone(),
+            "-c".clone(), "init.defaultRefFormat=files".clone(),
+            "-c".clone(), "init.defaultRefStorageFormat=files".clone(),
+            "init".clone(), "-q".clone(),
+        ])
         let _ = std.sys.Process.run(init_cmd)?
         let add_cmd = std.sys.argv_command(["git".clone(), "-C".clone(), root.clone(), "add".clone(), "file.txt".clone()])
         let _ = std.sys.Process.run(add_cmd)?
