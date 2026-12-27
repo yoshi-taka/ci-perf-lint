@@ -309,6 +309,83 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  blood-windows-zig:
+    name: Blood (windows-x86_64 Zig cross)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_VERSION: "0.0.24"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl --fail --location --silent --show-error \
+              --retry 4 --retry-delay 2 --retry-max-time 120 \
+              --connect-timeout 15 --max-time 120 \
+              "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
+              --output "$RUNNER_TEMP/install-blood.sh"
+            sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Install Zig
+        run: |
+          archive="$RUNNER_TEMP/zig.tar.xz"
+          curl --fail --location --silent --show-error \
+            --retry 4 --retry-delay 2 --retry-max-time 120 \
+            --connect-timeout 15 --max-time 180 \
+            "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" \
+            --output "$archive"
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
+          "$RUNNER_TEMP/zig/zig" version
+
+      - name: Create Zig clang wrapper
+        run: |
+          mkdir -p "$RUNNER_TEMP/zig-cc-win"
+          cat > "$RUNNER_TEMP/zig-cc-win/clang" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          printf '%s\n' "$*" >> "$RUNNER_TEMP/zig-args.log"
+          args=()
+          skip_next=0
+          for arg in "$@"; do
+            if [ "$skip_next" = 1 ]; then
+              skip_next=0
+              continue
+            fi
+            case "$arg" in
+              --target=*windows*|-target=*windows*) ;;
+              --target|-target) skip_next=1 ;;
+              -fms-runtime-lib=*) ;;
+              --) ;;
+              *) args+=("$arg") ;;
+            esac
+          done
+          exec "$RUNNER_TEMP/zig/zig" cc -target x86_64-windows-gnu "${args[@]}"
+          EOF
+          chmod +x "$RUNNER_TEMP/zig-cc-win/clang"
+          "$RUNNER_TEMP/zig-cc-win/clang" --version | head -n 3
+
+      - name: Cross-build Windows x86_64
+        working-directory: blood
+        run: |
+          BLOOD_CC="$RUNNER_TEMP/zig-cc-win/clang" blood build --release --target windows-x64 -o "$RUNNER_TEMP/ci-perf-lint.exe" || { cat "$RUNNER_TEMP/zig-args.log"; exit 1; }
+          file "$RUNNER_TEMP/ci-perf-lint.exe"
+          file "$RUNNER_TEMP/ci-perf-lint.exe" | grep -qi "PE32+ executable"
+
   blood-windows:
     name: Blood (windows-x86_64)
     runs-on: windows-2025
