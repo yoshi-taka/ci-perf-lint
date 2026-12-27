@@ -30,6 +30,7 @@
       "entry": [
         "bench/**/*.bench.ts",
         "bench/run.ts",
+        "video/audio/generate-beat.ts",
         "bench/source-memory/run.ts",
         "fuzz/**/*.mjs",
         "test/**/*.test.ts",

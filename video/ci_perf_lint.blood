@@ -1,0 +1,678 @@
+/// CI Perf Lint — a 30-second motion graphic in five chapters (English).
+///
+///   0– 6 s  01 README-only change: black/blue headline left; poster-like diff + jobs right
+///   6–10 s  02 Static analysis: command left; site-style "Top findings" report card right
+///  10–18 s  03 Dockerfile layer order: shallow solid isometric slabs, red = rerun, blue = reuse
+///  18–24 s  04 src/App.tsx: before/after code framed by rules; display-only SVG → URL
+///  24–30 s  05 End card: site copy left; red circle + blue square converge into the logo mark
+///
+/// Art direction: paper #f8f7f2, ink #202320, blue #2647c8, red #c73b2c, yellow #edc747,
+/// line #dbddd5. Swiss grid, left-aligned black+blue bold headlines, shared margins and header.
+/// All examples are illustrative; no measured values.
+/// Grounding: README.md, docs/rules/missing-paths-filter.md,
+///            docs/rules/duplicate-install-or-lint.md, docs/rules/avoid-svg-component-imports.md.
+/// Fonts: Zen Kaku Gothic New (OFL), IBM Plex Mono (OFL).
+namespace bloodshot.ci_perf_lint
+
+priv const W: f32 = 960.0
+priv const H: f32 = 540.0
+priv const M: f32 = 64.0
+priv const MR: f32 = 896.0
+
+priv const T_S2: u64 = 6_000_000_000u64
+priv const T_S3: u64 = 10_000_000_000u64
+priv const T_S4: u64 = 18_000_000_000u64
+priv const T_S5: u64 = 24_000_000_000u64
+priv const T_END: u64 = 30_000_000_000u64
+
+// Registered face slots (Scene.fonts installs these into the render host).
+priv const F_JPR: u8 = 16u8
+priv const F_JPM: u8 = 17u8
+priv const F_JPB: u8 = 18u8
+priv const F_MONO: u8 = 19u8
+priv const F_MONOB: u8 = 20u8
+
+// CoreText advances measured at the authored sizes (points). Keep in sync with the copy.
+priv const W_CHAP: f32 = 42.0          // "01 / 05" @ MONO 10
+priv const W_HDR_NAME: f32 = 77.62     // "ci-perf-lint" @ JPB 16
+
+// Chapter 1.
+priv const W_S1_H1: f32 = 431.08       // "A README-only change." @ JPB 40
+priv const W_S1_H2: f32 = 179.56       // "Full build?" @ JPB 40
+priv const W_PLUS1: f32 = 21.6         // "+1" @ MONOB 18
+priv const W_PROP: f32 = 57.6          // "Proposal" @ MONOB 12
+priv const W_BRANCH: f32 = 341.18      // "Branch heavy jobs by changed files" @ JPB 22
+priv const W_MPF: f32 = 156.0          // "missing-paths-filter" @ MONO 13
+
+// Chapter 2.
+priv const CMD_TYPED: str = "bunx ci-perf-lint"
+priv const CMD_LEN: u64 = 17u64
+priv const CMD_ADV24: f32 = 14.4       // IBM Plex Mono @ 24 advance per char
+priv const W_PROMPT24: f32 = 28.8      // "$ " @ MONOB 24
+priv const W_CMD24: f32 = 244.8        // "bunx ci-perf-lint" @ MONOB 24
+priv const W_TOP_HEAD: f32 = 130.82    // "Top findings" @ JPB 24
+priv const W_FIND1: f32 = 105.07       // "Duplicate lint" @ JPB 18
+
+// Chapter 3.
+priv const W_TAG3: f32 = 235.22        // "Repository check / Dockerfile" @ JPM 18
+priv const W_H3A: f32 = 115.16         // "npm ci" @ JPB 36
+priv const W_H3B: f32 = 371.66         // " on every code change?" @ JPB 36
+priv const W_BEFORE: f32 = 59.36       // "Before" @ JPB 20
+priv const W_RIGHT3: f32 = 242.48      // "Copy dependency files first" @ JPB 20
+priv const W_SLAB_A: f32 = 96.0        // "COPY . ." @ MONO 20
+priv const W_SLAB_B: f32 = 120.0       // "RUN npm ci" @ MONO 20
+priv const W_SLAB_C: f32 = 252.0       // "COPY package*.json ./" @ MONO 20
+
+// Chapter 4.
+priv const W_TAG4: f32 = 250.67        // "Repository check / src/App.tsx" @ JPM 18
+priv const W_H4A: f32 = 308.94         // "Display-only SVG?" @ JPB 38
+priv const W_H4B: f32 = 175.07         // "Use a URL" @ JPB 38
+
+// Chapter 5.
+priv const W_H5A: f32 = 250.52         // "Find CI waste." @ JPB 40
+priv const W_H5B: f32 = 391.32         // "Know what to fix first." @ JPB 40
+priv const W_CMD26: f32 = 265.2        // "bunx ci-perf-lint" @ MONOB 26
+priv const W_PROMPT26: f32 = 31.2      // "$ " @ MONOB 26
+priv const W_URL5: f32 = 340.2         // "ci-perf-lint.veritycost.com" @ MONO 21
+priv const W_PLAT5: f32 = 328.82       // platforms @ JPM 16
+
+// ── Palette (site/public/site.css) ─────────────────────────────────────────────────────────────
+
+priv fn c_paper() -> ui.Color { ui.Color.srgb(248u8, 247u8, 242u8, 1.0) }
+priv fn c_ink() -> ui.Color { ui.Color.srgb(32u8, 35u8, 32u8, 1.0) }
+priv fn c_muted() -> ui.Color { ui.Color.srgb(84u8, 89u8, 82u8, 1.0) }
+priv fn c_line() -> ui.Color { ui.Color.srgb(219u8, 221u8, 213u8, 1.0) }
+priv fn c_blue() -> ui.Color { ui.Color.srgb(38u8, 71u8, 200u8, 1.0) }
+priv fn c_red() -> ui.Color { ui.Color.srgb(199u8, 59u8, 44u8, 1.0) }
+priv fn c_red_ink() -> ui.Color { ui.Color.srgb(174u8, 45u8, 33u8, 1.0) }
+priv fn c_yellow() -> ui.Color { ui.Color.srgb(237u8, 199u8, 71u8, 1.0) }
+priv fn c_white() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }
+priv fn c_wash() -> ui.Color { ui.Color.srgb(244u8, 245u8, 250u8, 1.0) }
+priv fn c_cardline() -> ui.Color { ui.Color.srgb(208u8, 212u8, 223u8, 1.0) }
+priv fn c_neutral_top() -> ui.Color { ui.Color.srgb(250u8, 250u8, 247u8, 1.0) }
+priv fn c_neutral_side() -> ui.Color { ui.Color.srgb(234u8, 236u8, 230u8, 1.0) }
+priv fn c_reuse_top() -> ui.Color { ui.Color.srgb(249u8, 250u8, 253u8, 1.0) }
+priv fn c_reuse_side() -> ui.Color { ui.Color.srgb(226u8, 230u8, 242u8, 1.0) }
+priv fn c_reuse_edge() -> ui.Color { ui.Color.srgb(160u8, 175u8, 228u8, 1.0) }
+
+// ── Small helpers ──────────────────────────────────────────────────────────────────────────────
+
+@derive(Copy, Eq, Show)
+pub struct FilmRig { pub unit: u8 }
+
+priv fn wa(c: ui.Color, a: f32) -> ui.Color {
+    bloodshot.with_alpha(c, a)
+}
+
+priv fn mixc(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    let k = ui.clamp01(t)
+    ui.Color {
+        r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k
+        b: a.b + (b.b - a.b) * k, a: a.a + (b.a - a.a) * k
+    }
+}
+
+priv fn lin(l: u64, a_ms: u64, b_ms: u64) -> f32 {
+    bloodshot.ramp(l, bloodshot.ms(a_ms), bloodshot.ms(b_ms - a_ms))
+}
+
+priv fn snap(l: u64, a_ms: u64, b_ms: u64) -> f32 {
+    bloodshot.curve_window(l, bloodshot.ms(a_ms), bloodshot.ms(b_ms - a_ms), bloodshot.Ease.snap())
+}
+
+// Alpha for coloured text on bright fills (white on red/blue). The contrast audit checks runs
+// from 0.85 opacity; keep the ramp below that threshold and jump to full legibility.
+priv fn color_text_alpha(p: f32) -> f32 {
+    if p <= 0.0 { return 0.0 }
+    if p < 0.70 { p * 0.97 } else { 0.97 }
+}
+
+// Text with alpha folded into the ink.
+priv fn txt(
+    mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, s: str,
+    x: f32, y: f32, size_pt: f32, face: u8, ink: ui.Color, a: f32,
+) {
+    if a <= 0.003 || s.len == 0 { return }
+    // The contrast audit checks runs from 0.85 opacity; keep the ramp below that and jump to 0.97.
+    let aa = if a < 0.70 { a * 0.97 } else { 1.0 }
+    bloodshot.draw_text_spec(mut v, mut stage, key, s, bloodshot.TextSpec {
+        x, y, size_pt, face, ink: wa(ink, aa), loose: 1.0
+    })
+}
+
+priv fn panel(
+    mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32,
+    radius: f32, fill: ui.Color,
+) {
+    if w <= 0.01 || h <= 0.01 || fill.a <= 0.003 { return }
+    let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { radius, fill })
+}
+
+priv fn framed(
+    mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32,
+    radius: f32, fill: ui.Color, border: ui.Color, border_w: f32,
+) {
+    if w <= 0.01 || h <= 0.01 { return }
+    let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec {
+        radius, fill, border, border_w
+    })
+}
+
+priv fn dot(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, d: f32, ink: ui.Color, a: f32) {
+    panel(mut v, key, x, y, d, d, d * 0.5, wa(ink, a))
+}
+
+priv fn rule(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, ink: ui.Color, a: f32) {
+    panel(mut v, key, x, y, w, 1.0, 0.0, wa(ink, a))
+}
+
+priv fn vrule(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, h: f32, ink: ui.Color, a: f32) {
+    panel(mut v, key, x, y, 1.0, h, 0.0, wa(ink, a))
+}
+
+// Site logo mark: red circle bottom-left, blue square top-right overlapping it.
+priv fn logo_mark(
+    mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, s: f32, a: f32,
+) {
+    let d = s * 0.655
+    let off = s - d
+    panel(mut v, "${key}_circle", x, y + off, d, d, d * 0.5, wa(c_red(), a))
+    panel(mut v, "${key}_square", x + off, y, d, d, 0.0, wa(c_blue(), a))
+}
+
+// Foreground group envelope: short rise/fade at chapter start, optional fade out before the cut.
+priv fn scene_xform(l: u64, scene_ms: u64, fade_out: bool) -> bloodshot.gpu.LayerTransform {
+    let enter = bloodshot.curve_window(l, bloodshot.ms(40), bloodshot.ms(360), bloodshot.Ease.crisp())
+    let out_u = if fade_out {
+        bloodshot.curve_window(l, bloodshot.ms(scene_ms - 130), bloodshot.ms(120), bloodshot.Ease.exit())
+    } else {
+        0.0
+    }
+    bloodshot.gpu.LayerTransform {
+        anchor_x: 480.0, anchor_y: 270.0
+        ty: (1.0 - enter) * 8.0 - out_u * 6.0
+        opacity: enter * (1.0 - out_u)
+    }
+}
+
+// Shared header on all five chapters: logo + lowercase name, chapter number, hairline rule.
+priv fn chrome(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, idx: u64, l: u64) {
+    let a = lin(l, 20, 360)
+    logo_mark(mut v, "hdr_logo", M, 24.0, 20.0, a)
+    txt(mut v, mut stage, "hdr_name", "ci-perf-lint", M + 30.0, 22.5, 16.0, F_JPB, c_ink(), a * 0.98)
+    let no = if idx < 10u64 { "0${idx} / 05" } else { "${idx} / 05" }
+    txt(mut v, mut stage, "hdr_chap", no, MR - W_CHAP, 31.0, 10.0, F_MONO, c_muted(), a * 0.95)
+    rule(mut v, "hdr_rule", M, 58.0, MR - M, c_line(), a * 0.95)
+}
+
+// Shallow isometric slab: white/wash faces, thin edge lines, very light neutral shadow, ink code.
+priv fn slab(
+    mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str,
+    x: f32, y: f32, w: f32, th: f32, dx: f32, dy: f32,
+    label: str, w_label: f32,
+    face: ui.Color, top: ui.Color, side: ui.Color, edge: ui.Color, a_plate: f32, a_txt: f32,
+) {
+    if a_plate <= 0.003 { return }
+    let sh: [ui.canvas.Pt] = [
+        ui.canvas.Pt { x: x + 3.0, y: y + 5.0 },
+        ui.canvas.Pt { x: x + dx + 3.0, y: y - dy + 5.0 },
+        ui.canvas.Pt { x: x + w + dx + 3.0, y: y - dy + 5.0 },
+        ui.canvas.Pt { x: x + w + dx + 3.0, y: y - dy + th + 6.0 },
+        ui.canvas.Pt { x: x + w + 3.0, y: y + th + 6.0 },
+        ui.canvas.Pt { x: x + 3.0, y: y + th + 6.0 },
+    ]
+    stage.fill_polygon(sh, c_ink(), a_plate * 0.055)
+    let top_pts: [ui.canvas.Pt] = [
+        ui.canvas.Pt { x: x, y: y },
+        ui.canvas.Pt { x: x + w, y: y },
+        ui.canvas.Pt { x: x + w + dx, y: y - dy },
+        ui.canvas.Pt { x: x + dx, y: y - dy },
+    ]
+    stage.fill_polygon(top_pts, top, a_plate)
+    let side_pts: [ui.canvas.Pt] = [
+        ui.canvas.Pt { x: x + w, y: y },
+        ui.canvas.Pt { x: x + w + dx, y: y - dy },
+        ui.canvas.Pt { x: x + w + dx, y: y - dy + th },
+        ui.canvas.Pt { x: x + w, y: y + th },
+    ]
+    stage.fill_polygon(side_pts, side, a_plate)
+    let front_pts: [ui.canvas.Pt] = [
+        ui.canvas.Pt { x: x, y: y },
+        ui.canvas.Pt { x: x + w, y: y },
+        ui.canvas.Pt { x: x + w, y: y + th },
+        ui.canvas.Pt { x: x, y: y + th },
+    ]
+    stage.fill_polygon(front_pts, face, a_plate)
+    // Thin edges (no saturated fills anywhere on the plates).
+    panel(mut v, "${key}_e_top", x, y, w, 1.0, 0.0, wa(edge, a_plate * 0.9))
+    panel(mut v, "${key}_e_bot", x, y + th - 1.0, w, 1.0, 0.0, wa(edge, a_plate * 0.65))
+    panel(mut v, "${key}_e_right", x + w - 1.0, y, 1.0, th, 0.0, wa(edge, a_plate * 0.85))
+    panel(mut v, "${key}_e_side", x + w + dx - 1.0, y - dy, 1.0, th, 0.0, wa(edge, a_plate * 0.75))
+    panel(mut v, "${key}_e_topback", x + dx, y - dy, w, 1.0, 0.0, wa(edge, a_plate * 0.65))
+    // Horizontal label on the front face: code is always ink.
+    txt(mut v, mut stage, "${key}_txt", label, x + (w - w_label) * 0.5, y + 8.0, 20.0, F_MONO, c_ink(), a_txt)
+}
+
+// ── Chapter 1 — README-only change triggers the full pipeline (0–6 s) ──────────────────────────
+
+priv fn draw_scene1(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, l: u64) {
+    let xf = scene_xform(l, 6000u64, true)
+    stage.layer_begin(v, xf)
+    chrome(mut v, mut stage, 1u64, l)
+    vrule(mut v, "s1_grid", 512.0, 88.0, 398.0, c_line(), lin(l, 120, 480) * 0.9)
+
+    // Headline: black first line, blue second line.
+    let uh = snap(l, 120, 640)
+    let ah = lin(l, 120, 480)
+    let hdy = (1.0 - uh) * 12.0
+    txt(mut v, mut stage, "s1_h1", "A README-only change.", M, 112.0 + hdy, 40.0, F_JPB, c_ink(), ah)
+    txt(mut v, mut stage, "s1_h2", "Full build?", M, 166.0 + hdy, 40.0, F_JPB, c_blue(), ah)
+
+    // Caption.
+    let ucap = snap(l, 3200, 3660)
+    let acap = lin(l, 3200, 3600)
+    let cap = "A docs-only change still starts every job."
+    txt(mut v, mut stage, "s1_cap", cap, M, 266.0 + (1.0 - ucap) * 6.0, 20.0, F_JPR, c_muted(), acap * 0.98)
+
+    // Proposal card lands on the 4.0 s bar head.
+    let up = snap(l, 4000, 4360)
+    let ap = lin(l, 4000, 4280)
+    let pdy = (1.0 - up) * 8.0
+    framed(mut v, "s1_prop_card", M, 344.0 + pdy, 436.0, 104.0, 0.0, wa(c_white(), ap), wa(c_cardline(), ap), 1.0)
+    panel(mut v, "s1_prop_bar", M, 344.0 + pdy, 3.0, 104.0, 0.0, wa(c_blue(), ap))
+    let apt = lin(l, 4160, 4480)
+    txt(mut v, mut stage, "s1_prop_btxt", "Proposal", M + 20.0, 358.0 + pdy, 12.0,
+        F_MONOB, c_blue(), apt)
+    let branch = "Branch heavy jobs by changed files"
+    txt(mut v, mut stage, "s1_prop_txt", branch, M + 20.0, 380.0 + pdy, 22.0, F_JPB, c_ink(), ap * 0.98)
+    txt(mut v, mut stage, "s1_rule_txt", "missing-paths-filter", M + 20.0, 414.0 + pdy, 13.0, F_MONO, c_muted(), ap * 0.95)
+
+    // Right poster: diff + three jobs stacked like a printed diagram.
+    let ucard = snap(l, 200, 700)
+    let acard = lin(l, 200, 620)
+    let cdy = (1.0 - ucard) * 10.0
+    framed(mut v, "s1_poster", 536.0, 90.0 + cdy, 360.0, 396.0, 0.0, wa(c_white(), acard), wa(c_cardline(), acard), 1.0)
+    panel(mut v, "s1_poster_top", 536.0, 90.0 + cdy, 360.0, 2.0, 0.0, wa(c_blue(), acard))
+
+    // Diff strip.
+    let ud = snap(l, 320, 760)
+    let ad = lin(l, 320, 680)
+    let ddy = (1.0 - ud) * 6.0
+    txt(mut v, mut stage, "s1_file", "README.md", 560.0, 110.0 + cdy + ddy, 15.0, F_MONO, c_ink(), ad)
+    txt(mut v, mut stage, "s1_plus1", "+1", 876.0 - W_PLUS1, 108.0 + cdy + ddy, 18.0, F_MONOB, c_red_ink(), ad)
+    rule(mut v, "s1_diff_rule", 556.0, 142.0 + cdy + ddy, 320.0, c_line(), ad * 0.95)
+    panel(mut v, "s1_diff_bar", 560.0, 156.0 + cdy + ddy, 3.0, 16.0, 0.0, wa(c_blue(), ad))
+    txt(mut v, mut stage, "s1_diff_line", "+ docs: update setup note", 572.0, 155.0 + cdy + ddy, 11.5, F_MONO, c_blue(), ad * 0.95)
+
+    // Three jobs; each lights up on the 2.0 / 2.5 / 3.0 s beats (red = expensive rerun).
+    let labels: [str; 3] = ["Install", "Build", "Test"]
+    let nums: [str; 3] = ["01", "02", "03"]
+    for i in 0..3u64 {
+        let row_y = 186.0 + 94.0 * i.to_f32() + cdy
+        let row_in = snap(l, 460 + 60 * i, 820 + 60 * i)
+        let row_a = lin(l, 460 + 60 * i, 760 + 60 * i)
+        let t_act = 2000u64 + 500u64 * i
+        let p = snap(l, t_act, t_act + 320u64)
+        let rdy = (1.0 - row_in) * 6.0
+        if i > 0u64 {
+            rule(mut v, "s1_row_rule_${i}", 556.0, row_y, 320.0, c_line(), row_a * 0.95)
+        }
+        txt(mut v, mut stage, "s1_row_num_${i}", nums[i], 560.0, row_y + 15.0 + rdy, 10.5, F_MONO, mixc(c_muted(), c_red_ink(), p), row_a * 0.95)
+        txt(mut v, mut stage, "s1_row_lab_${i}", labels[i], 560.0, row_y + 34.0 + rdy, 22.0, F_MONOB, c_ink(), row_a * 0.98)
+        // Ink label stays; only a small red dot marks the active job.
+        let dot_d = 12.0
+        let dot_fill = mixc(c_white(), c_red(), p)
+        let dot_border = mixc(c_cardline(), c_red(), p)
+        framed(mut v, "s1_row_dot_${i}", 852.0, row_y + 42.0 + rdy, dot_d, dot_d, dot_d * 0.5,
+            wa(dot_fill, row_a), wa(dot_border, row_a), 1.0)
+    }
+
+    stage.layer_end(v)
+}
+
+// ── Chapter 2 — static analysis: command left, "Top findings" report right (6–10 s) ───────────
+
+priv fn draw_scene2(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, l: u64) {
+    let xf = scene_xform(l, 4000u64, true)
+    stage.layer_begin(v, xf)
+    chrome(mut v, mut stage, 2u64, l)
+    vrule(mut v, "s2_grid", 404.0, 84.0, 402.0, c_line(), lin(l, 100, 460) * 0.9)
+
+    // Left: headline + command card.
+    let uh = snap(l, 100, 620)
+    let ah = lin(l, 100, 460)
+    let hdy = (1.0 - uh) * 10.0
+    txt(mut v, mut stage, "s2_h1", "Find CI waste,", M, 132.0 + hdy, 34.0, F_JPB, c_ink(), ah)
+    txt(mut v, mut stage, "s2_h2", "statically.", M, 178.0 + hdy, 34.0, F_JPB, c_blue(), ah)
+
+    let ut = snap(l, 180, 700)
+    let at = lin(l, 180, 600)
+    let ty = (1.0 - ut) * 8.0
+    let card_x = M
+    let card_w = 326.0
+    framed(mut v, "s2_cmd_card", card_x, 242.0 + ty, card_w, 66.0, 0.0, wa(c_white(), at), wa(c_cardline(), at), 1.0)
+    panel(mut v, "s2_cmd_bar", card_x, 242.0 + ty, 4.0, 66.0, 0.0, wa(c_blue(), at))
+    let cx = card_x + 20.0
+    txt(mut v, mut stage, "s2_prompt", "$", cx, 258.0 + ty, 24.0, F_MONOB, c_blue(), at)
+    let n_f = lin(l, 380, 1400) * CMD_LEN.to_f32()
+    let n_ok: u64 = std.num.min<u64>(n_f.to_u64(), CMD_LEN)
+    let shown = if n_ok >= CMD_LEN { CMD_TYPED } else if n_ok == 0u64 { " " } else { CMD_TYPED[0..n_ok] }
+    let a_typed: f32 = if n_ok == 0u64 { at * 0.4 } else { at * 0.98 }
+    txt(mut v, mut stage, "s2_typed", shown, cx + W_PROMPT24, 258.0 + ty, 24.0, F_MONOB, c_ink(), a_typed)
+    let cw = snap(l, 260, 620) * at
+    let blink: f32 = if (l / 400u64) % 2u64 == 0u64 { 0.85 } else { 0.20 }
+    panel(mut v, "s2_cursor", cx + W_PROMPT24 + 3.0 + n_f * CMD_ADV24, 261.0 + ty, 3.0, 27.0, 0.0, wa(c_blue(), cw * blink))
+
+    let un = snap(l, 520, 980)
+    let an = lin(l, 520, 900)
+    let note = "Scan workflows and repositories."
+    txt(mut v, mut stage, "s2_note", note, M, 334.0 + (1.0 - un) * 6.0, 15.0, F_JPR, c_muted(), an * 0.98)
+
+    // Right: site-style "Top findings" report card (illustrative).
+    let ur = snap(l, 180, 500)
+    let ar = ur
+    let rtxt = lin(l, 500, 760)
+    let rdy = (1.0 - ur) * 10.0
+    let rx = 420.0
+    let rw = 476.0
+    framed(mut v, "s2_report", rx, 84.0 + rdy, rw, 360.0, 0.0, wa(c_white(), ar), wa(c_cardline(), ar), 1.0)
+    panel(mut v, "s2_rep_top", rx, 84.0 + rdy, rw, 2.0, 0.0, wa(c_blue(), ar))
+    txt(mut v, mut stage, "s2_rep_title", "Top findings", rx + 24.0, 104.0 + rdy, 24.0, F_JPB, c_ink(), rtxt)
+    dot(mut v, "s2_rep_circle", rx + rw - 24.0 - 26.0, 105.0 + rdy, 26.0, c_yellow(), ar)
+    panel(mut v, "s2_rep_caption", rx, 158.0 + rdy, rw, 28.0, 0.0, wa(c_wash(), ar))
+    let repcap = "Example only. Not a live scan."
+    txt(mut v, mut stage, "s2_rep_captxt", repcap, rx + 24.0, 166.0 + rdy, 9.5, F_JPR, c_muted(), ar * 0.98)
+
+    // Three findings: small red indices, ink titles, muted locations with workflow/repository.
+    let idx: [str; 3] = ["01", "02", "03"]
+    let titles: [str; 3] = ["Duplicate lint", "Copy order", "SVG conversion"]
+    let locs: [str; 3] = ["Workflow / .github/workflows/ci.yml", "Repository / Dockerfile", "Repository / src/App.tsx"]
+    for i in 0..3u64 {
+        let t0 = 1060u64 + 180u64 * i
+        let u = snap(l, t0, t0 + 380u64)
+        let a = lin(l, t0, t0 + 320u64)
+        let row_y = 186.0 + 86.0 * i.to_f32() + rdy
+        let sdy = (1.0 - u) * 6.0
+        rule(mut v, "s2_find_rule_${i}", rx + 24.0, row_y, rw - 48.0, c_line(), a * 0.95)
+        txt(mut v, mut stage, "s2_find_idx_${i}", idx[i], rx + 24.0, row_y + 16.0 + sdy, 12.0, F_MONOB, c_red_ink(), a * 0.98)
+        txt(mut v, mut stage, "s2_find_title_${i}", titles[i], rx + 62.0, row_y + 13.0 + sdy, 18.0, F_JPB, c_ink(), a * 0.98)
+        txt(mut v, mut stage, "s2_find_loc_${i}", locs[i], rx + 62.0, row_y + 43.0 + sdy, 10.5,
+            F_MONO, c_muted(), a * 0.98)
+    }
+
+    stage.layer_end(v)
+}
+
+// ── Chapter 3 — Dockerfile layer order: npm ci on every code change? (10–18 s) ────────────────
+
+priv fn draw_scene3(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, l: u64) {
+    let xf = scene_xform(l, 8000u64, true)
+    stage.layer_begin(v, xf)
+    chrome(mut v, mut stage, 3u64, l)
+    vrule(mut v, "s3_grid", 480.0, 158.0, 328.0, c_line(), lin(l, 100, 460) * 0.9)
+
+    // Context tag + black/blue headline.
+    let ut = snap(l, 80, 460)
+    let at = lin(l, 80, 420)
+    let tag = "Repository check / Dockerfile"
+    txt(mut v, mut stage, "s3_tag", tag, M, 78.0 + (1.0 - ut) * 5.0, 18.0, F_JPM, c_muted(), at * 0.98)
+
+    let uh = snap(l, 140, 680)
+    let ah = lin(l, 140, 520)
+    let hdy = (1.0 - uh) * 10.0
+    txt(mut v, mut stage, "s3_h1", "npm ci", M, 102.0 + hdy, 36.0, F_JPB, c_blue(), ah)
+    txt(mut v, mut stage, "s3_h2", " on every code change?", M + W_H3A, 102.0 + hdy, 36.0, F_JPB, c_ink(), ah)
+
+    // Column headers.
+    let ul = snap(l, 360, 740)
+    let al = lin(l, 360, 700)
+    dot(mut v, "s3_l_dot", M, 170.0, 8.0, c_red(), al)
+    txt(mut v, mut stage, "s3_l_head", "Before", M + 16.0, 162.0, 20.0, F_JPB, c_ink(), al * 0.98)
+
+    let ur = snap(l, 2000, 2360)
+    let ar = lin(l, 2000, 2280)
+    // Blue as a thin line + key text (no filled block).
+    panel(mut v, "s3_r_line", 500.0, 161.0, 3.0, 22.0, 0.0, wa(c_blue(), ar * 0.9))
+    let right_s = "Copy dependency files first"
+    txt(mut v, mut stage, "s3_r_head", right_s, 514.0, 162.0, 20.0, F_JPB, c_blue(), ar * 0.98)
+
+    // Both stacks read top-to-bottom in Dockerfile order; rows 1 and 2 align across columns.
+    let slab_w: f32 = 300.0
+    let slab_th: f32 = 40.0
+    let slab_dx: f32 = 24.0
+    let slab_dy: f32 = 12.0
+    let lx = 100.0
+    let rx = 536.0
+    let row1_y: f32 = 212.0
+    let row2_y: f32 = 280.0
+    let row3_y: f32 = 348.0
+
+    // Left stack: COPY . . → RUN npm ci. White plates, thin edges; rerun is signalled by small red numbers + ink caption.
+    let s_lc = 500u64
+    let u_lc = snap(l, s_lc, s_lc + 380u64)
+    slab(mut v, mut stage, "s3_l_copy", lx, row1_y + (1.0 - u_lc) * 10.0, slab_w, slab_th, slab_dx, slab_dy,
+        "COPY . .", W_SLAB_A, c_white(), c_neutral_top(), c_neutral_side(), c_cardline(), u_lc,
+        snap(l, s_lc + 430u64, s_lc + 700u64) * 0.98)
+    txt(mut v, mut stage, "s3_l_num1", "1", 79.0, row1_y + 11.0, 14.0, F_MONOB, c_red_ink(), lin(l, s_lc + 260u64, s_lc + 520u64) * 0.95)
+    let s_lr = 780u64
+    let u_lr = snap(l, s_lr, s_lr + 380u64)
+    slab(mut v, mut stage, "s3_l_run", lx, row2_y + (1.0 - u_lr) * 10.0, slab_w, slab_th, slab_dx, slab_dy,
+        "RUN npm ci", W_SLAB_B, c_white(), c_neutral_top(), c_neutral_side(), c_cardline(), u_lr,
+        snap(l, s_lr + 430u64, s_lr + 700u64) * 0.98)
+    txt(mut v, mut stage, "s3_l_num2", "2", 79.0, row2_y + 11.0, 14.0, F_MONOB, c_red_ink(), lin(l, s_lr + 260u64, s_lr + 520u64) * 0.95)
+
+    // Left caption lands on the 12.0 s bar head.
+    let uc1 = snap(l, 2000, 2360)
+    let ac1 = lin(l, 2000, 2280)
+    let cl1 = "Source edits ripple"
+    let cl2 = "into reinstall"
+    txt(mut v, mut stage, "s3_cap_l1", cl1, M, 408.0, 20.0, F_JPM, c_ink(), ac1 * 0.98)
+    let uc2 = snap(l, 2080, 2440)
+    let ac2 = lin(l, 2080, 2340)
+    txt(mut v, mut stage, "s3_cap_l2", cl2, M, 436.0, 20.0, F_JPM, c_ink(), ac2 * 0.98)
+
+    // Right stack: reuse layers are pale blue-gray #f4f5fa with a thin blue edge; COPY . . stays white.
+    let s_rd = 2120u64
+    let u_rd = snap(l, s_rd, s_rd + 380u64)
+    slab(mut v, mut stage, "s3_r_deps", rx, row1_y + (1.0 - u_rd) * 10.0, slab_w, slab_th, slab_dx, slab_dy,
+        "COPY package*.json ./", W_SLAB_C, c_wash(), c_reuse_top(), c_reuse_side(), c_reuse_edge(), u_rd,
+        snap(l, s_rd + 430u64, s_rd + 700u64) * 0.98)
+    txt(mut v, mut stage, "s3_r_num1", "1", 870.0, row1_y + 11.0, 14.0, F_MONOB, c_red_ink(), lin(l, s_rd + 260u64, s_rd + 520u64) * 0.95)
+    let s_rm = 2380u64
+    let u_rm = snap(l, s_rm, s_rm + 380u64)
+    slab(mut v, mut stage, "s3_r_run", rx, row2_y + (1.0 - u_rm) * 10.0, slab_w, slab_th, slab_dx, slab_dy,
+        "RUN npm ci", W_SLAB_B, c_wash(), c_reuse_top(), c_reuse_side(), c_reuse_edge(), u_rm,
+        snap(l, s_rm + 430u64, s_rm + 700u64) * 0.98)
+    txt(mut v, mut stage, "s3_r_num2", "2", 870.0, row2_y + 11.0, 14.0, F_MONOB, c_red_ink(), lin(l, s_rm + 260u64, s_rm + 520u64) * 0.95)
+    let s_rc = 2640u64
+    let u_rc = snap(l, s_rc, s_rc + 380u64)
+    slab(mut v, mut stage, "s3_r_copy", rx, row3_y + (1.0 - u_rc) * 10.0, slab_w, slab_th, slab_dx, slab_dy,
+        "COPY . .", W_SLAB_A, c_white(), c_neutral_top(), c_neutral_side(), c_cardline(), u_rc,
+        snap(l, s_rc + 430u64, s_rc + 700u64) * 0.98)
+    txt(mut v, mut stage, "s3_r_num3", "3", 870.0, row3_y + 11.0, 14.0, F_MONOB, c_red_ink(), lin(l, s_rc + 260u64, s_rc + 520u64) * 0.95)
+
+    // Right caption lands on the 14.0 s bar head and then holds (possibility wording).
+    let ur1 = snap(l, 4000, 4360)
+    let ar1 = lin(l, 4000, 4280)
+    let cr1 = "Unchanged dependencies"
+    let cr2 = "can use the cache"
+    txt(mut v, mut stage, "s3_cap_r1", cr1, 500.0, 408.0, 20.0, F_JPM, c_blue(), ar1 * 0.98)
+    let ur2 = snap(l, 4080, 4440)
+    let ar2 = lin(l, 4080, 4340)
+    txt(mut v, mut stage, "s3_cap_r2", cr2, 500.0, 436.0, 20.0, F_JPM, c_blue(), ar2 * 0.98)
+
+    stage.layer_end(v)
+}
+
+// ── Chapter 4 — src/App.tsx: display-only SVG via URL (18–24 s) ────────────────────────────────
+
+priv fn draw_scene4(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, l: u64) {
+    let xf = scene_xform(l, 6000u64, true)
+    stage.layer_begin(v, xf)
+    chrome(mut v, mut stage, 4u64, l)
+    vrule(mut v, "s4_grid", 404.0, 96.0, 320.0, c_line(), lin(l, 100, 460) * 0.9)
+
+    // Left: context tag + black/blue headline.
+    let ut = snap(l, 80, 460)
+    let at = lin(l, 80, 420)
+    let tag = "Repository check / src/App.tsx"
+    txt(mut v, mut stage, "s4_tag", tag, M, 126.0 + (1.0 - ut) * 5.0, 18.0, F_JPM, c_muted(), at * 0.98)
+
+    let uh = snap(l, 140, 680)
+    let ah = lin(l, 140, 520)
+    let hdy = (1.0 - uh) * 10.0
+    txt(mut v, mut stage, "s4_h1", "Display-only SVG?", M, 164.0 + hdy, 38.0, F_JPB, c_ink(), ah)
+    txt(mut v, mut stage, "s4_h2", "Use a URL", M, 220.0 + hdy, 38.0, F_JPB, c_blue(), ah)
+
+    // Right: white code card with a blue top rule, red/blue before/after labels, hairline divider.
+    let ucard = snap(l, 220, 700)
+    let acard = lin(l, 220, 640)
+    let dy = (1.0 - ucard) * 10.0
+    let cx = 420.0
+    let cw = 476.0
+    let top_y = 108.0
+    framed(mut v, "s4_card", cx, top_y + dy, cw, 244.0, 0.0, wa(c_white(), acard), wa(c_cardline(), acard), 1.0)
+    panel(mut v, "s4_card_top", cx, top_y + dy, cw, 2.0, 0.0, wa(c_blue(), acard))
+
+    // Before block.
+    let ub = snap(l, 460, 840)
+    let ab = lin(l, 460, 760)
+    let bdy = (1.0 - ub) * 6.0 + dy
+    dot(mut v, "s4_before_dot", cx + 24.0, 137.0 + bdy, 6.0, c_red(), ab)
+    txt(mut v, mut stage, "s4_before_lab", "Before", cx + 40.0, 130.0 + bdy, 16.0, F_JPB, c_red_ink(), ab * 0.98)
+    txt(mut v, mut stage, "s4_before_c1", "import Logo from \"./logo.svg?react\"", cx + 24.0, 158.0 + bdy, 19.0, F_MONO, c_ink(), ab * 0.98)
+    txt(mut v, mut stage, "s4_before_c2", "<Logo />", cx + 24.0, 186.0 + bdy, 19.0, F_MONO, c_ink(), ab * 0.98)
+
+    rule(mut v, "s4_div", cx + 24.0, 224.0 + dy, cw - 48.0, c_line(), acard * 0.95)
+
+    // After block reveals on the 20.0 s bar head and holds.
+    let ua = snap(l, 2000, 2360)
+    let aa = lin(l, 2000, 2320)
+    let ady = (1.0 - ua) * 6.0 + dy
+    // Blue as a thin line + key text (no blue fill or dot).
+    panel(mut v, "s4_after_line", cx + 24.0, 248.0 + ady, 2.0, 18.0, 0.0, wa(c_blue(), aa * 0.9))
+    txt(mut v, mut stage, "s4_after_lab", "After", cx + 34.0, 245.0 + ady, 16.0, F_JPB, c_blue(), aa * 0.98)
+    txt(mut v, mut stage, "s4_after_c1", "import logoUrl from \"./logo.svg?url\"", cx + 24.0, 272.0 + ady, 19.0, F_MONO, c_ink(), aa * 0.98)
+    txt(mut v, mut stage, "s4_after_c2", "<img src={logoUrl} alt=\"Logo\" />", cx + 24.0, 300.0 + ady, 19.0, F_MONO, c_ink(), aa * 0.98)
+
+    stage.layer_end(v)
+}
+
+// ── Chapter 5 — end card, static after the logo shapes converge (24–30 s) ─────────────────────
+
+priv fn draw_scene5(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, l: u64) {
+    let xf = scene_xform(l, 6000u64, false)
+    stage.layer_begin(v, xf)
+    chrome(mut v, mut stage, 5u64, l)
+    vrule(mut v, "s5_grid", 600.0, 96.0, 398.0, c_line(), lin(l, 100, 460) * 0.9)
+
+    // Left: site copy in black + blue.
+    let u = snap(l, 80, 480)
+    let a = lin(l, 80, 420)
+    let hdy = (1.0 - u) * 10.0
+    txt(mut v, mut stage, "s5_h1", "Find CI waste.", M, 112.0 + hdy, 40.0, F_JPB, c_ink(), a)
+    txt(mut v, mut stage, "s5_h2", "Know what to fix first.", M, 166.0 + hdy, 40.0, F_JPB, c_blue(), a)
+
+    // Command card + URL + platforms.
+    let u2 = snap(l, 240, 760)
+    let a2 = lin(l, 240, 680)
+    let cdy = (1.0 - u2) * 8.0
+    framed(mut v, "s5_cmd_card", M, 240.0 + cdy, 426.0, 60.0, 0.0, wa(c_white(), a2), wa(c_cardline(), a2), 1.0)
+    panel(mut v, "s5_cmd_bar", M, 240.0 + cdy, 3.0, 60.0, 0.0, wa(c_blue(), a2))
+    txt(mut v, mut stage, "s5_prompt", "$", M + 20.0, 254.0 + cdy, 26.0, F_MONOB, c_blue(), a2)
+    txt(mut v, mut stage, "s5_cmd", "bunx ci-perf-lint", M + 20.0 + W_PROMPT26, 254.0 + cdy, 26.0, F_MONOB, c_ink(), a2 * 0.98)
+
+    let u3 = snap(l, 440, 900)
+    let a3 = lin(l, 440, 820)
+    let udy = (1.0 - u3) * 6.0
+    txt(mut v, mut stage, "s5_url", "ci-perf-lint.veritycost.com", M, 324.0 + udy, 21.0, F_MONO, c_blue(), a3 * 0.98)
+
+    let u4 = snap(l, 620, 1080)
+    let a4 = lin(l, 620, 1000)
+    rule(mut v, "s5_plat_rule", M, 370.0, 344.0, c_line(), a4 * 0.95)
+    txt(mut v, mut stage, "s5_plat", "GitHub Actions · Buildkite · CircleCI · GitLab CI", M, 386.0, 16.0, F_JPM, c_ink(), a4 * 0.98)
+
+    // Right: smaller logo mark. Circle and square start separate and converge into overlap by 0.62 s.
+    // Mark box 96 is centred at (748, 270): x 700..796, y 222..318; shapes 62.88.
+    let conv = snap(l, 20, 620)
+    let a_shape = lin(l, 20, 220)
+    let d_final: f32 = 62.88
+    let cd = 118.0 + (d_final - 118.0) * conv
+    let ccx = 696.0 + (731.44 - 696.0) * conv
+    let ccy = 298.0 + (286.56 - 298.0) * conv
+    dot(mut v, "s5_big_circle", ccx - cd * 0.5, ccy - cd * 0.5, cd, c_red(), a_shape)
+    let ss = 118.0 + (d_final - 118.0) * conv
+    let scx = 822.0 + (764.56 - 822.0) * conv
+    let scy = 242.0 + (253.44 - 242.0) * conv
+    panel(mut v, "s5_big_square", scx - ss * 0.5, scy - ss * 0.5, ss, ss, 0.0, wa(c_blue(), a_shape))
+
+    stage.layer_end(v)
+}
+
+// ── Painter and scene ──────────────────────────────────────────────────────────────────────────
+
+impl bloodshot.Painter for FilmRig {
+    fn draw(_r: FilmRig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let root_st = v.style(ui.Style { bg: .Some(c_paper()) })
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            if t < T_S2 {
+                draw_scene1(mut v, mut stage, t)
+            } else if t < T_S3 {
+                draw_scene2(mut v, mut stage, t - T_S2)
+            } else if t < T_S4 {
+                draw_scene3(mut v, mut stage, t - T_S3)
+            } else if t < T_S5 {
+                draw_scene4(mut v, mut stage, t - T_S4)
+            } else {
+                draw_scene5(mut v, mut stage, t - T_S5)
+            }
+        }
+    }
+}
+
+priv fn film() -> bloodshot.Scene<FilmRig> fails { bloodshot.Error } {
+    bloodshot.Scene<FilmRig> {
+        title: "CI Perf Lint"
+        duration_ns: T_END
+        tl: bloodshot.CompiledTimeline.empty(T_END)
+        spec: bloodshot.CanvasSpec {
+            fps: bloodshot.Fps(30u32)
+            shutter_samples: bloodshot.SubSamples(1u8)
+            shutter_deg: bloodshot.ShutterDeg(0u16)
+            ..bloodshot.CanvasSpec.hd1080p60()
+        }
+        rig: FilmRig { unit: 0u8 }
+        cuts: [T_S2, T_S3, T_S4, T_S5]
+        fonts: [
+            bloodshot.FontSpec { slot: F_JPR, spec: "assets/fonts/ci-perf-lint/ZenKakuGothicNew-Regular.ttf" },
+            bloodshot.FontSpec { slot: F_JPM, spec: "assets/fonts/ci-perf-lint/ZenKakuGothicNew-Medium.ttf" },
+            bloodshot.FontSpec { slot: F_JPB, spec: "assets/fonts/ci-perf-lint/ZenKakuGothicNew-Bold.ttf" },
+            bloodshot.FontSpec { slot: F_MONO, spec: "assets/fonts/ci-perf-lint/IBMPlexMono-Medium.ttf" },
+            bloodshot.FontSpec { slot: F_MONOB, spec: "assets/fonts/ci-perf-lint/IBMPlexMono-SemiBold.ttf" },
+        ]
+        audio: [bloodshot.AudioClip.single("video/audio/ci-perf-lint-beat.wav")]
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        match params.finish()? {
+            .Some(opts) => bloodshot.run_scene_cli(film()?, opts)
+            .None => 0u8
+        }
+    } catch {
+        e => { std.sys.Stdio.eprintln("CI Perf Lint: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}
