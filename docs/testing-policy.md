@@ -362,7 +362,7 @@ limit**: short spikes between samples can exceed the threshold. Sampling failure
 fails closed. Exit 137 means the memory guard fired, 124 means deadline, and 125
 means guard/setup failure; none is a passing test or proof of a killed mutant.
 The runner currently requires POSIX `ps`/process groups and Bun's `--no-orphans`
-support (verified with Bun 1.4.4). This affects development test commands, not the
+support (verified with Bun 1.5). This affects development test commands, not the
 published Node CLI. `boundary-bounded-runner.test.ts` verifies limits and cleanup
 using allocation fixtures capped at 128 MiB, not unrestricted OOM experiments.
 
