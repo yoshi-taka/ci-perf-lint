@@ -1,0 +1,45 @@
+namespace actions_performance_lint
+
+test "shell invocations keep command position words" {
+    let inv = shell_invocations("npm ci && npm test", true)
+    assert inv.len() == 2
+    assert inv[0] == ["npm", "ci"]
+    assert inv[1] == ["npm", "test"]
+
+    let env = shell_invocations("FOO=1 BAR=2 npm test", true)
+    assert env.len() == 1
+    assert env[0] == ["npm", "test"]
+
+    let sudo = shell_invocations("sudo -n apt-get update", true)
+    assert sudo.len() == 1
+    assert sudo[0] == ["apt-get", "update"]
+}
+
+test "tool wrappers are unwrapped only when asked" {
+    let raw = shell_invocations("npx --yes eslint .", false)
+    assert raw.len() == 1
+    assert raw[0] == ["npx", "--yes", "eslint", "."]
+
+    let unwrapped = shell_invocations("npx --yes eslint .", true)
+    assert unwrapped.len() == 1
+    assert unwrapped[0] == ["eslint", "."]
+
+    let pnpm = shell_invocations("pnpm dlx prettier --check .", true)
+    assert pnpm.len() == 1
+    assert pnpm[0] == ["prettier", "--check", "."]
+
+    let py = shell_invocations("python3 -m pytest -q", true)
+    assert py.len() == 1
+    assert py[0] == ["pytest", "-q"]
+}
+
+test "display commands are filtered" {
+    let inv = shell_non_display_invocations("echo hi && npm test", false)
+    assert inv.len() == 1
+    assert inv[0] == ["npm", "test"]
+}
+
+test "input documents yield no invocations" {
+    let inv = shell_invocations("cat <<EOF\nnpm test\nEOF", true)
+    assert inv.len() == 0
+}

@@ -1,0 +1,56 @@
+namespace actions_performance_lint
+
+fn uhj_ctx() -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.repository.looks_large_or_complex = true
+    ctx
+}
+
+test "ungated heavy job flags unfiltered heavy job in large repo" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    let findings = check_ungated_heavy_job(w, uhj_ctx())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "ungated-heavy-job"
+    assert findings[0].confidence == .High
+    assert findings[0].score == 78
+    assert findings[0].message.contains("Job \"test\" looks heavy")
+    assert check_ungated_heavy_job(w, RuleContext.new()).len() == 0
+}
+
+test "ungated heavy job respects trigger filters, job filters and concurrency score" {
+    let paths = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non:\n  push:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_ungated_heavy_job(paths, uhj_ctx()).len() == 0
+
+    let job_filter = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    if: github.ref == refs/heads/main\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_ungated_heavy_job(job_filter, uhj_ctx()).len() == 0
+
+    let concurrency = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\nconcurrency:\n  group: ci\n  cancel-in-progress: true\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    let f = check_ungated_heavy_job(concurrency, uhj_ctx())
+    assert f.len() == 1
+    assert f[0].score == 70
+
+    let aggregator = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\njobs:\n  setup:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n  test:\n    needs: setup\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - if: needs.setup.outputs.ready\n        run: npm test\n",
+    )?
+    let agg = check_ungated_heavy_job(aggregator, uhj_ctx())
+    assert agg.len() == 1
+    assert agg[0].message.contains("Job \"setup\" looks heavy")
+}

@@ -1,0 +1,28 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/service-sleep-decision.ts.
+
+@derive(Copy, Eq, Show)
+pub enum ServiceSleepSeverity {
+    Warning
+    Suggestion
+    None
+}
+
+pub struct ServiceSleepDecisionInput {
+    pub has_services: bool
+    pub has_fixed_sleep: bool
+    pub long_sleep: bool
+}
+
+/// Long fixed sleeps are warnings; short ones are exploratory suggestions.
+pub fn service_sleep_severity(input: ServiceSleepDecisionInput) -> ServiceSleepSeverity {
+    if !input.has_services || !input.has_fixed_sleep {
+        return .None
+    }
+    if input.long_sleep {
+        .Warning
+    } else {
+        .Suggestion
+    }
+}

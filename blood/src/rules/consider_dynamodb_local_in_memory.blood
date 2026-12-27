@@ -1,0 +1,57 @@
+namespace actions_performance_lint
+
+// Port of src/rules/consider-dynamodb-local-in-memory.ts (GitHub Actions
+// workflow path; non-GitHub CIDocument entries stay deferred).
+
+pub fn consider_dynamodb_local_in_memory_meta() -> RuleMeta {
+    RuleMeta.new(
+        "consider-dynamodb-local-in-memory",
+        .Suggestion,
+        .Medium,
+        "docs/rules/consider-dynamodb-local-in-memory.md",
+    )
+}
+
+pub fn check_consider_dynamodb_local_in_memory(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        for step in job.steps {
+            if step_is_statically_disabled(workflow.doc, step) {
+                continue
+            }
+            let .Some(text) = step.run else { continue }
+            let runs = dynamodb_local_runs(text)
+            let run_image: Option<str> = .None
+            for run in runs {
+                if is_disposable_disk_backed_shared_run(run) {
+                    run_image = .Some(run.image.clone())
+                    break
+                }
+            }
+            let image = match run_image {
+                .Some(value) => value,
+                .None => continue
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" starts disposable $image with -sharedDb and disk-backed storage.",
+                "DynamoDB Local writes database files by default. Its -inMemory option avoids those files and discards data when the process stops, which can reduce disk I/O for disposable test data. --rm and absent mounts do not prove that restart persistence is unused or that the runner has enough RAM; there is no guaranteed speedup.",
+                "If tests do not need restart recovery or durable files and have sufficient memory, benchmark adding -inMemory while retaining -sharedDb. Keep disk-backed mode for persistence/restart tests or large datasets. Do not combine -inMemory with -dbPath, remove parity flags, or disable cleanup to gain reuse.",
+                "Compare fixture creation, disk I/O, peak memory including JVM overhead, and total test duration on equivalent runners. Check restart expectations and test isolation before changing modes; keep the change only if behavior remains correct and costs improve.",
+                "Review ${workflow.relative_path} job \"${job.id}\" and disposable DynamoDB Local command using $image. Check persistence/restart assertions and memory headroom first. If appropriate, compare -inMemory with the current disk-backed mode while preserving -sharedDb, cleanup, endpoints, and assertions. Do not blindly switch storage mode.",
+                35,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                consider_dynamodb_local_in_memory_meta(),
+                .Some(step.run_node ?? step.node),
+                .Legacy(details),
+            ))
+        }
+    }
+
+    findings
+}

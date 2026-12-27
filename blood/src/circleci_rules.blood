@@ -1,0 +1,796 @@
+namespace actions_performance_lint
+
+// Additional CircleCI rules: node_modules cache with npm ci and parallelism
+// without test splitting.
+
+fn cr_find_job(doc: CircleCiDocument, name: str) -> Option<CircleCiJob> {
+    for job in doc.jobs.clone() {
+        if job.name == name {
+            return .Some(job.clone())
+        }
+    }
+    .None
+}
+
+fn cr_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn cr_contains_word_lower(lower: str, word: str) -> bool {
+    let wlen = word.len()
+    let n = lower.len()
+    let pos: u64 = 0
+    while pos < n {
+        let rel = lower[pos..].find(word.clone()) ?? n
+        if rel >= n { return false }
+        let idx = pos + rel
+        let before_ok = idx == 0 || !cr_is_word_byte(lower.byte(idx - 1))
+        let after = idx + wlen
+        let after_ok = after >= n || !cr_is_word_byte(lower.byte(after))
+        if before_ok && after_ok { return true }
+        pos = idx + wlen
+    }
+    false
+}
+
+fn cr_has_npm_ci_command(text: str) -> bool {
+    let lower = ascii_lower(text.clone())
+    let n = lower.len()
+    let pos: u64 = 0
+    while pos < n {
+        let rel = lower[pos..].find("npm") ?? n
+        if rel >= n { return false }
+        let idx = pos + rel
+        let before_ok = idx == 0 || !cr_is_word_byte(lower.byte(idx - 1))
+        if before_ok {
+            let mut_i = idx + 3
+            while mut_i < n && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
+                mut_i += 1
+            }
+            if mut_i + 2 <= n && lower[mut_i..mut_i + 2] == "ci" {
+                let after = mut_i + 2
+                if after >= n || !cr_is_word_byte(lower.byte(after)) {
+                    return true
+                }
+            }
+            if mut_i + 13 <= n && lower[mut_i..mut_i + 13] == "clean-install" {
+                let after = mut_i + 13
+                if after >= n || !cr_is_word_byte(lower.byte(after)) {
+                    return true
+                }
+            }
+        }
+        pos = idx + 3
+    }
+    false
+}
+
+fn cr_normalize_slashes(text: str) -> str {
+    let out = "".clone()
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 92 {
+            out.push("/")
+        } else {
+            out.push(text[i..i + 1].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+fn cr_trim_trailing_slash(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == 47 {
+        end -= 1
+    }
+    text[..end].clone()
+}
+
+fn cr_path_is_node_modules(raw: str) -> bool {
+    let path = cr_trim_trailing_slash(cr_normalize_slashes(raw.trim().clone()))
+    if path == "node_modules" {
+        return true
+    }
+    path.ends_with("/node_modules")
+}
+
+fn cr_path_is_npm_cache(raw: str) -> bool {
+    let path = cr_trim_trailing_slash(cr_normalize_slashes(raw.trim().clone()))
+    if path == ".npm" || path == "~/.npm" || path == "/.npm" {
+        return true
+    }
+    if path.ends_with("/.npm") {
+        return true
+    }
+    if path.starts_with(".npm/") || path.contains("/.npm/") {
+        return true
+    }
+    false
+}
+
+fn cr_paths_match_node_modules(paths: Vec<str>) -> bool {
+    for p in paths {
+        if cr_path_is_node_modules(p.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn cr_paths_match_npm_cache(paths: Vec<str>) -> bool {
+    for p in paths {
+        if cr_path_is_npm_cache(p.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn cr_static_key_prefix(key: str) -> str {
+    let idx = key.find("{{") ?? key.len()
+    let head = key[..idx].clone()
+    let end = head.len()
+    while end > 0 {
+        let b = head.byte(end - 1)
+        if b == 45 || b == 95 {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    let trimmed = head[..end].trim().clone()
+    ascii_lower(trimmed)
+}
+
+struct CrWastedRestore {
+    restore: CircleCiStep
+    save: CircleCiStep
+}
+
+fn cr_find_wasted_restores(steps: Vec<CircleCiStep>, all_saves: Vec<CircleCiStep>) -> Vec<CrWastedRestore> {
+    let out: Vec<CrWastedRestore> = Vec.new()
+    let node_saves: Vec<CircleCiStep> = Vec.new()
+    for save in all_saves {
+        if save.step_type == "save_cache"
+            && cr_paths_match_node_modules(save.cache_paths.clone())
+        {
+            node_saves.push(save.clone())
+        }
+    }
+    for step in steps {
+        if step.step_type != "restore_cache" {
+            continue
+        }
+        let keys: Vec<str> = Vec.new()
+        for k in step.restore_keys.clone() {
+            keys.push(k.clone())
+        }
+        if step.cache_key.len() > 0 {
+            keys.push(step.cache_key.clone())
+        }
+        let matched: Option<CircleCiStep> = .None
+        for save in node_saves.clone() {
+            if matched.is_some() {
+                break
+            }
+            let save_prefix = cr_static_key_prefix(save.cache_key.clone())
+            for key in keys.clone() {
+                let restore_prefix = cr_static_key_prefix(key)
+                if restore_prefix.len() > 0 && save_prefix.starts_with(restore_prefix) {
+                    matched = .Some(save.clone())
+                    break
+                }
+            }
+        }
+        match matched {
+            .Some(save) => {
+                out.push(CrWastedRestore {
+                    restore: step.clone(),
+                    save,
+                })
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+struct CrCacheMatch {
+    location_key: str
+    line: u64
+    column: u64
+    job_names: Vec<str>
+    conditional: bool
+}
+
+pub fn collect_circleci_node_modules_cache_with_npm_ci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        let all_saves: Vec<CircleCiStep> = Vec.new()
+        for inv in doc.invocations.clone() {
+            for step in inv.effective_steps.clone() {
+                if step.step_type == "save_cache" {
+                    all_saves.push(step.clone())
+                }
+            }
+        }
+        let npm_cache_also_saved = {
+            let found = false
+            for save in all_saves.clone() {
+                if cr_paths_match_npm_cache(save.cache_paths.clone()) {
+                    found = true
+                    break
+                }
+            }
+            found
+        }
+        let matches: Vec<CrCacheMatch> = Vec.new()
+        for inv in doc.invocations.clone() {
+            if inv.override_with.len() > 0 {
+                continue
+            }
+            let steps = inv.effective_steps.clone()
+            let wasted = cr_find_wasted_restores(steps.clone(), all_saves.clone())
+            if wasted.len() == 0 {
+                continue
+            }
+            let mut_unguarded = false
+            let mut_unguarded_conditional = false
+            for step in steps.clone() {
+                if step.step_type == "run"
+                    && cr_has_npm_ci_command(step.command.clone())
+                    && !npm_ci_is_guarded(step.command.clone(), wasted[0].save.cache_paths.clone())
+                {
+                    mut_unguarded = true
+                    if step.conditional {
+                        mut_unguarded_conditional = true
+                    }
+                    break
+                }
+            }
+            if !mut_unguarded {
+                continue
+            }
+            for w in wasted {
+                let line = w.restore.restore_keys_line
+                let column = w.restore.restore_keys_column
+                let location_key = "${doc.relative_path}:${line}:${column}".clone()
+                let conditional = w.restore.conditional || mut_unguarded_conditional
+                let mut_found_idx: Option<u64> = .None
+                let mi: u64 = 0
+                while mi < matches.len() {
+                    if matches[mi].location_key == location_key {
+                        mut_found_idx = .Some(mi)
+                        break
+                    }
+                    mi += 1
+                }
+                match mut_found_idx {
+                    .Some(idx) => {
+                        if !matches[idx].job_names.contains(inv.alias.clone()) {
+                            matches[idx].job_names.push(inv.alias.clone())
+                        }
+                        if conditional {
+                            matches[idx].conditional = true
+                        }
+                    }
+                    .None => {
+                        let names: Vec<str> = Vec.new()
+                        names.push(inv.alias.clone())
+                        matches.push(CrCacheMatch {
+                            location_key,
+                            line,
+                            column,
+                            job_names: names,
+                            conditional,
+                        })
+                    }
+                }
+            }
+        }
+        for m in matches {
+            let quoted = "".clone()
+            let ji: u64 = 0
+            while ji < m.job_names.len() {
+                if ji > 0 { quoted.push(", ") }
+                quoted.push("\"${m.job_names[ji]}\"")
+                ji += 1
+            }
+            let why = if npm_cache_also_saved {
+                "The restored cache is wasted: npm ci removes node_modules first. CircleCI's dependency caching docs recommend caching ~/.npm instead. A ~/.npm cache is already present, so the node_modules entry in the cache is redundant.".clone()
+            } else {
+                "The restored cache is wasted: npm ci removes node_modules first. CircleCI's dependency caching docs recommend caching ~/.npm instead. ".clone()
+            }
+            let suggestion = if npm_cache_also_saved {
+                "Drop node_modules from the saved cache paths and keep the ~/.npm cache keyed on package-lock.json; npm ci then reuses downloaded packages.".clone()
+            } else {
+                "Cache ~/.npm keyed on package-lock.json and keep npm ci, or keep a node_modules cache only with a guarded install such as `[ ! -d node_modules ] && npm ci`.".clone()
+            }
+            let diagnostic = Diagnostic.new(
+                "circleci-node-modules-cache-with-npm-ci",
+                .Warning,
+                doc.relative_path.clone(),
+                SourceLocation.new(doc.relative_path.clone(), m.line, m.column),
+                "${quoted} restore a node_modules cache and then run npm ci, which deletes node_modules before installing.".clone(),
+            )
+            if npm_cache_also_saved {
+                diagnostic.severity = .Suggestion
+            }
+            diagnostic.confidence = if m.conditional { .Low } else { .Medium }
+            diagnostic.docs_path = "docs/rules/circleci-node-modules-cache-with-npm-ci.md".clone()
+            diagnostic.why = why
+            diagnostic.suggestion = suggestion
+            diagnostic.measurement_hint = "Compare restore time plus install time before and after the change, and confirm dependency resolution stays identical.".clone()
+            diagnostic.ai_handoff = "Review ${doc.relative_path} jobs ${quoted}. Match the restore_cache and save_cache key prefixes, then remove the wasted node_modules cache or guard the npm ci install. Verify the lockfile checksum key still invalidates correctly.".clone()
+            diagnostic.score = if npm_cache_also_saved { 42 } else { 58 }
+            findings.push(diagnostic)
+        }
+    }
+    findings
+}
+
+fn cr_collapse_spaces(text: str) -> str {
+    let lower = ascii_lower(text.clone())
+    let out = "".clone()
+    let i: u64 = 0
+    let mut_last_space = false
+    while i < lower.len() {
+        let b = lower.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            if !mut_last_space {
+                out.push(" ")
+                mut_last_space = true
+            }
+        } else {
+            out.push(lower[i..i + 1].clone())
+            mut_last_space = false
+        }
+        i += 1
+    }
+    out
+}
+
+fn cr_has_split_signal(text: str) -> bool {
+    let lower = cr_collapse_spaces(text)
+    if lower.contains("circle_node_index") || lower.contains("circle_node_total") {
+        return true
+    }
+    if lower.contains("circleci tests split")
+        || lower.contains("circleci tests run")
+        || lower.contains("circleci tests glob")
+        || lower.contains("circleci testsuite")
+    {
+        return true
+    }
+    false
+}
+
+fn cr_is_builtin_step(step_type: str) -> bool {
+    let builtins = "checkout|run|save_cache|restore_cache|setup_remote_docker|persist_to_workspace|attach_workspace|add_ssh_keys"
+        .split("|")
+    if builtins.contains(step_type.clone()) {
+        return true
+    }
+    step_type.starts_with("store_")
+}
+
+fn cr_repeated_work_detail(text: str) -> str {
+    let lower = ascii_lower(text.clone())
+    if lower.contains("docker build") || lower.contains("docker buildx build") || lower.contains("docker push")
+    {
+        return "Parallelism gives no benefit here: each node performs an identical build or push.".clone()
+    }
+    let linters = "isort|black|mypy|ruff|flake8|eslint|prettier|biome|oxlint".split("|")
+    for l in linters {
+        if cr_contains_word_lower(lower.clone(), l.clone()) {
+            return "Parallelism gives no benefit here: the same lint checks run on every node.".clone()
+        }
+    }
+    "Splitting requires a test splitter; without one every node repeats the full suite.".clone()
+}
+
+fn cr_job_is_fully_overridden(doc: CircleCiDocument, job_name: str) -> bool {
+    let total: u64 = 0
+    let overridden: u64 = 0
+    for inv in doc.invocations.clone() {
+        if inv.job_name == job_name {
+            total += 1
+            if inv.override_with.len() > 0 {
+                overridden += 1
+            }
+        }
+    }
+    total > 0 && overridden == total
+}
+
+pub fn collect_circleci_parallelism_without_test_splitting_with_scan(
+    docs: Vec<CircleCiDocument>,
+    scan_opt: Option<RepositoryScanContext>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        for inv in doc.invocations.clone() {
+            if inv.matrix || inv.override_with.len() > 0 {
+                continue
+            }
+            let job_opt = cr_find_job(doc.clone(), inv.job_name.clone())
+            let job = match job_opt {
+                .Some(j) => j,
+                .None => continue
+            }
+            if !job.has_parallelism || job.parallelism < 2 {
+                continue
+            }
+            if cr_job_is_fully_overridden(doc.clone(), job.name.clone()) {
+                continue
+            }
+            let steps = inv.effective_steps.clone()
+            let visible_text = "".clone()
+            let si: u64 = 0
+            while si < steps.len() {
+                if si > 0 {
+                    visible_text.push("\n")
+                }
+                visible_text.push(steps[si].step_type.clone())
+                visible_text.push(" ")
+                visible_text.push(steps[si].command.clone())
+                si += 1
+            }
+            if cr_has_split_signal(visible_text.clone()) {
+                continue
+            }
+            let low_confidence = false
+            let mut_traced_text = visible_text.clone()
+            for step in steps.clone() {
+                if step.step_type.contains("/") && !cr_is_builtin_step(step.step_type.clone()) {
+                    low_confidence = true
+                }
+                if step.step_type != "run" {
+                    continue
+                }
+                let trace = trace_command_references(step.command.clone(), scan_opt.clone())
+                mut_traced_text.push("\n")
+                mut_traced_text.push(trace.text.clone())
+                if trace.delegates || trace.unresolved {
+                    low_confidence = true
+                }
+            }
+            if cr_has_split_signal(mut_traced_text.clone()) {
+                continue
+            }
+            if !low_confidence {
+                for step in steps.clone() {
+                    if !cr_is_builtin_step(step.step_type.clone()) {
+                        low_confidence = true
+                    }
+                }
+            }
+            let nodes = job.parallelism
+            let resource = if job.resource_class.len() > 0 {
+                " on ${job.resource_class}".clone()
+            } else {
+                "".clone()
+            }
+            let detail = cr_repeated_work_detail(mut_traced_text)
+            let diagnostic = Diagnostic.new(
+                "circleci-parallelism-without-test-splitting",
+                .Warning,
+                doc.relative_path.clone(),
+                SourceLocation.new(doc.relative_path.clone(), job.parallelism_line, job.parallelism_column),
+                "Job \"${inv.alias}\" uses parallelism: ${nodes}${resource}. Each of the ${nodes} nodes repeats the same work.".clone(),
+            )
+            if low_confidence {
+                diagnostic.severity = .Suggestion
+                diagnostic.confidence = .Low
+            } else {
+                diagnostic.confidence = .High
+            }
+            diagnostic.docs_path = "docs/rules/circleci-parallelism-without-test-splitting.md".clone()
+            diagnostic.why = "CircleCI starts ${nodes} identical nodes for this job. ${detail} Without a split signal in the step text, the nodes cannot divide the work and the runner cost multiplies by ${nodes}.".clone()
+            diagnostic.suggestion = "Remove parallelism for this job, or split the work with `circleci tests run` / `circleci testsuite` so each node handles a distinct shard.".clone()
+            diagnostic.measurement_hint = "Compare total runner minutes and wall-clock time before and after removing or sharding parallelism.".clone()
+            diagnostic.ai_handoff = "Review job \"${job.name}\" in ${doc.relative_path}. If the steps do not already divide work with a CircleCI test splitter, remove parallelism or add sharding; verify the checks still cover the same files.".clone()
+            diagnostic.score = if low_confidence { 50 } else { 64 }
+            findings.push(diagnostic)
+        }
+    }
+    findings
+}
+
+pub fn collect_circleci_parallelism_without_test_splitting(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    collect_circleci_parallelism_without_test_splitting_with_scan(docs, .None)
+}
+
+pub fn collect_circleci_consider_faster_ci_provider(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        for job in doc.jobs.clone() {
+            let detail = if job.resource_class.len() > 0 {
+                "resource class \"${job.resource_class}\"".clone()
+            } else if job.executor_name.len() > 0 {
+                "executor \"${job.executor_name}\"".clone()
+            } else {
+                "the configured executor".clone()
+            }
+            let recommendation = "Consider alternative CI providers for better performance and cost efficiency. Compare runner performance and pricing at https://runnersbench.com/."
+            let diagnostic = Diagnostic.new(
+                "consider-faster-ci-provider",
+                .Warning,
+                doc.relative_path.clone(),
+                SourceLocation.new(doc.relative_path.clone(), job.line, job.column),
+                "CircleCI job \"${job.name}\" uses ${detail}. ${recommendation}".clone(),
+            )
+            diagnostic.confidence = .Medium
+            diagnostic.docs_path = "docs/rules/consider-faster-ci-provider.md".clone()
+            diagnostic.why = "CircleCI is a general-purpose CI provider. Its queueing and resource classes can be compared with faster or cheaper providers.".clone()
+            diagnostic.suggestion = "Compare queue time, wall-clock time, and cost for the same job on another CI provider before migrating. Preserve orbs, caching, artifacts, contexts, and approval steps.".clone()
+            diagnostic.measurement_hint = "Compare median queue time, job wall-clock time, and cost per run for the same workload on both providers. Verify cache, artifact, secret, and networking behavior.".clone()
+            diagnostic.ai_handoff = "Review ${doc.relative_path} job \"${job.name}\". Compare queue time, wall-clock time, and cost with another provider before migrating. Preserve workflows, orbs, caching, artifacts, contexts, and approval steps.".clone()
+            diagnostic.score = 30
+            findings.push(diagnostic)
+        }
+    }
+    findings
+}
+
+fn cr_strip_matching_quotes(text: str) -> str {
+    if text.len() >= 2 {
+        let first = text.byte(0)
+        let last = text.byte(text.len() - 1)
+        if (first == 34 && last == 34) || (first == 39 && last == 39) {
+            return text[1..text.len() - 1].clone()
+        }
+    }
+    text.clone()
+}
+
+fn cr_normalize_posix_path(value: str, base: str) -> str {
+    let text = cr_strip_matching_quotes(value.trim().clone())
+    if text.len() == 0 {
+        return "".clone()
+    }
+    if text == "~" {
+        text = "/home/circleci".clone()
+    } else if text.starts_with("~/") {
+        text = "/home/circleci/${text[2..]}".clone()
+    } else if !text.starts_with("/") {
+        if base == "/" {
+            text = "/${text}".clone()
+        } else if base.len() == 0 {
+            text = "/${text}".clone()
+        } else {
+            text = "${base}/${text}".clone()
+        }
+    }
+    let parts: Vec<str> = Vec.new()
+    for seg in text.split("/") {
+        if seg.len() == 0 || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if parts.len() > 0 {
+                let _ = parts.pop() catch { _ => "" }
+            }
+            continue
+        }
+        parts.push(seg.clone())
+    }
+    let out = ""
+    for seg in parts {
+        out.push("/")
+        out.push(seg.clone())
+    }
+    if out.len() == 0 {
+        "/".clone()
+    } else {
+        out
+    }
+}
+
+fn cr_job_working_directory(job: CircleCiJob) -> str {
+    let raw = if job.working_directory.len() > 0 {
+        job.working_directory.clone()
+    } else {
+        "~/project".clone()
+    }
+    let normalized = cr_normalize_posix_path(raw, "/")
+    if normalized.len() == 0 {
+        "/home/circleci/project".clone()
+    } else {
+        normalized
+    }
+}
+
+fn cr_checkout_path(job: CircleCiJob, working_directory: str) -> Option<str> {
+    for step in job.steps.clone() {
+        if step.step_type == "checkout" {
+            let value = if step.checkout_path.len() > 0 {
+                step.checkout_path.clone()
+            } else {
+                working_directory.clone()
+            }
+            let path = cr_normalize_posix_path(value, working_directory.clone())
+            if path.len() > 0 {
+                return .Some(path)
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+fn cr_attach_at(step: CircleCiStep, working_directory: str) -> Option<str> {
+    let value = if step.attach_at.len() > 0 {
+        step.attach_at.clone()
+    } else {
+        working_directory.clone()
+    }
+    let path = cr_normalize_posix_path(value, working_directory)
+    if path.len() > 0 {
+        return .Some(path)
+    }
+    .None
+}
+
+fn cr_needs_checkout_for_release(job: CircleCiJob) -> bool {
+    for step in job.steps.clone() {
+        if step.step_type == "add_ssh_keys" {
+            return true
+        }
+        if step.step_type == "run" {
+            let lower = ascii_lower(step.command.clone())
+            if lower.contains("git push") || lower.contains("git fetch")
+                || lower.contains("git pull") || lower.contains("git ls-remote")
+            {
+                return true
+            }
+            if lower.contains("git tag") && lower.contains("push") {
+                return true
+            }
+            let release_tools = "semantic-release|release-it|changeset|changesets|lerna publish|lerna version|standard-version|goreleaser"
+                .split("|")
+            for tool in release_tools {
+                if lower.contains(tool.clone()) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+struct CrWholeProjectPersist {
+    root: str
+}
+
+fn cr_persists_whole_project(job: CircleCiJob) -> Option<CrWholeProjectPersist> {
+    let working_directory = cr_job_working_directory(job.clone())
+    for step in job.steps.clone() {
+        if step.step_type != "persist_to_workspace" {
+            continue
+        }
+        let mut_whole = false
+        for candidate in step.workspace_paths.clone() {
+            let trimmed = candidate.trim().clone()
+            if trimmed == "." || trimmed == "./" || trimmed == "*" || trimmed == "./*" {
+                mut_whole = true
+            }
+        }
+        if !mut_whole {
+            continue
+        }
+        let root = if step.workspace_root.len() > 0 {
+            cr_normalize_posix_path(step.workspace_root.clone(), working_directory.clone())
+        } else {
+            "".clone()
+        }
+        if root.len() > 0 {
+            return .Some(CrWholeProjectPersist { root })
+        }
+    }
+    .None
+}
+
+fn cr_reachable_upstreams(
+    invocation: CircleCiInvocation,
+    invocations: Vec<CircleCiInvocation>,
+) -> Vec<CircleCiInvocation> {
+    let result: Vec<CircleCiInvocation> = Vec.new()
+    let seen: Vec<str> = Vec.new()
+    let queue: Vec<str> = Vec.new()
+    for req in invocation.requires_jobs.clone() {
+        queue.push(req.clone())
+    }
+    let qi: u64 = 0
+    while qi < queue.len() {
+        let alias = queue[qi].clone()
+        qi += 1
+        if seen.contains(alias.clone()) {
+            continue
+        }
+        seen.push(alias.clone())
+        for upstream in invocations.clone() {
+            if upstream.workflow_name == invocation.workflow_name && upstream.alias == alias {
+                result.push(upstream.clone())
+                for req in upstream.requires_jobs.clone() {
+                    queue.push(req.clone())
+                }
+                break
+            }
+        }
+    }
+    result
+}
+
+pub fn collect_circleci_checkout_with_full_workspace(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        for invocation in doc.invocations.clone() {
+            let job_opt = cr_find_job(doc.clone(), invocation.job_name.clone())
+            let job = match job_opt {
+                .Some(j) => j,
+                .None => continue
+            }
+            let working_directory = cr_job_working_directory(job.clone())
+            let checked_out_opt = cr_checkout_path(job.clone(), working_directory.clone())
+            let checked_out = match checked_out_opt {
+                .Some(p) => p,
+                .None => continue
+            }
+            let attach_steps: Vec<CircleCiStep> = Vec.new()
+            for step in job.steps.clone() {
+                if step.step_type == "attach_workspace" {
+                    attach_steps.push(step.clone())
+                }
+            }
+            if attach_steps.len() == 0 || cr_needs_checkout_for_release(job.clone()) {
+                continue
+            }
+            for attach_step in attach_steps {
+                let destination_opt = cr_attach_at(attach_step.clone(), working_directory.clone())
+                let destination = match destination_opt {
+                    .Some(p) => p,
+                    .None => continue
+                }
+                if destination != checked_out {
+                    continue
+                }
+                for upstream_inv in cr_reachable_upstreams(invocation.clone(), doc.invocations.clone()) {
+                    let upstream_opt = cr_find_job(doc.clone(), upstream_inv.job_name.clone())
+                    let upstream_job = match upstream_opt {
+                        .Some(j) => j,
+                        .None => continue
+                    }
+                    let persisted_opt = cr_persists_whole_project(upstream_job)
+                    let persisted = match persisted_opt {
+                        .Some(p) => p,
+                        .None => continue
+                    }
+                    if persisted.root != destination {
+                        continue
+                    }
+                    let upstream = upstream_inv.alias.clone()
+                    let suggestion = "Remove checkout from \"${invocation.alias}\", or narrow persist_to_workspace.paths in \"${upstream}\" to the build outputs the downstream job needs. Narrowing is preferred when the workspace includes dependency directories such as node_modules, .venv, or vendor.".clone()
+                    let diagnostic = Diagnostic.new(
+                        "circleci-checkout-with-full-workspace",
+                        .Warning,
+                        doc.relative_path.clone(),
+                        SourceLocation.new(doc.relative_path.clone(), attach_step.line, attach_step.column),
+                        "Job \"${invocation.alias}\" checks out the repository and then attaches a workspace that already contains the whole project from job \"${upstream}\".".clone(),
+                    )
+                    diagnostic.confidence = .High
+                    diagnostic.docs_path = "docs/rules/circleci-checkout-with-full-workspace.md".clone()
+                    diagnostic.why = "The workspace already contains the checked-out project, so running checkout in the downstream job transfers the source twice and increases workspace restore time.".clone()
+                    diagnostic.suggestion = suggestion
+                    diagnostic.measurement_hint = "Compare \"Attaching Workspace\" and \"Checkout code\" step times and the workspace size shown in the upstream job.".clone()
+                    diagnostic.ai_handoff = "Review ${doc.relative_path}. The workspace from \"${upstream}\" already contains the whole project at ${destination}. Remove checkout from \"${invocation.alias}\" or narrow the persisted paths to the outputs it needs; verify the downstream job still has every required file.".clone()
+                    diagnostic.score = 68
+                    findings.push(diagnostic)
+                    break
+                }
+            }
+        }
+    }
+    findings
+}

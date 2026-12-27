@@ -1,0 +1,57 @@
+namespace actions_performance_lint
+
+// Mirrors test/validate-implied-checks.test.ts. The production-rules case
+// waits for the repository-diagnostic collector registry.
+
+fn implied_meta(id: str, implied: Vec<str>) -> RuleMeta {
+    let m = RuleMeta.new(id, .Warning, .Medium, "docs/rules/test.md")
+    m.implied_checks = implied.clone()
+    m
+}
+
+test "validate-implied-checks accepts rules without implications" {
+    let result = validate_implied_checks([implied_meta("rule-a", Vec.new()), implied_meta("rule-b", Vec.new())], Vec.new())
+    assert result.valid
+    assert result.missing_targets.len() == 0
+}
+
+test "validate-implied-checks accepts existing targets" {
+    let result = validate_implied_checks(
+        [implied_meta("rule-a", ["rule-b"]), implied_meta("rule-b", Vec.new())],
+        Vec.new(),
+    )
+    assert result.valid
+}
+
+test "validate-implied-checks detects a missing target" {
+    let result = validate_implied_checks(
+        [implied_meta("rule-a", ["rule-nonexistent"]), implied_meta("rule-b", Vec.new())],
+        Vec.new(),
+    )
+    assert !result.valid
+    assert result.missing_targets.len() == 1
+    assert result.missing_targets[0].source_id == "rule-a"
+    assert result.missing_targets[0].target_id == "rule-nonexistent"
+}
+
+test "validate-implied-checks detects multiple missing targets" {
+    let result = validate_implied_checks([implied_meta("rule-a", ["missing-1", "missing-2"])], Vec.new())
+    assert !result.valid
+    assert result.missing_targets.len() == 2
+}
+
+test "validate-implied-checks detects cycles" {
+    let result = validate_implied_checks(
+        [implied_meta("rule-a", ["rule-b"]), implied_meta("rule-b", ["rule-a"])],
+        Vec.new(),
+    )
+    assert !result.valid
+}
+
+test "validate-implied-checks accepts extra known ids" {
+    let result = validate_implied_checks(
+        [implied_meta("rule-a", ["repo-only-id"])],
+        ["repo-only-id"],
+    )
+    assert result.valid
+}

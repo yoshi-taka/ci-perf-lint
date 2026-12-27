@@ -1,0 +1,18 @@
+namespace actions_performance_lint
+
+// Tests for service-sleep-decision.
+
+fn ssd_input(has_services: bool, has_sleep: bool, long: bool) -> ServiceSleepDecisionInput {
+    ServiceSleepDecisionInput {
+        has_services,
+        has_fixed_sleep: has_sleep,
+        long_sleep: long,
+    }
+}
+
+test "service sleep severity depends on presence and length" {
+    assert service_sleep_severity(ssd_input(true, true, true)) == .Warning
+    assert service_sleep_severity(ssd_input(true, true, false)) == .Suggestion
+    assert service_sleep_severity(ssd_input(false, true, true)) == .None
+    assert service_sleep_severity(ssd_input(true, false, true)) == .None
+}

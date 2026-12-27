@@ -1,0 +1,198 @@
+namespace actions_performance_lint
+
+// Port of src/reporters-sarif.ts: SARIF 2.1.0 output for one finding list.
+// TS reads pkg.version from package.json; the port pins the current 1.7.0.
+
+const SARIF_PUBLIC_DOCS_BASE_URL: str = "https://ci-perf-lint.veritycost.com"
+const SARIF_SCHEMA_URL: str = "https://json.schemastore.org/sarif-2.1.0.json"
+const SARIF_TOOL_VERSION: str = "1.7.0"
+
+fn sarif_level(s: Severity) -> str {
+    match s {
+        .Error => "error"
+        .Warning => "warning"
+        .Suggestion => "note"
+    }
+}
+
+fn sarif_precision(c: Confidence) -> str {
+    match c {
+        .High => "high"
+        .Medium => "medium"
+        .Low => "low"
+    }
+}
+
+fn sarif_problem_severity(s: Severity) -> str {
+    match s {
+        .Error => "error"
+        .Warning => "warning"
+        .Suggestion => "recommendation"
+    }
+}
+
+fn sarif_rule_docs_url(docs_path: str) -> Option<str> {
+    let prefix = "docs/rules/"
+    let suffix = ".md"
+    if !docs_path.starts_with(prefix) || !docs_path.ends_with(suffix) {
+        return .None
+    }
+    if docs_path.len() <= prefix.len() + suffix.len() {
+        return .None
+    }
+    let start = prefix.len()
+    let end = docs_path.len() - suffix.len()
+    let slug = docs_path[start..end]
+    if slug.contains("\n") || slug.contains("\r") {
+        return .None
+    }
+    .Some("${SARIF_PUBLIC_DOCS_BASE_URL}/rules/${slug}")
+}
+
+fn sarif_uri_component(segment: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    let i: u64 = 0
+    while i < segment.len() {
+        let b = segment.byte(i)
+        // encodeURIComponent leaves ASCII alphanumerics and - _ . ! ~ * ' ( )
+        let safe = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 45
+            || b == 95
+            || b == 46
+            || b == 33
+            || b == 126
+            || b == 42
+            || b == 39
+            || b == 40
+            || b == 41
+        if safe {
+            out.push(segment[i..i + 1])
+        } else {
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 15).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+        i += 1
+    }
+    out
+}
+
+fn sarif_artifact_uri(file_path: str) -> str {
+    let normalized = file_path.replace("\\", "/")
+    let trimmed = if normalized.starts_with("./") {
+        normalized[2..].clone()
+    } else {
+        normalized.clone()
+    }
+    let out = ""
+    let first = true
+    for segment in trimmed.split("/") {
+        if !first {
+            out.push("/")
+        }
+        out.push(sarif_uri_component(segment))
+        first = false
+    }
+    out
+}
+
+fn sarif_result_message(f: Diagnostic) -> str {
+    "${f.message}\n\nWhy it matters: ${f.why}\n\nSuggested action: ${f.suggestion}\n\nMeasurement hint: ${f.measurement_hint}"
+}
+
+fn sarif_primary_location_hash(f: Diagnostic) -> str {
+    let fingerprint = finding_fingerprint(f)
+    let prefix = if fingerprint.len() >= 16 {
+        fingerprint[0..16].clone()
+    } else {
+        fingerprint.clone()
+    }
+    "${prefix}:1"
+}
+
+fn sarif_rule_json(f: Diagnostic) -> str {
+    let docs_url = sarif_rule_docs_url(f.docs_path)
+    let help_text = match docs_url {
+        .Some(url) => "Rule documentation: $url"
+        .None => "Rule documentation: ${f.docs_path}"
+    }
+    let help_uri_field = match sarif_rule_docs_url(f.docs_path) {
+        .Some(url) => "              \"helpUri\": ${json_str(url)},\n"
+        .None => ""
+    }
+    let markdown_field = match sarif_rule_docs_url(f.docs_path) {
+        .Some(url) => {
+            let markdown = "[Rule documentation](${url})"
+            ",\n                \"markdown\": ${json_str(markdown)}"
+        }
+        .None => ""
+    }
+    let id_json = json_str(f.rule_id)
+    let message_json = json_str(f.message)
+    let why_json = json_str(f.why)
+    let help_text_json = json_str(help_text)
+    let level = sarif_level(f.severity)
+    let precision = sarif_precision(f.confidence)
+    let problem = sarif_problem_severity(f.severity)
+    "            {\n              \"id\": ${id_json},\n              \"name\": ${id_json},\n              \"shortDescription\": {\n                \"text\": ${message_json}\n              },\n              \"fullDescription\": {\n                \"text\": ${why_json}\n              },\n${help_uri_field}              \"help\": {\n                \"text\": ${help_text_json}${markdown_field}\n              },\n              \"defaultConfiguration\": {\n                \"level\": \"${level}\"\n              },\n              \"properties\": {\n                \"precision\": \"${precision}\",\n                \"problem.severity\": \"${problem}\"\n              }\n            }"
+}
+
+fn sarif_result_json(f: Diagnostic, rule_index: u64) -> str {
+    let rule_id = json_str(f.rule_id)
+    let level = sarif_level(f.severity)
+    let message = json_str(sarif_result_message(f))
+    let uri = json_str(sarif_artifact_uri(f.location.path))
+    let line_hash = json_str(sarif_primary_location_hash(f))
+    let start_line = if f.location.line < 1 { 1 } else { f.location.line }
+    let start_column = if f.location.column < 1 { 1 } else { f.location.column }
+    "            {\n              \"ruleId\": ${rule_id},\n              \"ruleIndex\": ${rule_index},\n              \"level\": \"${level}\",\n              \"message\": {\n                \"text\": ${message}\n              },\n              \"locations\": [\n                {\n                  \"physicalLocation\": {\n                    \"artifactLocation\": {\n                      \"uri\": ${uri}\n                    },\n                    \"region\": {\n                      \"startLine\": ${start_line},\n                      \"startColumn\": ${start_column}\n                    }\n                  }\n                }\n              ],\n              \"partialFingerprints\": {\n                \"primaryLocationLineHash\": ${line_hash}\n              }\n            }"
+}
+
+/// SARIF 2.1.0 log with one rule per distinct rule id and one result per finding.
+pub fn render_sarif(findings: Vec<Diagnostic>) -> str {
+    let rule_index_by_id: Map<str, u64> = Map.new()
+    let rules_json = ""
+    let results_json = ""
+    let rule_count: u64 = 0
+    let first_rule = true
+    let first_result = true
+
+    for f in findings {
+        let rule_index: u64 = if rule_index_by_id.contains(f.rule_id.clone()) {
+            rule_index_by_id.get(f.rule_id.clone()) ?? 0
+        } else {
+            let new_index = rule_count
+            rule_count += 1
+            let _ = rule_index_by_id.insert(f.rule_id.clone(), new_index)
+            if !first_rule {
+                rules_json.push(",\n")
+            }
+            rules_json.push(sarif_rule_json(f))
+            first_rule = false
+            new_index
+        }
+        if !first_result {
+            results_json.push(",\n")
+        }
+        results_json.push(sarif_result_json(f, rule_index))
+        first_result = false
+    }
+
+    let rules_block = if first_rule {
+        "[]"
+    } else {
+        "[\n${rules_json}\n          ]"
+    }
+    let results_block = if first_result {
+        "[]"
+    } else {
+        "[\n${results_json}\n      ]"
+    }
+
+    "{\n  \"$$schema\": ${json_str(SARIF_SCHEMA_URL)},\n  \"version\": \"2.1.0\",\n  \"runs\": [\n    {\n      \"tool\": {\n        \"driver\": {\n          \"name\": \"ci-perf-lint\",\n          \"version\": ${json_str(SARIF_TOOL_VERSION)},\n          \"informationUri\": ${json_str(SARIF_PUBLIC_DOCS_BASE_URL)},\n          \"rules\": ${rules_block}\n        }\n      },\n      \"results\": ${results_block}\n    }\n  ]\n}"
+}

@@ -1,0 +1,49 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of github-macos-concurrency-bottleneck in the TS suite.
+
+fn mac_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+fn mac_matrix_workflow(os_list: str, node_list: str, max_parallel: str) -> str {
+    let extra = ""
+    if !max_parallel.is_empty() {
+        extra = "      max-parallel: $max_parallel\n"
+    }
+    "on: push\njobs:\n  build:\n    strategy:\n$extra      matrix:\n        os: $os_list\n        node: $node_list\n    runs-on: $${{ matrix.os }}\n    steps: []\n"
+}
+
+test "github-macos-concurrency flags more than five macOS matrix legs" {
+    let w = mac_workflow(mac_matrix_workflow("[macos-13, macos-14, macos-15]", "[20, 22]", ""))?
+    let findings = check_github_macos_concurrency_bottleneck(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "github-macos-concurrency-bottleneck"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 55
+    assert findings[0].message.contains("6 macOS jobs")
+}
+
+test "github-macos-concurrency respects max-parallel" {
+    let capped = mac_workflow(mac_matrix_workflow("[macos-13, macos-14, macos-15]", "[20, 22]", "5"))?
+    assert check_github_macos_concurrency_bottleneck(capped).len() == 0
+
+    let high = mac_workflow(mac_matrix_workflow("[macos-13, macos-14, macos-15]", "[20, 22]", "8"))?
+    assert check_github_macos_concurrency_bottleneck(high).len() == 1
+}
+
+test "github-macos-concurrency counts only GitHub-hosted macOS legs" {
+    let mixed = mac_workflow(mac_matrix_workflow("[macos-14, ubuntu-latest]", "[20, 22]", ""))?
+    assert check_github_macos_concurrency_bottleneck(mixed).len() == 0
+
+    let old = mac_workflow(mac_matrix_workflow("[macos-12]", "[20, 22, 24]", ""))?
+    assert check_github_macos_concurrency_bottleneck(old).len() == 0
+}
+
+test "github-macos-concurrency skips self-hosted runners" {
+    let w = mac_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: [self-hosted, macos]\n    strategy:\n      matrix:\n        node: [18, 20, 22, 24]\n        os: [a, b]\n    steps: []\n",
+    )?
+    assert check_github_macos_concurrency_bottleneck(w).len() == 0
+}

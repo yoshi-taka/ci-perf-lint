@@ -1,0 +1,221 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/blacksmith-docker-shell.ts.
+
+/// Only a cat heredoc writing .env is metadata; input documents for shells
+/// are not.
+fn without_env_heredocs(text: str) -> Option<str> {
+    let lines = text.split("\n")
+    let result = Vec.new()
+    let index: u64 = 0
+    while index < lines.len() {
+        let line = lines[index]
+        let opening = parse_env_heredoc_open(line)
+        match opening {
+            .None => result.push(line.clone()),
+            .Some((quote, marker)) => {
+                let body = ""
+                index += 1
+                while index < lines.len() && lines[index] != marker {
+                    body.push(lines[index])
+                    body.push("\n")
+                    index += 1
+                }
+                if index == lines.len() {
+                    return .None
+                }
+                if quote == 0
+                    && (body.contains("$(") || body.contains("`") || body.contains("\\"))
+                {
+                    return .None
+                }
+            }
+        }
+        index += 1
+    }
+    let out = ""
+    let first = true
+    for line in result {
+        if !first {
+            out.push("\n")
+        }
+        out.push(line)
+        first = false
+    }
+    .Some(out)
+}
+
+/// `^\s*cat\s+<<(['"]?)([A-Za-z_]\w*)\1\s*>\s*\.env\s*$`
+fn parse_env_heredoc_open(line: str) -> Option<(u8, str)> {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == 32 || line.byte(i) == 9) {
+        i += 1
+    }
+    if !starts_at(line, i, "cat") {
+        return .None
+    }
+    i += 3
+    if i >= line.len() || (line.byte(i) != 32 && line.byte(i) != 9) {
+        return .None
+    }
+    while i < line.len() && (line.byte(i) == 32 || line.byte(i) == 9) {
+        i += 1
+    }
+    if !starts_at(line, i, "<<") {
+        return .None
+    }
+    i += 2
+    let quote: u8 = if i < line.len() && (line.byte(i) == 39 || line.byte(i) == 34) {
+        let q = line.byte(i)
+        i += 1
+        q
+    } else {
+        0
+    }
+    let ident_start = i
+    if i >= line.len() {
+        return .None
+    }
+    let first = line.byte(i)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
+        return .None
+    }
+    i += 1
+    while i < line.len() && is_word_byte(line.byte(i)) {
+        i += 1
+    }
+    let marker = line[ident_start..i].clone()
+    if quote != 0 {
+        if i >= line.len() || line.byte(i) != quote {
+            return .None
+        }
+        i += 1
+    }
+    while i < line.len() && (line.byte(i) == 32 || line.byte(i) == 9) {
+        i += 1
+    }
+    if i >= line.len() || line.byte(i) != 62 {
+        return .None
+    }
+    i += 1
+    while i < line.len() && (line.byte(i) == 32 || line.byte(i) == 9) {
+        i += 1
+    }
+    if !starts_at(line, i, ".env") {
+        return .None
+    }
+    i += 4
+    while i < line.len() && (line.byte(i) == 32 || line.byte(i) == 9) {
+        i += 1
+    }
+    if i != line.len() {
+        return .None
+    }
+    .Some((quote, marker))
+}
+
+fn is_allowed_redirect_target(t: str) -> bool {
+    // ^(?:"?\$(?:GITHUB_ENV|GITHUB_OUTPUT|\{GITHUB_ENV\}|\{GITHUB_OUTPUT\})"?)$
+    let s = t
+    if s.starts_with("\"") {
+        s = s[1..]
+    }
+    if s.ends_with("\"") {
+        s = s[..s.len() - 1]
+    }
+    if !s.starts_with("$") {
+        return false
+    }
+    let rest = s[1..]
+    let name = if rest.starts_with("{") {
+        if !rest.ends_with("}") {
+            return false
+        }
+        rest[1..rest.len() - 1]
+    } else {
+        rest
+    }
+    name == "GITHUB_ENV" || name == "GITHUB_OUTPUT"
+}
+
+fn name_is_metadata(name: str) -> bool {
+    // ^(?:[A-Za-z_]\w*_)?(?:VERSION|TAG|DATE_STAMP|SHA|COMMIT_SHA)$
+    let tail_start: u64 = 0
+    let i: u64 = 0
+    while i < name.len() {
+        if name.byte(i) == 95 {
+            tail_start = i + 1
+        }
+        i += 1
+    }
+    let tail = name[tail_start..]
+    (tail == "VERSION" || tail == "TAG" || tail == "DATE_STAMP" || tail == "SHA" || tail == "COMMIT_SHA")
+}
+
+fn name_is_forbidden(name: str) -> bool {
+    if name.starts_with("DOCKER_") || name.starts_with("BUILDX_") || name.starts_with("BUILDKIT_") {
+        return true
+    }
+    name.starts_with("BLACKSMITH_")
+}
+
+/// Bounded metadata-only shell grammar, not a general shell safety proof.
+pub fn blacksmith_shell_preserves_builder(text: str) -> bool {
+    let .Some(source) = without_env_heredocs(text) else { return false }
+    let execution = shell_execution_texts(source, 0)
+    if execution.len() == 0 {
+        return false
+    }
+    for outer in execution {
+        for segment in shell_command_segments(outer) {
+            let targets = shell_file_redirection_targets(segment)
+            if targets.len() == 0 {
+                continue
+            }
+            let commands = shell_commands(segment)
+            let words = if commands.len() > 0 { commands[0].slice(0, commands[0].len()) } else { Vec.new() }
+            let redirect = match words.find_index({ w => w == ">" }) {
+                .Some(i) => i,
+                .None => if words.len() > 0 { words.len() - 1 } else { 0 }
+            }
+            let args = if redirect > 1 && redirect <= words.len() {
+                words.slice(1, redirect)
+            } else {
+                Vec.new()
+            }
+            let name = if args.len() > 0 { before_first_eq(args[0]) } else { "".clone() }
+            let writes_environment = targets[0].contains("GITHUB_ENV")
+            // Unknown expansions/printf formatting could inject more
+            // environment lines. Only literal single-line NAME=value writes
+            // (plus the known date substitution) qualify.
+            if targets.len() != 1
+                || !is_allowed_redirect_target(targets[0])
+                || words.len() == 0
+                || words[0] != "echo"
+                || args.len() != 1
+                || !is_env_assignment(args[0])
+                || args[0].contains("$")
+                || args[0].contains("`")
+                || args[0].contains("\\")
+                || args[0].contains("\r")
+                || (writes_environment && (!name_is_metadata(name) || name_is_forbidden(name)))
+            {
+                return false
+            }
+        }
+    }
+    // Assignments, shell wrappers and unknown command positions are not metadata.
+    for inv in shell_invocations(source, false) {
+        let tool = if inv.len() > 0 { inv[0] } else { "" }
+        if in_strs(["echo", "printf", "test", "[", "fi", "true", "false"], tool) {
+            continue
+        }
+        let ok_date = tool == "date"
+            && inv.len() == 2
+            && inv[1] == "+%Y-%m-%d_%H-%M-%S"
+        if !ok_date {
+            return false
+        }
+    }
+    true
+}

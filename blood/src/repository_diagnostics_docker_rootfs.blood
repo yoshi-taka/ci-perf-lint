@@ -1,0 +1,1757 @@
+namespace actions_performance_lint
+
+// Repository-scoped dockerfile-runtime-copies-builder-rootfs diagnostic.
+
+struct DrsTarget {
+    workflow: str
+    context: str
+    dockerfile: str
+    target_stage: Option<str>
+    job_id: str
+    step_index: u64
+}
+
+struct DrsCopy {
+    sources: Vec<str>
+    dest: str
+}
+
+struct DrsEntry {
+    instr: RdrtInstr
+    workdir: Option<str>
+    env: Vec<(str, str)>
+    dirs: Vec<str>
+}
+
+struct DrsStage {
+    index: u64
+    alias: Option<str>
+    parent: Option<u64>
+    deps: Vec<u64>
+    from_instr: RdrtInstr
+    entries: Vec<DrsEntry>
+    workdir: Option<str>
+    env: Vec<(str, str)>
+    dirs: Vec<str>
+    compiler: str
+}
+
+struct DrsDefaults {
+    workdir: Option<str>
+    env: Vec<(str, str)>
+    dirs: Vec<str>
+    compiler: str
+}
+
+struct DrsContext {
+    stages: Vec<DrsStage>
+    output_index: u64
+    ancestry: Vec<u64>
+    reachable: Vec<u64>
+}
+
+struct DrsArtifact {
+    path: str
+    line: u64
+}
+
+struct DrsRetained {
+    compiler: str
+    artifacts: Vec<DrsArtifact>
+}
+
+struct DrsDirect {
+    name: str
+    args: Vec<str>
+}
+
+struct DrsEvidence {
+    copy_line: u64
+    artifact_path: str
+    artifact_line: u64
+    source: str
+    compiler: str
+}
+
+fn drs_env_get(env: Vec<(str, str)>, key: str) -> Option<str> {
+    for pair in env.clone() {
+        if pair.0 == key {
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+fn drs_env_set(env: Vec<(str, str)>, key: str, value: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    let replaced = false
+    for pair in env {
+        if pair.0 == key {
+            out.push((key.clone(), value.clone()))
+            replaced = true
+        } else {
+            out.push(pair.clone())
+        }
+    }
+    if !replaced {
+        out.push((key.clone(), value.clone()))
+    }
+    out
+}
+
+fn drs_is_var_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn drs_is_var_char(b: u8) -> bool {
+    drs_is_var_start(b) || (b >= 48 && b <= 57)
+}
+
+fn drs_expand_env(value: str, env: Vec<(str, str)>) -> str {
+    let out = "".clone()
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 36 && i + 1 < value.len() {
+            if value.byte(i + 1) == 123 {
+                let close_rel = value[i + 2..].find("}") ?? value.len()
+                if close_rel < value.len() - (i + 2) {
+                    let end = i + 2 + close_rel
+                    let name = value[i + 2..end].clone()
+                    match drs_env_get(env.clone(), name.clone()) {
+                        .Some(replacement) => out.push(replacement),
+                        .None => out.push(value[i..end + 1].clone())
+                    }
+                    i = end + 1
+                    continue
+                }
+            } else if drs_is_var_start(value.byte(i + 1)) {
+                let mut_j = i + 2
+                while mut_j < value.len() && drs_is_var_char(value.byte(mut_j)) {
+                    mut_j += 1
+                }
+                let name = value[i + 1..mut_j].clone()
+                match drs_env_get(env.clone(), name.clone()) {
+                    .Some(replacement) => out.push(replacement),
+                    .None => out.push(value[i..mut_j].clone())
+                }
+                i = mut_j
+                continue
+            }
+        }
+        out.push(value[i..i + 1].clone())
+        i += 1
+    }
+    out
+}
+
+fn drs_resolve_path(value: str, workdir: Option<str>, env: Vec<(str, str)>) -> Option<str> {
+    let expanded = drs_expand_env(value.trim().clone(), env)
+    if expanded.len() == 0 {
+        return .None
+    }
+    for ch in ["$", "`", "{", "}", "\\", "?", " ", "\t", "\n", "\r", "*", "[", "]"] {
+        if expanded.contains(ch) {
+            return .None
+        }
+    }
+    if expanded.starts_with("/") {
+        return .Some(mbc_posix_normalize(expanded))
+    }
+    match workdir {
+        .Some(wd) => .Some(mbc_posix_normalize("${wd}/${expanded}".clone())),
+        .None => .None
+    }
+}
+
+fn drs_path_within(value: str, directory: str) -> bool {
+    if value == directory {
+        return true
+    }
+    let base = if directory.len() > 1 && directory.ends_with("/") {
+        directory[..directory.len() - 1].clone()
+    } else {
+        directory.clone()
+    }
+    if base == "/" {
+        return value.starts_with("/")
+    }
+    value.starts_with("${base}/".clone())
+}
+
+fn drs_base_defaults(image: str) -> DrsDefaults {
+    let lower = ascii_lower(image.trim().clone())
+    let at = lower.find("@") ?? lower.len()
+    let mut_ref = if at < lower.len() { lower[..at].clone() } else { lower }
+    if mut_ref.starts_with("docker.io/") {
+        mut_ref = mut_ref[10..].clone()
+    } else if mut_ref.starts_with("index.docker.io/") {
+        mut_ref = mut_ref[16..].clone()
+    }
+    if mut_ref.starts_with("library/") {
+        mut_ref = mut_ref[8..].clone()
+    }
+    let colon = mut_ref.find(":") ?? mut_ref.len()
+    let name = if colon < mut_ref.len() { mut_ref[..colon].clone() } else { mut_ref }
+    let linux = !(mut_ref.contains("windows") || mut_ref.contains("nanoserver") || mut_ref.contains("servercore"))
+    let known = linux && (name == "scratch" || name == "golang" || name == "rust"
+        || name == "alpine" || name == "ubuntu" || name == "debian" || name == "busybox"
+        || name == "node")
+    let workdir: Option<str> = if known {
+        if name == "golang" { .Some("/go".clone()) } else { .Some("/".clone()) }
+    } else {
+        .None
+    }
+    let env: Vec<(str, str)> = Vec.new()
+    if known && name == "golang" {
+        env.push(("GOPATH".clone(), "/go".clone()))
+    }
+    let dirs: Vec<str> = Vec.new()
+    if known && name != "scratch" {
+        dirs.push("/".clone())
+        dirs.push("/tmp".clone())
+        if name == "golang" {
+            dirs.push("/go".clone())
+        }
+    } else {
+        dirs.push("/".clone())
+    }
+    let compiler = if linux && name == "golang" {
+        "go".clone()
+    } else if linux && name == "rust" {
+        "rustc".clone()
+    } else {
+        "".clone()
+    }
+    DrsDefaults { workdir, env, dirs, compiler }
+}
+
+fn drs_is_env_assignment(token: str) -> bool {
+    let eq = token.find("=") ?? token.len()
+    if eq == 0 || eq >= token.len() {
+        return false
+    }
+    let head = token[..eq].clone()
+    drs_is_var_start(head.byte(0)) && {
+        let i: u64 = 1
+        let ok = true
+        while i < head.len() {
+            if !drs_is_var_char(head.byte(i)) {
+                ok = false
+            }
+            i += 1
+        }
+        ok
+    }
+}
+
+fn drs_update_env(content: str, env: Vec<(str, str)>) -> Vec<(str, str)> {
+    let cmds = shell_commands(content)
+    if cmds.len() == 0 {
+        return env.clone()
+    }
+    let tokens = cmds[0]
+    if tokens.len() == 0 {
+        return env.clone()
+    }
+    let before = env.clone()
+    let out = env.clone()
+    if tokens[0].contains("=") {
+        for token in tokens {
+            if !drs_is_env_assignment(token.clone()) {
+                break
+            }
+            let eq = token.find("=") ?? token.len()
+            let key = token[..eq].clone()
+            let val = token[eq + 1..].clone()
+            let expanded = drs_expand_env(val, before.clone())
+            out = drs_env_set(out, key, expanded)
+        }
+    } else {
+        let key = tokens[0].clone()
+        let parts: Vec<str> = Vec.new()
+        let ti: u64 = 1
+        while ti < tokens.len() {
+            parts.push(tokens[ti].clone())
+            ti += 1
+        }
+        let joined = jcd_join(parts, " ".clone())
+        let expanded = drs_expand_env(joined, before)
+        out = drs_env_set(out, key, expanded)
+    }
+    out
+}
+
+fn drs_direct(tokens: Vec<str>) -> DrsDirect {
+    let mut_index: u64 = if tokens.len() > 0 && tokens[0] == "env" { 1 } else { 0 }
+    while mut_index < tokens.len() && drs_is_env_assignment(tokens[mut_index].clone()) {
+        mut_index += 1
+    }
+    if mut_index < tokens.len() && tokens[mut_index] == "sudo" {
+        mut_index += 1
+    }
+    let executable = if mut_index < tokens.len() { tokens[mut_index].clone() } else { "".clone() }
+    let name = if executable.len() == 0 {
+        "".clone()
+    } else if executable.contains("/") && !executable.starts_with("/usr/bin/")
+        && !executable.starts_with("/usr/sbin/") && !executable.starts_with("/bin/")
+        && !executable.starts_with("/sbin/")
+    {
+        "".clone()
+    } else {
+        jcd_basename(executable)
+    }
+    let args: Vec<str> = Vec.new()
+    let start = if mut_index < tokens.len() { mut_index + 1 } else { tokens.len() }
+    let mut_i = start
+    while mut_i < tokens.len() {
+        args.push(tokens[mut_i].clone())
+        mut_i += 1
+    }
+    DrsDirect { name, args }
+}
+
+fn drs_run_content_unsafe(content: str) -> bool {
+    if content.contains("|") || content.contains("(") || content.contains(")")
+        || content.contains("`") || content.contains("<") || content.contains(">")
+        || content.contains("$(") || content.contains("$${")
+    {
+        return true
+    }
+    // Flow keywords at start or after whitespace/semicolon.
+    let words = "if|then|else|for|while|until|case|function".split("|")
+    let lower = ascii_lower(content.clone())
+    for word in words {
+        let mut_from: u64 = 0
+        while mut_from < lower.len() {
+            let rel = lower[mut_from..].find(word.clone()) ?? lower.len()
+            if rel >= lower.len() {
+                break
+            }
+            let idx = mut_from + rel
+            let before_ok = idx == 0 || lower.byte(idx - 1) == 32 || lower.byte(idx - 1) == 9
+                || lower.byte(idx - 1) == 10 || lower.byte(idx - 1) == 13 || lower.byte(idx - 1) == 59
+            let end = idx + word.len()
+            let after_ok = end >= lower.len() || !drs_is_var_char(lower.byte(end))
+            if before_ok && after_ok {
+                return true
+            }
+            mut_from = idx + 1
+        }
+    }
+    // Single ampersand (not &&).
+    let mut_i: u64 = 0
+    while mut_i < content.len() {
+        if content.byte(mut_i) == 38 {
+            let prev_amp = mut_i > 0 && content.byte(mut_i - 1) == 38
+            let next_amp = mut_i + 1 < content.len() && content.byte(mut_i + 1) == 38
+            if !prev_amp && !next_amp {
+                return true
+            }
+        }
+        mut_i += 1
+    }
+    false
+}
+
+fn drs_docker_run_commands(instr: RdrtInstr) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = Vec.new()
+    if instr.keyword != "run" {
+        return out
+    }
+    if instr.json_strings.len() > 0 {
+        out.push(instr.json_strings.clone())
+        return out
+    }
+    let content = instr.args.clone()
+    if drs_run_content_unsafe(content.clone()) {
+        return out
+    }
+    for tokens in shell_commands(content) {
+        if tokens.len() > 0 {
+            out.push(tokens.clone())
+        }
+    }
+    out
+}
+
+fn drs_update_dirs(instr: RdrtInstr, workdir: Option<str>, env: Vec<(str, str)>, dirs: Vec<str>) -> Vec<str> {
+    let out = dirs.clone()
+    for tokens in drs_docker_run_commands(instr) {
+        let command = drs_direct(tokens)
+        if command.name != "mkdir" && command.name != "rm" && command.name != "rmdir" {
+            continue
+        }
+        if command.name == "mkdir" {
+            let bad = false
+            for arg in command.args.clone() {
+                if arg.starts_with("-") && arg != "-p" && arg != "--parents" && arg != "--" {
+                    bad = true
+                }
+            }
+            if bad {
+                continue
+            }
+        }
+        for arg in command.args.clone() {
+            if arg.starts_with("-") {
+                continue
+            }
+            match drs_resolve_path(arg.clone(), workdir.clone(), env.clone()) {
+                .Some(directory) => {
+                    if command.name == "mkdir" {
+                        if !out.contains(directory.clone()) {
+                            out.push(directory)
+                        }
+                    } else {
+                        let kept: Vec<str> = Vec.new()
+                        for existing in out.clone() {
+                            if !drs_path_within(existing.clone(), directory.clone()) {
+                                kept.push(existing.clone())
+                            }
+                        }
+                        out = kept
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    out
+}
+
+fn drs_shell_words(args: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let trimmed = args.trim().clone()
+    let i: u64 = 0
+    while i < trimmed.len() {
+        while i < trimmed.len() && (trimmed.byte(i) == 32 || trimmed.byte(i) == 9 || trimmed.byte(i) == 10 || trimmed.byte(i) == 13) {
+            i += 1
+        }
+        if i >= trimmed.len() {
+            break
+        }
+        let quote = if trimmed.byte(i) == 34 || trimmed.byte(i) == 39 { trimmed.byte(i) } else { 0 }
+        let token = "".clone()
+        if quote != 0 {
+            i += 1
+            let start = i
+            while i < trimmed.len() && trimmed.byte(i) != quote {
+                i += 1
+            }
+            token.push(trimmed[start..i].clone())
+            if i < trimmed.len() {
+                i += 1
+            }
+        } else {
+            let start = i
+            while i < trimmed.len() && trimmed.byte(i) != 32 && trimmed.byte(i) != 9 && trimmed.byte(i) != 10 && trimmed.byte(i) != 13 {
+                i += 1
+            }
+            let raw = trimmed[start..i].clone()
+            let mut_val = raw.clone()
+            let q0 = if mut_val.len() > 0 { mut_val.byte(0) } else { 0 }
+            if q0 == 34 || q0 == 39 {
+                mut_val = mut_val[1..].clone()
+            }
+            let q1 = if mut_val.len() > 0 { mut_val.byte(mut_val.len() - 1) } else { 0 }
+            if q1 == 34 || q1 == 39 {
+                mut_val = mut_val[..mut_val.len() - 1].clone()
+            }
+            token.push(mut_val)
+        }
+        out.push(token.replace("\\", "/"))
+    }
+    out
+}
+
+fn drs_parse_copy(instr: RdrtInstr) -> Option<DrsCopy> {
+    let tokens: Vec<str> = Vec.new()
+    if instr.json_strings.len() > 0 {
+        for t in instr.json_strings.clone() {
+            tokens.push(t.replace("\\", "/"))
+        }
+    } else {
+        let trimmed = instr.args.trim().clone()
+        if trimmed.starts_with("[") {
+            return .None
+        }
+        for t in drs_shell_words(trimmed) {
+            tokens.push(t.clone())
+        }
+    }
+    if tokens.len() < 2 {
+        return .None
+    }
+    let sources: Vec<str> = Vec.new()
+    let dest = tokens[tokens.len() - 1].clone()
+    let mut_i: u64 = 0
+    while mut_i + 1 < tokens.len() {
+        sources.push(tokens[mut_i].clone())
+        mut_i += 1
+    }
+    .Some(DrsCopy { sources, dest })
+}
+
+fn drs_find_alias(stages: Vec<DrsStage>, alias: str) -> Option<u64> {
+    for stage in stages {
+        match stage.alias.clone() {
+            .Some(a) => {
+                if a == alias {
+                    return .Some(stage.index)
+                }
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn drs_has_alias(stages: Vec<DrsStage>, alias: str) -> bool {
+    drs_find_alias(stages, alias).is_some()
+}
+
+fn drs_from_has_windows_platform(instr: RdrtInstr) -> bool {
+    for flag in instr.flags.clone() {
+        if flag.0 == "platform" && ascii_lower(flag.1.clone()).starts_with("windows") {
+            return true
+        }
+    }
+    false
+}
+
+fn drs_build_stage_context(instructions: Vec<RdrtInstr>, target_stage: Option<str>) -> Option<DrsContext> {
+    let stages: Vec<DrsStage> = Vec.new()
+    for instr in instructions {
+        if instr.keyword == "from" {
+            if drs_from_has_windows_platform(instr.clone()) {
+                return .None
+            }
+            let image_opt = rdrt_from_image(instr.clone())
+            let .Some(image) = image_opt else { return .None }
+            if image.contains("$") || image.contains("`") {
+                return .None
+            }
+            let image_lower = ascii_lower(image.clone())
+            let parent = drs_find_alias(stages.clone(), image_lower)
+            let alias = rdrt_alias_from_args(instr.clone())
+            match alias.clone() {
+                .Some(a) => {
+                    if drs_has_alias(stages.clone(), a) {
+                        return .None
+                    }
+                }
+                .None => {}
+            }
+            let defaults = drs_base_defaults(image.clone())
+            let workdir: Option<str> = .None
+            let env: Vec<(str, str)> = Vec.new()
+            let dirs: Vec<str> = Vec.new()
+            let compiler = "".clone()
+            match parent {
+                .Some(pi) => {
+                    let p = stages[pi].clone()
+                    workdir = p.workdir
+                    env = p.env.clone()
+                    dirs = p.dirs.clone()
+                    compiler = if p.compiler.len() > 0 { p.compiler } else { defaults.compiler }
+                }
+                .None => {
+                    workdir = defaults.workdir
+                    env = defaults.env
+                    dirs = defaults.dirs
+                    compiler = defaults.compiler
+                }
+            }
+            let idx = stages.len()
+            let mut_deps: Vec<u64> = Vec.new()
+            match parent {
+                .Some(p) => mut_deps.push(p),
+                .None => {}
+            }
+            stages.push(DrsStage {
+                index: idx,
+                alias,
+                parent,
+                deps: mut_deps,
+                from_instr: instr.clone(),
+                entries: Vec.new(),
+                workdir,
+                env,
+                dirs,
+                compiler,
+            })
+            continue
+        }
+        if stages.len() == 0 {
+            continue
+        }
+        let ci = stages.len() - 1
+        let mut_stage = stages[ci].clone()
+        if instr.keyword == "workdir" {
+            let wd = drs_resolve_path(instr.args.trim().clone(), mut_stage.workdir.clone(), mut_stage.env.clone())
+            mut_stage.workdir = wd
+            match mut_stage.workdir.clone() {
+                .Some(dir) => {
+                    if !mut_stage.dirs.contains(dir.clone()) {
+                        mut_stage.dirs.push(dir)
+                    }
+                }
+                .None => {}
+            }
+        }
+        if instr.keyword == "env" {
+            mut_stage.env = drs_update_env(instr.args.clone(), mut_stage.env.clone())
+        }
+        mut_stage.entries.push(DrsEntry {
+            instr: instr.clone(),
+            workdir: mut_stage.workdir.clone(),
+            env: mut_stage.env.clone(),
+            dirs: mut_stage.dirs.clone(),
+        })
+        if instr.keyword == "run" {
+            mut_stage.dirs = drs_update_dirs(
+                instr.clone(),
+                mut_stage.workdir.clone(),
+                mut_stage.env.clone(),
+                mut_stage.dirs.clone(),
+            )
+        }
+        // Dependencies from COPY --from / RUN --mount from= references.
+        for flag in instr.flags.clone() {
+            let mut_source = "".clone()
+            if flag.0 == "from" {
+                mut_source = flag.1.clone()
+            } else if flag.0 == "mount" {
+                for part in flag.1.clone().split(",") {
+                    if part.starts_with("from=") {
+                        mut_source = part[5..].clone()
+                    }
+                }
+            }
+            if mut_source.len() > 0 {
+                let lower_src = ascii_lower(mut_source.clone())
+                let dep_opt: Option<u64> = {
+                    let found: Option<u64> = .None
+                    for st in stages.clone() {
+                        let alias_hit = match st.alias.clone() {
+                            .Some(a) => a == lower_src,
+                            .None => false
+                        }
+                        if alias_hit || "${st.index}" == mut_source {
+                            found = .Some(st.index)
+                            break
+                        }
+                    }
+                    found
+                }
+                match dep_opt {
+                    .Some(dep) => {
+                        if dep < mut_stage.index && !mut_stage.deps.contains(dep) {
+                            mut_stage.deps.push(dep)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        stages[ci] = mut_stage
+    }
+    if stages.len() == 0 {
+        return .None
+    }
+    let output_index: u64 = match target_stage.clone() {
+        .None => stages.len() - 1,
+        .Some(t) => {
+            if t.len() == 0 {
+                stages.len() - 1
+            } else {
+                match drs_find_alias(stages.clone(), ascii_lower(t)) {
+                    .Some(idx) => idx,
+                    .None => return .None
+                }
+            }
+        }
+    }
+    let ancestry_rev: Vec<u64> = Vec.new()
+    let cur: Option<u64> = .Some(output_index)
+    match cur {
+        .Some(c) => {
+            let mut_c = c
+            loop {
+                ancestry_rev.push(mut_c)
+                match stages[mut_c].parent {
+                    .Some(p) => mut_c = p,
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+    let ancestry: Vec<u64> = Vec.new()
+    let ri = ancestry_rev.len()
+    while ri > 0 {
+        let last = ancestry_rev[ri - 1]
+        ancestry.push(last)
+        ri -= 1
+    }
+    let reachable: Vec<u64> = Vec.new()
+    let pending: Vec<u64> = Vec.new()
+    pending.push(output_index)
+    let pi: u64 = 0
+    while pi < pending.len() {
+        let cur = pending[pi]
+        if !reachable.contains(cur) {
+            reachable.push(cur)
+            for dep in stages[cur].deps.clone() {
+                if !reachable.contains(dep) {
+                    pending.push(dep)
+                }
+            }
+        }
+        pi += 1
+    }
+    .Some(DrsContext { stages, output_index, ancestry, reachable })
+}
+
+fn drs_stage_ancestry(stages: Vec<DrsStage>, index: u64) -> Vec<u64> {
+    let rev: Vec<u64> = Vec.new()
+    let cur: Option<u64> = .Some(index)
+    match cur {
+        .Some(c) => {
+            let mut_c = c
+            loop {
+                rev.push(mut_c)
+                match stages[mut_c].parent {
+                    .Some(p) => mut_c = p,
+                    .None => break
+                }
+            }
+        }
+        .None => {}
+    }
+    let out: Vec<u64> = Vec.new()
+    let ri = rev.len()
+    while ri > 0 {
+        let last = rev[ri - 1]
+        out.push(last)
+        ri -= 1
+    }
+    out
+}
+
+fn drs_default_go_output(
+    args: Vec<str>,
+    entry: DrsEntry,
+    module: Option<str>,
+    module_roots: Vec<str>,
+) -> Option<str> {
+    let .Some(module_name) = module else { return .None }
+    let .Some(workdir) = entry.workdir.clone() else { return .None }
+    if !module_roots.contains(workdir.clone()) {
+        return .None
+    }
+    // /\/v\d+$/
+    let slash_v = module_name.rfind("/v") ?? module_name.len()
+    if slash_v < module_name.len() && slash_v + 2 < module_name.len() {
+        let rest = module_name[slash_v + 2..].clone()
+        let all_digits = rest.len() > 0 && {
+            let mut_k: u64 = 0
+            let ok = true
+            while mut_k < rest.len() {
+                let c = rest.byte(mut_k)
+                if c < 48 || c > 57 {
+                    ok = false
+                }
+                mut_k += 1
+            }
+            ok
+        }
+        if all_digits {
+            return .None
+        }
+    }
+    match drs_env_get(entry.env.clone(), "GOFLAGS".clone()) {
+        .Some(v) => if v.len() > 0 { return .None },
+        .None => {}
+    }
+    match drs_env_get(entry.env.clone(), "GOWORK".clone()) {
+        .Some(v) => if v != "off" { return .None },
+        .None => {}
+    }
+    match drs_env_get(entry.env.clone(), "GOENV".clone()) {
+        .Some(v) => if v != "off" { return .None },
+        .None => {}
+    }
+    let packages: Vec<str> = Vec.new()
+    let mut_i: u64 = 1
+    while mut_i < args.len() {
+        let arg = args[mut_i].clone()
+        if arg == "-v" || arg == "-x" || arg == "-a" || arg == "-race" || arg == "-trimpath"
+            || arg == "-buildvcs=true" || arg == "-buildvcs=false"
+        {
+            mut_i += 1
+            continue
+        }
+        let flag_prefix = arg.starts_with("-ldflags") || arg.starts_with("-gcflags")
+            || arg.starts_with("-asmflags") || arg.starts_with("-tags")
+        if flag_prefix {
+            let value = "".clone()
+            if arg.contains("=") {
+                let eq = arg.find("=") ?? 0
+                value = arg[eq + 1..].clone()
+            } else {
+                mut_i += 1
+                if mut_i >= args.len() {
+                    return .None
+                }
+                value = args[mut_i].clone()
+            }
+            if value.len() == 0 || value.contains("-o ") || value.contains("-o=") {
+                return .None
+            }
+            // Also detect leading -o in value.
+            if value.starts_with("-o") {
+                return .None
+            }
+            mut_i += 1
+            continue
+        }
+        if arg == "." {
+            packages.push(arg)
+            mut_i += 1
+            continue
+        }
+        return .None
+    }
+    if packages.len() > 1 {
+        return .None
+    }
+    let base = jcd_basename(module_name)
+    .Some(mbc_posix_join(workdir, base))
+}
+
+fn drs_compiled_output(
+    tokens: Vec<str>,
+    command: DrsDirect,
+    compiler: str,
+    entry: DrsEntry,
+    module: Option<str>,
+    module_roots: Vec<str>,
+) -> Option<str> {
+    if command.name != compiler {
+        return .None
+    }
+    if compiler == "go" && (command.args.len() == 0 || command.args[0] != "build") {
+        return .None
+    }
+    for arg in command.args.clone() {
+        if arg == "--help" || arg == "-h" || arg == "--version" {
+            return .None
+        }
+        if arg.starts_with("-buildmode=") {
+            let v = arg[11..].clone()
+            if v != "exe" && v != "pie" {
+                return .None
+            }
+        }
+    }
+    let mode_index: Option<u64> = {
+        let k: u64 = 0
+        let found: Option<u64> = .None
+        while k < command.args.len() {
+            if command.args[k] == "-buildmode" {
+                found = .Some(k)
+                break
+            }
+            k += 1
+        }
+        found
+    }
+    match mode_index {
+        .Some(mi) => {
+            if mi + 1 >= command.args.len() {
+                return .None
+            }
+            let v = command.args[mi + 1].clone()
+            if v != "exe" && v != "pie" {
+                return .None
+            }
+        }
+        .None => {}
+    }
+    let output_index: Option<u64> = {
+        let k: u64 = 0
+        let found: Option<u64> = .None
+        while k < command.args.len() {
+            if command.args[k] == "-o" {
+                found = .Some(k)
+                break
+            }
+            k += 1
+        }
+        found
+    }
+    let output: Option<str> = match output_index {
+        .Some(oi) => {
+            if oi + 1 < command.args.len() {
+                .Some(command.args[oi + 1].clone())
+            } else {
+                .None
+            }
+        }
+        .None => {
+            let found = "".clone()
+            let has = false
+            let mut_k: u64 = 0
+            while mut_k < command.args.len() {
+                if command.args[mut_k].starts_with("-o=") {
+                    found = command.args[mut_k][3..].clone()
+                    has = true
+                    break
+                }
+                mut_k += 1
+            }
+            if has { .Some(found) } else { .None }
+        }
+    }
+    match output {
+        .Some(out) => {
+            if out.ends_with("/") {
+                return .None
+            }
+            return drs_resolve_path(out, entry.workdir.clone(), entry.env.clone())
+        }
+        .None => {}
+    }
+    if compiler == "go" {
+        return drs_default_go_output(command.args.clone(), entry, module, module_roots)
+    }
+    .None
+}
+
+fn drs_find_artifact(artifacts: Vec<DrsArtifact>, path: str) -> Option<DrsArtifact> {
+    for artifact in artifacts {
+        if artifact.path == path {
+            return .Some(artifact.clone())
+        }
+    }
+    .None
+}
+
+fn drs_set_artifact(artifacts: Vec<DrsArtifact>, path: str, line: u64) -> Vec<DrsArtifact> {
+    let out: Vec<DrsArtifact> = Vec.new()
+    let found = false
+    for artifact in artifacts {
+        if artifact.path == path {
+            out.push(DrsArtifact { path: path.clone(), line })
+            found = true
+        } else {
+            out.push(artifact.clone())
+        }
+    }
+    if !found {
+        out.push(DrsArtifact { path: path.clone(), line })
+    }
+    out
+}
+
+fn drs_find_retained(
+    stages: Vec<DrsStage>,
+    source_index: u64,
+    go_module: Option<str>,
+) -> Option<DrsRetained> {
+    let compiler = stages[source_index].compiler.clone()
+    if compiler.len() == 0 {
+        return .None
+    }
+    let artifacts: Vec<DrsArtifact> = Vec.new()
+    let module_roots: Vec<str> = Vec.new()
+    let compiler_directory = if compiler == "go" {
+        "/usr/local/go".clone()
+    } else {
+        "/usr/local/rustup".clone()
+    }
+    for stage_idx in drs_stage_ancestry(stages.clone(), source_index) {
+        let entries = stages[stage_idx].entries.clone()
+        for entry in entries {
+            let keyword = entry.instr.keyword.clone()
+            if keyword == "copy" || keyword == "add" {
+                if artifacts.len() > 0 {
+                    return .None
+                }
+                let copy_opt = drs_parse_copy(entry.instr.clone())
+                match copy_opt {
+                    .Some(copy) => {
+                        let has_from = {
+                            let found = false
+                            for flag in entry.instr.flags.clone() {
+                                if flag.0 == "from" {
+                                    found = true
+                                }
+                            }
+                            found
+                        }
+                        if !has_from {
+                            let sources_match = copy.sources.contains(".".clone())
+                                || copy.sources.contains("./".clone())
+                                || copy.sources.contains("go.mod".clone())
+                            if sources_match {
+                                match drs_resolve_path(copy.dest.clone(), entry.workdir.clone(), entry.env.clone()) {
+                                    .Some(destination) => {
+                                        if copy.sources.contains(".".clone())
+                                            || copy.sources.contains("./".clone())
+                                            || copy.dest.ends_with("/")
+                                            || entry.dirs.contains(destination.clone())
+                                        {
+                                            if !module_roots.contains(destination.clone()) {
+                                                module_roots.push(destination)
+                                            }
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+                continue
+            }
+            if keyword != "run" {
+                continue
+            }
+            let commands = drs_docker_run_commands(entry.instr.clone())
+            if commands.len() == 0 {
+                if artifacts.len() > 0 {
+                    return .None
+                }
+                module_roots = Vec.new()
+            }
+            for tokens in commands {
+                let command = drs_direct(tokens.clone())
+                let output_opt = drs_compiled_output(
+                    tokens.clone(),
+                    command.clone(),
+                    compiler.clone(),
+                    entry.clone(),
+                    go_module.clone(),
+                    module_roots.clone(),
+                )
+                match output_opt {
+                    .Some(output) => {
+                        artifacts = drs_set_artifact(artifacts, output, entry.instr.start_line)
+                    }
+                    .None => {
+                        if command.name == "cp" && command.args.len() == 2 {
+                            let input_opt = drs_resolve_path(
+                                command.args[0].clone(),
+                                entry.workdir.clone(),
+                                entry.env.clone(),
+                            )
+                            let artifact_opt: Option<DrsArtifact> = match input_opt {
+                                .Some(input) => drs_find_artifact(artifacts.clone(), input),
+                                .None => .None
+                            }
+                            let dest_opt = drs_resolve_path(
+                                command.args[1].clone(),
+                                entry.workdir.clone(),
+                                entry.env.clone(),
+                            )
+                            let .Some(artifact) = artifact_opt else {
+                                if artifacts.len() > 0 {
+                                    return .None
+                                }
+                                module_roots = Vec.new()
+                                continue
+                            }
+                            let .Some(mut_destination) = dest_opt else {
+                                if artifacts.len() > 0 {
+                                    return .None
+                                }
+                                module_roots = Vec.new()
+                                continue
+                            }
+                            if command.args[1].ends_with("/") || entry.dirs.contains(mut_destination.clone()) {
+                                mut_destination = mbc_posix_join(mut_destination, jcd_basename(artifact.path.clone()))
+                            }
+                            artifacts = drs_set_artifact(artifacts, mut_destination, artifact.line)
+                        } else if command.name == "rm" {
+                            for arg in command.args.clone() {
+                                if arg.starts_with("-") {
+                                    continue
+                                }
+                                let value = if arg.ends_with("/*") {
+                                    arg[..arg.len() - 2].clone()
+                                } else {
+                                    arg.clone()
+                                }
+                                let removed_opt = drs_resolve_path(value, entry.workdir.clone(), entry.env.clone())
+                                let .Some(removed) = removed_opt else { return .None }
+                                if drs_path_within(compiler_directory.clone(), removed.clone())
+                                    || drs_path_within(removed.clone(), compiler_directory.clone())
+                                {
+                                    return .None
+                                }
+                                let kept_artifacts: Vec<DrsArtifact> = Vec.new()
+                                for art in artifacts.clone() {
+                                    if !drs_path_within(art.path.clone(), removed.clone()) {
+                                        kept_artifacts.push(art.clone())
+                                    }
+                                }
+                                artifacts = kept_artifacts
+                                let kept_roots: Vec<str> = Vec.new()
+                                for root in module_roots.clone() {
+                                    if !drs_path_within(root.clone(), removed.clone()) {
+                                        kept_roots.push(root.clone())
+                                    }
+                                }
+                                module_roots = kept_roots
+                            }
+                        } else if command.name != "mkdir"
+                            && !(command.name == "go" && command.args.len() >= 2
+                                && command.args[0] == "mod" && command.args[1] == "download")
+                        {
+                            if artifacts.len() > 0 {
+                                return .None
+                            }
+                            module_roots = Vec.new()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if artifacts.len() > 0 {
+        .Some(DrsRetained { compiler, artifacts })
+    } else {
+        .None
+    }
+}
+
+fn drs_non_runtime_token(token: str) -> bool {
+    let lower = ascii_lower(token)
+    if lower == "build" || lower == "builder" || lower == "dev" || lower == "development"
+        || lower == "test" || lower == "tests" || lower == "ci" || lower == "debug"
+        || lower == "tool" || lower == "tools" || lower == "toolchain" || lower == "bench"
+        || lower == "benchmark"
+    {
+        return true
+    }
+    false
+}
+
+fn drs_matches_non_runtime(text: str) -> bool {
+    let lower = ascii_lower(text)
+    let mut_i: u64 = 0
+    let mut_start: u64 = 0
+    while mut_i <= lower.len() {
+        let at_end = mut_i == lower.len()
+        let b = if at_end { 0 } else { lower.byte(mut_i) }
+        let is_word = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        if !is_word {
+            if mut_i > mut_start && drs_non_runtime_token(lower[mut_start..mut_i].clone()) {
+                return true
+            }
+            mut_start = mut_i + 1
+        }
+        mut_i += 1
+    }
+    false
+}
+
+fn drs_strip_leading_comments(content: str) -> str {
+    let i: u64 = 0
+    loop {
+        while i < content.len() && (content.byte(i) == 32 || content.byte(i) == 9
+            || content.byte(i) == 10 || content.byte(i) == 13)
+        {
+            i += 1
+        }
+        if i + 1 < content.len() && content.byte(i) == 47 && content.byte(i + 1) == 47 {
+            let rel = content[i..].find("\n") ?? content.len() - i
+            if rel >= content.len() - i {
+                return "".clone()
+            }
+            i += rel + 1
+            continue
+        }
+        if i + 1 < content.len() && content.byte(i) == 47 && content.byte(i + 1) == 42 {
+            let rel = content[i + 2..].find("*/") ?? content.len() - (i + 2)
+            if rel >= content.len() - (i + 2) {
+                return "".clone()
+            }
+            i += 2 + rel + 2
+            continue
+        }
+        break
+    }
+    content[i..].clone()
+}
+
+fn drs_go_main_module(scan: RepositoryScanContext, context_rel: str) -> Option<str> {
+    let go_mod_path = if context_rel == "." || context_rel.len() == 0 {
+        "go.mod".clone()
+    } else {
+        mbc_posix_join(context_rel.clone(), "go.mod".clone())
+    }
+    let mod_text = scan.cached_text(go_mod_path) ?? return .None
+    let module_name = "".clone()
+    for line in mod_text.split("\n") {
+        let trimmed = line.trim().clone()
+        if trimmed.starts_with("module") {
+            let mut_tokens: Vec<str> = Vec.new()
+            for tok in trimmed.split(" ") {
+                let t = tok.trim().clone()
+                if t.len() > 0 {
+                    mut_tokens.push(t)
+                }
+            }
+            if mut_tokens.len() == 2 && mut_tokens[0] == "module" {
+                module_name = mut_tokens[1].clone()
+                break
+            }
+        }
+    }
+    if module_name.len() == 0 {
+        return .None
+    }
+    let prefix = if context_rel == "." || context_rel.len() == 0 {
+        "".clone()
+    } else {
+        "${context_rel}/".clone()
+    }
+    let mut_count: u64 = 0
+    for path in scan.cached_paths() {
+        if !path.ends_with(".go") || path.ends_with("_test.go") {
+            continue
+        }
+        let rel = if prefix.len() == 0 {
+            if path.contains("/") {
+                continue
+            }
+            path.clone()
+        } else {
+            if !path.starts_with(prefix.clone()) {
+                continue
+            }
+            let rest = path[prefix.len()..].clone()
+            if rest.contains("/") {
+                continue
+            }
+            path.clone()
+        }
+        let _ = rel;
+        if mut_count >= 32 {
+            break
+        }
+        let content = scan.cached_text(path.clone()) ?? continue
+        mut_count += 1
+        let stripped = drs_strip_leading_comments(content)
+        if stripped.starts_with("package") {
+            let after_pkg = 7
+            if after_pkg < stripped.len() {
+                let b = stripped.byte(after_pkg)
+                if b == 32 || b == 9 || b == 10 || b == 13 {
+                    let mut_i = after_pkg
+                    while mut_i < stripped.len() && (stripped.byte(mut_i) == 32
+                        || stripped.byte(mut_i) == 9 || stripped.byte(mut_i) == 10
+                        || stripped.byte(mut_i) == 13)
+                    {
+                        mut_i += 1
+                    }
+                    if stripped[mut_i..].starts_with("main") {
+                        let end = mut_i + 4
+                        if end >= stripped.len() || !drs_is_var_char(stripped.byte(end)) {
+                            return .Some(module_name)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn drs_normalize_rel(repo_root: str, value: str) -> str {
+    let normalized = value.replace("\\", "/")
+    let root = repo_root.trim().clone()
+    if root.len() > 0 && root != "." && normalized.starts_with(root.clone()) {
+        let rest = normalized[root.len()..].clone()
+        let trimmed = if rest.starts_with("/") { rest[1..].clone() } else { rest }
+        return mbc_posix_normalize(trimmed)
+    }
+    mbc_posix_normalize(normalized)
+}
+
+fn drs_with_string(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<str> {
+    let .Some(with_id) = step.with_node else { return .None }
+    let with_value = workflow.doc.value(with_id)
+    match with_value.get(key) {
+        .Some(.Str(s)) => .Some(s.clone()),
+        _ => .None
+    }
+}
+
+fn drs_docker_build_operand(args: Vec<str>) -> Vec<str> {
+    // Extract last context operand, skipping option values.
+    let value_opts = "-t --tag -f --file --target --platform --build-arg --cache-from --cache-to --output -o --progress --network --secret --ssh --label --builder --add-host --ulimit --memory -m --cpuset-cpus --cpuset-mems --shm-size --iidfile --metadata-file --build-context --allow --attest --annotation --provenance --sbom --quiet -q --no-cache --pull --buildkitd-flags --load --push --rm --force-rm --isolation --squash --compress --cpu-period --cpu-quota --cpu-shares --memory-swap --network --security-opt --isolation"
+        .split(" ")
+    let operands: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg.starts_with("-") {
+            if !arg.contains("=") && value_opts.contains(arg.clone()) {
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        operands.push(arg)
+        i += 1
+    }
+    operands
+}
+
+fn drs_option_value(args: Vec<str>, flag: str) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == flag {
+            if i + 1 < args.len() {
+                return .Some(args[i + 1].clone())
+            }
+            return .None
+        }
+        if arg.starts_with("${flag}=".clone()) {
+            return .Some(arg[flag.len() + 1..].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+
+fn drs_normalize_file_value(value: Option<str>) -> Option<str> {
+    match value {
+        .None => .None,
+        .Some(s) => {
+            let trimmed = s.trim().clone()
+            if trimmed.len() == 0 || trimmed.starts_with("$${{") {
+                .None
+            } else {
+                .Some(trimmed)
+            }
+        }
+    }
+}
+
+fn drs_collect_targets(
+    workflows: Vec<WorkflowDocument>,
+    repo_root: str,
+) -> Vec<DrsTarget> {
+    let out: Vec<DrsTarget> = Vec.new()
+    for workflow in workflows {
+        for job in workflow.jobs.clone() {
+            let step_index: u64 = 0
+            for step in job.steps.clone() {
+                let uses = step.uses ?? "".clone()
+                if starts_with_ci(uses, "docker/build-push-action@") {
+                    let context_value = match drs_with_string(workflow, step, "context".clone()) {
+                        .Some(s) => {
+                            let trimmed = s.trim().clone()
+                            if trimmed.len() == 0 {
+                                ".".clone()
+                            } else {
+                                trimmed
+                            }
+                        }
+                        .None => ".".clone()
+                    }
+                    if context_value.starts_with("$${{") {
+                        continue
+                    }
+                    let file_value = drs_normalize_file_value(
+                        drs_with_string(workflow, step, "file".clone()),
+                    )
+                    let target_stage = drs_with_string(workflow, step, "target".clone())
+                    let context_rel = drs_normalize_rel(repo_root.clone(), context_value.clone())
+                    let dockerfile_rel = match file_value {
+                        .Some(f) => {
+                            if context_rel == "." || context_rel.len() == 0 {
+                                drs_normalize_rel(repo_root.clone(), f)
+                            } else {
+                                drs_normalize_rel(repo_root.clone(), "${context_rel}/${f}".clone())
+                            }
+                        }
+                        .None => {
+                            if context_rel == "." || context_rel.len() == 0 {
+                                "Dockerfile".clone()
+                            } else {
+                                mbc_posix_join(context_rel.clone(), "Dockerfile".clone())
+                            }
+                        }
+                    }
+                    out.push(DrsTarget {
+                        workflow: workflow.relative_path.clone(),
+                        context: context_rel,
+                        dockerfile: dockerfile_rel,
+                        target_stage,
+                        job_id: job.id.clone(),
+                        step_index,
+                    })
+                    step_index += 1
+                    continue
+                }
+                let run = step.run ?? ""
+                if run.len() == 0 {
+                    continue
+                }
+                for args in docker_build_arguments(run.clone()) {
+                    let target_stage = drs_option_value(args.clone(), "--target".clone())
+                    let file_value: Option<str> = match drs_option_value(args.clone(), "--file".clone()) {
+                        .Some(v) => .Some(v),
+                        .None => drs_option_value(args.clone(), "-f".clone())
+                    }
+                    let operands = drs_docker_build_operand(args.clone())
+                    let context_value = if operands.len() > 0 {
+                        operands[operands.len() - 1].clone()
+                    } else {
+                        ".".clone()
+                    }
+                    if context_value.contains("$") || context_value.contains("`")
+                        || context_value.contains("__shell_substitution__")
+                    {
+                        continue
+                    }
+                    let file_check = file_value ?? "".clone()
+                    if file_check.contains("$") || file_check.contains("`") {
+                        continue
+                    }
+                    let context_rel = drs_normalize_rel(repo_root.clone(), context_value.clone())
+                    let dockerfile_rel = match file_value {
+                        .Some(f) => {
+                            if context_rel == "." || context_rel.len() == 0 {
+                                drs_normalize_rel(repo_root.clone(), f)
+                            } else {
+                                drs_normalize_rel(repo_root.clone(), "${context_rel}/${f}".clone())
+                            }
+                        }
+                        .None => {
+                            if context_rel == "." || context_rel.len() == 0 {
+                                "Dockerfile".clone()
+                            } else {
+                                mbc_posix_join(context_rel.clone(), "Dockerfile".clone())
+                            }
+                        }
+                    }
+                    out.push(DrsTarget {
+                        workflow: workflow.relative_path.clone(),
+                        context: context_rel,
+                        dockerfile: dockerfile_rel,
+                        target_stage,
+                        job_id: job.id.clone(),
+                        step_index,
+                    })
+                }
+                step_index += 1
+            }
+        }
+    }
+    out
+}
+
+fn drs_find_rootfs_evidence(
+    instructions: Vec<RdrtInstr>,
+    target_stage: Option<str>,
+    go_module: Option<str>,
+) -> Option<DrsEvidence> {
+    let context_opt = drs_build_stage_context(instructions.clone(), target_stage)
+    let .Some(context) = context_opt else { return .None }
+    let output = context.stages[context.output_index].clone()
+    match output.alias.clone() {
+        .Some(alias) => {
+            if drs_matches_non_runtime(alias) {
+                return .None
+            }
+        }
+        .None => {}
+    }
+    let output_entries: Vec<DrsEntry> = Vec.new()
+    for stage_idx in context.ancestry.clone() {
+        for entry in context.stages[stage_idx].entries.clone() {
+            output_entries.push(entry.clone())
+        }
+    }
+    let execution: Vec<RdrtInstr> = Vec.new()
+    for entry in output_entries.clone() {
+        if entry.instr.keyword == "entrypoint" || entry.instr.keyword == "cmd" {
+            execution.push(entry.instr.clone())
+        }
+    }
+    if execution.len() == 0 {
+        return .None
+    }
+    let last_command = {
+        let found: Option<RdrtInstr> = .None
+        for instr in execution.clone() {
+            if instr.keyword == "entrypoint" {
+                found = .Some(instr.clone())
+            }
+        }
+        match found {
+            .Some(v) => v,
+            .None => execution[execution.len() - 1].clone()
+        }
+    }
+    let content = last_command.args.trim().clone()
+    let first = if last_command.json_strings.len() > 0 {
+        last_command.json_strings[0].clone()
+    } else {
+        let stripped = if content.starts_with("exec ") {
+            content[5..].trim().clone()
+        } else {
+            content.clone()
+        }
+        let space = stripped.find(" ") ?? stripped.find("\t") ?? stripped.len()
+        let mut_tok = stripped[..space].clone()
+        let tq0 = if mut_tok.len() > 0 { mut_tok.byte(0) } else { 0 }
+        if tq0 == 34 || tq0 == 39 {
+            mut_tok = mut_tok[1..].clone()
+        }
+        let tq1 = if mut_tok.len() > 0 { mut_tok.byte(mut_tok.len() - 1) } else { 0 }
+        if tq1 == 34 || tq1 == 39 {
+            mut_tok = mut_tok[..mut_tok.len() - 1].clone()
+        }
+        mut_tok
+    }
+    if output.workdir.is_none() && !first.starts_with("/") {
+        return .None
+    }
+    let mut_index: u64 = 0
+    while mut_index < output_entries.len() {
+        let entry = output_entries[mut_index].clone()
+        let copy_opt = drs_parse_copy(entry.instr.clone())
+        let .Some(copy) = copy_opt else {
+            mut_index += 1
+            continue
+        }
+        if copy.sources.len() != 1 {
+            mut_index += 1
+            continue
+        }
+        let source_value = copy.sources[0].clone()
+        let mut_bad_source = false
+        for ch in ["$", "*", "?"] {
+            if source_value.contains(ch) {
+                mut_bad_source = true
+            }
+        }
+        if mut_bad_source || mbc_posix_normalize(source_value.clone()) != "/" {
+            mut_index += 1
+            continue
+        }
+        let dest_resolved = drs_resolve_path(copy.dest.clone(), entry.workdir.clone(), entry.env.clone())
+        if dest_resolved != .Some("/".clone()) {
+            mut_index += 1
+            continue
+        }
+        let mut_bad_flag = false
+        let mut_from: Option<str> = .None
+        for flag in entry.instr.flags.clone() {
+            if flag.0 == "from" {
+                mut_from = .Some(flag.1.clone())
+            } else {
+                mut_bad_flag = true
+            }
+        }
+        if mut_bad_flag {
+            mut_index += 1
+            continue
+        }
+        let .Some(from_value) = mut_from else {
+            mut_index += 1
+            continue
+        }
+        let from_lower = ascii_lower(from_value.clone())
+        let source_index_opt: Option<u64> = {
+            let found: Option<u64> = .None
+            for stage in context.stages.clone() {
+                let alias_match = match stage.alias.clone() {
+                    .Some(a) => a == from_lower,
+                    .None => false
+                }
+                if alias_match || "${stage.index}" == from_value {
+                    found = .Some(stage.index)
+                    break
+                }
+            }
+            found
+        }
+        let .Some(source_index) = source_index_opt else {
+            mut_index += 1
+            continue
+        }
+        let source_stage = context.stages[source_index].clone()
+        if source_stage.from_instr.start_line >= entry.instr.start_line {
+            mut_index += 1
+            continue
+        }
+        if context.ancestry.contains(source_index) {
+            mut_index += 1
+            continue
+        }
+        let mut_after_mutation = false
+        let ai = mut_index + 1
+        let mut_ai = ai
+        while mut_ai < output_entries.len() {
+            let kw = output_entries[mut_ai].instr.keyword.clone()
+            if kw == "run" || kw == "copy" || kw == "add" {
+                mut_after_mutation = true
+            }
+            mut_ai += 1
+        }
+        if mut_after_mutation {
+            mut_index += 1
+            continue
+        }
+        let retained_opt = drs_find_retained(context.stages.clone(), source_index, go_module.clone())
+        let .Some(retained) = retained_opt else {
+            mut_index += 1
+            continue
+        }
+        // Resolve executed command path against output workdir.
+        let cmd_opt = rdrt_command_arguments(last_command.clone())
+        let .Some(cmd) = cmd_opt else {
+            mut_index += 1
+            continue
+        }
+        if cmd.len() == 0 {
+            mut_index += 1
+            continue
+        }
+        let mut_flow = false
+        for arg in cmd.clone() {
+            if arg == "&&" || arg == "||" || arg == ";" || arg == "|" || arg == "\n" {
+                mut_flow = true
+            }
+        }
+        if mut_flow {
+            mut_index += 1
+            continue
+        }
+        let executable = if cmd[0] == "exec" {
+            if cmd.len() > 1 { cmd[1].clone() } else { "".clone() }
+        } else {
+            cmd[0].clone()
+        }
+        if !executable.contains("/") {
+            mut_index += 1
+            continue
+        }
+        let workdir = match output.workdir.clone() {
+            .Some(w) => w,
+            .None => "/".clone()
+        }
+        let executed_opt = drs_resolve_path(executable, .Some(workdir), Vec.new())
+        let .Some(executed_path) = executed_opt else {
+            mut_index += 1
+            continue
+        }
+        let mut_artifact: Option<DrsArtifact> = .None
+        for artifact in retained.artifacts.clone() {
+            if artifact.path == executed_path {
+                mut_artifact = .Some(artifact.clone())
+                break
+            }
+        }
+        let .Some(artifact) = mut_artifact else {
+            mut_index += 1
+            continue
+        }
+        let source_label = match source_stage.alias.clone() {
+            .Some(a) => a,
+            .None => "${source_index}".clone()
+        }
+        return .Some(DrsEvidence {
+            copy_line: entry.instr.start_line,
+            artifact_path: artifact.path.clone(),
+            artifact_line: artifact.line,
+            source: source_label,
+            compiler: retained.compiler.clone(),
+        })
+    }
+    .None
+}
+
+fn drs_meta() -> RuleMeta {
+    RuleMeta.new(
+        "dockerfile-runtime-copies-builder-rootfs",
+        .Warning,
+        .Medium,
+        "docs/rules/dockerfile-runtime-copies-builder-rootfs.md",
+    )
+}
+
+pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let repo_root = scan.repo_root.clone()
+    let targets = drs_collect_targets(workflows, repo_root.clone())
+    if targets.len() == 0 {
+        return findings
+    }
+    let meta = drs_meta()
+    let emitted: Vec<str> = Vec.new()
+    for target in targets {
+        let file = target.dockerfile.clone()
+        if emitted.contains(file.clone()) {
+            continue
+        }
+        if drs_matches_non_runtime(file.clone()) {
+            continue
+        }
+        let text_opt = scan.cached_text(file.clone())
+        let .Some(text) = text_opt else { continue }
+        let instructions = rdrt_parse_instructions(text)
+        let go_module = drs_go_main_module(scan, target.context)
+        let evidence_opt = drs_find_rootfs_evidence(instructions, target.target_stage.clone(), go_module)
+        let .Some(evidence) = evidence_opt else { continue }
+        let compiler_label = if evidence.compiler == "go" { "Go".clone() } else { "Rust".clone() }
+        let message = "The output image in ${file} copies the entire ${compiler_label} builder filesystem from stage ${evidence.source} at line ${evidence.copy_line}, then executes ${evidence.artifact_path}, compiled at line ${evidence.artifact_line}.".clone()
+        let why = "Copying a compiler builder's entire merged filesystem carries compiler binaries, source and other surviving build-only files into the output image. Targeted artifact copies can reduce snapshot, export, push, pull and extraction work.".clone()
+        let suggestion = "Copy only the executable and required runtime assets from the builder into a compatible runtime base. Preserve dynamic libraries, certificates, timezone data, ownership and runtime behavior; verify whether a full rootfs is intentional.".clone()
+        let measurement = "Compare output image bytes and export, push, cold pull and extraction time. Verify startup, ABI compatibility and application behavior; do not assume that copying / inherits the source stage's historical layers or image configuration.".clone()
+        let ai = "Review the rootfs COPY at line ${evidence.copy_line} in ${file}. ${evidence.artifact_path} is compiled at line ${evidence.artifact_line} in ${evidence.source}. Replace the full-root transfer with explicit artifact and necessary runtime-asset copies only after checking rootfs assembly intent, ABI, permissions and application behavior.".clone()
+        let target_ctx = context
+        if target.workflow.len() > 0 {
+            target_ctx.primary_workflow_path = .Some(target.workflow.clone())
+        }
+        let diagnostic = rd_build_diagnostic(
+            target_ctx,
+            meta.clone(),
+            file.clone(),
+            message,
+            why,
+            suggestion,
+            measurement,
+            ai,
+            70,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = evidence.copy_line
+        diagnostic.location.column = 1
+        findings.push(diagnostic)
+        emitted.push(file)
+    }
+    findings
+}

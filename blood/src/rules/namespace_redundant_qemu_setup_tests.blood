@@ -1,0 +1,75 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of namespace-redundant-qemu-setup in the TS suite.
+
+test "namespace-redundant-qemu flags QEMU setup beside Docker builds on Namespace" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/setup-qemu-action@v3\n      - run: docker build -t app .\n",
+    )?
+    let findings = check_namespace_redundant_qemu_setup(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "namespace-redundant-qemu-setup"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 66
+    assert findings[0].message.contains("build")
+}
+
+test "namespace-redundant-qemu skips jobs that configure their own builder" {
+    let buildx = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/setup-qemu-action@v3\n      - uses: docker/setup-buildx-action@v3\n      - run: docker build -t app .\n",
+    )?
+    assert check_namespace_redundant_qemu_setup(buildx).len() == 0
+
+    let default_builder = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/setup-qemu-action@v3\n      - run: docker buildx use default\n      - run: docker build -t app .\n",
+    )?
+    assert check_namespace_redundant_qemu_setup(default_builder).len() == 0
+}
+
+test "namespace-redundant-qemu keeps QEMU when something outside Docker needs it" {
+    for run in ["qemu-system-x86_64 disk.img", "qemu-img convert a b", "docker run --platform linux/arm64 image"] {
+        let w = parse_workflow(
+            "wf.yml",
+            "",
+            "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/setup-qemu-action@v3\n      - run: docker build -t app .\n      - run: $run\n",
+        )?
+        assert check_namespace_redundant_qemu_setup(w).len() == 0
+    }
+}
+
+test "namespace-redundant-qemu skips non-Namespace, opt-out and non-build jobs" {
+    let plain = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/setup-qemu-action@v3\n      - run: docker build -t app .\n",
+    )?
+    assert check_namespace_redundant_qemu_setup(plain).len() == 0
+
+    let opt_out = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: [namespace-profile-foo, nscloud-no-remote-builders]\n    steps:\n      - uses: docker/setup-qemu-action@v3\n      - run: docker build -t app .\n",
+    )?
+    assert check_namespace_redundant_qemu_setup(opt_out).len() == 0
+
+    let no_build = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/setup-qemu-action@v3\n",
+    )?
+    assert check_namespace_redundant_qemu_setup(no_build).len() == 0
+
+    let no_qemu = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - run: docker build -t app .\n",
+    )?
+    assert check_namespace_redundant_qemu_setup(no_qemu).len() == 0
+}

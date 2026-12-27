@@ -1,0 +1,731 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/db-io-decision.ts.
+
+@derive(Copy, Eq, Show)
+pub enum DbType {
+    Mysql
+    Postgres
+    Mongodb
+    Clickhouse
+    Cockroachdb
+    Minio
+    Kafka
+    Rabbitmq
+}
+
+pub fn dbio_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+pub fn dbio_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+fn dbio_normalized_image_name(image: str) -> str {
+    let out = ascii_lower(image)
+    if out.starts_with("docker.io/") {
+        out = out[10..].clone()
+    }
+    if out.starts_with("library/") {
+        out = out[8..].clone()
+    }
+    let at = out.find("@") ?? 0
+    if out.contains("@") {
+        out = out[..at].clone()
+    }
+    out
+}
+
+fn dbio_bitnami_data_dir(image: str) -> Option<str> {
+    let normalized = dbio_normalized_image_name(image)
+    if !normalized.starts_with("bitnami/") {
+        return .None
+    }
+    let rest = normalized[8..]
+    let names = "mysql mariadb postgresql mongodb kafka rabbitmq minio".split(" ")
+    for name in names {
+        if rest.starts_with(name) {
+            let after = rest[name.len()..]
+            if after.is_empty() || after.starts_with(":") || after.starts_with("/") {
+                if name == "mysql" {
+                    return .Some("/bitnami/mysql".clone())
+                }
+                if name == "mariadb" {
+                    return .Some("/bitnami/mariadb".clone())
+                }
+                if name == "postgresql" {
+                    return .Some("/bitnami/postgresql".clone())
+                }
+                if name == "mongodb" {
+                    return .Some("/bitnami/mongodb".clone())
+                }
+                if name == "kafka" {
+                    return .Some("/bitnami/kafka".clone())
+                }
+                if name == "rabbitmq" {
+                    return .Some("/bitnami/rabbitmq".clone())
+                }
+                return .Some("/bitnami/minio/data".clone())
+            }
+        }
+    }
+    .None
+}
+
+pub fn dbio_data_dir(db_type: DbType) -> str {
+    match db_type {
+        .Mysql => "/var/lib/mysql".clone(),
+        .Postgres => "/var/lib/postgresql/data".clone(),
+        .Mongodb => "/data/db".clone(),
+        .Clickhouse => "/var/lib/clickhouse".clone(),
+        .Cockroachdb => "/cockroach/cockroach-data".clone(),
+        .Minio => "/data".clone(),
+        .Kafka => "/var/lib/kafka/data".clone(),
+        .Rabbitmq => "/var/lib/rabbitmq".clone()
+    }
+}
+
+pub fn dbio_name(db_type: DbType) -> str {
+    match db_type {
+        .Mysql => "MySQL".clone(),
+        .Postgres => "PostgreSQL".clone(),
+        .Mongodb => "MongoDB".clone(),
+        .Clickhouse => "ClickHouse".clone(),
+        .Cockroachdb => "CockroachDB".clone(),
+        .Minio => "MinIO".clone(),
+        .Kafka => "Kafka".clone(),
+        .Rabbitmq => "RabbitMQ".clone()
+    }
+}
+
+fn dbio_starts_image(n: str, prefix: str) -> bool {
+    if !n.starts_with(prefix) {
+        return false
+    }
+    let after = n[prefix.len()..]
+    after.is_empty() || after.starts_with(":") || after.starts_with("/")
+}
+
+pub fn dbio_default_data_dir(db_type: DbType, image: str) -> str {
+    match dbio_bitnami_data_dir(image) {
+        .Some(dir) => return dir,
+        .None => {}
+    }
+    let normalized = dbio_normalized_image_name(image)
+    if normalized.starts_with("apache/kafka") {
+        let rest = normalized[12..]
+        let rest2 = if rest.starts_with("-native") { rest[7..] } else { rest }
+        if rest2.is_empty() || rest2.starts_with(":") || rest2.starts_with("/") {
+            return "/tmp/kraft-combined-logs".clone()
+        }
+    }
+    if dbio_starts_image(normalized, "wurstmeister/kafka") {
+        return "/kafka/kafka-logs".clone()
+    }
+    dbio_data_dir(db_type)
+}
+
+fn dbio_parse_two_digits(text: str, at: u64) -> Option<u64> {
+    if at + 2 > text.len() {
+        return .None
+    }
+    let a = text.byte(at)
+    let b = text.byte(at + 1)
+    if a < 48 || a > 57 || b < 48 || b > 57 {
+        return .None
+    }
+    .Some((a - 48).to_u64() * 10 + (b - 48).to_u64())
+}
+
+fn dbio_postgres_major(image: str) -> Option<u64> {
+    let normalized = dbio_normalized_image_name(image)
+    let colon = normalized.find(":") ?? 0
+    let tag = if normalized.contains(":") { normalized[colon + 1..].clone() } else { "".clone() }
+    let lower = ascii_lower(tag)
+    let i: u64 = 0
+    while i + 2 <= lower.len() {
+        if lower[i..].starts_with("pg") {
+            let before_ok = i == 0 || !dbio_is_word_byte(lower.byte(i - 1))
+            if before_ok && i + 4 <= lower.len() {
+                let after = i + 4
+                let after_ok = after >= lower.len() || !dbio_is_word_byte(lower.byte(after))
+                if after_ok {
+                    match dbio_parse_two_digits(lower, i + 2) {
+                        .Some(version) => return .Some(version),
+                        .None => {}
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    match dbio_parse_two_digits(tag, 0) {
+        .Some(version) => {
+            if tag.len() == 2 {
+                return .Some(version)
+            }
+            let after = tag.byte(2)
+            if after == 46 || after == 45 {
+                return .Some(version)
+            }
+        }
+        .None => {}
+    }
+    .None
+}
+
+pub fn dbio_valid_abs_path(value: str) -> bool {
+    if !value.starts_with("/") || value.len() < 2 {
+        return false
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 47
+            || b == 46
+            || b == 45
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn dbio_env_get(env: Option<YamlValue>, key: str) -> Option<YamlValue> {
+    match env {
+        .Some(value) => match value {
+            .Map(pairs) => {
+                for pair in pairs {
+                    if pair.key == key {
+                        return .Some(YamlValue.dupe(pair.value))
+                    }
+                }
+                .None
+            }
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+fn dbio_env_has(env: Option<YamlValue>, key: str) -> bool {
+    match env {
+        .Some(value) => match value {
+            .Map(pairs) => {
+                for pair in pairs {
+                    if pair.key == key {
+                        return true
+                    }
+                }
+                false
+            }
+            _ => false
+        }
+        .None => false
+    }
+}
+
+pub fn dbio_postgres_tmpfs_path(image: str, env: Option<YamlValue>) -> Option<str> {
+    if dbio_env_has(env, "PGDATA") {
+        match dbio_env_get(env, "PGDATA") {
+            .Some(.Str(pgdata)) => {
+                if dbio_valid_abs_path(pgdata) {
+                    return .Some(pgdata.clone())
+                }
+            }
+            _ => {}
+        }
+        return .None
+    }
+    match dbio_bitnami_data_dir(image) {
+        .Some(dir) => return .Some(dir),
+        .None => {}
+    }
+    match dbio_postgres_major(image) {
+        .Some(major) => {
+            if major >= 18 {
+                return .Some("/var/lib/postgresql".clone())
+            }
+            return .Some("/var/lib/postgresql/data".clone())
+        }
+        .None => {}
+    }
+    .None
+}
+
+pub fn dbio_detect_db_type(image: str) -> Option<DbType> {
+    let n = dbio_normalized_image_name(image)
+    if n == "mysql"
+        || n.starts_with("mysql:")
+        || n.starts_with("mysql/")
+        || n.starts_with("bitnami/mysql")
+        || n == "mariadb"
+        || n.starts_with("mariadb:")
+        || n.starts_with("bitnami/mariadb")
+        || n == "percona"
+        || n.starts_with("percona:")
+        || n == "percona/percona-server"
+        || n.starts_with("percona/percona-server:")
+    {
+        return .Some(.Mysql)
+    }
+    if n == "postgres"
+        || n.starts_with("postgres:")
+        || n.starts_with("postgres/")
+        || n.starts_with("bitnami/postgresql")
+        || n.starts_with("postgis/")
+        || n.starts_with("timescale/timescaledb")
+        || n.starts_with("pgvector/pgvector")
+        || n == "supabase/postgres"
+        || n.starts_with("supabase/postgres:")
+    {
+        return .Some(.Postgres)
+    }
+    if n == "mongo"
+        || n.starts_with("mongo:")
+        || n.starts_with("bitnami/mongodb")
+        || n.starts_with("mongodb/mongodb-community-server")
+        || n.starts_with("mongodb/mongodb-enterprise-server")
+    {
+        return .Some(.Mongodb)
+    }
+    if n == "clickhouse"
+        || n.starts_with("clickhouse:")
+        || n.starts_with("clickhouse/clickhouse-server")
+    {
+        return .Some(.Clickhouse)
+    }
+    if n == "cockroachdb/cockroach" || n.starts_with("cockroachdb/cockroach:") {
+        return .Some(.Cockroachdb)
+    }
+    if n == "minio"
+        || n.starts_with("minio:")
+        || n == "minio/minio"
+        || n.starts_with("minio/minio:")
+        || n == "bitnami/minio"
+        || n.starts_with("bitnami/minio:")
+    {
+        return .Some(.Minio)
+    }
+    if dbio_kafka_image(n, "apache/kafka", true)
+        || dbio_kafka_image(n, "bitnami/kafka", false)
+        || dbio_kafka_image(n, "confluentinc/cp-kafka", false)
+    {
+        return .Some(.Kafka)
+    }
+    if n == "rabbitmq"
+        || n.starts_with("rabbitmq:")
+        || n == "bitnami/rabbitmq"
+        || n.starts_with("bitnami/rabbitmq:")
+    {
+        return .Some(.Rabbitmq)
+    }
+    let basename = if n.contains("/") {
+        let slash = n.rfind("/") ?? 0
+        let part = n[slash + 1..]
+        let colon = part.find(":") ?? 0
+        if part.contains(":") { part[..colon].clone() } else { part.clone() }
+    } else {
+        let colon = n.find(":") ?? 0
+        if n.contains(":") { n[..colon].clone() } else { n.clone() }
+    }
+    if basename == "postgres" || basename == "postgresql" {
+        return .Some(.Postgres)
+    }
+    if basename == "mysql" || basename == "mariadb" {
+        return .Some(.Mysql)
+    }
+    if basename == "mongo" || basename == "mongodb" {
+        return .Some(.Mongodb)
+    }
+    if basename == "clickhouse" || basename == "clickhouse-server" {
+        return .Some(.Clickhouse)
+    }
+    if basename == "cockroach" {
+        return .Some(.Cockroachdb)
+    }
+    if basename == "minio" {
+        return .Some(.Minio)
+    }
+    if basename == "kafka" {
+        return .Some(.Kafka)
+    }
+    if basename == "rabbitmq" {
+        return .Some(.Rabbitmq)
+    }
+    .None
+}
+
+fn dbio_kafka_image(n: str, prefix: str, allow_native: bool) -> bool {
+    if !n.starts_with(prefix) {
+        return false
+    }
+    let rest = n[prefix.len()..]
+    let rest2 = if allow_native && rest.starts_with("-native") { rest[7..] } else { rest }
+    rest2.is_empty() || rest2.starts_with(":") || rest2.starts_with("@")
+}
+
+pub fn dbio_mongodb_data_path(server_args: str) -> Option<str> {
+    let .Some(start) = find_ci(server_args, "--dbpath", 0) else { return .None }
+    let mut_i = start + 8
+    if mut_i < server_args.len() && server_args.byte(mut_i) == 61 {
+        mut_i += 1
+    } else if mut_i < server_args.len() && dbio_is_space(server_args.byte(mut_i)) {
+        while mut_i < server_args.len() && dbio_is_space(server_args.byte(mut_i)) {
+            mut_i += 1
+        }
+    } else {
+        return .None
+    }
+    let start_arg = mut_i
+    while mut_i < server_args.len() && !dbio_is_space(server_args.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i > start_arg {
+        let value = server_args[start_arg..mut_i].clone()
+        if dbio_valid_abs_path(value) {
+            return .Some(value)
+        }
+    }
+    .None
+}
+
+fn dbio_parse_option_value(text: str, at: u64) -> Option<(str, u64)> {
+    if at >= text.len() {
+        return .None
+    }
+    let first = text.byte(at)
+    if first == 34 || first == 39 {
+        let i = at + 1
+        while i < text.len() && text.byte(i) != first {
+            i += 1
+        }
+        if i < text.len() && i > at + 1 {
+            return .Some((text[at + 1..i].clone(), i + 1))
+        }
+        return .None
+    }
+    let i = at
+    while i < text.len() && !dbio_is_space(text.byte(i)) {
+        i += 1
+    }
+    if i > at {
+        return .Some((text[at..i].clone(), i))
+    }
+    .None
+}
+
+fn dbio_mount_parameter_value(value: str, name: str) -> Option<str> {
+    for part in value.split(",") {
+        let equal = part.find("=") ?? 0
+        if part.contains("=") && equal > 0 && part[..equal].trim() == name {
+            return .Some(part[equal + 1..].trim().clone())
+        }
+    }
+    .None
+}
+
+pub fn dbio_tmpfs_mount_paths(text: str) -> Vec<str> {
+    let paths: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < text.len() {
+        if text[i..].starts_with("--tmpfs") {
+            let mut_j = i + 7
+            if mut_j < text.len() && text.byte(mut_j) == 61 {
+                mut_j += 1
+            } else if mut_j < text.len() && dbio_is_space(text.byte(mut_j)) {
+                while mut_j < text.len() && dbio_is_space(text.byte(mut_j)) {
+                    mut_j += 1
+                }
+            } else {
+                i += 1
+                continue
+            }
+            match dbio_parse_option_value(text, mut_j) {
+                .Some((value, end)) => {
+                    let colon = value.find(":") ?? 0
+                    let mount_path = if value.contains(":") {
+                        value[..colon].clone()
+                    } else {
+                        value.clone()
+                    }
+                    if !mount_path.is_empty() {
+                        paths.push(mount_path)
+                    }
+                    i = end
+                    continue
+                }
+                .None => {
+                    i += 1
+                    continue
+                }
+            }
+        }
+        if text[i..].starts_with("--mount") {
+            let mut_j = i + 7
+            if mut_j < text.len() && text.byte(mut_j) == 61 {
+                mut_j += 1
+            } else if mut_j < text.len() && dbio_is_space(text.byte(mut_j)) {
+                while mut_j < text.len() && dbio_is_space(text.byte(mut_j)) {
+                    mut_j += 1
+                }
+            } else {
+                i += 1
+                continue
+            }
+            match dbio_parse_option_value(text, mut_j) {
+                .Some((value, end)) => {
+                    let kind = dbio_mount_parameter_value(value, "type") ?? ""
+                    if kind == "tmpfs" {
+                        let target = dbio_mount_parameter_value(value, "target") ?? ""
+                        let target2 = if target.is_empty() {
+                            dbio_mount_parameter_value(value, "destination") ?? ""
+                        } else {
+                            target
+                        }
+                        let target3 = if target2.is_empty() {
+                            dbio_mount_parameter_value(value, "dst") ?? ""
+                        } else {
+                            target2
+                        }
+                        if !target3.is_empty() {
+                            paths.push(target3)
+                        }
+                    }
+                    i = end
+                    continue
+                }
+                .None => {
+                    i += 1
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    paths
+}
+
+fn dbio_docker_option_tmpfs_paths(options: Map<str, str>) -> Vec<str> {
+    let text = ""
+    options.for_each { name, value =>
+        if !text.is_empty() {
+            text.push(" ")
+        }
+        if value == "true" {
+            text.push(name.clone())
+        } else {
+            text.push("$name $value")
+        }
+    }
+    dbio_tmpfs_mount_paths(text)
+}
+
+pub fn dbio_resolve_data_dir(
+    db_type: DbType,
+    image: str,
+    server_args: str,
+    env: Option<YamlValue>,
+) -> str {
+    if db_type is .Postgres {
+        match dbio_postgres_tmpfs_path(image, env) {
+            .Some(path) => return path,
+            .None => {}
+        }
+        return dbio_default_data_dir(db_type, image)
+    }
+    if db_type is .Mongodb {
+        match dbio_mongodb_data_path(server_args) {
+            .Some(path) => return path,
+            .None => {}
+        }
+        return dbio_default_data_dir(db_type, image)
+    }
+    dbio_default_data_dir(db_type, image)
+}
+
+pub fn dbio_tmpfs_covers_data_dir(paths: Vec<str>, data_dir: str) -> bool {
+    for mount_path in paths {
+        let normalized = mount_path.clone()
+        while normalized.ends_with("/") {
+            normalized = normalized[..normalized.len() - 1].clone()
+        }
+        if normalized.is_empty() {
+            normalized = "/".clone()
+        }
+        if data_dir == normalized || data_dir.starts_with("${normalized}/") {
+            return true
+        }
+    }
+    false
+}
+
+fn dbio_mysql_has_config(text: str) -> bool {
+    let lower = ascii_lower(text)
+    let i: u64 = 0
+    while i < lower.len() {
+        if lower[i..].starts_with("innodb") {
+            let mut_k = i + 6
+            let mut_ok = true
+            let words = ["flush", "log", "at", "trx", "commit"]
+            for word in words {
+                if mut_k >= lower.len() {
+                    mut_ok = false
+                    break
+                }
+                let b = lower.byte(mut_k)
+                if b != 95 && b != 45 {
+                    mut_ok = false
+                    break
+                }
+                mut_k += 1
+                if !lower[mut_k..].starts_with(word) {
+                    mut_ok = false
+                    break
+                }
+                mut_k += word.len()
+            }
+            if mut_ok {
+                if mut_k < lower.len() && lower.byte(mut_k) == 61 {
+                    mut_k += 1
+                } else if mut_k < lower.len() && dbio_is_space(lower.byte(mut_k)) {
+                    while mut_k < lower.len() && dbio_is_space(lower.byte(mut_k)) {
+                        mut_k += 1
+                    }
+                } else {
+                    mut_ok = false
+                }
+            }
+            if mut_ok {
+                let start_digits = mut_k
+                while mut_k < lower.len() && lower.byte(mut_k) >= 48 && lower.byte(mut_k) <= 57 {
+                    mut_k += 1
+                }
+                if mut_k > start_digits {
+                    let after_ok = mut_k >= lower.len() || !dbio_is_word_byte(lower.byte(mut_k))
+                    if after_ok {
+                        let digits = lower[start_digits..mut_k]
+                        if digits == "0" || digits == "2" {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn dbio_is_config_before(text: str, idx: u64) -> bool {
+    if idx == 0 {
+        return true
+    }
+    let c = text.byte(idx - 1)
+    if c == 44 || dbio_is_space(c) {
+        return true
+    }
+    false
+}
+
+fn dbio_postgres_has_config(text: str) -> bool {
+    let lower = ascii_lower(text)
+    let from: u64 = 0
+    while from < lower.len() {
+        let idx = find_ci(lower, "fsync", from) ?? lower.len()
+        if idx >= lower.len() {
+            return false
+        }
+        let mut_j = idx + 5
+        while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9) {
+            mut_j += 1
+        }
+        if mut_j < lower.len() && lower.byte(mut_j) == 61 {
+            mut_j += 1
+            while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9) {
+                mut_j += 1
+            }
+            if lower[mut_j..].starts_with("off") {
+                let after = mut_j + 3
+                if after >= lower.len() || !dbio_is_word_byte(lower.byte(after)) {
+                    let before_ok = dbio_is_config_before(lower, idx)
+                    if before_ok {
+                        return true
+                    }
+                    let p = idx
+                    while p > 0 && dbio_is_space(lower.byte(p - 1)) {
+                        p -= 1
+                    }
+                    if p >= 2 && lower[p - 2..p] == "-c" && dbio_is_config_before(lower, p - 2) {
+                        return true
+                    }
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+pub fn dbio_text_has_flush_config(db_type: DbType, text: str) -> bool {
+    if db_type is .Mysql {
+        return dbio_mysql_has_config(text)
+    }
+    if db_type is .Postgres {
+        return dbio_postgres_has_config(text)
+    }
+    if db_type is .Cockroachdb {
+        let needle = "--store type=mem"
+        let needle2 = "--store=type=mem"
+        if text.contains(needle) || text.contains(needle2) {
+            let idx = if text.contains(needle2) {
+                text.find(needle2) ?? 0
+            } else {
+                text.find(needle) ?? 0
+            }
+            let key = if text.contains(needle2) { needle2 } else { needle }
+            let after = idx + key.len()
+            if after >= text.len() || !dbio_is_word_byte(text.byte(after)) {
+                return true
+            }
+        }
+        return false
+    }
+    false
+}
+
+pub fn dbio_service_is_optimized(
+    db_type: DbType,
+    image: str,
+    options: str,
+    env: Option<YamlValue>,
+) -> bool {
+    if dbio_tmpfs_covers_data_dir(
+        dbio_tmpfs_mount_paths(options),
+        dbio_resolve_data_dir(db_type, image, "", env),
+    ) {
+        return true
+    }
+    dbio_text_has_flush_config(db_type, options)
+}
+
+pub fn dbio_run_has_tmpfs_over_data_dir(
+    db_type: DbType,
+    image: str,
+    options: Map<str, str>,
+    server_args: str,
+) -> bool {
+    dbio_tmpfs_covers_data_dir(
+        dbio_docker_option_tmpfs_paths(options),
+        dbio_resolve_data_dir(db_type, image, server_args, .None),
+    )
+}

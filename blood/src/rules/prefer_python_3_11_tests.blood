@@ -1,0 +1,124 @@
+namespace actions_performance_lint
+
+// Mirrors the workflow intent of the prefer-python-3-11 TS tests/fixtures.
+
+fn p311_test_workflow(
+    matrix_lines: str,
+    python_version: str,
+) -> WorkflowDocument fails { WorkflowParseError } {
+    let matrix = if matrix_lines.is_empty() {
+        ""
+    } else {
+        "    strategy:\n      matrix:\n$matrix_lines"
+    }
+    let source = "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n$matrix    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with:\n          python-version: $python_version\n      - run: pytest\n"
+    parse_workflow("ci.yml", "", source)?
+}
+
+test "prefer-python-3-11 flags matrix python-version values via matrix.python-version" {
+    let w = p311_test_workflow(
+        "        python-version: [\"3.9\", \"3.10\"]\n",
+        "$${{ matrix.python-version }}",
+    )?
+    let findings = check_prefer_python_3_11(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-python-3-11"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].docs_path == "docs/rules/prefer-python-3-11.md"
+    assert findings[0].score == 54
+    assert findings[0].message.contains("Job \"test\" runs Python below 3.11 (3.9, 3.10).")
+    assert findings[0].why.contains("Faster CPython")
+    assert findings[0].suggestion.contains("requires-python")
+    assert findings[0].measurement_hint.contains("wall-clock")
+    assert findings[0].ai_handoff.contains("Preserve supported-version")
+}
+
+test "prefer-python-3-11 resolves custom matrix keys and bracket notation" {
+    let python_key = p311_test_workflow(
+        "        python: [\"3.9\"]\n",
+        "$${{ matrix.python }}",
+    )?
+    assert check_prefer_python_3_11(python_key, RuleContext.new()).len() == 1
+
+    let py_key = p311_test_workflow(
+        "        py: [\"3.9\"]\n",
+        "$${{ matrix.py }}",
+    )?
+    assert check_prefer_python_3_11(py_key, RuleContext.new()).len() == 1
+
+    let bracket = p311_test_workflow(
+        "        python: [\"3.9\"]\n",
+        "$${{ matrix['python'] }}",
+    )?
+    assert check_prefer_python_3_11(bracket, RuleContext.new()).len() == 1
+}
+
+test "prefer-python-3-11 keeps mixed old and modern matrices as compatibility coverage" {
+    let w = p311_test_workflow(
+        "        python: [\"3.9\", \"3.12\"]\n",
+        "$${{ matrix.python }}",
+    )?
+    assert check_prefer_python_3_11(w, RuleContext.new()).len() == 0
+}
+
+test "prefer-python-3-11 detects include entries under the same matrix key" {
+    let w = p311_test_workflow(
+        "        include:\n          - python: \"3.9\"\n",
+        "$${{ matrix.python }}",
+    )?
+    let findings = check_prefer_python_3_11(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].message.contains("3.9")
+}
+
+test "prefer-python-3-11 flags literal old setup-python even with a modern matrix" {
+    let w = p311_test_workflow(
+        "        python: [\"3.10\", \"3.13\"]\n",
+        "\"3.10\"",
+    )?
+    let findings = check_prefer_python_3_11(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].message.contains("3.10")
+}
+
+test "prefer-python-3-11 fixture keeps old matrix job silent and flags literal lint job" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python-version: [\"3.9\", \"3.12\"]\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with:\n          python-version: $${{ matrix.python-version }}\n      - run: pytest\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with:\n          python-version: \"3.10\"\n      - run: ruff check .\n",
+    )?
+    let findings = check_prefer_python_3_11(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].message.contains("Job \"lint\"")
+    assert !findings[0].message.contains("Job \"test\"")
+}
+
+test "prefer-python-3-11 deduplicates matrix versions in the message" {
+    let w = p311_test_workflow(
+        "        python-version: [\"3.10\", \"3.9\", \"3.10\"]\n",
+        "$${{ matrix.python-version }}",
+    )?
+    let findings = check_prefer_python_3_11(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].message.contains("(3.10, 3.9)")
+    assert !findings[0].message.contains("3.10, 3.9, 3.10")
+}
+
+test "prefer-python-3-11 skips modern runtimes and reusable workflow jobs" {
+    let modern = p311_test_workflow("", "\"3.12\"")?
+    assert check_prefer_python_3_11(modern, RuleContext.new()).len() == 0
+
+    let modern_matrix = p311_test_workflow(
+        "        python: [\"3.11\", \"3.12\"]\n",
+        "$${{ matrix.python }}",
+    )?
+    assert check_prefer_python_3_11(modern_matrix, RuleContext.new()).len() == 0
+
+    let reusable = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  reuse:\n    uses: org/repo/.github/workflows/ci.yml@main\n",
+    )?
+    assert check_prefer_python_3_11(reusable, RuleContext.new()).len() == 0
+}

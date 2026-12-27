@@ -1,0 +1,149 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-test-worker-tuning-for-standard-runner.ts.
+
+pub fn missing_test_worker_tuning_for_standard_runner_meta() -> RuleMeta {
+    RuleMeta.new(
+        "missing-test-worker-tuning-for-standard-runner",
+        .Suggestion,
+        .Medium,
+        "docs/rules/missing-test-worker-tuning-for-standard-runner.md",
+    )
+}
+
+fn mtw_worker_examples(tool: str) -> str {
+    if tool == "jest" {
+        return "`--maxWorkers` or `--runInBand`".clone()
+    }
+    if tool == "vitest" {
+        return "`--maxWorkers` or `--minWorkers`".clone()
+    }
+    if tool == "playwright" {
+        return "`--workers`".clone()
+    }
+    if tool == "pytest" {
+        return "`-n auto` or `--numprocesses`".clone()
+    }
+    "worker flags".clone()
+}
+
+fn mtw_has_applicable_config(command: TestWorkerCommand, context: RuleContext) -> bool {
+    if command.config_overridden {
+        return false
+    }
+    match command.config {
+        .Inline => return false,
+        _ => {}
+    }
+    let .Some(directory) = command.directory else { return false }
+    let configs: Vec<str> = context.frameworks.test_worker_tuning_configured.get(command.tool.clone())
+        ?? Vec.new()
+    match command.config.clone() {
+        .File(cfg) => {
+            if cfg.starts_with("/") {
+                return false
+            }
+            let normalized = mbc_posix_normalize(mbc_posix_join(directory.clone(), cfg))
+            if configs.contains(normalized) {
+                return true
+            }
+        }
+        .Unset => {
+            if mbc_posix_normalize(directory.clone()) == "." && configs.len() > 0 {
+                return true
+            }
+        }
+        .Inline => {}
+    }
+    let scan_opt = context.scan_context
+    if command.tool != "playwright" && command.tool != "playwright" {
+        return false
+    }
+    if command.tool != "playwright" || directory.starts_with("/") {
+        return false
+    }
+    let .Some(scan) = scan_opt else { return false }
+    let candidates: Vec<str> = match command.config.clone() {
+        .File(cfg) => {
+            let v: Vec<str> = Vec.new()
+            v.push(cfg)
+            v
+        }
+        .Unset => "playwright.config.ts|playwright.config.js|playwright.config.mts|playwright.config.mjs"
+            .split("|"),
+        .Inline => Vec.new()
+    }
+    for candidate in candidates {
+        let relative_path = mbc_posix_normalize(mbc_posix_join(directory.clone(), candidate))
+        if relative_path == ".." || relative_path.starts_with("../") {
+            continue
+        }
+        if scan.cached_has_text(relative_path.clone()) {
+            match scan.cached_text(relative_path) {
+                .Some(text) => return playwright_config_tunes_workers(text),
+                .None => return false
+            }
+        }
+    }
+    false
+}
+
+struct MtwUntuned {
+    step_index: u64
+    tool: str
+}
+
+fn mtw_get_untuned_step(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    context: RuleContext,
+) -> Option<MtwUntuned> {
+    let si: u64 = 0
+    while si < job.steps.len() {
+        let step = job.steps[si]
+        if step_has_known_runner_shell(workflow, job, step) {
+            let env = workflow_step_env(workflow, job, step)
+            let dir = workflow_working_directory(workflow, job, step)
+            for command in collect_test_worker_commands(step.run ?? "", env, .Some(dir)) {
+                if !command.tuned && !mtw_has_applicable_config(command.clone(), context) {
+                    return .Some(MtwUntuned { step_index: si, tool: command.tool.clone() })
+                }
+            }
+        }
+        si += 1
+    }
+    .None
+}
+
+pub fn check_missing_test_worker_tuning_for_standard_runner(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = missing_test_worker_tuning_for_standard_runner_meta()
+    for job in workflow.jobs {
+        if !job_runs_on_standard_hosted_runner(workflow.doc, job) || job.uses_reusable_workflow {
+            continue
+        }
+        let untuned = match mtw_get_untuned_step(workflow, job, context) {
+            .Some(u) => u,
+            .None => continue
+        }
+        let step = job.steps[untuned.step_index]
+        let examples = mtw_worker_examples(untuned.tool.clone())
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs ${untuned.tool} on a standard GitHub-hosted runner without visible worker tuning.",
+            "Standard GitHub-hosted runners have known CPU limits, so explicitly tuning test worker count can make runtime and contention behavior easier to reason about than relying on defaults alone.",
+            "If this test path is performance-sensitive, consider making worker tuning explicit for ${untuned.tool}, for example with $examples.",
+            "Compare total runtime and test stability before and after making worker count explicit on the same runner label.",
+            "Review ${workflow.relative_path} job \"${job.id}\", confirm the current ${untuned.tool} default parallelism on the standard hosted runner label, and only add explicit worker tuning if it improves runtime or stability for this test path.",
+            31,
+        )
+        let node: Option<yaml.NodeId> = match step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}

@@ -1,0 +1,117 @@
+namespace actions_performance_lint
+
+// Tests for reusable-workflow-redundant-matrix.
+
+fn rwrm_callee_source() -> str {
+    "name: Test\non:\n  workflow_call:\n    inputs:\n      node:\n        type: string\njobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
+}
+
+fn rwrm_check(job_yaml: str) -> Vec<Diagnostic> fails { WorkflowParseError } {
+    let ci_source = "name: CI\non:\n  push:\njobs:\n$job_yaml"
+    let ci_graph = parse_workflow("/repo/.github/workflows/ci.yml", "/repo", ci_source)?
+    let workflow = parse_workflow("/repo/.github/workflows/ci.yml", "/repo", ci_source)?
+    let callee = parse_workflow(
+        "/repo/.github/workflows/test.yml",
+        "/repo",
+        rwrm_callee_source(),
+    )?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(ci_graph)
+    docs.push(callee)
+    let context = RuleContext.new()
+    context.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move docs))
+    check_reusable_workflow_redundant_matrix(workflow, context)
+}
+
+test "flags a matrix call whose inputs never use the matrix" {
+    let findings = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        node: [20, 22]\n    uses: ./.github/workflows/test.yml\n    with:\n      node: \"20\"\n",
+    )?
+    assert findings.len() == 1
+    assert findings[0].rule_id == "reusable-workflow-redundant-matrix"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 58
+    assert findings[0].message.contains("2 matrix legs")
+    assert findings[0].message.contains("\"test\"")
+    assert findings[0].message.contains(".github/workflows/test.yml")
+}
+
+test "matrix references in with, bracket, whole matrix, secrets and if stay silent" {
+    let inputs = [
+        "    with:\n      node: $${{ matrix.node }}\n",
+        "    with:\n      node: $${{ matrix['node'] }}\n",
+        "    with:\n      cell: $${{ toJSON(matrix) }}\n",
+        "    secrets:\n      token: $${{ matrix.node }}\n",
+        "    if: matrix.node == 20\n",
+    ]
+    for extra in inputs {
+        let findings = rwrm_check(
+            "  test:\n    strategy:\n      matrix:\n        node: [20, 22]\n    uses: ./.github/workflows/test.yml\n$extra",
+        )?
+        assert findings.len() == 0
+    }
+}
+
+test "literal string containing matrix still flags" {
+    let findings = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        node: [20, 22]\n    uses: ./.github/workflows/test.yml\n    with:\n      label: \"matrix\"\n",
+    )?
+    assert findings.len() == 1
+}
+
+test "matrix intended for repetition stays silent" {
+    let findings = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        run-count: [1, 2, 3]\n    uses: ./.github/workflows/test.yml\n",
+    )?
+    assert findings.len() == 0
+}
+
+test "exclude leaving one leg stays silent while two legs still flag" {
+    let single = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n        exclude:\n          - os: windows-latest\n    uses: ./.github/workflows/test.yml\n",
+    )?
+    assert single.len() == 0
+
+    let multiple = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n        node: [18, 20]\n        exclude:\n          - os: windows-latest\n    uses: ./.github/workflows/test.yml\n",
+    )?
+    assert multiple.len() == 1
+    assert multiple[0].message.contains("2 matrix legs")
+}
+
+test "include-only single leg and single-value literal matrix stay silent" {
+    let include_only = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        include:\n          - node: 20\n    uses: ./.github/workflows/test.yml\n",
+    )?
+    assert include_only.len() == 0
+
+    let single = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        node: [20]\n    uses: ./.github/workflows/test.yml\n",
+    )?
+    assert single.len() == 0
+}
+
+test "dynamic matrix with no matrix references flags as multiple legs" {
+    let findings = rwrm_check(
+        "  test:\n    strategy:\n      matrix: \"$${{ fromJSON(needs.plan.outputs.matrix) }}\"\n    uses: ./.github/workflows/test.yml\n",
+    )?
+    assert findings.len() == 1
+    assert findings[0].message.contains("multiple matrix legs")
+}
+
+test "ignores remote reusable calls" {
+    let findings = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        node: [20, 22]\n    uses: owner/repo/.github/workflows/test.yml@v1\n",
+    )?
+    assert findings.len() == 0
+}
+
+test "ignores workflows without a reusable workflow graph" {
+    let w = parse_workflow(
+        "/repo/.github/workflows/ci.yml",
+        "/repo",
+        "name: CI\non: push\njobs:\n  test:\n    strategy:\n      matrix:\n        node: [20, 22]\n    uses: ./.github/workflows/test.yml\n",
+    )?
+    assert check_reusable_workflow_redundant_matrix(w, RuleContext.new()).len() == 0
+}

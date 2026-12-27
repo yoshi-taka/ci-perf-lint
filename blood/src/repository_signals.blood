@@ -1,0 +1,47 @@
+namespace actions_performance_lint
+
+// Partial port of src/repository-signals/types.ts. The repository scan
+// context is not ported yet; only the signals consumed by ported rules live
+// here, populated by callers/tests until the collector lands.
+
+pub struct DockerSignals {
+    pub has_bake_file: bool
+}
+
+pub fn DockerSignals.new() -> DockerSignals {
+    DockerSignals { has_bake_file: false }
+}
+
+pub struct StackedDiffSignals {
+    pub likely_used: bool
+    pub provider: Option<str>
+    pub evidence: Vec<str>
+}
+
+pub fn StackedDiffSignals.new() -> StackedDiffSignals {
+    StackedDiffSignals { likely_used: false, provider: .None, evidence: Vec.new() }
+}
+
+pub struct RepositorySignals {
+    pub workflow_count: u64
+    pub looks_large_or_complex: bool
+    pub composite_action_count: u64
+    pub has_monorepo_markers: bool
+    pub stacked_diffs: StackedDiffSignals
+    pub similar_workflows: SimilarWorkflowSignals
+    pub repo_precedents: RepositoryPrecedentSignals
+    pub docker: DockerSignals
+}
+
+pub fn RepositorySignals.new() -> RepositorySignals {
+    RepositorySignals {
+        workflow_count: 0,
+        looks_large_or_complex: false,
+        composite_action_count: 0,
+        has_monorepo_markers: false,
+        stacked_diffs: StackedDiffSignals.new(),
+        similar_workflows: SimilarWorkflowSignals.new(),
+        repo_precedents: RepositoryPrecedentSignals.new(),
+        docker: DockerSignals.new(),
+    }
+}

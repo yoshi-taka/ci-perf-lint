@@ -1,0 +1,54 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-ruff-import-sorting-over-isort.ts.
+
+pub fn prefer_ruff_import_sorting_over_isort_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-ruff-import-sorting-over-isort",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-ruff-import-sorting-over-isort.md",
+    )
+}
+
+pub fn check_prefer_ruff_import_sorting_over_isort(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let uses_isort = context.python.uses_isort
+    let uses_ruff = context.python.uses_ruff
+    let workflow_uses_isort = workflow_uses_python_tool(workflow, "isort")
+    let workflow_uses_ruff = workflow_uses_python_tool(workflow, "ruff")
+    if (!uses_isort && !workflow_uses_isort) || uses_ruff || (!uses_isort && workflow_uses_ruff) {
+        return Vec.new()
+    }
+    if uses_isort && context.primary_workflow_path is .Some(primary) {
+        if workflow.relative_path != primary {
+            return Vec.new()
+        }
+    }
+
+    let message = if uses_isort {
+        "Repository appears to use isort without visible Ruff import-sorting adoption."
+    } else {
+        "Workflow appears to use isort without visible Ruff import-sorting adoption."
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        message,
+        "Ruff can often cover import sorting in the same toolchain used for other Python checks.",
+        "If repository lint policy allows it, consider replacing isort with ruff check --select I or consolidating import sorting under Ruff.",
+        "Compare import-sorting step duration and diff output after testing Ruff on the same files.",
+        "Review repository Python import-sorting config, dependencies, and CI entrypoints together, and consider replacing isort with Ruff-based import sorting only if the repository's import style remains acceptable.",
+        47,
+    )
+    details.scope = .Some(if uses_isort { .Repository } else { .Workflow })
+
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_ruff_import_sorting_over_isort_meta(),
+        .Some(workflow.root),
+        .Legacy(details),
+    ))
+    findings
+}

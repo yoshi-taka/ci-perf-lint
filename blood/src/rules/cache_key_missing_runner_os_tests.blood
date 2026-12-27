@@ -1,0 +1,144 @@
+namespace actions_performance_lint
+
+// Tests for cache-key-missing-runner-os.
+
+fn crc_multi_matrix(matrix_yaml: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: '$${{ matrix.os }}'\n    strategy:\n      matrix:\n$matrix_yaml\n    steps:\n$steps",
+    )?
+}
+
+fn crc_multi(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    crc_multi_matrix("        os: [ubuntu-latest, macos-latest]", steps)?
+}
+
+fn crc_single(runner: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: $runner\n    steps:\n$steps",
+    )?
+}
+
+test "shared dependency cache key across OS runners is flagged" {
+    let w = crc_multi(
+        "      - uses: actions/checkout@v4\n      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/pip\n          key: pip-$${{ hashFiles('requirements.txt') }}\n",
+    )?
+    let findings = check_cache_key_missing_runner_os(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "cache-key-missing-runner-os"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 50
+    assert findings[0].message.contains("Job \"test\"")
+    assert findings[0].message.contains("macos, ubuntu")
+    assert findings[0].message.contains("~/.cache/pip")
+    assert findings[0].message.contains("actions/cache@v4")
+    assert findings[0].suggestion.contains("runner.os")
+}
+
+test "matrix exclude entries affect the visible OS set" {
+    let fully_excluded = crc_multi_matrix(
+        "        os: [ubuntu-latest, windows-latest]\n        exclude:\n          - os: windows-latest",
+        "      - uses: actions/checkout@v4\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ hashFiles('package-lock.json') }}\n",
+    )?
+    assert check_cache_key_missing_runner_os(fully_excluded).len() == 0
+
+    let partial = crc_multi_matrix(
+        "        os: [ubuntu-latest, windows-latest]\n        node: [18, 20]\n        exclude:\n          - os: windows-latest\n            node: 18",
+        "      - uses: uses/checkout@v4\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ hashFiles('package-lock.json') }}\n",
+    )?
+    assert check_cache_key_missing_runner_os(partial).len() == 1
+}
+
+test "OS-aware keys and intentional cross-OS archives are accepted" {
+    let runner_os = crc_multi(
+        "      - uses: actions/checkout@v4\n      - uses: actions/cache@v4\n        with:\n          path: node_modules\n          key: \"$${{ runner.OS }}-npm-$${{ hashFiles('package-lock.json') }}\"\n",
+    )?
+    assert check_cache_key_missing_runner_os(runner_os).len() == 0
+
+    let runner_os2 = crc_multi(
+        "      - uses: actions/checkout@v4\n      - uses: actions/cache@v4\n        with:\n          path: node_modules\n          key: \"$${{ Runner.os }}-npm-$${{ hashFiles('package-lock.json') }}\"\n",
+    )?
+    assert check_cache_key_missing_runner_os(runner_os2).len() == 0
+
+    let matrix_axis = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: '$${{ matrix.platform }}'\n    strategy:\n      matrix:\n        platform: [ubuntu-latest, windows-latest]\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: '$${{ matrix.platform }}-npm'\n",
+    )?
+    assert check_cache_key_missing_runner_os(matrix_axis).len() == 0
+
+    let cross_os = crc_multi(
+        "      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ hashFiles('package-lock.json') }}\n          enableCrossOsArchive: true\n",
+    )?
+    assert check_cache_key_missing_runner_os(cross_os).len() == 0
+
+    let gated = crc_multi(
+        "      - uses: actions/cache@v4\n        if: matrix.os == 'ubuntu-latest'\n        with:\n          path: ~/.npm\n          key: npm-$${{ hashFiles('package-lock.json') }}\n",
+    )?
+    assert check_cache_key_missing_runner_os(gated).len() == 0
+}
+
+test "case variants of matrix, runner, steps and outputs contexts are handled" {
+    let matrix_runs_on = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: '$${{ Matrix.OS }}'\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ hashFiles('package-lock.json') }}\n",
+    )?
+    assert check_cache_key_missing_runner_os(matrix_runs_on).len() == 1
+
+    let matrix_key = crc_multi(
+        "      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: '$${{ Matrix.OS }}-npm'\n",
+    )?
+    assert check_cache_key_missing_runner_os(matrix_key).len() == 0
+
+    let steps_outputs = crc_multi(
+        "      - id: cache\n        uses: actions/cache/restore@v4\n        with:\n          path: ~/.npm\n          key: '$${{ runner.os }}-npm'\n      - uses: actions/cache/save@v4\n        with:\n          path: ~/.npm\n          key: '$${{ Steps.Cache.Outputs.Cache-Primary-Key }}'\n",
+    )?
+    assert check_cache_key_missing_runner_os(steps_outputs).len() == 0
+}
+
+test "save steps resolve restore step output keys" {
+    let aware = crc_multi(
+        "      - id: cache\n        uses: actions/cache/restore@v4\n        with:\n          path: ~/.npm\n          key: '$${{ runner.os }}-npm-$${{ hashFiles(''package-lock.json'') }}'\n      - uses: actions/cache/save@v4\n        with:\n          path: ~/.npm\n          key: '$${{ steps.cache.outputs.cache-primary-key }}'\n",
+    )?
+    assert check_cache_key_missing_runner_os(aware).len() == 0
+
+    let unaware = crc_multi(
+        "      - id: cache\n        uses: actions/cache/restore@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ hashFiles('package-lock.json') }}\n      - uses: actions/cache/save@v4\n        with:\n          path: ~/.npm\n          key: '$${{ steps.cache.outputs.cache-primary-key }}'\n",
+    )?
+    assert check_cache_key_missing_runner_os(unaware).len() == 1
+
+    let opaque = crc_multi(
+        "      - id: compute\n        run: echo key=value >> \"$$GITHUB_OUTPUT\"\n      - uses: actions/cache/save@v4\n        with:\n          path: ~/.npm\n          key: '$${{ steps.compute.outputs.key }}'\n",
+    )?
+    assert check_cache_key_missing_runner_os(opaque).len() == 0
+}
+
+test "cache mode, non-OS matrices and multiple offenders are handled per job" {
+    let cache_none = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: push\ncache-mode: none\njobs:\n  test:\n    runs-on: '$${{ matrix.os }}'\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ hashFiles('package-lock.json') }}\n",
+    )?
+    assert check_cache_key_missing_runner_os(cache_none).len() == 0
+
+    let non_os = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        node: [20, 22]\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-hash\n",
+    )?
+    assert check_cache_key_missing_runner_os(non_os).len() == 0
+
+    let multiple = crc_multi(
+        "      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ hashFiles('package-lock.json') }}\n      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/pip\n          key: pip-$${{ hashFiles('requirements.txt') }}\n",
+    )?
+    let findings = check_cache_key_missing_runner_os(multiple)
+    assert findings.len() == 1
+    assert findings[0].message.contains("~/.npm")
+    assert findings[0].message.contains("~/.cache/pip")
+    assert findings[0].message.contains("Job \"test\"")
+}

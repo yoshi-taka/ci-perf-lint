@@ -1,0 +1,46 @@
+namespace actions_performance_lint
+
+// First slice of src/rules/shared/tools.ts: the parts that do not need step
+// facts. The detect* wrappers join with step_facts.
+
+/// Resolve a known bootstrap prefix, or return the trimmed run text.
+pub fn normalize_run_command(run: Option<str>) -> str {
+    let .Some(r) = run else { return "".clone() }
+    match parse_bootstrap_invocation(r) {
+        .Some(inv) => inv.command,
+        .None => r.trim().clone()
+    }
+}
+
+pub fn detect_install_command(d: YamlDoc, step: WorkflowStep) -> Option<DependencyFamily> {
+    let _ = d
+    match detect_install_command_from_text(step.run ?? "") {
+        .Some(family) => .Some(family),
+        .None => {
+            let uses = ascii_lower(step.uses ?? "")
+            for pair in known_installer_actions() {
+                if uses.starts_with(pair.1) {
+                    return .Some(pair.0)
+                }
+            }
+            .None
+        }
+    }
+}
+
+pub fn detect_lint_tool(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    get_step_lint_tool(d, step)
+}
+
+pub fn detect_build_tool(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    get_step_build_tool(d, step)
+}
+
+pub fn detect_python_tool(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    get_step_python_tool(d, step)
+}
+
+pub fn detect_redundant_bootstrap_tool(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    let _ = d
+    detect_redundant_bootstrap_tool_from_text(step.run ?? "")
+}

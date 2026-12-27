@@ -1,0 +1,52 @@
+namespace actions_performance_lint
+
+fn pnmpm_wf() -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: next build\n",
+    )?
+}
+
+fn pnmpm_ctx(spec: str, major: u64, minor: u64) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.frameworks.nextjs_version_spec = .Some(spec.clone())
+    ctx.frameworks.nextjs_major = .Some(major)
+    ctx.frameworks.nextjs_minor = .Some(minor)
+    ctx
+}
+
+test "nextjs minor milestone rules flag below-threshold build versions" {
+    let w = pnmpm_wf()?
+    let f12 = check_prefer_nextjs_12_minor_performance_milestone(w, pnmpm_ctx("12.2.0", 12, 2))
+    assert f12.len() == 1
+    assert f12[0].rule_id == "prefer-nextjs-12-minor-performance-milestone"
+    assert f12[0].score == 51
+    assert f12[0].message.contains("12.3 build-performance milestone")
+
+    let f13 = check_prefer_nextjs_13_minor_performance_milestone(w, pnmpm_ctx("13.1.4", 13, 1))
+    assert f13.len() == 1
+    assert f13[0].score == 48
+    let f14 = check_prefer_nextjs_14_minor_performance_milestone(w, pnmpm_ctx("14.1.0", 14, 1))
+    assert f14.len() == 1
+    assert f14[0].score == 54
+    let f16 = check_prefer_nextjs_16_minor_performance_milestone(w, pnmpm_ctx("16.4.0", 16, 4))
+    assert f16.len() == 1
+    assert f16[0].score == 52
+}
+
+test "nextjs minor milestone rules accept current, wrong-major and non-build workflows" {
+    let w = pnmpm_wf()?
+    assert check_prefer_nextjs_12_minor_performance_milestone(w, pnmpm_ctx("12.3.0", 12, 3)).len() == 0
+    assert check_prefer_nextjs_13_minor_performance_milestone(w, pnmpm_ctx("13.4.0", 13, 4)).len() == 0
+    assert check_prefer_nextjs_14_minor_performance_milestone(w, pnmpm_ctx("14.2.0", 14, 2)).len() == 0
+    assert check_prefer_nextjs_16_minor_performance_milestone(w, pnmpm_ctx("16.5.0", 16, 5)).len() == 0
+    assert check_prefer_nextjs_12_minor_performance_milestone(w, RuleContext.new()).len() == 0
+
+    let no_build = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_prefer_nextjs_12_minor_performance_milestone(no_build, pnmpm_ctx("12.1.0", 12, 1)).len() == 0
+}

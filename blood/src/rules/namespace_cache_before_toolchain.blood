@@ -1,0 +1,123 @@
+namespace actions_performance_lint
+
+// Port of src/rules/namespace-cache-before-toolchain.ts.
+
+pub fn namespace_cache_before_toolchain_meta() -> RuleMeta {
+    RuleMeta.new(
+        "namespace-cache-before-toolchain",
+        .Warning,
+        .Medium,
+        "docs/rules/namespace-cache-before-toolchain.md",
+    )
+}
+
+fn nct_label(tool: NcoToolchain) -> str {
+    match tool {
+        .Node => "Node.js",
+        .Pnpm => "pnpm",
+        .Yarn => "Yarn",
+        .Bun => "Bun",
+        .Go => "Go",
+        .Rust => "Rust",
+        .Python => "Python",
+        .Poetry => "Poetry",
+        .Uv => "uv",
+        .Java => "Java/Gradle",
+        .Ruby => "Ruby",
+        .Php => "PHP/Composer",
+        .Deno => "Deno",
+        .GolangciLint => "golangci-lint"
+    }
+}
+
+fn nct_collect_toolchains(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    start: u64,
+    end: u64,
+) -> Vec<NcoToolchain> {
+    let tools = Vec.new()
+    let i = start
+    while i < end {
+        for tool in setup_toolchains(workflow, job.steps[i]) {
+            if !tools.contains(tool) {
+                tools.push(tool.clone())
+            }
+        }
+        i += 1
+    }
+    tools
+}
+
+pub fn check_namespace_cache_before_toolchain(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || !job_runs_on_namespace_runner(workflow.doc, job) {
+            continue
+        }
+
+        let first_cache: Option<u64> = .None
+        let missing_tools: Vec<NcoToolchain> = Vec.new()
+        let cache_index: u64 = 0
+        while cache_index < job.steps.len() {
+            let cache_step = job.steps[cache_index]
+            if !uses_namespace_cache_action(cache_step) {
+                cache_index += 1
+                continue
+            }
+            let required = required_toolchains(workflow, cache_step)
+            if required.len() == 0 {
+                cache_index += 1
+                continue
+            }
+            let already_setup = nct_collect_toolchains(workflow, job, 0, cache_index)
+            let later = nct_collect_toolchains(workflow, job, cache_index + 1, job.steps.len())
+            let missing = Vec.new()
+            for tool in required {
+                if !already_setup.contains(tool) && later.contains(tool) {
+                    missing.push(tool.clone())
+                }
+            }
+            if missing.len() > 0 {
+                if first_cache is .None {
+                    first_cache = .Some(cache_index)
+                }
+                for tool in missing {
+                    if !missing_tools.contains(tool) {
+                        missing_tools.push(tool.clone())
+                    }
+                }
+            }
+            cache_index += 1
+        }
+
+        let .Some(cache_at) = first_cache else { continue }
+        let cache_step = job.steps[cache_at]
+        let names = ""
+        for tool in missing_tools {
+            if !names.is_empty() {
+                names.push(", ")
+            }
+            names.push(nct_label(tool))
+        }
+        let node: Option<yaml.NodeId> = match cache_step.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(cache_step.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" sets up the Namespace cache before $names is available.",
+            "Namespace documents that a package-manager or toolchain cache mode requires the executable to be installed before nscloud-cache-action runs; otherwise the step fails. This job sets up $names only after the cache step.",
+            "Move the $names setup before the Namespace cache action. Keep the cache modes, versions and all other steps unchanged.",
+            "Confirm the cache step no longer fails on a fresh run and that the setup, install, build and test steps still succeed in the same order.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and move only the $names setup step(s) before the Namespace cache action. Preserve cache modes, paths, versions, publication and any intentionally cache-first setup such as Nix or Mise.",
+            62,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            namespace_cache_before_toolchain_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

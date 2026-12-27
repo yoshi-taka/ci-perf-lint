@@ -1,0 +1,103 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-install-action-2-38-for-nextest.ts.
+
+pub fn prefer_install_action_2_38_for_nextest_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-install-action-2-38-for-nextest",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-install-action-2-38-for-nextest.md",
+    )
+}
+
+/// `^(?:cargo-)?nextest(?:@[^\s,]+)?$`
+fn is_nextest_tool(t: str) -> bool {
+    let base = t
+    if t.starts_with("cargo-") {
+        base = t[6..]
+    }
+    if base == "nextest" {
+        return true
+    }
+    if base.starts_with("nextest@") {
+        let rest = base[8..]
+        if rest.is_empty() {
+            return false
+        }
+        let i: u64 = 0
+        while i < rest.len() {
+            let b = rest.byte(i)
+            if b == 32 || b == 9 || b == 10 || b == 13 || b == 44 {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+    false
+}
+
+fn step_tools(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
+    match step.with_node {
+        .Some(id) => match workflow.doc.value(id).get("tool") ?? .Null {
+            .Str(s) => .Some(s.clone()),
+            _ => .None
+        },
+        .None => .None
+    }
+}
+
+fn is_nextest_offender(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let .Some(tools) = step_tools(workflow, step) else { return false }
+    if !cache_action_version_is_below(step, "taiki-e/install-action", (2, 38, 0))
+        || step_is_statically_disabled(workflow.doc, step)
+        || tools.contains("$${{")
+    {
+        return false
+    }
+    for tool in tools.split(",") {
+        if is_nextest_tool(tool.trim()) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_prefer_install_action_2_38_for_nextest(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let offenders = Vec.new()
+        let anchor: Option<yaml.NodeId> = .None
+        for step in job.steps {
+            if is_nextest_offender(workflow, step) {
+                offenders.push((step.uses ?? "").clone())
+                if anchor.is_none() {
+                    anchor = .Some(step.uses_node ?? step.node)
+                }
+            }
+        }
+        if offenders.len() == 0 {
+            continue
+        }
+        let offenders_text = join_strs(offenders, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" installs cargo-nextest using install-action before v2.38.0: $offenders_text.",
+            "install-action v2.38.0 adds a dedicated cargo-nextest manifest and no longer uses cargo-binstall for its normal installation path. The upstream change explicitly improves installation performance and robustness. This targets tool installation, not nextest test execution; fallback work can still depend on platform and requested tool version.",
+            "Upgrade taiki-e/install-action to v2.38.0 or a later compatible release, preserving tool versions, checksum verification and fallback policy. Verify that the requested cargo-nextest binary remains supported on the runner.",
+            "Compare cargo-nextest installation duration on the same platform with the same tool pin and cache state. Confirm the installed version and run the existing nextest command unchanged.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and upgrade old install-action refs used for cargo-nextest to v2.38.0 or later. Preserve all requested tools, version pins, checksum and fallback settings, and measure installation time.",
+            45,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_install_action_2_38_for_nextest_meta(),
+            anchor,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

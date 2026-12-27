@@ -1,0 +1,30 @@
+namespace actions_performance_lint
+
+test "prettier-eslint is flagged from workflow text" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  fmt:\n    steps:\n      - run: npx prettier-eslint --write .\n",
+    )?
+    let findings = check_avoid_prettier_eslint(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avoid-prettier-eslint"
+    assert findings[0].scope == .Some(.Workflow)
+}
+
+test "prettier-eslint from repository signals reports the primary workflow only" {
+    let ctx = RuleContext.new()
+    ctx.prettier.uses_prettier_eslint = true
+    ctx.primary_workflow_path = .Some("primary.yml")
+    let other = parse_workflow("other.yml", "", "on: push\njobs: {}\n")?
+    assert check_avoid_prettier_eslint(other, ctx).len() == 0
+    let primary = parse_workflow("primary.yml", "", "on: push\njobs: {}\n")?
+    let findings = check_avoid_prettier_eslint(primary, ctx)
+    assert findings.len() == 1
+    assert findings[0].scope == .Some(.Repository)
+}
+
+test "clean workflow yields nothing" {
+    let w = parse_workflow("wf.yml", "", "on: push\njobs:\n  a:\n    steps:\n      - run: prettier --check .\n")?
+    assert check_avoid_prettier_eslint(w, RuleContext.new()).len() == 0
+}

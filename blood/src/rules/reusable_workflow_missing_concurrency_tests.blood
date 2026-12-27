@@ -1,0 +1,310 @@
+namespace actions_performance_lint
+
+// Tests for reusable-workflow-missing-concurrency.
+
+fn rwmc_test_parse(file: str, source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("/repo/.github/workflows/$file", "/repo", source)?
+}
+
+fn rwmc_caller_base() -> str {
+    "name: Pull request checks\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n"
+}
+
+fn rwmc_callee_base() -> str {
+    "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n      - run: npm test\n"
+}
+
+fn rwmc_findings_all(
+    caller_source: str,
+    callee_source: str,
+    build_script: str,
+    test_script: str,
+    prebuild_script: str,
+) -> Vec<Diagnostic> fails { WorkflowParseError } {
+    let caller_graph = rwmc_test_parse("pr.yml", caller_source)?
+    let caller = rwmc_test_parse("pr.yml", caller_source)?
+    let callee = rwmc_test_parse("client.yml", callee_source)?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(caller_graph)
+    docs.push(callee)
+    let ctx = RuleContext.new()
+    let _ = ctx.package_scripts.insert("build", build_script.clone())
+    let _ = ctx.package_scripts.insert("test", test_script.clone())
+    if !prebuild_script.is_empty() {
+        let _ = ctx.package_scripts.insert("prebuild", prebuild_script.clone())
+    }
+    ctx.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move docs))
+    check_reusable_workflow_missing_concurrency(caller, ctx)
+}
+
+fn rwmc_findings(caller_source: str, callee_source: str) -> Vec<Diagnostic> fails { WorkflowParseError } {
+    rwmc_findings_all(
+        caller_source,
+        callee_source,
+        "tsup src/index.ts",
+        "vitest run",
+        "",
+    )?
+}
+
+fn rwmc_findings3(
+    caller_source: str,
+    client_source: str,
+    leaf_source: str,
+) -> Vec<Diagnostic> fails { WorkflowParseError } {
+    let caller_graph = rwmc_test_parse("pr.yml", caller_source)?
+    let caller = rwmc_test_parse("pr.yml", caller_source)?
+    let client = rwmc_test_parse("client.yml", client_source)?
+    let leaf = rwmc_test_parse("leaf.yml", leaf_source)?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(caller_graph)
+    docs.push(client)
+    docs.push(leaf)
+    let ctx = RuleContext.new()
+    let _ = ctx.package_scripts.insert("build", "tsup src/index.ts")
+    let _ = ctx.package_scripts.insert("test", "vitest run")
+    ctx.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move docs))
+    check_reusable_workflow_missing_concurrency(caller, ctx)
+}
+
+test "reusable missing concurrency: warns at PR call with callee provenance" {
+    let findings = rwmc_findings(rwmc_caller_base(), rwmc_callee_base())?
+    assert findings.len() == 1
+    let finding = findings[0]
+    assert finding.rule_id == "reusable-workflow-missing-concurrency"
+    assert finding.severity == .Warning
+    assert finding.confidence == .Medium
+    assert finding.score == 58
+    assert finding.location.path == ".github/workflows/pr.yml"
+    assert finding.location.line == 5
+    assert finding.message.contains("client")
+    assert finding.message.contains(".github/workflows/client.yml")
+    assert finding.message.contains("concurrency protection")
+    assert finding.suggestion.contains("PR caller")
+    assert finding.ai_handoff.contains("shared callees")
+    match finding.source.clone() {
+        .Some(source) => {
+            assert source.kind == .Composite
+            assert source.sources.len() == 2
+            assert source.sources[0].workflow_path == .Some(".github/workflows/pr.yml")
+            assert source.sources[1].workflow_path == .Some(".github/workflows/client.yml")
+        }
+        .None => assert false
+    }
+}
+
+test "reusable missing concurrency: workflow job and callee concurrency protect" {
+    let workflow_protected = rwmc_findings(
+        "name: Pull request checks\non: pull_request\nconcurrency: ci\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n",
+        rwmc_callee_base(),
+    )?
+    assert workflow_protected.len() == 0
+
+    let job_protected = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n    concurrency: group\n",
+        rwmc_callee_base(),
+    )?
+    assert job_protected.len() == 0
+
+    let callee_protected = rwmc_findings(
+        rwmc_caller_base(),
+        "on: workflow_call\nconcurrency: group\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n      - run: npm test\n",
+    )?
+    assert callee_protected.len() == 0
+}
+
+test "reusable missing concurrency: protected leaf does not mask exposed sibling" {
+    let findings = rwmc_findings(
+        rwmc_caller_base(),
+        "on: workflow_call\njobs:\n  protected:\n    runs-on: ubuntu-latest\n    concurrency: group\n    steps:\n      - run: npm run build\n  exposed:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    assert findings.len() == 1
+
+    let all_protected = rwmc_findings(
+        rwmc_caller_base(),
+        "on: workflow_call\njobs:\n  protected:\n    runs-on: ubuntu-latest\n    concurrency: group\n    steps:\n      - run: npm run build\n",
+    )?
+    assert all_protected.len() == 0
+}
+
+test "reusable missing concurrency: unrelated caller concurrency does not protect the call" {
+    let findings = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n  observer:\n    runs-on: ubuntu-latest\n    concurrency: group\n    steps:\n      - run: echo ready\n",
+        rwmc_callee_base(),
+    )?
+    assert findings.len() == 1
+}
+
+test "reusable missing concurrency: unsafe sibling and opaque evidence abstain" {
+    let unsafe_sibling = rwmc_findings(
+        rwmc_caller_base(),
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n  upload:\n    runs-on: ubuntu-latest\n    concurrency: group\n    steps:\n      - run: npm publish\n",
+    )?
+    assert unsafe_sibling.len() == 0
+
+    for uses in ["unknown/task@v1", "insightsengineering/coverage-action@v3"] {
+        let findings = rwmc_findings(
+            rwmc_caller_base(),
+            "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n      - uses: $uses\n",
+        )?
+        assert findings.len() == 0
+    }
+
+    let hook = rwmc_findings_all(
+        rwmc_caller_base(),
+        rwmc_callee_base(),
+        "tsup src/index.ts",
+        "vitest run",
+        "npm publish",
+    )?
+    assert hook.len() == 0
+}
+
+test "reusable missing concurrency: script names alone do not prove expensive work" {
+    let findings = rwmc_findings_all(
+        rwmc_caller_base(),
+        rwmc_callee_base(),
+        "echo build",
+        "printf tests",
+        "",
+    )?
+    assert findings.len() == 0
+}
+
+test "reusable missing concurrency: substitutions and redirection abstain" {
+    for run in ["echo $$(npm publish)", "echo report > /external/report"] {
+        let findings = rwmc_findings(
+            rwmc_caller_base(),
+            "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n      - run: $run\n",
+        )?
+        assert findings.len() == 0
+    }
+}
+
+test "reusable missing concurrency: release and publication roots are not cancellation targets" {
+    let release = rwmc_findings(
+        "name: Release\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n",
+        rwmc_callee_base(),
+    )?
+    assert release.len() == 0
+
+    let publish_job = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n  publish:\n    needs: client\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm publish\n",
+        rwmc_callee_base(),
+    )?
+    assert publish_job.len() == 0
+}
+
+test "reusable missing concurrency: only PR updates qualify" {
+    let opened = rwmc_findings(
+        "name: Pull request checks\non:\n  pull_request:\n    types: [opened]\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n",
+        rwmc_callee_base(),
+    )?
+    assert opened.len() == 0
+
+    let target = rwmc_findings(
+        "name: Pull request checks\non: pull_request_target\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n",
+        rwmc_callee_base(),
+    )?
+    assert target.len() == 0
+
+    let push = rwmc_findings(
+        "name: Pull request checks\non: push\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n",
+        rwmc_callee_base(),
+    )?
+    assert push.len() == 0
+}
+
+test "reusable missing concurrency: event conditions inputs and matrices abstain" {
+    let event_condition = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n    if: github.event_name == 'push'\n",
+        rwmc_callee_base(),
+    )?
+    assert event_condition.len() == 0
+
+    let false_if = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n    if: false\n",
+        rwmc_callee_base(),
+    )?
+    assert false_if.len() == 0
+
+    let with_input = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n    with:\n      mode: test\n",
+        rwmc_callee_base(),
+    )?
+    assert with_input.len() == 0
+
+    let matrix = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n    strategy:\n      matrix:\n        node: [20, 22]\n",
+        rwmc_callee_base(),
+    )?
+    assert matrix.len() == 0
+}
+
+test "reusable missing concurrency: change-filter output conditions still count" {
+    let findings = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  changes:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo changed\n  client:\n    needs: changes\n    uses: ./.github/workflows/client.yml\n    if: needs.changes.outputs.client == 'true'\n",
+        rwmc_callee_base(),
+    )?
+    assert findings.len() == 1
+}
+
+test "reusable missing concurrency: existing missing-concurrency is not duplicated" {
+    let findings = rwmc_findings(
+        "name: CI\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n",
+        rwmc_callee_base(),
+    )?
+    assert findings.len() == 0
+}
+
+test "reusable missing concurrency: distinct caller jobs remain separate diagnostics" {
+    let findings = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  first:\n    uses: ./.github/workflows/client.yml\n  second:\n    uses: ./.github/workflows/client.yml\n",
+        rwmc_callee_base(),
+    )?
+    assert findings.len() == 2
+    assert findings[0].location.line != findings[1].location.line
+}
+
+test "reusable missing concurrency: nested safe work is traced" {
+    let findings = rwmc_findings3(
+        rwmc_caller_base(),
+        "on: workflow_call\njobs:\n  child:\n    uses: ./.github/workflows/leaf.yml\n",
+        rwmc_callee_base(),
+    )?
+    assert findings.len() == 1
+    assert findings[0].message.contains("leaf.yml")
+    match findings[0].source.clone() {
+        .Some(source) => assert source.sources.len() == 3,
+        .None => assert false
+    }
+}
+
+test "reusable missing concurrency: nested call protection applies to that branch" {
+    let findings = rwmc_findings3(
+        rwmc_caller_base(),
+        "on: workflow_call\njobs:\n  child:\n    uses: ./.github/workflows/leaf.yml\n    concurrency: group\n",
+        rwmc_callee_base(),
+    )?
+    assert findings.len() == 0
+}
+
+test "reusable missing concurrency: unknown descendants and cycles abstain" {
+    let missing = rwmc_findings(
+        rwmc_caller_base(),
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n  child:\n    uses: ./.github/workflows/missing.yml\n    concurrency: group\n",
+    )?
+    assert missing.len() == 0
+
+    let external = rwmc_findings(
+        rwmc_caller_base(),
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n  child:\n    uses: owner/repo/.github/workflows/opaque.yml@main\n    concurrency: group\n",
+    )?
+    assert external.len() == 0
+
+    let cycle = rwmc_findings(
+        rwmc_caller_base(),
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n  child:\n    uses: ./.github/workflows/client.yml\n",
+    )?
+    assert cycle.len() == 0
+}

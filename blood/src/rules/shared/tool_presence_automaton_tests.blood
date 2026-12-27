@@ -1,0 +1,57 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of tool-presence-automaton in the TS suite. The TS
+// automaton is an internal optimization; these tests pin the presence keys.
+
+fn tp_present_key(blob: str, key: str) -> bool {
+    detect_tool_presence(blob).presence.get(key) ?? false
+}
+
+test "tool-presence detects the npm ecosystem" {
+    assert tp_present_key("npm run build", "hasNpmRun")
+    assert tp_present_key("npm run build", "hasNpmOrPnpmOrYarnOrBun")
+    assert tp_present_key("npm run build", "hasNpmEcosystem")
+    assert tp_present_key("pnpm/action-setup@v4", "hasNpmEcosystem")
+}
+
+test "tool-presence detects docker build and push" {
+    assert tp_present_key("docker buildx build --push -t app .", "hasDockerBuild")
+    assert tp_present_key("docker buildx build --push -t app .", "hasDockerPush")
+    assert !tp_present_key("docker buildx build --push -t app .", "hasDockerBuildPushAction")
+    assert tp_present_key("docker compose up --build", "hasDockerBuild")
+    assert tp_present_key("docker/build-push-action@v6", "hasDockerBuildPushAction")
+}
+
+test "tool-presence detects terraform invocations" {
+    assert tp_present_key("terraform -chdir=infra init", "hasTerraform")
+    assert tp_present_key("terraform -chdir infra init", "hasTerraform")
+    assert !tp_present_key("terraform -chdir init", "hasTerraform")
+    assert !tp_present_key("terraform validate", "hasTerraform")
+}
+
+test "tool-presence detects python, rust and elixir signals" {
+    assert tp_present_key("actions/setup-python@v5", "hasPython")
+    assert tp_present_key("actions/setup-python@v5", "hasPythonSignal")
+    assert tp_present_key("cargo nextest run", "hasRustSignal")
+    assert tp_present_key("mix test", "hasElixir")
+    assert tp_present_key("mix test", "hasElixirSignal")
+    assert tp_present_key("container: elixir:1.17", "hasElixir")
+}
+
+test "tool-presence keeps case sensitivity where the regex had none" {
+    assert tp_present_key("ESLint .", "hasEslintSignal")
+    assert !tp_present_key("ESLint .", "hasNpmEcosystem")
+}
+
+test "tool-presence detects sparse checkout and stays quiet on plain text" {
+    assert tp_present_key("sparse-checkout: true", "hasSparseCheckout")
+    assert !tp_present_key("echo hello", "hasNpmEcosystem")
+    assert !tp_present_key("echo hello", "hasDockerBuild")
+    assert !tp_present_key("echo hello", "hasPython")
+}
+
+test "tool-presence matches keys are the present keys" {
+    let result = detect_tool_presence("npm run build")
+    assert result.matches.contains("hasNpmRun")
+    assert !result.matches.contains("hasDockerBuild")
+}

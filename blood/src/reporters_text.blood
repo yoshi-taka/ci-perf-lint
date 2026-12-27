@@ -1,0 +1,62 @@
+namespace actions_performance_lint
+
+// First slice of src/reporters-render.ts: a plain text report. One block per
+// finding in the order given, then a severity summary. Colors and grouping
+// are not modeled yet.
+
+pub fn render_text(findings: Vec<Diagnostic>, workflow_count: u64) -> str {
+    let out = ""
+    for f in findings {
+        out.push("${f.location.path}:${f.location.line}:${f.location.column}  ${f.severity.label()}  ${f.rule_id}  ${f.message}\n")
+        if !f.why.is_empty() {
+            out.push("  why: ${f.why}\n")
+        }
+        if !f.suggestion.is_empty() {
+            out.push("  fix: ${f.suggestion}\n")
+        }
+        if !f.measurement_hint.is_empty() {
+            out.push("  measure: ${f.measurement_hint}\n")
+        }
+    }
+    let errors: u64 = 0
+    let warnings: u64 = 0
+    let suggestions: u64 = 0
+    for f in findings {
+        match f.severity {
+            .Error => errors += 1,
+            .Warning => warnings += 1,
+            .Suggestion => suggestions += 1
+        }
+    }
+    out.push("\n$workflow_count workflow(s), ${findings.len()} finding(s) ($errors error, $warnings warning, $suggestions suggestion)\n")
+    out
+}
+
+/// Findings-only text report mirroring renderFindingsOnlyText.
+pub fn render_findings_only_text(report: ReportData, options: RenderOptions) -> str {
+    let findings = rr_findings_only_list(report, options)
+    if findings.len() == 0 {
+        return "No findings in the current scan mode."
+    }
+    let lines: Vec<str> = Vec.new()
+    let index: u64 = 0
+    for finding in findings {
+        let prefix = "${index + 1}. "
+        let rule_id = rr_maybe_color(rr_ansi("36"), finding.rule_id, options)
+        let scope_note = if finding.scope == .Some(.Repository) {
+            " [repository-wide source/tooling]"
+        } else {
+            ""
+        }
+        let location = ho_render_source_location(finding.clone(), options)
+        lines.push("${prefix}${rule_id} ($location)${scope_note}")
+        lines.push("   ${rr_highlight_message(finding.message, options)}")
+        lines.push("   ${rr_maybe_color(rr_ansi("90"), "Why it matters:", options)} ${rr_highlight_message(finding.why, options)}")
+        lines.push("   ${rr_maybe_color(rr_ansi("90"), "Suggested action:", options)} ${rr_highlight_message(finding.suggestion, options)}")
+        lines.push("   ${rr_maybe_color(rr_ansi("90"), "Measurement hint:", options)} ${rr_highlight_message(finding.measurement_hint, options)}")
+        let docs_link = rr_render_docs_link(finding.docs_path, options)
+        lines.push("   ${rr_maybe_color(rr_ansi("90"), "Rule docs:", options)} $docs_link")
+        index += 1
+    }
+    join_strs(lines, "\n")
+}

@@ -1,0 +1,356 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/preinstalled-cli-commands.ts.
+
+@derive(Copy, Eq, Show)
+pub enum PreinstalledCli {
+    Aws
+    Az
+    Azcopy
+    Gh
+    Helm
+    Jq
+    Kubectl
+    Yq
+}
+
+pub fn preinstalled_clis() -> Vec<PreinstalledCli> {
+    let out: Vec<PreinstalledCli> = Vec.new()
+    out.push(.Aws)
+    out.push(.Az)
+    out.push(.Azcopy)
+    out.push(.Gh)
+    out.push(.Helm)
+    out.push(.Jq)
+    out.push(.Kubectl)
+    out.push(.Yq)
+    out
+}
+
+pub fn preinstalled_cli_command(cli: PreinstalledCli) -> str {
+    match cli {
+        .Aws => "aws".clone(),
+        .Az => "az".clone(),
+        .Azcopy => "azcopy".clone(),
+        .Gh => "gh".clone(),
+        .Helm => "helm".clone(),
+        .Jq => "jq".clone(),
+        .Kubectl => "kubectl".clone(),
+        .Yq => "yq".clone()
+    }
+}
+
+pub fn preinstalled_cli_label(cli: PreinstalledCli) -> str {
+    match cli {
+        .Aws => "AWS CLI".clone(),
+        .Az => "Azure CLI".clone(),
+        .Azcopy => "AzCopy".clone(),
+        .Gh => "GitHub CLI".clone(),
+        .Helm => "Helm".clone(),
+        .Jq => "jq".clone(),
+        .Kubectl => "kubectl".clone(),
+        .Yq => "yq".clone()
+    }
+}
+
+pub fn preinstalled_cli_version_env_var(cli: PreinstalledCli) -> str {
+    match cli {
+        .Aws => "AWS_CLI_VERSION".clone(),
+        .Az => "AZ_VERSION".clone(),
+        .Azcopy => "AZCOPY_VERSION".clone(),
+        .Gh => "GH_VERSION".clone(),
+        .Helm => "HELM_VERSION".clone(),
+        .Jq => "JQ_VERSION".clone(),
+        .Kubectl => "KUBECTL_VERSION".clone(),
+        .Yq => "YQ_VERSION".clone()
+    }
+}
+
+fn scli_package_names(cli: PreinstalledCli) -> Vec<str> {
+    match cli {
+        .Aws => "aws awscli".split(" "),
+        .Az => "azure-cli microsoft.azurecli".split(" "),
+        .Azcopy => "azcopy azcopy10".split(" "),
+        .Gh => "gh github.cli".split(" "),
+        .Helm => "helm kubernetes-helm".split(" "),
+        .Jq => "jq".split(" "),
+        .Kubectl => "kubectl kubernetes-cli".split(" "),
+        .Yq => "yq".split(" ")
+    }
+}
+
+fn scli_is_value_option(arg: str) -> bool {
+    in_strs(
+        [
+            "--prefix",
+            "--registry",
+            "--root",
+            "--target",
+            "-t",
+            "--index-url",
+            "--extra-index-url",
+            "--constraint",
+            "-c",
+            "--requirement",
+            "-r",
+            "--log",
+            "--cache-dir",
+            "--source",
+            "--params",
+            "--package-parameters",
+            "--install-arguments",
+            "--version",
+            "--option",
+            "-o",
+            "--config-file",
+            "--target-release",
+            "-f",
+        ],
+        arg,
+    )
+}
+
+fn scli_is_help_arg(arg: str, tool: str) -> bool {
+    if !in_strs(["--help", "-h", "--version", "--dry-run", "--simulate"], arg) {
+        return false
+    }
+    !(arg == "--version" && tool == "choco")
+}
+
+fn scli_package_name_from_arg(arg: str) -> str {
+    let candidate = if arg.starts_with("--id=") { arg[5..].clone() } else { arg.clone() }
+    let low = ascii_lower(candidate)
+    let last = if low.contains("/") {
+        let idx = low.rfind("/") ?? 0
+        low[idx + 1..].clone()
+    } else {
+        low
+    }
+    let i: u64 = 0
+    while i < last.len() {
+        let b = last.byte(i)
+        if b == 61 || b == 64 || b == 60 || b == 62 || b == 33 || b == 126 {
+            return last[..i].clone()
+        }
+        i += 1
+    }
+    last
+}
+
+fn scli_installs_package(words: Vec<str>, cli: PreinstalledCli) -> bool {
+    let tool = if words.len() > 0 { words[0] } else { "" }
+    let action = if words.len() > 1 { words[1] } else { "" }
+    if !in_strs(
+        ["apt", "apt-get", "brew", "choco", "scoop", "winget", "pip", "pip3", "pipx", "snap"],
+        tool,
+    ) || action != "install"
+    {
+        return false
+    }
+    let i: u64 = 2
+    let mut_i = i
+    while mut_i < words.len() {
+        if scli_is_help_arg(words[mut_i], tool) {
+            return false
+        }
+        mut_i += 1
+    }
+    let names = scli_package_names(cli)
+    let index: u64 = 2
+    let mut_index = index
+    while mut_index < words.len() {
+        let arg = words[mut_index]
+        if scli_is_value_option(arg) {
+            mut_index += 2
+            continue
+        }
+        let name = scli_package_name_from_arg(arg)
+        if !name.is_empty() && names.contains(name) {
+            return true
+        }
+        mut_index += 1
+    }
+    false
+}
+
+fn scli_url_has_get_helm_3(url: str) -> bool {
+    let from: u64 = 0
+    while from < url.len() {
+        let idx = find_ci(url, "/get-helm-3", from) ?? url.len()
+        if idx >= url.len() {
+            return false
+        }
+        let after = idx + 12
+        if after >= url.len() {
+            return true
+        }
+        let b = url.byte(after)
+        if b == 63 || b == 35 {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn scli_is_installation_words(words: Vec<str>, cli: PreinstalledCli) -> bool {
+    if scli_installs_package(words, cli) {
+        return true
+    }
+    let tool = if words.len() > 0 { words[0] } else { "" }
+    let action = if words.len() > 1 { words[1] } else { "" }
+    if cli == .Az && tool == "az" && action == "upgrade" {
+        return true
+    }
+    if cli == .Aws && tool == "./aws/install" {
+        return true
+    }
+    let cli_name = preinstalled_cli_command(cli)
+    if tool == "install-$cli_name"
+        || (cli == .Aws && tool == "install-aws-cli")
+        || (cli == .Helm && tool == "get-helm-3")
+        || (cli == .Az && tool == "InstallAzureCLI")
+    {
+        return true
+    }
+    let urls = download_command_urls(words)
+    for url in urls {
+        if cli == .Aws && starts_with_ci(url, "https://awscli.amazonaws.com/awscli-") {
+            return true
+        }
+        if cli == .Helm && scli_url_has_get_helm_3(url) {
+            return true
+        }
+        if cli == .Kubectl && starts_with_ci(url, "https://dl.k8s.io/") {
+            return true
+        }
+    }
+    false
+}
+
+fn scli_copy_words(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for word in words {
+        out.push(word.clone())
+    }
+    out
+}
+
+pub fn cli_installation_commands(text: str, cli: PreinstalledCli) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = Vec.new()
+    for words in shell_non_display_invocations(text, true) {
+        if scli_is_installation_words(words, cli) {
+            out.push(scli_copy_words(words))
+        }
+    }
+    out
+}
+
+fn scli_starts_version_number(text: str) -> bool {
+    if text.len() == 0 {
+        return false
+    }
+    let b = text.byte(0)
+    if b == 118 && text.len() > 1 {
+        let next = text.byte(1)
+        return next >= 48 && next <= 57
+    }
+    b >= 48 && b <= 57
+}
+
+/// `(?:^|[/_-])v?\d+\.\d+(?:\.\d+)?(?:$|[/_.-])`
+fn scli_url_has_version(url: str) -> bool {
+    let i: u64 = 0
+    while i < url.len() {
+        let start_ok = i == 0 || {
+            let prev = url.byte(i - 1)
+            prev == 47 || prev == 95 || prev == 45
+        }
+        if start_ok {
+            let mut_j = i
+            if mut_j < url.len() && url.byte(mut_j) == 118 {
+                mut_j += 1
+            }
+            let digit_start = mut_j
+            while mut_j < url.len() && url.byte(mut_j) >= 48 && url.byte(mut_j) <= 57 {
+                mut_j += 1
+            }
+            if mut_j > digit_start && mut_j < url.len() && url.byte(mut_j) == 46 {
+                mut_j += 1
+                let digit2 = mut_j
+                while mut_j < url.len() && url.byte(mut_j) >= 48 && url.byte(mut_j) <= 57 {
+                    mut_j += 1
+                }
+                if mut_j > digit2 {
+                    if mut_j < url.len() && url.byte(mut_j) == 46 {
+                        let mut_k = mut_j + 1
+                        let digit3 = mut_k
+                        while mut_k < url.len() && url.byte(mut_k) >= 48 && url.byte(mut_k) <= 57 {
+                            mut_k += 1
+                        }
+                        if mut_k > digit3 {
+                            mut_j = mut_k
+                        }
+                    }
+                    let end_ok = mut_j >= url.len() || {
+                        let b = url.byte(mut_j)
+                        b == 47 || b == 95 || b == 46 || b == 45
+                    }
+                    if end_ok {
+                        return true
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn command_pins_cli_version(words: Vec<str>, cli: PreinstalledCli) -> bool {
+    let urls = download_command_urls(words)
+    if urls.len() > 0 {
+        for url in urls {
+            if scli_url_has_version(url) {
+                return true
+            }
+        }
+        return false
+    }
+    let names = scli_package_names(cli)
+    let index: u64 = 1
+    let mut_index = index
+    while mut_index < words.len() {
+        let word = words[mut_index]
+        if (word == "--version" || word == "-v")
+            && mut_index + 1 < words.len()
+            && scli_starts_version_number(words[mut_index + 1])
+        {
+            return true
+        }
+        if word.starts_with("--version=")
+            && word.len() > 10
+            && scli_starts_version_number(word[10..])
+        {
+            return true
+        }
+        if scli_is_value_option(word) {
+            mut_index += 2
+            continue
+        }
+        let low = ascii_lower(word)
+        for name in names {
+            for marker in ["==", "=", "@"] {
+                let prefix = "$name$marker"
+                if low.starts_with(prefix) {
+                    let start = prefix.len()
+                    if start <= word.len() && scli_starts_version_number(word[start..]) {
+                        return true
+                    }
+                }
+            }
+        }
+        mut_index += 1
+    }
+    false
+}

@@ -1,0 +1,116 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-dynamodb-local-3-1.ts (GitHub Actions path;
+// non-GitHub command entries wait for those document models).
+
+pub fn prefer_dynamodb_local_3_1_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "prefer-dynamodb-local-3-1",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-dynamodb-local-3-1.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+/// `^(?:docker\.io/)?amazon/dynamodb-local:([0-9]+)[.]([0-9]+)[.]([0-9]+)$`
+fn ddb31_pinned_version(image: str) -> Option<str> {
+    let i: u64 = 0
+    if image.starts_with("docker.io/") {
+        i = 10
+    }
+    let rest = image[i..]
+    if !rest.starts_with("amazon/dynamodb-local:") {
+        return .None
+    }
+    let version = rest[22..].clone()
+    let parts = version.split(".")
+    if parts.len() != 3
+        || !all_digits(parts[0])
+        || !all_digits(parts[1])
+        || !all_digits(parts[2])
+    {
+        return .None
+    }
+    .Some(version)
+}
+
+pub fn ddb31_is_old_image(image: str) -> bool {
+    let .Some(version) = ddb31_pinned_version(image) else { return false }
+    version_spec_is_below(version, (3, 1, 0)) == .Some(true)
+}
+
+fn ddb31_add(
+    mut findings: Vec<Diagnostic>,
+    workflow: WorkflowDocument,
+    image: str,
+    job: str,
+    node: Option<yaml.NodeId>,
+) {
+    if !ddb31_is_old_image(image) {
+        return
+    }
+    let job_id = job
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Job \"$job_id\" pins ${image}, below the DynamoDB Local 3.1.0 PartiQL performance milestone.",
+        "AWS documents improved PartiQL query performance in DynamoDB Local 3.1.0. This is a version baseline for pinned local emulators, not evidence that ordinary GetItem/Query workloads or the complete CI suite become faster. Floating tags and digest-only references do not prove an older runtime.",
+        "Upgrade DynamoDB Local to 3.1.0 or a later compatible stable image. Preserve endpoint, credentials, shared-database mode, persistence paths, readiness checks, and assertions. Review Java 17+ requirements and the 3.0 embedded Java package/SDK migration if embedded use is also present; application SDK clients talking to Docker over HTTP are a separate concern.",
+        "Compare readiness and full test duration with identical fixtures. For PartiQL workloads, measure ExecuteStatement, BatchExecuteStatement, or ExecuteTransaction latency separately. Do not assume an improvement for ordinary DynamoDB API tests.",
+        "Review ${workflow.relative_path} job \"$job_id\" and upgrade image ${image} to DynamoDB Local 3.1.0 or later after compatibility checks. Preserve startup flags, persistence, endpoints, and test coverage. Measure PartiQL where used; do not infer installed versions from latest or modify unrelated application SDK pins.",
+        45,
+    )
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_dynamodb_local_3_1_meta(),
+        node,
+        .Legacy(details),
+    ))
+}
+
+pub fn check_prefer_dynamodb_local_3_1(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let .Some(services) = workflow.doc.get(job.node, "services") else { continue }
+        if workflow.doc.kind(services) != .Map {
+            continue
+        }
+        let i: u64 = 0
+        while i < workflow.doc.len(services) {
+            match workflow.doc.pair_value(services, i) {
+                .Some(service) => {
+                    if workflow.doc.kind(service) == .Map {
+                        if workflow.doc.get(service, "image") is .Some(image_node) {
+                            match workflow.doc.value(image_node) {
+                                .Str(image) => {
+                                    ddb31_add(
+                                        mut findings,
+                                        workflow,
+                                        image,
+                                        job.id,
+                                        .Some(image_node),
+                                    )
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+            i += 1
+        }
+    }
+
+    for entry in dynamodb_local_command_entries(workflow) {
+        for run in dynamodb_local_runs(entry.text) {
+            ddb31_add(mut findings, workflow, run.image, entry.job_name, entry.node)
+        }
+    }
+
+    findings
+}

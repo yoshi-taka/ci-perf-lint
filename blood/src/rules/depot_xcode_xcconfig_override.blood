@@ -1,0 +1,48 @@
+namespace actions_performance_lint
+
+// Port of src/rules/depot-xcode-xcconfig-override.ts.
+
+pub fn depot_xcode_xcconfig_override_meta() -> RuleMeta {
+    RuleMeta.new(
+        "depot-xcode-xcconfig-override",
+        .Warning,
+        .High,
+        "docs/rules/depot-xcode-xcconfig-override.md",
+    )
+}
+
+pub fn check_depot_xcode_xcconfig_override(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = depot_xcode_xcconfig_override_meta()
+    for job in workflow.jobs {
+        if !depot_xcode_job_runs_depot_macos_xcode(workflow, job) || depot_xcode_job_opts_out(workflow, job) {
+            continue
+        }
+        let override_node: Option<yaml.NodeId> = .None
+        for step_index in depot_xcode_xcodebuild_step_indices(job) {
+            match depot_xcode_xcconfig_override_node(workflow, job, step_index) {
+                .Some(node) => {
+                    override_node = .Some(node)
+                    break
+                }
+                .None => {}
+            }
+        }
+        let .Some(node) = override_node else { continue }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" overrides XCODE_XCCONFIG_FILE, so Depot's Xcode compilation cache is not applied.",
+            "Depot macOS runners configure Xcode 26+ compilation caching through a generated xcconfig referenced by XCODE_XCCONFIG_FILE. When the job sets its own value, the runner leaves it unchanged and Xcode does not use Depot Cache. An organization or job opt-out is respected by this rule.",
+            "Remove the XCODE_XCCONFIG_FILE override on this job so the runner's cache configuration applies. If a custom xcconfig is required, confirm with Depot's documentation before combining settings; do not assume an include path is supported.",
+            "Add depot/xcode-compilation-cache-summary@v1 after the xcodebuild step and compare hit rate, downloaded/uploaded bytes and build time before and after removing the override.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and remove only the XCODE_XCCONFIG_FILE override. Preserve other build settings and check upstream documentation before attempting to layer custom xcconfig settings onto Depot's configuration.",
+            62,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            meta,
+            .Some(node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

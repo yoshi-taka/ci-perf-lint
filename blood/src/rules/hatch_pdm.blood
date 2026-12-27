@@ -1,0 +1,1418 @@
+namespace actions_performance_lint
+
+// Port of hatch-without-uv-installer and pdm-without-use-uv plus their
+// project/command context helpers, reading preloaded scan cache files.
+
+pub fn hatch_without_uv_installer_meta() -> RuleMeta {
+    RuleMeta.new(
+        "hatch-without-uv-installer",
+        .Warning,
+        .Medium,
+        "docs/rules/hatch-without-uv-installer.md",
+    )
+}
+
+pub fn pdm_without_use_uv_meta() -> RuleMeta {
+    RuleMeta.new(
+        "pdm-without-use-uv",
+        .Warning,
+        .Medium,
+        "docs/rules/pdm-without-use-uv.md",
+    )
+}
+
+fn hp_safe_literal_directory(value: str) -> Option<str> {
+    if value.len() == 0 || value.starts_with("/") {
+        return .None
+    }
+    let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@./ -"
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 95 || b == 64 || b == 46 || b == 47 || b == 32 || b == 45
+        if !ok {
+            return .None
+        }
+        let _ = allowed
+        i += 1
+    }
+    let normalized = mbc_posix_normalize(value.clone())
+    if normalized == ".." || normalized.starts_with("../") {
+        return .None
+    }
+    .Some(normalized)
+}
+
+fn hp_all_v_flag(w: str) -> bool {
+    if w.len() < 2 || !w.starts_with("-") {
+        return false
+    }
+    let i: u64 = 1
+    while i < w.len() {
+        if w.byte(i) != 118 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn hp_join(dir: str, name: str) -> str {
+    if dir == "." || dir.len() == 0 {
+        name.clone()
+    } else {
+        "$dir/$name"
+    }
+}
+
+// ── Hatch project reader ──────────────────────
+
+struct HatchProjectConfig {
+    directory: str
+    environments: Map<str, HatchEnvironmentMetadata>
+}
+
+fn hp_hatch_read_project(
+    scan: RepositoryScanContext,
+    cwd: str,
+) -> Option<HatchProjectConfig> {
+    let literal = hp_safe_literal_directory(cwd) ?? return .None
+    let mut_dir = literal
+    let depth: u64 = 0
+    while depth < 128 {
+        let manifest = hp_join(mut_dir.clone(), "pyproject.toml".clone())
+        let setup = hp_join(mut_dir.clone(), "setup.py".clone())
+        let has_manifest = scan.cached_has(manifest.clone())
+        let has_setup = scan.cached_has(setup.clone())
+        if has_manifest || has_setup {
+            let standalone = hp_join(mut_dir.clone(), "hatch.toml".clone())
+            let has_standalone = scan.cached_has(standalone.clone())
+            let meta: Option<PythonProjectMetadata> = if has_manifest {
+                match scan.cached_text(manifest) {
+                    .Some(text) => read_python_project_metadata(text, false, "pyproject".clone()),
+                    .None => .None
+                }
+            } else {
+                .None
+            }
+            let over: Option<PythonProjectMetadata> = if has_standalone {
+                match scan.cached_text(standalone) {
+                    .Some(text) => read_python_project_metadata(text, false, "standalone".clone()),
+                    .None => .None
+                }
+            } else {
+                .None
+            }
+            if has_manifest {
+                match meta.clone() {
+                    .None => return .None,
+                    .Some(m) => {
+                        if m.hatch_unknown {
+                            return .None
+                        }
+                    }
+                }
+            }
+            if has_standalone {
+                match over.clone() {
+                    .None => return .None,
+                    .Some(o) => {
+                        if o.hatch_unknown {
+                            return .None
+                        }
+                    }
+                }
+            }
+            let envs: Option<Map<str, HatchEnvironmentMetadata>> = match over.clone() {
+                .Some(o) => {
+                    if o.hatch_has_environments {
+                        .Some(o.hatch_environments.clone())
+                    } else {
+                        match meta.clone() {
+                            .Some(m) => .Some(m.hatch_environments.clone()),
+                            .None => match o.hatch_has_environments {
+                                true => .Some(o.hatch_environments.clone()),
+                                false => .None
+                            }
+                        }
+                    }
+                }
+                .None => match meta.clone() {
+                    .Some(m) => .Some(m.hatch_environments.clone()),
+                    .None => .None
+                }
+            }
+            let .Some(environments) = envs else { return .None }
+            return .Some(HatchProjectConfig { directory: mut_dir.clone(), environments })
+        }
+        if mut_dir == "." {
+            break
+        }
+        let slash = mut_dir.rfind("/") ?? mut_dir.len()
+        if slash >= mut_dir.len() {
+            mut_dir = ".".clone()
+        } else {
+            mut_dir = mut_dir[..slash].clone()
+        }
+        depth += 1
+    }
+    .None
+}
+
+struct HatchValues {
+    installer: Option<str>
+    uv_path: Option<str>
+    type_spec: Option<str>
+    template: Option<str>
+    detached: Option<bool>
+}
+
+fn hp_python_tool_name(name: str) -> bool {
+    if name == "python" || name == "python3" {
+        return true
+    }
+    if !name.starts_with("python3.") || name.len() <= 8 {
+        return false
+    }
+    let rest = name[8..].clone()
+    for part in rest.split(".") {
+        if !twc_is_digits(part.clone()) {
+            return false
+        }
+    }
+    true
+}
+
+fn hp_merge_values(parent: HatchValues, child: HatchValues) -> HatchValues {
+    HatchValues {
+        installer: match child.installer { .Some(v) => .Some(v.clone()), .None => parent.installer.clone() },
+        uv_path: match child.uv_path { .Some(v) => .Some(v.clone()), .None => parent.uv_path.clone() },
+        type_spec: match child.type_spec { .Some(v) => .Some(v.clone()), .None => parent.type_spec.clone() },
+        template: match child.template { .Some(v) => .Some(v.clone()), .None => parent.template.clone() },
+        detached: match child.detached { .Some(v) => .Some(v), .None => parent.detached },
+    }
+}
+
+fn hp_visit_hatch_env(
+    project: HatchProjectConfig,
+    selected: str,
+    active: Vec<str>,
+) -> Option<HatchValues> {
+    if active.contains(selected) || active.len() >= 64 {
+        return .None
+    }
+    let env_opt: Option<HatchEnvironmentMetadata> = if project.environments.contains(selected.clone()) {
+        .Some(project.environments.get(selected.clone()) ?? HatchEnvironmentMetadata.new())
+    } else {
+        .None
+    }
+    if env_opt.is_none() && selected != "default" {
+        return .None
+    }
+    let env = match env_opt { .Some(e) => e.clone(), .None => HatchEnvironmentMetadata.new() }
+    if env.unknown {
+        return .None
+    }
+    let values = HatchValues {
+        installer: env.installer.clone(),
+        uv_path: env.uv_path.clone(),
+        type_spec: env.type_spec.clone(),
+        template: env.template.clone(),
+        detached: env.detached,
+    }
+    let template = match values.detached {
+        .Some(true) => selected.clone(),
+        _ => match values.template {
+            .Some(t) => t.clone(),
+            .None => "default".clone()
+        }
+    }
+    if template == selected {
+        return .Some(values)
+    }
+    let mut_next = active.clone()
+    mut_next.push(selected.clone())
+    match hp_visit_hatch_env(project, template, mut_next) {
+        .Some(parent) => .Some(hp_merge_values(parent, values)),
+        .None => .None
+    }
+}
+
+fn hp_hatch_env_uses_uv(
+    project: HatchProjectConfig,
+    name: str,
+) -> Option<bool> {
+    let values = hp_visit_hatch_env(project, name, Vec.new())?;
+    match values.type_spec {
+        .Some(t) => {
+            if t != "virtual" {
+                return .None
+            }
+        }
+        .None => {}
+    }
+    match values.uv_path {
+        .Some(v) => {
+            if v.len() > 0 {
+                return .Some(true)
+            }
+        }
+        .None => {}
+    }
+    match values.installer {
+        .Some(i) => {
+            if i != "pip" && i != "uv" {
+                return .None
+            }
+            .Some(i == "uv")
+        }
+        .None => .Some(false)
+    }
+}
+
+// ── Hatch command context ─────────────────────
+
+struct HatchCommandContext {
+    selected: str
+    environment: Map<str, YamlValue>
+}
+
+fn hp_contains_pipe_chars(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 124 || b == 40 || b == 41 || b == 60 || b == 62 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn hp_literal_prefix(segment: str) -> (Vec<str>, bool) {
+    let words: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < segment.len() {
+        let b = segment.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+            continue
+        }
+        if b == 35 {
+            break
+        }
+        let start = i
+        let quote: u8 = 0
+        while i < segment.len() {
+            let c = segment.byte(i)
+            if quote != 0 {
+                if c == 92 && quote == 34 && i + 1 < segment.len() {
+                    i += 2
+                    continue
+                }
+                if c == quote {
+                    quote = 0
+                }
+                i += 1
+                continue
+            }
+            if c == 39 || c == 34 {
+                quote = c
+                i += 1
+                continue
+            }
+            if c == 92 && i + 1 < segment.len() {
+                i += 2
+                continue
+            }
+            if c == 32 || c == 9 || c == 10 || c == 13 {
+                break
+            }
+            i += 1
+        }
+        let token = segment[start..i].clone()
+        match static_shell_words(token.clone()) {
+            .Some(parsed) => {
+                if parsed.len() != 1 {
+                    return (words, false)
+                }
+                words.push(parsed[0].clone())
+            }
+            .None => return (words, false)
+        }
+    }
+    (words, true)
+}
+
+fn hp_env_contains(env: Map<str, YamlValue>, key: str) -> bool {
+    env.contains(key)
+}
+
+fn hp_env_str(env: Map<str, YamlValue>, key: str) -> Option<str> {
+    if !env.contains(key) {
+        return .None
+    }
+    match env.get(key) ?? .Null {
+        .Str(s) => .Some(s.clone()),
+        .Bool(b) => .Some(if b { "true".clone() } else { "false".clone() }),
+        _ => .None
+    }
+}
+
+fn hp_hatch_valid_name(name: str) -> bool {
+    if name.len() == 0 {
+        return false
+    }
+    let seg_start = true
+    let seg_len: u64 = 0
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        if b == 46 {
+            if seg_len == 0 {
+                return false
+            }
+            seg_start = true
+            seg_len = 0
+            i += 1
+            continue
+        }
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 95 || b == 45
+        if !ok {
+            return false
+        }
+        let _ = seg_start
+        seg_len += 1
+        i += 1
+    }
+    seg_len > 0
+}
+
+fn hp_is_hatch_word_char_ok(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let b = word.byte(0)
+    if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let c = word.byte(i)
+        let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn hp_selected_hatch_env(
+    words: Vec<str>,
+    environment: Map<str, YamlValue>,
+) -> Option<str> {
+    let index: u64 = 0
+    let mut_i = index
+    while mut_i < words.len() {
+        let w = words[mut_i]
+        let verbose = hp_all_v_flag(w.clone())
+        if verbose || w == "-q" || w == "--verbose" || w == "--quiet"
+            || w == "--no-interactive" || w == "--color" || w == "--no-color"
+        {
+            mut_i += 1
+            continue
+        }
+        break
+    }
+    let mut_selected = if hp_env_contains(environment.clone(), "HATCH_ENV") {
+        match hp_env_str(environment.clone(), "HATCH_ENV") {
+            .Some(s) => s.clone(),
+            .None => return .None
+        }
+    } else {
+        "default".clone()
+    }
+    if mut_i < words.len() && (words[mut_i] == "-e" || words[mut_i] == "--env") {
+        if mut_i + 1 >= words.len() {
+            return .None
+        }
+        mut_selected = words[mut_i + 1].clone()
+        mut_i += 2
+    } else if mut_i < words.len() && words[mut_i].starts_with("--env=") {
+        mut_selected = words[mut_i][6..].clone()
+        mut_i += 1
+    }
+    if mut_i >= words.len() {
+        return .None
+    }
+    let action = words[mut_i]
+    mut_i += 1
+    if action == "run" {
+        if mut_i >= words.len() {
+            return .None
+        }
+        let command = words[mut_i]
+        if command.len() == 0 || command.starts_with("-") || command.starts_with("+")
+            || command.ends_with(".py")
+        {
+            return .None
+        }
+        if command.contains(":") {
+            let colon = command.find(":") ?? 0
+            mut_selected = command[..colon].clone()
+        }
+    } else if action == "test" {
+        let mut_j = mut_i
+        while mut_j < words.len() {
+            let w = words[mut_j]
+            if w == "-h" || w == "--help" || w == "-l" || w == "--list" {
+                return .None
+            }
+            mut_j += 1
+        }
+        mut_selected = "hatch-test".clone()
+    } else if action == "env" {
+        if mut_i >= words.len() || words[mut_i] != "create" {
+            return .None
+        }
+        mut_i += 1
+        if mut_i < words.len() {
+            mut_selected = words[mut_i].clone()
+            mut_i += 1
+        }
+        if words.len() > mut_i {
+            return .None
+        }
+    } else if action == "shell" {
+        if words.len() != mut_i {
+            return .None
+        }
+    } else {
+        return .None
+    }
+    if !hp_hatch_valid_name(mut_selected) {
+        return .None
+    }
+    .Some(mut_selected)
+}
+
+fn hp_hatch_step_commands(
+    text: str,
+    environment: Map<str, YamlValue>,
+) -> Option<Vec<HatchCommandContext>> {
+    let sources = shell_execution_texts(text, 0)
+    if sources.len() == 0 {
+        return .None
+    }
+    if sources.len() > 1 && (text.contains("HATCH_") || wa_has_word(ascii_lower(text.clone()), "export")) {
+        return .None
+    }
+    let result: Vec<HatchCommandContext> = Vec.new()
+    for source in sources {
+        if has_shell_input_document(source.clone()) || hp_contains_pipe_chars(source.clone()) {
+            return .None
+        }
+        let exported: Map<str, YamlValue> = Map.new()
+        environment.for_each { key, value =>
+            let _ = exported.insert(key.clone(), value.clone())
+        }
+        for segment in shell_command_segments(source) {
+            let (words, complete) = hp_literal_prefix(segment)
+            if words.len() == 0 {
+                continue
+            }
+            let first = words[0]
+            let controls = "cd|pushd|popd|source|.|eval|unset|if|then|else|elif|fi|for|while|until|case|function|exit|return|false|!|{|}"
+                .split("|")
+            if controls.contains(first) {
+                return .None
+            }
+            if first == "export" {
+                if !complete {
+                    return .None
+                }
+                let mut_j: u64 = 1
+                while mut_j < words.len() {
+                    let assignment = words[mut_j]
+                    let eq = assignment.find("=") ?? assignment.len()
+                    if eq >= assignment.len() {
+                        return .None
+                    }
+                    let name = assignment[..eq].clone()
+                    if !hp_is_hatch_word_char_ok(name.clone()) {
+                        return .None
+                    }
+                    let _ = exported.insert(name, .Str(assignment[eq + 1..].clone()))
+                    mut_j += 1
+                }
+                continue
+            }
+            let env: Map<str, YamlValue> = Map.new()
+            exported.for_each { key, value =>
+                let _ = env.insert(key.clone(), value.clone())
+            }
+            let index: u64 = if first == "env" { 1 } else { 0 }
+            let mut_i = index
+            while mut_i < words.len() {
+                let assignment = words[mut_i]
+                let eq = assignment.find("=") ?? assignment.len()
+                if eq >= assignment.len() {
+                    break
+                }
+                let name = assignment[..eq].clone()
+                if !hp_is_hatch_word_char_ok(name.clone()) {
+                    break
+                }
+                let _ = env.insert(name, .Str(assignment[eq + 1..].clone()))
+                mut_i += 1
+            }
+            if mut_i >= words.len() {
+                if !complete {
+                    return .None
+                }
+                let has_secret = false
+                for w in words.clone() {
+                    if w.starts_with("HATCH_") {
+                        let _ = has_secret
+                        return .None
+                    }
+                }
+                continue
+            }
+            if words[mut_i] == "command" || words[mut_i] == "exec" || words[mut_i] == "time" {
+                mut_i += 1
+            }
+            if mut_i + 1 < words.len() && words[mut_i] == "uv" && words[mut_i + 1] == "run" {
+                mut_i += 2
+            } else if mut_i < words.len() && words[mut_i] == "uvx" {
+                mut_i += 1
+            }
+            if mut_i >= words.len() {
+                continue
+            }
+            let mut_executable = mbc_posix_basename(words[mut_i].clone())
+            mut_i += 1
+            let is_python = hp_python_tool_name(mut_executable.clone())
+            if is_python {
+                while mut_i < words.len()
+                    && (words[mut_i] == "-I" || words[mut_i] == "-u" || words[mut_i] == "-s"
+                        || words[mut_i] == "-S" || words[mut_i] == "-E" || words[mut_i] == "-B")
+                {
+                    mut_i += 1
+                }
+                if mut_i >= words.len() || words[mut_i] != "-m" {
+                    continue
+                }
+                mut_i += 1
+                if mut_i >= words.len() {
+                    continue
+                }
+                mut_executable = words[mut_i].clone()
+                mut_i += 1
+            }
+            if mut_executable != "hatch" {
+                continue
+            }
+            let args: Vec<str> = if mut_i < words.len() {
+                words.slice(mut_i, words.len())
+            } else {
+                Vec.new()
+            }
+            if !complete && !args.contains("run") {
+                continue
+            }
+            match hp_selected_hatch_env(args, env.clone()) {
+                .Some(selected) => {
+                    result.push(HatchCommandContext {
+                        selected: selected.clone(),
+                        environment: env.clone(),
+                    })
+                }
+                .None => {}
+            }
+        }
+    }
+    .Some(result)
+}
+
+// ── PDM project/command context ───────────────
+
+enum PdmUvSetting {
+    True
+    False
+    Unset
+    Unknown
+}
+
+struct PdmProjectConfig {
+    directory: str
+    use_uv: PdmUvSetting
+}
+
+struct PdmCommandContext {
+    action: str
+    args: Vec<str>
+    environment: Map<str, YamlValue>
+}
+
+fn hp_pdm_boolean_str(value: str) -> PdmUvSetting {
+    if value.contains("$") || value.contains("`") {
+        return .Unknown
+    }
+    let lower = ascii_lower(value.trim().clone())
+    if lower == "false" || lower == "no" || lower == "0" || lower == "" {
+        return .False
+    }
+    if lower == "true" || lower == "yes" || lower == "1" {
+        return .True
+    }
+    .Unknown
+}
+
+fn hp_pdm_boolean_value(value: YamlValue) -> PdmUvSetting {
+    match value {
+        .Bool(b) => if b { .True } else { .False },
+        .Str(s) => hp_pdm_boolean_str(s),
+        .Null => .Unknown,
+        _ => .Unknown
+    }
+}
+
+fn hp_pdm_config_at(scan: RepositoryScanContext, directory: str) -> Option<PdmProjectConfig> {
+    let dot_pdm = hp_join(directory.clone(), ".pdm.toml".clone())
+    if scan.cached_has(dot_pdm) {
+        return .None
+    }
+    let relative = hp_join(directory.clone(), "pdm.toml".clone())
+    if !scan.cached_has(relative.clone()) {
+        return .Some(PdmProjectConfig { directory: directory.clone(), use_uv: .Unset })
+    }
+    let text = scan.cached_text(relative) ?? return .None
+    let meta = read_python_project_metadata(text, true, "".clone()) ?? return .None
+    let use_uv: PdmUvSetting = match meta.pdm_use_uv {
+        .Some(true) => PdmUvSetting.True,
+        .Some(false) => PdmUvSetting.False,
+        .None => PdmUvSetting.Unset
+    }
+    .Some(PdmProjectConfig { directory: directory.clone(), use_uv })
+}
+
+fn hp_pdm_read_project(scan: RepositoryScanContext, cwd: str) -> Option<PdmProjectConfig> {
+    let literal = hp_safe_literal_directory(cwd) ?? return .None
+    let mut_dir = literal.clone()
+    let depth: u64 = 0
+    while depth < 128 {
+        let manifest = hp_join(mut_dir.clone(), "pyproject.toml".clone())
+        if scan.cached_has(manifest.clone()) {
+            let text = scan.cached_text(manifest) ?? return .None
+            match read_python_project_metadata(text, true, "".clone()) {
+                .None => return .None,
+                .Some(_) => {}
+            }
+            return hp_pdm_config_at(scan, mut_dir)
+        }
+        if mut_dir == "." {
+            break
+        }
+        let slash = mut_dir.rfind("/") ?? mut_dir.len()
+        if slash >= mut_dir.len() {
+            mut_dir = ".".clone()
+        } else {
+            mut_dir = mut_dir[..slash].clone()
+        }
+        depth += 1
+    }
+    let lock = hp_join(literal.clone(), "pdm.lock".clone())
+    let toml = hp_join(literal.clone(), "pdm.toml".clone())
+    if scan.cached_has(lock) || scan.cached_has(toml) {
+        return hp_pdm_config_at(scan, literal)
+    }
+    .None
+}
+
+fn hp_pdm_parse_source(text: str, environment: Map<str, YamlValue>) -> Option<Vec<PdmCommandContext>> {
+    if has_shell_input_document(text.clone()) {
+        return .None
+    }
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 124 || b == 40 || b == 41 {
+            return .None
+        }
+        i += 1
+    }
+    let exported: Map<str, YamlValue> = Map.new()
+    environment.for_each { key, value =>
+        let _ = exported.insert(key.clone(), value.clone())
+    }
+    let result: Vec<PdmCommandContext> = Vec.new()
+    for segment in shell_command_segments(text) {
+        let words = match static_shell_words(segment) {
+            .Some(w) => w,
+            .None => return .None
+        }
+        if words.len() == 0 {
+            continue
+        }
+        let first = words[0]
+        let controls = "cd|pushd|popd|source|.|eval|unset|if|then|else|elif|fi|for|while|until|case|function|exit|return|false|!|{|}"
+            .split("|")
+        if controls.contains(first) {
+            return .None
+        }
+        if first == "export" {
+            let mut_j: u64 = 1
+            while mut_j < words.len() {
+                let assignment = words[mut_j]
+                let eq = assignment.find("=") ?? assignment.len()
+                if eq >= assignment.len() {
+                    return .None
+                }
+                let name = assignment[..eq].clone()
+                if !hp_is_hatch_word_char_ok(name.clone()) {
+                    return .None
+                }
+                let _ = exported.insert(name, .Str(assignment[eq + 1..].clone()))
+                mut_j += 1
+            }
+            continue
+        }
+        let env: Map<str, YamlValue> = Map.new()
+        exported.for_each { key, value =>
+            let _ = env.insert(key.clone(), value.clone())
+        }
+        let index: u64 = if first == "env" { 1 } else { 0 }
+        let mut_i = index
+        while mut_i < words.len() {
+            let assignment = words[mut_i]
+            let eq = assignment.find("=") ?? assignment.len()
+            if eq >= assignment.len() {
+                break
+            }
+            let name = assignment[..eq].clone()
+            if !hp_is_hatch_word_char_ok(name.clone()) {
+                break
+            }
+            let _ = env.insert(name, .Str(assignment[eq + 1..].clone()))
+            mut_i += 1
+        }
+        if mut_i >= words.len() {
+            let has_secret = false
+            for w in words.clone() {
+                if w.starts_with("PDM_") {
+                    let _ = has_secret
+                    return .None
+                }
+            }
+            continue
+        }
+        if words[mut_i] == "command" || words[mut_i] == "exec" || words[mut_i] == "time" {
+            mut_i += 1
+        }
+        if mut_i + 1 < words.len() && words[mut_i] == "uv" && words[mut_i + 1] == "run" {
+            mut_i += 2
+        } else if mut_i < words.len() && words[mut_i] == "uvx" {
+            mut_i += 1
+        }
+        if mut_i >= words.len() {
+            continue
+        }
+        let mut_executable = mbc_posix_basename(words[mut_i].clone())
+        mut_i += 1
+        let is_python = hp_python_tool_name(mut_executable.clone())
+        if is_python {
+            while mut_i < words.len()
+                && (words[mut_i] == "-I" || words[mut_i] == "-u" || words[mut_i] == "-s"
+                    || words[mut_i] == "-S" || words[mut_i] == "-E" || words[mut_i] == "-B")
+            {
+                mut_i += 1
+            }
+            if mut_i >= words.len() || words[mut_i] != "-m" {
+                continue
+            }
+            mut_i += 1
+            if mut_i >= words.len() {
+                continue
+            }
+            mut_executable = words[mut_i].clone()
+            mut_i += 1
+        }
+        if mut_executable != "pdm" {
+            continue
+        }
+        while mut_i < words.len() {
+            let w = words[mut_i]
+            let quiet_verbose = hp_all_v_flag(w.clone())
+                || w == "-q" || w == "--verbose" || w == "--quiet"
+            if quiet_verbose {
+                mut_i += 1
+                continue
+            }
+            break
+        }
+        let action = if mut_i < words.len() { words[mut_i].clone() } else { "".clone() }
+        if mut_i < words.len() {
+            mut_i += 1
+        }
+        let args: Vec<str> = if mut_i < words.len() {
+            words.slice(mut_i, words.len())
+        } else {
+            Vec.new()
+        }
+        let bad = action.starts_with("-")
+        let mut_bad = bad
+        for arg in args.clone() {
+            if arg == "-p" || arg == "-c" || arg == "-g" || arg.starts_with("--project")
+                || arg.starts_with("--config") || arg.starts_with("--global")
+            {
+                mut_bad = true
+            }
+        }
+        if mut_bad {
+            return .None
+        }
+        result.push(PdmCommandContext { action: action.clone(), args, environment: env.clone() })
+    }
+    .Some(result)
+}
+
+fn hp_pdm_step_commands(
+    text: str,
+    environment: Map<str, YamlValue>,
+) -> Option<Vec<PdmCommandContext>> {
+    let sources = shell_execution_texts(text, 0)
+    if sources.len() == 0 {
+        return .None
+    }
+    if sources.len() > 1 && (text.contains("PDM_") || wa_has_word(ascii_lower(text.clone()), "use_uv")
+        || wa_has_word(ascii_lower(text.clone()), "export"))
+    {
+        return .None
+    }
+    let out: Vec<PdmCommandContext> = Vec.new()
+    for source in sources {
+        let parsed = hp_pdm_parse_source(source, environment.clone())?
+        for cmd in parsed {
+            out.push(cmd.clone())
+        }
+    }
+    .Some(out)
+}
+
+// ── Rules ─────────────────────────────────────
+
+fn hp_valid_env_value(value: Option<YamlValue>) -> bool {
+    match value {
+        .None => true,
+        .Some(.Map(_)) => true,
+        _ => false
+    }
+}
+
+fn hp_has_unknown_directory(workflow: WorkflowDocument, job: WorkflowJob, step: WorkflowStep) -> bool {
+    if step.working_directory_node.is_some() && step.working_directory.is_none() {
+        return true
+    }
+    let values = "defaults".split("|")
+    let _ = values
+    for raw in [workflow.field_value("defaults"), job.raw(workflow).get("defaults")] {
+        match raw {
+            .Some(v) => {
+                match v.get("run") {
+                    .Some(run) => {
+                        match run.get("working-directory") {
+                            .Some(.Str(_)) => {}
+                            .Some(_) => return true,
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn hp_runtime_overrides_text(text: str) -> bool {
+    if !text.contains("GITHUB_ENV") {
+        return false
+    }
+    let keys = "HATCH_ENV_TYPE_VIRTUAL_UV_PATH|HATCH_ENV|HATCH_PROJECT|HATCH_CONFIG".split("|")
+    for k in keys {
+        if text.contains(k) {
+            return true
+        }
+    }
+    false
+}
+
+struct HpCandidate {
+    job_index: u64
+    step_index: u64
+    directory: str
+    selected: str
+}
+
+fn hp_hatch_workflow_candidates(
+    workflow: WorkflowDocument,
+    scan: RepositoryScanContext,
+) -> Vec<HpCandidate> {
+    let result: Vec<HpCandidate> = Vec.new()
+    let has_hatch = false
+    for job in workflow.jobs {
+        for step in job.steps {
+            if text_runs_tool(step.run ?? "", "hatch", Vec.new()) {
+                let _ = has_hatch
+            }
+        }
+    }
+    let mut_job: u64 = 0
+    while mut_job < workflow.jobs.len() {
+        let job = workflow.jobs[mut_job]
+        let checkouts: Vec<WorkflowStep> = Vec.new()
+        for step in job.steps {
+            if starts_with_ci(step.uses ?? "", "actions/checkout@") {
+                checkouts.push(step.clone())
+            }
+        }
+        let checkout_path = if checkouts.len() > 0 {
+            match checkouts[0].with_cache.get("path") {
+                .Some(.Str(s)) => s.clone(),
+                .Some(_) => {
+                    mut_job += 1
+                    continue
+                }
+                .None => ".".clone()
+            }
+        } else {
+            ".".clone()
+        }
+        if checkouts.len() > 1 {
+            mut_job += 1
+            continue
+        }
+        if checkouts.len() > 0 && checkouts[0].with_cache.get("repository").is_some() {
+            mut_job += 1
+            continue
+        }
+        let checkout = hp_safe_literal_directory(checkout_path.clone()) ?? {
+            mut_job += 1
+            continue
+        }
+        // runtime uncertainty keys
+        let runtime_keys: Vec<str> = Vec.new()
+        let si: u64 = 0
+        while si < job.steps.len() {
+            let step = job.steps[si]
+            let text = step.run ?? ""
+            if text.contains("GITHUB_ENV") {
+                let keys = "HATCH_ENV_TYPE_VIRTUAL_UV_PATH|HATCH_ENV|HATCH_PROJECT|HATCH_CONFIG"
+                    .split("|")
+                for k in keys {
+                    if text.contains(k) && !runtime_keys.contains(k.clone()) {
+                        runtime_keys.push(k.clone())
+                    }
+                }
+            }
+            if !text_runs_tool(text.clone(), "hatch", Vec.new()) {
+                si += 1
+                continue
+            }
+            if workflow_has_unmodeled_shell(workflow, job, step) {
+                si += 1
+                continue
+            }
+            if !hp_valid_env_value(workflow.field_value("env"))
+                || !hp_valid_env_value(job.raw(workflow).get("env"))
+            {
+                si += 1
+                continue
+            }
+            match workflow.doc.get(step.node, "env") {
+                .Some(id) => {
+                    if workflow.doc.kind(id) != .Map {
+                        si += 1
+                        continue
+                    }
+                }
+                .None => {}
+            }
+            if hp_has_unknown_directory(workflow, job, step) {
+                si += 1
+                continue
+            }
+            let env = workflow_step_env(workflow, job, step)
+            for key in runtime_keys.clone() {
+                let _ = env.insert(key.clone(), .Null)
+            }
+            let step_env = step.field_value(workflow, "env") ?? .Null
+            match step_env {
+                .Map(pairs) => {
+                    for pair in pairs {
+                        let _ = env.insert(pair.key.clone(), pair.value.clone())
+                    }
+                }
+                _ => {}
+            }
+            let commands = match hp_hatch_step_commands(text, env.clone()) {
+                .Some(c) => c,
+                .None => {
+                    si += 1
+                    continue
+                }
+            }
+            let cwd_lit = hp_safe_literal_directory(workflow_working_directory(workflow, job, step))
+            let relative_opt: Option<str> = match cwd_lit {
+                .Some(cwd) => {
+                    if checkout == "." {
+                        .Some(cwd.clone())
+                    } else if cwd == checkout {
+                        .Some(".".clone())
+                    } else if cwd.starts_with("$checkout/") {
+                        .Some(cwd[checkout.len() + 1..].clone())
+                    } else {
+                        .None
+                    }
+                }
+                .None => .None
+            }
+            let .Some(relative) = relative_opt else {
+                si += 1
+                continue
+            }
+            let mut_reported = false
+            for command in commands {
+                if hp_env_contains(command.environment.clone(), "HATCH_PROJECT")
+                    || hp_env_contains(command.environment.clone(), "HATCH_CONFIG")
+                {
+                    continue
+                }
+                if hp_env_contains(command.environment.clone(), "HATCH_ENV_TYPE_VIRTUAL_UV_PATH") {
+                    match hp_env_str(command.environment.clone(), "HATCH_ENV_TYPE_VIRTUAL_UV_PATH") {
+                        .Some(uvp) => {
+                            if uvp.len() > 0 {
+                                continue
+                            }
+                        }
+                        .None => continue
+                    }
+                }
+                match hp_hatch_read_project(scan, relative.clone()) {
+                    .Some(project) => {
+                        if hp_hatch_env_uses_uv(project.clone(), command.selected.clone()) == .Some(false) {
+                            result.push(HpCandidate {
+                                job_index: mut_job,
+                                step_index: si,
+                                directory: project.directory.clone(),
+                                selected: command.selected.clone(),
+                            })
+                            mut_reported = true
+                            break
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            if mut_reported {
+                break
+            }
+            si += 1
+        }
+        mut_job += 1
+    }
+    result
+}
+
+pub fn check_hatch_without_uv_installer(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
+    let mut_found_hatch = false
+    for job in workflow.jobs {
+        for step in job.steps {
+            if text_runs_tool(step.run ?? "", "hatch", Vec.new()) {
+                mut_found_hatch = true
+            }
+        }
+    }
+    if !mut_found_hatch {
+        return Vec.new()
+    }
+    let findings = Vec.new()
+    let meta = hatch_without_uv_installer_meta()
+    let candidates = hp_hatch_workflow_candidates(workflow, scan)
+    for cand in candidates {
+        let job = workflow.jobs[cand.job_index]
+        let step = job.steps[cand.step_index]
+        let selected = cand.selected.clone()
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs Hatch environment \"$selected\" in project \"${cand.directory}\" without an enabled uv installer.",
+            "Hatch virtual environments can use uv for dependency installation and environment creation. Savings depend on the selected environment and dependencies; build metadata alone does not establish slow CI work.",
+            "If compatible, set installer = \"uv\" in [tool.hatch.envs.$selected] in the owning project's pyproject.toml (or [envs.$selected] in hatch.toml). Check templates and runtime overrides; preserve intentional pip environments.",
+            "Compare hatch environment creation time before and after adding the uv installer setting.",
+            "Review ${workflow.relative_path} job \"${job.id}\", project \"${cand.directory}\", environment \"$selected\". Check the effective installer, inheritance, detached environments and HATCH_ENV_TYPE_VIRTUAL_UV_PATH before changing configuration. If compatible, use [tool.hatch.envs.$selected] in pyproject.toml or [envs.$selected] in hatch.toml. Preserve intentional pip environments; do not edit root/sibling projects to clear this warning. Compare equivalent environment creation and tests; local configuration alone does not prove CI waste.",
+            46,
+        )
+        let node: Option<yaml.NodeId> = match step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}
+
+fn hp_pdm_has_opaque_environment(workflow: WorkflowDocument, job: WorkflowJob, step: WorkflowStep) -> bool {
+    if !hp_valid_env_value(workflow.field_value("env"))
+        || !hp_valid_env_value(job.raw(workflow).get("env"))
+    {
+        return true
+    }
+    match workflow.doc.get(step.node, "env") {
+        .Some(id) => workflow.doc.kind(id) == .Scalar,
+        .None => false
+    }
+}
+
+fn hp_pdm_mentions_command(text: str) -> bool {
+    let lower = ascii_lower(text.clone())
+    wa_has_word(lower, "pdm") || text.contains("PDM_USE_UV")
+        || text.contains("PDM_PROJECT") || text.contains("PDM_CONFIG")
+}
+
+fn hp_pdm_contains_any_word(text: str, words: Vec<str>) -> bool {
+    for w in words {
+        if wa_has_word(ascii_lower(text.clone()), w) {
+            return true
+        }
+    }
+    false
+}
+
+fn hp_pdm_check_target_arg(arg: str) -> bool {
+    if arg == "-p" || arg == "-c" || arg == "-g" {
+        return true
+    }
+    if arg.starts_with("--project") || arg.starts_with("--config") || arg.starts_with("--global") {
+        return true
+    }
+    false
+}
+
+pub fn check_pdm_without_use_uv(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
+    let findings = Vec.new()
+    let meta = pdm_without_use_uv_meta()
+    let mut_job: u64 = 0
+    while mut_job < workflow.jobs.len() {
+        let job = workflow.jobs[mut_job]
+        let checkouts: Vec<WorkflowStep> = Vec.new()
+        for step in job.steps {
+            if starts_with_ci(step.uses ?? "", "actions/checkout@") {
+                checkouts.push(step.clone())
+            }
+        }
+        let checkout_dir: Option<str> = if checkouts.len() > 1 {
+            .None
+        } else if checkouts.len() > 0 && checkouts[0].with_cache.get("repository").is_some() {
+            .None
+        } else {
+            let path = if checkouts.len() > 0 {
+                match checkouts[0].with_cache.get("path") {
+                    .Some(.Str(s)) => s.clone(),
+                    .Some(_) => "",
+                    .None => ".".clone()
+                }
+            } else {
+                ".".clone()
+            }
+            if path.len() == 0 {
+                .None
+            } else {
+                hp_safe_literal_directory(path)
+            }
+        }
+        let .Some(checkout) = checkout_dir else {
+            mut_job += 1
+            continue
+        }
+        let local: Map<str, PdmUvSetting> = Map.new()
+        let global: PdmUvSetting = PdmUvSetting.False
+        let opaque: bool = false
+        let reported: bool = false
+        let si: u64 = 0
+        while si < job.steps.len() && !reported {
+            let step = job.steps[si]
+            let text = step.run ?? ""
+            if text.len() == 0 {
+                si += 1
+                continue
+            }
+            if !hp_pdm_mentions_command(text.clone()) {
+                si += 1
+                continue
+            }
+            if text.contains("GITHUB_ENV")
+                && (text.contains("PDM_USE_UV") || text.contains("PDM_PROJECT")
+                    || text.contains("PDM_CONFIG"))
+            {
+                opaque = true
+            }
+            let commands_opt: Option<Vec<PdmCommandContext>> =
+                if workflow_has_unmodeled_shell(workflow, job, step)
+                    || hp_pdm_has_opaque_environment(workflow, job, step)
+                {
+                    .None
+                } else {
+                    hp_pdm_step_commands(text.clone(), workflow_step_env(workflow, job, step))
+                }
+            let .Some(commands) = commands_opt else {
+                if text_runs_tool(text.clone(), "pdm", Vec.new())
+                    && hp_pdm_contains_any_word(text.clone(), "use_uv".split(" "))
+                {
+                    opaque = true
+                }
+                si += 1
+                continue
+            }
+            if opaque {
+                si += 1
+                continue
+            }
+            let cwd_lit = hp_safe_literal_directory(workflow_working_directory(workflow, job, step))
+            let relative_opt: Option<str> = match cwd_lit {
+                .None => .None,
+                .Some(cwd) => {
+                    if checkout == "." {
+                        .Some(cwd.clone())
+                    } else if cwd == checkout {
+                        .Some(".".clone())
+                    } else if cwd.starts_with("$checkout/") {
+                        .Some(cwd[checkout.len() + 1..].clone())
+                    } else {
+                        .None
+                    }
+                }
+            }
+            for command in commands {
+                let has_protected = hp_env_contains(command.environment.clone(), "PDM_PROJECT")
+                    || hp_env_contains(command.environment.clone(), "PDM_CONFIG_FILE")
+                    || hp_env_contains(command.environment.clone(), "PDM_CONFIG")
+                if has_protected {
+                    if command.action == "config" && command.args.contains("use_uv") {
+                        opaque = true
+                    }
+                    continue
+                }
+                let is_config = command.action == "config"
+                let local_write = command.args.contains("--local")
+                let config_args: Vec<str> = Vec.new()
+                for a in command.args.clone() {
+                    if a != "--local" {
+                        config_args.push(a.clone())
+                    }
+                }
+                if is_config && config_args.len() == 2 && config_args[0] == "use_uv" {
+                    let configured = if step.if_cond.is_some() {
+                        PdmUvSetting.Unknown
+                    } else {
+                        hp_pdm_boolean_str(config_args[1].clone())
+                    }
+                    if !local_write {
+                        global = configured
+                    } else {
+                        let project: Option<PdmProjectConfig> = match relative_opt.clone() {
+                            .Some(rel) => hp_pdm_read_project(scan, rel),
+                            .None => .None
+                        }
+                        match project {
+                            .Some(p) => {
+                                let _ = local.insert(p.directory.clone(), configured)
+                            }
+                            .None => opaque = true
+                        }
+                    }
+                    continue
+                }
+                if is_config {
+                    if command.args.contains("use_uv") && command.args.len() > 1 {
+                        opaque = true
+                    }
+                    continue
+                }
+                let allowed_actions = "install|sync|lock|update|add|run".split("|")
+                let bad_arg = command.args.contains("--help") || command.args.contains("-h")
+                    || command.args.contains("--version") || command.args.contains("-V")
+                    || command.args.contains("--dry-run")
+                if opaque || relative_opt.is_none() || !allowed_actions.contains(command.action.clone())
+                    || bad_arg
+                {
+                    continue
+                }
+                let .Some(rel) = relative_opt.clone() else { continue }
+                let project = hp_pdm_read_project(scan, rel) ?? continue
+                let from_file: PdmUvSetting = if local.contains(project.directory.clone()) {
+                    local.get(project.directory.clone()) ?? PdmUvSetting.Unset
+                } else {
+                    project.use_uv.clone()
+                }
+                let has_env = hp_env_contains(command.environment.clone(), "PDM_USE_UV")
+                let enabled = if has_env {
+                    match command.environment.get("PDM_USE_UV") ?? .Null {
+                        v => hp_pdm_boolean_value(v)
+                    }
+                } else {
+                    match from_file {
+                        PdmUvSetting.Unset => global.clone(),
+                        other => other
+                    }
+                }
+                let explicitly_disabled = has_env
+                match enabled {
+                    PdmUvSetting.False => {
+                        let message = if explicitly_disabled {
+                            "Job \"${job.id}\" runs PDM in project \"${project.directory}\" with PDM_USE_UV explicitly disabling uv."
+                        } else {
+                            "Job \"${job.id}\" runs PDM in project \"${project.directory}\" without an enabled local uv backend."
+                        }
+                        let details = LegacyWorkflowDiagnosticDetails.new(
+                            message,
+                            "PDM can use uv for dependency resolution and installation through its use_uv configuration, speeding up lock operations and package installation.",
+                            "Review the effective PDM backend. If compatible, install uv and enable it in the owning project's pdm.toml or CI environment; preserve intentional disables.",
+                            "Compare pdm lock and install times before and after enabling use_uv.",
+                            "Review ${workflow.relative_path} job \"${job.id}\", project \"${project.directory}\" and its effective PDM_USE_UV environment before changing the backend. Preserve intentional disables and compatibility tests. Check PDM >=2.19, uv availability, PEP 582 layout, editable VCS requirements, source filters, resolution exclusions and lock/update strategies. If compatible, run \"pdm config --local use_uv true\" from the owning project or adjust the actual overriding environment; do not edit root/sibling config or remove an intentional environment override just to clear this warning. Compare equivalent lock/install/test results; local configuration alone does not prove CI waste.",
+                            46,
+                        )
+                        let node: Option<yaml.NodeId> = match step.run_node {
+                            .Some(n) => .Some(n),
+                            .None => .Some(step.node)
+                        }
+                        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+                        reported = true
+                        break
+                    }
+                    _ => {}
+                }
+            }
+            si += 1
+        }
+        mut_job += 1
+    }
+    findings
+}

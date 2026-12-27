@@ -1,0 +1,53 @@
+namespace actions_performance_lint
+
+test "old ccache-action on windows is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - uses: hendrikmuhs/ccache-action@v1.2.19\n",
+    )?
+    let findings = check_prefer_ccache_action_1_2_20_on_windows(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-ccache-action-1-2-20-on-windows"
+}
+
+test "new version and linux runners are not flagged" {
+    let new_version = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - uses: hendrikmuhs/ccache-action@v1.2.20\n",
+    )?
+    assert check_prefer_ccache_action_1_2_20_on_windows(new_version).len() == 0
+
+    let linux = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: hendrikmuhs/ccache-action@v1.2.19\n",
+    )?
+    assert check_prefer_ccache_action_1_2_20_on_windows(linux).len() == 0
+}
+
+test "windows matrix runners are detected" {
+    let flagged = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: $${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [windows-latest, ubuntu-latest]\n    steps:\n      - uses: hendrikmuhs/ccache-action@v1.2.19\n",
+    )?
+    assert check_prefer_ccache_action_1_2_20_on_windows(flagged).len() == 1
+
+    let not_windows = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: $${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n    steps:\n      - uses: hendrikmuhs/ccache-action@v1.2.19\n",
+    )?
+    assert check_prefer_ccache_action_1_2_20_on_windows(not_windows).len() == 0
+}
+
+test "explicit content check suppresses the finding" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - uses: hendrikmuhs/ccache-action@v1.2.19\n      - run: ccache --set-config compiler_check=content\n",
+    )?
+    assert check_prefer_ccache_action_1_2_20_on_windows(w).len() == 0
+}

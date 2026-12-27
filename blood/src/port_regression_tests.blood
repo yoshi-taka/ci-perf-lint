@@ -1,0 +1,96 @@
+namespace actions_performance_lint
+
+test "makefile parser expands variables and recipe chains" {
+    let parsed = parse_makefile(
+        "CARGO ?= cargo\n.PHONY: test\ntest:\n\t$(CARGO) test --workspace --all-features\n",
+    )
+    assert (parsed.variables.get("CARGO") ?? "") == "cargo"
+    let recipes = collect_recipe_chain("test", parsed.clone())
+    assert recipes.len() == 1
+    let expanded = expand_makefile_expression(recipes[0].clone(), parsed.variables.clone())
+    assert expanded.contains("cargo test --workspace --all-features")
+}
+
+test "makefile recipe groups trace make targets from step text" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "Makefile".clone(),
+        "CARGO ?= cargo\n.PHONY: test\ntest:\n\t$(CARGO) test --workspace\n".clone(),
+    )
+    let workflow = parse_workflow(
+        ".github/workflows/rust.yml",
+        "",
+        "name: rust\non: pull_request\njobs:\n  make:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make test\n",
+    )?
+    let job = workflow.jobs[0].clone()
+    let step = job.steps[0].clone()
+    let groups = collect_step_makefile_recipe_groups(
+        workflow.clone(),
+        job,
+        step,
+        .Some(scan.clone()),
+    )
+    assert groups.len() == 1
+    assert groups[0].recipes[0].contains("cargo test --workspace")
+}
+
+test "source audit parses multiline imports and ignores comments" {
+    let audit = source_audit_parse(
+        "bench.ts",
+        "import mmntjs from \"mmntjs\";\nimport {\n  format,\n  addDays as plusDays,\n} from \"date-fns\";\n",
+    )
+    assert audit.imports.len() == 2
+    assert audit.imports[1].source == "date-fns"
+    assert audit.imports[1].line == 2
+    assert audit.imports[1].names.contains("format")
+    assert audit.imports[1].locals.contains("plusDays")
+
+    let commented = source_audit_parse(
+        "commented.ts",
+        "/* import x from \"date-fns\"; */\n// import y from \"date-fns\";\nconst x = 1;\n",
+    )
+    assert commented.imports.len() == 0
+}
+
+test "github environment raw values and declarations recognize writers" {
+    let raw = github_environment_raw_values(
+        "echo \"GNUMAKEFLAGS=-sj$$((1 + $$(nproc)))\" >> \"$$GITHUB_ENV\"",
+    )
+    assert (raw.get("GNUMAKEFLAGS") ?? "").contains("nproc")
+
+    let bash_decl = github_environment_declarations(
+        "echo \"VCPKG_BINARY_SOURCES=clear;filesystem,/tmp/cache,readwrite\" >> \"$$GITHUB_ENV\"",
+    )
+    assert (bash_decl.get("VCPKG_BINARY_SOURCES") ?? "").contains("filesystem")
+    let pwsh_decl = github_environment_declarations(
+        "\"VCPKG_BINARY_SOURCES=clear;nuget,https://example.invalid/index.json,readwrite\" >> $$Env:GITHUB_ENV",
+    )
+    assert (pwsh_decl.get("VCPKG_BINARY_SOURCES") ?? "").contains("nuget")
+    assert github_environment_declarations("echo VCPKG_BINARY_SOURCES=x").len() == 0
+}
+
+test "blob none diff-based advice is gated on repository precedent" {
+    let workflow = parse_workflow(
+        ".github/workflows/ratchet-diff.yml",
+        "",
+        "name: Ratchet diff\non: pull_request\njobs:\n  ratchet-diff:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: git diff HEAD^ HEAD\n",
+    )?
+    let context = RuleContext.new()
+    assert check_consider_filter_blob_none_for_release_metadata_with_context(
+        workflow.clone(),
+        context.clone(),
+    ).len() == 0
+    let context_with_precedent = context.clone()
+    let precedent = RepoJobPrecedent {
+        workflow_path: ".github/workflows/scope.yml".clone(),
+        job_id: "scope".clone(),
+    }
+    context_with_precedent.repository.repo_precedents.blob_none_checkouts.push(precedent)
+    let findings = check_consider_filter_blob_none_for_release_metadata_with_context(
+        workflow.clone(),
+        context_with_precedent,
+    )
+    assert findings.len() == 1
+    assert findings[0].message.contains("computes changes against git history")
+    assert findings[0].score == 62
+}

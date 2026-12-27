@@ -1,0 +1,22 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/parallel-submodule-fetch-decision.ts.
+
+pub struct ParallelSubmoduleFetchDecisionInput {
+    pub multiple_submodules: bool
+    pub job_enabled: bool
+    pub supported_hosted_runner: bool
+    pub checkout_fetches_submodules: bool
+    pub parallel_fetch_configured: bool
+}
+
+/// Whether a checkout with submodules should recommend parallel submodule fetching.
+pub fn should_recommend_parallel_submodule_fetch(
+    input: ParallelSubmoduleFetchDecisionInput,
+) -> bool {
+    input.multiple_submodules
+        && input.job_enabled
+        && input.supported_hosted_runner
+        && input.checkout_fetches_submodules
+        && !input.parallel_fetch_configured
+}

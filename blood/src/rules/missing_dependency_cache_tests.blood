@@ -1,0 +1,48 @@
+namespace actions_performance_lint
+
+fn mdc_test_wf(extra_steps: str, setup_extra: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n$setup_extra      - run: npm ci\n$extra_steps",
+    )?
+}
+
+test "missing dependency cache flags uncached setup action installs" {
+    let w = mdc_test_wf("", "")?
+    let findings = check_missing_dependency_cache(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-dependency-cache"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 43
+    assert findings[0].message.contains("actions/setup-node@v4")
+    assert findings[0].message.contains("npm")
+    assert findings[0].message.contains("job \"test\"")
+}
+
+test "missing dependency cache accepts built-in or manual cache coverage" {
+    let builtin = mdc_test_wf("", "        with:\n          cache: npm\n")?
+    assert check_missing_dependency_cache(builtin).len() == 0
+    let manual = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm-$${{ hashFiles(package-lock.json) }}\n      - run: npm ci\n",
+    )?
+    assert check_missing_dependency_cache(manual).len() == 0
+    let global_only = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n      - run: npm install -g npm@latest\n",
+    )?
+    assert check_missing_dependency_cache(global_only).len() == 0
+}
+
+test "missing dependency cache skips release-like workflows and jobs" {
+    let release = parse_workflow(
+        "wf.yml",
+        "",
+        "name: Release\non:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n      - run: npm ci\n",
+    )?
+    assert check_missing_dependency_cache(release).len() == 0
+}

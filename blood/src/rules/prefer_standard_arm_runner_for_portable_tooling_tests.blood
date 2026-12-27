@@ -1,0 +1,55 @@
+namespace actions_performance_lint
+
+test "portable tooling on standard x64 ubuntu is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: oxlint .\n",
+    )?
+    let findings = check_prefer_standard_arm_runner_for_portable_tooling(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-standard-arm-runner-for-portable-tooling"
+    assert findings[0].message.contains("Oxlint")
+    assert findings[0].suggestion.contains("ubuntu-22.04-arm")
+}
+
+test "architecture-sensitive work suppresses the finding" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: oxlint .\n      - run: cargo build\n",
+    )?
+    assert check_prefer_standard_arm_runner_for_portable_tooling(w).len() == 0
+}
+
+test "arm runners, containers and non-ubuntu runners are skipped" {
+    let arm = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-22.04-arm\n    steps:\n      - run: oxlint .\n",
+    )?
+    assert check_prefer_standard_arm_runner_for_portable_tooling(arm).len() == 0
+
+    let container = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-22.04\n    container: node:22\n    steps:\n      - run: oxlint .\n",
+    )?
+    assert check_prefer_standard_arm_runner_for_portable_tooling(container).len() == 0
+
+    let mac = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: macos-14\n    steps:\n      - run: oxlint .\n",
+    )?
+    assert check_prefer_standard_arm_runner_for_portable_tooling(mac).len() == 0
+}
+
+test "portable tool names classify the matcher table" {
+    assert portable_tool_name("oxlint") == .Some("Oxlint")
+    assert portable_tool_name("Ruff") == .Some("Ruff")
+    assert portable_tool_name("@biomejs/biome") == .Some("Biome")
+    assert portable_tool_name("markdownlint-cli2") == .Some("markdownlint")
+    assert portable_tool_name("--shellcheck") == .Some("ShellCheck")
+    assert portable_tool_name("eslint").is_none()
+}

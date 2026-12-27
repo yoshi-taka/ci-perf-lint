@@ -1,0 +1,44 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/diagnostics.ts for GitHub Actions documents
+// (other CI platforms join with their document models).
+
+pub fn build_diagnostic(
+    workflow: WorkflowDocument,
+    meta: RuleMeta,
+    node: Option<yaml.NodeId>,
+    move details: DiagnosticDetails,
+) -> Diagnostic {
+    let doc_location = get_location(workflow, node)
+
+    match details {
+        .Blueprint(bp) => {
+            let source = DiagnosticSource {
+                kind: .Workflow,
+                workflow_path: .Some(doc_location.path.clone()),
+                location: .Some(SourceLocation.dupe(doc_location)),
+                sources: Vec.new(),
+            }
+            let overrides = ReifyOverrides {
+                severity: bp.severity,
+                confidence: bp.confidence,
+                location: .None,
+            }
+            reify_diagnostic_from_source(meta, source, .Blueprint(bp), overrides)
+        }
+        .Legacy(legacy) => {
+            let source = DiagnosticSource {
+                kind: .Workflow,
+                workflow_path: .Some(workflow.relative_path.clone()),
+                location: .Some(SourceLocation.dupe(doc_location)),
+                sources: Vec.new(),
+            }
+            let overrides = ReifyOverrides {
+                severity: legacy.severity,
+                confidence: legacy.confidence,
+                location: .None,
+            }
+            reify_diagnostic_from_source(meta, source, .Legacy(legacy), overrides)
+        }
+    }
+}

@@ -1,0 +1,978 @@
+namespace actions_performance_lint
+
+// CLI entry: lint a workflow file or a repository directory (GitHub Actions
+// workflows). Full CI document/repository scan modes are still deferred.
+
+pub fn cli_usage() -> str {
+    "ci-perf-lint\n\nUsage:\n  bunx ci-perf-lint [path] [--format handoff|text|json|markdown|sarif|github|gitlab] [--mode strict|exploratory] [--top N] [--fail-on error|warning|suggestion|none] [--exit-zero] [--fix|--diff] [--workflow-only|--repository-only] [--findings-only] [--show-workflows] [--show-all-locations]\n\nOptions:\n  --format              Output format: handoff (default), text, json, markdown, sarif,\n                        github or gitlab. sarif emits one result per finding for GitHub\n                        code scanning; github prints Actions annotations and gitlab\n                        prints a GitLab Code Quality JSON report.\n  --top N               Limit output to the top N findings. N counts rule groups\n                        (aggregated findings); with --findings-only it counts flat findings.\n  --mode                strict (default) or exploratory (includes suggestions).\n  --fail-on             Minimum severity that exits non-zero: suggestion (default),\n                        warning, error or none.\n  --exit-zero           Always exit 0 for findings (same as --fail-on none; takes precedence).\n  --fix                 Apply machine-safe suggested edits to the repository.\n  --diff                Print the suggested edits as a diff without writing files.\n  --workflow-only       Only workflow-scoped findings.\n  --repository-only     Only repository-wide source/tooling findings.\n  --assume-visibility private|public\n                        Assert target repository visibility (default: unknown).\n                        Inner-loop advice still requires private API verification.\n  --findings-only       Emit a flat finding list with no aggregation or handoff guidance.\n                        --format json becomes a raw finding array. --top N limits the list\n                        only when explicitly passed; otherwise the full list is emitted.\n  --show-workflows      List selected workflow files without auditing.\n  --show-all-locations  Show all affected locations instead of a truncated list.\n\nExamples:\n  bunx ci-perf-lint .\n  bunx ci-perf-lint . --format handoff\n  bunx ci-perf-lint . --mode exploratory\n  bunx ci-perf-lint . --workflow-only\n  bunx ci-perf-lint . --repository-only\n  bunx ci-perf-lint . --findings-only\n  bunx ci-perf-lint . --findings-only --format json --top 20\n  bunx ci-perf-lint . --fail-on warning\n  bunx ci-perf-lint . --exit-zero\n  bunx ci-perf-lint . --diff\n  bunx ci-perf-lint . --show-workflows\n  bunx ci-perf-lint . --show-all-locations\n  bunx ci-perf-lint /path/to/repo --format markdown\n  bunx ci-perf-lint . --format sarif > ci-perf-lint.sarif\n  bunx ci-perf-lint . --format github\n  bunx ci-perf-lint . --format json --top 5"
+}
+
+fn cli_version() -> str {
+    "1.7.0"
+}
+
+fn cli_is_workflow_yaml(name: str) -> bool {
+    let lower = ascii_lower(name)
+    lower.ends_with(".yml") || lower.ends_with(".yaml")
+}
+
+fn cli_join(base: str, leaf: str) -> str {
+    let b = base.trim()
+    if b.is_empty() || b == "." {
+        leaf.clone()
+    } else if b.ends_with("/") {
+        "${b}${leaf}"
+    } else {
+        "${b}/${leaf}"
+    }
+}
+
+fn cli_walk_workflows(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { _ => return }
+    for entry in entries {
+        match entry.kind {
+            .Dir => {
+                let child = cli_join(dir, entry.name)
+                cli_walk_workflows(child, mut out)
+            }
+            .File => {
+                if cli_is_workflow_yaml(entry.name) {
+                    out.push(cli_join(dir, entry.name))
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn cli_collect_workflow_paths(target: str) -> Vec<str> needs { std.sys.Fs } {
+    let paths: Vec<str> = Vec.new()
+    for dir_name in [".github/workflows", ".depot/workflows", ".avrea/workflows"] {
+        let workflows_dir = cli_join(target, dir_name)
+        cli_walk_workflows(workflows_dir, mut paths)
+    }
+    paths.sort()
+    paths
+}
+
+fn cli_collect_gitlab_paths(target: str) -> Vec<str> needs { std.sys.Fs } {
+    let paths: Vec<str> = Vec.new()
+    if cli_target_is_dir(target) {
+        for name in [".gitlab-ci.yml", ".gitlab-ci.yaml"] {
+            let candidate = cli_join(target, name)
+            if cli_target_exists(candidate.clone()) {
+                paths.push(candidate)
+            }
+        }
+    } else if target.ends_with(".gitlab-ci.yml") || target.ends_with(".gitlab-ci.yaml") {
+        paths.push(target.clone())
+    }
+    paths.sort()
+    paths
+}
+
+struct CliGitlabScanResult {
+    findings: Vec<Diagnostic>
+    workflow_count: u64
+    parse_ms: u64
+    eval_ms: u64
+}
+
+fn cli_repo_has_bake_file(repo_root: str) -> bool needs { std.sys.Fs } {
+    for name in ["docker-bake.hcl", "docker-bake.json", "docker-bake.override.hcl"] {
+        if cli_target_exists(cli_join(repo_root.clone(), name.clone())) {
+            return true
+        }
+    }
+    false
+}
+
+fn cli_scan_gitlab_paths(
+    paths: Vec<str>,
+    repo_root: str,
+    has_bake_file: bool,
+    repo_ctx: RuleContext,
+) -> CliGitlabScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let docs: Vec<GitlabCiDocument> = Vec.new()
+    let parse_ms: u64 = 0
+    for path in paths {
+        let source = std.sys.Fs.read_text(path.clone()) catch { _ => continue }
+        let timer = std.time.Timer.start()
+        let parsed = try parse_gitlab_ci(path, repo_root.clone(), source)
+        parse_ms += timer.elapsed_ms()
+        match parsed {
+            .Ok(doc) => docs.push(doc),
+            .Err(e) => std.sys.Stdio.eprintln(e.message)
+        }
+    }
+    let count = docs.len()
+    let eval_timer = std.time.Timer.start()
+    let scan = RepositoryScanContext.new(repo_root.clone())
+    for rel in ["package.json", ".node-version", ".nvmrc", ".npmrc"] {
+        let candidate = if repo_root.len() == 0 || repo_root == "." {
+            rel.clone()
+        } else {
+            cli_join(repo_root.clone(), rel.clone())
+        }
+        if cli_target_exists(candidate.clone()) {
+            let text = std.sys.Fs.read_text(candidate) catch { _ => continue }
+            let _ = scan.text_cache.insert(rel.clone(), text)
+        }
+    }
+    let findings = collect_missing_timeout_gitlab_ci(docs.clone())
+    for f in collect_docker_build_without_layer_cache_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_missing_dependency_cache_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_node_run_over_npm_run_gitlab(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_bake_file_unused_in_ci_gitlab(docs.clone(), has_bake_file) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_build_cache_disabled_in_ci_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_buildx_build_over_docker_build_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_redundant_npx_or_bootstrap_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_repeated_install_in_same_job_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_unnecessary_npm_global_upgrade_before_npm_install_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_wasteful_npm_global_install_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_avoid_prisma_migrate_dev_in_ci_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_consider_dynamodb_local_in_memory_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_dynamodb_local_3_1_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_npm_audit_in_ci_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_mise_over_nvm_in_ci_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_prek_over_pre_commit_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_avoid_duplicate_prettier_check_gitlab(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_consider_caching_os_packages_or_using_a_custom_image_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_build_load_true_unnecessary_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_frozen_lockfile_gitlab(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_missing_gradle_build_cache_gitlab(docs.clone(), repo_ctx.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_consider_faster_python_type_checker_gitlab(docs.clone(), repo_ctx.clone()) {
+        findings.push(f.clone())
+    }
+    let eval_ms = eval_timer.elapsed_ms()
+    CliGitlabScanResult {
+        findings,
+        workflow_count: count,
+        parse_ms,
+        eval_ms,
+    }
+}
+
+fn cli_walk_buildkite(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { _ => return }
+    for entry in entries {
+        match entry.kind {
+            .Dir => {
+                if entry.name != ".git" && entry.name != "node_modules" {
+                    cli_walk_buildkite(cli_join(dir, entry.name), mut out)
+                }
+            }
+            .File => {
+                if (entry.name.ends_with(".yml") || entry.name.ends_with(".yaml")
+                    || entry.name.ends_with(".json"))
+                    && !entry.name.contains(".rayci.")
+                {
+                    out.push(cli_join(dir, entry.name))
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn cli_collect_buildkite_paths(target: str) -> Vec<str> needs { std.sys.Fs } {
+    let paths: Vec<str> = Vec.new()
+    if cli_target_is_dir(target) {
+        for dir_name in [".buildkite", "buildkite"] {
+            let dir = cli_join(target, dir_name)
+            if cli_target_is_dir(dir.clone()) {
+                cli_walk_buildkite(dir, mut paths)
+            }
+        }
+        for name in ["pipeline.yml", "pipeline.yaml", "pipeline.json"] {
+            let candidate = cli_join(target, name)
+            if cli_target_exists(candidate.clone()) && !paths.contains(candidate.clone()) {
+                paths.push(candidate)
+            }
+        }
+    } else if target.ends_with(".yml") || target.ends_with(".yaml") || target.ends_with(".json") {
+        let slash = target.rfind("/") ?? target.len()
+        let base = if slash < target.len() { target[slash + 1..].clone() } else { target.clone() }
+        if target.contains(".buildkite/") || target.starts_with(".buildkite/")
+            || target.contains("/buildkite/") || target.starts_with("buildkite/")
+            || base.starts_with("pipeline.")
+        {
+            paths.push(target.clone())
+        }
+    }
+    paths.sort()
+    paths
+}
+
+fn cli_collect_circleci_paths(target: str) -> Vec<str> needs { std.sys.Fs } {
+    let paths: Vec<str> = Vec.new()
+    if cli_target_is_dir(target) {
+        for name in [".circleci/config.yml", ".circleci/config.yaml"] {
+            let candidate = cli_join(target, name)
+            if cli_target_exists(candidate.clone()) {
+                paths.push(candidate)
+            }
+        }
+    } else {
+        let slash = target.rfind("/") ?? target.len()
+        let base = if slash < target.len() { target[slash + 1..].clone() } else { target.clone() }
+        if (base == "config.yml" || base == "config.yaml")
+            && (target.contains(".circleci/") || target.starts_with(".circleci/"))
+        {
+            paths.push(target.clone())
+        }
+    }
+    paths.sort()
+    paths
+}
+
+struct CliCircleCiScanResult {
+    findings: Vec<Diagnostic>
+    workflow_count: u64
+    parse_ms: u64
+    eval_ms: u64
+}
+
+fn cli_scan_circleci_paths(
+    paths: Vec<str>,
+    repo_root: str,
+    has_bake_file: bool,
+    repo_ctx: RuleContext,
+) -> CliCircleCiScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let docs: Vec<CircleCiDocument> = Vec.new()
+    let parse_ms: u64 = 0
+    for path in paths {
+        let source = std.sys.Fs.read_text(path.clone()) catch { _ => continue }
+        let timer = std.time.Timer.start()
+        let parsed = try parse_circleci(path, repo_root.clone(), source)
+        parse_ms += timer.elapsed_ms()
+        match parsed {
+            .Ok(doc) => docs.push(doc),
+            .Err(e) => std.sys.Stdio.eprintln(e.message)
+        }
+    }
+    let count = docs.len()
+    let eval_timer = std.time.Timer.start()
+    let scan = match repo_ctx.scan_context.clone() {
+        .Some(s) => s,
+        .None => RepositoryScanContext.new(repo_root.clone())
+    }
+    for rel in ["package.json", ".node-version", ".nvmrc", ".npmrc", "jest.config.js", "jest.config.cjs", "jest.config.mjs", "jest.config.ts", "jest.config.json"] {
+        let candidate = if repo_root.len() == 0 || repo_root == "." {
+            rel.clone()
+        } else {
+            cli_join(repo_root.clone(), rel.clone())
+        }
+        if cli_target_exists(candidate.clone()) {
+            let text = std.sys.Fs.read_text(candidate) catch { _ => continue }
+            let _ = scan.text_cache.insert(rel.clone(), text)
+        }
+    }
+    let findings: Vec<Diagnostic> = Vec.new()
+    for f in collect_circleci_unnecessary_setup_remote_docker_with_scan(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_circleci_legacy_convenience_image(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_circleci_checkout_uses_full_clone(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_circleci_checkout_with_full_workspace(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_circleci_node_modules_cache_with_npm_ci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_circleci_parallelism_without_test_splitting_with_scan(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_circleci_jest_without_max_workers(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_circleci_duplicate_test_across_jobs_with_scan(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_build_without_layer_cache_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_missing_dependency_cache_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_node_run_over_npm_run_circleci(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_circleci_consider_faster_ci_provider(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_bake_file_unused_in_ci_circleci(docs.clone(), has_bake_file) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_build_cache_disabled_in_ci_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_buildx_build_over_docker_build_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_redundant_npx_or_bootstrap_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_repeated_install_in_same_job_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_unnecessary_npm_global_upgrade_before_npm_install_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_wasteful_npm_global_install_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_avoid_prisma_migrate_dev_in_ci_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_consider_dynamodb_local_in_memory_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_dynamodb_local_3_1_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_npm_audit_in_ci_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_mise_over_nvm_in_ci_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_prek_over_pre_commit_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_avoid_duplicate_prettier_check_circleci(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_consider_caching_os_packages_or_using_a_custom_image_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_build_load_true_unnecessary_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_frozen_lockfile_circleci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_missing_gradle_build_cache_circleci(docs.clone(), repo_ctx.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_consider_faster_python_type_checker_circleci(docs.clone(), repo_ctx.clone()) {
+        findings.push(f.clone())
+    }
+    let eval_ms = eval_timer.elapsed_ms()
+    CliCircleCiScanResult {
+        findings,
+        workflow_count: count,
+        parse_ms,
+        eval_ms,
+    }
+}
+
+struct CliBuildkiteScanResult {
+    findings: Vec<Diagnostic>
+    workflow_count: u64
+    parse_ms: u64
+    eval_ms: u64
+}
+
+fn cli_scan_buildkite_paths(
+    paths: Vec<str>,
+    repo_root: str,
+    has_bake_file: bool,
+    repo_ctx: RuleContext,
+) -> CliBuildkiteScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let docs: Vec<BuildkitePipeline> = Vec.new()
+    let parse_ms: u64 = 0
+    for path in paths {
+        let source = std.sys.Fs.read_text(path.clone()) catch { _ => continue }
+        let timer = std.time.Timer.start()
+        let parsed = try parse_buildkite_pipeline(path, repo_root.clone(), source)
+        parse_ms += timer.elapsed_ms()
+        match parsed {
+            .Ok(doc) => docs.push(doc),
+            .Err(e) => std.sys.Stdio.eprintln(e.message)
+        }
+    }
+    let count = docs.len()
+    let eval_timer = std.time.Timer.start()
+    let findings: Vec<Diagnostic> = Vec.new()
+    for f in collect_missing_timeout_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_buildkite_node_modules_cache_with_npm_ci(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_buildkite_parallelism_without_test_splitting(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_missing_dependency_cache_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_buildkite_skip_checkout_on_annotation_steps(docs.clone()) {
+        findings.push(f.clone())
+    }
+    let scan = match repo_ctx.scan_context.clone() {
+        .Some(s) => s,
+        .None => RepositoryScanContext.new(repo_root.clone())
+    }
+    for rel in ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "package.json", ".node-version", ".nvmrc", ".npmrc"] {
+        let candidate = if repo_root.len() == 0 || repo_root == "." {
+            rel.clone()
+        } else {
+            cli_join(repo_root.clone(), rel.clone())
+        }
+        if cli_target_exists(candidate.clone()) {
+            let text = std.sys.Fs.read_text(candidate) catch { _ => continue }
+            let _ = scan.text_cache.insert(rel.clone(), text)
+        }
+    }
+    for rel in scan.walk_files(".") {
+        if rel.ends_with(".sh") || rel.ends_with(".bash") {
+            let candidate = if repo_root.len() == 0 || repo_root == "." {
+                rel.clone()
+            } else {
+                cli_join(repo_root.clone(), rel.clone())
+            }
+            let text = std.sys.Fs.read_text(candidate) catch { _ => continue }
+            let _ = scan.text_cache.insert(rel.clone(), text)
+        }
+    }
+    for f in collect_buildkite_missing_cancel_on_build_failing(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_buildkite_missing_if_changed(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_build_without_layer_cache_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_node_run_over_npm_run_buildkite(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_buildkite_docker_compose_run_without_prebuild(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_bake_file_unused_in_ci_buildkite(docs.clone(), has_bake_file) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_build_cache_disabled_in_ci_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_buildx_build_over_docker_build_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_redundant_npx_or_bootstrap_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_repeated_install_in_same_job_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_unnecessary_npm_global_upgrade_before_npm_install_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_wasteful_npm_global_install_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_avoid_prisma_migrate_dev_in_ci_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_consider_dynamodb_local_in_memory_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_dynamodb_local_3_1_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_npm_audit_in_ci_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_mise_over_nvm_in_ci_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_prek_over_pre_commit_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_avoid_duplicate_prettier_check_buildkite(docs.clone(), .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_consider_caching_os_packages_or_using_a_custom_image_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_docker_build_load_true_unnecessary_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_prefer_frozen_lockfile_buildkite(docs.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_missing_gradle_build_cache_buildkite(docs.clone(), repo_ctx.clone()) {
+        findings.push(f.clone())
+    }
+    for f in collect_consider_faster_python_type_checker_buildkite(docs.clone(), repo_ctx.clone()) {
+        findings.push(f.clone())
+    }
+    let eval_ms = eval_timer.elapsed_ms()
+    CliBuildkiteScanResult {
+        findings,
+        workflow_count: count,
+        parse_ms,
+        eval_ms,
+    }
+}
+
+fn cli_target_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let stat_result = try std.sys.Fs.stat(path)
+    match stat_result {
+        .Ok(st) => st.kind == .Dir
+        .Err(_) => false
+    }
+}
+
+fn cli_target_exists(path: str) -> bool needs { std.sys.Fs } {
+    let stat_result = try std.sys.Fs.stat(path)
+    match stat_result {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+}
+
+struct CliScanResult {
+    findings: Vec<Diagnostic>
+    workflow_count: u64
+    parse_ms: u64
+    eval_ms: u64
+    total_ms: u64
+    context: RuleContext
+}
+
+fn cli_repo_root(target: str) -> str {
+    let marker = "/.github/workflows/"
+    if target.starts_with(".github/workflows/") {
+        return "".clone()
+    }
+    let i = target.rfind(marker) ?? target.len()
+    if i < target.len() {
+        return target[..i].clone()
+    }
+    target.clone()
+}
+
+fn cli_primary_path(current: Option<str>, candidate: str) -> Option<str> {
+    match current {
+        .None => .Some(candidate.clone()),
+        .Some(existing) => {
+            if candidate < existing {
+                .Some(candidate.clone())
+            } else {
+                .Some(existing.clone())
+            }
+        }
+    }
+}
+
+fn cli_scan_paths(
+    paths: Vec<str>,
+    repo_root: str,
+    other_ci_paths: Vec<str>,
+    visibility: Option<str>,
+    workflow_only: bool,
+) -> CliScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env } {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let workflows: Vec<WorkflowDocument> = Vec.new()
+    let workflow_count: u64 = 0
+    let parse_ms: u64 = 0
+    let eval_ms: u64 = 0
+    let total_timer = std.time.Timer.start()
+    for wf_path in paths {
+        let source = std.sys.Fs.read_text(wf_path) catch {
+            _ => continue
+        }
+        let parse_timer = std.time.Timer.start()
+        let parsed = try parse_workflow(wf_path, repo_root, source)
+        parse_ms += parse_timer.elapsed_ms()
+        match parsed {
+            .Ok(workflow) => {
+                workflow_count += 1
+                workflows.push(workflow)
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln(e.message)
+            }
+        }
+    }
+    let action_root = if repo_root.trim().len() == 0 { ".".clone() } else { repo_root.clone() }
+    let expanded_workflows = expand_composite_action_steps(move workflows, action_root.clone())
+    let recorded_workflows: Vec<WorkflowDocument> = Vec.new()
+    for wf in move expanded_workflows {
+        let mut_wf = wf
+        attach_local_composite_action_steps(mut mut_wf, action_root.clone())
+        recorded_workflows.push(mut_wf)
+    }
+    workflows = recorded_workflows
+    let fill_i: u64 = 0
+    while fill_i < workflows.len() {
+        fill_workflow_fact_caches(mut workflows[fill_i])
+        fill_i += 1
+    }
+    let heavy_count: u64 = 0
+    let reusable_count: u64 = 0
+    let primary_path: Option<str> = .None
+    for workflow in workflows {
+        if workflow_fact_is_heavy_workflow(workflow) {
+            heavy_count += 1
+        }
+        for job in workflow.jobs {
+            if job.uses_reusable_workflow {
+                reusable_count += 1
+            }
+        }
+        primary_path = cli_primary_path(primary_path, workflow.relative_path.clone())
+    }
+    for other_path in other_ci_paths {
+        let relative = relative_workflow_path(other_path, repo_root.clone())
+        primary_path = cli_primary_path(primary_path, relative)
+    }
+    let scan_root = if repo_root.trim().len() == 0 { ".".clone() } else { repo_root.clone() }
+    let context = build_repository_context(
+        scan_root,
+        workflow_count,
+        heavy_count,
+        reusable_count,
+        primary_path,
+    )
+    context.repository_visibility = visibility.clone()
+    if !workflow_only {
+        let activity = collect_prefer_inner_loop_activity(context, workflows)
+        context.inner_loop_activity = .Some(activity)
+    }
+    let graph_workflows = workflows.clone()
+    context.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move graph_workflows))
+    context.repository.similar_workflows = collect_similar_workflow_signals(workflows)
+    context.repository.repo_precedents = collect_repository_precedent_signals(workflows)
+    context.all_workflows = workflows.clone()
+    let repo_diagnostics: Vec<Diagnostic> = if workflow_only {
+        Vec.new()
+    } else {
+        collect_repository_diagnostics(context, workflows)
+    }
+    for workflow in mut workflows {
+        let eval_timer = std.time.Timer.start()
+        let workflow_findings = evaluate_all_workflow_rules_with_context(
+            mut workflow,
+            mut context,
+        )
+        eval_ms += eval_timer.elapsed_ms()
+        findings.append_move(workflow_findings)
+    }
+    findings.append_move(repo_diagnostics)
+    CliScanResult {
+        findings,
+        workflow_count,
+        parse_ms,
+        eval_ms,
+        total_ms: total_timer.elapsed_ms(),
+        context,
+    }
+}
+
+fn cli_render_report(
+    options: CliOptions,
+    workflow_count: u64,
+    filtered: Vec<Diagnostic>,
+) -> str {
+    let display_findings: Vec<Diagnostic> = if options.findings_only {
+        if options.top_specified {
+            cli_limit_top(filtered.clone(), options.top)
+        } else {
+            filtered.clone()
+        }
+    } else {
+        cli_limit_top(filtered.clone(), options.top)
+    }
+    let format = options.format
+    if format == "json" {
+        if options.findings_only {
+            return render_findings_json(display_findings)
+        }
+        return render_json(filtered, workflow_count)
+    }
+    if format == "github" {
+        let target = if options.top_specified {
+            cli_limit_top(filtered.clone(), options.top)
+        } else {
+            filtered.clone()
+        }
+        return render_github_annotations(target)
+    }
+    if format == "gitlab" {
+        let target = if options.top_specified {
+            cli_limit_top(filtered.clone(), options.top)
+        } else {
+            filtered.clone()
+        }
+        return render_gitlab_code_quality(target)
+    }
+    if format == "sarif" {
+        let target = if options.top_specified {
+            cli_limit_top(filtered.clone(), options.top)
+        } else {
+            filtered.clone()
+        }
+        return render_sarif(target)
+    }
+    if format == "markdown" || format == "handoff" || format == "text" {
+        let report = cli_build_report_data(
+            options.target_path.clone(),
+            workflow_count,
+            filtered.clone(),
+            display_findings.clone(),
+            options.mode.clone(),
+            options.show_all_locations,
+        )
+        let render_options = RenderOptions.new()
+        render_options.findings_only = options.findings_only
+        render_options.top_count = .Some(options.top)
+        render_options.top_count_explicit = options.top_specified
+        render_options.mode = if options.mode == "exploratory" { .Exploratory } else { .Strict }
+        render_options.show_all_locations = options.show_all_locations
+        if format == "markdown" {
+            if options.findings_only {
+                return render_findings_only_markdown(report, render_options)
+            }
+            return render_markdown(report, render_options)
+        }
+        if format == "handoff" {
+            if options.findings_only {
+                return render_findings_only_handoff(report, render_options)
+            }
+            return render_handoff(report, render_options)
+        }
+        if options.findings_only {
+            return render_findings_only_text(report, render_options)
+        }
+    }
+    render_text(display_findings, workflow_count)
+}
+
+fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env } {
+    if options.version {
+        std.sys.Stdio.write_out("${cli_version()}\n") catch {
+            _ => return 2
+        }
+        return 0
+    }
+    for alias in options.resolved_aliases.clone() {
+        std.sys.Stdio.eprintln("Resolved option ${alias.input} as ${alias.resolved}")
+    }
+    if !cli_target_exists(options.target_path) {
+        std.sys.Stdio.eprintln("Target path not found: ${cli_display_target_path(options.target_path)}")
+        return 2
+    }
+
+    let paths: Vec<str> = Vec.new()
+    let gitlab_paths: Vec<str> = Vec.new()
+    let buildkite_paths: Vec<str> = Vec.new()
+    let circleci_paths: Vec<str> = Vec.new()
+    if cli_target_is_dir(options.target_path) {
+        paths = cli_collect_workflow_paths(options.target_path.clone())
+        gitlab_paths = cli_collect_gitlab_paths(options.target_path.clone())
+        buildkite_paths = cli_collect_buildkite_paths(options.target_path.clone())
+        circleci_paths = cli_collect_circleci_paths(options.target_path.clone())
+    } else if options.target_path.ends_with(".gitlab-ci.yml") || options.target_path.ends_with(".gitlab-ci.yaml") {
+        gitlab_paths = cli_collect_gitlab_paths(options.target_path.clone())
+    } else if cli_collect_circleci_paths(options.target_path.clone()).len() > 0 {
+        circleci_paths = cli_collect_circleci_paths(options.target_path.clone())
+    } else if cli_collect_buildkite_paths(options.target_path.clone()).len() > 0 {
+        buildkite_paths = cli_collect_buildkite_paths(options.target_path.clone())
+    } else {
+        paths.push(options.target_path.clone())
+    }
+
+    let repo_root = cli_repo_root(options.target_path.clone())
+    if !cli_target_is_dir(options.target_path) && (gitlab_paths.len() > 0 || buildkite_paths.len() > 0 || circleci_paths.len() > 0) {
+        let slash = options.target_path.rfind("/") ?? options.target_path.len()
+        if slash < options.target_path.len() {
+            repo_root = options.target_path[..slash].clone()
+        } else {
+            repo_root = ".".clone()
+        }
+        if circleci_paths.len() > 0 {
+            if options.target_path.starts_with(".circleci/") {
+                repo_root = ".".clone()
+            } else {
+                let marker = options.target_path.find("/.circleci/") ?? options.target_path.len()
+                if marker < options.target_path.len() {
+                    repo_root = options.target_path[..marker].clone()
+                }
+            }
+        }
+        if buildkite_paths.len() > 0 {
+            if options.target_path.starts_with(".buildkite/") || options.target_path.starts_with("buildkite/") {
+                repo_root = ".".clone()
+            } else {
+                let dot_dir = options.target_path.find("/.buildkite/") ?? options.target_path.len()
+                let plain_dir = options.target_path.find("/buildkite/") ?? options.target_path.len()
+                let marker = if dot_dir < plain_dir { dot_dir } else { plain_dir }
+                if marker < options.target_path.len() {
+                    repo_root = options.target_path[..marker].clone()
+                }
+            }
+        }
+    }
+    if options.show_workflows {
+        let selection = cli_render_workflow_selection_with_root(paths.clone(), repo_root.clone())
+        std.sys.Stdio.write_out(selection) catch {
+            _ => return 2
+        }
+        return 0
+    }
+
+    let other_ci_paths: Vec<str> = Vec.new()
+    for p in gitlab_paths.clone() { other_ci_paths.push(p.clone()) }
+    for p in buildkite_paths.clone() { other_ci_paths.push(p.clone()) }
+    for p in circleci_paths.clone() { other_ci_paths.push(p.clone()) }
+    let has_bake_file = cli_repo_has_bake_file(repo_root.clone())
+    let scan = cli_scan_paths(
+        paths,
+        repo_root.clone(),
+        other_ci_paths,
+        options.assume_visibility.clone(),
+        options.workflow_only,
+    )
+    let repo_ctx = scan.context.clone()
+    let gitlab_scan = cli_scan_gitlab_paths(gitlab_paths, repo_root.clone(), has_bake_file, repo_ctx.clone())
+    let buildkite_scan = cli_scan_buildkite_paths(buildkite_paths, repo_root.clone(), has_bake_file, repo_ctx.clone())
+    let circleci_scan = cli_scan_circleci_paths(circleci_paths, repo_root, has_bake_file, repo_ctx)
+    let combined_findings = scan.findings
+    combined_findings.append_move(gitlab_scan.findings)
+    combined_findings.append_move(buildkite_scan.findings)
+    combined_findings.append_move(circleci_scan.findings)
+    if options.workflow_only || options.repository_only {
+        let kept: Vec<Diagnostic> = Vec.new()
+        for f in combined_findings {
+            if f.rule_id != "consider-faster-ci-provider" {
+                kept.push(f.clone())
+            }
+        }
+        combined_findings = kept
+    }
+    let combined_count = scan.workflow_count + gitlab_scan.workflow_count + buildkite_scan.workflow_count + circleci_scan.workflow_count
+    let promoted = cli_apply_severity_promotion(combined_findings, options.mode.clone())
+    let filtered_unsorted = cli_filter_findings(
+        promoted,
+        options.mode.clone(),
+        options.workflow_only,
+        options.repository_only,
+    )
+    let prioritized = cli_apply_limited_actions_priority(filtered_unsorted)
+    let filtered = cli_sort_findings(mut prioritized)
+    if options.fix || options.diff {
+        let fix_root = if repo_root.trim().len() == 0 || repo_root == "." {
+            ".".clone()
+        } else {
+            repo_root.clone()
+        }
+        let outcome = apply_suggested_edits(filtered.clone(), fix_root, options.fix)
+        if options.diff {
+            let diff_text = if outcome.diff.is_empty() {
+                "No fixable findings.".clone()
+            } else {
+                outcome.diff.clone()
+            }
+            std.sys.Stdio.write_out("$diff_text\n") catch {
+                _ => return 2
+            }
+            let diff_should_fail = cli_fails_on_findings(filtered.clone(), options.fail_on.clone())
+            return if diff_should_fail { 1 } else { 0 }
+        }
+        if outcome.applied > 0 {
+            let rerun = options.clone()
+            rerun.fix = false
+            rerun.diff = false
+            return cli_run_options(rerun)
+        }
+    }
+    let should_fail = cli_fails_on_findings(filtered.clone(), options.fail_on.clone())
+    let output = cli_render_report(options, combined_count, filtered)
+    std.sys.Stdio.write_out(output) catch {
+        _ => return 2
+    }
+    if should_fail { 1 } else { 0 }
+}
+
+fn cli_display_target_path(target: str) -> str needs { std.sys.Env } {
+    if target.starts_with("/") {
+        return target.clone()
+    }
+    match std.sys.Env.var("PWD") {
+        .Some(dir) => {
+            if target == "." {
+                dir.clone()
+            } else if dir.ends_with("/") {
+                "$dir$target"
+            } else {
+                "$dir/$target"
+            }
+        }
+        .None => target.clone()
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    match parse_cli_args(args) {
+        .Help => {
+            std.sys.Stdio.write_out("${cli_usage()}\n") catch {
+                _ => return 2
+            }
+            0
+        }
+        .Error(message) => {
+            std.sys.Stdio.eprintln(message)
+            2
+        }
+        .Options(options) => cli_run_options(options)
+    }
+}

@@ -1,0 +1,44 @@
+namespace actions_performance_lint
+
+fn wcx(text: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", text)?
+}
+
+test "working directory resolution" {
+    let w = wcx("on: push\njobs:\n  a:\n    defaults:\n      run:\n        working-directory: job-dir\n    steps:\n      - run: x\n        working-directory: step-dir\n      - run: y\n")?
+    assert workflow_working_directory(w, w.jobs[0], w.jobs[0].steps[0]) == "step-dir"
+    assert workflow_working_directory(w, w.jobs[0], w.jobs[0].steps[1]) == "job-dir"
+
+    let w2 = wcx("on: push\njobs:\n  a:\n    steps:\n      - run: x\n")?
+    assert workflow_working_directory(w2, w2.jobs[0], w2.jobs[0].steps[0]) == "."
+}
+
+test "unmodeled shell detection" {
+    let bash = wcx("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: x\n        shell: bash\n")?
+    assert !workflow_has_unmodeled_shell(bash, bash.jobs[0], bash.jobs[0].steps[0])
+
+    let pwsh = wcx("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: x\n        shell: pwsh\n")?
+    assert workflow_has_unmodeled_shell(pwsh, pwsh.jobs[0], pwsh.jobs[0].steps[0])
+
+    let plain_linux = wcx("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: x\n")?
+    assert !workflow_has_unmodeled_shell(plain_linux, plain_linux.jobs[0], plain_linux.jobs[0].steps[0])
+
+    let plain_windows = wcx("on: push\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - run: x\n")?
+    assert workflow_has_unmodeled_shell(plain_windows, plain_windows.jobs[0], plain_windows.jobs[0].steps[0])
+
+    let default_bash = wcx("on: push\ndefaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - run: x\n")?
+    assert !workflow_has_unmodeled_shell(default_bash, default_bash.jobs[0], default_bash.jobs[0].steps[0])
+}
+
+test "runs-on spec basics" {
+    let w = wcx("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n  b:\n    runs-on: [self-hosted, arm64]\n  c:\n    runs-on: macos-14\n  d:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n")?
+    let d = w.doc
+    let a = get_runs_on_spec(d, w.jobs[0])
+    assert a.is_ubuntu && a.is_standard_hosted && !a.is_windows
+    let b = get_runs_on_spec(d, w.jobs[1])
+    assert b.arch == .Arm && !b.is_standard_hosted
+    let c = get_runs_on_spec(d, w.jobs[2])
+    assert c.is_macos && c.arch == .X64
+    let bs = get_runs_on_spec(d, w.jobs[3])
+    assert bs.is_ubuntu && !bs.is_standard_hosted
+}

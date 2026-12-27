@@ -1,0 +1,54 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-ruff-format-over-black.ts.
+
+pub fn prefer_ruff_format_over_black_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-ruff-format-over-black",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-ruff-format-over-black.md",
+    )
+}
+
+pub fn check_prefer_ruff_format_over_black(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let uses_black = context.python.uses_black
+    let uses_ruff = context.python.uses_ruff
+    let workflow_uses_black = workflow_uses_python_tool(workflow, "black")
+    let workflow_uses_ruff = workflow_uses_python_tool(workflow, "ruff")
+    if (!uses_black && !workflow_uses_black) || uses_ruff || (!uses_black && workflow_uses_ruff) {
+        return Vec.new()
+    }
+    if uses_black && context.primary_workflow_path is .Some(primary) {
+        if workflow.relative_path != primary {
+            return Vec.new()
+        }
+    }
+
+    let message = if uses_black {
+        "Repository appears to use Black without visible Ruff formatting adoption."
+    } else {
+        "Workflow appears to use Black without visible Ruff formatting adoption."
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        message,
+        "Ruff can often replace a dedicated Python formatter path with a faster unified toolchain.",
+        "If repository formatting policy allows it, consider replacing Black with ruff format or consolidating formatting under Ruff.",
+        "Compare formatter step duration and output parity after testing ruff format on the same files.",
+        "Review repository Python formatting config, dependencies, and CI entrypoints together, and consider replacing Black with Ruff-based formatting only if style output remains acceptable.",
+        46,
+    )
+    details.scope = .Some(if uses_black { .Repository } else { .Workflow })
+
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_ruff_format_over_black_meta(),
+        .Some(workflow.root),
+        .Legacy(details),
+    ))
+    findings
+}

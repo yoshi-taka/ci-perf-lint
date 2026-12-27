@@ -1,0 +1,157 @@
+namespace actions_performance_lint
+
+// Port of src/rules/docker-build-without-layer-cache.ts for GitHub Actions
+// documents (the other CI document models join with theirs). The TS meta
+// `precheck` has no RuleMeta field in the Blood port.
+
+pub fn docker_build_without_layer_cache_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "docker-build-without-layer-cache",
+        .Warning,
+        .High,
+        "docs/rules/docker-build-without-layer-cache.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn dbl_step_uses_docker_build_push_action(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "docker/build-push-action@"),
+        .None => false
+    }
+}
+
+fn dbl_with_string(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<str> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    match pair.value {
+                        .Str(s) => return .Some(s.clone()),
+                        _ => return .None
+                    }
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn dbl_step_has_cache_from(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    match dbl_with_string(workflow, step, "cache-from") {
+        .Some(s) => !s.trim().is_empty(),
+        .None => false
+    }
+}
+
+fn dbl_step_has_layer_cache(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let has_from = false
+    let has_to = false
+    match dbl_with_string(workflow, step, "cache-from") {
+        .Some(s) => has_from = !s.trim().is_empty(),
+        .None => {}
+    }
+    match dbl_with_string(workflow, step, "cache-to") {
+        .Some(s) => has_to = !s.trim().is_empty(),
+        .None => {}
+    }
+    has_from && has_to
+}
+
+/// `(?:^|[,\n])\s*type=gha(?:[,\n]|$)` over the cache-from text.
+fn dbl_cache_from_is_gha(text: str) -> bool {
+    let part = ""
+    let i: u64 = 0
+    while i <= text.len() {
+        if i == text.len() || text.byte(i) == 44 || text.byte(i) == 10 {
+            if ascii_lower(part.trim()) == "type=gha" {
+                return true
+            }
+            part = ""
+        } else {
+            part.push(text[i..i + 1])
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn check_docker_build_without_layer_cache(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    let persistent_builds: Set<u32> = Set.new()
+    for build in blacksmith_docker_builds(workflow) {
+        if build.persistent {
+            let _ = persistent_builds.insert(build.anchor_node.idx)
+        }
+    }
+
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow
+            || job_is_statically_disabled(workflow, job)
+            || !job_allows_actions_cache_restore(workflow, job)
+        {
+            continue
+        }
+        let allows_save = job_allows_actions_cache_save(workflow, job)
+
+        let offender: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            if !step_is_statically_disabled(workflow.doc, step)
+                && dbl_step_uses_docker_build_push_action(step)
+            {
+                let anchor = match step.uses_node {
+                    .Some(n) => n,
+                    .None => step.node
+                }
+                let is_persistent = persistent_builds.contains(anchor.idx)
+                let cache_from = dbl_with_string(workflow, step, "cache-from")
+                let read_only_gha = match cache_from {
+                    .Some(text) => dbl_cache_from_is_gha(text),
+                    .None => false
+                }
+                let save_or_not_read_only = allows_save || cache_from is .None || !read_only_gha
+                if !is_persistent
+                    && !step_disables_docker_build_cache(workflow, step)
+                    && !dbl_step_has_layer_cache(workflow, step)
+                    && save_or_not_read_only
+                {
+                    offender = .Some(i)
+                    i = job.steps.len()
+                }
+            }
+            i += 1
+        }
+        let .Some(index) = offender else { continue }
+        let step = job.steps[index]
+
+        let message = if dbl_step_has_cache_from(workflow, step) {
+            "Job \"${job.id}\" uses docker/build-push-action with cache-from but without cache-to; new layers may not be exported for future runs."
+        } else {
+            "Job \"${job.id}\" uses docker/build-push-action without cache-from and cache-to configuration."
+        }
+        let node: Option<yaml.NodeId> = match step.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            "Without layer caching, every CI run rebuilds all Docker layers from scratch, adding minutes per build. docker/build-push-action supports cache-from and cache-to natively; the simplest setup uses the GitHub Actions cache backend.",
+            "Add cache-from and cache-to to the docker/build-push-action step. For example: `cache-from: type=gha` and `cache-to: type=gha,mode=max`. If this build also runs on pull requests, note GHA cache entries written there are readable only within that same PR and mode=max exports every stage: prefer `mode=min` on PR runs or keep the export for branch builds only, and keep mode=max for branch builds.",
+            "Compare Docker build wall-clock time before and after adding layer caching, including any export upload time on PR runs and eviction of branch-scoped entries. A multi-minute reduction is common for images with several layers.",
+            "Review job \"${job.id}\" in ${workflow.relative_path} and add `cache-from: type=gha` and `cache-to: type=gha,mode=max` to the docker/build-push-action step unless `no-cache: true` is intentional. If the job also runs on pull requests, scope the export to branch builds or use mode=min there.",
+            78,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            docker_build_without_layer_cache_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

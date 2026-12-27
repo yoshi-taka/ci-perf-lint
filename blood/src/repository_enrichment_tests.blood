@@ -1,0 +1,48 @@
+namespace actions_performance_lint
+
+fn re_test_wf(path: str, concurrency: bool, timeout: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let concurrency_block = if concurrency {
+        "concurrency:\n  group: ci\n  cancel-in-progress: true\n".clone()
+    } else {
+        "".clone()
+    }
+    let timeout_line = if timeout.len() > 0 { "    timeout-minutes: $timeout\n" } else { "".clone() }
+    parse_workflow(
+        path,
+        "",
+        "name: CI\non: push\n${concurrency_block}jobs:\n  test:\n    runs-on: ubuntu-latest\n${timeout_line}    steps:\n      - run: npm test\n",
+    )?
+}
+
+fn re_test_context() -> (WorkflowDocument, RuleContext) fails { WorkflowParseError } {
+    let w1 = re_test_wf("w1.yml", false, "")?
+    let wfs = Vec.new()
+    wfs.push(re_test_wf("w1.yml", false, "")?)
+    wfs.push(re_test_wf("w2.yml", true, "10")?)
+    wfs.push(re_test_wf("w3.yml", true, "10")?)
+    wfs.push(re_test_wf("w4.yml", true, "10")?)
+    let ctx = RuleContext.new()
+    ctx.repository.similar_workflows = collect_similar_workflow_signals(wfs.clone())
+    ctx.repository.repo_precedents = collect_repository_precedent_signals(wfs)
+    (w1, ctx)
+}
+
+test "missing concurrency receives precedent and consensus enrichment" {
+    let (w, ctx) = re_test_context()?
+    let findings = check_missing_concurrency(w, mut ctx)
+    assert findings.len() == 1
+    assert findings[0].why.contains("This repository already uses concurrency in")
+    assert findings[0].why.contains("similar workflows already use concurrency")
+    assert findings[0].ai_handoff.contains("Match established concurrency")
+    assert findings[0].score == 66
+}
+
+test "missing timeout receives precedent and consensus enrichment" {
+    let (w, ctx) = re_test_context()?
+    let findings = check_missing_timeout_minutes_with_context(w, ctx)
+    assert findings.len() == 1
+    assert findings[0].why.contains("This repository already uses job-level timeout-minutes in")
+    assert findings[0].why.contains("similar heavy jobs already define job-level timeout-minutes")
+    assert findings[0].ai_handoff.contains("Align with the timeout pattern")
+    assert findings[0].score == 34
+}

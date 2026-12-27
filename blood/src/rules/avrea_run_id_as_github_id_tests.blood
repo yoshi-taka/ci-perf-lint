@@ -1,0 +1,47 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of avrea-run-id-as-github-id in the TS suite.
+
+fn arc_workflow(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "/repo/.avrea/workflows/ci.yml",
+        "/repo",
+        "on: push\njobs:\n  a:\n    runs-on: avrea-linux-x64\n    steps:\n      - run: $run\n",
+    )?
+}
+
+test "avrea-run-id flags GitHub run URLs built from github.run_id" {
+    let w = arc_workflow("echo \"https://github.com/o/r/actions/runs/$${{ github.run_id }}\"")?
+    let findings = check_avrea_run_id_as_github_id(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avrea-run-id-as-github-id"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 86
+    assert findings[0].message.contains("github.run_id")
+}
+
+test "avrea-run-id flags gh run commands and env-style run ids" {
+    let gh = arc_workflow("gh run view $${{ github.run_id }}")?
+    assert check_avrea_run_id_as_github_id(gh).len() == 1
+
+    let env = arc_workflow("curl https://api.example.com/actions/runs/$${GITHUB_RUN_ID}")?
+    assert check_avrea_run_id_as_github_id(env).len() == 1
+
+    let bare = arc_workflow("curl https://api.example.com/actions/runs/$$GITHUB_RUN_ID")?
+    assert check_avrea_run_id_as_github_id(bare).len() == 1
+}
+
+test "avrea-run-id ignores unrelated github.run_id uses" {
+    let w = arc_workflow("echo $${{ github.run_id }}")?
+    assert check_avrea_run_id_as_github_id(w).len() == 0
+}
+
+test "avrea-run-id only applies to Avrea CI workflows" {
+    let w = parse_workflow(
+        "/repo/.github/workflows/ci.yml",
+        "/repo",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: echo \"https://github.com/o/r/actions/runs/$${{ github.run_id }}\"\n",
+    )?
+    assert check_avrea_run_id_as_github_id(w).len() == 0
+}

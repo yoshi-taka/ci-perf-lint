@@ -1,0 +1,102 @@
+namespace actions_performance_lint
+
+test "lint tool detection" {
+    assert detect_lint_tool_from_text("npx eslint .") == .Some("eslint")
+    assert detect_lint_tool_from_text("prettier --check .") == .Some("prettier")
+    assert detect_lint_tool_from_text("npx @biomejs/biome check") == .Some("biome")
+    assert detect_lint_tool_from_text("markdownlint-cli2 docs") == .Some("markdownlint")
+    assert detect_lint_tool_from_text("run --shellcheck") == .Some("shellcheck")
+    assert detect_lint_tool_from_text("cargo build") == .None
+    assert detect_lint_tool_from_text("eslint\t.") == .Some("eslint")
+}
+
+test "python tool detection" {
+    assert detect_python_tool_from_text("python -m black .") == .Some("black")
+    assert detect_python_tool_from_text("ruff check") == .Some("ruff")
+    assert detect_python_tool_from_text("isort --check-only .") == .Some("isort")
+    assert detect_python_tool_from_text("cargo build") == .None
+}
+
+test "build tool detection" {
+    assert detect_build_tool_from_text("npm run build") == .Some("npm-build")
+    assert detect_build_tool_from_text("pnpm run build --filter x") == .Some("pnpm-build")
+    assert detect_build_tool_from_text("bun run build") == .Some("bun-build")
+    assert detect_build_tool_from_text("tsc --noEmit") == .Some("tsc")
+    assert detect_build_tool_from_text("next build") == .Some("next-build")
+    assert detect_build_tool_from_text("mvn package -DskipTests") == .Some("maven-package")
+    assert detect_build_tool_from_text("cargo build --release") == .Some("cargo-build")
+    assert detect_build_tool_from_text("echo hello").is_none()
+    // "tsc" inside a word does not match.
+    assert detect_build_tool_from_text("xtsc").is_none()
+}
+
+fn fam_label(f: Option<DependencyFamily>) -> str {
+    match f {
+        .Some(x) => match x {
+            .Npm => "npm",
+            .Pnpm => "pnpm",
+            .Yarn => "yarn",
+            .Bun => "bun",
+            .Pip => "pip",
+            .Pipenv => "pipenv",
+            .Poetry => "poetry",
+            .Uv => "uv",
+            .Go => "go",
+            .Maven => "maven",
+            .Gradle => "gradle",
+            .Sbt => "sbt",
+            .Bundler => "bundler",
+            .Nuget => "nuget"
+        },
+        .None => "none"
+    }
+}
+
+test "install command families" {
+    assert fam_label(detect_install_command_from_text("npm ci")) == "npm"
+    assert fam_label(detect_install_command_from_text("bun install")) == "bun"
+    assert fam_label(detect_install_command_from_text("pip install requests")) == "pip"
+    assert fam_label(detect_install_command_from_text("python3 -m pip install x")) == "pip"
+    assert fam_label(detect_install_command_from_text("uv sync")) == "uv"
+    assert fam_label(detect_install_command_from_text("go mod download")) == "go"
+    assert fam_label(detect_install_command_from_text("mvn package -DskipTests")) == "maven"
+    assert fam_label(detect_install_command_from_text("cargo build")) == "none"
+    assert fam_label(detect_install_command_from_text("npm install --help")) == "none"
+    // Priority order wins over later families.
+    assert fam_label(detect_install_command_from_text("pip install x && npm ci")) == "npm"
+}
+
+test "language install detection" {
+    assert uses_language_install("npm ci")
+    assert uses_language_install("uv sync")
+    assert !uses_language_install("mvn package")
+    assert !uses_language_install("cargo build")
+}
+
+test "global installs are ignored in project mode" {
+    assert fam_label(detect_project_install_command_from_text("npm install -g typescript")) == "none"
+    assert fam_label(detect_project_install_command_from_text("npm install typescript")) == "npm"
+}
+
+test "step-shaped detectors include the step name" {
+    assert detect_lint_tool_from_step("eslint check", "") == .Some("eslint")
+    assert detect_build_tool_from_step("build", "cargo build") == .Some("cargo-build")
+    assert detect_python_tool_from_step("black format", "") == .Some("black")
+}
+
+test "redundant bootstrap tool detection" {
+    assert detect_redundant_bootstrap_tool_from_text("npx eslint .") == .Some("eslint")
+    assert detect_redundant_bootstrap_tool_from_text("npx cspell docs") == .Some("cspell")
+    assert detect_redundant_bootstrap_tool_from_text("npx create-app x").is_none()
+    assert detect_redundant_bootstrap_tool_from_text("npm test").is_none()
+    assert known_installer_actions().len() == 1
+}
+
+test "tools wrappers read step facts" {
+    let w = parse_workflow("wf.yml", "", "on: push\njobs:\n  a:\n    steps:\n      - run: npx eslint .\n")?
+    let step = w.jobs[0].steps[0]
+    assert detect_lint_tool(w.doc, step) == .Some("eslint")
+    assert detect_build_tool(w.doc, step).is_none()
+    assert detect_python_tool(w.doc, step).is_none()
+    assert detect_redundant_bootstrap_tool(w.doc, step) == .Some("eslint")
+}

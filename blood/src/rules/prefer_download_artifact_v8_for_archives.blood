@@ -1,0 +1,405 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-download-artifact-v8-for-archives.ts.
+
+pub fn prefer_download_artifact_v8_for_archives_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-download-artifact-v8-for-archives",
+        .Suggestion,
+        .High,
+        "docs/rules/prefer-download-artifact-v8-for-archives.md",
+    )
+}
+
+fn pdav_with_value(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    key: str,
+) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn pdav_with_has_key(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> bool {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn pdav_is_true(value: Option<YamlValue>) -> bool {
+    match value {
+        .Some(.Bool(b)) => b,
+        .Some(.Str(s)) => s == "true",
+        _ => false
+    }
+}
+
+fn pdav_is_false(value: Option<YamlValue>) -> bool {
+    match value {
+        .Some(.Bool(b)) => !b,
+        .Some(.Str(s)) => s == "false",
+        _ => false
+    }
+}
+
+fn pdav_posix_normalize(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return ".".clone()
+    }
+    let absolute = trimmed.starts_with("/")
+    let trailing = trimmed.ends_with("/")
+    let parts: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i <= trimmed.len() {
+        let start = i
+        while i < trimmed.len() && trimmed.byte(i) != 47 {
+            i += 1
+        }
+        let segment = trimmed[start..i]
+        if !segment.is_empty() && segment != "." {
+            if segment == ".." {
+                if parts.len() > 0 && parts[parts.len() - 1] != ".." {
+                    let _ = parts.try_pop()
+                } else if !absolute {
+                    parts.push("..".clone())
+                }
+            } else {
+                parts.push(segment.clone())
+            }
+        }
+        if i >= trimmed.len() {
+            break
+        }
+        i += 1
+    }
+    if absolute {
+        if parts.len() == 0 {
+            return "/".clone()
+        }
+        let out = "/"
+        let j: u64 = 0
+        while j < parts.len() {
+            if j > 0 {
+                out.push("/")
+            }
+            out.push(parts[j].clone())
+            j += 1
+        }
+        if trailing {
+            out.push("/")
+        }
+        return out
+    }
+    if parts.len() == 0 {
+        return if trailing { "./".clone() } else { ".".clone() }
+    }
+    let out = ""
+    let j: u64 = 0
+    while j < parts.len() {
+        if j > 0 {
+            out.push("/")
+        }
+        out.push(parts[j].clone())
+        j += 1
+    }
+    if trailing {
+        out.push("/")
+    }
+    out
+}
+
+fn pdav_literal_path(value: Option<YamlValue>) -> Option<str> {
+    let .Some(.Str(text)) = value else { return .None }
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let i: u64 = 0
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 10
+            || b == 13
+            || b == 42
+            || b == 63
+            || b == 123
+            || b == 125
+            || b == 36
+            || b == 126
+            || b == 92
+        {
+            return .None
+        }
+        i += 1
+    }
+    .Some(pdav_posix_normalize(trimmed))
+}
+
+fn pdav_posix_basename(path: str) -> str {
+    if path.is_empty() {
+        return "".clone()
+    }
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == 47 {
+        end -= 1
+    }
+    let trimmed = path[..end]
+    if trimmed == "/" {
+        return "".clone()
+    }
+    if trimmed.contains("/") {
+        let idx = trimmed.rfind("/") ?? 0
+        return trimmed[idx + 1..].clone()
+    }
+    trimmed.clone()
+}
+
+fn pdav_posix_join(directory: str, name: str) -> str {
+    let combined = ""
+    if directory == "." {
+        combined = name.clone()
+    } else if directory == "/" {
+        combined = "/$name"
+    } else if directory.ends_with("/") {
+        combined = "${directory}${name}"
+    } else {
+        combined = "$directory/$name"
+    }
+    pdav_posix_normalize(combined)
+}
+
+fn pdav_has_archive_consumer(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    index: u64,
+    archive_path: str,
+) -> bool {
+    let j = index + 1
+    while j < job.steps.len() {
+        let step = job.steps[j]
+        match step.uses {
+            .Some(uses) => {
+                let lower = ascii_lower(uses)
+                if lower.starts_with("actions/upload-artifact@") {
+                    match pdav_literal_path(pdav_with_value(workflow, step, "path")) {
+                        .Some(path) => if path == archive_path { return true },
+                        .None => {}
+                    }
+                } else if lower.starts_with("softprops/action-gh-release@") {
+                    match pdav_literal_path(pdav_with_value(workflow, step, "files")) {
+                        .Some(path) => if path == archive_path { return true },
+                        .None => {}
+                    }
+                }
+            }
+            .None => {}
+        }
+        j += 1
+    }
+    false
+}
+
+fn pdav_needs_list(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
+    let needs = Vec.new()
+    match job.raw(workflow).get("needs") {
+        .Some(.Str(s)) => needs.push(s.clone()),
+        .Some(.Seq(items)) => {
+            for item in items {
+                if item is .Str(s) {
+                    needs.push(s.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    needs
+}
+
+fn pdav_with_name(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
+    match pdav_with_value(workflow, step, "name") {
+        .None => .Some("artifact".clone()),
+        .Some(.Null) => .Some("artifact".clone()),
+        .Some(.Str(s)) => .Some(s.clone()),
+        .Some(_) => .None
+    }
+}
+
+fn pdav_direct_zip_producer(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    index: u64,
+    name: str,
+) -> bool {
+    let needs = pdav_needs_list(workflow, job)
+    let count: u64 = 0
+    let only_qualifies = false
+    let ci: u64 = 0
+    while ci < workflow.jobs.len() {
+        let candidate = workflow.jobs[ci]
+        let same_job = candidate.node == job.node
+        let include_all = !same_job && needs.contains(candidate.id)
+        if same_job || include_all {
+            let limit = if same_job { index } else { candidate.steps.len() }
+            let si: u64 = 0
+            while si < limit {
+                let step = candidate.steps[si]
+                match step.uses {
+                    .Some(uses) => {
+                        if ascii_lower(uses).starts_with("actions/upload-artifact@") {
+                            let file = pdav_literal_path(pdav_with_value(workflow, step, "path"))
+                            match file {
+                                .Some(file_path) => {
+                                    let major = aae_action_major(
+                                        workflow,
+                                        step,
+                                        "actions/upload-artifact",
+                                    )
+                                    let archive_false = pdav_is_false(
+                                        pdav_with_value(workflow, step, "archive"),
+                                    )
+                                    let major_ge7 = match major {
+                                        .Some(m) => m >= 7,
+                                        .None => false
+                                    }
+                                    let artifact_name = if major_ge7 && archive_false {
+                                        pdav_posix_basename(file_path)
+                                    } else {
+                                        match pdav_with_name(workflow, step) {
+                                            .Some(n) => n,
+                                            .None => "".clone()
+                                        }
+                                    }
+                                    if artifact_name == name {
+                                        count += 1
+                                        if count == 1 {
+                                            only_qualifies = major_ge7
+                                                && archive_false
+                                                && file_path.ends_with(".zip")
+                                        }
+                                    }
+                                }
+                                .None => {}
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+                si += 1
+            }
+        }
+        ci += 1
+    }
+    count == 1 && only_qualifies
+}
+
+fn pdav_step_affected(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    index: u64,
+    step: WorkflowStep,
+) -> bool {
+    let major = aae_action_major(workflow, step, "actions/download-artifact")
+    let .Some(major_value) = major else { return false }
+    if major_value < 4 {
+        return false
+    }
+    let skip_value = pdav_with_value(workflow, step, "skip-decompress")
+    if pdav_is_true(skip_value) {
+        return major_value < 8
+    }
+    if pdav_with_has_key(workflow, step, "skip-decompress") {
+        return false
+    }
+    for key in ["run-id", "repository", "github-token", "artifact-ids", "pattern"] {
+        if pdav_with_has_key(workflow, step, key) {
+            return false
+        }
+    }
+    let name = pdav_literal_path(pdav_with_value(workflow, step, "name"))
+    let .Some(name_value) = name else { return false }
+    if !name_value.ends_with(".zip") {
+        return false
+    }
+    if name_value != pdav_posix_basename(name_value) {
+        return false
+    }
+    let directory: Option<str> = if pdav_with_has_key(workflow, step, "path") {
+        pdav_literal_path(pdav_with_value(workflow, step, "path"))
+    } else {
+        .Some(".".clone())
+    }
+    let .Some(directory_value) = directory else { return false }
+    let archive_path = pdav_posix_join(directory_value, name_value)
+    pdav_has_archive_consumer(workflow, job, index, archive_path)
+        && pdav_direct_zip_producer(workflow, job, index, name_value)
+}
+
+pub fn check_prefer_download_artifact_v8_for_archives(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if nam_is_namespace_artifact_migration_job(workflow, job) {
+            continue
+        }
+        let labels = Vec.new()
+        let first_index: Option<u64> = .None
+        let index: u64 = 0
+        while index < job.steps.len() {
+            let step = job.steps[index]
+            if pdav_step_affected(workflow, job, index, step) {
+                let label = match step.name {
+                    .Some(name) => name.clone(),
+                    .None => match step.uses {
+                        .Some(uses) => uses.clone(),
+                        .None => "".clone()
+                    }
+                }
+                labels.push(label)
+                if first_index.is_none() {
+                    first_index = .Some(index)
+                }
+            }
+            index += 1
+        }
+        let .Some(anchor_index) = first_index else { continue }
+        let first = job.steps[anchor_index]
+        let labels_text = join_strs(labels, ", ")
+        let anchor: Option<yaml.NodeId> = match first.uses_node {
+            .Some(node) => .Some(node),
+            .None => .Some(first.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" has archive-preserving downloads needing v8 support or decompression opt-out: $labels_text.",
+            "actions/download-artifact v8 added skip-decompress for retaining ZIP archives. It avoids extraction CPU and disk I/O when a directly uploaded ZIP is consumed as a file; older versions do not support the input.",
+            "Use actions/download-artifact@v8 or later with `skip-decompress: true` when retaining archives. Confirm the producer uses direct upload (`archive: false`); skipping a normal artifact ZIP wrapper changes the downloaded file layout. Review v8's default digest-mismatch errors and self-hosted runner compatibility.",
+            "Compare download step duration, extracted bytes, and downstream archive contents before and after the change.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and the listed downloads. Upgrade older refs to v8 or later and enable skip-decompress only where the archive itself is required. Verify producer archive settings, artifact names, output paths, and digest checks.",
+            45,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_download_artifact_v8_for_archives_meta(),
+            anchor,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

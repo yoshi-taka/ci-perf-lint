@@ -1,0 +1,15 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/shard-matrix-decision.ts.
+
+/// Pure comparison for matrix-shard-denominator-mismatch. `.None` means the
+/// value was not statically known.
+pub fn shard_denominator_mismatches(denominator: Option<u64>, shard_count: Option<u64>) -> bool {
+    match denominator {
+        .Some(d) => match shard_count {
+            .Some(c) => d != c,
+            .None => false
+        },
+        .None => false
+    }
+}

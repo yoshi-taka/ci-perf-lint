@@ -1,0 +1,75 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of depot-xcode-xcconfig-override in the TS suite.
+
+fn dxxo_workflow(job_env: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: depot-macos-26\n$job_env    steps:\n$steps",
+    )?
+}
+
+test "depot-xcode-xcconfig flags job, export and GITHUB_ENV overrides" {
+    let job_env = dxxo_workflow(
+        "    env:\n      XCODE_XCCONFIG_FILE: Custom.xcconfig\n",
+        "      - run: xcodebuild build\n",
+    )?
+    let f1 = check_depot_xcode_xcconfig_override(job_env)
+    assert f1.len() == 1
+    assert f1[0].rule_id == "depot-xcode-xcconfig-override"
+    assert f1[0].severity == .Warning
+    assert f1[0].confidence == .High
+    assert f1[0].score == 62
+    assert f1[0].message.contains("XCODE_XCCONFIG_FILE")
+    assert f1[0].why.contains("Depot Cache")
+
+    let exported = dxxo_workflow(
+        "",
+        "      - run: |\n          export XCODE_XCCONFIG_FILE=Custom.xcconfig\n          xcodebuild build\n",
+    )?
+    assert check_depot_xcode_xcconfig_override(exported).len() == 1
+
+    let github_env = dxxo_workflow(
+        "",
+        "      - run: echo \"XCODE_XCCONFIG_FILE=Custom.xcconfig\" >> $$GITHUB_ENV\n      - run: xcodebuild build\n",
+    )?
+    let findings = check_depot_xcode_xcconfig_override(github_env)
+    assert findings.len() == 1
+    assert findings[0].location.line == 6
+}
+
+test "depot-xcode-xcconfig respects opt-out and non-Depot runners" {
+    let opted = dxxo_workflow(
+        "    env:\n      DEPOT_XCODE_CACHE_ENABLED: 0\n      XCODE_XCCONFIG_FILE: Custom.xcconfig\n",
+        "      - run: xcodebuild build\n",
+    )?
+    assert check_depot_xcode_xcconfig_override(opted).len() == 0
+
+    let macos = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: macos-15\n    steps:\n      - run: xcodebuild build\n        env:\n          XCODE_XCCONFIG_FILE: Custom.xcconfig\n",
+    )?
+    assert check_depot_xcode_xcconfig_override(macos).len() == 0
+}
+
+test "depot-xcode-xcconfig excludes overrides after the build or on other steps" {
+    let after = dxxo_workflow(
+        "",
+        "      - run: |\n          xcodebuild build\n          export XCODE_XCCONFIG_FILE=Custom.xcconfig\n",
+    )?
+    assert check_depot_xcode_xcconfig_override(after).len() == 0
+
+    let other_step = dxxo_workflow(
+        "",
+        "      - run: echo ready\n        env:\n          XCODE_XCCONFIG_FILE: Custom.xcconfig\n      - run: xcodebuild build\n",
+    )?
+    assert check_depot_xcode_xcconfig_override(other_step).len() == 0
+
+    let github_env_after = dxxo_workflow(
+        "",
+        "      - run: xcodebuild build\n      - run: echo \"XCODE_XCCONFIG_FILE=Custom.xcconfig\" >> $$GITHUB_ENV\n",
+    )?
+    assert check_depot_xcode_xcconfig_override(github_env_after).len() == 0
+}

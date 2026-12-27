@@ -1,0 +1,52 @@
+namespace actions_performance_lint
+
+test "blank comment scanner ignores whole-line YAML comments" {
+    let text = "# \"prettier/prettier\": error\nrules: {}\n"
+    let blanked = jsp_blank_comments(text.clone())
+    assert blanked.len() == text.len()
+    assert !blanked.contains("prettier")
+    assert blanked.contains("rules: {}")
+    let indented = "  # extends: plugin:prettier/recommended\nrules: {}\n"
+    assert !jsp_blank_comments(indented).contains("prettier")
+}
+
+test "yaml comment does not trigger avoid-eslint-plugin-prettier" {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    let config = "# \"prettier/prettier\": error\nrules: {}\n"
+    let _ = scan.known_paths.insert(".eslintrc.yaml".clone())
+    let _ = scan.text_cache.insert(".eslintrc.yaml".clone(), config.clone())
+    ctx.scan_context = .Some(scan)
+    assert collect_avoid_eslint_plugin_prettier_repository(ctx).len() == 0
+}
+
+test "prettier signals ignore plugin dependency alone" {
+    provide { std.sys.SystemFs } {
+        let pkg_text = "{\"name\":\"x\",\"devDependencies\":{\"eslint\":\"^9.0.0\",\"eslint-plugin-prettier\":\"^5.0.0\"}}"
+        let d = YamlDoc.parse(pkg_text.clone())?
+        let .Some(root) = d.root() else { assert false; return }
+        let pkg = d.value(root)
+        let signals = rsc_collect_prettier(RepositoryScanContext.new("."), pkg, pkg_text.clone())
+        assert !signals.uses_prettier
+        assert signals.plugin_names.len() == 0
+    }
+}
+
+test "prettier signals recognize dependency, script, and config field" {
+    provide { std.sys.SystemFs } {
+        let dep_text = "{\"name\":\"x\",\"devDependencies\":{\"prettier\":\"^3.0.0\"}}"
+        let dep_doc = YamlDoc.parse(dep_text.clone())?
+        let .Some(dep_root) = dep_doc.root() else { assert false; return }
+        assert rsc_collect_prettier(RepositoryScanContext.new("."), dep_doc.value(dep_root), dep_text.clone()).uses_prettier
+
+        let script_text = "{\"name\":\"x\",\"scripts\":{\"format\":\"prettier --write .\"}}"
+        let script_doc = YamlDoc.parse(script_text.clone())?
+        let .Some(script_root) = script_doc.root() else { assert false; return }
+        assert rsc_collect_prettier(RepositoryScanContext.new("."), script_doc.value(script_root), script_text.clone()).uses_prettier
+
+        let config_text = "{\"name\":\"x\",\"prettier\":{\"singleQuote\":true}}"
+        let config_doc = YamlDoc.parse(config_text.clone())?
+        let .Some(config_root) = config_doc.root() else { assert false; return }
+        assert rsc_collect_prettier(RepositoryScanContext.new("."), config_doc.value(config_root), config_text.clone()).uses_prettier
+    }
+}

@@ -1,0 +1,111 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/cache-action-versions.ts.
+//
+// Moving tags cannot establish whether a patch-level performance fix is
+// missing. The TS version also reads a pin/ratchet annotation from the uses
+// node's comment; the yaml bridge does not expose comments, so annotations
+// are not modeled here (documented divergence).
+
+pub struct VersionTriple {
+    pub major: Option<u64>
+    pub minor: Option<u64>
+    pub patch: Option<u64>
+}
+
+fn digits_u64_opt(s: str) -> Option<u64> {
+    if s.is_empty() {
+        return .None
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return .None
+        }
+        n = n * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    .Some(n)
+}
+
+/// Parses `^v(\d+)(?:\.(\d+)(?:\.(\d+))?)?$` (kind 0), the two-part form
+/// (kind 1) or the full form (kind 2).
+fn parse_ref(ref: str, kind: u64) -> Option<VersionTriple> {
+    if ref.is_empty() || (ref.byte(0) != 118 && ref.byte(0) != 86) {
+        return .None
+    }
+    let parts = ref[1..].clone().split(".")
+    let count = parts.len()
+    if kind == 2 && count != 3 {
+        return .None
+    }
+    if kind == 1 && (count < 2 || count > 3) {
+        return .None
+    }
+    if kind == 0 && (count < 1 || count > 3) {
+        return .None
+    }
+    let major = digits_u64_opt(parts[0])
+    let minor: Option<u64> = if count > 1 { digits_u64_opt(parts[1]) } else { .None }
+    let patch: Option<u64> = if count > 2 { digits_u64_opt(parts[2]) } else { .None }
+    if major.is_none() || (count > 1 && minor.is_none()) || (count > 2 && patch.is_none()) {
+        return .None
+    }
+    .Some(VersionTriple { major, minor, patch })
+}
+
+fn bare_major(ref: str) -> Option<u64> {
+    if ref.len() < 2 || (ref.byte(0) != 118 && ref.byte(0) != 86) {
+        return .None
+    }
+    digits_u64_opt(ref[1..])
+}
+
+pub fn cache_action_version_is_below(
+    step: WorkflowStep,
+    action: str,
+    minimum: (u64, u64, u64),
+) -> bool {
+    let (min_major, min_minor, min_patch) = minimum
+    let uses = match step.uses {
+        .Some(u) => u,
+        .None => return false
+    }
+    let lower_action = ascii_lower(action)
+    if !starts_with_ci(uses, lower_action) {
+        return false
+    }
+    if uses.len() <= action.len() || uses.byte(action.len()) != 64 {
+        return false
+    }
+    let ref = uses[action.len() + 1..]
+
+    // A major milestone can classify v5/v5.7; patch milestones still require
+    // full versions.
+    let kind: u64 = if min_minor == 0 && min_patch == 0 {
+        0
+    } else if min_patch == 0 {
+        1
+    } else {
+        2
+    };
+
+    // A bare major tag below the minimum major cannot contain the patch fix.
+    if bare_major(ref) is .Some(major) {
+        return major < min_major
+    }
+
+    let .Some(version) = parse_ref(ref, kind) else { return false }
+    if (version.major ?? 0) != min_major {
+        return (version.major ?? 0) < min_major
+    }
+    if (version.minor ?? 0) != min_minor {
+        return (version.minor ?? 0) < min_minor
+    }
+    if (version.patch ?? 0) != min_patch {
+        return (version.patch ?? 0) < min_patch
+    }
+    false
+}

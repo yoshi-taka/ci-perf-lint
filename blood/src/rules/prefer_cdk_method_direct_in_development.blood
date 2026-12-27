@@ -1,0 +1,82 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-cdk-method-direct-in-development.ts (workflow
+// command/version path; the scan-context package default version is deferred).
+
+pub fn prefer_cdk_method_direct_in_development_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-cdk-method-direct-in-development",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-cdk-method-direct-in-development.md",
+    )
+}
+
+pub fn check_prefer_cdk_method_direct_in_development(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let fallback_version: Option<PcdkSemver> = match context.scan_context {
+        .Some(scan) => rd_cdk_version_for_dep(scan, "aws-cdk".clone()),
+        .None => .None
+    }
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let candidates = Vec.new()
+        let step_index: u64 = 0
+        while step_index < job.steps.len() {
+            let run_text = job.steps[step_index].run ?? ""
+            if pcdk_text_deploys_cdk_without_method_direct(run_text) {
+                candidates.push(step_index)
+            }
+            step_index += 1
+        }
+        if candidates.len() == 0 {
+            continue
+        }
+        let targets = pcdk_job_targets_development(workflow, job)
+        if !targets.development || targets.production {
+            continue
+        }
+        for group in pcdk_group_cdk_steps_by_cli_version(
+            workflow,
+            job,
+            candidates,
+            .MethodDirect,
+            fallback_version.clone(),
+        ) {
+            if !pcdk_cdk_cli_version_supports_method_direct(group.version) {
+                continue
+            }
+            let step_list = pcdk_step_list_text(group.steps)
+            let version_clause = match group.version {
+                .Some(version) => " (aws-cdk ${pcdk_format_semver(version)})".clone(),
+                .None => "".clone()
+            }
+            let first_ref = group.steps[0]
+            let anchor_step = job.steps[first_ref.step_index]
+            let anchor: Option<yaml.NodeId> = match first_ref.run_node {
+                .Some(node) => .Some(node),
+                .None => .Some(anchor_step.node)
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" runs a development cdk deploy without --method=direct$version_clause: $step_list.",
+                "By default cdk deploy creates and executes a CloudFormation change set, which can add 6-15 seconds per stack before the deployment starts. --method=direct applies the change immediately through CreateStack or UpdateStack, skipping change set creation while still performing a full CloudFormation deployment with automatic rollback and stabilization.",
+                "Use cdk deploy --method=direct for development deployments to skip change set creation.",
+                "Compare deployment wall-clock time before and after switching to --method=direct, and confirm no change-set review or tooling depends on the change set.",
+                "Review ${workflow.relative_path} job \"${job.id}\". Its development cdk deploy command(s) ($step_list) omit --method=direct. Add --method=direct, but do not use it where a change set is required (--change-set-name, --import-existing-resources, --revert-drift) or where a review step inspects the change set. Do not apply this to production or release deployments.",
+                32,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                prefer_cdk_method_direct_in_development_meta(),
+                anchor,
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}

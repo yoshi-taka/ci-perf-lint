@@ -1,0 +1,20 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/apple-cross-compile-decision.ts.
+
+pub struct AppleCrossCompileDecisionInput {
+    pub hosted_macos: bool
+    pub build_only: bool
+    pub explicit_apple_cross_target: bool
+    pub no_mac_specific_work: bool
+    pub no_opaque_execution: bool
+}
+
+/// Whether a hosted macOS job should receive the Linux cross-compile warning.
+pub fn should_flag_apple_cross_compile_on_macos(input: AppleCrossCompileDecisionInput) -> bool {
+    input.hosted_macos
+        && input.build_only
+        && input.explicit_apple_cross_target
+        && input.no_mac_specific_work
+        && input.no_opaque_execution
+}

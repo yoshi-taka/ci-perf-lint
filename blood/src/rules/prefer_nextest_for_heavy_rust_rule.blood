@@ -1,0 +1,991 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-nextest-for-heavy-rust-tests.ts (Cargo workspace
+// resolution reads the preloaded repository scan cache).
+
+pub fn prefer_nextest_for_heavy_rust_tests_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-nextest-for-heavy-rust-tests",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-nextest-for-heavy-rust-tests.md",
+    )
+}
+
+struct CargoTestInvocation {
+    args: Vec<str>
+    test_args: Vec<str>
+}
+
+fn pnx_cargo_relative(base: str, value: str) -> Option<str> {
+    if value.len() == 0 || value.starts_with("/") || value.contains("$") || value.contains("`") {
+        return .None
+    }
+    let joined = if base == "." || base.len() == 0 {
+        value.clone()
+    } else {
+        "$base/$value"
+    }
+    let normalized = mbc_posix_normalize(joined)
+    if normalized == ".." || normalized.starts_with("../") {
+        return .None
+    }
+    .Some(normalized)
+}
+
+fn pnx_valid_env_value(value: Option<YamlValue>) -> bool {
+    match value {
+        .None => true,
+        .Some(.Map(_)) => true,
+        _ => false
+    }
+}
+
+fn pnx_rust_workflow_directory(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> Option<str> {
+    if workflow_has_unmodeled_shell(workflow, job, step) {
+        return .None
+    }
+    if step.working_directory_node.is_some() && step.working_directory.is_none() {
+        return .None
+    }
+    match workflow.doc.get(step.node, "env") {
+        .Some(id) => {
+            if workflow.doc.kind(id) != .Map {
+                return .None
+            }
+        }
+        .None => {}
+    }
+    if !pnx_valid_env_value(workflow.field_value("env"))
+        || !pnx_valid_env_value(job.raw(workflow).get("env"))
+    {
+        return .None
+    }
+    let bad_tools = "cd|pushd|popd|source|.|eval".split("|")
+    for inv in shell_invocations(step.run ?? "", false) {
+        let tool = if inv.len() > 0 { inv[0] } else { "" }
+        if bad_tools.contains(tool) {
+            return .None
+        }
+    }
+    let checkouts: Vec<WorkflowStep> = Vec.new()
+    for item in job.steps {
+        if starts_with_ci(item.uses ?? "", "actions/checkout@") {
+            checkouts.push(item.clone())
+        }
+    }
+    let checkout_path = if checkouts.len() > 0 {
+        match checkouts[0].with_cache.get("path") {
+            .Some(.Str(s)) => s.clone(),
+            .Some(_) => return .None,
+            .None => ".".clone()
+        }
+    } else {
+        ".".clone()
+    }
+    if checkouts.len() > 1 {
+        return .None
+    }
+    if checkouts.len() > 0 && checkouts[0].with_cache.get("repository").is_some() {
+        return .None
+    }
+    let checkout = pnx_cargo_relative(".", checkout_path.clone()) ?? return .None
+    let cwd = pnx_cargo_relative(".", workflow_working_directory(workflow, job, step)) ?? return .None
+    if checkout.contains("*") || cwd.contains("*") {
+        return .None
+    }
+    if checkout == "." {
+        return .Some(cwd)
+    }
+    if cwd == checkout {
+        return .Some(".".clone())
+    }
+    if cwd.starts_with("$checkout/") {
+        return .Some(cwd[checkout.len() + 1..].clone())
+    }
+    .None
+}
+
+fn pnx_invocation_uses_nextest(inv: Vec<str>) -> bool {
+    if inv.len() == 0 {
+        return false
+    }
+    let tool = inv[0]
+    if tool == "cargo" {
+        let cargo_words_opt = cargo_command_words(inv.clone())
+        let .Some(cargo_words) = cargo_words_opt else { return false }
+        if cargo_words.len() > 0
+            && (cargo_words[0] == "nextest"
+                || (cargo_words[0] == "miri" && cargo_words.len() > 1 && cargo_words[1] == "nextest"))
+        {
+            return true
+        }
+        if cargo_words.len() > 0 && cargo_words[0] == "install" {
+            let value_opts = "--version|--root|--path|--git|--branch|--tag|--rev|--index|--registry|--target|--target-dir|--features|--jobs|-j"
+                .split("|")
+            let mut_i: u64 = 1
+            while mut_i < cargo_words.len() {
+                let word = cargo_words[mut_i]
+                if value_opts.contains(word) {
+                    mut_i += 2
+                    continue
+                }
+                if word == "cargo-nextest" || (word.starts_with("cargo-nextest@") && word.len() > 14) {
+                    return true
+                }
+                mut_i += 1
+            }
+            return false
+        }
+        return false
+    }
+    let words = if inv.len() > 1 { inv.slice(1, inv.len()) } else { Vec.new() }
+    (tool == "nextest" && words.len() > 0 && words[0] == "run") || tool == "cargo-nextest"
+}
+
+fn pnx_text_uses_nextest(text: str) -> bool {
+    for inv in shell_invocations(text, true) {
+        if pnx_invocation_uses_nextest(inv) {
+            return true
+        }
+    }
+    false
+}
+
+fn pnx_install_action_uses_nextest(step: WorkflowStep) -> bool {
+    let uses = step.uses ?? ""
+    let lower = ascii_lower(uses.clone())
+    if !lower.starts_with("taiki-e/install-action@") {
+        return false
+    }
+    if lower == "taiki-e/install-action@nextest" || lower == "taiki-e/install-action@cargo-nextest" {
+        return true
+    }
+    let token_valid = {
+        let check: Vec<str> = Vec.new()
+        match step.with_cache.get("tool") {
+            .Some(.Str(value)) => check.push(value.clone()),
+            .Some(.Seq(items)) => {
+                for item in items {
+                    match item {
+                        .Str(value) => check.push(value.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        let found = false
+        for value in check.clone() {
+            for space_part in value.split(" ") {
+                for token_raw in space_part.split(",") {
+                    let token = ascii_lower(token_raw.trim().clone())
+                    if token.len() == 0 {
+                        continue
+                    }
+                    let base = token
+                    if base == "nextest" || base == "cargo-nextest"
+                        || base.starts_with("nextest@")
+                        || base.starts_with("cargo-nextest@")
+                    {
+                        found = true
+                    }
+                }
+            }
+        }
+        found
+    }
+    token_valid
+}
+
+fn pnx_step_uses_nextest(step: WorkflowStep) -> bool {
+    if pnx_text_uses_nextest(step.run ?? "") {
+        return true
+    }
+    pnx_install_action_uses_nextest(step)
+}
+
+fn pnx_recipe_changes_directory(recipe: str) -> bool {
+    for inv in shell_invocations(recipe, true) {
+        if inv.len() == 0 {
+            continue
+        }
+        let tool = inv[0]
+        if tool == "cd" || tool == "pushd" || tool == "popd" || tool == "source" || tool == "."
+            || tool == "eval"
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn pnx_cargo_test_invocations_from_text(text: str) -> Vec<CargoTestInvocation> {
+    let out: Vec<CargoTestInvocation> = Vec.new()
+    for invocation in shell_invocations(text, true) {
+        let words = match cargo_command_words(invocation) {
+            .Some(w) => w,
+            .None => continue
+        }
+        if words.len() == 0 || words[0] != "test" {
+            continue
+        }
+        let end_index: i64 = -1
+        let i: u64 = 1
+        while i < words.len() {
+            if words[i] == "--" && end_index < 0 {
+                end_index = i.to_i64()
+            }
+            i += 1
+        }
+        let end = if end_index < 0 { words.len() } else { end_index.to_u64() }
+        let args: Vec<str> = Vec.new()
+        let j: u64 = 1
+        while j < end {
+            args.push(words[j].clone())
+            j += 1
+        }
+        let test_args: Vec<str> = Vec.new()
+        if end_index >= 0 {
+            let k: u64 = end + 1
+            while k < words.len() {
+                test_args.push(words[k].clone())
+                k += 1
+            }
+        }
+        let skip = false
+        for a in args.clone() {
+            if a == "--doc" || a == "--help" || a == "-h" || a == "--no-run" {
+                skip = true
+            }
+        }
+        if skip {
+            continue
+        }
+        out.push(CargoTestInvocation { args, test_args })
+    }
+    out
+}
+
+fn pnx_cargo_test_invocations(step: WorkflowStep) -> Vec<CargoTestInvocation> {
+    pnx_cargo_test_invocations_from_text(step.run ?? "")
+}
+
+fn pnx_command_looks_heavy(args: Vec<str>) -> bool {
+    let options = "--workspace|--all|--all-features|--tests|--benches".split("|")
+    for arg in args {
+        if options.contains(arg) {
+            return true
+        }
+    }
+    false
+}
+
+fn pnx_command_looks_package_scoped(args: Vec<str>) -> bool {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg.starts_with("--package=") || arg.starts_with("--manifest-path=") {
+            if arg.len() > (if arg.starts_with("--package=") { 10 } else { 16 }) {
+                return true
+            }
+        }
+        if arg == "-p" || arg == "--package" || arg == "--manifest-path" {
+            if i + 1 < args.len() {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn pnx_value_options() -> Vec<str> {
+    "--features|-F|--target|--package|-p|--manifest-path|--profile|--bin|--test|--example|--bench|--exclude|-j|--jobs|--color|--config|-Z|--target-dir|--message-format"
+        .split("|")
+}
+
+fn pnx_positional_arguments(args: Vec<str>) -> Vec<str> {
+    let positional: Vec<str> = Vec.new()
+    let value_opts = pnx_value_options()
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < args.len() {
+        let arg = args[mut_i]
+        if arg.starts_with("-") {
+            if value_opts.contains(arg) {
+                mut_i += 1
+            }
+        } else {
+            positional.push(arg.clone())
+        }
+        mut_i += 1
+    }
+    positional
+}
+
+fn pnx_command_looks_focused(args: Vec<str>, test_args: Vec<str>) -> bool {
+    let target_scoped = false
+    let mut_i: u64 = 0
+    while mut_i < args.len() {
+        let arg = args[mut_i]
+        if arg == "--lib" || arg == "--bins" || arg.starts_with("--bin=") || arg.starts_with("--test=") {
+            target_scoped = true
+        }
+        if (arg == "--bin" || arg == "--test") && mut_i + 1 < args.len() {
+            target_scoped = true
+        }
+        mut_i += 1
+    }
+    if !target_scoped {
+        return false
+    }
+    if pnx_positional_arguments(args).len() > 0 {
+        return true
+    }
+    for arg in test_args {
+        if !arg.starts_with("-") {
+            return true
+        }
+    }
+    false
+}
+
+fn pnx_job_has_services(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.raw(workflow).get("services") {
+        .Some(.Map(_)) => true,
+        _ => false
+    }
+}
+
+fn pnx_job_name_integration_heavy(job: WorkflowJob) -> bool {
+    let lower = ascii_lower(job.id)
+    let words = "integration|e2e|end-to-end|slow|full".split("|")
+    for word in words {
+        if wa_has_word(lower, word) {
+            return true
+        }
+    }
+    false
+}
+
+struct RustProject {
+    directory: str
+    has_workspace: bool
+    member_count: Option<u64>
+    uses_nextest: bool
+}
+
+fn pnx_cargo_parent(dir: str) -> str {
+    if dir == "." || dir.len() == 0 {
+        return "".clone()
+    }
+    let slash = dir.rfind("/") ?? dir.len()
+    if slash >= dir.len() {
+        ".".clone()
+    } else {
+        dir[..slash].clone()
+    }
+}
+
+fn pnx_strip_toml_comments(text: str) -> str {
+    let out = ""
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if quote != 0 {
+            out.push(text[i..i + 1].clone())
+            if c == 92 && quote == 34 && i + 1 < text.len() {
+                i += 1
+                out.push(text[i..i + 1].clone())
+            } else if c == quote {
+                quote = 0
+            }
+            i += 1
+            continue
+        }
+        if c == 34 || c == 39 {
+            quote = c
+            out.push(text[i..i + 1].clone())
+        } else if c == 35 {
+            while i < text.len() && text.byte(i) != 10 {
+                i += 1
+            }
+            out.push("\n")
+            if i >= text.len() {
+                break
+            }
+        } else {
+            out.push(text[i..i + 1].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+fn pnx_toml_has_workspace(text: str) -> bool {
+    let stripped = pnx_strip_toml_comments(text)
+    for line in stripped.split("\n") {
+        if line.trim() == "[workspace]" || line.trim().starts_with("[workspace.") {
+            return true
+        }
+    }
+    false
+}
+
+fn pnx_count_quoted(segment: str) -> u64 {
+    let mut_count: u64 = 0
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < segment.len() {
+        let c = segment.byte(i)
+        if quote != 0 {
+            if c == quote {
+                quote = 0
+                mut_count += 1
+            }
+        } else if c == 34 || c == 39 {
+            quote = c
+        }
+        i += 1
+    }
+    mut_count
+}
+
+fn pnx_count_workspace_members(text: str) -> Option<u64> {
+    let stripped = pnx_strip_toml_comments(text)
+    let collecting = false
+    let saw_array = false
+    let count: u64 = 0
+    for line in stripped.split("\n") {
+        let trimmed = line.trim()
+        let segment = ""
+        if !collecting {
+            if trimmed.starts_with("members") && trimmed.contains("=") {
+                saw_array = true
+                let eq = trimmed.find("=") ?? trimmed.len()
+                if eq + 1 <= trimmed.len() {
+                    segment = trimmed[eq + 1..].clone()
+                }
+                collecting = true
+            } else {
+                continue
+            }
+        } else {
+            segment = trimmed.clone()
+        }
+        count += pnx_count_quoted(segment.clone())
+        if segment.contains("]") {
+            return .Some(count)
+        }
+    }
+    if saw_array {
+        .Some(count)
+    } else {
+        .None
+    }
+}
+
+fn pnx_resolve_project(scan: RepositoryScanContext, directory: str, has_nextest_hint: bool) -> Option<RustProject> {
+    let mut_current = directory.clone()
+    let default_workspace = ""
+    let fallback_dir = ""
+    let found = false
+    let depth: u64 = 0
+    while depth < 128 {
+        let manifest = if mut_current == "." {
+            "Cargo.toml".clone()
+        } else {
+            "$mut_current/Cargo.toml"
+        }
+        if scan.cached_has_text(manifest.clone()) {
+            let text = scan.cached_text(manifest) ?? ""
+            if pnx_toml_has_workspace(text.clone()) {
+                let members = pnx_count_workspace_members(text.clone())
+                let nextest = scan.cached_has_text(if mut_current == "." { ".config/nextest.toml".clone() } else { "$mut_current/.config/nextest.toml" })
+                    || scan.cached_has_text(if mut_current == "." { "nextest.toml".clone() } else { "$mut_current/nextest.toml" })
+                    || ascii_lower(pnx_strip_toml_comments(text)).contains("nextest")
+                return .Some(RustProject {
+                    directory: mut_current.clone(),
+                    has_workspace: true,
+                    member_count: members,
+                    uses_nextest: nextest,
+                })
+            }
+            if fallback_dir.len() == 0 {
+                fallback_dir = mut_current.clone()
+                found = true
+            }
+        }
+        if mut_current == "." {
+            break
+        }
+        mut_current = pnx_cargo_parent(mut_current)
+        if mut_current.len() == 0 {
+            break
+        }
+        depth += 1
+    }
+    if found {
+        let manifest = if fallback_dir == "." { "Cargo.toml".clone() } else { "$fallback_dir/Cargo.toml" }
+        let text = scan.cached_text(manifest) ?? ""
+        let nextest = scan.cached_has_text(if fallback_dir == "." { ".config/nextest.toml".clone() } else { "$fallback_dir/.config/nextest.toml" })
+            || scan.cached_has_text(if fallback_dir == "." { "nextest.toml".clone() } else { "$fallback_dir/nextest.toml" })
+            || ascii_lower(pnx_strip_toml_comments(text)).contains("nextest")
+        return .Some(RustProject {
+            directory: fallback_dir.clone(),
+            has_workspace: false,
+            member_count: .None,
+            uses_nextest: nextest,
+        })
+    }
+    .None
+}
+
+fn pnx_read_project(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    args: Vec<str>,
+    context: RuleContext,
+) -> Option<RustProject> {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return .None
+    }
+    // Target/runner customization abstains.
+    let env = workflow_step_env(workflow, job, step)
+    let mut_target_sensitive = false
+    let env_keys = Vec.new()
+    env.for_each { key, _ =>
+        env_keys.push(key.clone())
+    }
+    for key in env_keys {
+        if key == "CARGO_BUILD_TARGET" || (key.starts_with("CARGO_TARGET_") && key.ends_with("_RUNNER")) {
+            mut_target_sensitive = true
+        }
+    }
+    for arg in args.clone() {
+        if arg == "--target" || arg.starts_with("--target=") {
+            mut_target_sensitive = true
+        }
+    }
+    let run = step.run ?? ""
+    let lower_run = ascii_lower(run)
+    if lower_run.contains("cargo_build_target")
+        || (lower_run.contains("cargo_target_") && lower_run.contains("_runner"))
+    {
+        mut_target_sensitive = true
+    }
+    let step_index: i64 = -1
+    let js: u64 = 0
+    while js < job.steps.len() {
+        if job.steps[js].node == step.node {
+            step_index = js.to_i64()
+            break
+        }
+        js += 1
+    }
+    if step_index > 0 {
+        let prior: u64 = 0
+        while prior < step_index.to_u64() {
+            let earlier_run = job.steps[prior].run ?? ""
+            if earlier_run.contains("GITHUB_ENV")
+                && (earlier_run.contains("CARGO_BUILD_TARGET")
+                    || (earlier_run.contains("CARGO_TARGET_") && earlier_run.contains("_RUNNER")))
+            {
+                mut_target_sensitive = true
+            }
+            prior += 1
+        }
+    }
+    if mut_target_sensitive {
+        return .None
+    }
+    let cwd = pnx_rust_workflow_directory(workflow, job, step) ?? return .None
+    let selectors: Vec<str> = Vec.new()
+    let mut_i: u64 = 0
+    let args_owned = args.clone()
+    while mut_i < args_owned.len() {
+        let arg = args_owned[mut_i]
+        if arg == "--manifest-path" {
+            if mut_i + 1 >= args_owned.len() {
+                return .None
+            }
+            mut_i += 1
+            selectors.push(args_owned[mut_i].clone())
+        } else if arg.starts_with("--manifest-path=") {
+            selectors.push(arg[16..].clone())
+        }
+        mut_i += 1
+    }
+    if selectors.len() > 1 {
+        return .None
+    }
+    let has_manifest = selectors.len() == 1
+    let manifest = if has_manifest { selectors[0].clone() } else { "".clone() }
+    let target = if !has_manifest {
+        cwd.clone()
+    } else {
+        pnx_cargo_relative(cwd.clone(), manifest.clone()) ?? return .None
+    }
+    if target.contains("*") {
+        return .None
+    }
+    if has_manifest && mbc_posix_basename(target.clone()) != "Cargo.toml" {
+        return .None
+    }
+    let start_dir = if has_manifest {
+        let slash = target.rfind("/") ?? target.len()
+        if slash >= target.len() {
+            ".".clone()
+        } else {
+            target[..slash].clone()
+        }
+    } else {
+        target.clone()
+    }
+    pnx_resolve_project(scan, start_dir, false)
+}
+
+fn pnx_job_looks_heavy(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    args: Vec<str>,
+    test_args: Vec<str>,
+    project: RustProject,
+) -> bool {
+    let member_count = project.member_count ?? 0
+    let focused = pnx_command_looks_focused(args.clone(), test_args)
+    pnx_command_looks_heavy(args.clone())
+        || pnx_job_has_services(workflow, job)
+        || pnx_job_name_integration_heavy(job)
+        || (!focused
+            && (job_has_matrix(workflow, job)
+                || (project.has_workspace && member_count != 1
+                    && !pnx_command_looks_package_scoped(args))))
+}
+
+pub fn check_prefer_nextest_for_heavy_rust_tests(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if context.scan_context.is_none() {
+        return Vec.new()
+    }
+    let has_cargo_test = false
+    for job in workflow.jobs {
+        for step in job.steps {
+            let run = step.run ?? ""
+            if pnx_cargo_test_invocations(step).len() > 0
+                || wa_has_word(ascii_lower(run.clone()), "make")
+                || wa_has_word(ascii_lower(run), "gmake")
+            {
+                has_cargo_test = true
+            }
+        }
+    }
+    if !has_cargo_test {
+        return Vec.new()
+    }
+    let findings = Vec.new()
+    let meta = prefer_nextest_for_heavy_rust_tests_meta()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let uses_nextest = false
+        for step in job.steps {
+            if pnx_step_uses_nextest(step) {
+                uses_nextest = true
+            }
+        }
+        if uses_nextest {
+            continue
+        }
+        let candidate_found = false
+        let candidate_step_index: u64 = 0
+        let candidate_dir = ""
+        let candidate_via_makefile = false
+        let si: u64 = 0
+        while si < job.steps.len() && !candidate_found {
+            let step = job.steps[si]
+            // Direct cargo test invocations plus bounded Makefile recipes.
+            let direct_invocations = pnx_cargo_test_invocations(step)
+            for inv in direct_invocations {
+                match pnx_read_project(workflow, job, step, inv.args.clone(), context) {
+                    .Some(project) => {
+                        if !project.uses_nextest
+                            && pnx_job_looks_heavy(
+                                workflow,
+                                job,
+                                inv.args.clone(),
+                                inv.test_args.clone(),
+                                project.clone(),
+                            )
+                        {
+                            candidate_step_index = si
+                            candidate_dir = project.directory.clone()
+                            candidate_via_makefile = false
+                            candidate_found = true
+                            break
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            if !candidate_found {
+                let run = step.run ?? ""
+                if wa_has_word(ascii_lower(run.clone()), "make")
+                    || wa_has_word(ascii_lower(run), "gmake")
+                {
+                    let groups = collect_step_makefile_recipe_groups(
+                        workflow,
+                        job,
+                        step,
+                        context.scan_context,
+                    )
+                    for group in groups {
+                        let .Some(group_dir) = group.directory else { continue }
+                        let changes = false
+                        for recipe in group.recipes.clone() {
+                            if pnx_recipe_changes_directory(recipe) {
+                                changes = true
+                            }
+                        }
+                        if changes {
+                            continue
+                        }
+                        let mut_project_step = step
+                        mut_project_step.working_directory = .Some(group_dir.clone())
+                        for recipe in group.recipes.clone() {
+                            for inv in pnx_cargo_test_invocations_from_text(recipe) {
+                                match pnx_read_project(
+                                    workflow,
+                                    job,
+                                    mut_project_step,
+                                    inv.args.clone(),
+                                    context,
+                                ) {
+                                    .Some(project) => {
+                                        if !project.uses_nextest
+                                            && pnx_job_looks_heavy(
+                                                workflow,
+                                                job,
+                                                inv.args.clone(),
+                                                inv.test_args.clone(),
+                                                project.clone(),
+                                            )
+                                        {
+                                            candidate_step_index = si
+                                            candidate_dir = project.directory.clone()
+                                            candidate_via_makefile = true
+                                            candidate_found = true
+                                            break
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                            if candidate_found {
+                                break
+                            }
+                        }
+                        if candidate_found {
+                            break
+                        }
+                    }
+                }
+            }
+            si += 1
+        }
+        if !candidate_found {
+            continue
+        }
+        let cargo_test_step = job.steps[candidate_step_index]
+        let via = if candidate_via_makefile { " through a Makefile recipe" } else { "" }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs a heavy-looking Rust test path${via} in project \"$candidate_dir\" with cargo test instead of cargo-nextest.",
+            "cargo-nextest can reduce Rust test wall-clock time on larger workspaces and multi-binary test suites by running tests with a CI-oriented execution model. It does not replace doctests, so doctest coverage may need a separate cargo test --doc step.",
+            "Trial cargo-nextest for this Rust test path, for example by installing cargo-nextest and replacing the heavy cargo test command with cargo nextest run while keeping cargo test --doc if doctests matter.",
+            "Compare cargo test versus cargo nextest run wall-clock time on the same runner, target set, and feature set before changing the default CI path.",
+            "Review ${workflow.relative_path} job \"${job.id}\", project \"$candidate_dir\". Confirm whether this Rust test path is slow enough to justify nextest, preserve intentional cargo test usage, trial cargo nextest run with equivalent feature/workspace flags, and keep a separate cargo test --doc step if doctests are required. Do not change root/sibling configuration to clear this warning.",
+            43,
+        )
+        let node: Option<yaml.NodeId> = match cargo_test_step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(cargo_test_step.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}
+
+fn pnx_matrix_run_variants(workflow: WorkflowDocument, job: WorkflowJob, run: str) -> Option<Vec<str>> {
+    if !run.contains("$${{") || !run.contains("matrix.") {
+        return .Some({
+            let out: Vec<str> = Vec.new()
+            out.push(run.clone())
+            out
+        })
+    }
+    let strategy_opt = job.raw(workflow).get("strategy")
+    let matrix: Option<YamlValue> = match strategy_opt {
+        .Some(strategy) => strategy.get("matrix"),
+        .None => .None
+    }
+    let combos_opt = expand_matrix_combinations(matrix) ?? return .None
+    if combos_opt.len() == 0 || combos_opt.len() > 64 {
+        return .None
+    }
+    let variants: Set<str> = Set.new()
+    for combination in combos_opt {
+        let unresolved = false
+        let out = ""
+        let i: u64 = 0
+        while i < run.len() {
+            if i + 3 <= run.len() && run.byte(i) == 36 && run.byte(i + 1) == 123 && run.byte(i + 2) == 123 {
+                let mut_j = i + 3
+                while mut_j < run.len() && (run.byte(mut_j) == 32 || run.byte(mut_j) == 9) {
+                    mut_j += 1
+                }
+                if mfp_word_equals(run.clone(), mut_j, "matrix.") {
+                    mut_j += 7
+                    let key_start = mut_j
+                    while mut_j < run.len() {
+                        let b = run.byte(mut_j)
+                        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+                            || (mut_j > key_start && b >= 48 && b <= 57)
+                        {
+                            mut_j += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if mut_j > key_start {
+                        let key = run[key_start..mut_j].clone()
+                        while mut_j < run.len() && (run.byte(mut_j) == 32 || run.byte(mut_j) == 9) {
+                            mut_j += 1
+                        }
+                        if mut_j + 1 < run.len() && run.byte(mut_j) == 125 && run.byte(mut_j + 1) == 125 {
+                            let value_opt = combination.lookup(key.clone())
+                            match value_opt {
+                                .Some(.Str(s)) => {
+                                    out.push(s.clone())
+                                    i = mut_j + 2
+                                    continue
+                                }
+                                .Some(.Int(n)) => {
+                                    out.push("$n")
+                                    i = mut_j + 2
+                                    continue
+                                }
+                                .Some(.Float(f)) => {
+                                    out.push("$f")
+                                    i = mut_j + 2
+                                    continue
+                                }
+                                .Some(.Bool(b)) => {
+                                    out.push(if b { "true".clone() } else { "false".clone() })
+                                    i = mut_j + 2
+                                    continue
+                                }
+                                _ => {
+                                    unresolved = true
+                                    out.push(run[i..mut_j + 2].clone())
+                                    i = mut_j + 2
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let end = utf8_char_end(run, i)
+            out.push(run[i..end].clone())
+            i = end
+        }
+        if !unresolved {
+            let _ = variants.insert(out.clone())
+        }
+        if variants.len() > 64 {
+            return .None
+        }
+    }
+    if variants.len() == 0 {
+        return .None
+    }
+    let out: Vec<str> = Vec.new()
+    for v in variants.items_view() {
+        out.push(v.clone())
+    }
+    .Some(out)
+}
+
+fn pnx_step_uses_nextest_including_makefile(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    scan_context: Option<RepositoryScanContext>,
+) -> bool {
+    if pnx_step_uses_nextest(step) {
+        return true
+    }
+    let run_text = step.run ?? ""
+    if scan_context.is_none() || run_text.len() == 0
+        || !(wa_has_word(ascii_lower(run_text.clone()), "make")
+            || wa_has_word(ascii_lower(run_text.clone()), "gmake"))
+    {
+        return false
+    }
+    let variants_opt = pnx_matrix_run_variants(workflow, job, run_text.clone())
+    let .Some(variants) = variants_opt else { return false }
+    for run in variants {
+        let use_step = if run == run_text {
+            step
+        } else {
+            let mut_s = step
+            mut_s.run = .Some(run.clone())
+            mut_s
+        }
+        let recipes = collect_step_makefile_recipes(
+            workflow,
+            job,
+            use_step,
+            scan_context,
+        )
+        for recipe in recipes {
+            if pnx_text_uses_nextest(recipe) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn workflow_uses_nextest_adoption(
+    workflow: WorkflowDocument,
+    scan_context: Option<RepositoryScanContext>,
+) -> bool {
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        for step in job.steps {
+            if pnx_step_uses_nextest_including_makefile(
+                workflow,
+                job,
+                step,
+                scan_context,
+            ) {
+                return true
+            }
+        }
+    }
+    false
+}

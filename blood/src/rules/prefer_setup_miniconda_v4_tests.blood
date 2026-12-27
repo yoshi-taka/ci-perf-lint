@@ -1,0 +1,29 @@
+namespace actions_performance_lint
+
+test "setup-miniconda before v4 is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  py:\n    steps:\n      - uses: conda-incubator/setup-miniconda@v3\n",
+    )?
+    let findings = check_prefer_setup_miniconda_v4(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-setup-miniconda-v4"
+    assert findings[0].message.contains("conda-incubator/setup-miniconda@v3")
+}
+
+test "setup-miniconda v4 and disabled steps are not flagged" {
+    let v4 = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  py:\n    steps:\n      - uses: conda-incubator/setup-miniconda@v4\n",
+    )?
+    assert check_prefer_setup_miniconda_v4(v4).len() == 0
+
+    let disabled = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  py:\n    steps:\n      - uses: conda-incubator/setup-miniconda@v3\n        if: false\n",
+    )?
+    assert check_prefer_setup_miniconda_v4(disabled).len() == 0
+}

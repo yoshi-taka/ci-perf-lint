@@ -1,0 +1,55 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-setup-java-v6.ts.
+
+pub fn prefer_setup_java_v6_meta() -> RuleMeta {
+    RuleMeta.new("prefer-setup-java-v6", .Warning, .Medium, "docs/rules/prefer-setup-java-v6.md")
+}
+
+pub fn check_prefer_setup_java_v6(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let offenders = Vec.new()
+        for step in job.steps {
+            if cache_action_version_is_below(step, "actions/setup-java", (6, 0, 0))
+                && !step_is_statically_disabled(workflow.doc, step)
+            {
+                offenders.push((step.uses ?? "").clone())
+            }
+        }
+        if offenders.len() == 0 {
+            continue
+        }
+        let anchor = find_setup_java_step(workflow, job) ?? job.node
+        let offenders_text = join_strs(offenders, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses setup-java before the v6 setup-performance milestone: $offenders_text.",
+            "setup-java v6 adds parallel dependency/wrapper cache restoration, a lazy-loaded Temurin tool-cache fast path, cheaper warm Maven configuration, moving extracted JDKs instead of copying them, and resolved-JDK caching that can avoid vendor API calls on warm jobs. The gains depend on distribution, cache state, and inputs; they are not merely a Node runtime or ESM version bump.",
+            "Upgrade actions/setup-java to v6 or a later compatible release while preserving java-version, distribution, architecture, package type, cache configuration, and Maven/GPG settings. Check Node 24 runner support; migrate removed Adopt/Adopt OpenJ9 distributions to supported alternatives if used. Measure cold and warm setup time rather than assuming a fixed speedup.",
+            "Compare setup-java duration, JDK download/configuration time, and dependency/wrapper cache restore time on cold and warm runs. Verify the selected Java version, Maven toolchains, credentials, and signing behavior.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and upgrade its old setup-java refs to v6 or later. Preserve the JDK version/distribution matrix and cache inputs, review Maven credentials/toolchains/GPG compatibility and runner support, then compare cold and warm setup timings.",
+            50,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_setup_java_v6_meta(),
+            .Some(anchor),
+            .Legacy(details),
+        ))
+    }
+    findings
+}
+
+fn find_setup_java_step(workflow: WorkflowDocument, job: WorkflowJob) -> Option<yaml.NodeId> {
+    for step in job.steps {
+        if cache_action_version_is_below(step, "actions/setup-java", (6, 0, 0))
+            && !step_is_statically_disabled(workflow.doc, step)
+        {
+            return .Some(step.uses_node ?? step.node)
+        }
+    }
+    .None
+}

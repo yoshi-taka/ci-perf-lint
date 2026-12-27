@@ -1,0 +1,62 @@
+namespace actions_performance_lint
+
+test "repository command heads skip option values" {
+    let head = repository_command_head(["git", "-C", "repo", "status"])
+    assert head.len() == 2
+    assert head[0] == "git" && head[1] == "status"
+
+    let head2 = repository_command_head(["npm", "run", "test"])
+    assert head2.len() == 3
+    assert head2[0] == "npm" && head2[1] == "run" && head2[2] == "test"
+
+    let head3 = repository_command_head(["python", "-m", "pip", "install"])
+    assert head3.len() == 1
+    assert head3[0] == "python"
+}
+
+test "repository invocations unwrap package-manager exec" {
+    let inv = repository_invocations("npm exec eslint .")
+    let found = false
+    for words in inv {
+        if words.len() > 0 && words[0] == "eslint" {
+            found = true
+        }
+    }
+    assert found
+}
+
+test "history-dependent execution" {
+    assert text_has_history_dependent_execution("git fetch origin")
+    assert text_has_history_dependent_execution("npx semantic-release")
+    assert text_has_history_dependent_execution("turbo run build")
+    assert !text_has_history_dependent_execution("npm ci")
+    assert !text_has_history_dependent_execution("git status")
+}
+
+test "shell file redirection ignores known targets" {
+    assert text_has_shell_file_redirection("echo hi > out.txt")
+    assert text_has_shell_file_redirection("cat < input")
+    assert !text_has_shell_file_redirection("echo hi > /dev/null")
+    assert !text_has_shell_file_redirection("echo a=1 >> $$GITHUB_ENV")
+    assert !text_has_shell_file_redirection("echo x > \"$${GITHUB_OUTPUT}\"")
+    assert text_has_shell_file_redirection("echo x > \"other\"")
+}
+
+test "wide repository access" {
+    assert text_has_wide_repository_access("find . -name x")
+    assert text_has_wide_repository_access("rg --files")
+    assert text_has_wide_repository_access("git grep foo")
+    assert text_has_wide_repository_access("ls -R")
+    assert !text_has_wide_repository_access("ls src")
+    assert !text_has_wide_repository_access("git status")
+}
+
+test "opaque repository execution" {
+    assert text_has_opaque_repository_execution("bash -c 'echo hi'")
+    assert text_has_opaque_repository_execution("./scripts/build.sh")
+    assert text_has_opaque_repository_execution("node script.ts")
+    assert text_has_opaque_repository_execution("source env.sh")
+    assert !text_has_opaque_repository_execution("echo hi")
+    assert !text_has_opaque_repository_execution("node --version")
+    assert !text_has_opaque_repository_execution("npm ci")
+}

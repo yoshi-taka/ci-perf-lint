@@ -1,0 +1,36 @@
+namespace actions_performance_lint
+
+// Port of src/rules/blacksmith-docker-builder-missing.ts.
+
+pub fn blacksmith_docker_builder_missing_meta() -> RuleMeta {
+    RuleMeta.new(
+        "blacksmith-docker-builder-missing",
+        .Suggestion,
+        .Medium,
+        "docs/rules/blacksmith-docker-builder-missing.md",
+    )
+}
+
+pub fn check_blacksmith_docker_builder_missing(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for b in blacksmith_docker_builds(workflow) {
+        if !b.missing {
+            continue
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${b.job_id}\" uses useblacksmith/build-push-action@v2 without visible Docker builder setup.",
+            "The build action alone does not enable Blacksmith's persistent Docker layer cache; it uses the environment's default builder.",
+            "If persistent layer caching is intended, configure useblacksmith/setup-docker-builder@v2 before the build with a stable cache-key for this workload. Review storage charges ($$0.50/GB/month), cache branch protection and trusted/untrusted job boundaries; retain any intentional alternative cache.",
+            "Compare warm-run build time, cache hits, and storage cost against the existing builder; the first run populates the cache.",
+            "Review job \"${b.job_id}\" in ${workflow.relative_path}. Confirm persistent Blacksmith caching is intended before adding setup-docker-builder@v2 and a workload-specific cache-key. Preserve publishing and existing cache consumers; review added storage cost.",
+            45,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            blacksmith_docker_builder_missing_meta(),
+            .Some(b.anchor_node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

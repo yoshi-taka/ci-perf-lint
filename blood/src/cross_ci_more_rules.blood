@@ -1,0 +1,1958 @@
+namespace actions_performance_lint
+
+// Remaining cross-CI (Buildkite/CircleCI/GitLab) branches for scope: all rules.
+
+struct CxStep {
+    text: str
+    job_name: str
+    step_name: str
+    job_identity: str
+    command_type: SemanticCommandType
+    working_directory: Option<str>
+    line: u64
+    column: u64
+}
+
+fn cx_clone_step(s: CxStep) -> CxStep {
+    CxStep {
+        text: s.text.clone(),
+        job_name: s.job_name.clone(),
+        step_name: s.step_name.clone(),
+        job_identity: s.job_identity.clone(),
+        command_type: s.command_type,
+        working_directory: match s.working_directory {
+            .Some(v) => .Some(v.clone()),
+            .None => .None
+        },
+        line: s.line,
+        column: s.column,
+    }
+}
+
+fn cx_buildkite_steps(doc: BuildkitePipeline) -> Vec<CxStep> {
+    let out: Vec<CxStep> = Vec.new()
+    let step_index: u64 = 0
+    for step in doc.steps.clone() {
+        let current_step_index = step_index
+        step_index += 1
+        if step.is_wait || step.is_block || step.is_trigger || step.is_group {
+            continue
+        }
+        let commands: Vec<str> = Vec.new()
+        if step.commands.len() > 0 {
+            for c in step.commands.clone() {
+                commands.push(c.clone())
+            }
+        } else if step.command.len() > 0 {
+            commands.push(step.command.clone())
+        }
+        let label = if step.label.len() > 0 {
+            step.label.clone()
+        } else if step.key.len() > 0 {
+            step.key.clone()
+        } else {
+            "(unnamed)".clone()
+        }
+        let line = if step.command_line > 0 { step.command_line } else { step.line }
+        let column = if step.command_column > 0 { step.command_column } else { step.column }
+        let command_index: u64 = 0
+        for command in commands {
+            let item_line = if command_index < step.command_locations.len() {
+                step.command_locations[command_index].0
+            } else {
+                line
+            }
+            let item_column = if command_index < step.command_locations.len() {
+                step.command_locations[command_index].1
+            } else {
+                column
+            }
+            command_index += 1
+            out.push(CxStep {
+                text: command.clone(),
+                job_name: label.clone(),
+                step_name: label.clone(),
+                job_identity: "buildkite:$current_step_index".clone(),
+                command_type: sem_classify_command_type(label.clone(), command.clone()),
+                working_directory: .None,
+                line: item_line,
+                column: item_column,
+            })
+        }
+    }
+    out
+}
+
+fn cx_circleci_steps(doc: CircleCiDocument) -> Vec<CxStep> {
+    let out: Vec<CxStep> = Vec.new()
+    for job in doc.jobs.clone() {
+        for step in job.steps.clone() {
+            if step.command.len() == 0 {
+                continue
+            }
+            let step_name = if step.name.len() > 0 { step.name.clone() } else { "(unnamed)".clone() }
+            let line = if step.command_line > 0 { step.command_line } else { step.line }
+            let column = if step.command_column > 0 { step.command_column } else { step.column }
+            let working_directory: Option<str> = if step.working_directory.len() > 0 {
+                .Some(step.working_directory.clone())
+            } else {
+                .None
+            }
+            out.push(CxStep {
+                text: step.command.clone(),
+                job_name: job.name.clone(),
+                step_name: step_name.clone(),
+                job_identity: job.name.clone(),
+                command_type: sem_classify_command_type(step_name.clone(), step.command.clone()),
+                working_directory,
+                line,
+                column,
+            })
+        }
+    }
+    out
+}
+
+fn cx_gitlab_steps(doc: GitlabCiDocument) -> Vec<CxStep> {
+    let out: Vec<CxStep> = Vec.new()
+    for job in doc.jobs.clone() {
+        for entry in job.script_entries.clone() {
+            out.push(CxStep {
+                text: entry.text.clone(),
+                job_name: job.name.clone(),
+                step_name: job.name.clone(),
+                job_identity: job.name.clone(),
+                command_type: sem_classify_command_type(job.name.clone(), entry.text.clone()),
+                working_directory: .None,
+                line: entry.line,
+                column: entry.column,
+            })
+        }
+    }
+    out
+}
+
+fn cx_more_push(
+    mut findings: Vec<Diagnostic>,
+    rule_id: str,
+    severity: Severity,
+    confidence: Confidence,
+    docs_path: str,
+    relative_path: str,
+    line: u64,
+    column: u64,
+    message: str,
+    why: str,
+    suggestion: str,
+    measurement_hint: str,
+    ai_handoff: str,
+    score: u64,
+) {
+    let diagnostic = Diagnostic.new(
+        rule_id,
+        severity,
+        relative_path.clone(),
+        SourceLocation.new(relative_path.clone(), line, column),
+        message.clone(),
+    )
+    diagnostic.confidence = confidence
+    diagnostic.docs_path = docs_path.clone()
+    diagnostic.why = why.clone()
+    diagnostic.suggestion = suggestion.clone()
+    diagnostic.measurement_hint = measurement_hint.clone()
+    diagnostic.ai_handoff = ai_handoff.clone()
+    diagnostic.score = score
+    findings.push(diagnostic)
+}
+
+fn cx_group_steps(steps: Vec<CxStep>) -> Map<str, Vec<CxStep>> {
+    let groups: Map<str, Vec<CxStep>> = Map.new()
+    for step in steps {
+        let group: Vec<CxStep> = groups.get(step.job_name.clone()) ?? Vec.new()
+        group.push(cx_clone_step(step.clone()))
+        let _ = groups.insert(step.job_name.clone(), group)
+    }
+    groups
+}
+
+// ── docker-bake-file-unused-in-ci ───────────────────────────────────────────
+
+fn cx_docker_bake_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    let uses_bake = false
+    for step in steps.clone() {
+        if text_runs_docker_bake(step.text.clone()) {
+            uses_bake = true
+        }
+    }
+    if uses_bake {
+        return
+    }
+    for step in steps {
+        if !text_runs_docker_build(step.text.clone()) {
+            continue
+        }
+        cx_more_push(
+            mut findings,
+            "docker-bake-file-unused-in-ci",
+            .Warning,
+            .Medium,
+            "docs/rules/docker-bake-file-unused-in-ci.md",
+            relative_path.clone(),
+            step.line,
+            step.column,
+            "Repository has a Docker bake file, but ${relative_path} builds Docker images without invoking `docker buildx bake`.".clone(),
+            "A checked-in bake file usually captures shared Docker build targets, tags, platforms, and dependencies. Bypassing it in CI can duplicate build configuration and miss BuildKit's target graph scheduling.".clone(),
+            "Use `docker buildx bake` in CI for Docker image builds that are already represented by the repository bake file.".clone(),
+            "Compare build output, target coverage, and Docker build wall-clock time before and after switching this workload to buildx bake.".clone(),
+            "Review ${relative_path} and switch Docker image builds to the repository's bake file with `docker buildx bake` if the existing bake targets cover this workload's images.".clone(),
+            70,
+        )
+        return
+    }
+}
+
+pub fn collect_docker_bake_file_unused_in_ci_buildkite(
+    docs: Vec<BuildkitePipeline>,
+    has_bake_file: bool,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    if !has_bake_file {
+        return findings
+    }
+    for doc in docs {
+        cx_docker_bake_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_docker_bake_file_unused_in_ci_circleci(
+    docs: Vec<CircleCiDocument>,
+    has_bake_file: bool,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    if !has_bake_file {
+        return findings
+    }
+    for doc in docs {
+        cx_docker_bake_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_docker_bake_file_unused_in_ci_gitlab(
+    docs: Vec<GitlabCiDocument>,
+    has_bake_file: bool,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    if !has_bake_file {
+        return findings
+    }
+    for doc in docs {
+        cx_docker_bake_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── docker-build-cache-disabled-in-ci ───────────────────────────────────────
+
+fn cx_docker_cache_disabled_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    for step in steps {
+        if !text_disables_docker_build_cache(step.text.clone()) {
+            continue
+        }
+        cx_more_push(
+            mut findings,
+            "docker-build-cache-disabled-in-ci",
+            .Warning,
+            .Medium,
+            "docs/rules/docker-build-cache-disabled-in-ci.md",
+            relative_path.clone(),
+            step.line,
+            step.column,
+            "Job \"${step.job_name}\" disables Docker build cache in CI.".clone(),
+            "Docker cache reuse is the main way repeated image builds avoid re-running unchanged COPY and RUN work. A routine `--no-cache` or build action `no-cache: true` makes every CI run rebuild all layers.".clone(),
+            "Remove routine Docker no-cache settings from CI. Use targeted cache busting, `--no-cache-filter`, or a manual/debug workflow when a fresh rebuild is intentionally needed.".clone(),
+            "Compare Docker build wall-clock time and cache-hit output before and after removing routine no-cache usage.".clone(),
+            "Review job \"${step.job_name}\" in ${relative_path} and remove routine Docker no-cache usage from CI. Keep full no-cache rebuilds only for explicit debug or refresh paths.".clone(),
+            80,
+        )
+    }
+}
+
+pub fn collect_docker_build_cache_disabled_in_ci_buildkite(
+    docs: Vec<BuildkitePipeline>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_docker_cache_disabled_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_docker_build_cache_disabled_in_ci_circleci(
+    docs: Vec<CircleCiDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_docker_cache_disabled_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_docker_build_cache_disabled_in_ci_gitlab(
+    docs: Vec<GitlabCiDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_docker_cache_disabled_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── prefer-buildx-build-over-docker-build ───────────────────────────────────
+
+fn cx_prefer_buildx_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    for step in steps {
+        if !prefer_buildx_runs_legacy_docker_build(step.text.clone()) {
+            continue
+        }
+        cx_more_push(
+            mut findings,
+            "prefer-buildx-build-over-docker-build",
+            .Warning,
+            .Medium,
+            "docs/rules/prefer-buildx-build-over-docker-build.md",
+            relative_path.clone(),
+            step.line,
+            step.column,
+            "Step \"${step.step_name}\" runs `docker build` instead of `docker buildx build`.".clone(),
+            "buildx uses BuildKit and gives Docker builds better parallelism, cache features, build-and-push flows, and multi-architecture support. In many CI paths it is a direct speed upgrade from legacy docker build.".clone(),
+            "Use `docker buildx build` or docker/build-push-action for this image build, then enable BuildKit cache mounts or remote cache where appropriate.".clone(),
+            "Compare Docker build wall-clock time and cache behavior before and after switching from docker build to docker buildx build.".clone(),
+            "Review ${relative_path} step \"${step.step_name}\" and replace `docker build` with `docker buildx build` if the build output and push/load behavior can stay equivalent.".clone(),
+            68,
+        )
+    }
+}
+
+pub fn collect_prefer_buildx_build_over_docker_build_buildkite(
+    docs: Vec<BuildkitePipeline>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_prefer_buildx_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_prefer_buildx_build_over_docker_build_circleci(
+    docs: Vec<CircleCiDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_prefer_buildx_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_prefer_buildx_build_over_docker_build_gitlab(
+    docs: Vec<GitlabCiDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_prefer_buildx_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── redundant-npx-or-bootstrap ──────────────────────────────────────────────
+
+fn cx_redundant_npx_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    let groups = cx_group_steps(steps)
+    groups.for_each { job_name, job_steps =>
+        let has_install = false
+        for step in job_steps.clone() {
+            if step.command_type == .Install || uses_language_install(step.text.clone()) {
+                has_install = true
+            }
+        }
+        if has_install {
+            for step in job_steps.clone() {
+                let .Some(tool) = detect_redundant_bootstrap_tool_from_text(step.text.clone()) else {
+                    continue
+                }
+                cx_more_push(
+                    mut findings,
+                    "redundant-npx-or-bootstrap",
+                    .Warning,
+                    .Medium,
+                    "docs/rules/redundant-npx-or-bootstrap.md",
+                    relative_path.clone(),
+                    step.line,
+                    step.column,
+                    "Job \"${job_name}\" installs dependencies and still invokes ${tool} through an x-runner such as npx, pnpx, pnpm dlx, bunx, yarn dlx, uvx, or uv tool run.".clone(),
+                    "After the job installs dependencies, local project CLIs are usually already available from node_modules, the package-manager exec path, or the Python environment. Running them through an x-runner can trigger another resolution path, temporary package lookup or install, and wrapper startup before the actual tool starts.".clone(),
+                    "If the tool is already available from the installed dependencies, run the local binary directly, use the package-manager exec command that reuses the install, or call an existing package script instead of bootstrapping it again.".clone(),
+                    "Compare the lint or check step startup time and total duration before and after removing the extra CLI bootstrap path.".clone(),
+                    "Review ${relative_path} job \"${job_name}\" and replace x-runner based local CLI invocation with a direct command or package script where safe.".clone(),
+                    72,
+                )
+            }
+        }
+    }
+}
+
+pub fn collect_redundant_npx_or_bootstrap_buildkite(docs: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_redundant_npx_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_redundant_npx_or_bootstrap_circleci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_redundant_npx_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_redundant_npx_or_bootstrap_gitlab(docs: Vec<GitlabCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_redundant_npx_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── repeated-install-in-same-job ────────────────────────────────────────────
+
+fn cx_wd_key(step: CxStep) -> str {
+    match step.working_directory {
+        .Some(d) => d.clone(),
+        .None => ".".clone()
+    }
+}
+
+fn cx_wd_identity(step: CxStep) -> str {
+    match step.working_directory {
+        .Some(d) => d.clone(),
+        .None => "\n".clone()
+    }
+}
+
+fn cx_repeated_install_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    let groups = cx_group_steps(steps)
+    groups.for_each { job_name, job_steps =>
+        let seen: Map<str, Vec<u64>> = Map.new()
+        let i: u64 = 0
+        while i < job_steps.len() {
+            let step = job_steps[i]
+            i += 1
+            if step.command_type != .Install {
+                continue
+            }
+            let manager_family = match detect_install_command_from_text(step.text.clone()) {
+                .Some(f) => f,
+                .None => continue
+            }
+            let manager = manager_family.label()
+            if manager == "maven" || manager == "gradle" || manager == "sbt" {
+                continue
+            }
+            let .Some(words) = static_shell_words(step.text.trim().clone()) else { continue }
+            let executable = if manager == "bundler" { "bundle" } else { manager }
+            if words.len() == 0 || words[0] != executable {
+                continue
+            }
+            let second = if words.len() > 1 { words[1] } else { "" }
+            let is_install = in_strs("install ci sync".split(" "), second)
+                || (manager == "go" && words.len() > 2 && second == "mod" && words[2] == "download")
+            if !is_install {
+                continue
+            }
+            let scope_key = ris_scope_key(manager, words.clone())
+            let target_key = ris_target_key(manager, scope_key.clone(), words.slice(2, words.len()))
+            let wd = cx_wd_key(step)
+            let composite_key = "$manager:$scope_key:$target_key:$wd::0"
+            let entries: Vec<u64> = seen.get(composite_key.clone()) ?? Vec.new()
+            entries.push(i - 1)
+            let _ = seen.insert(composite_key.clone(), entries)
+        }
+        let keys = Vec.new()
+        seen.for_each { key, _ =>
+            keys.push(key.clone())
+        }
+        let key_index: u64 = 0
+        while key_index < keys.len() {
+            let key = keys[key_index]
+            key_index += 1
+            let entries: Vec<u64> = seen.get(key.clone()) ?? Vec.new()
+            if entries.len() < 2 {
+                continue
+            }
+            let first_entry = entries[0]
+            let first_identity = cx_wd_identity(job_steps[first_entry])
+            let mixed_dirs = false
+            for entry_index in entries.clone() {
+                if cx_wd_identity(job_steps[entry_index]) != first_identity {
+                    mixed_dirs = true
+                }
+            }
+            if mixed_dirs {
+                continue
+            }
+            let key_parts = key.split(":")
+            let manager = key_parts[0]
+            let first = job_steps[first_entry]
+            let indices = ""
+            for entry_index in entries.clone() {
+                if !indices.is_empty() {
+                    indices.push(", ")
+                }
+                indices.push("#${entry_index + 1}")
+            }
+            cx_more_push(
+                mut findings,
+                "repeated-install-in-same-job",
+                .Warning,
+                .High,
+                "docs/rules/repeated-install-in-same-job.md",
+                relative_path.clone(),
+                first.line,
+                first.column,
+                "Job \"${job_name}\" runs ${manager} install ${entries.len()} times across steps ${indices}.".clone(),
+                "Each install re-resolves dependencies, restores or rebuilds the dependency tree, and writes lock files or metadata. If the install output is not consumed between calls, later installs repeat the same work without adding value.".clone(),
+                "Remove duplicate install commands that do not consume different lock files or target different environments, or consolidate them into a single install step before the steps that actually use the dependencies.".clone(),
+                "Compare total job wall-clock time and runner minutes before and after removing one of the duplicate install steps.".clone(),
+                "Review ${relative_path} job \"${job_name}\" which runs ${manager} install ${entries.len()} times. Remove extra installs that serve no separate dependency set.".clone(),
+                74,
+            )
+        }
+    }
+}
+
+pub fn collect_repeated_install_in_same_job_buildkite(docs: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_repeated_install_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_repeated_install_in_same_job_circleci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_repeated_install_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_repeated_install_in_same_job_gitlab(docs: Vec<GitlabCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_repeated_install_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── unnecessary-npm-global-upgrade-before-npm-install ───────────────────────
+
+fn cx_unnecessary_npm_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    let commands: Vec<Vec<str>> = Vec.new()
+    for step in steps.clone() {
+        for inv in shell_invocations(step.text.clone(), false) {
+            commands.push(inv.slice(0, inv.len()))
+        }
+    }
+    for inv in commands.clone() {
+        let tool = if inv.len() > 0 { inv[0] } else { "" }
+        let action = if inv.len() > 1 { inv[1] } else { "" }
+        if tool == "npm" && action == "publish" {
+            return
+        }
+    }
+    for inv in commands.clone() {
+        if ngc_is_alternative_package_install(inv) {
+            return
+        }
+    }
+    let has_global_update = false
+    for inv in commands.clone() {
+        if ngc_is_npm_global_upgrade(inv) {
+            has_global_update = true
+        }
+    }
+    let has_project_install = false
+    for inv in commands {
+        if ngc_is_project_npm_install(inv) {
+            has_project_install = true
+        }
+    }
+    if !has_global_update || !has_project_install {
+        return
+    }
+    for step in steps {
+        let matches = false
+        for inv in shell_invocations(step.text.clone(), false) {
+            if ngc_is_npm_global_upgrade(inv) {
+                matches = true
+            }
+        }
+        if !matches {
+            continue
+        }
+        cx_more_push(
+            mut findings,
+            "unnecessary-npm-global-upgrade-before-npm-install",
+            .Warning,
+            .High,
+            "docs/rules/unnecessary-npm-global-upgrade-before-npm-install.md",
+            relative_path.clone(),
+            step.line,
+            step.column,
+            "Step \"${step.step_name}\" upgrades npm globally before a project npm install step.".clone(),
+            "Upgrading npm globally immediately before running npm ci or npm install is redundant. The npm version bundled with the runner's Node.js is sufficient for dependency installation. The global upgrade adds unnecessary wall-clock time without improving reproducibility or correctness.".clone(),
+            "Remove the npm global upgrade step. npm ci or npm install will use the npm version bundled with the runner's Node.js.".clone(),
+            "Compare the step wall-clock time before and after removing the npm global upgrade step.".clone(),
+            "Review ${relative_path} step \"${step.step_name}\" and remove the npm global upgrade step since the workflow already runs npm ci or npm install afterward.".clone(),
+            60,
+        )
+    }
+}
+
+pub fn collect_unnecessary_npm_global_upgrade_before_npm_install_buildkite(
+    docs: Vec<BuildkitePipeline>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_unnecessary_npm_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_unnecessary_npm_global_upgrade_before_npm_install_circleci(
+    docs: Vec<CircleCiDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_unnecessary_npm_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_unnecessary_npm_global_upgrade_before_npm_install_gitlab(
+    docs: Vec<GitlabCiDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_unnecessary_npm_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── wasteful-npm-global-install ─────────────────────────────────────────────
+
+fn cx_wasteful_npm_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    let groups = cx_group_steps(steps)
+    groups.for_each { job_name, job_steps =>
+        let commands: Vec<Vec<str>> = Vec.new()
+        for step in job_steps.clone() {
+            for inv in shell_invocations(step.text.clone(), false) {
+                commands.push(inv.slice(0, inv.len()))
+            }
+        }
+        let has_alternative = false
+        for inv in commands.clone() {
+            if ngc_is_alternative_package_install(inv) {
+                has_alternative = true
+            }
+        }
+        let has_other_npm = false
+        for inv in commands.clone() {
+            let tool = if inv.len() > 0 { inv[0] } else { "" }
+            if tool == "npm" && !ngc_is_npm_global_upgrade(inv) {
+                has_other_npm = true
+            }
+        }
+        if has_alternative && !has_other_npm {
+            for step in job_steps.clone() {
+                let matches = false
+                for inv in shell_invocations(step.text.clone(), false) {
+                    if ngc_is_npm_global_upgrade(inv) {
+                        matches = true
+                    }
+                }
+                if !matches {
+                    continue
+                }
+                cx_more_push(
+                    mut findings,
+                    "wasteful-npm-global-install",
+                    .Warning,
+                    .High,
+                    "docs/rules/wasteful-npm-global-install.md",
+                    relative_path.clone(),
+                    step.line,
+                    step.column,
+                    "Step \"${step.step_name}\" uses yarn/pnpm/bun but also upgrades npm globally.".clone(),
+                    "Upgrading npm globally adds unnecessary CI overhead when the project uses yarn, pnpm, or bun as its package manager. The npm version on the runner does not affect project dependency resolution or build scripts managed by these tools.".clone(),
+                    "Remove the npm global upgrade step. yarn, pnpm, and bun manage their own dependency resolution and do not rely on the npm CLI version.".clone(),
+                    "Compare the step wall-clock time before and after removing the npm global upgrade step.".clone(),
+                    "Review ${relative_path} step \"${step.step_name}\" and remove the npm global upgrade step since the workflow already uses yarn/pnpm/bun for package management.".clone(),
+                    65,
+                )
+            }
+        }
+    }
+}
+
+pub fn collect_wasteful_npm_global_install_buildkite(
+    docs: Vec<BuildkitePipeline>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_wasteful_npm_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_wasteful_npm_global_install_circleci(
+    docs: Vec<CircleCiDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_wasteful_npm_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_wasteful_npm_global_install_gitlab(
+    docs: Vec<GitlabCiDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_wasteful_npm_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── avoid-prisma-migrate-dev-in-ci ──────────────────────────────────────────
+
+fn cx_prisma_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    let first = Map.new()
+    let job_order: Vec<str> = Vec.new()
+    for step in steps {
+        if !text_uses_prisma_migrate_dev(step.text.clone()) {
+            continue
+        }
+        if !job_order.contains(step.job_name.clone()) {
+            job_order.push(step.job_name.clone())
+            let _ = first.insert(step.job_name.clone(), cx_clone_step(step.clone()))
+        }
+    }
+    for job_name in job_order {
+        let anchor_opt: Option<CxStep> = first.lookup(job_name.clone())
+        let .Some(anchor) = anchor_opt else { continue }
+        cx_more_push(
+            mut findings,
+            "avoid-prisma-migrate-dev-in-ci",
+            .Warning,
+            .High,
+            "docs/rules/avoid-prisma-migrate-dev-in-ci.md",
+            relative_path.clone(),
+            anchor.line,
+            anchor.column,
+            "Job \"${job_name}\" uses `prisma migrate dev` in CI.".clone(),
+            "`prisma migrate dev` is a development command: it creates a shadow database, runs drift detection, and can prompt for input. In CI it is slower and less predictable than applying already-reviewed migrations.".clone(),
+            "If migrations are committed, use `prisma migrate deploy` to apply them in CI. If no migrations are committed and CI creates a disposable test database from the schema, use `prisma db push` instead; `migrate deploy` alone will not create that schema. For verification only, consider `prisma migrate diff` / `prisma validate`. Reserve `prisma migrate dev` for local development.".clone(),
+            "Compare CI database setup time before and after the change, and confirm the expected schema exists and database tests still pass.".clone(),
+            "Review ${relative_path} job \"${job_name}\" and check whether migrations are committed for the selected Prisma schema. Use `prisma migrate deploy` only with committed migrations; otherwise use `prisma db push` for a disposable CI test database, not as a production migration substitute. Use a verification-only command only when no database setup is needed. Keep `--create-only` only for migration-generation checks.".clone(),
+            60,
+        )
+    }
+}
+
+pub fn collect_avoid_prisma_migrate_dev_in_ci_buildkite(docs: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_prisma_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_avoid_prisma_migrate_dev_in_ci_circleci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_prisma_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_avoid_prisma_migrate_dev_in_ci_gitlab(docs: Vec<GitlabCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_prisma_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── consider-dynamodb-local-in-memory ───────────────────────────────────────
+
+fn cx_dynamodb_in_memory_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    for step in steps {
+        let image: Option<str> = .None
+        for run in dynamodb_local_runs(step.text.clone()) {
+            if is_disposable_disk_backed_shared_run(run.clone()) {
+                image = .Some(run.image.clone())
+                break
+            }
+        }
+        let .Some(run_image) = image else { continue }
+        cx_more_push(
+            mut findings,
+            "consider-dynamodb-local-in-memory",
+            .Suggestion,
+            .Medium,
+            "docs/rules/consider-dynamodb-local-in-memory.md",
+            relative_path.clone(),
+            step.line,
+            step.column,
+            "Job \"${step.job_name}\" starts disposable ${run_image} with -sharedDb and disk-backed storage.".clone(),
+            "DynamoDB Local writes database files by default. Its -inMemory option avoids those files and discards data when the process stops, which can reduce disk I/O for disposable test data. --rm and absent mounts do not prove that restart persistence is unused or that the runner has enough RAM; there is no guaranteed speedup.".clone(),
+            "If tests do not need restart recovery or durable files and have sufficient memory, benchmark adding -inMemory while retaining -sharedDb. Keep disk-backed mode for persistence/restart tests or large datasets. Do not combine -inMemory with -dbPath, remove parity flags, or disable cleanup to gain reuse.".clone(),
+            "Compare fixture creation, disk I/O, peak memory including JVM overhead, and total test duration on equivalent runners. Check restart expectations and test isolation before changing modes; keep the change only if behavior remains correct and costs improve.".clone(),
+            "Review ${relative_path} job \"${step.job_name}\" and disposable DynamoDB Local command using ${run_image}. Check persistence/restart assertions and memory headroom first. If appropriate, compare -inMemory with the current disk-backed mode while preserving -sharedDb, cleanup, endpoints, and assertions. Do not blindly switch storage mode.".clone(),
+            35,
+        )
+    }
+}
+
+pub fn collect_consider_dynamodb_local_in_memory_buildkite(docs: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_dynamodb_in_memory_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_consider_dynamodb_local_in_memory_circleci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_dynamodb_in_memory_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_consider_dynamodb_local_in_memory_gitlab(docs: Vec<GitlabCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_dynamodb_in_memory_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── prefer-dynamodb-local-3-1 ───────────────────────────────────────────────
+
+fn cx_dynamodb_31_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    for step in steps {
+        for run in dynamodb_local_runs(step.text.clone()) {
+            if !ddb31_is_old_image(run.image.clone()) {
+                continue
+            }
+            let job = step.job_name.clone()
+            cx_more_push(
+                mut findings,
+                "prefer-dynamodb-local-3-1",
+                .Warning,
+                .Medium,
+                "docs/rules/prefer-dynamodb-local-3-1.md",
+                relative_path.clone(),
+                step.line,
+                step.column,
+                "Job \"${job}\" pins ${run.image}, below the DynamoDB Local 3.1.0 PartiQL performance milestone.".clone(),
+                "AWS documents improved PartiQL query performance in DynamoDB Local 3.1.0. This is a version baseline for pinned local emulators, not evidence that ordinary GetItem/Query workloads or the complete CI suite become faster. Floating tags and digest-only references do not prove an older runtime.".clone(),
+                "Upgrade DynamoDB Local to 3.1.0 or a later compatible stable image. Preserve endpoint, credentials, shared-database mode, persistence paths, readiness checks, and assertions. Review Java 17+ requirements and the 3.0 embedded Java package/SDK migration if embedded use is also present; application SDK clients talking to Docker over HTTP are a separate concern.".clone(),
+                "Compare readiness and full test duration with identical fixtures. For PartiQL workloads, measure ExecuteStatement, BatchExecuteStatement, or ExecuteTransaction latency separately. Do not assume an improvement for ordinary DynamoDB API tests.".clone(),
+                "Review ${relative_path} job \"${job}\" and upgrade image ${run.image} to DynamoDB Local 3.1.0 or later after compatibility checks. Preserve startup flags, persistence, endpoints, and test coverage. Measure PartiQL where used; do not infer installed versions from latest or modify unrelated application SDK pins.".clone(),
+                45,
+            )
+        }
+    }
+}
+
+pub fn collect_prefer_dynamodb_local_3_1_buildkite(docs: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_dynamodb_31_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_prefer_dynamodb_local_3_1_circleci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_dynamodb_31_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_prefer_dynamodb_local_3_1_gitlab(docs: Vec<GitlabCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_dynamodb_31_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── npm-audit-in-ci ─────────────────────────────────────────────────────────
+
+fn cx_npm_audit_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    let emitted: u64 = 0
+    for step in steps {
+        if emitted >= 3 {
+            break
+        }
+        let has_audit = false
+        for inv in shell_invocations(step.text.clone(), false) {
+            if nac_invocation_is_npm_audit(inv) {
+                has_audit = true
+            }
+        }
+        let entry_is_security_named = wa_has_any_word(
+            ascii_lower(step.job_name.clone()),
+            "security audit vulnerability dependabot snyk trivy secret scan".split(" "),
+        ) || wa_has_any_word(
+            ascii_lower(step.step_name.clone()),
+            "security audit vulnerability dependabot snyk trivy secret scan".split(" "),
+        )
+        if !should_flag_npm_audit(NpmAuditDecisionInput {
+            is_github: false,
+            has_github_push_or_pull_request: false,
+            workflow_is_security_named: false,
+            entry_is_security_named,
+            has_audit_command: has_audit,
+        }) {
+            continue
+        }
+        emitted += 1
+        cx_more_push(
+            mut findings,
+            "npm-audit-in-ci",
+            .Suggestion,
+            .High,
+            "docs/rules/npm-audit-in-ci.md",
+            relative_path.clone(),
+            step.line,
+            step.column,
+            "Step \"${step.step_name}\" runs `npm audit` on every push or PR.".clone(),
+            "npm audit queries the registry on every run and rarely produces actionable signal for routine CI. Renovate, Dependabot, and vendor security tools (Snyk, Trivy, etc.) provide better coverage without per-PR overhead.".clone(),
+            "Use Renovate or Dependabot for dependency advisories instead of npm audit in CI.".clone(),
+            "Check the run duration of npm audit steps — it adds latency proportional to lockfile size even when no advisories exist.".clone(),
+            "Remove `npm audit` from ${relative_path} step \"${step.step_name}\" and move it to a scheduled security workflow if needed.".clone(),
+            30,
+        )
+    }
+}
+
+pub fn collect_npm_audit_in_ci_buildkite(docs: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_npm_audit_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_npm_audit_in_ci_circleci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_npm_audit_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_npm_audit_in_ci_gitlab(docs: Vec<GitlabCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_npm_audit_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── prefer-mise-over-nvm-in-ci ──────────────────────────────────────────────
+
+fn cx_mise_over_nvm_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    for step in steps {
+        if !runs_nvm(step.text.clone(), 0) {
+            continue
+        }
+        cx_more_push(
+            mut findings,
+            "prefer-mise-over-nvm-in-ci",
+            .Warning,
+            .High,
+            "docs/rules/prefer-mise-over-nvm-in-ci.md",
+            relative_path.clone(),
+            step.line,
+            step.column,
+            "Job \"${step.job_name}\" uses nvm to install, select, or execute Node.js in CI.".clone(),
+            "nvm shell initialization and Node setup add CI bootstrap work. GitHub Actions measurements on Ubuntu x64 and arm64 found mise faster for fresh setup and installed-tool cache reuse. This reduces environment setup overhead, not the execution time of Node.js itself.".clone(),
+            "Replace CI nvm setup with mise, using jdx/mise-action on GitHub Actions or mise install plus mise exec on other CI platforms. Preserve the selected Node version, matrix coverage, npm configuration, and required global packages; cache the installed tools rather than unnecessary download archives.".clone(),
+            "Compare setup duration with both an empty cache and a cache hit, including manager installation and cache restore time. Confirm the same Node/npm versions and passing builds and tests.".clone(),
+            "Replace nvm setup in ${relative_path} job \"${step.job_name}\" step \"${step.step_name}\" with mise. Keep the same resolved Node version and matrix entries. Translate .nvmrc aliases explicitly or enable and verify mise's Node idiomatic-version-file support; do not assume .nvmrc is read by default. Preserve npm settings and required global packages, export the tool PATH for later steps, and verify cold/cache-hit setup time and test results.".clone(),
+            45,
+        )
+    }
+}
+
+pub fn collect_prefer_mise_over_nvm_in_ci_buildkite(docs: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_mise_over_nvm_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_prefer_mise_over_nvm_in_ci_circleci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_mise_over_nvm_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_prefer_mise_over_nvm_in_ci_gitlab(docs: Vec<GitlabCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_mise_over_nvm_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── prefer-prek-over-pre-commit ─────────────────────────────────────────────
+
+fn cx_prek_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    let groups = cx_group_steps(steps)
+    groups.for_each { job_name, job_steps =>
+        let mut_anchor: Option<CxStep> = .None
+        let uses_prek = false
+        for step in job_steps {
+            if ppk_text_runs_tool(
+                step.text.clone(),
+                "pre-commit pre_commit".split(" "),
+                .Some("run".clone()),
+            ) {
+                if mut_anchor.is_none() {
+                    mut_anchor = .Some(cx_clone_step(step.clone()))
+                }
+            }
+            if ppk_text_runs_tool(step.text.clone(), "prek".split(" "), .None) {
+                uses_prek = true
+            }
+        }
+        let .Some(anchor) = mut_anchor else { return }
+        if uses_prek {
+            return
+        }
+        cx_more_push(
+            mut findings,
+            "prefer-prek-over-pre-commit",
+            .Warning,
+            .Medium,
+            "docs/rules/prefer-prek-over-pre-commit.md",
+            relative_path.clone(),
+            anchor.line,
+            anchor.column,
+            "Job \"${job_name}\" uses pre-commit instead of prek (pre-commit).".clone(),
+            "prek is a drop-in replacement for pre-commit that reads the same .pre-commit-config.yaml. It is a single Rust binary, runs hooks in parallel by priority, and shares toolchains between hooks instead of preparing a Python environment per hook.".clone(),
+            "Replace pre-commit with prek. Install prek and run `prek run --all-files`; keep the existing .pre-commit-config.yaml.".clone(),
+            "Compare hook setup time and total lint job duration on the same configuration before and after.".clone(),
+            "Review ${relative_path} job \"${job_name}\". Replace pre-commit run with prek run. Keep .pre-commit-config.yaml and hook revisions unchanged.".clone(),
+            45,
+        )
+    }
+}
+
+pub fn collect_prefer_prek_over_pre_commit_buildkite(docs: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_prek_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_prefer_prek_over_pre_commit_circleci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_prek_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_prefer_prek_over_pre_commit_gitlab(docs: Vec<GitlabCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_prek_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── avoid-duplicate-prettier-check ──────────────────────────────────────────
+
+fn cx_package_scripts(scan: Option<RepositoryScanContext>) -> Map<str, str> {
+    let .Some(ctx) = scan else { return Map.new() }
+    let .Some(text) = ctx.cached_text("package.json".clone()) else { return Map.new() }
+    let .Some(value) = parse_package_json_object_text(text) else { return Map.new() }
+    package_script_map(value)
+}
+
+struct CxPrettierOcc {
+    label: str
+    line: u64
+    column: u64
+}
+
+fn cx_prettier_label(step: CxStep) -> str {
+    if !step.step_name.is_empty() && step.step_name != "(unnamed)" {
+        return step.step_name.clone()
+    }
+    if !step.job_name.is_empty() && step.job_name != "(unnamed)" {
+        return step.job_name.clone()
+    }
+    let text = collapse_whitespace(step.text.clone())
+    if text.len() > 40 {
+        "`${text[..37]}...`"
+    } else {
+        "`$text`"
+    }
+}
+
+fn cx_prettier_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+    scripts: Map<str, str>,
+) {
+    if scripts.len() == 0 {
+        return
+    }
+    let occurrences: Map<str, Vec<CxPrettierOcc>> = Map.new()
+    for step in steps {
+        let label = cx_prettier_label(step.clone())
+        for segment in expand_package_script_segments(step.text.clone(), scripts.clone(), 4) {
+            let .Some(target) = prettier_check_target(segment) else { continue }
+            let list: Vec<CxPrettierOcc> = occurrences.get(target.clone()) ?? Vec.new()
+            list.push(CxPrettierOcc {
+                label: label.clone(),
+                line: step.line,
+                column: step.column,
+            })
+            let _ = occurrences.insert(target.clone(), list)
+        }
+    }
+    occurrences.for_each { target, list =>
+        if list.len() < 2 {
+            return
+        }
+        let labels: Vec<str> = Vec.new()
+        for occ in list.clone() {
+            if !labels.contains(occ.label.clone()) {
+                labels.push(occ.label.clone())
+            }
+        }
+        let label_text = join_strs(labels, ", ".clone())
+        let first = list[0]
+        cx_more_push(
+            mut findings,
+            "avoid-duplicate-prettier-check",
+            .Warning,
+            .High,
+            "docs/rules/avoid-duplicate-prettier-check.md",
+            relative_path.clone(),
+            first.line,
+            first.column,
+            "Prettier runs `--check ${target}` more than once in this pipeline (${label_text}).".clone(),
+            "A package script such as `prettier --check . && eslint .` can hide a formatting check that a separate step also runs. Both runs cover the same file scope, so the second pass repeats work without adding coverage.".clone(),
+            "Keep one Prettier check for that scope: either remove it from the composite script or drop the dedicated step, then run ESLint without the duplicated formatting pass.".clone(),
+            "Compare step durations and total runner minutes after removing one of the identical `prettier --check` invocations, and confirm the check still fails on formatting drift.".clone(),
+            "Review the ${label_text} steps in ${relative_path} and the package scripts they call. Remove only the redundant `prettier --check ${target}` call while preserving formatting enforcement.".clone(),
+            64,
+        )
+    }
+}
+
+pub fn collect_avoid_duplicate_prettier_check_buildkite(
+    docs: Vec<BuildkitePipeline>,
+    scan: Option<RepositoryScanContext>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scripts = cx_package_scripts(scan)
+    for doc in docs {
+        cx_prettier_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc), scripts.clone())
+    }
+    findings
+}
+
+pub fn collect_avoid_duplicate_prettier_check_circleci(
+    docs: Vec<CircleCiDocument>,
+    scan: Option<RepositoryScanContext>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scripts = cx_package_scripts(scan)
+    for doc in docs {
+        cx_prettier_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc), scripts.clone())
+    }
+    findings
+}
+
+pub fn collect_avoid_duplicate_prettier_check_gitlab(
+    docs: Vec<GitlabCiDocument>,
+    scan: Option<RepositoryScanContext>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scripts = cx_package_scripts(scan)
+    for doc in docs {
+        cx_prettier_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc), scripts.clone())
+    }
+    findings
+}
+
+// ── consider-caching-os-packages-or-using-a-custom-image ────────────────────
+
+struct CxAptJob {
+    line: u64
+    column: u64
+    packages: Vec<str>,
+    package_count: u64,
+}
+
+fn cx_apt_cache_boundary(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 47 || b == 45
+}
+
+fn cx_apt_cache_text_has(text: str) -> bool {
+    let lower = ascii_lower(text)
+    for needle in ["var/cache/apt", "var/lib/apt", "apt"] {
+        let mut_from: u64 = 0
+        while mut_from < lower.len() {
+            let rel = lower[mut_from..].find(needle.clone()) ?? lower.len()
+            if rel >= lower.len() {
+                break
+            }
+            let idx = mut_from + rel
+            let end = idx + needle.len()
+            let before_ok = idx == 0 || cx_apt_cache_boundary(lower.byte(idx - 1))
+            let after_ok = end >= lower.len() || cx_apt_cache_boundary(lower.byte(end))
+            if before_ok && after_ok {
+                return true
+            }
+            mut_from = idx + 1
+        }
+    }
+    false
+}
+
+fn cx_circleci_apt_cache_jobs(doc: CircleCiDocument) -> Set<str> {
+    let out = Set.new()
+    for job in doc.jobs {
+        let has_cache = false
+        for step in job.steps {
+            if step.step_type != "save_cache" && step.step_type != "restore_cache" {
+                continue
+            }
+            let mut_text = step.cache_key.clone()
+            for key in step.restore_keys.clone() {
+                if !mut_text.is_empty() { mut_text.push("\n") }
+                mut_text.push(key)
+            }
+            for p in step.cache_paths.clone() {
+                if !mut_text.is_empty() { mut_text.push("\n") }
+                mut_text.push(p)
+            }
+            if cx_apt_cache_text_has(mut_text) {
+                has_cache = true
+            }
+        }
+        if has_cache {
+            let _ = out.insert(job.name.clone())
+        }
+    }
+    out
+}
+
+fn cx_apt_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+    is_circleci: bool,
+    apt_cache_jobs: Set<str>,
+) {
+    let jobs: Map<str, CxAptJob> = Map.new()
+    let job_order: Vec<str> = Vec.new()
+    for step in steps {
+        let commands = collect_apt_install_commands(step.text.clone())
+        if commands.len() == 0 {
+            continue
+        }
+        let existing: CxAptJob = match jobs.lookup(step.job_name.clone()) {
+            .Some(v) => v,
+            .None => {
+                job_order.push(step.job_name.clone())
+                CxAptJob {
+                    line: step.line,
+                    column: step.column,
+                    packages: Vec.new(),
+                    package_count: 0,
+                }
+            }
+        }
+        let packages: Vec<str> = existing.packages.clone()
+        let mut_count = existing.package_count
+        for command in commands {
+            let count = command.packages.len()
+            mut_count += count
+            for pkg in command.packages {
+                packages.push(pkg.clone())
+            }
+        }
+        let _ = jobs.insert(step.job_name.clone(), CxAptJob {
+            line: existing.line,
+            column: existing.column,
+            packages,
+            package_count: mut_count,
+        })
+    }
+    for job_name in job_order {
+        if is_circleci && apt_cache_jobs.contains(job_name.clone()) {
+            continue
+        }
+        let job_opt: Option<CxAptJob> = jobs.lookup(job_name.clone())
+        let .Some(job) = job_opt else { continue }
+        let heavy = false
+        for pkg in job.packages.clone() {
+            if oco_heavy_package(pkg) {
+                heavy = true
+            }
+        }
+        let is_warning = heavy && job.package_count >= 2
+        let severity: Severity = if is_warning { .Warning } else { .Suggestion }
+        let why = if is_warning {
+            "This job appears to install a heavier OS package set during execution, which can become a repeat CI bottleneck when the same environment is rebuilt every run.".clone()
+        } else {
+            "Runtime OS package installs can add avoidable setup time on repeated CI paths, especially when the same package set is rebuilt often.".clone()
+        }
+        let suggestion = if is_circleci {
+            "If this install path is slow enough to matter, add CircleCI save_cache/restore_cache for the apt package paths or move the package set into a custom image. Keep the change only if total job time improves.".clone()
+        } else {
+            "If this install path is slow enough to matter, consider caching OS package artifacts or moving the package set into a custom image, and keep the change only if total job time improves.".clone()
+        }
+        cx_more_push(
+            mut findings,
+            "consider-caching-os-packages-or-using-a-custom-image",
+            severity,
+            .Medium,
+            "docs/rules/consider-caching-os-packages-or-using-a-custom-image.md",
+            relative_path.clone(),
+            job.line,
+            job.column,
+            "Job \"${job_name}\" installs OS packages at runtime without visible package caching or a prebuilt image strategy.".clone(),
+            why,
+            suggestion,
+            "Compare package-install wall-clock time, cache restore/save time if added, and total job duration before and after introducing OS package caching or a custom image.".clone(),
+            "Review ${relative_path} job \"${job_name}\" and measure whether repeated OS package installs are a meaningful cost. If they are, test package-archive caching or a custom image and keep the change only when total CI time improves.".clone(),
+            if is_warning { 44 } else { 27 },
+        )
+    }
+}
+
+pub fn collect_consider_caching_os_packages_or_using_a_custom_image_buildkite(
+    docs: Vec<BuildkitePipeline>,
+) -> Vec<Diagnostic> {
+    Vec.new()
+}
+
+pub fn collect_consider_caching_os_packages_or_using_a_custom_image_circleci(
+    docs: Vec<CircleCiDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_apt_for_steps(
+            mut findings,
+            doc.relative_path.clone(),
+            cx_circleci_steps(doc.clone()),
+            true,
+            cx_circleci_apt_cache_jobs(doc),
+        )
+    }
+    findings
+}
+
+pub fn collect_consider_caching_os_packages_or_using_a_custom_image_gitlab(
+    docs: Vec<GitlabCiDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_apt_for_steps(
+            mut findings,
+            doc.relative_path.clone(),
+            cx_gitlab_steps(doc),
+            false,
+            Set.new(),
+        )
+    }
+    findings
+}
+
+// ── docker-build-load-true-unnecessary ──────────────────────────────────────
+
+fn cx_group_steps_by_identity(steps: Vec<CxStep>) -> Map<str, Vec<CxStep>> {
+    let groups: Map<str, Vec<CxStep>> = Map.new()
+    for step in steps {
+        let group: Vec<CxStep> = groups.get(step.job_identity.clone()) ?? Vec.new()
+        group.push(cx_clone_step(step.clone()))
+        let _ = groups.insert(step.job_identity.clone(), group)
+    }
+    groups
+}
+
+fn cx_docker_load_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    let groups = cx_group_steps_by_identity(steps)
+    groups.for_each { identity, entries =>
+        if entries.len() == 0 {
+            return
+        }
+        let job_name = entries[0].job_name.clone()
+        let index: u64 = 0
+        while index < entries.len() {
+            let entry = entries[index]
+            let load_opt = docker_load_command(entry.text.clone())
+            let .Some(load) = load_opt else {
+                index += 1
+                continue
+            }
+            let resolved_tags = load.tags is .Some(_)
+            let tags_vec: Vec<str> = match load.tags {
+                .Some(v) => v,
+                .None => Vec.new()
+            }
+            let used_later = false
+            let later_index = index + 1
+            while later_index < entries.len() {
+                if command_consumes_image(entries[later_index].text.clone(), tags_vec.clone()) {
+                    used_later = true
+                }
+                later_index += 1
+            }
+            if !should_flag_unused_loaded_image(DockerLoadDecisionInput {
+                loads_image: true,
+                resolved_tags,
+                used_later,
+            }) {
+                index += 1
+                continue
+            }
+            let tags_hint = if tags_vec.len() > 0 {
+                let tags_text = join_strs(tags_vec.clone(), ", ".clone())
+                "tags: ${tags_text}".clone()
+            } else {
+                "no tags set".clone()
+            }
+            cx_more_push(
+                mut findings,
+                "docker-build-load-true-unnecessary",
+                .Warning,
+                .High,
+                "docs/rules/docker-build-load-true-unnecessary.md",
+                relative_path.clone(),
+                entry.line,
+                entry.column,
+                "Job \"${job_name}\" builds with --load (${tags_hint}) but the image is not used by any subsequent command.".clone(),
+                "`--load` serializes the built image into the Docker daemon, adding overhead. If no later command runs the image via `docker run`, `docker compose`, `docker tag`, or `docker save`, the load step is unnecessary.".clone(),
+                "Remove `--load` from the build command unless a subsequent command in the same job needs the image in the local Docker daemon.".clone(),
+                "Compare Docker build wall-clock time before and after removing `--load`. The savings grow with image size.".clone(),
+                "Review job \"${job_name}\" in ${relative_path} and remove --load from the Docker build since the loaded image is not used afterward.".clone(),
+                50,
+            )
+            break
+        }
+    }
+}
+
+pub fn collect_docker_build_load_true_unnecessary_buildkite(docs: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_docker_load_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_docker_build_load_true_unnecessary_circleci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_docker_load_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_docker_build_load_true_unnecessary_gitlab(docs: Vec<GitlabCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_docker_load_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── prefer-frozen-lockfile ──────────────────────────────────────────────────
+
+fn cx_frozen_lockfile_for_steps(
+    mut findings: Vec<Diagnostic>,
+    relative_path: str,
+    steps: Vec<CxStep>,
+) {
+    for step in steps {
+        if has_shell_input_document(step.text.clone()) {
+            continue
+        }
+        let env: Map<str, YamlValue> = Map.new()
+        let cwd: Option<str> = match step.working_directory {
+            .Some(dir) => .Some(dir.clone()),
+            .None => .Some(".".clone())
+        }
+        match cwd {
+            .Some(dir) => {
+                if dir.contains("$${{") {
+                    continue
+                }
+            }
+            .None => {}
+        }
+        let temp_dir_vars = pfl_temp_dir_vars(step.text.clone())
+        let entered_throwaway_dir = false
+        let can_track = pfl_can_track_directory(step.text.clone())
+
+        for command in shell_command_segments(step.text.clone()) {
+            let words_option = static_shell_words(command.clone())
+            if words_option is .None {
+                for words in shell_commands(command.clone()) {
+                    let head = if words.len() > 0 { words[0] } else { "" }
+                    if head == "cd" {
+                        cwd = .None
+                        if pfl_cd_enters_throwaway(command.clone(), temp_dir_vars.clone()) {
+                            entered_throwaway_dir = true
+                        }
+                    }
+                }
+                continue
+            }
+            let words = words_option ?? Vec.new()
+            if words.len() == 0 {
+                continue
+            }
+            if words[0] == "cd" {
+                let args = if words.len() > 1 && words[1] == "--" {
+                    words.slice(2, words.len())
+                } else {
+                    words.slice(1, words.len())
+                }
+                if args.len() == 1 {
+                    let destination = args[0]
+                    let tracked = can_track && cwd is .Some(_) && !destination.starts_with("-")
+                    if tracked {
+                        let current = cwd ?? "."
+                        cwd = .Some(tu_resolve_from(current, destination))
+                    } else {
+                        cwd = .None
+                    }
+                    match cwd {
+                        .Some(value) => {
+                            if value == ".." || value.starts_with("../") {
+                                cwd = .None
+                            }
+                        }
+                        .None => {}
+                    }
+                    if destination.starts_with("/") {
+                        cwd = .None
+                    }
+                    if pfl_cd_enters_throwaway(destination, temp_dir_vars.clone()) {
+                        entered_throwaway_dir = true
+                    }
+                } else {
+                    cwd = .None
+                }
+                continue
+            }
+            if words[0] == "pushd" || words[0] == "popd" || words[0] == "source" || words[0] == "." {
+                cwd = .None
+                continue
+            }
+
+            let command_env = pfl_env_clone(env)
+            let wi: u64 = 0
+            while wi < words.len() && pfl_is_assignment(words[wi]) {
+                let assignment = words[wi]
+                let equal = assignment.find("=") ?? assignment.len()
+                let _ = command_env.insert(
+                    assignment[..equal].clone(),
+                    .Str(assignment[equal + 1..].clone()),
+                )
+                wi += 1
+            }
+            let manager = if wi < words.len() { words[wi] } else { "" }
+            let second = if wi + 1 < words.len() { words[wi + 1] } else { "" }
+            if !in_strs("pnpm yarn bun".split(" "), manager)
+                || !in_strs("install i".split(" "), second)
+            {
+                continue
+            }
+            let frozen = pfl_boolean_flag(words, "frozen-lockfile")
+            let immutable: Option<bool> = if manager == "yarn" {
+                pfl_boolean_flag(words, "immutable")
+            } else {
+                .None
+            }
+            if frozen == .Some(true) || immutable == .Some(true) {
+                continue
+            }
+            if entered_throwaway_dir {
+                continue
+            }
+            let ci_enabled = pfl_ci_enabled(command_env)
+            if manager == "yarn" && frozen is .None && immutable is .None {
+                let major: Option<str> = .None
+                let yarnrc_present = false
+                let immutable_disabled = pfl_disabled(
+                    command_env.get("YARN_ENABLE_IMMUTABLE_INSTALLS") ?? .Null,
+                ) || yarnrc_present
+                if major is .None && !immutable_disabled {
+                    continue
+                }
+            }
+            let suggestion = if manager == "pnpm" {
+                "Commit a current lockfile and use pnpm install --frozen-lockfile.".clone()
+            } else if manager == "yarn" {
+                "Commit a current lockfile and use yarn install --immutable (modern) or --frozen-lockfile (classic).".clone()
+            } else {
+                "Commit a current lockfile and use bun ci or bun install --frozen-lockfile.".clone()
+            }
+            cx_more_push(
+                mut findings,
+                "prefer-frozen-lockfile",
+                .Warning,
+                .High,
+                "docs/rules/prefer-frozen-lockfile.md",
+                relative_path.clone(),
+                step.line,
+                step.column,
+                "Job \"${step.job_name}\" uses $manager without an effective frozen lockfile setting.".clone(),
+                "This $manager install does not show an enabled frozen lockfile flag or applicable CI default, so dependency resolution may change the committed lockfile.".clone(),
+                suggestion,
+                "Compare install step duration before and after enabling frozen lockfile behavior.".clone(),
+                "Review ${relative_path} job \"${step.job_name}\" and enable frozen lockfile behavior for $manager while preserving intentional dependency-update workflows.".clone(),
+                55,
+            )
+        }
+    }
+}
+
+pub fn collect_prefer_frozen_lockfile_buildkite(docs: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_frozen_lockfile_for_steps(mut findings, doc.relative_path.clone(), cx_buildkite_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_prefer_frozen_lockfile_circleci(docs: Vec<CircleCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_frozen_lockfile_for_steps(mut findings, doc.relative_path.clone(), cx_circleci_steps(doc))
+    }
+    findings
+}
+
+pub fn collect_prefer_frozen_lockfile_gitlab(docs: Vec<GitlabCiDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        cx_frozen_lockfile_for_steps(mut findings, doc.relative_path.clone(), cx_gitlab_steps(doc))
+    }
+    findings
+}
+
+// ── missing-gradle-build-cache ──────────────────────────────────────────────
+
+fn cx_missing_gradle_doc(
+    relative_path: str,
+    steps: Vec<CxStep>,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    if !context.frameworks.uses_gradle {
+        return findings
+    }
+    let pending_jobs: Vec<str> = Vec.new()
+    let anchors: Map<str, CxStep> = Map.new()
+    for step in steps {
+        if pending_jobs.contains(step.job_name.clone()) {
+            continue
+        }
+        let working_directory = match step.working_directory {
+            .Some(dir) => dir.clone(),
+            .None => ".".clone()
+        }
+        let directories = mgbc_lifecycle_directories(step.text.clone(), working_directory)
+        if directories.len() == 0 {
+            continue
+        }
+        for directory in directories {
+            if !mgbc_root_has_cache(context.clone(), directory) {
+                pending_jobs.push(step.job_name.clone())
+                let _ = anchors.insert(step.job_name.clone(), cx_clone_step(step.clone()))
+                break
+            }
+        }
+    }
+    for job_name in pending_jobs {
+        let anchor_opt: Option<CxStep> = anchors.lookup(job_name.clone())
+        let .Some(anchor) = anchor_opt else { continue }
+        cx_more_push(
+            mut findings,
+            "missing-gradle-build-cache",
+            .Warning,
+            .Medium,
+            "docs/rules/missing-gradle-build-cache.md",
+            relative_path.clone(),
+            anchor.line,
+            anchor.column,
+            "Job \"${job_name}\" runs Gradle tasks without visible build cache configuration in the repository.".clone(),
+            "Gradle build cache can reuse task outputs across builds, but no visible `buildCache` configuration was found in `settings.gradle`/`settings.gradle.kts`, and `org.gradle.caching=true` was not found in `gradle.properties`.".clone(),
+            "If this repository repeats the same Gradle tasks in CI, configure Gradle build cache in the repository and keep it only if total job time improves.".clone(),
+            "Compare Gradle task duration, reported build-cache hits, and total job time before and after enabling Gradle build cache.".clone(),
+            "Review ${relative_path} job \"${job_name}\" together with the repository's Gradle settings. If this CI path repeats the same Gradle tasks, test repository-level build cache configuration and keep it only when total time improves.".clone(),
+            51,
+        )
+    }
+    findings
+}
+
+pub fn collect_missing_gradle_build_cache_buildkite(
+    docs: Vec<BuildkitePipeline>,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        let doc_findings = cx_missing_gradle_doc(
+            doc.relative_path.clone(),
+            cx_buildkite_steps(doc),
+            context.clone(),
+        )
+        for f in doc_findings {
+            findings.push(f.clone())
+        }
+    }
+    findings
+}
+
+pub fn collect_missing_gradle_build_cache_gitlab(
+    docs: Vec<GitlabCiDocument>,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        let doc_findings = cx_missing_gradle_doc(
+            doc.relative_path.clone(),
+            cx_gitlab_steps(doc),
+            context.clone(),
+        )
+        for f in doc_findings {
+            findings.push(f.clone())
+        }
+    }
+    findings
+}
+
+struct CxOrbInvocation {
+    job_name: str
+    reference: str
+    line: u64
+    column: u64
+}
+
+fn cx_circleci_gradle_orb_invocations(doc: CircleCiDocument) -> Vec<CxOrbInvocation> {
+    let out: Vec<CxOrbInvocation> = Vec.new()
+    if doc.orbs.len() == 0 {
+        return out
+    }
+    let seen: Vec<str> = Vec.new()
+    for job in doc.jobs.clone() {
+        for step in job.steps.clone() {
+            let slash = step.step_type.find("/") ?? step.step_type.len()
+            if slash == 0 || slash >= step.step_type.len() {
+                continue
+            }
+            let alias = step.step_type[..slash].clone()
+            if seen.contains(job.name.clone()) {
+                continue
+            }
+            match doc.orbs.lookup(alias) {
+                .Some(reference) => {
+                    seen.push(job.name.clone())
+                    out.push(CxOrbInvocation {
+                        job_name: job.name.clone(),
+                        reference,
+                        line: step.line,
+                        column: step.column,
+                    })
+                }
+                .None => {}
+            }
+        }
+    }
+    for ref_item in doc.workflow_orb_refs.clone() {
+        if seen.contains(ref_item.name.clone()) {
+            continue
+        }
+        match doc.orbs.lookup(ref_item.alias.clone()) {
+            .Some(reference) => {
+                seen.push(ref_item.name.clone())
+                out.push(CxOrbInvocation {
+                    job_name: ref_item.name.clone(),
+                    reference,
+                    line: ref_item.line,
+                    column: ref_item.column,
+                })
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn collect_missing_gradle_build_cache_circleci(
+    docs: Vec<CircleCiDocument>,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    for doc in docs {
+        let doc_findings = cx_missing_gradle_doc(
+            doc.relative_path.clone(),
+            cx_circleci_steps(doc.clone()),
+            context.clone(),
+        )
+        let had_command_findings = doc_findings.len() > 0
+        for f in doc_findings {
+            findings.push(f.clone())
+        }
+        if had_command_findings || !context.frameworks.uses_gradle
+            || !mgbc_has_gradle_build_file(context.clone())
+            || context.frameworks.gradle_build_cache_configured
+        {
+            continue
+        }
+        let invocations = cx_circleci_gradle_orb_invocations(doc.clone())
+        let references: Vec<str> = Vec.new()
+        let groups: Map<str, Vec<str>> = Map.new()
+        let anchors: Map<str, CxOrbInvocation> = Map.new()
+        for inv in invocations {
+            let jobs: Vec<str> = groups.get(inv.reference.clone()) ?? Vec.new()
+            if !references.contains(inv.reference.clone()) {
+                references.push(inv.reference.clone())
+                let _ = anchors.insert(inv.reference.clone(), inv.clone())
+            }
+            if !jobs.contains(inv.job_name.clone()) {
+                jobs.push(inv.job_name.clone())
+            }
+            let _ = groups.insert(inv.reference.clone(), jobs)
+        }
+        for reference in references {
+            let jobs_opt: Option<Vec<str>> = groups.lookup(reference.clone())
+            let .Some(jobs) = jobs_opt else { continue }
+            if jobs.len() == 0 {
+                continue
+            }
+            let anchor_opt: Option<CxOrbInvocation> = anchors.lookup(reference.clone())
+            let .Some(anchor) = anchor_opt else { continue }
+            let jobs_text = join_strs(jobs.clone(), ", ".clone())
+            let job_label = if jobs.len() == 1 {
+                "Job \"${jobs[0]}\" uses".clone()
+            } else {
+                let more = jobs.len() - 1
+                "Jobs \"${jobs[0]}\" and ${more} more use".clone()
+            }
+            cx_more_push(
+                mut findings,
+                "missing-gradle-build-cache",
+                .Warning,
+                .Medium,
+                "docs/rules/missing-gradle-build-cache.md",
+                doc.relative_path.clone(),
+                anchor.line,
+                anchor.column,
+                "${job_label} CircleCI Gradle orb ${reference} without visible build cache configuration in the repository.".clone(),
+                "Gradle build cache can reuse task outputs across builds, but no visible `buildCache` configuration was found in `settings.gradle`/`settings.gradle.kts`, and `org.gradle.caching=true` was not found in `gradle.properties`. The orb may already pass `--build-cache` or write `~/.gradle/gradle.properties`; confirm its implementation before changing repository settings.".clone(),
+                "Check the orb source or documentation first. If the orb does not enable build cache, configure Gradle build cache in the repository and keep it only if total job time improves.".clone(),
+                "Compare Gradle task duration, reported build-cache hits, and total job time before and after enabling Gradle build cache.".clone(),
+                "Review ${doc.relative_path} jobs (${jobs_text}) and the CircleCI Gradle orb ${reference}. The orb may already set `--build-cache` or write `~/.gradle/gradle.properties`; verify that before adding repository-level build cache configuration.".clone(),
+                51,
+            )
+        }
+    }
+    findings
+}

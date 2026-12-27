@@ -1,0 +1,50 @@
+namespace actions_performance_lint
+
+fn pms91_test_wf(image: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  integration:\n    runs-on: ubuntu-latest\n    services:\n      mock:\n        image: '$image'\n    steps:\n      - run: echo test\n",
+    )?
+}
+
+test "mockserver 9.1 flags older service images" {
+    let w = pms91_test_wf("mockserver/mockserver:9.0.0")?
+    let findings = check_prefer_mockserver_9_1(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-mockserver-9-1"
+    assert findings[0].score == 50
+    assert findings[0].message.contains("service \"mock\" pins")
+    assert findings[0].suggestion.contains("9.1.0")
+    assert findings[0].why.contains("event-log")
+    let docker_io = pms91_test_wf("docker.io/mockserver/mockserver:8.0.0")?
+    assert check_prefer_mockserver_9_1(docker_io).len() == 1
+    let suffix = pms91_test_wf("mockserver/mockserver:9.0.0-1")?
+    assert check_prefer_mockserver_9_1(suffix).len() == 1
+}
+
+test "mockserver 9.1 accepts current and unrelated images" {
+    for image in [
+        "mockserver/mockserver:9.1.0",
+        "mockserver/mockserver:9.2.0",
+        "mockserver/mockserver:latest",
+        "mockserver/mockserver:9.0",
+        "mockserver/mockserver:9.0.0-rc.1",
+        "example.com/mockserver/mockserver:9.0.0",
+        "mockserver/mockserver-other:9.0.0",
+    ] {
+        let w = pms91_test_wf(image)?
+        assert check_prefer_mockserver_9_1(w).len() == 0
+    }
+}
+
+test "mockserver 9.1 flags old docker run images" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  integration:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker run --rm mockserver/mockserver:9.0.0\n",
+    )?
+    let findings = check_prefer_mockserver_9_1(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("runs")
+}

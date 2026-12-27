@@ -1,0 +1,43 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of consider-slim-over-alpine-for-ci in the TS suite.
+
+test "consider-slim-over-alpine flags a heavy job on alpine" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    container: node:20-alpine\n    steps:\n      - run: npm install\n      - run: npm test\n",
+    )?
+    let findings = check_consider_slim_over_alpine_for_ci(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "consider-slim-over-alpine-for-ci"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 29
+    assert findings[0].message.contains("node:20-alpine")
+}
+
+test "consider-slim-over-alpine reads container.image and musl" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    container:\n      image: rust:1-musl\n    steps:\n      - run: cargo test\n",
+    )?
+    assert check_consider_slim_over_alpine_for_ci(w).len() == 1
+}
+
+test "consider-slim-over-alpine skips light jobs and non-alpine images" {
+    let light = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  notice:\n    runs-on: ubuntu-latest\n    container: alpine:3.20\n    steps:\n      - run: echo hi\n",
+    )?
+    assert check_consider_slim_over_alpine_for_ci(light).len() == 0
+
+    let debian = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    container: node:20-slim\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_consider_slim_over_alpine_for_ci(debian).len() == 0
+}

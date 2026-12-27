@@ -1,0 +1,304 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/tool-presence-automaton.ts.
+//
+// Blood has no regex, so each spec is matched with hand-written word/phrase
+// checks equivalent to its regex. The Aho-Corasick keyword prefilter is
+// dropped: the regex equivalents are already the discriminator, and no
+// caller reads `matches` (kept for shape compatibility).
+
+pub struct ToolPresenceResult {
+    pub presence: Map<str, bool>
+    pub matches: Set<str>
+}
+
+fn tp_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn tp_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn tp_find(text: str, needle: str, from: u64, case_insensitive: bool) -> Option<u64> {
+    if needle.len() == 0 {
+        return .None
+    }
+    let start = from
+    while start + needle.len() <= text.len() {
+        let matched = true
+        let i: u64 = 0
+        while i < needle.len() {
+            let pos = start + i
+            let a = text.byte(pos)
+            let b = needle.byte(i)
+            if case_insensitive {
+                if tp_lower_byte(a) != tp_lower_byte(b) {
+                    matched = false
+                }
+            } else if a != b {
+                matched = false
+            }
+            i += 1
+        }
+        if matched {
+            return .Some(start)
+        }
+        start += 1
+    }
+    .None
+}
+
+fn tp_contains(text: str, needle: str) -> bool {
+    tp_find(text, needle, 0, false) is .Some(_)
+}
+
+fn tp_has_word(text: str, needle: str, case_insensitive: bool) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = tp_find(text, needle, from, case_insensitive) ?? text.len()
+        if idx >= text.len() {
+            break
+        }
+        let before_ok = idx == 0 || !tp_is_word_byte(text.byte(idx - 1))
+        let end = idx + needle.len()
+        let after_ok = end >= text.len() || !tp_is_word_byte(text.byte(end))
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn tp_has_any_word(text: str, needles: Vec<str>, case_insensitive: bool) -> bool {
+    for needle in needles {
+        if tp_has_word(text, needle, case_insensitive) {
+            return true
+        }
+    }
+    false
+}
+
+fn tp_words(text: str) -> Vec<str> {
+    let out = Vec.new()
+    let current = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            if !current.is_empty() {
+                out.push(current.clone())
+                current = ""
+            }
+        } else if b < 128 {
+            current.push(text[i..i + 1])
+        } else {
+            let width: u64 = if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
+            let end = if i + width <= text.len() { i + width } else { text.len() }
+            current.push(text[i..end].clone())
+            i = end - 1
+        }
+        i += 1
+    }
+    if !current.is_empty() {
+        out.push(current)
+    }
+    out
+}
+
+fn tp_has_npm_ecosystem(text: str) -> bool {
+    if tp_contains(text, "actions/setup-node@")
+        || tp_contains(text, "oven-sh/setup-bun@")
+        || tp_contains(text, "pnpm/action-setup@")
+        || tp_contains(text, "volta-cli/action@")
+    {
+        return true
+    }
+    tp_has_any_word(
+        text,
+        "npm pnpm yarn bun eslint oxlint tsc vitest jest webpack rollup esbuild turbo nx".split(" "),
+        false,
+    ) || tp_has_word(text, "next build", false)
+        || tp_has_word(text, "vite build", false)
+}
+
+fn tp_has_docker_build(text: str) -> bool {
+    if tp_contains(text, "docker/build-push-action@")
+        || tp_contains(text, "depot/build-push-action@")
+        || tp_contains(text, "useblacksmith/build-push-action@")
+    {
+        return true
+    }
+    if tp_has_word(text, "docker buildx build", false)
+        || tp_has_word(text, "docker build", false)
+        || tp_has_word(text, "depot build", false)
+    {
+        return true
+    }
+    for line in text.lines() {
+        if tp_contains(line, "docker compose") && tp_has_word(line, "build", false) {
+            return true
+        }
+    }
+    false
+}
+
+fn tp_has_terraform(text: str) -> bool {
+    let words = tp_words(text)
+    let i: u64 = 0
+    while i < words.len() {
+        if words[i] == "terraform" {
+            let j = i + 1
+            if j < words.len() && words[j].starts_with("-chdir=") {
+                j += 1
+            } else if j < words.len() && words[j] == "-chdir" {
+                j += 2
+            }
+            if j < words.len() && in_strs("init plan apply destroy".split(" "), words[j]) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn tp_has_python(text: str) -> bool {
+    if tp_contains(text, "actions/setup-python@") || tp_contains(text, "astral-sh/setup-uv@") {
+        return true
+    }
+    tp_has_word(text, "pip install", false)
+        || tp_has_word(text, "python -m", false)
+        || tp_has_word(text, "pytest", false)
+        || tp_has_word(text, "tox", false)
+        || tp_has_word(text, "poetry install", false)
+        || tp_has_word(text, "uvx", false)
+        || tp_has_word(text, "uv", false)
+}
+
+fn tp_has_elixir(text: str) -> bool {
+    if tp_contains(text, "erlef/setup-beam@")
+        || tp_has_word(text, "elixir", false)
+        || tp_has_word(text, "mix", false)
+    {
+        return true
+    }
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = tp_find(text, "container:", from, false) ?? text.len()
+        if idx >= text.len() {
+            break
+        }
+        let k = idx + 9
+        while k < text.len() {
+            let b = text.byte(k)
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                k += 1
+            } else {
+                break
+            }
+        }
+        if k < text.len() && text[k..].starts_with("elixir:") {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn tp_has_datadog(text: str) -> bool {
+    tp_contains(text, "datadog/datadog-lambda-extension@")
+        || tp_contains(text, "public.ecr.aws/datadog/lambda-extension")
+}
+
+pub fn detect_tool_presence(blob: str) -> ToolPresenceResult {
+    let presence = Map.new()
+    let _ = presence.insert("hasNpmEcosystem", tp_has_npm_ecosystem(blob))
+    let _ = presence.insert("hasDockerBuild", tp_has_docker_build(blob))
+    let _ = presence.insert("hasTerraform", tp_has_terraform(blob))
+    let _ = presence.insert("hasPython", tp_has_python(blob))
+    let _ = presence.insert("hasDatadog", tp_has_datadog(blob))
+    let _ = presence.insert("hasElixir", tp_has_elixir(blob))
+    let _ = presence.insert(
+        "hasPythonSignal",
+        tp_has_any_word(blob, "python pip uv ruff black isort tox nox hatch pdm pytest".split(" "), true),
+    )
+    let _ = presence.insert(
+        "hasRustSignal",
+        tp_has_any_word(blob, "cargo rustc nextest".split(" "), true),
+    )
+    let _ = presence.insert(
+        "hasElixirSignal",
+        tp_has_any_word(blob, "elixir erlang otp mix setup-beam".split(" "), true),
+    )
+    let _ = presence.insert(
+        "hasNativePackageSignal",
+        tp_has_any_word(
+            blob,
+            "npm pnpm yarn bun node-gyp prebuild node-pre-gyp pip uv maturin setuptools".split(" "),
+            true,
+        ),
+    )
+    let _ = presence.insert(
+        "hasEslintSignal",
+        tp_has_any_word(blob, "eslint oxlint".split(" "), true),
+    )
+    let _ = presence.insert(
+        "hasPrettierSignal",
+        tp_has_any_word(blob, "prettier oxfmt".split(" "), true),
+    )
+    let _ = presence.insert(
+        "hasFrameworkSignal",
+        tp_has_any_word(
+            blob,
+            "next storybook vite astro svelte turbo nx lerna gradle gradlew angular rails rspec".split(" "),
+            true,
+        ) || tp_contains(blob, "ruby/setup-ruby"),
+    )
+    let _ = presence.insert(
+        "hasTypeScriptSignal",
+        tp_has_any_word(blob, "tsc typescript tsx ts-jest".split(" "), true),
+    )
+    let _ = presence.insert(
+        "hasJestSignal",
+        tp_has_any_word(blob, "jest jsdom".split(" "), true),
+    )
+    let _ = presence.insert(
+        "hasTailwindSignal",
+        tp_has_any_word(blob, "tailwind postcss".split(" "), true),
+    )
+    let _ = presence.insert(
+        "hasHuskySignal",
+        tp_has_any_word(blob, "husky lint-staged".split(" "), true),
+    )
+    let _ = presence.insert(
+        "hasBabelSignal",
+        tp_has_any_word(blob, "babel core-js".split(" "), true) || tp_contains(blob, "@babel/"),
+    )
+    let _ = presence.insert("hasSparseCheckout", tp_contains(blob, "sparse-checkout"))
+    let _ = presence.insert("hasNpmRun", tp_contains(blob, "npm run"))
+    let _ = presence.insert("hasDockerBuildPushAction", tp_contains(blob, "docker/build-push-action"))
+    let _ = presence.insert("hasDockerPush", tp_contains(blob, "--push"))
+    let _ = presence.insert(
+        "hasWebpackOrRspackOrBabel",
+        tp_has_any_word(
+            blob,
+            "webpack rspack babel ts-loader fork-ts-checker storybook".split(" "),
+            true,
+        ) || tp_has_word(blob, "next build", true)
+            || tp_has_word(blob, "vite build", true),
+    )
+    let _ = presence.insert(
+        "hasNpmOrPnpmOrYarnOrBun",
+        tp_has_any_word(blob, "npm pnpm yarn bun".split(" "), true),
+    )
+
+    let matches = Set.new()
+    presence.for_each { key, value =>
+        if value {
+            let _ = matches.insert(key.clone())
+        }
+    }
+    ToolPresenceResult { presence, matches }
+}

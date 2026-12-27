@@ -1,0 +1,74 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-native-arm-runner-over-qemu in the TS suite.
+
+fn pna_wf(runs_on: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: $runs_on\n    steps:\n$steps",
+    )?
+}
+
+fn pna_qemu() -> str {
+    "      - uses: docker/setup-qemu-action@v3\n".clone()
+}
+
+test "prefer-native-arm flags arm64-only QEMU builds as warnings" {
+    let w = pna_wf("ubuntu-latest", "${pna_qemu()}      - run: docker build -t app --platform linux/arm64\n")?
+    let findings = check_prefer_native_arm_runner_over_qemu(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-native-arm-runner-over-qemu"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 61
+    assert findings[0].message.contains("linux/arm64")
+}
+
+test "prefer-native-arm flags multi-platform QEMU builds as suggestions" {
+    let w = pna_wf(
+        "ubuntu-latest",
+        "${pna_qemu()}      - run: docker buildx build --platform linux/amd64,linux/arm64 -t app .\n",
+    )?
+    let findings = check_prefer_native_arm_runner_over_qemu(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Suggestion
+    assert findings[0].score == 42
+}
+
+test "prefer-native-arm reads build-push action platforms" {
+    let w = pna_wf(
+        "ubuntu-latest",
+        "${pna_qemu()}      - uses: docker/build-push-action@v6\n        with:\n          platforms: linux/arm64\n",
+    )?
+    assert check_prefer_native_arm_runner_over_qemu(w).len() == 1
+}
+
+test "prefer-native-arm skips arm runners, non-ARM builds and no QEMU" {
+    let arm = pna_wf(
+        "ubuntu-24.04-arm",
+        "${pna_qemu()}      - run: docker build --platform linux/arm64 -t app .\n",
+    )?
+    assert check_prefer_native_arm_runner_over_qemu(arm).len() == 0
+
+    let amd64 = pna_wf("ubuntu-latest", "${pna_qemu()}      - run: docker build --platform linux/amd64 -t app .\n")?
+    assert check_prefer_native_arm_runner_over_qemu(amd64).len() == 0
+
+    let no_qemu = pna_wf("ubuntu-latest", "      - run: docker build --platform linux/arm64 -t app .\n")?
+    assert check_prefer_native_arm_runner_over_qemu(no_qemu).len() == 0
+}
+
+test "prefer-native-arm defers to Namespace remote builders" {
+    let w = pna_wf(
+        "namespace-profile-foo",
+        "${pna_qemu()}      - run: docker build --platform linux/arm64 -t app .\n",
+    )?
+    assert check_prefer_native_arm_runner_over_qemu(w).len() == 0
+}
+
+test "prefer-native-arm notes Depot builds" {
+    let w = pna_wf("ubuntu-latest", "${pna_qemu()}      - run: depot build --platform linux/arm64 .\n")?
+    let findings = check_prefer_native_arm_runner_over_qemu(w)
+    assert findings.len() == 1
+    assert findings[0].why.contains("Depot")
+}

@@ -1,0 +1,260 @@
+namespace actions_performance_lint
+
+// Repository-scoped JavaScript linter/formatter migration diagnostics:
+// prefer-oxlint-over-eslint and prefer-oxfmt-over-prettier.
+
+fn jsl_cached(scan: RepositoryScanContext, relative: str) -> Option<str> {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_text(key)
+}
+
+fn jsl_has(scan: RepositoryScanContext, relative: str) -> bool {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_has(key) || scan.cached_has_text(key)
+}
+
+fn jsl_find_word_ci(text: str, word: str) -> Option<u64> {
+    let lower = ascii_lower(text.clone())
+    let wlen = word.len()
+    let n = lower.len()
+    let pos: u64 = 0
+    while pos < n {
+        let rel = lower[pos..].find(word.clone()) ?? n
+        if rel >= n { return .None }
+        let idx = pos + rel
+        let before_ok = idx == 0 || {
+            let b = lower.byte(idx - 1)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        let after = idx + wlen
+        let after_ok = after >= n || {
+            let b = lower.byte(after)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        if before_ok && after_ok { return .Some(idx) }
+        pos = idx + wlen
+    }
+    .None
+}
+
+fn jsl_join(items: Vec<str>, sep: str) -> str {
+    let out = "".clone()
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 { out.push(sep.clone()) }
+        out.push(items[i].clone())
+        i += 1
+    }
+    out
+}
+
+pub fn collect_prefer_oxlint_over_eslint_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    if !context.eslint.uses_eslint || context.eslint.uses_oxlint {
+        return findings
+    }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let compatible: Vec<str> = Vec.new()
+    for name in context.eslint.plugin_names.clone() {
+        if !context.eslint.unsupported_plugin_names.contains(name.clone()) {
+            compatible.push(name.clone())
+        }
+    }
+    let has_unsupported = context.eslint.unsupported_plugin_names.len() > 0
+    let severity: Severity = if has_unsupported || context.eslint.uses_custom_extensions {
+        .Suggestion
+    } else {
+        .Warning
+    }
+    let compatible_joined = jsl_join(compatible, ", ".clone())
+    let unsupported_joined = jsl_join(context.eslint.unsupported_plugin_names.clone(), ", ".clone())
+    let compatibility_note = if severity == .Warning {
+        if compatible.len() > 0 {
+            "Visible ESLint plugins look compatible with Oxlint built-ins: ${compatible_joined}.".clone()
+        } else {
+            "No visible unsupported ESLint plugin dependencies were detected at the repository root.".clone()
+        }
+    } else if has_unsupported {
+        "Repository-level ESLint plugins may need extra migration review: ${unsupported_joined}.".clone()
+    } else {
+        "Repository-level ESLint config appears to use custom extensions or local rule wiring.".clone()
+    }
+    let found_path = "".clone()
+    let found_line: u64 = 0
+    let found_column: u64 = 0
+    let mut_found = false
+    for name in ["eslint.base.js", "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts", "eslint.config.cts", ".eslintrc", ".eslintrc.json", ".eslintrc.jsonc", ".eslintrc.yaml", ".eslintrc.yml", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.mjs"] {
+        if mut_found { break }
+        match jsl_cached(scan, name.clone()) {
+            .Some(text) => {
+                match jsl_find_word_ci(text.clone(), "eslint".clone()) {
+                    .Some(idx) => {
+                        let lc = line_column_for_index(text, idx)
+                        found_path = name.clone()
+                        found_line = lc.0
+                        found_column = lc.1
+                        mut_found = true
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    if !mut_found {
+        match jsl_cached(scan, "package.json".clone()) {
+            .Some(text) => {
+                match jsl_find_word_ci(text.clone(), "eslint".clone()) {
+                    .Some(idx) => {
+                        let lc = line_column_for_index(text, idx)
+                        found_path = "package.json".clone()
+                        found_line = lc.0
+                        found_column = lc.1
+                        mut_found = true
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    let path = if found_path.len() > 0 { found_path.clone() } else { "package.json".clone() }
+    let meta = RuleMeta.new(
+        "prefer-oxlint-over-eslint",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-oxlint-over-eslint.md",
+    )
+    let why = "Oxlint is often a drop-in or front-of-line speedup for JavaScript and TypeScript lint paths in CI. The official ESLint migration guide also documents incremental adoption, config migration, JS plugin fallback, and staged Oxlint-plus-ESLint rollouts. ${compatibility_note}".clone()
+    let suggestion = if severity == .Warning {
+        "Read OXC's 'Migrate from ESLint' guide first, then consider migrating the current ESLint entrypoint with @oxlint/migrate or running Oxlint before ESLint for a staged rollout.".clone()
+    } else {
+        "Read OXC's 'Migrate from ESLint' guide first, then evaluate Oxlint for the current lint path while verifying plugin, JS plugin, and custom-rule compatibility before replacing or fronting ESLint.".clone()
+    }
+    let ai = if severity == .Warning {
+        "Start with OXC's 'Migrate from ESLint' guide, review repository lint scripts, package dependencies, and CI entrypoints together, and test whether @oxlint/migrate or an oxlint-then-eslint staged rollout can replace or front the current ESLint path without losing required coverage.".clone()
+    } else {
+        "Start with OXC's 'Migrate from ESLint' guide, review repository lint scripts, package dependencies, JS plugin needs, and custom ESLint behavior together, and only introduce Oxlint after confirming compatibility for the current rule set.".clone()
+    }
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        path.clone(),
+        "Repository appears to use ESLint without visible Oxlint adoption.".clone(),
+        why,
+        suggestion,
+        "Compare lint wall-clock time and rule coverage on the same target files before changing CI defaults.".clone(),
+        ai,
+        if severity == .Warning { 49 } else { 34 },
+        .Some(severity),
+        .None,
+    )
+    diagnostic.location.line = if found_line > 0 { found_line } else { 1 }
+    diagnostic.location.column = if found_column > 0 { found_column } else { 1 }
+    findings.push(diagnostic)
+    findings
+}
+
+pub fn collect_prefer_oxfmt_over_prettier_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let pm = context.npm.package_manager ?? ""
+    if pm == "bun" || !context.prettier.uses_prettier || context.prettier.uses_oxfmt {
+        return findings
+    }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let has_plugins = context.prettier.plugin_names.len() > 0
+    let severity: Severity = if has_plugins { .Suggestion } else { .Warning }
+    let plugins_joined = jsl_join(context.prettier.plugin_names.clone(), ", ".clone())
+    let plugin_note = if has_plugins {
+        "Visible Prettier plugins may need migration review: ${plugins_joined}.".clone()
+    } else {
+        "No visible Prettier plugins were detected at the repository root.".clone()
+    }
+    let found_path = "package.json".clone()
+    let found_line: u64 = 1
+    let found_column: u64 = 1
+    let mut_found = false
+    match jsl_cached(scan, "package.json".clone()) {
+        .Some(text) => {
+            let lower = ascii_lower(text.clone())
+            let mut_pos: u64 = 0
+            while mut_pos < lower.len() {
+                let rel = lower[mut_pos..].find("\"prettier\"") ?? lower.len()
+                if rel >= lower.len() { break }
+                let idx = mut_pos + rel
+                let mut_i = idx + 10
+                while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
+                    mut_i += 1
+                }
+                if mut_i < text.len() && text.byte(mut_i) == 58 {
+                    let lc = line_column_for_index(text.clone(), idx)
+                    found_path = "package.json".clone()
+                    found_line = lc.0
+                    found_column = lc.1
+                    mut_found = true
+                    break
+                }
+                mut_pos = idx + 10
+            }
+        }
+        .None => {}
+    }
+    if !mut_found {
+        for name in [".prettierrc", ".prettierrc.json", ".prettierrc.json5", ".prettierrc.yaml", ".prettierrc.yml", ".prettierrc.js", ".prettierrc.cjs", ".prettierrc.mjs", ".prettierrc.toml"] {
+            if jsl_has(scan, name.clone()) {
+                found_path = name.clone()
+                found_line = 1
+                found_column = 1
+                break
+            }
+        }
+    }
+    let meta = RuleMeta.new(
+        "prefer-oxfmt-over-prettier",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-oxfmt-over-prettier.md",
+    )
+    let why = "Oxfmt is positioned as a high-performance Prettier-compatible formatter for the JavaScript ecosystem, and its CLI is designed to fit existing Prettier-style format/check workflows with minimal script, CI, and hook changes. The official Prettier migration guide documents `oxfmt --migrate=prettier`, config migration, script and CI updates, plugin limitations, and output differences such as print width defaults. ${plugin_note}".clone()
+    let suggestion = if severity == .Warning {
+        "Read OXC's 'Migrate from Prettier' guide first, then consider using `oxfmt --migrate=prettier` and replacing the current Prettier entrypoint with Oxfmt to reduce formatter runtime while keeping a drop-in-style migration path.".clone()
+    } else {
+        "Read OXC's 'Migrate from Prettier' guide first, then evaluate Oxfmt as a faster drop-in-style formatter for this path while verifying Prettier plugin coverage and config compatibility before replacing Prettier.".clone()
+    }
+    let ai = if severity == .Warning {
+        "Start with OXC's 'Migrate from Prettier' guide, review repository formatter scripts, dependencies, CI entrypoints, and hook integrations together, and test whether `oxfmt --migrate=prettier` plus Oxfmt can replace the current Prettier path with equivalent output for the repository's formatted files.".clone()
+    } else {
+        "Start with OXC's 'Migrate from Prettier' guide, review repository formatter scripts, visible Prettier plugins, config usage, and hook integrations together, and only replace Prettier with Oxfmt after confirming equivalent coverage for the current formatting path.".clone()
+    }
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        found_path.clone(),
+        "Repository appears to use Prettier without visible Oxfmt adoption.".clone(),
+        why,
+        suggestion,
+        "Compare formatting step duration and diff output on the same file set before changing CI defaults.".clone(),
+        ai,
+        if severity == .Warning { 48 } else { 33 },
+        .Some(severity),
+        .None,
+    )
+    diagnostic.location.line = found_line
+    diagnostic.location.column = found_column
+    findings.push(diagnostic)
+    findings
+}

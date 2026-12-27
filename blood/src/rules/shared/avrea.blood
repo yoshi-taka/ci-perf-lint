@@ -1,0 +1,68 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/avrea.ts.
+
+/// Avrea CI workflows live directly under `.avrea/workflows/`.
+pub fn is_avrea_ci_workflow(workflow: WorkflowDocument) -> bool {
+    let normalized = workflow.relative_path.replace("\\", "/")
+    let needle = ".avrea/workflows/"
+    if !contains_ci(normalized, needle) {
+        return false
+    }
+    let lowered = ascii_lower(normalized)
+    let from: u64 = 0
+    while from < lowered.len() {
+        let idx = find_ci(lowered, needle, from) ?? lowered.len()
+        if idx >= lowered.len() {
+            return false
+        }
+        if idx == 0 || lowered.byte(idx - 1) == 47 {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+/// Labels are lowercased by runs-on facts; expressions are not resolved labels.
+pub fn is_avrea_runner_label(label: str) -> bool {
+    matches_runner_provider(label.trim(), "avrea")
+}
+
+/// True only when every static matrix variant names an Avrea runner. A mixed
+/// or unresolved matrix is not treated as Avrea, so provider-specific advice
+/// stays conservative.
+pub fn job_runs_on_avrea_runner(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let variants = runs_on_label_variants(workflow, job)
+    if variants.len() == 0 {
+        return false
+    }
+    for labels in variants {
+        let has_avrea = false
+        for label in labels {
+            if is_avrea_runner_label(label) {
+                has_avrea = true
+            }
+        }
+        if !has_avrea {
+            return false
+        }
+    }
+    true
+}
+
+/// A `runs-on` map is a GitHub runner-group object, which Avrea CI does not
+/// support.
+pub fn job_uses_runner_group(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.raw(workflow).get("runs-on") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == "group" {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}

@@ -1,0 +1,85 @@
+namespace actions_performance_lint
+
+// Mirrors the outdated-setup-action-without-cache cases in the TS suite.
+
+test "outdated-setup-action-without-cache flags old setup action without cache" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non:\n  pull_request:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v2\n      - run: npm ci\n",
+    )?
+    let findings = check_outdated_setup_action_without_cache(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "outdated-setup-action-without-cache"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 85
+    assert findings[0].message.contains("actions/setup-node@v2 is old")
+    assert findings[0].message.contains("no cache configuration is visible")
+}
+
+test "outdated-setup-action-without-cache flags setup-java and setup-dotnet" {
+    let java = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-java@v2\n        with:\n          distribution: temurin\n          java-version: '17'\n",
+    )?
+    let java_findings = check_outdated_setup_action_without_cache(java)
+    assert java_findings.len() == 1
+    assert java_findings[0].message.contains("actions/setup-java@v2")
+
+    let dotnet = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-dotnet@v1\n        with:\n          dotnet-version: '8.0.x'\n",
+    )?
+    let dotnet_findings = check_outdated_setup_action_without_cache(dotnet)
+    assert dotnet_findings.len() == 1
+    assert dotnet_findings[0].message.contains("actions/setup-dotnet@v1")
+}
+
+test "outdated-setup-action-without-cache accepts current versions and visible cache config" {
+    let current = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n",
+    )?
+    assert check_outdated_setup_action_without_cache(current).len() == 0
+
+    let cached = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v2\n        with:\n          cache: npm\n",
+    )?
+    assert check_outdated_setup_action_without_cache(cached).len() == 0
+
+    let skipped = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: shivammathur/setup-php@v2\n",
+    )?
+    assert check_outdated_setup_action_without_cache(skipped).len() == 0
+}
+
+test "outdated-setup-action-without-cache respects cache-mode and avrea runners" {
+    let no_restore = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\ncache-mode: none\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v2\n",
+    )?
+    assert check_outdated_setup_action_without_cache(no_restore).len() == 0
+
+    let avrea = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: avrea-linux-x64\n    steps:\n      - uses: actions/setup-node@v2\n",
+    )?
+    assert check_outdated_setup_action_without_cache(avrea).len() == 0
+}
+
+test "outdated-setup-action-without-cache meta" {
+    let m = outdated_setup_action_without_cache_meta()
+    assert m.id == "outdated-setup-action-without-cache"
+    assert m.severity == .Warning && m.confidence == .High
+    assert m.docs_path == "docs/rules/outdated-setup-action-without-cache.md"
+}

@@ -1,0 +1,95 @@
+namespace actions_performance_lint
+
+// Tests for repeated-bootstrap-setup.
+
+fn rbs_test_parse(source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("ci.yml", "", source)?
+}
+
+test "detects repeated bootstrap fingerprint across jobs" {
+    let w = rbs_test_parse(
+        "name: CI\non: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run lint\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run build\n",
+    )?
+    let findings = check_repeated_bootstrap_setup(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "repeated-bootstrap-setup"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 56
+    assert findings[0].message.contains("3 jobs share")
+    assert findings[0].message.contains("build, lint, test")
+    assert findings[0].message.contains("lint")
+    assert findings[0].message.contains("test")
+    assert findings[0].message.contains("build")
+    assert repeated_bootstrap_setup_meta().max_findings == .Some(3)
+}
+
+test "excludes matrix jobs from grouping" {
+    let w = rbs_test_parse(
+        "name: CI\non: push\njobs:\n  matrix-a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        node: [18, 20]\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n  matrix-b:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        node: [18, 20]\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run build\n",
+    )?
+    assert check_repeated_bootstrap_setup(w).len() == 0
+}
+
+test "groups npm and pnpm workflows separately" {
+    let w = rbs_test_parse(
+        "name: CI\non: push\njobs:\n  npm-lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run lint\n  npm-test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n  pnpm-build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pnpm install\n      - run: pnpm run build\n  pnpm-lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pnpm install\n      - run: pnpm run lint\n",
+    )?
+    let findings = check_repeated_bootstrap_setup(w)
+    assert findings.len() == 2
+    let saw_npm = false
+    let saw_pnpm = false
+    for finding in findings {
+        if finding.message.contains("npm-lint, npm-test") {
+            saw_npm = true
+            assert finding.message.contains("lint")
+            assert finding.message.contains("test")
+        }
+        if finding.message.contains("pnpm-build, pnpm-lint") {
+            saw_pnpm = true
+            assert finding.message.contains("lint")
+            assert finding.message.contains("build")
+        }
+    }
+    assert saw_npm
+    assert saw_pnpm
+}
+
+test "different install managers, environments, runners or missing install stay silent" {
+    let different_managers = rbs_test_parse(
+        "on: push\njobs:\n  npm:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run lint\n  pnpm:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pnpm install\n      - run: pnpm run lint\n",
+    )?
+    assert check_repeated_bootstrap_setup(different_managers).len() == 0
+
+    let different_env = rbs_test_parse(
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n      NODE_ENV: test\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run lint\n  b:\n    runs-on: ubuntu-latest\n    env:\n      NODE_ENV: production\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run lint\n",
+    )?
+    assert check_repeated_bootstrap_setup(different_env).len() == 0
+
+    let different_runner = rbs_test_parse(
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run lint\n  b:\n    runs-on: macos-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run lint\n",
+    )?
+    assert check_repeated_bootstrap_setup(different_runner).len() == 0
+
+    let no_install = rbs_test_parse(
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run lint\n  b:\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run test\n",
+    )?
+    assert check_repeated_bootstrap_setup(no_install).len() == 0
+}
+
+test "skips reusable workflow, conditional and needs-dependent jobs" {
+    let conditional = rbs_test_parse(
+        "on: push\njobs:\n  a:\n    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run lint\n  b:\n    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n",
+    )?
+    assert check_repeated_bootstrap_setup(conditional).len() == 0
+
+    let needs_gate = rbs_test_parse(
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run lint\n  b:\n    needs: a\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n",
+    )?
+    assert check_repeated_bootstrap_setup(needs_gate).len() == 0
+
+    let reusable = rbs_test_parse(
+        "on: push\njobs:\n  call:\n    uses: ./.github/workflows/other.yml\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run lint\n",
+    )?
+    assert check_repeated_bootstrap_setup(reusable).len() == 0
+}

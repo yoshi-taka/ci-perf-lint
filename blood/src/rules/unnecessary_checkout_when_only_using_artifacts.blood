@@ -1,0 +1,548 @@
+namespace actions_performance_lint
+
+// Port of src/rules/unnecessary-checkout-when-only-using-artifacts.ts.
+// Regexes are hand-written matchers (Blood has no regex).
+
+pub fn unnecessary_checkout_when_only_using_artifacts_meta() -> RuleMeta {
+    RuleMeta.new(
+        "unnecessary-checkout-when-only-using-artifacts",
+        .Warning,
+        .Medium,
+        "docs/rules/unnecessary-checkout-when-only-using-artifacts.md",
+    )
+}
+
+fn uco_artifact_actions() -> Vec<str> {
+    "actions/download-artifact@ actions/upload-artifact@".split(" ")
+}
+
+fn uco_known_history_actions() -> Vec<str> {
+    "e18e/action-dependency-diff@ chromaui/action@ lunariajs/action@ goreleaser/goreleaser-action@ peter-evans/create-pull-request@"
+        .split(" ")
+}
+
+fn uco_uses_starts_with(step: WorkflowStep, prefix: str) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, prefix),
+        .None => false
+    }
+}
+
+fn uco_with_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_node {
+        .Some(id) => match d.get(id, key) {
+            .Some(v) => .Some(d.value(v)),
+            .None => .None
+        },
+        .None => .None
+    }
+}
+
+fn uco_with_string(d: YamlDoc, step: WorkflowStep, key: str) -> str {
+    match uco_with_value(d, step, key) {
+        .Some(.Str(s)) => s.clone(),
+        _ => "".clone()
+    }
+}
+
+fn uco_job_uses_artifact_action(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for action in uco_artifact_actions() {
+            if uco_uses_starts_with(step, action) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn uco_job_uses_known_history_action(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for action in uco_known_history_actions() {
+            if uco_uses_starts_with(step, action) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn uco_job_uses_local_action(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        match step.uses {
+            .Some(uses) => {
+                if uses.starts_with("./") || uses.starts_with("$/") {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn uco_job_runs_make(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for words in repository_invocations(step.run ?? "") {
+            if words.len() > 0 && in_strs("make gmake nmake".split(" "), words[0]) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn uco_job_runs_git_apply(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for words in repository_invocations(step.run ?? "") {
+            let head = repository_command_head(words)
+            if head.len() > 1 && head[0] == "git" && head[1] == "apply" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn uco_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn uco_heavy_head(text: str) -> bool {
+    let lowered = ascii_lower(text)
+    let pairs = "npm ci|npm install|pnpm install|pnpm add|yarn install|bun install|pip install|poetry install|uv sync|cargo build|go build|go test|make build"
+        .split("|")
+    for pair in pairs {
+        if lowered == pair || lowered.starts_with("${pair} ") {
+            return true
+        }
+    }
+    lowered == "build" || lowered.starts_with("build ")
+}
+
+fn uco_job_has_heavy_build_or_install(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for words in repository_invocations(step.run ?? "") {
+            let head = repository_command_head(words)
+            if uco_heavy_head(wa_join(head, " ")) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn uco_first_non_flag(words: Vec<str>, start: u64) -> str {
+    let i = start
+    while i < words.len() {
+        let word = words[i]
+        if !word.starts_with("-") {
+            return word.clone()
+        }
+        i += 1
+    }
+    "".clone()
+}
+
+fn uco_is_path_char(b: u8, allow_glob: bool) -> bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+        return true
+    }
+    if b == 95 || b == 64 || b == 46 || b == 47 || b == 45 {
+        return true
+    }
+    allow_glob && (b == 123 || b == 125 || b == 42 || b == 63 || b == 33 || b == 61)
+}
+
+fn uco_path_starts_ok(arg: str, start: u64) -> bool {
+    if start >= arg.len() {
+        return false
+    }
+    let b = arg.byte(start)
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+/// Path with a directory separator, e.g. `src/index.ts` or `./a/b`.
+fn uco_path_with_slash(arg: str) -> bool {
+    let start: u64 = if arg.starts_with("./") { 2 } else { 0 }
+    if !uco_path_starts_ok(arg, start) {
+        return false
+    }
+    let i = start
+    let seen_slash = false
+    while i < arg.len() {
+        let b = arg.byte(i)
+        if b == 47 {
+            if !seen_slash && i + 1 < arg.len() {
+                seen_slash = true
+            }
+        } else if !uco_is_path_char(b, true) {
+            return false
+        }
+        i += 1
+    }
+    seen_slash
+}
+
+/// File in the current directory with an extension, e.g. `data.json`.
+fn uco_file_with_extension(arg: str) -> bool {
+    let start: u64 = if arg.starts_with("./") { 2 } else { 0 }
+    if !uco_path_starts_ok(arg, start) {
+        return false
+    }
+    let i = start
+    while i < arg.len() {
+        let b = arg.byte(i)
+        if b == 46 {
+            if i + 1 >= arg.len() {
+                return false
+            }
+            let j = i + 1
+            while j < arg.len() {
+                let c = arg.byte(j)
+                if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+                    return false
+                }
+                j += 1
+            }
+            return true
+        }
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 64 || b == 46 || b == 45) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn uco_invocation_operates_on_path(words: Vec<str>) -> bool {
+    if words.len() == 0 {
+        return false
+    }
+    let tool = words[0]
+    let arg = uco_first_non_flag(words, 1)
+    if arg.is_empty() {
+        return false
+    }
+    if tool == "tee" {
+        return uco_path_with_slash(arg) || uco_file_with_extension(arg)
+    }
+    if in_strs("rm cp mv cat chmod chown ln rsync tar".split(" "), tool) {
+        return uco_path_with_slash(arg) || uco_file_with_extension(arg)
+    }
+    if tool == "install" {
+        return uco_file_with_extension(arg)
+    }
+    false
+}
+
+fn uco_job_has_repo_file_operations(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        let run = step.run ?? ""
+        if text_has_shell_file_redirection(run) {
+            return true
+        }
+        for words in repository_invocations(run) {
+            if uco_invocation_operates_on_path(words) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn uco_whitespace(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn uco_relative_call(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, name, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !uco_word_byte(text.byte(idx - 1))
+        if before_ok {
+            let k = idx + name.len()
+            while k < text.len() && uco_whitespace(text.byte(k)) {
+                k += 1
+            }
+            if k < text.len() && text.byte(k) == 40 {
+                k += 1
+                while k < text.len() && uco_whitespace(text.byte(k)) {
+                    k += 1
+                }
+                if k < text.len() && (text.byte(k) == 39 || text.byte(k) == 34) {
+                    k += 1
+                    if k < text.len() && text.byte(k) == 46 {
+                        return true
+                    }
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn uco_from_relative(text: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, "from", from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !uco_word_byte(text.byte(idx - 1))
+        if before_ok {
+            let k = idx + 4
+            while k < text.len() && uco_whitespace(text.byte(k)) {
+                k += 1
+            }
+            if k < text.len() && (text.byte(k) == 39 || text.byte(k) == 34) {
+                k += 1
+                if k < text.len() && text.byte(k) == 46 {
+                    return true
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn uco_script_file(arg: str) -> bool {
+    let start: u64 = if arg.starts_with("./") { 2 } else { 0 }
+    let file = arg[start..]
+    let extensions = ".js .ts .jsx .tsx .mjs .cjs .mts .cts .py".split(" ")
+    for ext in extensions {
+        if file.ends_with(ext) {
+            return true
+        }
+    }
+    false
+}
+
+fn uco_has_dollar_identifier(text: str) -> bool {
+    let i: u64 = 0
+    while i + 1 < text.len() {
+        if text.byte(i) == 36 {
+            let b = text.byte(i + 1)
+            if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn uco_repository_execution_pattern(words: Vec<str>) -> bool {
+    if words.len() == 0 {
+        return false
+    }
+    let tool = words[0]
+    let second = if words.len() > 1 { words[1] } else { "" }
+    let joined = wa_join(words, " ")
+    let lowered = ascii_lower(joined)
+
+    // npm/pnpm/yarn/bun script execution.
+    if lowered == "npm test" || lowered.starts_with("npm test ") || lowered.starts_with("npm run ") || lowered.starts_with("npm run-script ") {
+        return true
+    }
+    if tool == "yarn" || tool == "pnpm" || tool == "bun" {
+        if word_starts_letter(second) && second != "--version" && second != "--help" && second != "global" && second != "dlx" && second != "add" {
+            return true
+        }
+    }
+    if lowered == "npx npq install" || lowered.starts_with("npx npq install ") {
+        return true
+    }
+
+    // Workspace filters.
+    if tool == "pnpm" || tool == "yarn" || tool == "bun" {
+        if second.starts_with("--filter")
+            || second == "-F"
+            || second.starts_with("--dir")
+            || second == "-C"
+            || second == "--workspace-root"
+        {
+            return true
+        }
+    }
+
+    if uco_relative_call(joined, "require") || uco_relative_call(joined, "import") {
+        return true
+    }
+    if uco_from_relative(joined) {
+        return true
+    }
+    if tool == "cargo" && in_strs("build test run llvm-cov nextest clippy fmt check".split(" "), second) {
+        return true
+    }
+    if tool == "go" && in_strs("build test run generate mod".split(" "), second) {
+        return true
+    }
+    if tool == "find" && words.len() > 1 && !second.starts_with("/") {
+        return true
+    }
+    if wa_has_word(joined, "GITHUB_WORKSPACE") {
+        return true
+    }
+    if in_strs("cp mv rm cat chmod chown ln rsync tar install".split(" "), tool)
+        && uco_has_dollar_identifier(joined)
+    {
+        return true
+    }
+    if in_strs("node bun python python3".split(" "), tool)
+        && words.len() > 1
+        && uco_script_file(second)
+    {
+        return true
+    }
+    false
+}
+
+fn word_starts_letter(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let b = word.byte(0)
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn uco_helper_script(words: Vec<str>) -> bool {
+    if words.len() < 2 {
+        return false
+    }
+    if !in_strs("bash sh node python python3".split(" "), words[0]) {
+        return false
+    }
+    let text = wa_join(words, " ")
+    if !uco_has_dollar_identifier(text) {
+        return false
+    }
+    let extensions = ".sh .js .mjs .cjs .py".split(" ")
+    for ext in extensions {
+        if text.ends_with(ext) {
+            return true
+        }
+    }
+    false
+}
+
+fn uco_job_has_repository_tooling(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if uco_with_value(workflow.doc, step, "node-version-file") is .Some(_)
+            || uco_with_value(workflow.doc, step, "python-version-file") is .Some(_)
+        {
+            return true
+        }
+        if workflow_has_unmodeled_shell(workflow, job, step) {
+            return true
+        }
+        if step.run is .Some(_) && workflow_working_directory(workflow, job, step) != "." {
+            return true
+        }
+        for words in repository_invocations(step.run ?? "") {
+            if uco_helper_script(words) || uco_repository_execution_pattern(words) {
+                return true
+            }
+        }
+        if uco_uses_starts_with(step, "actions/github-script@") {
+            let script = uco_with_string(workflow.doc, step, "script")
+            if !script.is_empty() {
+                for words in repository_invocations(script) {
+                    if uco_repository_execution_pattern(words) {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn uco_job_has_unknown_artifact_work(job: WorkflowJob) -> bool {
+    let allowed_tools = "diff tar true false exit sleep set fi done } export readonly"
+        .split(" ")
+    for step in job.steps {
+        let uses = ""
+        match step.uses {
+            .Some(u) => uses = ascii_lower(u),
+            .None => {}
+        }
+        if !uses.is_empty() {
+            let known = uses.starts_with("actions/checkout@")
+                || uses.starts_with("actions/github-script@")
+                || uses.starts_with("actions/download-artifact@")
+                || uses.starts_with("actions/upload-artifact@")
+            if !known {
+                return true
+            }
+        }
+        for words in repository_invocations(step.run ?? "") {
+            if words.len() > 0 && !in_strs(allowed_tools, words[0]) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn uco_job_looks_like_artifact_only(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    uco_job_uses_artifact_action(job)
+        && !uco_job_uses_local_action(job)
+        && !uco_job_uses_known_history_action(job)
+        && !job_publishes_scorecard_results(workflow.doc, job)
+        && !uco_job_has_unknown_artifact_work(job)
+        && !uco_job_has_heavy_build_or_install(job)
+        && !uco_job_runs_make(job)
+        && !uco_job_runs_git_apply(job)
+        && !job_has_history_dependent_command(workflow, job)
+        && !job_has_opaque_repo_script_execution(workflow, job)
+        && !uco_job_has_repo_file_operations(job)
+        && !uco_job_has_repository_tooling(workflow, job)
+}
+
+pub fn check_unnecessary_checkout_when_only_using_artifacts(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        let checkout_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if uco_uses_starts_with(job.steps[i], "actions/checkout@") {
+                checkout_index = .Some(i)
+                i = job.steps.len()
+            } else {
+                i += 1
+            }
+        }
+        let .Some(index) = checkout_index else { continue }
+        if !uco_job_looks_like_artifact_only(workflow, job) {
+            continue
+        }
+        let checkout_step = job.steps[index]
+        let node: Option<yaml.NodeId> = match checkout_step.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(checkout_step.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "actions/checkout in job \"${job.id}\" may be unnecessary when only using artifact actions.",
+            "This job uses download-artifact or upload-artifact but shows no visible dependency on repository files (no local actions, no build/install commands, no history-dependent git operations, no repository scripts). When a job only consumes or produces artifacts, repository checkout adds unnecessary clone time.",
+            "Remove the actions/checkout step if the job truly only needs artifact data. Verify that no run commands reference repository files, and that no downstream steps depend on the working tree.",
+            "Compare job duration before and after removing the checkout step.",
+            "Inspect ${workflow.relative_path} job \"${job.id}\" and remove actions/checkout if only artifact actions are needed. Preserve unrelated behavior.",
+            60,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            unnecessary_checkout_when_only_using_artifacts_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

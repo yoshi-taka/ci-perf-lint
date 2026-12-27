@@ -1,0 +1,60 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of avrea-duplicate-deploy-workflow in the TS suite.
+
+fn addd_workflow(path: str, name: str, deploy: bool) -> WorkflowDocument fails { WorkflowParseError } {
+    let steps = if deploy {
+        "      - uses: softprops/action-gh-release@v2\n"
+    } else {
+        "      - run: echo hi\n"
+    }
+    parse_workflow(path, "/repo", "name: $name\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n$steps")?
+}
+
+test "avrea-duplicate-deploy flags matching Avrea and GitHub deploy workflows" {
+    let main = addd_workflow("/repo/.avrea/workflows/release.yml", "Release", true)?
+    let other = addd_workflow("/repo/.github/workflows/release.yml", "Release", true)?
+    let ctx = RuleContext.new()
+    ctx.all_workflows.push(other)
+    let findings = check_avrea_duplicate_deploy_workflow(main, ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avrea-duplicate-deploy-workflow"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 84
+    assert findings[0].message.contains(".avrea/workflows/release.yml")
+    assert findings[0].message.contains(".github/workflows/release.yml")
+}
+
+test "avrea-duplicate-deploy matches the .yaml counterpart" {
+    let main = addd_workflow("/repo/.avrea/workflows/release.yml", "Release", true)?
+    let other = addd_workflow("/repo/.github/workflows/release.yaml", "Release", true)?
+    let ctx = RuleContext.new()
+    ctx.all_workflows.push(other)
+    assert check_avrea_duplicate_deploy_workflow(main, ctx).len() == 1
+}
+
+test "avrea-duplicate-deploy needs both copies to deploy" {
+    let main = addd_workflow("/repo/.avrea/workflows/release.yml", "Release", true)?
+    let non_deploy = addd_workflow("/repo/.github/workflows/release.yml", "Release", false)?
+    let ctx = RuleContext.new()
+    ctx.all_workflows.push(non_deploy)
+    assert check_avrea_duplicate_deploy_workflow(main, ctx).len() == 0
+
+    let no_counterpart = addd_workflow("/repo/.avrea/workflows/release.yml", "Release", true)?
+    assert check_avrea_duplicate_deploy_workflow(no_counterpart, RuleContext.new()).len() == 0
+}
+
+test "avrea-duplicate-deploy requires an Avrea deploy workflow" {
+    let main = addd_workflow("/repo/.github/workflows/release.yml", "Release", true)?
+    let other = addd_workflow("/repo/.github/workflows/release.yml", "Release", true)?
+    let ctx = RuleContext.new()
+    ctx.all_workflows.push(other)
+    assert check_avrea_duplicate_deploy_workflow(main, ctx).len() == 0
+
+    let avrea_non_deploy = addd_workflow("/repo/.avrea/workflows/release.yml", "Release", false)?
+    let deploy = addd_workflow("/repo/.github/workflows/release.yml", "Release", true)?
+    let ctx2 = RuleContext.new()
+    ctx2.all_workflows.push(deploy)
+    assert check_avrea_duplicate_deploy_workflow(avrea_non_deploy, ctx2).len() == 0
+}

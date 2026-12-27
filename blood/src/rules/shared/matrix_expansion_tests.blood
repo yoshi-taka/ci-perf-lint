@@ -1,0 +1,39 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of matrix-expansion in the TS suite.
+
+fn mx_matrix(source: str) -> Vec<Map<str, YamlValue>> fails { yaml.Error } {
+    let doc = YamlDoc.parse(source)?
+    let .Some(root) = doc.root() else { return Vec.new() }
+    expand_matrix_combinations(.Some(doc.value(root))) ?? Vec.new()
+}
+
+test "matrix-expansion builds the cartesian product" {
+    let combos = mx_matrix("os: [ubuntu, mac]\nnode: [20, 22]\n")?
+    assert combos.len() == 4
+}
+
+test "matrix-expansion treats scalar axes as one value" {
+    let combos = mx_matrix("node: 20\n")?
+    assert combos.len() == 1
+    assert (combos[0].get("node") ?? .Null) is .Int(20)
+}
+
+test "matrix-expansion removes excluded combinations" {
+    let combos = mx_matrix("os: [ubuntu, mac]\nnode: [20, 22]\nexclude:\n  - os: ubuntu\n    node: 20\n")?
+    assert combos.len() == 3
+}
+
+test "matrix-expansion merges compatible includes and keeps conflicting ones standalone" {
+    let merged = mx_matrix("os: [ubuntu]\ninclude:\n  - os: ubuntu\n    extra: yes\n")?
+    assert merged.len() == 1
+    assert (merged[0].get("extra") ?? .Null) is .Str("yes")
+
+    let standalone = mx_matrix("os: [ubuntu]\ninclude:\n  - os: windows\n")?
+    assert standalone.len() == 2
+}
+
+test "matrix-expansion returns none for non-map matrices" {
+    assert expand_matrix_combinations(.Some(.Str("$${{ fromJSON(inputs.matrix) }}"))) is .None
+    assert expand_matrix_combinations(.None) is .None
+}

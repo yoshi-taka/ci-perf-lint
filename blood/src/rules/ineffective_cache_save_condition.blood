@@ -1,0 +1,583 @@
+namespace actions_performance_lint
+
+// Port of src/rules/ineffective-cache-save-condition.ts.
+
+pub fn ineffective_cache_save_condition_meta() -> RuleMeta {
+    RuleMeta.new(
+        "ineffective-cache-save-condition",
+        .Warning,
+        .High,
+        "docs/rules/ineffective-cache-save-condition.md",
+    )
+}
+
+@derive(Copy, Eq, Show)
+pub enum IcsTermKind {
+    RefEq
+    RefNameEq
+    EventEq
+    RefStartsTags
+    RefStartsHeads
+}
+
+pub struct IcsConditionTerm {
+    pub kind: IcsTermKind
+    pub literal: Option<str>
+}
+
+@derive(Copy, Eq, Show)
+pub enum IcsEvaluation {
+    Reachable
+    Unreachable
+    Unknown
+}
+
+pub struct IcsReachability {
+    pub possible: bool
+    pub branch_names: Option<Vec<str>>
+    pub tag_push_possible: bool
+    pub tag_patterns: Option<Vec<str>>
+    pub any_ref_selectable: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum IcsAnchor {
+    With
+    If
+}
+
+pub struct IcsSaveTarget {
+    pub condition: str
+    pub anchor: IcsAnchor
+}
+
+fn ics_string_list(value: YamlValue) -> Option<Vec<str>> {
+    match value {
+        .Seq(items) => {
+            let entries = Vec.new()
+            for item in items {
+                if item is .Str(s) {
+                    entries.push(s.clone())
+                }
+            }
+            if entries.len() > 0 { .Some(entries) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+fn ics_lowercase(values: Option<Vec<str>>) -> Option<Vec<str>> {
+    match values {
+        .Some(list) => {
+            let out = Vec.new()
+            for value in list {
+                out.push(ascii_lower(value))
+            }
+            .Some(out)
+        }
+        .None => .None
+    }
+}
+
+fn ics_field(config: Option<YamlValue>, name: str) -> Option<YamlValue> {
+    match config {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == name {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn ics_glob_from(pattern: str, pi: u64, value: str, vi: u64) -> bool {
+    if pi >= pattern.len() {
+        return vi >= value.len()
+    }
+    let pb = pattern.byte(pi)
+    if pb == 42 {
+        if pi + 1 < pattern.len() && pattern.byte(pi + 1) == 42 {
+            let k = vi
+            while k <= value.len() {
+                if ics_glob_from(pattern, pi + 2, value, k) {
+                    return true
+                }
+                k += 1
+            }
+            return false
+        }
+        let k = vi
+        while true {
+            if ics_glob_from(pattern, pi + 1, value, k) {
+                return true
+            }
+            if k >= value.len() || value.byte(k) == 47 {
+                break
+            }
+            k += 1
+        }
+        return false
+    }
+    if vi >= value.len() {
+        return false
+    }
+    if pb == 63 {
+        return ics_glob_from(pattern, pi + 1, value, vi + 1)
+    }
+    if pattern[pi..pi + 1] != value[vi..vi + 1] && ascii_lower(pattern[pi..pi + 1]) != ascii_lower(value[vi..vi + 1]) {
+        return false
+    }
+    ics_glob_from(pattern, pi + 1, value, vi + 1)
+}
+
+fn ics_pattern_matches(pattern: str, value: str) -> bool {
+    ics_glob_from(pattern, 0, value, 0)
+}
+
+fn ics_has_glob_character(value: str) -> bool {
+    value.contains("*") || value.contains("?")
+}
+
+fn ics_get_reachability(workflow: WorkflowDocument) -> IcsReachability {
+    let facts = get_trigger_facts(workflow)
+    let push = on_value(workflow, "push")
+
+    let branches = ics_lowercase(ics_string_list_from(ics_field(push, "branches")))
+    let has_branch_filter = branches is .Some(_)
+    let has_branch_ignore = ics_field(push, "branches-ignore") is .Some(.Seq(_))
+    let tags = ics_lowercase(ics_string_list_from(ics_field(push, "tags")))
+    let has_tag_filter = tags is .Some(_)
+    let has_tag_ignore = ics_field(push, "tags-ignore") is .Some(.Seq(_))
+
+    // With only a `tags` filter defined, GitHub does not run the workflow on
+    // branch pushes (and symmetric for `branches`-only with tag pushes).
+    let branch_push_possible = facts.has_push
+        && (has_branch_filter || has_branch_ignore || (!has_tag_filter && !has_tag_ignore))
+    let tag_push_possible = facts.has_push
+        && (has_tag_filter || has_tag_ignore || (!has_branch_filter && !has_branch_ignore))
+
+    // Any trigger outside push/pull_request (dispatch, schedule, workflow_call,
+    // workflow_run, pull_request_target) can materialize a refs/heads/* ref we
+    // cannot enumerate, so treat every branch name as possible.
+    let opaque_branch_source = facts.has_workflow_dispatch
+        || facts.has_repository_dispatch
+        || facts.has_schedule
+        || facts.has_workflow_call
+        || facts.has_workflow_run
+        || on_value(workflow, "pull_request_target") is .Some(_)
+
+    if opaque_branch_source || (branch_push_possible && !has_branch_filter) {
+        return IcsReachability {
+            possible: true,
+            branch_names: .None,
+            tag_push_possible,
+            tag_patterns: tags,
+            any_ref_selectable: facts.has_workflow_dispatch,
+        }
+    }
+
+    match branches {
+        .Some(list) => {
+            let has_glob = false
+            for entry in list {
+                if ics_has_glob_character(entry) {
+                    has_glob = true
+                }
+            }
+            if !has_glob {
+                return IcsReachability {
+                    possible: list.len() > 0,
+                    branch_names: .Some(list),
+                    tag_push_possible,
+                    tag_patterns: tags,
+                    any_ref_selectable: false,
+                }
+            }
+        }
+        .None => {}
+    }
+
+    // Branch globs or branches-ignore keep branch names unpredictable.
+    IcsReachability {
+        possible: branch_push_possible,
+        branch_names: .None,
+        tag_push_possible,
+        tag_patterns: tags,
+        any_ref_selectable: false,
+    }
+}
+
+fn ics_string_list_from(value: Option<YamlValue>) -> Option<Vec<str>> {
+    match value {
+        .Some(v) => ics_string_list(v),
+        .None => .None
+    }
+}
+
+fn ics_tag_ref_name_reachable(reachability: IcsReachability, name: str) -> bool {
+    if reachability.any_ref_selectable {
+        return true
+    }
+    if !reachability.tag_push_possible {
+        return false
+    }
+    match reachability.tag_patterns {
+        .Some(patterns) => {
+            for pattern in patterns {
+                if ics_pattern_matches(pattern, name) {
+                    return true
+                }
+            }
+            false
+        }
+        .None => true
+    }
+}
+
+fn ics_branch_ref_name_reachable(reachability: IcsReachability, name: str) -> IcsEvaluation {
+    if !reachability.possible {
+        return .Unreachable
+    }
+    match reachability.branch_names {
+        .None => .Reachable,
+        .Some(names) => {
+            if names.contains(name) {
+                .Reachable
+            } else {
+                .Unreachable
+            }
+        }
+    }
+}
+
+fn ics_event_reachable(workflow: WorkflowDocument, event: str) -> bool {
+    get_trigger_facts(workflow).events.contains(event)
+}
+
+fn ics_evaluate_term(
+    workflow: WorkflowDocument,
+    reachability: IcsReachability,
+    term: IcsConditionTerm,
+) -> IcsEvaluation {
+    let literal = ascii_lower(term.literal ?? "")
+    match term.kind {
+        .RefEq => {
+            if literal.starts_with("refs/heads/") {
+                return ics_branch_ref_name_reachable(reachability, literal[11..].clone())
+            }
+            if literal.starts_with("refs/tags/") {
+                return if ics_tag_ref_name_reachable(reachability, literal[10..].clone()) {
+                    .Reachable
+                } else {
+                    .Unreachable
+                }
+            }
+            // pull_request merge refs and other ref shapes are not modeled.
+            .Unknown
+        }
+        .RefNameEq => {
+            let via_branch = ics_branch_ref_name_reachable(reachability, literal)
+            if via_branch == .Reachable || ics_tag_ref_name_reachable(reachability, literal) {
+                return .Reachable
+            }
+            via_branch
+        }
+        .EventEq => {
+            if ics_event_reachable(workflow, term.literal ?? "") {
+                .Reachable
+            } else {
+                .Unreachable
+            }
+        }
+        .RefStartsTags => {
+            if reachability.any_ref_selectable {
+                return .Unknown
+            }
+            if reachability.tag_push_possible {
+                .Reachable
+            } else {
+                .Unreachable
+            }
+        }
+        .RefStartsHeads => {
+            if reachability.possible {
+                .Reachable
+            } else {
+                .Unreachable
+            }
+        }
+    }
+}
+
+fn ics_unquote(trimmed: str) -> str {
+    if trimmed.len() >= 2 {
+        let first = trimmed.byte(0)
+        let last = trimmed.byte(trimmed.len() - 1)
+        if (first == 39 || first == 34) && first == last {
+            return trimmed[1..trimmed.len() - 1].clone()
+        }
+    }
+    trimmed.clone()
+}
+
+fn ics_collapse_ws(text: str) -> str {
+    let out = ""
+    let in_space = false
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            in_space = true
+        } else {
+            if in_space && !out.is_empty() {
+                out.push(" ")
+            }
+            in_space = false
+            out.push(text[i..i + 1])
+        }
+        i += 1
+    }
+    out.trim().clone()
+}
+
+/// `name == 'literal'` (or double quotes), returning the literal.
+fn ics_parse_eq(normalized: str, name: str) -> Option<Option<str>> {
+    if !normalized.starts_with(name) {
+        return .None
+    }
+    let rest = normalized[name.len()..].trim()
+    if !rest.starts_with("==") {
+        return .None
+    }
+    let rhs = rest[2..].trim()
+    if rhs.len() < 2 {
+        return .None
+    }
+    let quote = rhs.byte(0)
+    if quote != 39 && quote != 34 {
+        return .None
+    }
+    if rhs.byte(rhs.len() - 1) != quote {
+        return .None
+    }
+    let literal = rhs[1..rhs.len() - 1].clone()
+    // A literal holding another quote means a comparison was absorbed by the
+    // lazy quote match (for example a disjunction); abstain rather than guess.
+    if literal.contains("'") || literal.contains("\"") {
+        return .None
+    }
+    .Some(.Some(literal))
+}
+
+fn ics_startswith_ref(normalized: str, ref_prefix: str) -> bool {
+    let single = "startswith(github.ref, '$ref_prefix')"
+    let double = "startswith(github.ref, \"$ref_prefix\")"
+    normalized == single || normalized == double
+}
+
+pub fn ics_parse_condition(expression: str) -> Option<Vec<IcsConditionTerm>> {
+    let unquoted = ics_unquote(expression.trim())
+    let trimmed = unquoted.trim().clone()
+    let inner = if trimmed.starts_with("$${{") && trimmed.ends_with("}}") {
+        trimmed[3..trimmed.len() - 2].trim().clone()
+    } else {
+        trimmed
+    }
+    // Disjunctions and negations change reachability semantics; abstain.
+    if inner.contains("||") || inner.contains("!") {
+        return .None
+    }
+    let terms = Vec.new()
+    for part in inner.split("&&") {
+        let normalized = ics_collapse_ws(part)
+        let lowered = ascii_lower(normalized)
+        if lowered.len() == 0 {
+            return .None
+        }
+        match ics_parse_eq(lowered, "github.ref") {
+            .Some(literal) => {
+                terms.push(IcsConditionTerm { kind: .RefEq, literal })
+                continue
+            }
+            .None => {}
+        }
+        match ics_parse_eq(lowered, "github.ref_name") {
+            .Some(literal) => {
+                terms.push(IcsConditionTerm { kind: .RefNameEq, literal })
+                continue
+            }
+            .None => {}
+        }
+        match ics_parse_eq(lowered, "github.event_name") {
+            .Some(literal) => {
+                terms.push(IcsConditionTerm { kind: .EventEq, literal })
+                continue
+            }
+            .None => {}
+        }
+        if ics_startswith_ref(lowered, "refs/tags/") {
+            terms.push(IcsConditionTerm { kind: .RefStartsTags, literal: .None })
+        } else if ics_startswith_ref(lowered, "refs/heads/") {
+            terms.push(IcsConditionTerm { kind: .RefStartsHeads, literal: .None })
+        } else {
+            return .None
+        }
+    }
+    .Some(terms)
+}
+
+fn ics_save_target(d: YamlDoc, step: WorkflowStep) -> Option<IcsSaveTarget> {
+    let uses = ""
+    match step.uses {
+        .Some(u) => uses = ascii_lower(u),
+        .None => return .None
+    }
+    if uses.starts_with("swatinem/rust-cache@") {
+        let value = ics_with_string(d, step, "save-if")
+        if value.trim().len() > 0 {
+            return .Some(IcsSaveTarget { condition: value, anchor: .With })
+        }
+        return .None
+    }
+    if uses.starts_with("actions/cache/save@") {
+        match step.if_cond {
+            .Some(condition) => {
+                if condition.trim().len() > 0 {
+                    return .Some(IcsSaveTarget { condition: condition.clone(), anchor: .If })
+                }
+            }
+            .None => {}
+        }
+        return .None
+    }
+    .None
+}
+
+fn ics_with_string(d: YamlDoc, step: WorkflowStep, key: str) -> str {
+    match step.with_node {
+        .Some(id) => match d.get(id, key) {
+            .Some(value_node) => match d.value(value_node) {
+                .Str(s) => s.clone(),
+                _ => "".clone()
+            },
+            .None => "".clone()
+        },
+        .None => "".clone()
+    }
+}
+
+fn ics_describe_term(term: IcsConditionTerm) -> str {
+    let literal = term.literal ?? ""
+    match term.kind {
+        .RefEq => "github.ref to equal \"$literal\"",
+        .RefNameEq => "github.ref_name to equal \"$literal\"",
+        .EventEq => "github.event_name to equal \"$literal\"",
+        .RefStartsTags => "github.ref to point at a tag",
+        .RefStartsHeads => "github.ref to point at a branch"
+    }
+}
+
+pub fn check_ineffective_cache_save_condition(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let reachability = ics_get_reachability(workflow)
+
+    for job in workflow.jobs {
+        let offenders = Vec.new()
+        let first_unreachable_term = ""
+        let index: u64 = 0
+        while index < job.steps.len() {
+            let step = job.steps[index]
+            let .Some(target) = ics_save_target(workflow.doc, step) else {
+                index += 1
+                continue
+            }
+            let .Some(terms) = ics_parse_condition(target.condition) else {
+                index += 1
+                continue
+            }
+            if terms.len() == 0 {
+                index += 1
+                continue
+            }
+            let found_unreachable = false
+            for term in terms {
+                if ics_evaluate_term(workflow, reachability, term) == .Unreachable {
+                    if first_unreachable_term.is_empty() {
+                        first_unreachable_term = ics_describe_term(term)
+                    }
+                    found_unreachable = true
+                    break
+                }
+            }
+            if found_unreachable {
+                offenders.push(index)
+            }
+            index += 1
+        }
+
+        if offenders.len() == 0 {
+            continue
+        }
+
+        let anchor_index = offenders[0]
+        let anchor_step = job.steps[anchor_index]
+        let .Some(anchor) = ics_save_target(workflow.doc, anchor_step) else { continue }
+        let anchor_node = match anchor.anchor {
+            .With => match anchor_step.with_node {
+                .Some(n) => n,
+                .None => match anchor_step.uses_node {
+                    .Some(n) => n,
+                    .None => anchor_step.node
+                }
+            },
+            .If => match anchor_step.if_node {
+                .Some(n) => n,
+                .None => match anchor_step.uses_node {
+                    .Some(n) => n,
+                    .None => anchor_step.node
+                }
+            }
+        }
+
+        let uses_list = ""
+        let conditions_list = ""
+        for offender_index in offenders {
+            let offender = job.steps[offender_index]
+            let uses = offender.uses ?? ""
+            if !uses_list.is_empty() {
+                uses_list.push(", ")
+            }
+            uses_list.push(uses.clone())
+            match ics_save_target(workflow.doc, offender) {
+                .Some(t) => {
+                    if t.condition.len() > 0 {
+                        if !conditions_list.is_empty() {
+                            conditions_list.push("; ")
+                        }
+                        conditions_list.push(t.condition)
+                    }
+                }
+                .None => {}
+            }
+        }
+
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" gates cache saving ($uses_list) with a condition no trigger of this workflow can satisfy ($conditions_list).",
+            "The save condition requires $first_unreachable_term, but this workflow's triggers never produce it, so the cache is never written. Every later run restores nothing and rebuilds the cached work from scratch, while still paying the cache lookup.",
+            "Align the cache save condition with a ref or event this workflow actually runs on, or remove the condition so the cache saves by default. Keep any intentional restore-only setup expressed as an explicit constant instead of an unsatisfiable comparison.",
+            "After the change, confirm a cache save entry appears in the run log, and warm runs restore it and skip the dependency build instead of rebuilding.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and its workflow triggers. Fix the cache save condition to match a reachable ref or event, or drop it. Do not change what the cache stores or the restore keys while fixing the condition.",
+            62,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            ineffective_cache_save_condition_meta(),
+            .Some(anchor_node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

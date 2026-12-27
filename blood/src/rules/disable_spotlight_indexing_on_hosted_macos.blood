@@ -1,0 +1,147 @@
+namespace actions_performance_lint
+
+// Port of src/rules/disable-spotlight-indexing-on-hosted-macos.ts.
+
+pub fn disable_spotlight_indexing_on_hosted_macos_meta() -> RuleMeta {
+    RuleMeta.new(
+        "disable-spotlight-indexing-on-hosted-macos",
+        .Warning,
+        .Medium,
+        "docs/rules/disable-spotlight-indexing-on-hosted-macos.md",
+    )
+}
+
+/// Tools that locate files through the Spotlight metadata index.
+fn uses_spotlight(words: Vec<str>) -> bool {
+    if words.len() == 0 {
+        return false
+    }
+    words[0] == "mdfind" || words[0] == "xcversion"
+}
+
+fn disables_spotlight(words: Vec<str>) -> bool {
+    if words.len() == 0 {
+        return false
+    }
+    let tool = words[0]
+    if tool == "mdutil" {
+        // -X erases an index; it does not turn indexing off.
+        let has_i = false
+        let has_off = false
+        let i: u64 = 1
+        while i < words.len() {
+            if words[i] == "-i" {
+                has_i = true
+            }
+            if words[i] == "off" {
+                has_off = true
+            }
+            i += 1
+        }
+        return has_i && has_off
+    }
+    if tool == "launchctl" {
+        let has_mds = false
+        let has_action = false
+        let i: u64 = 1
+        while i < words.len() {
+            if words[i].contains("com.apple.metadata.mds") {
+                has_mds = true
+            }
+            if in_strs(["bootout", "disable", "unload"], words[i]) {
+                has_action = true
+            }
+            i += 1
+        }
+        return has_mds && has_action
+    }
+    false
+}
+
+pub struct WorkEvidence {
+    pub step_index: u64
+}
+
+/// First executable command that is neither a Spotlight mitigation nor a
+/// Spotlight-dependent tool. Returns `.None` when the job already mitigates
+/// indexing before that command, or when it relies on Spotlight.
+fn first_unmitigated_work(d: YamlDoc, job: WorkflowJob) -> Option<WorkEvidence> {
+    let first_work: Option<u64> = .None
+    let disabled_before_work = false
+    let needs_spotlight = false
+
+    let step_index: u64 = 0
+    while step_index < job.steps.len() {
+        let step = job.steps[step_index]
+        if step_is_statically_disabled(d, step) {
+            step_index += 1
+            continue
+        }
+        let run = step.run ?? ""
+        for words in shell_non_display_invocations(run, false) {
+            if uses_spotlight(words) {
+                needs_spotlight = true
+                continue
+            }
+            if disables_spotlight(words) {
+                if first_work.is_none() {
+                    disabled_before_work = true
+                }
+                continue
+            }
+            if first_work.is_none() {
+                first_work = .Some(step_index)
+            }
+        }
+        step_index += 1
+    }
+
+    if needs_spotlight || disabled_before_work {
+        return .None
+    }
+    match first_work {
+        .Some(i) => .Some(WorkEvidence { step_index: i }),
+        .None => .None
+    }
+}
+
+fn step_label(step: WorkflowStep, step_index: u64) -> str {
+    match step.name {
+        .Some(name) => "\"$name\"",
+        .None => "#${step_index + 1}"
+    }
+}
+
+pub fn check_disable_spotlight_indexing_on_hosted_macos(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        if !job_runs_on_standard_hosted_macos(workflow.doc, job)
+            || job_uses_container(workflow.doc, job)
+        {
+            continue
+        }
+        let .Some(evidence) = first_unmitigated_work(workflow.doc, job) else { continue }
+        let step = job.steps[evidence.step_index]
+        let label = step_label(step, evidence.step_index)
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs macOS work at step $label without disabling Spotlight indexing.",
+            "macOS indexes files created or changed during the job, and mds/mdworker can consume substantial CPU and disk I/O for several minutes after startup. That work competes with builds, tests, and simulators. The runner image is reindexed when it is built, but files produced by the job are not covered by that pass.",
+            "At the start of the job, run `sudo mdutil -a -i off` on GitHub-hosted macOS runners (optionally followed by `sudo mdutil -X /`). Keep Spotlight enabled when the job uses `mdfind`, `xcversion`, or another Spotlight-backed Xcode discovery tool.",
+            "Compare job duration, CPU usage, and disk contention with Spotlight indexing enabled and disabled. Confirm that no tool in the job relies on mdfind before keeping the change.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and add a Spotlight-disable step before step $label, unless the job uses mdfind, xcversion, or another Spotlight-backed tool. Preserve the existing build and test steps.",
+            45,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            disable_spotlight_indexing_on_hosted_macos_meta(),
+            .Some(step.run_node ?? step.node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

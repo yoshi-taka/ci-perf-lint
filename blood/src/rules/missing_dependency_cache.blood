@@ -1,0 +1,345 @@
+namespace actions_performance_lint
+
+// Port of missing-dependency-cache (GitHub Actions path; other CI document
+// models are not ported yet).
+
+pub fn missing_dependency_cache_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "missing-dependency-cache",
+        .Suggestion,
+        .Medium,
+        "docs/rules/missing-dependency-cache.md",
+    )
+    m.implied_checks = "setup-node-cache-dependency-path-unset".split(" ")
+    m.scope = .Some(.All)
+    m
+}
+
+fn mdc_matchers(family: DependencyFamily) -> Vec<str> {
+    match family {
+        .Npm => ".npm|npm-cache".split("|"),
+        .Pnpm => ".pnpm-store|pnpm-store|store/v3|/pnpm/store".split("|"),
+        .Yarn => ".yarn/cache|.yarn/install-state|yarn-cache".split("|"),
+        .Bun => ".bun|bun/install/cache".split("|"),
+        .Pip => ".cache/pip|pip-cache".split("|"),
+        .Pipenv => "pipenv|virtualenvs".split("|"),
+        .Poetry => "poetry|virtualenvs".split("|"),
+        .Uv => "uv|.cache/uv".split("|"),
+        .Go => "go/pkg/mod|.cache/go-build".split("|"),
+        .Maven => ".m2/repository".split("|"),
+        .Gradle => ".gradle/caches|.gradle/wrapper".split("|"),
+        .Sbt => ".ivy2/cache|coursier|.sbt".split("|"),
+        .Bundler => "vendor/bundle|.bundle|rubygems|gems".split("|"),
+        .Nuget => ".nuget/packages".split("|")
+    }
+}
+
+fn mdc_step_cache_path_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
+    let with_value: YamlValue = match step.with_value(workflow) {
+        .Some(v) => YamlValue.dupe(v),
+        .None => .Null
+    }
+    let path_value = with_value.get("path") ?? .Null
+    let out = ""
+    match path_value {
+        .Str(s) => out.push(s.clone()),
+        .Seq(items) => {
+            let first = true
+            for item in items {
+                match item {
+                    .Str(s) => {
+                        if !first {
+                            out.push("\n")
+                        }
+                        out.push(s.clone())
+                        first = false
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    ascii_lower(out)
+}
+
+fn mdc_manual_cache_matches(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    family: DependencyFamily,
+) -> bool {
+    let path_text = mdc_step_cache_path_text(workflow, step)
+    if path_text.len() == 0 {
+        return false
+    }
+    for matcher in mdc_matchers(family) {
+        if path_text.contains(matcher) {
+            return true
+        }
+    }
+    false
+}
+
+fn mdc_compute_manual_coverage(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    families: Vec<DependencyFamily>,
+) -> Vec<DependencyFamily> {
+    let covered: Vec<DependencyFamily> = Vec.new()
+    let index: u64 = 0
+    while index < job.steps.len() {
+        let step = job.steps[index]
+        let sticky = is_blacksmith_sticky_disk_cache_step(workflow.doc, job, step)
+        let depot_mount = is_depot_cache_mount_step(workflow, job, step)
+        if !is_manual_cache_step(workflow.doc, step) && !sticky && !depot_mount {
+            index += 1
+            continue
+        }
+        for family in families {
+            if covered.contains(family) {
+                continue
+            }
+            if !mdc_manual_cache_matches(workflow, step, family) {
+                continue
+            }
+            let mut_before = !sticky && !depot_mount
+            if !mut_before {
+                let first_install: i64 = -1
+                let si: u64 = 0
+                while si < job.steps.len() {
+                    if detect_install_command(workflow.doc, job.steps[si]) == .Some(family) {
+                        first_install = si.to_i64()
+                        break
+                    }
+                    si += 1
+                }
+                mut_before = first_install >= 0 && index.to_i64() < first_install
+            }
+            if mut_before {
+                covered.push(family)
+            }
+        }
+        index += 1
+    }
+    covered
+}
+
+fn mdc_release_name_char(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 95 || b == 46 || b == 47 || b == 45
+}
+
+fn mdc_release_name_matches(text: str) -> bool {
+    let lower = ascii_lower(text)
+    let words = "release|rollback|promote|nightly|tag|publish|version|deploy".split("|")
+    for word in words {
+        let from: u64 = 0
+        while from < lower.len() {
+            let idx = find_ci(lower, word, from) ?? lower.len()
+            if idx >= lower.len() {
+                break
+            }
+            let before_ok = idx == 0 || mdc_release_name_char(lower.byte(idx - 1))
+            let end = idx + word.len()
+            let after_ok = end >= lower.len() || mdc_release_name_char(lower.byte(end))
+            if before_ok && after_ok {
+                return true
+            }
+            from = idx + 1
+        }
+    }
+    false
+}
+
+fn mdc_step_pushes_or_publishes(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let with_value: YamlValue = match step.with_value(workflow) {
+        .Some(v) => YamlValue.dupe(v),
+        .None => .Null
+    }
+    match with_value.get("push") {
+        .Some(v) => match v {
+            .Bool(false) => {}
+            .Str(s) => {
+                if s != "false" {
+                    return true
+                }
+            }
+            _ => return true
+        },
+        .None => {}
+    }
+    if with_value.get("publish").is_some() {
+        return true
+    }
+    false
+}
+
+fn mdc_job_is_release_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let facts = get_workflow_facts_gha_pub(workflow)
+    if !facts.looks_release_like && !facts.release_like_job_ids.contains(job.id.clone()) {
+        return false
+    }
+    let triggers = get_trigger_facts(workflow)
+    let routinely_triggered = triggers.has_pull_request || triggers.push.has_branch_push
+    if !routinely_triggered
+        || job.if_node.is_some()
+        || mdc_release_name_matches(workflow.name ?? "")
+        || mdc_release_name_matches(job.id)
+    {
+        return true
+    }
+    match job.field_value(workflow, "name") {
+        .Some(.Str(s)) => {
+            if mdc_release_name_matches(s) {
+                return true
+            }
+        }
+        _ => {}
+    }
+    for step in job.steps {
+        let uses = ascii_lower(step.uses ?? "")
+        match step.name {
+            .Some(name) => {
+                if mdc_release_name_matches(name) {
+                    return true
+                }
+            }
+            .None => {}
+        }
+        let prefixes = "softprops/action-gh-release@|pypa/gh-action-pypi-publish@|js-devtools/npm-publish@|changesets/action@"
+            .split("|")
+        for prefix in prefixes {
+            if starts_with_ci(uses, prefix) {
+                return true
+            }
+        }
+        if mdc_step_pushes_or_publishes(workflow, step) {
+            return true
+        }
+        for inv in shell_invocations(step.run ?? "", false) {
+            let tool = if inv.len() > 0 { inv[0] } else { "" }
+            let command = if inv.len() > 1 { inv[1] } else { "" }
+            if mdc_release_name_matches(tool) {
+                return true
+            }
+            if (tool == "npm" || tool == "pnpm" || tool == "yarn" || tool == "bun") {
+                if command == "publish" || command == "version" {
+                    return true
+                }
+                if command == "run" && inv.len() > 2 && mdc_release_name_matches(inv[2]) {
+                    return true
+                }
+            }
+            if tool == "twine" && command == "upload" {
+                return true
+            }
+            if tool == "gh" && command == "release" {
+                return true
+            }
+            if tool == "docker" {
+                if command == "push" {
+                    return true
+                }
+                for arg in inv {
+                    if arg == "--push" {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn check_missing_dependency_cache(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    check_missing_dependency_cache_inner(workflow, RuleContext.new())
+}
+
+pub fn check_missing_dependency_cache_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    check_missing_dependency_cache_inner(workflow, context)
+}
+
+fn check_missing_dependency_cache_inner(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = missing_dependency_cache_meta()
+    for job in workflow.jobs {
+        if job_runs_on_avrea_runner(workflow, job)
+            || !job_allows_actions_cache_restore(workflow, job)
+            || mdc_job_is_release_like(workflow, job)
+        {
+            continue
+        }
+        let install_families: Vec<DependencyFamily> = Vec.new()
+        for step in job.steps {
+            let .Some(family) = detect_install_command(workflow.doc, step) else { continue }
+            let run = step.run ?? ""
+            if detect_project_install_command_from_text(run).is_none()
+                && detect_install_command_from_text(run) == .Some(family)
+            {
+                continue
+            }
+            if !install_families.contains(family) {
+                install_families.push(family)
+            }
+        }
+        if install_families.len() == 0 {
+            continue
+        }
+        let cached_by_manual = mdc_compute_manual_coverage(workflow, job, install_families.clone())
+        for step in job.steps {
+            let .Some(action) = get_setup_action_kind(workflow.doc, step) else { continue }
+            let supported: Vec<DependencyFamily> = Vec.new()
+            for f in get_dependency_families_used_by_setup_action(action) {
+                if install_families.contains(f) {
+                    supported.push(f)
+                }
+            }
+            if supported.len() == 0 {
+                continue
+            }
+            let cached: Vec<DependencyFamily> = Vec.new()
+            for f in supported {
+                if setup_action_has_built_in_cache_for_family(workflow.doc, step, f)
+                    || cached_by_manual.contains(f)
+                {
+                    cached.push(f)
+                }
+            }
+            let uncached: Vec<DependencyFamily> = Vec.new()
+            for f in supported {
+                if !cached.contains(f) {
+                    uncached.push(f)
+                }
+            }
+            if uncached.len() == 0 {
+                continue
+            }
+            let labels: Vec<str> = Vec.new()
+            for f in uncached {
+                labels.push(f.label().clone())
+            }
+            let family_text = join_strs(labels, ", ")
+            let uses = step.uses ?? ""
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "$uses is used without visible dependency caching for $family_text in job \"${job.id}\".",
+                "Dependency install cost may be paid on every run, but cache restore and save overhead on GitHub Actions can outweigh the benefit on some CI paths.",
+                "If this install path is expensive enough to justify it, try the setup action cache or one explicit dependency cache strategy for this job and keep it only if total job time improves.",
+                "Compare total job duration, not just install duration, before and after enabling cache.",
+                "Review ${workflow.relative_path} job \"${job.id}\" and test whether dependency caching for $uses actually improves total job time on this CI path before keeping the change.",
+                43,
+            )
+            let node: Option<yaml.NodeId> = match step.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(step.node)
+            }
+            let diagnostic = build_diagnostic(workflow, meta, node, .Legacy(details))
+            findings.push(enrich_dependency_cache(diagnostic, context, workflow, job))
+        }
+    }
+    findings
+}

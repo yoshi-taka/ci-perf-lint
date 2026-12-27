@@ -1,0 +1,239 @@
+namespace actions_performance_lint
+
+fn pdav_test_consumer() -> str {
+    "      - uses: softprops/action-gh-release@v2\n        with:\n          files: dist/app.zip\n"
+}
+
+fn pdav_test_source(
+    download_ref: str,
+    upload_extra: str,
+    download_extra: str,
+    consumer: str,
+) -> str {
+    "name: Release\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/upload-artifact@v7\n        with:\n          name: ignored-name\n          path: build/app.zip\n${upload_extra}  publish:\n    needs: build\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/download-artifact@${download_ref}\n        with:\n          name: app.zip\n          path: dist\n${download_extra}${consumer}"
+}
+
+fn pdav_test_wf(
+    download_ref: str,
+    upload_extra: str,
+    download_extra: str,
+    consumer: str,
+) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        pdav_test_source(download_ref, upload_extra, download_extra, consumer),
+    )?
+}
+
+test "download artifact v8 flags archive-preserving downloads" {
+    let upload_ok = "          archive: false\n"
+    let consumer = pdav_test_consumer()
+    let old = pdav_test_wf("v7", upload_ok, "", consumer)?
+    let findings = check_prefer_download_artifact_v8_for_archives(old)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-download-artifact-v8-for-archives"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .High
+    assert findings[0].score == 45
+    assert findings[0].message.contains("needing v8 support")
+    assert findings[0].suggestion.contains("skip-decompress: true")
+    assert findings[0].suggestion.contains("@v8")
+
+    for reference in ["v8.0.1", "v9"] {
+        let w = pdav_test_wf(reference, upload_ok, "", consumer)?
+        assert check_prefer_download_artifact_v8_for_archives(w).len() == 1
+    }
+
+    let explicit = pdav_test_wf(
+        "v4.3.0",
+        "",
+        "          skip-decompress: 'true'\n",
+        "",
+    )?
+    let explicit_findings = check_prefer_download_artifact_v8_for_archives(explicit)
+    assert explicit_findings.len() == 1
+    assert explicit_findings[0].message.contains("v4.3.0")
+}
+
+test "download artifact v8 preserves explicit and dynamic skip-decompress settings" {
+    let upload_ok = "          archive: false\n"
+    for extra in [
+        "          skip-decompress: true\n",
+        "          skip-decompress: false\n",
+        "          skip-decompress: $${{ inputs.skip }}\n",
+    ] {
+        let w = pdav_test_wf("v8", upload_ok, extra, pdav_test_consumer())?
+        assert check_prefer_download_artifact_v8_for_archives(w).len() == 0
+    }
+}
+
+test "download artifact v8 requires a matching direct ZIP producer and consumer" {
+    let upload_ok = "          archive: false\n"
+    let consumer = pdav_test_consumer()
+    let base = pdav_test_source("v7", upload_ok, "", consumer)
+
+    let wrapper = pdav_test_wf("v7", "", "", consumer)?
+    assert check_prefer_download_artifact_v8_for_archives(wrapper).len() == 0
+
+    let old_producer = parse_workflow(
+        "wf.yml",
+        "",
+        base.replace("actions/upload-artifact@v7", "actions/upload-artifact@v6"),
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(old_producer).len() == 0
+
+    let no_consumer = pdav_test_wf("v7", upload_ok, "", "      - run: unzip dist/app.zip\n")?
+    assert check_prefer_download_artifact_v8_for_archives(no_consumer).len() == 0
+
+    let wrong_consumer = pdav_test_wf(
+        "v7",
+        upload_ok,
+        "",
+        "      - uses: softprops/action-gh-release@v2\n        with:\n          files: other/app.zip\n",
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(wrong_consumer).len() == 0
+
+    let no_needs = parse_workflow(
+        "wf.yml",
+        "",
+        base.replace("    needs: build\n", "    needs: other\n"),
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(no_needs).len() == 0
+
+    let ambiguous = parse_workflow(
+        "wf.yml",
+        "",
+        base.replace(
+            "  publish:",
+            "      - uses: actions/upload-artifact@v4\n        with:\n          name: app.zip\n          path: other/app.zip\n  publish:",
+        ),
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(ambiguous).len() == 0
+}
+
+test "download artifact v8 rejects remote, dynamic and non-ZIP names" {
+    let upload_ok = "          archive: false\n"
+    let consumer = pdav_test_consumer()
+    let remote = pdav_test_wf("v8", upload_ok, "          run-id: 123\n", consumer)?
+    assert check_prefer_download_artifact_v8_for_archives(remote).len() == 0
+
+    let base = pdav_test_source("v8", upload_ok, "", consumer)
+    let dynamic_path = parse_workflow(
+        "wf.yml",
+        "",
+        base.replace("path: dist", "path: $${{ inputs.destination }}"),
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(dynamic_path).len() == 0
+
+    let dynamic_name = parse_workflow(
+        "wf.yml",
+        "",
+        base.replace("name: app.zip", "name: $${{ inputs.archive }}"),
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(dynamic_name).len() == 0
+
+    let ignored_name = parse_workflow(
+        "wf.yml",
+        "",
+        base.replace("name: app.zip", "name: ignored-name"),
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(ignored_name).len() == 0
+
+    let ghes = pdav_test_wf("v3", "", "          skip-decompress: true\n", "")?
+    assert check_prefer_download_artifact_v8_for_archives(ghes).len() == 0
+
+    let prerelease = pdav_test_wf("v8.0.0-beta", upload_ok, "", consumer)?
+    assert check_prefer_download_artifact_v8_for_archives(prerelease).len() == 0
+}
+
+test "download artifact v8 reads SHA pin comments and rejects non-version comments" {
+    let upload_ok = "          archive: false\n"
+    let consumer = pdav_test_consumer()
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    let base = pdav_test_source(sha, upload_ok, "", consumer)
+
+    let versioned = parse_workflow(
+        "wf.yml",
+        "",
+        base.replace(
+            "actions/download-artifact@${sha}",
+            "actions/download-artifact@${sha} # v7.0.0",
+        ),
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(versioned).len() == 1
+
+    let ratchet = parse_workflow(
+        "wf.yml",
+        "",
+        base.replace(
+            "actions/download-artifact@${sha}",
+            "actions/download-artifact@${sha} # ratchet:actions/download-artifact@v7",
+        ),
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(ratchet).len() == 1
+
+    let issue = parse_workflow(
+        "wf.yml",
+        "",
+        base.replace(
+            "actions/download-artifact@${sha}",
+            "actions/download-artifact@${sha} # issue 7",
+        ),
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(issue).len() == 0
+
+    let unknown_sha = pdav_test_wf(sha, upload_ok, "", consumer)?
+    assert check_prefer_download_artifact_v8_for_archives(unknown_sha).len() == 0
+
+    let unknown_ref = pdav_test_wf("main", upload_ok, "", consumer)?
+    assert check_prefer_download_artifact_v8_for_archives(unknown_ref).len() == 0
+}
+
+test "download artifact v8 supports same-job producers and re-upload consumers" {
+    let upload_ok = "          archive: false\n"
+    let reupload = pdav_test_wf(
+        "v8",
+        upload_ok,
+        "",
+        "      - uses: actions/upload-artifact@v7\n        with:\n          path: ./dist/app.zip\n          archive: false\n",
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(reupload).len() == 1
+
+    let same_job = parse_workflow(
+        "wf.yml",
+        "",
+        "name: Transfer\non: push\njobs:\n  transfer:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/upload-artifact@v7\n        with:\n          path: app.zip\n          archive: false\n      - uses: actions/download-artifact@v8\n        with:\n          name: app.zip\n      - uses: softprops/action-gh-release@v2\n        with:\n          files: app.zip\n",
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(same_job).len() == 1
+}
+
+test "download artifact v8 consolidates multiple affected downloads in one job" {
+    let base = pdav_test_source(
+        "v7",
+        "          archive: false\n",
+        "          skip-decompress: true\n",
+        pdav_test_consumer(),
+    )
+    let multiple = parse_workflow(
+        "wf.yml",
+        "",
+        base.replace(
+            "      - uses: softprops/action-gh-release@v2",
+            "      - name: Second download\n        uses: actions/download-artifact@v6\n        with:\n          name: other.zip\n          skip-decompress: true\n      - uses: softprops/action-gh-release@v2",
+        ),
+    )?
+    let findings = check_prefer_download_artifact_v8_for_archives(multiple)
+    assert findings.len() == 1
+    assert findings[0].message.contains("Second download")
+    assert findings[0].message.contains("actions/download-artifact@v7")
+}
+
+test "download artifact v8 skips detailed namespace migration workflows" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v7\n        with:\n          name: app\n          path: dist\n  publish:\n    needs: build\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v7\n        with:\n          name: app\n          path: dist\n          skip-decompress: true\n",
+    )?
+    assert check_prefer_download_artifact_v8_for_archives(w).len() == 0
+}

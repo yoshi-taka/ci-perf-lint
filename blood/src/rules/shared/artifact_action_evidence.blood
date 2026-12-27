@@ -1,0 +1,143 @@
+namespace actions_performance_lint
+
+// Shared helpers for the artifact-action rules. Prefix `aae_`.
+// The vendored yaml package does not expose comments on nodes, so action pin
+// comments are recovered from the scalar's trailing source line.
+
+pub fn aae_inline_comment(
+    workflow: WorkflowDocument,
+    node: Option<yaml.NodeId>,
+) -> Option<str> {
+    let .Some(id) = node else { return .None }
+    let d = workflow.doc
+    let resolved = d.node(id)
+    let start = d.doc.source_start(resolved) + d.doc.source_len(resolved)
+    let src = d.src
+    let i = start
+    while i < src.len() && src.byte(i) != 10 {
+        if src.byte(i) == 35 {
+            let end = i
+            while end < src.len() && src.byte(end) != 10 {
+                end += 1
+            }
+            return .Some(src[i + 1..end].trim().clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+fn aae_is_hex_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+fn aae_is_sha40(text: str) -> bool {
+    if text.len() != 40 {
+        return false
+    }
+    let i: u64 = 0
+    while i < text.len() {
+        if !aae_is_hex_byte(text.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn aae_parse_u64(text: str) -> Option<u64> {
+    if !all_digits(text) {
+        return .None
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        n = n * 10 + (text.byte(i) - 48).to_u64()
+        i += 1
+    }
+    .Some(n)
+}
+
+/// `^v(\d+)(?:\.\d+){0,2}$` case-insensitive.
+fn aae_parse_v_major(ref: str) -> Option<u64> {
+    if ref.len() < 2 {
+        return .None
+    }
+    let first = ref.byte(0)
+    if first != 118 && first != 86 {
+        return .None
+    }
+    let tail = ref[1..].clone()
+    let parts = tail.split(".")
+    if parts.len() < 1 || parts.len() > 3 {
+        return .None
+    }
+    for part in parts {
+        if !all_digits(part) {
+            return .None
+        }
+    }
+    aae_parse_u64(parts[0])
+}
+
+fn aae_has_whitespace(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 11 || b == 12 || b == 13 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// `^(?:ratchet:[^@\s]+@)?v(\d+)(?:\.\d+){0,2}$` case-insensitive.
+fn aae_parse_comment_major(comment: str) -> Option<u64> {
+    let trimmed = comment.trim()
+    match aae_parse_v_major(trimmed) {
+        .Some(major) => return .Some(major),
+        .None => {}
+    }
+    let lower = ascii_lower(trimmed)
+    if !lower.starts_with("ratchet:") || trimmed.len() <= 8 {
+        return .None
+    }
+    let after_colon = trimmed[8..]
+    if !after_colon.contains("@") {
+        return .None
+    }
+    let at = after_colon.find("@") ?? 0
+    let name = after_colon[..at]
+    if name.is_empty() || aae_has_whitespace(name) {
+        return .None
+    }
+    aae_parse_v_major(after_colon[at + 1..])
+}
+
+/// Major version of an action ref, including a 40-char commit SHA with a
+/// version or ratchet annotation in a trailing YAML comment.
+pub fn aae_action_major(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    action: str,
+) -> Option<u64> {
+    let .Some(uses) = step.uses else { return .None }
+    let lower = ascii_lower(uses)
+    let prefix_len = action.len() + 1
+    if !lower.starts_with("${action}@") {
+        return .None
+    }
+    let ref = uses[prefix_len..]
+    match aae_parse_v_major(ref) {
+        .Some(major) => return .Some(major),
+        .None => {}
+    }
+    if !aae_is_sha40(ref) {
+        return .None
+    }
+    match aae_inline_comment(workflow, step.uses_node) {
+        .Some(comment) => aae_parse_comment_major(comment),
+        .None => .None
+    }
+}

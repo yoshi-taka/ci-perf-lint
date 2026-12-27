@@ -1,0 +1,86 @@
+namespace actions_performance_lint
+
+fn ppc_test_ctx(file_count: u64) -> RuleContext {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    scan.inventory_ready = true
+    let i: u64 = 0
+    while i < file_count {
+        scan.sorted_paths.push("src/file-$i.txt")
+        i += 1
+    }
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+fn ppc_test_wf(job_body: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n$job_body")?
+}
+
+fn ppc_test_steps(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    ppc_test_wf("    runs-on: ubuntu-latest\n    steps:\n$steps")?
+}
+
+test "parallel checkout flags large checkout on hosted runner" {
+    let w = ppc_test_steps("      - uses: actions/checkout@v6\n      - run: echo build\n")?
+    let findings = check_prefer_parallel_checkout_for_large_checkout(w, ppc_test_ctx(1000))
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-parallel-checkout-for-large-checkout"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 48
+    assert findings[0].message.contains("Job \"build\"")
+    assert findings[0].message.contains("1000 files")
+    assert findings[0].suggestion.contains("checkout.workers 0")
+    assert !findings[0].suggestion.contains("\"build\"")
+
+    assert check_prefer_parallel_checkout_for_large_checkout(w, ppc_test_ctx(999)).len() == 0
+    assert check_prefer_parallel_checkout_for_large_checkout(w, RuleContext.new()).len() == 0
+    assert prefer_parallel_checkout_for_large_checkout_meta().max_findings == .Some(3)
+}
+
+test "parallel checkout recognizes global and system checkout.workers before checkout" {
+    let cases = "git config --global checkout.workers 0|git config --global checkout.workers=2|git config --system --add checkout.workers 0".split("|")
+    for command in cases {
+        let w = ppc_test_steps("      - run: $command\n      - uses: actions/checkout@v6\n")?
+        assert check_prefer_parallel_checkout_for_large_checkout(w, ppc_test_ctx(1000)).len() == 0
+    }
+}
+
+test "parallel checkout does not treat disabled, local, read-only or post-checkout config as enabled" {
+    let cases = "git config --global checkout.workers 1|git config checkout.workers 0|git config --global --get checkout.workers".split("|")
+    for command in cases {
+        let w = ppc_test_steps("      - run: $command\n      - uses: actions/checkout@v6\n")?
+        assert check_prefer_parallel_checkout_for_large_checkout(w, ppc_test_ctx(1000)).len() == 1
+    }
+    let after = ppc_test_steps("      - uses: actions/checkout@v6\n      - run: git config --global checkout.workers 0\n")?
+    assert check_prefer_parallel_checkout_for_large_checkout(after, ppc_test_ctx(1000)).len() == 1
+}
+
+test "parallel checkout respects sparse-checkout and checkout-workers input" {
+    let sparse = ppc_test_steps("      - uses: actions/checkout@v6\n        with:\n          sparse-checkout: src\n")?
+    assert check_prefer_parallel_checkout_for_large_checkout(sparse, ppc_test_ctx(1000)).len() == 0
+    let workers = ppc_test_steps("      - uses: actions/checkout@v6\n        with:\n          checkout-workers: \"0\"\n")?
+    assert check_prefer_parallel_checkout_for_large_checkout(workers, ppc_test_ctx(1000)).len() == 0
+}
+
+test "parallel checkout skips windows, self-hosted and disabled jobs" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  windows:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/checkout@v6\n  selfHosted:\n    runs-on: [self-hosted, linux]\n    steps:\n      - uses: actions/checkout@v6\n  disabled:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v6\n  container:\n    runs-on: ubuntu-latest\n    container: ubuntu:24.04\n    steps:\n      - uses: actions/checkout@v6\n",
+    )?
+    assert check_prefer_parallel_checkout_for_large_checkout(w, ppc_test_ctx(1000)).len() == 0
+}
+
+test "parallel checkout emits one finding per job and covers macOS and multiple checkouts" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  mac:\n    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v6\n      - uses: actions/checkout@v6\n  linux:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v6\n",
+    )?
+    let findings = check_prefer_parallel_checkout_for_large_checkout(w, ppc_test_ctx(1000))
+    assert findings.len() == 2
+    assert findings[0].suggestion.contains("checkout.workers 0")
+    assert findings[0].message.contains("files")
+}

@@ -1,0 +1,81 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/eslint-concurrency.ts.
+
+fn ec_value_options() -> Vec<str> {
+    "--format -f --output-file --parser --parser-options --rule --plugin --ext --ignore-pattern --env --global --cache-location --concurrency --print-config"
+        .split(" ")
+}
+
+fn ec_is_eslint_tool(word: str) -> bool {
+    if word == "eslint" {
+        return true
+    }
+    if !word.starts_with("eslint@") {
+        return false
+    }
+    let rest = word[7..]
+    if rest.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < rest.len() {
+        if rest.byte(i) == 47 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn eslint_version_supports_concurrency(
+    major: Option<u64>,
+    minor: Option<u64>,
+) -> bool {
+    let .Some(m) = major else { return false }
+    if m != 9 {
+        return m > 9
+    }
+    (minor ?? 0) >= 34
+}
+
+pub fn text_selects_legacy_eslint_config(text: str) -> bool {
+    let env = declared_shell_environment_values(text)
+    if (env.get("ESLINT_USE_FLAT_CONFIG") ?? "") == "false" {
+        return true
+    }
+    for words in shell_commands(text) {
+        let first = if words.len() > 0 { words[0] } else { "" }
+        if (first == "cross-env" || first == "cross-env-shell")
+            && words.contains("ESLINT_USE_FLAT_CONFIG=false")
+        {
+            return true
+        }
+    }
+    false
+}
+
+pub fn text_runs_eslint_without_concurrency(text: str) -> bool {
+    if text_selects_legacy_eslint_config(text) {
+        return false
+    }
+    let excluded = "--version -v --help -h --init --print-config --env-info --mcp --concurrency"
+        .split(" ")
+    for words in tool_invocations(text) {
+        let first = if words.len() > 0 { words[0] } else { "" }
+        if !ec_is_eslint_tool(first) {
+            continue
+        }
+        let options = invocation_options(words, ec_value_options())
+        let has_excluded = false
+        for option in options {
+            if excluded.contains(option.name) {
+                has_excluded = true
+            }
+        }
+        if !has_excluded {
+            return true
+        }
+    }
+    false
+}

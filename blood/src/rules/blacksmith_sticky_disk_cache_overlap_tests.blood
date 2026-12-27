@@ -1,0 +1,31 @@
+namespace actions_performance_lint
+
+test "sticky disk and archive overlap on the same path" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    steps:\n      - uses: actions/cache@v4\n        with:\n          key: k\n          path: ~/.npm\n      - uses: useblacksmith/stickydisk@v1\n        with:\n          key: k\n          path: ~/.npm\n",
+    )?
+    let findings = check_blacksmith_sticky_disk_cache_overlap(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "blacksmith-sticky-disk-cache-overlap"
+    assert findings[0].message.contains("~/.npm")
+}
+
+test "different paths do not overlap" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    steps:\n      - uses: actions/cache@v4\n        with:\n          key: k\n          path: ~/.cache\n      - uses: useblacksmith/stickydisk@v1\n        with:\n          key: k\n          path: ~/.npm\n",
+    )?
+    assert check_blacksmith_sticky_disk_cache_overlap(w, RuleContext.new()).len() == 0
+}
+
+test "unknown run steps stop the scan" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    steps:\n      - run: export HOME=/tmp\n      - uses: actions/cache@v4\n        with:\n          key: k\n          path: ~/.npm\n      - uses: useblacksmith/stickydisk@v1\n        with:\n          key: k\n          path: ~/.npm\n",
+    )?
+    assert check_blacksmith_sticky_disk_cache_overlap(w, RuleContext.new()).len() == 0
+}

@@ -1,0 +1,215 @@
+namespace actions_performance_lint
+
+// Tests for missing-turbo-cache.
+
+fn mtc_ctx() -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.frameworks.uses_turbo = true
+    ctx
+}
+
+fn mtc_wf_path(path: str, runner: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        path,
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: $runner\n    steps:\n$steps",
+    )?
+}
+
+fn mtc_wf(runner: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    mtc_wf_path(".github/workflows/ci.yml", runner, steps)?
+}
+
+test "turbo tasks without visible cache wiring are flagged as warnings" {
+    let w = mtc_wf("ubuntu-latest", "      - run: npx turbo run build\n")?
+    let findings = check_missing_turbo_cache(w, mtc_ctx())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-turbo-cache"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 52
+    assert findings[0].message.contains("Job \"build\"")
+    assert findings[0].message.contains("without visible local or remote cache wiring")
+    assert findings[0].suggestion.contains(".turbo")
+
+    let no_turbo = RuleContext.new()
+    assert check_missing_turbo_cache(mtc_wf("ubuntu-latest", "      - run: npx turbo run build\n")?, no_turbo).len() == 0
+
+    let nx = mtc_ctx()
+    nx.frameworks.uses_nx = true
+    assert check_missing_turbo_cache(mtc_wf("ubuntu-latest", "      - run: npx turbo run build\n")?, nx).len() == 0
+
+    let lerna = mtc_ctx()
+    lerna.frameworks.uses_lerna = true
+    assert check_missing_turbo_cache(mtc_wf("ubuntu-latest", "      - run: npx turbo run build\n")?, lerna).len() == 0
+}
+
+test "turbo dry-run flags and non-task commands are ignored" {
+    let flags = ["--dry", "--dry=json", "--dry-run", "--dry-run=json"]
+    for flag in flags {
+        let w = mtc_wf("ubuntu-latest", "      - run: npx turbo run build $flag\n")?
+        assert check_missing_turbo_cache(w, mtc_ctx()).len() == 0
+    }
+
+    let after_separator = mtc_wf(
+        "ubuntu-latest",
+        "      - run: npx turbo run build -- --dry=json\n",
+    )?
+    assert check_missing_turbo_cache(after_separator, mtc_ctx()).len() == 1
+
+    let non_cache_task = mtc_wf("ubuntu-latest", "      - run: npx turbo run dev\n")?
+    assert check_missing_turbo_cache(non_cache_task, mtc_ctx()).len() == 0
+}
+
+test "local turbo cache paths and artifact steps suppress the finding" {
+    let cache_step = mtc_wf(
+        "ubuntu-latest",
+        "      - uses: actions/cache@v4\n        with:\n          path: .turbo/cache\n          key: turbo\n      - run: npx turbo run build\n",
+    )?
+    assert check_missing_turbo_cache(cache_step, mtc_ctx()).len() == 0
+
+    let node_cache = mtc_wf(
+        "ubuntu-latest",
+        "      - uses: actions/cache@v4\n        with:\n          path: node_modules/.cache/turbo\n          key: turbo\n      - run: npx turbo run build\n",
+    )?
+    assert check_missing_turbo_cache(node_cache, mtc_ctx()).len() == 0
+
+    let artifact = mtc_wf(
+        "ubuntu-latest",
+        "      - uses: actions/upload-artifact@v4\n        with:\n          name: turbo\n          path: .turbo\n      - run: npx turbo run build\n",
+    )?
+    assert check_missing_turbo_cache(artifact, mtc_ctx()).len() == 0
+
+    let download = mtc_wf(
+        "ubuntu-latest",
+        "      - uses: actions/download-artifact@v4\n        with:\n          name: cache-.turbo\n      - run: npx turbo run build\n",
+    )?
+    assert check_missing_turbo_cache(download, mtc_ctx()).len() == 0
+}
+
+test "depot and blacksmith turbo caches require provider context and ordering" {
+    let depot_steps = "      - uses: depot/cache-mount@v1\n        with:\n          name: turbo\n          path: .turbo\n      - run: npx turbo run build\n"
+    let depot_ci = mtc_wf_path(".depot/workflows/ci.yml", "depot-ubuntu-24.04", depot_steps)?
+    assert check_missing_turbo_cache(depot_ci, mtc_ctx()).len() == 0
+
+    let github_yaml = mtc_wf_path(".github/workflows/ci.yml", "depot-ubuntu-24.04", depot_steps)?
+    assert check_missing_turbo_cache(github_yaml, mtc_ctx()).len() == 1
+
+    let depot_late = mtc_wf_path(
+        ".depot/workflows/ci.yml",
+        "depot-ubuntu-24.04",
+        "      - run: npx turbo run build\n      - uses: depot/cache-mount@v1\n        with:\n          name: turbo\n          path: .turbo\n",
+    )?
+    assert check_missing_turbo_cache(depot_late, mtc_ctx()).len() == 1
+
+    let blacksmith = mtc_wf(
+        "blacksmith-4vcpu-ubuntu-2404",
+        "      - uses: useblacksmith/stickydisk@v1\n        with:\n          key: turbo\n          path: .turbo\n      - run: npx turbo run build\n",
+    )?
+    assert check_missing_turbo_cache(blacksmith, mtc_ctx()).len() == 0
+
+    let blacksmith_late = mtc_wf(
+        "blacksmith-4vcpu-ubuntu-2404",
+        "      - run: npx turbo run build\n      - uses: useblacksmith/stickydisk@v1\n        with:\n          key: turbo\n          path: .turbo\n",
+    )?
+    assert check_missing_turbo_cache(blacksmith_late, mtc_ctx()).len() == 1
+}
+
+test "turbo remote cache wiring is recognized from env, GITHUB_ENV and actions" {
+    let workflow_env = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\nenv:\n  TURBO_TOKEN: token\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx turbo run build\n",
+    )?
+    assert check_missing_turbo_cache(workflow_env, mtc_ctx()).len() == 0
+
+    let job_env = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      TURBO_TEAM: team\n    steps:\n      - run: npx turbo run build\n",
+    )?
+    assert check_missing_turbo_cache(job_env, mtc_ctx()).len() == 0
+
+    let step_env = mtc_wf(
+        "ubuntu-latest",
+        "      - run: npx turbo run build\n        env:\n          TURBO_REMOTE_ONLY: \"true\"\n",
+    )?
+    assert check_missing_turbo_cache(step_env, mtc_ctx()).len() == 0
+
+    let github_env = mtc_wf(
+        "ubuntu-latest",
+        "      - run: echo \"TURBO_TOKEN=token\" >> \"$$GITHUB_ENV\"\n      - run: npx turbo run build\n",
+    )?
+    assert check_missing_turbo_cache(github_env, mtc_ctx()).len() == 0
+
+    let action_before = mtc_wf(
+        "ubuntu-latest",
+        "      - uses: rharkor/caching-for-turbo@v2.5.1\n      - run: npx turbo run build\n",
+    )?
+    assert check_missing_turbo_cache(action_before, mtc_ctx()).len() == 0
+
+    let matching_condition = mtc_wf(
+        "ubuntu-latest",
+        "      - uses: rharkor/caching-for-turbo@v2.5.1\n        if: github.ref == 'refs/heads/main'\n      - run: npx turbo run build\n        if: github.ref == 'refs/heads/main'\n",
+    )?
+    assert check_missing_turbo_cache(matching_condition, mtc_ctx()).len() == 0
+
+    let other_condition = mtc_wf(
+        "ubuntu-latest",
+        "      - uses: rharkor/caching-for-turbo@v2.5.1\n        if: github.ref == 'refs/heads/main'\n      - run: npx turbo run build\n",
+    )?
+    assert check_missing_turbo_cache(other_condition, mtc_ctx()).len() == 1
+
+    let action_after = mtc_wf(
+        "ubuntu-latest",
+        "      - run: npx turbo run build\n      - uses: rharkor/caching-for-turbo@v2.5.1\n      - run: npx turbo run test\n",
+    )?
+    assert check_missing_turbo_cache(action_after, mtc_ctx()).len() == 1
+}
+
+test "provider runners downgrade turbo cache findings to suggestions" {
+    let blacksmith = mtc_wf(
+        "blacksmith-4vcpu-ubuntu-2404",
+        "      - run: npx turbo run build\n",
+    )?
+    let blacksmith_findings = check_missing_turbo_cache(blacksmith, mtc_ctx())
+    assert blacksmith_findings.len() == 1
+    assert blacksmith_findings[0].severity == .Suggestion
+    assert blacksmith_findings[0].score == 32
+    assert blacksmith_findings[0].message.contains("Blacksmith")
+    assert blacksmith_findings[0].suggestion.contains("Remote caching enabled")
+    assert blacksmith_findings[0].why.contains("fork-PR")
+    assert blacksmith_findings[0].ai_handoff.contains("Do not assume")
+
+    let depot = mtc_wf("depot-ubuntu-24.04", "      - run: npx turbo run build\n")?
+    let depot_findings = check_missing_turbo_cache(depot, mtc_ctx())
+    assert depot_findings.len() == 1
+    assert depot_findings[0].severity == .Suggestion
+    assert depot_findings[0].message.contains("Depot")
+    assert depot_findings[0].suggestion.contains("organization cache setting")
+
+    let avrea = mtc_wf_path(
+        ".avrea/workflows/ci.yml",
+        "avrea-ubuntu-latest-2-vcpu",
+        "      - run: npx turbo run build\n",
+    )?
+    let avrea_findings = check_missing_turbo_cache(avrea, mtc_ctx())
+    assert avrea_findings.len() == 1
+    assert avrea_findings[0].severity == .Suggestion
+    assert avrea_findings[0].message.contains("Avrea")
+
+    let container = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: blacksmith-4vcpu-ubuntu-2404\n    container: node:22\n    steps:\n      - run: npx turbo run build\n",
+    )?
+    let container_findings = check_missing_turbo_cache(container, mtc_ctx())
+    assert container_findings.len() == 1
+    assert container_findings[0].severity == .Warning
+    assert container_findings[0].score == 52
+
+    let unknown_runner = mtc_wf("'$${{ matrix.runner }}'", "      - run: npx turbo run build\n")?
+    let unknown_findings = check_missing_turbo_cache(unknown_runner, mtc_ctx())
+    assert unknown_findings.len() == 1
+    assert unknown_findings[0].severity == .Warning
+}

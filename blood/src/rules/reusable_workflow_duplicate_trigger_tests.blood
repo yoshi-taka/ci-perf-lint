@@ -1,0 +1,376 @@
+namespace actions_performance_lint
+
+// Tests for reusable-workflow-duplicate-trigger and its shared helpers.
+
+fn rwdt_test_parse(file: str, source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("/repo/.github/workflows/$file", "/repo", source)?
+}
+
+fn rwdt_caller_base() -> str {
+    "name: Release\non:\n  push:\n    branches: [main]\njobs:\n  call-build:\n    uses: ./.github/workflows/build.yml\n"
+}
+
+fn rwdt_caller(extra: str) -> str {
+    "name: Release\non:\n  push:\n    branches: [main]\njobs:\n  call-build:\n    uses: ./.github/workflows/build.yml\n$extra"
+}
+
+fn rwdt_callee_jobs() -> str {
+    "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n      - run: npm test\n"
+}
+
+fn rwdt_callee_base() -> str {
+    "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n${rwdt_callee_jobs()}"
+}
+
+fn rwdt_callee_with_jobs(jobs: str) -> str {
+    "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n$jobs"
+}
+
+fn rwdt_callee_single_run(run: str) -> str {
+    "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n"
+}
+
+fn rwdt_callee_top(extra_top: str) -> str {
+    "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\n${extra_top}jobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n"
+}
+
+fn rwdt_rule_findings(caller_source: str, callee_source: str) -> Vec<Diagnostic> fails { WorkflowParseError } {
+    let caller_graph = rwdt_test_parse("release.yml", caller_source)?
+    let caller = rwdt_test_parse("release.yml", caller_source)?
+    let callee = rwdt_test_parse("build.yml", callee_source)?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(caller_graph)
+    docs.push(callee)
+    let ctx = RuleContext.new()
+    ctx.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move docs))
+    check_reusable_workflow_duplicate_trigger(caller, ctx)
+}
+
+test "reusable duplicate trigger: fires on overlapping literal branch with provenance" {
+    let findings = rwdt_rule_findings(rwdt_caller_base(), rwdt_callee_base())?
+    assert findings.len() == 1
+    let finding = findings[0]
+    assert finding.rule_id == "reusable-workflow-duplicate-trigger"
+    assert finding.severity == .Warning
+    assert finding.confidence == .Medium
+    assert finding.score == 62
+    assert finding.location.path == ".github/workflows/release.yml"
+    assert finding.location.line == 7
+    assert finding.message.contains(".github/workflows/build.yml")
+    assert finding.message.contains("\"main\"")
+    assert finding.message.contains("may repeat")
+    assert finding.why.contains("need not use identical secrets")
+    assert !finding.suggestion.contains(".github/workflows/build.yml")
+    assert !finding.measurement_hint.contains(".github/workflows/build.yml")
+    assert finding.ai_handoff.contains("Preserve required checks")
+    match finding.source.clone() {
+        .Some(source) => {
+            assert source.kind == .Composite
+            assert source.sources.len() == 2
+            assert source.sources[0].workflow_path == .Some(".github/workflows/release.yml")
+            assert source.sources[1].workflow_path == .Some(".github/workflows/build.yml")
+            match source.sources[0].location.clone() {
+                .Some(loc) => assert loc.line == 7,
+                .None => assert false
+            }
+            match source.sources[1].location.clone() {
+                .Some(loc) => assert loc.line == 3,
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
+}
+
+test "reusable duplicate trigger: unrestricted push fires on any branch" {
+    let findings = rwdt_rule_findings(
+        "name: Release\non:\n  push:\njobs:\n  call-build:\n    uses: ./.github/workflows/build.yml\n",
+        "name: Build\non:\n  push:\n  workflow_call:\njobs:\n${rwdt_callee_jobs()}",
+    )?
+    assert findings.len() == 1
+    assert findings[0].message.contains("any branch")
+}
+
+test "reusable duplicate trigger: disjoint or complex push filters stay silent" {
+    let disjoint = rwdt_rule_findings(
+        rwdt_caller_base(),
+        "name: Build\non:\n  push:\n    branches: [release]\n  workflow_call:\njobs:\n${rwdt_callee_jobs()}",
+    )?
+    assert disjoint.len() == 0
+
+    let paths_caller = rwdt_rule_findings(
+        "name: Release\non:\n  push:\n    branches: [main]\n    paths: [src/**]\njobs:\n  call-build:\n    uses: ./.github/workflows/build.yml\n",
+        rwdt_callee_base(),
+    )?
+    assert paths_caller.len() == 0
+
+    let ignore = rwdt_rule_findings(
+        rwdt_caller_base(),
+        "name: Build\non:\n  push:\n    branches-ignore: [main]\n  workflow_call:\njobs:\n${rwdt_callee_jobs()}",
+    )?
+    assert ignore.len() == 0
+
+    let glob = rwdt_rule_findings(
+        "name: Release\non:\n  push:\njobs:\n  call-build:\n    uses: ./.github/workflows/build.yml\n",
+        "name: Build\non:\n  push:\n    branches: ['*']\n  workflow_call:\njobs:\n${rwdt_callee_jobs()}",
+    )?
+    assert glob.len() == 0
+
+    let tagged = rwdt_rule_findings(
+        rwdt_caller_base(),
+        "name: Build\non:\n  push:\n    tags: [v1]\n  workflow_call:\njobs:\n${rwdt_callee_jobs()}",
+    )?
+    assert tagged.len() == 0
+}
+
+test "reusable duplicate trigger: caller job guards abstain" {
+    let guarded = [
+        "    if: $${{ github.ref == 'refs/heads/main' }}\n",
+        "    if: $${{ true\n",
+        "    if: 'true }}'\n",
+        "    strategy:\n      matrix:\n        os: [ubuntu-latest]\n",
+        "    with:\n      mode: fast\n",
+    ]
+    for guard in guarded {
+        let findings = rwdt_rule_findings(rwdt_caller(guard), rwdt_callee_base())?
+        assert findings.len() == 0
+    }
+    let allowed = ["    if: true\n", "    if: 'true'\n", "    if: $${{ true }}\n"]
+    for guard in allowed {
+        let findings = rwdt_rule_findings(rwdt_caller(guard), rwdt_callee_base())?
+        assert findings.len() == 1
+    }
+
+    let needs_caller = rwdt_rule_findings(
+        "name: Release\non:\n  push:\n    branches: [main]\njobs:\n  setup:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo setup\n  call-build:\n    needs: setup\n    uses: ./.github/workflows/build.yml\n",
+        rwdt_callee_base(),
+    )?
+    assert needs_caller.len() == 0
+}
+
+test "reusable duplicate trigger: callee inputs and concurrency guards abstain" {
+    let declared_inputs = rwdt_rule_findings(
+        rwdt_caller_base(),
+        "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\n    inputs:\n      mode:\n        type: string\njobs:\n${rwdt_callee_jobs()}",
+    )?
+    assert declared_inputs.len() == 0
+
+    let concurrent = rwdt_rule_findings(
+        rwdt_caller_base(),
+        "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\nconcurrency: build-group\njobs:\n${rwdt_callee_jobs()}",
+    )?
+    assert concurrent.len() == 0
+}
+
+test "reusable duplicate trigger: call-only remote missing and standalone cases are silent" {
+    let call_only = rwdt_rule_findings(
+        rwdt_caller_base(),
+        "name: Build\non:\n  workflow_call:\njobs:\n${rwdt_callee_jobs()}",
+    )?
+    assert call_only.len() == 0
+
+    let remote_caller = rwdt_rule_findings(
+        "name: Release\non:\n  push:\n    branches: [main]\njobs:\n  call-build:\n    uses: owner/repo/.github/workflows/build.yml@main\n",
+        rwdt_callee_base(),
+    )?
+    assert remote_caller.len() == 0
+
+    let missing_caller = rwdt_rule_findings(
+        "name: Release\non:\n  push:\n    branches: [main]\njobs:\n  call-build:\n    uses: ./.github/workflows/missing.yml\n",
+        rwdt_callee_base(),
+    )?
+    assert missing_caller.len() == 0
+
+    let caller = rwdt_test_parse("release.yml", rwdt_caller_base())?
+    assert check_reusable_workflow_duplicate_trigger(caller, RuleContext.new()).len() == 0
+
+    let caller_graph = rwdt_test_parse("release.yml", rwdt_caller_base())?
+    let callee_graph = rwdt_test_parse("build.yml", rwdt_callee_base())?
+    let callee_check = rwdt_test_parse("build.yml", rwdt_callee_base())?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(caller_graph)
+    docs.push(callee_graph)
+    let ctx = RuleContext.new()
+    ctx.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move docs))
+    assert check_reusable_workflow_duplicate_trigger(callee_check, ctx).len() == 0
+}
+
+test "reusable duplicate trigger: metadata-only evidence does not fire but commands do" {
+    let echo_callee = rwdt_rule_findings(
+        rwdt_caller_base(),
+        "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Build and test\n        run: echo hello\n",
+    )?
+    assert echo_callee.len() == 0
+
+    let actual = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_single_run("npm run build"),
+    )?
+    assert actual.len() == 1
+
+    for printed in [
+        "echo npm run build",
+        "printf '%s' 'npm run build'",
+        "\"# npm run build\"",
+    ] {
+        let callee = rwdt_rule_findings(
+            rwdt_caller_base(),
+            rwdt_callee_single_run(printed),
+        )?
+        assert callee.len() == 0
+    }
+}
+
+test "reusable duplicate trigger: shell predicates downloads and metadata commands do not qualify" {
+    for run in [
+        "test -f README.md",
+        "curl https://example.test/build",
+        "npm --version",
+        "npm publish",
+    ] {
+        let callee = rwdt_rule_findings(
+            rwdt_caller_base(),
+            "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Build\n        run: $run\n",
+        )?
+        assert callee.len() == 0
+    }
+}
+
+test "reusable duplicate trigger: conditional work and mixed jobs" {
+    let conditional_job = rwdt_rule_findings(
+        rwdt_caller_base(),
+        "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  build:\n    if: $${{ github.event_name == 'push' }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    assert conditional_job.len() == 0
+
+    let conditional_step = rwdt_rule_findings(
+        rwdt_caller_base(),
+        "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - if: $${{ github.ref == 'refs/heads/main' }}\n        run: npm test\n",
+    )?
+    assert conditional_step.len() == 0
+
+    let mixed = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_with_jobs(
+            "  comment:\n    if: $${{ github.event_name == 'pull_request' }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo comment\n${rwdt_callee_jobs()}",
+        ),
+    )?
+    assert mixed.len() == 1
+}
+
+test "reusable duplicate trigger: identity-dependent configuration abstains" {
+    let identity_run = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_single_run("npm run $${{ github.workflow }}"),
+    )?
+    assert identity_run.len() == 0
+
+    let event_named = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_single_run("npm test # $${{ github.event_name }}"),
+    )?
+    assert event_named.len() == 1
+
+    let top_env = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_top("env:\n  MODE: \"$${{ github.workflow }}\"\n"),
+    )?
+    assert top_env.len() == 0
+
+    let top_defaults = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_top("defaults:\n  run:\n    working-directory: \"$${{ github.workflow }}\"\n"),
+    )?
+    assert top_defaults.len() == 0
+
+    let prior_steps = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_with_jobs(
+            "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"MODE=$${{ github.workflow }}\" >> $$GITHUB_ENV\n      - run: npm run build\n",
+        ),
+    )?
+    assert prior_steps.len() == 0
+
+    let step_env = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_with_jobs(
+            "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          MODE: \"$${{ github['workflow'] }}\"\n        run: echo setup\n      - run: npm run build\n",
+        ),
+    )?
+    assert step_env.len() == 0
+
+    let to_json_inputs = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_with_jobs(
+            "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"$${{ toJSON(inputs) }}\" >> $$GITHUB_ENV\n      - run: npm run build\n",
+        ),
+    )?
+    assert to_json_inputs.len() == 0
+
+    let github_workflow_env = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_with_jobs(
+            "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"$$GITHUB_WORKFLOW\" >> $$GITHUB_ENV\n      - run: npm run build\n",
+        ),
+    )?
+    assert github_workflow_env.len() == 0
+
+    let unrelated = rwdt_rule_findings(
+        rwdt_caller_base(),
+        rwdt_callee_with_jobs(
+            "  comment:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"$${{ github.workflow }}\"\n${rwdt_callee_jobs()}",
+        ),
+    )?
+    assert unrelated.len() == 1
+}
+
+test "reusable duplicate trigger: self calls and cycles skip" {
+    let self_source = "name: Build\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n${rwdt_callee_jobs()}  call-self:\n    uses: ./.github/workflows/build.yml\n"
+    let self_graph = rwdt_test_parse("build.yml", self_source)?
+    let self_check = rwdt_test_parse("build.yml", self_source)?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(self_graph)
+    let ctx = RuleContext.new()
+    ctx.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move docs))
+    assert check_reusable_workflow_duplicate_trigger(self_check, ctx).len() == 0
+
+    let a_source = "name: A\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  call-b:\n    uses: ./.github/workflows/b.yml\n"
+    let b_source = "name: B\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n${rwdt_callee_jobs()}  call-a:\n    uses: ./.github/workflows/a.yml\n"
+    let a_graph = rwdt_test_parse("a.yml", a_source)?
+    let b_graph = rwdt_test_parse("b.yml", b_source)?
+    let a_check = rwdt_test_parse("a.yml", a_source)?
+    let docs2: Vec<WorkflowDocument> = Vec.new()
+    docs2.push(a_graph)
+    docs2.push(b_graph)
+    let ctx2 = RuleContext.new()
+    ctx2.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move docs2))
+    assert check_reusable_workflow_duplicate_trigger(a_check, ctx2).len() == 0
+}
+
+test "reusable duplicate trigger: distinct caller jobs and callers stay separate" {
+    let two_jobs = rwdt_rule_findings(
+        "name: Release\non:\n  push:\n    branches: [main]\njobs:\n  call-a:\n    uses: ./.github/workflows/build.yml\n  call-b:\n    uses: ./.github/workflows/build.yml\n",
+        rwdt_callee_base(),
+    )?
+    assert two_jobs.len() == 2
+    assert two_jobs[0].message.contains("call-a")
+    assert two_jobs[1].message.contains("call-b")
+
+    let a_source = "name: Release\non:\n  push:\n    branches: [main]\njobs:\n  call-build:\n    uses: ./.github/workflows/build.yml\n"
+    let b_source = "name: Nightly\non:\n  push:\n    branches: [main]\njobs:\n  call-build:\n    uses: ./.github/workflows/build.yml\n"
+    let a_graph = rwdt_test_parse("release.yml", a_source)?
+    let b_graph = rwdt_test_parse("nightly.yml", b_source)?
+    let callee = rwdt_test_parse("build.yml", rwdt_callee_base())?
+    let a_check = rwdt_test_parse("release.yml", a_source)?
+    let b_check = rwdt_test_parse("nightly.yml", b_source)?
+    let docs: Vec<WorkflowDocument> = Vec.new()
+    docs.push(a_graph)
+    docs.push(b_graph)
+    docs.push(callee)
+    let ctx = RuleContext.new()
+    ctx.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move docs))
+    let from_a = check_reusable_workflow_duplicate_trigger(a_check, ctx)
+    assert from_a.len() == 1
+    let from_b = check_reusable_workflow_duplicate_trigger(b_check, ctx)
+    assert from_b.len() == 1
+}

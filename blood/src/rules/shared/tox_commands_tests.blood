@@ -1,0 +1,49 @@
+namespace actions_performance_lint
+
+// Tests for tox-commands.
+
+test "tox runs are detected only from executable non-help invocations" {
+    assert step_is_tox_run("tox")
+    assert step_is_tox_run("tox run")
+    assert step_is_tox_run("python -m tox -e lint")
+    assert step_is_tox_run("uv run tox")
+    assert !step_is_tox_run("tox --help")
+    assert !step_is_tox_run("tox -h")
+    assert !step_is_tox_run("tox --version")
+    assert !step_is_tox_run("echo tox")
+    assert !step_is_tox_run("echo ' tox '")
+    assert !step_is_tox_run("pytest")
+}
+
+test "tox-uv installation forms are recognized" {
+    assert step_installs_tox_uv("uv tool install tox --with tox-uv")
+    assert step_installs_tox_uv("uv tool install --with tox-uv tox")
+    assert step_installs_tox_uv("uv tool install tox --with=tox-uv")
+    assert step_installs_tox_uv("uv tool install tox -w tox-uv")
+    assert step_installs_tox_uv("uv tool install tox -w=tox-uv")
+    assert step_installs_tox_uv("pipx inject tox tox-uv")
+    assert step_installs_tox_uv("uv tool install tox --with tox-uv==0.1.4")
+    assert step_installs_tox_uv("pip install tox tox-uv")
+    assert step_installs_tox_uv("pip install tox-uv")
+    assert step_installs_tox_uv("uv pip install tox-uv==1.0")
+    assert step_installs_tox_uv("python -m pip install tox-uv")
+    assert step_installs_tox_uv("pip3 install tox tox-uv")
+    assert step_installs_tox_uv("pip3.12 install tox tox-uv")
+}
+
+test "tox-uv installation rejects tox-only, unrelated and displayed forms" {
+    assert !step_installs_tox_uv("uv tool install tox")
+    assert !step_installs_tox_uv("pipx install tox")
+    assert !step_installs_tox_uv("pipx inject tox other")
+    assert !step_installs_tox_uv("pip install tox")
+    assert !step_installs_tox_uv("uv tool install --with tox-uv tox-other")
+    assert !step_installs_tox_uv("pip install other --cache-dir tox-uv")
+    assert !step_installs_tox_uv("pip install -r tox-uv")
+    assert !step_installs_tox_uv("pip install --help tox-uv")
+    assert !step_installs_tox_uv("pip install tox-uv --dry-run")
+    assert !step_installs_tox_uv("pip2 install tox-uv")
+    assert !step_installs_tox_uv("uv tool install tox --with=tox-uvx")
+    assert !step_installs_tox_uv("echo 'pip install tox-uv'")
+    assert !step_installs_tox_uv("# pip install tox-uv")
+    assert !step_installs_tox_uv("pip install tox-uv --version")
+}

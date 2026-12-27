@@ -1,0 +1,13 @@
+namespace actions_performance_lint
+
+test "moto version comparison" {
+    assert moto_version_is_below_5121("5.1.20")
+    assert moto_version_is_below_5121("5.0.99")
+    assert moto_version_is_below_5121("4.2.3")
+    assert !moto_version_is_below_5121("5.1.21")
+    assert !moto_version_is_below_5121("5.2.0")
+    assert !moto_version_is_below_5121("6.0.0")
+    assert !moto_version_is_below_5121("latest")
+    assert !moto_version_is_below_5121("5.1")
+    assert !moto_version_is_below_5121("5.1.21.1")
+}

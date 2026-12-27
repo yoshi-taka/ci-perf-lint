@@ -1,0 +1,68 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-rust-cache-2-9-2.ts.
+
+pub fn prefer_rust_cache_2_9_2_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-rust-cache-2-9-2",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-rust-cache-2-9-2.md",
+    )
+}
+
+fn with_is_false(d: YamlDoc, step: WorkflowStep, key: str) -> bool {
+    match step.with_node {
+        .Some(id) => match d.value(id).get(key) ?? .Null {
+            .Bool(b) => !b,
+            .Str(s) => s == "false",
+            _ => false
+        },
+        .None => false
+    }
+}
+
+pub fn check_prefer_rust_cache_2_9_2(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job)
+            || !job_allows_actions_cache_restore(workflow, job)
+            || !job_allows_actions_cache_save(workflow, job)
+        {
+            continue
+        }
+        let offenders = Vec.new()
+        let anchor: Option<yaml.NodeId> = .None
+        for step in job.steps {
+            if cache_action_version_is_below(step, "Swatinem/rust-cache", (2, 9, 2))
+                && !step_is_statically_disabled(workflow.doc, step)
+                && !with_is_false(workflow.doc, step, "cache-targets")
+                && !with_is_false(workflow.doc, step, "save-if")
+            {
+                offenders.push((step.uses ?? "").clone())
+                if anchor.is_none() {
+                    anchor = .Some(step.uses_node ?? step.node)
+                }
+            }
+        }
+        if offenders.len() == 0 {
+            continue
+        }
+        let offenders_text = join_strs(offenders, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" pins rust-cache below the 2.9.2 target-cache milestone: $offenders_text.",
+            "rust-cache 2.9.2 includes cleanup fixes that retain build and fingerprint artifacts when library target names differ from package names, including cdylib/rlib/dylib/staticlib targets. Older cleanup can discard reusable dependency artifacts and force rebuilds on later runs. This benefit applies across operating systems and depends on the dependency graph.",
+            "Upgrade Swatinem/rust-cache to v2.9.2 or a later compatible release while preserving workspaces, cache keys, provider, and save policy. Check Node 24 runner compatibility and any intentional older pin before upgrading.",
+            "Compare warm cargo build/test duration and which dependencies recompile after restoring the cache. A cache hit alone does not prove the needed build/fingerprint artifacts were retained.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and upgrade old rust-cache refs to v2.9.2 or later. Keep provider, workspaces, and save conditions, inspect any intentional pin, and compare warm dependency rebuilds rather than just cache-hit output.",
+            50,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_rust_cache_2_9_2_meta(),
+            anchor,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

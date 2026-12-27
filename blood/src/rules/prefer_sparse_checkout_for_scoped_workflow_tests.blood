@@ -1,0 +1,75 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-sparse-checkout-for-scoped-workflow in the TS suite.
+
+fn psc_workflow(job: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: release\non:\n  push:\n    tags:\n      - 'v*'\njobs:\n  publish:\n    runs-on: ubuntu-latest\n$job",
+    )?
+}
+
+test "sparse-checkout flags narrow release job with explicit full history" {
+    let w = psc_workflow(
+        "    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: git describe --tags --always > packages/opencode/dist/version.txt\n      - uses: actions/upload-artifact@v4\n        with:\n          name: cli\n          path: packages/opencode/dist/*\n",
+    )?
+    let findings = check_prefer_sparse_checkout_for_scoped_workflow(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-sparse-checkout-for-scoped-workflow"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 72
+    assert findings[0].message.contains("appears to keep history available")
+    assert findings[0].why.contains("\"packages/opencode\"")
+    assert findings[0].suggestion.contains("Keep fetch-depth: 0")
+}
+
+test "sparse-checkout uses softer wording without explicit full-history signals" {
+    let w = psc_workflow(
+        "    steps:\n      - uses: actions/checkout@v4\n      - run: git checkout -b release-branch\n      - run: git commit --allow-empty -m release\n      - run: git push --set-upstream origin release-branch\n      - uses: actions/upload-artifact@v4\n        with:\n          name: cli\n          path: packages/opencode/dist/*\n",
+    )?
+    let findings = check_prefer_sparse_checkout_for_scoped_workflow(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Warning
+    assert findings[0].message.contains("uses only a narrow working tree")
+    assert findings[0].why.contains("full-history requirement is not visible")
+}
+
+test "sparse-checkout downgrades multi-checkout jobs" {
+    let w = psc_workflow(
+        "    steps:\n      - uses: actions/checkout@v4\n      - run: cat .github/approved-bot.json\n      - uses: actions/checkout@v4\n        with:\n          ref: cloudfoundry\n      - run: git checkout -b cloudfoundry-update\n      - run: git push --set-upstream origin cloudfoundry-update\n",
+    )?
+    let findings = check_prefer_sparse_checkout_for_scoped_workflow(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Suggestion
+    assert findings[0].score == 39
+    assert findings[0].message.contains("multiple checkouts")
+    assert findings[0].why.contains("manual review")
+}
+
+test "sparse-checkout excludes configured, local-action and non-history jobs" {
+    let configured = psc_workflow(
+        "    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n          sparse-checkout: packages/opencode\n      - run: git describe --tags > packages/opencode/dist/version.txt\n      - uses: actions/upload-artifact@v4\n        with:\n          path: packages/opencode/dist/*\n",
+    )?
+    assert check_prefer_sparse_checkout_for_scoped_workflow(configured).len() == 0
+
+    let local_action = psc_workflow(
+        "    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: ./.github/actions/setup-bun\n      - run: git describe --tags > packages/opencode/dist/version.txt\n",
+    )?
+    assert check_prefer_sparse_checkout_for_scoped_workflow(local_action).len() == 0
+
+    let no_history = psc_workflow(
+        "    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/upload-artifact@v4\n        with:\n          path: packages/opencode/dist/*\n",
+    )?
+    assert check_prefer_sparse_checkout_for_scoped_workflow(no_history).len() == 0
+}
+
+test "sparse-checkout excludes agentic docs inspection" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: docs\non:\n  schedule:\n    - cron: '0 */12 * * *'\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: git log --oneline\n      - uses: sst/opencode/github@latest\n        with:\n          prompt: |\n            Review changed files and update packages/web/src/content/docs/*\n      - uses: actions/upload-artifact@v4\n        with:\n          path: packages/opencode/dist/*\n",
+    )?
+    assert check_prefer_sparse_checkout_for_scoped_workflow(w).len() == 0
+}

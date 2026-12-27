@@ -1,0 +1,140 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-localstack-alternatives.ts.
+
+pub fn prefer_localstack_alternatives_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-localstack-alternatives",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-localstack-alternatives.md",
+    )
+}
+
+fn is_hex_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+}
+
+/// `^(?:docker\.io\/)?localstack\/localstack(?:-pro)?(?::[\w.-]+)?(?:@sha256:[a-fA-F0-9]{64})?$`
+pub fn is_localstack_image(image: str) -> bool {
+    let s = image.clone()
+    if s.starts_with("docker.io/") {
+        s = s[10..].clone()
+    }
+    if !s.starts_with("localstack/localstack") {
+        return false
+    }
+    s = s[21..].clone()
+    if s.starts_with("-pro") {
+        s = s[4..].clone()
+    }
+    if s.starts_with(":") {
+        let i: u64 = 1
+        while i < s.len() && (is_word_byte(s.byte(i)) || s.byte(i) == 46 || s.byte(i) == 45) {
+            i += 1
+        }
+        if i == 1 {
+            return false
+        }
+        s = s[i..].clone()
+    }
+    if s.starts_with("@sha256:") {
+        let hex = s[8..]
+        if hex.len() != 64 {
+            return false
+        }
+        let j: u64 = 0
+        while j < 64 {
+            if !is_hex_byte(hex.byte(j)) {
+                return false
+            }
+            j += 1
+        }
+        s = hex[64..].clone()
+    }
+    s.is_empty()
+}
+
+fn localstack_add(
+    mut findings: Vec<Diagnostic>,
+    mut reported_jobs: Set<str>,
+    workflow: WorkflowDocument,
+    image: str,
+    node: Option<yaml.NodeId>,
+    job_label: str,
+    service_label: Option<str>,
+) {
+    if reported_jobs.contains(job_label) {
+        return
+    }
+    let _ = reported_jobs.insert(job_label.clone())
+    let subject = match service_label {
+        .Some(service) => "uses LocalStack service \"$service\"".clone(),
+        .None => "runs LocalStack via docker run".clone()
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Job \"$job_label\" $subject ($image); evaluate AWS Emulator, Floci, MiniStack, or fakecloud for local AWS emulation.",
+        "AWS Emulator is a candidate for AWS behavior fidelity and API speed; other alternatives can offer lower memory use and faster CI startup. Floci, MiniStack, and fakecloud provide different startup, image, and memory footprints, with real integration-suite migrations in existing OSS projects. Savings and compatibility depend on the services, operations, runtimes, and cross-service flows exercised; LocalStack use alone does not prove a slowdown.",
+        "Evaluate AWS Emulator for behavior fidelity and API speed alongside Floci, MiniStack, and fakecloud. Other alternatives can use less memory and start faster in CI. Run the existing integration suite, then migrate only if compatibility holds and measured costs improve. Pin a released package or image, review licensing (including fakecloud's AGPL-3.0), and preserve test coverage. Do not blindly swap images or weaken assertions.",
+        "Compare AWS behavior fidelity, API latency and throughput, cold package-download or image-pull and install time, readiness time, peak memory including child containers, and complete integration-test duration on equivalent runners. Verify Lambda execution, persistence, IAM behavior, and cross-service event delivery where used.",
+        "Review ${workflow.relative_path} job \"$job_label\" and its LocalStack image $image. Inventory required AWS operations and cross-service flows. Compare AWS Emulator, Floci, MiniStack, and fakecloud using the unchanged integration suite. Evaluate AWS Emulator for behavior fidelity and API speed separately from memory and CI startup, where other alternatives can be better. Check licensing and runtime requirements, and migrate only after compatibility and performance validation. Preserve endpoints, readiness checks, isolation, and coverage; do not auto-replace with an API-only mock.",
+        50,
+    )
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_localstack_alternatives_meta(),
+        node,
+        .Legacy(details),
+    ))
+}
+
+pub fn check_prefer_localstack_alternatives(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let reported_jobs = Set.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let .Some(services) = workflow.doc.get(job.node, "services") else { continue }
+        if workflow.doc.kind(services) != .Map {
+            continue
+        }
+        let i: u64 = 0
+        while i < workflow.doc.len(services) {
+            if workflow.doc.pair_value(services, i) is .Some(value) {
+                if workflow.doc.kind(value) == .Map {
+                    if workflow.doc.get(value, "image") is .Some(image_node) {
+                        if workflow.doc.scalar_text(image_node) is .Some(image) {
+                            if is_localstack_image(image) {
+                                let key = workflow.doc.pair_key(services, i) ?? services
+                                localstack_add(
+                                    mut findings,
+                                    mut reported_jobs,
+                                    workflow,
+                                    image,
+                                    .Some(image_node),
+                                    job.id,
+                                    .Some(workflow.doc.scalar_text(key) ?? ""),
+                                )
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    for run in docker_image_runs(workflow, { image => is_localstack_image(image) }) {
+        localstack_add(
+            mut findings,
+            mut reported_jobs,
+            workflow,
+            run.image,
+            run.node,
+            run.job_name,
+            .None,
+        )
+    }
+    findings
+}

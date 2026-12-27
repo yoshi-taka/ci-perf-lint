@@ -1,0 +1,98 @@
+namespace actions_performance_lint
+
+fn pw311_test_wf(image: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: HTTP mock\non: push\njobs:\n  integration:\n    runs-on: ubuntu-latest\n    services:\n      mock:\n        image: '$image'\n    steps:\n      - run: echo test\n",
+    )?
+}
+
+fn pw311_test_run(image: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: HTTP mock run\non: push\njobs:\n  integration:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker run -d --rm -p 8080:8080 $image\n",
+    )?
+}
+
+test "wiremock 3.11 flags older service images" {
+    let old = pw311_test_wf("wiremock/wiremock:3.10.0")?
+    let findings = check_prefer_wiremock_3_11(old)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-wiremock-3-11"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 50
+    assert findings[0].message.contains("service \"mock\" pins")
+    assert findings[0].suggestion.contains("3.11.0")
+    assert findings[0].why.contains("XSLT")
+    assert findings[0].suggestion.contains("Java 11+")
+
+    for image in [
+        "wiremock/wiremock:3.10.0-1",
+        "wiremock/wiremock:2.0.0",
+        "docker.io/wiremock/wiremock:3.10.0",
+    ] {
+        let w = pw311_test_wf(image)?
+        assert check_prefer_wiremock_3_11(w).len() == 1
+    }
+}
+
+test "wiremock 3.11 accepts current and non-matching images" {
+    for image in [
+        "wiremock/wiremock:3.11.0",
+        "wiremock/wiremock:4.0.0",
+        "wiremock/wiremock:latest",
+        "wiremock/wiremock:3.10",
+        "wiremock/wiremock:3.10.0-rc.1",
+        "wiremock/wiremock:3.10.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "example.com/wiremock/wiremock:3.10.0",
+        "wiremock/wiremock-other:3.10.0",
+        "wiremock/wiremock:3.10.0-alpine",
+    ] {
+        let w = pw311_test_wf(image)?
+        assert check_prefer_wiremock_3_11(w).len() == 0
+    }
+}
+
+test "wiremock 3.11 skips disabled jobs and compares each service" {
+    let disabled = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  integration:\n    if: 'false'\n    runs-on: ubuntu-latest\n    services:\n      mock:\n        image: wiremock/wiremock:3.10.0\n    steps:\n      - run: echo test\n",
+    )?
+    assert check_prefer_wiremock_3_11(disabled).len() == 0
+
+    let multiple = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  integration:\n    runs-on: ubuntu-latest\n    services:\n      mock:\n        image: wiremock/wiremock:3.10.0\n      other:\n        image: wiremock/wiremock:2.0.0\n    steps:\n      - run: echo test\n",
+    )?
+    assert check_prefer_wiremock_3_11(multiple).len() == 2
+}
+
+test "wiremock 3.11 flags old docker run images" {
+    let old = pw311_test_run("wiremock/wiremock:3.10.0")?
+    let f1 = check_prefer_wiremock_3_11(old)
+    assert f1.len() == 1
+    assert f1[0].message.contains("runs")
+
+    let revision = pw311_test_run("wiremock/wiremock:3.10.0-1")?
+    assert check_prefer_wiremock_3_11(revision).len() == 1
+
+    let wrapped = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  integration:\n    runs-on: ubuntu-latest\n    steps:\n      - run: nohup docker run -d --rm -p 8080:8080 wiremock/wiremock:3.10.0\n",
+    )?
+    assert check_prefer_wiremock_3_11(wrapped).len() == 1
+
+    for image in [
+        "wiremock/wiremock:3.11.0",
+        "wiremock/wiremock:latest",
+    ] {
+        let w = pw311_test_run(image)?
+        assert check_prefer_wiremock_3_11(w).len() == 0
+    }
+}

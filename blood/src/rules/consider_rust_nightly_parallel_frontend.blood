@@ -1,0 +1,482 @@
+namespace actions_performance_lint
+
+// Port of src/rules/consider-rust-nightly-parallel-frontend.ts. The scan
+// branch that reads .cargo/config files is not ported; like the TS rule
+// without a scan, config_has_frontend_setting returns false.
+
+pub fn consider_rust_nightly_parallel_frontend_meta() -> RuleMeta {
+    RuleMeta.new(
+        "consider-rust-nightly-parallel-frontend",
+        .Suggestion,
+        .Medium,
+        "docs/rules/consider-rust-nightly-parallel-frontend.md",
+    )
+}
+
+fn crn_digits(text: str, start: u64, count: u64) -> Option<u64> {
+    if start + count > text.len() {
+        return .None
+    }
+    let i = start
+    while i < start + count {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            return .None
+        }
+        i += 1
+    }
+    .Some(start + count)
+}
+
+fn crn_is_nightly(toolchain: str) -> bool {
+    if !toolchain.starts_with("nightly") {
+        return false
+    }
+    let i: u64 = 7
+    if i == toolchain.len() {
+        return true
+    }
+    if toolchain.byte(i) == 45 {
+        // Optional -YYYY-MM-DD date.
+        let date_end = match crn_digits(toolchain, i + 1, 4) {
+            .Some(v) => v,
+            .None => return false
+        }
+        if date_end >= toolchain.len() || toolchain.byte(date_end) != 45 {
+            return false
+        }
+        let month_end = match crn_digits(toolchain, date_end + 1, 2) {
+            .Some(v) => v,
+            .None => return false
+        }
+        if month_end >= toolchain.len() || toolchain.byte(month_end) != 45 {
+            return false
+        }
+        let day_end = match crn_digits(toolchain, month_end + 1, 2) {
+            .Some(v) => v,
+            .None => return false
+        }
+        if day_end == toolchain.len() {
+            return true
+        }
+        if toolchain.byte(day_end) != 45 {
+            return false
+        }
+        return crn_arch_suffix(toolchain, day_end + 1)
+    }
+    false
+}
+
+/// `(?:x86_64|aarch64|i686)-[\w-]+` at the end.
+fn crn_arch_suffix(toolchain: str, start: u64) -> bool {
+    let arches = "x86_64 aarch64 i686".split(" ")
+    let i = start
+    let matched_arch = ""
+    for arch in arches {
+        if toolchain[i..].starts_with(arch) {
+            matched_arch = arch.clone()
+        }
+    }
+    if matched_arch.is_empty() {
+        return false
+    }
+    let after_arch = i + matched_arch.len()
+    if after_arch >= toolchain.len() || toolchain.byte(after_arch) != 45 {
+        return false
+    }
+    let rest = toolchain[after_arch + 1..]
+    if rest.len() == 0 {
+        return false
+    }
+    let k: u64 = 0
+    while k < rest.len() {
+        let b = rest.byte(k)
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 45
+        if !ok {
+            return false
+        }
+        k += 1
+    }
+    true
+}
+
+fn crn_env_reference(value: str) -> Option<str> {
+    if !value.starts_with("$${{") || !value.ends_with("}}") {
+        return .None
+    }
+    let inner = value[3..value.len() - 2].trim()
+    if !inner.starts_with("env.") {
+        return .None
+    }
+    let name = inner[4..].trim()
+    if name.len() == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+        if !ok {
+            return .None
+        }
+        i += 1
+    }
+    .Some(name.clone())
+}
+
+fn crn_resolve_toolchain(value: Option<YamlValue>, env: Map<str, YamlValue>) -> Option<str> {
+    let raw = match value {
+        .Some(.Str(s)) => s.clone(),
+        _ => return .None
+    }
+    let resolved = match crn_env_reference(raw) {
+        .Some(key) => match env.get(key) ?? .Null {
+            .Str(s) => s.clone(),
+            _ => return .None
+        },
+        .None => raw
+    }
+    if resolved.contains("$${{") {
+        return .None
+    }
+    .Some(resolved)
+}
+
+fn crn_replace_unit_sep(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 31 {
+            out.push(" ")
+        } else {
+            out.push(text[i..i + 1])
+        }
+        i += 1
+    }
+    out
+}
+
+fn crn_has_frontend_setting(text: str) -> bool {
+    let normalized = crn_replace_unit_sep(text)
+    let from: u64 = 0
+    let i = from
+    while i < normalized.len() {
+        if i + 1 < normalized.len() && normalized.byte(i) == 45 && normalized.byte(i + 1) == 90 {
+            // -Z, then optional spaces/quote/comma/quote/spaces, then threads.
+            let k = i + 2
+            while k < normalized.len() && wa_is_space(normalized.byte(k)) {
+                k += 1
+            }
+            if k < normalized.len() && (normalized.byte(k) == 39 || normalized.byte(k) == 34) {
+                k += 1
+            }
+            while k < normalized.len() && wa_is_space(normalized.byte(k)) {
+                k += 1
+            }
+            if k < normalized.len() && normalized.byte(k) == 44 {
+                k += 1
+            }
+            while k < normalized.len() && wa_is_space(normalized.byte(k)) {
+                k += 1
+            }
+            if k < normalized.len() && (normalized.byte(k) == 39 || normalized.byte(k) == 34) {
+                k += 1
+            }
+            while k < normalized.len() && wa_is_space(normalized.byte(k)) {
+                k += 1
+            }
+            if normalized[k..].starts_with("threads") {
+                let after = k + 7
+                if after >= normalized.len() || !wa_is_word_byte(normalized.byte(after)) {
+                    return true
+                }
+            }
+        }
+        if i + 1 < normalized.len() && normalized.byte(i) == 45 && normalized.byte(i + 1) == 45 {
+            if normalized[i..].starts_with("--jobs") {
+                let after = i + 6
+                if normalized[after..].starts_with("-frontend") {
+                    let end = after + 9
+                    if end >= normalized.len() || !wa_is_word_byte(normalized.byte(end)) {
+                        return true
+                    }
+                } else if after >= normalized.len() || !wa_is_word_byte(normalized.byte(after)) {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn crn_config_has_frontend_setting(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    context: RuleContext,
+) -> bool {
+    let _ = workflow
+    let _ = job
+    let _ = step
+    let _ = context
+    // Reading .cargo/config needs the scan context, which is not ported.
+    false
+}
+
+fn crn_step_if_is_false(d: YamlDoc, step: WorkflowStep) -> bool {
+    match step.if_node {
+        .Some(id) => match d.value(id) {
+            .Bool(b) => !b,
+            _ => false
+        },
+        .None => false
+    }
+}
+
+fn crn_job_if_is_false(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.raw(workflow).get("if") {
+        .Some(.Bool(b)) => !b,
+        _ => false
+    }
+}
+
+fn crn_has_assignment(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, name, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !wa_is_word_byte(text.byte(idx - 1))
+        if before_ok {
+            let end = idx + name.len()
+            let after_ok = end >= text.len() || !wa_is_word_byte(text.byte(end))
+            if after_ok {
+                let k = end
+                let mut_k = k
+                while mut_k < text.len() && wa_is_space(text.byte(mut_k)) {
+                    mut_k += 1
+                }
+                if mut_k < text.len() && text.byte(mut_k) == 61 {
+                    return true
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn crn_shell_configuration_unknown(run: str) -> bool {
+    for name in "RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS RUSTUP_TOOLCHAIN CARGO_HOME"
+        .split(" ")
+    {
+        if crn_has_assignment(run, name) {
+            return true
+        }
+    }
+    if wa_has_word(run, "rustup")
+        && (wa_has_word(run, "default") || wa_has_word(run, "override"))
+    {
+        return true
+    }
+    run.contains("$$GITHUB_ENV")
+}
+
+fn crn_env_value(env: Map<str, YamlValue>, key: str) -> Option<YamlValue> {
+    match env.get(key) ?? .Null {
+        .Null => .None,
+        other => .Some(other)
+    }
+}
+
+fn crn_first_flag(env: Map<str, YamlValue>) -> YamlValue {
+    for key in "CARGO_ENCODED_RUSTFLAGS RUSTFLAGS CARGO_BUILD_RUSTFLAGS".split(" ") {
+        match crn_env_value(env, key) {
+            .Some(v) => return v,
+            .None => {}
+        }
+    }
+    .Null
+}
+
+fn crn_nightly_command(segment: str, env: Map<str, YamlValue>, default_toolchain: Option<str>) -> bool {
+    let .Some(words) = static_shell_words(segment) else { return false }
+    if words.len() == 0 || words[0] != "cargo" {
+        return false
+    }
+    for word in words {
+        if word == "--config" || word.starts_with("--config=") {
+            return false
+        }
+    }
+    let index: u64 = 1
+    let explicit_toolchain: Option<str> = .None
+    if index < words.len() && words[index].starts_with("+") {
+        explicit_toolchain = .Some(words[index][1..].clone())
+        index += 1
+    }
+    let toolchain: Option<str> = match explicit_toolchain {
+        .Some(t) => .Some(t),
+        .None => match crn_resolve_toolchain(crn_env_value(env, "RUSTUP_TOOLCHAIN"), env) {
+            .Some(t) => .Some(t),
+            .None => default_toolchain
+        }
+    }
+    let toolchain_text = match toolchain {
+        .Some(t) => t,
+        .None => return false
+    }
+    if !crn_is_nightly(toolchain_text) {
+        return false
+    }
+    if index >= words.len() {
+        return false
+    }
+    let verb = words[index]
+    if verb == "build" || verb == "test" || verb == "check" {
+        return true
+    }
+    if verb == "nextest" {
+        let next = index + 1
+        if next < words.len() && words[next] == "run" {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_consider_rust_nightly_parallel_frontend(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || crn_job_if_is_false(workflow, job) {
+            continue
+        }
+        let default_toolchain: Option<str> = .None
+        let shell_configuration_unknown = false
+        let affected = Vec.new()
+        let step_index: u64 = 0
+        while step_index < job.steps.len() {
+            let step = job.steps[step_index]
+            step_index += 1
+            if crn_step_if_is_false(workflow.doc, step) {
+                continue
+            }
+            let env = workflow_step_env(workflow, job, step)
+
+            let uses = ""
+            match step.uses {
+                .Some(u) => uses = ascii_lower(u),
+                .None => {}
+            }
+            if uses.starts_with("dtolnay/rust-toolchain@") {
+                let suffix = uses[23..].clone()
+                if step.if_cond is .Some(_) {
+                    default_toolchain = .None
+                } else {
+                    let input: Option<YamlValue> = match step.with_value(workflow) {
+                        .Some(.Map(pairs)) => {
+                            let found: Option<YamlValue> = .None
+                            for pair in pairs {
+                                if pair.key == "toolchain" {
+                                    found = .Some(YamlValue.dupe(pair.value))
+                                }
+                            }
+                            found
+                        }
+                        _ => .None
+                    }
+                    let value: Option<YamlValue> = match input {
+                        .Some(v) => .Some(v),
+                        .None => .Some(.Str(suffix))
+                    }
+                    default_toolchain = crn_resolve_toolchain(value, env)
+                }
+            }
+
+            let run = step.run ?? ""
+            if crn_shell_configuration_unknown(run) {
+                shell_configuration_unknown = true
+            }
+            if shell_configuration_unknown {
+                continue
+            }
+
+            if crn_env_value(env, "CARGO_HOME") is .Some(_) {
+                continue
+            }
+            match crn_env_value(env, "RUSTUP_TOOLCHAIN") {
+                .Some(v) => {
+                    if crn_resolve_toolchain(.Some(v), env) is .None {
+                        continue
+                    }
+                }
+                .None => {}
+            }
+            let flags = crn_first_flag(env)
+            match flags {
+                .Null => {}
+                .Str(s) => {
+                    if s.contains("$") || crn_has_frontend_setting(s) {
+                        continue
+                    }
+                }
+                _ => continue
+            }
+
+            let segments = shell_command_segments(run)
+            let has_cd = false
+            for segment in segments {
+                if segment.starts_with("cd ") || segment == "cd" {
+                    has_cd = true
+                }
+            }
+            if has_cd {
+                continue
+            }
+            let nightly_commands = false
+            for segment in segments {
+                if crn_nightly_command(segment, env, default_toolchain) {
+                    nightly_commands = true
+                }
+            }
+            if nightly_commands && !crn_config_has_frontend_setting(workflow, job, step, context) {
+                affected.push(step_index - 1)
+            }
+        }
+        if affected.len() == 0 {
+            continue
+        }
+        let first = job.steps[affected[0]]
+        let node: Option<yaml.NodeId> = match first.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(first.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" compiles Rust with nightly in ${affected.len()} step(s) without a visible frontend parallelism setting.",
+            "Cargo already compiles crates in parallel, but a large remaining crate can leave cores idle. Nightly frontend parallelism may reduce that tail; gains depend on the workload and memory use can increase.",
+            "Benchmark RUSTFLAGS with -Zthreads=0 on the existing nightly toolchain, preserving other flags. Use --jobs-frontend=0 instead where supported; retain deliberate thread limits.",
+            "Compare compilation and total job wall-clock time plus peak memory on the same runner, toolchain, features, and cache state. Keep the setting only if measurements improve.",
+            "Review ${workflow.relative_path} job \"${job.id}\"; verify the pinned nightly supports -Zthreads=0 (or --jobs-frontend=0), preserve existing flags and toolchains, and benchmark runtime and peak memory before enabling frontend parallelism.",
+            25,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            consider_rust_nightly_parallel_frontend_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

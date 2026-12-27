@@ -1,0 +1,886 @@
+namespace actions_performance_lint
+
+// Port of src/repository-diagnostics/docker-compiled-build-source-layer-diagnostics.ts
+// and the docker-source-bind evidence helpers.
+
+struct DcmpProbes {
+    has_cargo_manifest: bool
+    has_go_mod: bool
+    has_maven_pom: bool
+    has_gradle_build: bool
+}
+
+struct DcmpBuild {
+    language: str
+    outputs: Vec<str>
+    directories: bool
+}
+
+struct DcmpCopyEntry {
+    instr: RdrtInstr
+    workdir: Option<str>
+}
+
+struct DcmpCandidate {
+    copy: RdrtInstr
+    build: RdrtInstr
+    source: str
+    destination: str
+    compilation: DcmpBuild
+}
+
+fn dcmp_has_in_dir(scan: RepositoryScanContext, context: str, name: str) -> bool {
+    let rel = if context == "." || context.len() == 0 {
+        name.clone()
+    } else {
+        "${context}/${name}".clone()
+    }
+    scan.cached_has(rel.clone()) || scan.cached_has_text(rel.clone())
+}
+
+fn dcmp_probes(scan: RepositoryScanContext, context: str) -> DcmpProbes {
+    let gradle = dcmp_has_in_dir(scan, context, "build.gradle".clone())
+        || dcmp_has_in_dir(scan, context, "build.gradle.kts".clone())
+        || dcmp_has_in_dir(scan, context, "settings.gradle".clone())
+        || dcmp_has_in_dir(scan, context, "settings.gradle.kts".clone())
+    DcmpProbes {
+        has_cargo_manifest: dcmp_has_in_dir(scan, context, "Cargo.toml".clone()),
+        has_go_mod: dcmp_has_in_dir(scan, context, "go.mod".clone()),
+        has_maven_pom: dcmp_has_in_dir(scan, context, "pom.xml".clone()),
+        has_gradle_build: gradle,
+    }
+}
+
+fn dcmp_resolve_path(value: str, workdir: Option<str>, glob: bool) -> Option<str> {
+    if value.len() == 0 {
+        return .None
+    }
+    let chars = if glob {
+        "$`{}\\? \t\n\r".split("|")
+    } else {
+        "$`{}\\? \t\n\r*[]".split("|")
+    }
+    let _ = chars
+    if value.contains("$") || value.contains("`") || value.contains("{") || value.contains("}")
+        || value.contains("\\") || value.contains("?") || value.contains(" ") || value.contains("\t")
+        || value.contains("\n") || value.contains("\r")
+    {
+        return .None
+    }
+    if !glob && (value.contains("*") || value.contains("[") || value.contains("]")) {
+        return .None
+    }
+    if value.starts_with("/") {
+        return .Some(mbc_posix_normalize(value))
+    }
+    match workdir {
+        .Some(wd) => .Some(mbc_posix_normalize("${wd}/${value}".clone())),
+        .None => .None
+    }
+}
+
+fn dcmp_within(value: str, directory: str) -> bool {
+    if value == directory {
+        return true
+    }
+    let base = if directory.len() > 1 && directory.ends_with("/") {
+        directory[..directory.len() - 1].clone()
+    } else {
+        directory.clone()
+    }
+    if base == "/" {
+        return value.starts_with("/")
+    }
+    value.starts_with("${base}/".clone())
+}
+
+fn dcmp_is_env_assignment(token: str) -> bool {
+    if token.len() == 0 {
+        return false
+    }
+    let b0 = token.byte(0)
+    if !((b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) || b0 == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < token.len() {
+        let b = token.byte(i)
+        if b == 61 {
+            return true
+        }
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn dcmp_run_commands(instr: RdrtInstr) -> Option<Vec<Vec<str>>> {
+    let text = if instr.json_strings.len() > 0 {
+        let parts: Vec<str> = Vec.new()
+        for s in instr.json_strings.clone() {
+            parts.push(s.clone())
+        }
+        if parts.len() == 0 {
+            return .None
+        }
+        let commands: Vec<Vec<str>> = Vec.new()
+        let cmd: Vec<str> = Vec.new()
+        for p in parts {
+            cmd.push(p.clone())
+        }
+        commands.push(cmd)
+        return .Some(commands)
+    } else {
+        instr.args.trim().clone()
+    }
+    if text.contains(";") || text.contains("|") || text.contains("<") || text.contains(">")
+        || text.contains("`") || text.contains("\n") || text.contains("$(")
+    {
+        return .None
+    }
+    let words = drs_shell_words(text)
+    let commands: Vec<Vec<str>> = Vec.new()
+    let current: Vec<str> = Vec.new()
+    for w in words {
+        if w == "&&" {
+            commands.push(current.clone())
+            current = Vec.new()
+        } else {
+            current.push(w.clone())
+        }
+    }
+    commands.push(current)
+    let out: Vec<Vec<str>> = Vec.new()
+    for raw_cmd in commands {
+        let cmd: Vec<str> = Vec.new()
+        for w in raw_cmd {
+            cmd.push(w.clone())
+        }
+        let mut_i: u64 = 0
+        while mut_i < cmd.len() {
+            let w = cmd[mut_i]
+            if w.starts_with("--mount=") || dcmp_is_env_assignment(w.clone()) {
+                mut_i += 1
+            } else {
+                break
+            }
+        }
+        let trimmed: Vec<str> = Vec.new()
+        let ti: u64 = mut_i
+        while ti < cmd.len() {
+            trimmed.push(cmd[ti].clone())
+            ti += 1
+        }
+        out.push(trimmed)
+    }
+    .Some(out)
+}
+
+fn dcmp_option_value(args: Vec<str>, flag: str) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == flag {
+            if i + 1 < args.len() {
+                return .Some(args[i + 1].clone())
+            }
+            return .None
+        }
+        if args[i].starts_with("${flag}=") {
+            return .Some(args[i][flag.len() + 1..].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+fn dcmp_arg_has_value(args: Vec<str>, values: Vec<str>) -> bool {
+    for a in args {
+        if values.contains(a.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn dcmp_source_bind_build(
+    instr: RdrtInstr,
+    workdir: Option<str>,
+    probes: DcmpProbes,
+) -> Option<DcmpBuild> {
+    let .Some(commands) = dcmp_run_commands(instr.clone()) else { return .None }
+    let lower_text = ascii_lower(instr.text.clone())
+    if lower_text.contains("-mod=mod") || lower_text.contains("-mod mod") {
+        return .None
+    }
+    if commands.len() == 0 {
+        return .None
+    }
+    let result: Option<DcmpBuild> = .None
+    for args in commands {
+        let a0 = if args.len() > 0 { args[0] } else { "" }
+        let a1 = if args.len() > 1 { args[1] } else { "" }
+        let build: Option<DcmpBuild> = if a0 == "go" && a1 == "build" && probes.has_go_mod {
+            match dcmp_option_value(args.clone(), "-o".clone()) {
+                .Some(output) => {
+                    if output.ends_with("/") {
+                        .None
+                    } else {
+                        match dcmp_resolve_path(output, workdir.clone(), false) {
+                            .Some(resolved) => {
+                                let outputs: Vec<str> = Vec.new()
+                                outputs.push(resolved)
+                                .Some(DcmpBuild {
+                                    language: "Go".clone(),
+                                    outputs,
+                                    directories: false,
+                                })
+                            }
+                            .None => .None
+                        }
+                    }
+                }
+                .None => .None
+            }
+        } else if a0 == "cargo" && a1 == "build" && probes.has_cargo_manifest {
+            match dcmp_option_value(args.clone(), "--target-dir".clone()) {
+                .Some(output) => {
+                    match dcmp_resolve_path(output, workdir.clone(), false) {
+                        .Some(resolved) => {
+                            let outputs: Vec<str> = Vec.new()
+                            outputs.push(resolved)
+                            .Some(DcmpBuild {
+                                language: "Rust".clone(),
+                                outputs,
+                                directories: true,
+                            })
+                        }
+                        .None => .None
+                    }
+                }
+                .None => .None
+            }
+        } else {
+            match workdir.clone() {
+                .Some(wd) => {
+                    let disallowed = {
+                        let found = false
+                        for arg in args.clone() {
+                            if arg == "-f" || arg == "--file" || arg == "-p"
+                                || arg == "--project-dir"
+                                || arg.starts_with("-f=") || arg.starts_with("--file=")
+                                || arg.starts_with("-p=")
+                                || arg.starts_with("--project-dir=")
+                                || arg.starts_with("-Dmaven.multiModuleProjectDirectory")
+                            {
+                                found = true
+                            }
+                        }
+                        found
+                    }
+                    if disallowed {
+                        .None
+                    } else if (a0 == "mvn" || a0 == "./mvnw") && probes.has_maven_pom
+                        && dcmp_arg_has_value(args.clone(), "package|verify|install".split("|"))
+                    {
+                        let outputs: Vec<str> = Vec.new()
+                        outputs.push(mbc_posix_normalize("${wd}/target".clone()))
+                        .Some(DcmpBuild {
+                            language: "Java (Maven)".clone(),
+                            outputs,
+                            directories: true,
+                        })
+                    } else if (a0 == "gradle" || a0 == "./gradlew") && probes.has_gradle_build
+                        && dcmp_arg_has_value(args.clone(), "build|assemble|bootJar|shadowJar".split("|"))
+                    {
+                        let outputs: Vec<str> = Vec.new()
+                        outputs.push(mbc_posix_normalize("${wd}/build/libs".clone()))
+                        .Some(DcmpBuild {
+                            language: "Java (Gradle)".clone(),
+                            outputs,
+                            directories: true,
+                        })
+                    } else {
+                        .None
+                    }
+                }
+                .None => .None
+            }
+        }
+        let .Some(b) = build else { return .None }
+        match result.clone() {
+            .Some(prev) => {
+                if prev.language != b.language {
+                    return .None
+                }
+                let merged: Vec<str> = Vec.new()
+                for o in prev.outputs {
+                    merged.push(o.clone())
+                }
+                for o in b.outputs {
+                    merged.push(o.clone())
+                }
+                result = .Some(DcmpBuild {
+                    language: prev.language,
+                    outputs: merged,
+                    directories: prev.directories,
+                })
+            }
+            .None => result = .Some(b)
+        }
+    }
+    result
+}
+
+fn dcmp_flag_value(instr: RdrtInstr, name: str) -> Option<str> {
+    for flag in instr.flags.clone() {
+        if flag.0 == name {
+            return .Some(flag.1.clone())
+        }
+    }
+    .None
+}
+
+fn dcmp_source_bind_supplies_region(instr: RdrtInstr, region_path: str, workdir: str) -> bool {
+    for flag in instr.flags.clone() {
+        if flag.0 != "mount" || flag.1.len() == 0 {
+            continue
+        }
+        let mut_kind = "bind".clone()
+        let mut_target: Option<str> = .None
+        for part in flag.1.split(",") {
+            let eq = part.find("=") ?? part.len()
+            let key = ascii_lower(part[..eq].trim().clone())
+            let value = if eq < part.len() {
+                let raw = part[eq + 1..].trim().clone()
+                let mut_v = raw
+                if mut_v.len() >= 2 && (mut_v.byte(0) == 34 || mut_v.byte(0) == 39)
+                    && mut_v.byte(mut_v.len() - 1) == mut_v.byte(0)
+                {
+                    mut_v = mut_v[1..mut_v.len() - 1].clone()
+                }
+                mut_v
+            } else {
+                "".clone()
+            }
+            if key == "type" {
+                mut_kind = value
+            } else if key == "target" || key == "dst" || key == "destination" {
+                mut_target = .Some(value)
+            }
+        }
+        if mut_kind != "bind" {
+            continue
+        }
+        match mut_target {
+            .Some(target) => {
+                match dcmp_resolve_path(target, .Some(workdir.clone()), false) {
+                    .Some(resolved) => {
+                        if dcmp_within(region_path.clone(), resolved) {
+                            return true
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn dcmp_safe_prefix(
+    stages: Vec<DrsStage>,
+    stage: DrsStage,
+    copy_index: u64,
+) -> bool {
+    match stage.parent {
+        .Some(pi) => {
+            match stages[pi].parent {
+                .Some(_) => return false,
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    let entries: Vec<RdrtInstr> = Vec.new()
+    match stage.parent {
+        .Some(pi) => {
+            for e in stages[pi].entries.clone() {
+                entries.push(e.instr.clone())
+            }
+        }
+        .None => {}
+    }
+    let si: u64 = 0
+    while si < copy_index && si < stage.entries.len() {
+        entries.push(stage.entries[si].instr.clone())
+        si += 1
+    }
+    for instr in entries {
+        if instr.keyword != "run" {
+            continue
+        }
+        let lower = ascii_lower(instr.text.clone())
+        if lower.contains(";") || lower.contains("&") || lower.contains("|") {
+            return false
+        }
+        let mut_rest = lower.clone()
+        if mut_rest.starts_with("run ") {
+            mut_rest = mut_rest[4..].trim().clone()
+        }
+        while mut_rest.starts_with("--mount=") {
+            if mut_rest.contains(" ") {
+                mut_rest = mut_rest[(mut_rest.find(" ") ?? mut_rest.len())..].trim().clone()
+            } else {
+                return false
+            }
+        }
+        let allowed = "go mod download|cargo fetch|mvn dependency:go-offline|./mvnw dependency:go-offline|gradle dependencies|./gradlew dependencies"
+            .split("|")
+        let mut_ok = false
+        for phrase in allowed {
+            if mut_rest.starts_with(phrase) {
+                let rest = mut_rest[phrase.len()..].clone()
+                if rest.is_empty() || !wa_is_word_byte(rest.byte(0)) {
+                    mut_ok = true
+                }
+            }
+        }
+        if !mut_ok {
+            return false
+        }
+    }
+    true
+}
+
+struct DcmpSourceCopy {
+    source: str
+    destination: str
+}
+
+fn dcmp_source_copy(entry: RdrtInstr, workdir: Option<str>) -> Option<DcmpSourceCopy> {
+    let workdir_opt = workdir.clone()
+    let .Some(wd) = workdir_opt else { return .None }
+    if entry.flags.len() > 0 {
+        return .None
+    }
+    let .Some(copy) = drs_parse_copy(entry.clone()) else { return .None }
+    if copy.sources.len() != 1 {
+        return .None
+    }
+    let raw = copy.sources[0].clone()
+    let mut_src = raw.replace("./", "")
+    if mut_src.ends_with("/") {
+        mut_src = mut_src[..mut_src.len() - 1].clone()
+    }
+    if mut_src.len() == 0 {
+        mut_src = ".".clone()
+    }
+    let allowed = "src|src/main|src/test|src/main/java|src/main/kotlin|src/main/resources|src/test/java|src/test/kotlin|src/test/resources"
+        .split("|")
+    if mut_src != "." && !allowed.contains(mut_src.clone()) {
+        return .None
+    }
+    let destination_opt = dcmp_resolve_path(copy.dest, .Some(wd), false)
+    let .Some(destination) = destination_opt else { return .None }
+    if destination == "/" {
+        return .None
+    }
+    .Some(DcmpSourceCopy { source: mut_src, destination })
+}
+
+fn dcmp_has_from_flag(instr: RdrtInstr) -> bool {
+    for flag in instr.flags.clone() {
+        if flag.0 == "from" {
+            return true
+        }
+    }
+    false
+}
+
+fn dcmp_instruction_rejects(instr: RdrtInstr) -> bool {
+    let lower = ascii_lower(instr.text.clone())
+    if lower.contains("goflags") && lower.contains("-mod=mod") {
+        return true
+    }
+    if lower.contains("go generate") {
+        return true
+    }
+    if wa_has_word(lower.clone(), "touch") || wa_has_word(lower.clone(), "sed") && lower.contains("sed -i") {
+        return true
+    }
+    false
+}
+
+fn dcmp_other_copy_unsafe(
+    instr: RdrtInstr,
+    workdir: Option<str>,
+    region_destination: str,
+    copy_index: u64,
+    index_in_stage: u64,
+    in_stage: bool,
+) -> bool {
+    if instr.keyword != "copy" && instr.keyword != "add" {
+        return false
+    }
+    let copy_opt = drs_parse_copy(instr.clone())
+    let .Some(copy) = copy_opt else { return true }
+    let dest_opt = dcmp_resolve_path(copy.dest, workdir, false)
+    let .Some(dest) = dest_opt else { return true }
+    let overlaps = dcmp_within(dest.clone(), region_destination.clone())
+        || dcmp_within(region_destination.clone(), dest)
+    if !overlaps {
+        return false
+    }
+    if in_stage && index_in_stage > copy_index {
+        return true
+    }
+    if dcmp_has_from_flag(instr.clone()) || instr.flags.len() > 0 {
+        return true
+    }
+    false
+}
+
+fn dcmp_find_candidate(
+    stages: Vec<DrsStage>,
+    stage: DrsStage,
+    probes: DcmpProbes,
+) -> Option<DcmpCandidate> {
+    let ci: u64 = 0
+    while ci < stage.entries.len() {
+        let entry = stage.entries[ci].instr.clone()
+        let region_opt = dcmp_source_copy(entry.clone(), stage.entries[ci].workdir.clone())
+        if region_opt.is_none() {
+            ci += 1
+            continue
+        }
+        let region_path = region_opt ?? DcmpSourceCopy { source: ".".clone(), destination: "/".clone() }
+        if !dcmp_safe_prefix(stages.clone(), stage.clone(), ci) {
+            ci += 1
+            continue
+        }
+        // Find first RUN after the copy.
+        let following_start = ci + 1
+        let mut_build_index: Option<u64> = .None
+        let fi: u64 = following_start
+        while fi < stage.entries.len() {
+            if stage.entries[fi].instr.keyword == "run" {
+                mut_build_index = .Some(fi)
+                break
+            }
+            fi += 1
+        }
+        let .Some(build_index) = mut_build_index else {
+            ci += 1
+            continue
+        }
+        let build_entry = stage.entries[build_index].clone()
+        if build_entry.workdir != stage.entries[ci].workdir {
+            ci += 1
+            continue
+        }
+        let compilation_opt = dcmp_source_bind_build(
+            build_entry.instr.clone(),
+            build_entry.workdir.clone(),
+            probes,
+        )
+        let .Some(compilation) = compilation_opt else {
+            ci += 1
+            continue
+        }
+        let output_overlaps = {
+            let found = false
+            for output in compilation.outputs.clone() {
+                if dcmp_within(output, region_path.destination.clone()) {
+                    found = true
+                }
+            }
+            found
+        }
+        if output_overlaps {
+            ci += 1
+            continue
+        }
+        let java = compilation.language.starts_with("Java")
+        let wd = stage.entries[ci].workdir ?? "".clone()
+        if java {
+            if region_path.source != "." && region_path.destination != mbc_posix_normalize("${wd}/${region_path.source}".clone()) {
+                ci += 1
+                continue
+            }
+        } else {
+            if region_path.source != "." || region_path.destination != wd {
+                ci += 1
+                continue
+            }
+        }
+        if dcmp_source_bind_supplies_region(
+            build_entry.instr.clone(),
+            region_path.destination.clone(),
+            wd.clone(),
+        ) {
+            ci += 1
+            continue
+        }
+        let later_run = {
+            let found = false
+            let li = build_index + 1
+            while li < stage.entries.len() {
+                if stage.entries[li].instr.keyword == "run" {
+                    found = true
+                }
+                li += 1
+            }
+            found
+        }
+        if later_run {
+            ci += 1
+            continue
+        }
+        // Other copies in parent or stage.
+        let mut_unsafe_copy = false
+        match stage.parent {
+            .Some(pi) => {
+                for parent_entry in stages[pi].entries.clone() {
+                    if dcmp_other_copy_unsafe(
+                        parent_entry.instr.clone(),
+                        parent_entry.workdir.clone(),
+                        region_path.destination.clone(),
+                        ci,
+                        0,
+                        false,
+                    ) {
+                        mut_unsafe_copy = true
+                    }
+                }
+            }
+            .None => {}
+        }
+        let si: u64 = 0
+        while si < stage.entries.len() {
+            if si != ci {
+                let e = stage.entries[si].clone()
+                if dcmp_other_copy_unsafe(
+                    e.instr.clone(),
+                    e.workdir.clone(),
+                    region_path.destination.clone(),
+                    ci,
+                    si,
+                    true,
+                ) {
+                    mut_unsafe_copy = true
+                }
+            }
+            si += 1
+        }
+        if mut_unsafe_copy {
+            ci += 1
+            continue
+        }
+        let mut_rejected = false
+        for e in stage.entries.clone() {
+            if dcmp_instruction_rejects(e.instr.clone()) {
+                mut_rejected = true
+            }
+        }
+        if mut_rejected {
+            ci += 1
+            continue
+        }
+        return .Some(DcmpCandidate {
+            copy: entry,
+            build: build_entry.instr,
+            source: region_path.source,
+            destination: region_path.destination,
+            compilation,
+        })
+    }
+    .None
+}
+
+fn dcmp_artifact_export(source: str, candidate: DcmpCandidate) -> bool {
+    let resolved_opt = dcmp_resolve_path(source, .None, true)
+    let .Some(resolved) = resolved_opt else { return false }
+    if !candidate.compilation.directories {
+        return candidate.compilation.outputs.contains(resolved)
+    }
+    let within_output = {
+        let found = false
+        for output in candidate.compilation.outputs.clone() {
+            if resolved != output && dcmp_within(resolved.clone(), output) {
+                found = true
+            }
+        }
+        found
+    }
+    if !within_output {
+        return false
+    }
+    if candidate.compilation.language.starts_with("Java") {
+        return resolved.ends_with(".jar") || resolved.ends_with(".war")
+    }
+    !resolved.contains("[") && !resolved.contains("]") && !resolved.contains("*")
+}
+
+fn dcmp_find_source_bind_candidate(
+    instructions: Vec<RdrtInstr>,
+    probes: DcmpProbes,
+) -> Option<DcmpCandidate> {
+    let ctx_opt = drs_build_stage_context(instructions, .None)
+    let .Some(ctx) = ctx_opt else { return .None }
+    let stages = ctx.stages
+    for stage in stages.clone() {
+        let candidate_opt = dcmp_find_candidate(stages.clone(), stage.clone(), probes)
+        let .Some(candidate) = candidate_opt else { continue }
+        let has_child = {
+            let found = false
+            for other in stages.clone() {
+                if other.parent is .Some(pi) {
+                    if pi == stage.index {
+                        found = true
+                    }
+                }
+            }
+            found
+        }
+        if has_child {
+            continue
+        }
+        let selectors: Vec<str> = Vec.new()
+        selectors.push("${stage.index}")
+        match stage.alias.clone() {
+            .Some(alias) => {
+                if !selectors.contains(alias.clone()) {
+                    selectors.push(alias.clone())
+                }
+            }
+            .None => {}
+        }
+        let exports: u64 = 0
+        let unsafe = false
+        for other in stages.clone() {
+            for entry in other.entries.clone() {
+                let instr = entry.instr.clone()
+                let selector_opt = dcmp_flag_value(instr.clone(), "from".clone())
+                match selector_opt.clone() {
+                    .Some(sel_raw) => {
+                        if sel_raw.contains("$") {
+                            unsafe = true
+                        }
+                        let selector = ascii_lower(sel_raw)
+                        if selectors.contains(selector.clone()) {
+                            if other.index == stage.index {
+                                unsafe = true
+                            }
+                            let copy_opt = drs_parse_copy(instr.clone())
+                            let .Some(copy) = copy_opt else {
+                                unsafe = true
+                                continue
+                            }
+                            for src in copy.sources {
+                                if dcmp_artifact_export(src, candidate.clone()) {
+                                    exports += 1
+                                } else {
+                                    unsafe = true
+                                }
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+                if instr.keyword == "run" {
+                    for flag in instr.flags.clone() {
+                        if flag.0 != "mount" {
+                            continue
+                        }
+                        for part in flag.1.split(",") {
+                            let eq = part.find("=") ?? part.len()
+                            let key = ascii_lower(part[..eq].trim().clone())
+                            if key == "from" && eq < part.len() {
+                                let raw = part[eq + 1..].trim().clone()
+                                let mut_v = raw
+                                if mut_v.len() >= 2 && (mut_v.byte(0) == 34 || mut_v.byte(0) == 39)
+                                    && mut_v.byte(mut_v.len() - 1) == mut_v.byte(0)
+                                {
+                                    mut_v = mut_v[1..mut_v.len() - 1].clone()
+                                }
+                                let from = ascii_lower(mut_v)
+                                if from.contains("$") || selectors.contains(from) {
+                                    unsafe = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if exports > 0 && !unsafe {
+            return .Some(candidate)
+        }
+    }
+    .None
+}
+
+pub fn collect_dockerfile_compiled_build_copies_source_layer_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let targets = rdcx_collect_targets(workflows, scan)
+    let seen: Vec<str> = Vec.new()
+    let meta = RuleMeta.new(
+        "dockerfile-compiled-build-copies-source-layer",
+        .Warning,
+        .Medium,
+        "docs/rules/dockerfile-compiled-build-copies-source-layer.md",
+    )
+    for target in targets {
+        if seen.contains(target.dockerfile.clone()) {
+            continue
+        }
+        seen.push(target.dockerfile.clone())
+        let probes = dcmp_probes(scan, target.context)
+        if !probes.has_cargo_manifest && !probes.has_go_mod && !probes.has_maven_pom
+            && !probes.has_gradle_build
+        {
+            continue
+        }
+        let text_opt = scan.cached_text(target.dockerfile.clone())
+        let .Some(text) = text_opt else { continue }
+        let instructions = rdrt_parse_instructions(text)
+        let candidate_opt = dcmp_find_source_bind_candidate(instructions, probes)
+        let .Some(candidate) = candidate_opt else { continue }
+        let file = target.dockerfile.clone()
+        let copy_line = candidate.copy.start_line
+        let build_line = candidate.build.start_line
+        let language = candidate.compilation.language.clone()
+        let message = "Dockerfile ${file} copies ${candidate.source} into ${candidate.destination} before a ${language} build at line ${build_line}, while later stages copy only its artifacts.".clone()
+        let why = "Temporary build inputs do not need their own persisted source layer. A bind mount can reduce intermediate snapshot and cache export costs. Source changes still invalidate the build RUN, and a binary-only final image may be unchanged.".clone()
+        let suggestion = "Consider replacing the source COPY with a read-only BuildKit bind mount on the build RUN. Keep all outputs outside that mount and preserve build manifests, wrappers, generated assets, and artifact copies. For Maven/Gradle, mount only the source subtree rather than the whole project.".clone()
+        let measurement = "Compare intermediate build-cache size, export bytes and duration, and cold/warm rebuild time. Verify read-only source compatibility, generated/embedded assets, and artifact equivalence; do not assume fewer invalidations or a smaller final image.".clone()
+        let ai = "Review ${file}, COPY at line ${copy_line} and build at line ${build_line}. Consider --mount=type=bind,source=${candidate.source},target=${candidate.destination}. Keep outputs outside the mount, preserve metadata/ownership and generated inputs, and test that compilation and Java build plugins do not write into the source subtree. Preserve existing final-stage artifact copies.".clone()
+        let diagnostic = rd_build_diagnostic(
+            context,
+            meta.clone(),
+            file,
+            message,
+            why,
+            suggestion,
+            measurement,
+            ai,
+            55,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = copy_line
+        diagnostic.location.column = 1
+        findings.push(diagnostic)
+    }
+    findings
+}

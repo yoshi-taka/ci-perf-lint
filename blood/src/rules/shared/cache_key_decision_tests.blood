@@ -1,0 +1,35 @@
+namespace actions_performance_lint
+
+// Tests for cache-key-decision.
+
+fn ckd_input(
+    multi_os: bool,
+    allowed: bool,
+    gated: bool,
+    os_disc: bool,
+    step_output: bool,
+    resolution: OutputKeyResolution,
+) -> CacheKeyDecisionInput {
+    CacheKeyDecisionInput {
+        multi_os,
+        cache_allowed: allowed,
+        gated,
+        os_discriminating: os_disc,
+        has_step_output_reference: step_output,
+        output_resolution: resolution,
+    }
+}
+
+test "cache key decision flags multi-OS allowed unguarded non-OS keys" {
+    assert should_flag_cache_key(ckd_input(true, true, false, false, false, .Unknown))
+    assert should_flag_cache_key(ckd_input(true, true, false, false, true, .MissingOs))
+    assert !should_flag_cache_key(ckd_input(true, true, false, false, true, .OsDiscriminating))
+    assert !should_flag_cache_key(ckd_input(true, true, false, false, true, .Unknown))
+}
+
+test "cache key decision respects gates and OS discrimination" {
+    assert !should_flag_cache_key(ckd_input(false, true, false, false, false, .Unknown))
+    assert !should_flag_cache_key(ckd_input(true, false, false, false, false, .Unknown))
+    assert !should_flag_cache_key(ckd_input(true, true, true, false, false, .Unknown))
+    assert !should_flag_cache_key(ckd_input(true, true, false, true, false, .Unknown))
+}

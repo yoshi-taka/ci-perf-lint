@@ -1,0 +1,416 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-setup-uv-v9-for-version-resolution.ts. The
+// scan-context branch (reading uv.toml/pyproject.toml to prove a workspace
+// default resolves latest) is not ported; like the TS rule without a scan it
+// returns false there.
+
+pub fn prefer_setup_uv_v9_for_version_resolution_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-setup-uv-v9-for-version-resolution",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-setup-uv-v9-for-version-resolution.md",
+    )
+}
+
+fn uv_with_value(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn uv_env_reference(value: str) -> Option<str> {
+    if !value.starts_with("$${{") || !value.ends_with("}}") {
+        return .None
+    }
+    let inner = value[3..value.len() - 2].trim()
+    if !inner.starts_with("env.") {
+        return .None
+    }
+    let name = inner[4..].trim()
+    if name.len() == 0 {
+        return .None
+    }
+    let b = name.byte(0)
+    if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+        return .None
+    }
+    let i: u64 = 1
+    while i < name.len() {
+        let c = name.byte(i)
+        let ok = (c >= 65 && c <= 90)
+            || (c >= 97 && c <= 122)
+            || (c >= 48 && c <= 57)
+            || c == 95
+        if !ok {
+            return .None
+        }
+        i += 1
+    }
+    .Some(name.clone())
+}
+
+fn uv_literal_input(raw: Option<YamlValue>, env: Map<str, YamlValue>) -> Option<str> {
+    let value = match raw {
+        .None => "".clone(),
+        .Some(.Str(s)) => s.trim().clone(),
+        .Some(.Int(n)) => "$n".trim().clone(),
+        .Some(_) => return .None
+    }
+    match uv_env_reference(value) {
+        .Some(name) => {
+            let resolved: YamlValue = env.get(name) ?? .Null
+            match resolved {
+                .Str(s) => value = s.trim().clone(),
+                .Int(n) => value = "$n".trim().clone(),
+                _ => return .None
+            }
+        }
+        .None => {}
+    }
+    if value.contains("$${{") {
+        return .None
+    }
+    .Some(value)
+}
+
+fn uv_parse_number(text: str, start: u64) -> Option<u64> {
+    let i = start
+    while i < text.len() {
+        let b = text.byte(i)
+        if b >= 48 && b <= 57 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i == start {
+        return .None
+    }
+    .Some(i)
+}
+
+/// Digits plus up to two `.` groups of digits, `x` or `*`.
+fn uv_parse_groups(text: str, start: u64) -> Option<u64> {
+    let j = match uv_parse_number(text, start) {
+        .Some(v) => v,
+        .None => return .None
+    }
+    let groups: u64 = 0
+    while groups < 2 && j < text.len() && text.byte(j) == 46 {
+        let k = j + 1
+        if k >= text.len() {
+            break
+        }
+        let b = text.byte(k)
+        if b >= 48 && b <= 57 {
+            j = uv_parse_number(text, k) ?? k
+        } else if b == 120 || b == 42 {
+            j = k + 1
+        } else {
+            break
+        }
+        groups += 1
+    }
+    .Some(j)
+}
+
+fn uv_exact_pin(normalized: str) -> bool {
+    let start: u64 = if normalized.starts_with("v") { 1 } else { 0 }
+    let after_major = match uv_parse_number(normalized, start) { .Some(v) => v, .None => return false }
+    if after_major >= normalized.len() || normalized.byte(after_major) != 46 {
+        return false
+    }
+    let after_minor = match uv_parse_number(normalized, after_major + 1) { .Some(v) => v, .None => return false }
+    if after_minor >= normalized.len() || normalized.byte(after_minor) != 46 {
+        return false
+    }
+    let after_patch = match uv_parse_number(normalized, after_minor + 1) { .Some(v) => v, .None => return false }
+    if after_patch >= normalized.len() {
+        return true
+    }
+    let b = normalized.byte(after_patch)
+    if b != 45 && b != 43 {
+        return false
+    }
+    let rest = normalized[after_patch + 1..]
+    if rest.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < rest.len() {
+        let c = rest.byte(i)
+        let ok = (c >= 48 && c <= 57)
+            || (c >= 65 && c <= 90)
+            || (c >= 97 && c <= 122)
+            || c == 46
+            || c == 45
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn uv_simple_range(normalized: str) -> bool {
+    if normalized == "*" {
+        return true
+    }
+    let start: u64 = if normalized.starts_with("v") { 1 } else { 0 }
+    match uv_parse_groups(normalized, start) {
+        .Some(end) => end == normalized.len(),
+        .None => false
+    }
+}
+
+fn uv_operator_end(text: str, start: u64) -> u64 {
+    let b = text.byte(start)
+    if b == 62 || b == 60 || b == 61 || b == 33 || b == 126 || b == 94 {
+        if start + 1 < text.len() && text.byte(start + 1) == 61 {
+            return start + 2
+        }
+        if b == 126 && start + 1 < text.len() && text.byte(start + 1) == 61 {
+            return start + 2
+        }
+        return start + 1
+    }
+    start
+}
+
+fn uv_comparator_list(text: str) -> bool {
+    let i: u64 = 0
+    let comparators: u64 = 0
+    while i < text.len() {
+        while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 9 || text.byte(i) == 44) {
+            i += 1
+        }
+        if i >= text.len() {
+            break
+        }
+        let op_end = uv_operator_end(text, i)
+        if op_end == i {
+            return false
+        }
+        i = op_end
+        while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 9) {
+            i += 1
+        }
+        match uv_parse_groups(text, i) {
+            .Some(end) => i = end,
+            .None => return false
+        }
+        comparators += 1
+        while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 9) {
+            i += 1
+        }
+        if i < text.len() && text.byte(i) == 44 {
+            i += 1
+        }
+    }
+    comparators > 0
+}
+
+fn uv_is_range(version: str) -> bool {
+    let normalized = if version.starts_with("==") {
+        version[2..].clone()
+    } else if version.starts_with("=") {
+        version[1..].clone()
+    } else {
+        version.clone()
+    }
+    if uv_exact_pin(normalized) {
+        return false
+    }
+    uv_simple_range(normalized) || uv_comparator_list(version)
+}
+
+fn uv_dir_has_parent_segment(dir: str) -> bool {
+    for part in dir.replace("\\", "/").split("/") {
+        if part == ".." {
+            return true
+        }
+    }
+    false
+}
+
+fn uv_manifest_selects_version(text: str) -> bool {
+    let lower = ascii_lower(text.clone())
+    if lower.contains("required-version") {
+        return true
+    }
+    // /["']uv(?:[<>=!~;"'[])/i
+    let i: u64 = 0
+    while i < lower.len() {
+        let b = lower.byte(i)
+        if b == 34 || b == 39 {
+            let after = i + 1
+            if after + 1 < lower.len() && lower.byte(after) == 117 && lower.byte(after + 1) == 118 {
+                let c = lower.byte(after + 2)
+                if c == 60 || c == 62 || c == 61 || c == 33 || c == 126 || c == 59
+                    || c == 34 || c == 39 || c == 91
+                {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn uv_resolves_latest_by_default(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    context: RuleContext,
+) -> bool {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return false
+    }
+    let env = workflow_step_env(workflow, job, step)
+    match uv_literal_input(uv_with_value(workflow, step, "version-file"), env.clone()) {
+        .Some(v) => {
+            if v != "" {
+                return false
+            }
+        }
+        .None => return false
+    }
+    let raw_directory = uv_with_value(workflow, step, "working-directory")
+    let directory: Option<str> = match uv_literal_input(raw_directory, env) {
+        .Some(d) => {
+            if d == "$${{ github.workspace }}" {
+                .Some(".".clone())
+            } else {
+                .Some(d)
+            }
+        }
+        .None => .None
+    }
+    let .Some(dir) = directory else { return false }
+    let relative_dir = if dir.len() == 0 { ".".clone() } else { dir.clone() }
+    if relative_dir.starts_with("/") || uv_dir_has_parent_segment(relative_dir.clone()) {
+        return false
+    }
+    for file in ["uv.toml", "pyproject.toml"] {
+        let rel = if relative_dir == "." {
+            file.clone()
+        } else {
+            mbc_posix_join(relative_dir.clone(), file.clone())
+        };
+        if !(scan.cached_has(rel.clone()) || scan.cached_has_text(rel.clone())) {
+            continue
+        }
+        let text_opt = scan.cached_text(rel)
+        let .Some(text) = text_opt else { return false }
+        if uv_manifest_selects_version(text) {
+            return false
+        }
+    }
+    true
+}
+
+fn uv_resolution_evidence(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    context: RuleContext,
+) -> Option<str> {
+    let env = workflow_step_env(workflow, job, step)
+    let default_manifest = "https://raw.githubusercontent.com/astral-sh/versions/main/v1/uv.ndjson"
+
+    match uv_literal_input(uv_with_value(workflow, step, "manifest-file"), env) {
+        .Some(m) => {
+            if m != "" && m != default_manifest {
+                return .None
+            }
+        }
+        .None => return .None
+    }
+    match uv_literal_input(uv_with_value(workflow, step, "resolution-strategy"), env) {
+        .Some(s) => {
+            if s != "" && s != "highest" {
+                return .None
+            }
+        }
+        .None => return .None
+    }
+    match uv_literal_input(uv_with_value(workflow, step, "version"), env) {
+        .Some(v) => {
+            if v == "latest" || uv_is_range(v) {
+                return .Some(v)
+            }
+            if v == "" && uv_resolves_latest_by_default(workflow, job, step, context) {
+                return .Some("latest (workspace default)")
+            }
+            .None
+        }
+        .None => .None
+    }
+}
+
+pub fn check_prefer_setup_uv_v9_for_version_resolution(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let offenders = Vec.new()
+        let anchor_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            if cache_action_version_is_below(step, "astral-sh/setup-uv", (9, 0, 0))
+                && !step_is_statically_disabled(workflow.doc, step)
+            {
+                match uv_resolution_evidence(workflow, job, step, context) {
+                    .Some(version) => {
+                        if anchor_index is .None {
+                            anchor_index = .Some(i)
+                        }
+                        let uses = step.uses ?? ""
+                        offenders.push("$uses ($version)")
+                    }
+                    .None => {}
+                }
+            }
+            i += 1
+        }
+        let .Some(anchor_at) = anchor_index else { continue }
+        let anchor = job.steps[anchor_at]
+        let node: Option<yaml.NodeId> = match anchor.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(anchor.node)
+        }
+        let steps = wa_join(offenders, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" resolves uv latest/ranges with setup-uv before v9: $steps.",
+            "setup-uv v9 streams the standard newest-first version manifest and stops reading once the latest or highest matching version is found, reducing version-resolution runtime and network transfer. Earlier releases read the full manifest; releases before v7.5 also used GitHub release enumeration. This targets Action setup overhead, not uv dependency installation speed; savings depend on the matching version's position and network conditions.",
+            "Upgrade astral-sh/setup-uv to v9 or a later compatible release while preserving the uv version/range and highest resolution strategy. v9 changes prune-cache's default from true to false: explicitly set prune-cache: true if preserving the old pruning policy, or retain an existing explicit value. Preserve cache inputs, Python version and environment activation; check Node 24 runner support.",
+            "Compare setup-uv version-resolution and total setup duration with the same uv version constraint, runner and cache state. Confirm the resolved uv version and cache/pruning behavior are unchanged.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and upgrade old setup-uv refs to v9 or later. Keep uv constraints, highest resolution, Python/activation and cache inputs. Preserve pruning explicitly across the v9 default change and measure setup duration.",
+            45,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_setup_uv_v9_for_version_resolution_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

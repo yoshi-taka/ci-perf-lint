@@ -1,0 +1,55 @@
+namespace actions_performance_lint
+
+fn pip_label(text: str) -> str {
+    match detect_plain_pip_install(text) {
+        .Some(i) => match i.replacement {
+            .Some(r) => "cmd=${i.command}|rep=$r".clone(),
+            .None => "cmd=${i.command}|rep=<none>".clone()
+        },
+        .None => "<undefined>".clone()
+    }
+}
+
+test "plain pip install detection" {
+    assert pip_label("pip install requests") == "cmd=pip install requests|rep=uv pip install requests"
+    assert pip_label("python3 -m pip install requests")
+        == "cmd=python3 -m pip install requests|rep=uv pip install --python python3 requests"
+    assert pip_label("pip3 install requests")
+        == "cmd=pip3 install requests|rep=uv pip install --python python3 requests"
+    assert pip_label("(cd sub && pip install requests)")
+        == "cmd=pip install requests|rep=uv pip install requests"
+}
+
+test "non-plain pip shapes are ignored" {
+    assert pip_label("echo 'pip install requests'") == "<undefined>"
+    assert pip_label("# pip install requests") == "<undefined>"
+    assert pip_label("uv pip install requests") == "<undefined>"
+    assert pip_label("pipenv install") == "<undefined>"
+    assert pip_label("pipx install software") == "<undefined>"
+    assert pip_label("pip2 install requests") == "<undefined>"
+    assert pip_label("python2 -m pip install requests") == "<undefined>"
+    assert pip_label("pip install --help") == "<undefined>"
+    assert pip_label("pip install --dry-run requests") == "<undefined>"
+    assert pip_label("cat <<EOF\npip install requests\nEOF") == "<undefined>"
+}
+
+test "all plain installs are collected independently" {
+    let installs = collect_plain_pip_installs(
+        "pip install requests && uv pip install pytest && pip install flask",
+    )
+    assert installs.len() == 2
+    assert installs[0].command == "pip install requests"
+    assert installs[1].command == "pip install flask"
+}
+
+test "pip-only global options receive migration guidance" {
+    let install = detect_plain_pip_install("pip --disable-pip-version-check install requests")
+    match install {
+        .Some(i) => {
+            let suggestion = pip_install_suggestion(i)
+            assert suggestion.contains("translating pip-specific options")
+            assert !suggestion.contains("uv pip --disable-pip-version-check")
+        }
+        .None => assert false
+    }
+}

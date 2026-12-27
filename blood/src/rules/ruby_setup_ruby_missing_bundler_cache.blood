@@ -1,0 +1,309 @@
+namespace actions_performance_lint
+
+// Port of src/rules/ruby-setup-ruby-missing-bundler-cache.ts.
+
+pub fn ruby_setup_ruby_missing_bundler_cache_meta() -> RuleMeta {
+    RuleMeta.new(
+        "ruby-setup-ruby-missing-bundler-cache",
+        .Warning,
+        .High,
+        "docs/rules/ruby-setup-ruby-missing-bundler-cache.md",
+    )
+}
+
+fn rsrb_is_word(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rsrb_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn rsrb_boundary_at(text: str, pos: u64) -> bool {
+    let left = pos > 0 && rsrb_is_word(text.byte(pos - 1))
+    let right = pos < text.len() && rsrb_is_word(text.byte(pos))
+    left != right
+}
+
+fn rsrb_has_word_ci(text: str, word: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, word, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        if rsrb_boundary_at(text, idx) && rsrb_boundary_at(text, idx + word.len()) {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn rsrb_has_bounded_phrase(text: str, phrase: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, phrase, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        if rsrb_boundary_at(text, idx) && rsrb_boundary_at(text, idx + phrase.len()) {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn rsrb_setup_uses(uses: str) -> bool {
+    let low = ascii_lower(uses)
+    low.starts_with("ruby/setup-ruby@") || low == "ruby/setup-ruby"
+}
+
+fn rsrb_with_value(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(v) => v.get(key),
+        .None => .None
+    }
+}
+
+fn rsrb_setup_needs_bundler_cache(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    match rsrb_with_value(workflow, step, "bundler-cache") {
+        .None => true,
+        .Some(.Null) => true,
+        .Some(.Bool(false)) => true,
+        .Some(.Str(s)) => {
+            let normalized = ascii_lower(s.trim())
+            normalized == "false" || normalized.is_empty()
+        }
+        _ => false
+    }
+}
+
+fn rsrb_phrase_follows_whitespace(low: str, start: u64, word: str) -> bool {
+    let i = start
+    while i < low.len() && rsrb_is_space(low.byte(i)) {
+        i += 1
+    }
+    if i == start {
+        return false
+    }
+    low[i..].starts_with(word)
+}
+
+fn rsrb_step_has_no_cache_name(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let name = step.name ?? ""
+    let low = ascii_lower(name)
+    // `\b(?:no\s+cache|disable\s+cache)\b`
+    for first in "no disable".split(" ") {
+        let from: u64 = 0
+        while from < low.len() {
+            let idx = find_ci(low, first, from) ?? low.len()
+            if idx >= low.len() {
+                break
+            }
+            let before_ok = idx == 0 || !rsrb_is_word(low.byte(idx - 1))
+            if before_ok {
+                let after_first = idx + first.len()
+                if rsrb_phrase_follows_whitespace(low, after_first, "cache") {
+                    let after_cache = after_first
+                    let mut_i = after_cache
+                    while mut_i < low.len() && rsrb_is_space(low.byte(mut_i)) {
+                        mut_i += 1
+                    }
+                    let end = mut_i + 5
+                    let after_ok = end >= low.len() || !rsrb_is_word(low.byte(end))
+                    if after_ok {
+                        return true
+                    }
+                }
+            }
+            from = idx + 1
+        }
+    }
+    false
+}
+
+fn rsrb_find_uncached_bundler_setup(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Option<u64> {
+    let setup_index: Option<u64> = .None
+    let i: u64 = 0
+    while i < job.steps.len() {
+        let step = job.steps[i]
+        let uses = step.uses ?? ""
+        if !uses.is_empty() && rsrb_setup_uses(uses) {
+            setup_index = .Some(i)
+        } else {
+            match setup_index {
+                .Some(si) => {
+                    let setup = job.steps[si]
+                    if rsrb_setup_needs_bundler_cache(workflow, setup)
+                        && !rsrb_step_has_no_cache_name(workflow, step)
+                        && text_runs_bundler_install(step.run ?? "")
+                    {
+                        return .Some(si)
+                    }
+                }
+                .None => {}
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+fn rsrb_job_runs_inside_container(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    raw_truthy(workflow.doc, job, "container")
+}
+
+fn rsrb_has_runner_temp_expression(text: str) -> bool {
+    let low = ascii_lower(text)
+    let i: u64 = 0
+    while i < low.len() {
+        if low[i..].starts_with("$${{") {
+            let mut_j = i + 3
+            while mut_j < low.len() && rsrb_is_space(low.byte(mut_j)) {
+                mut_j += 1
+            }
+            if low[mut_j..].starts_with("runner.temp") {
+                let mut_k = mut_j + 11
+                while mut_k < low.len() && rsrb_is_space(low.byte(mut_k)) {
+                    mut_k += 1
+                }
+                if low[mut_k..].starts_with("}}") {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn rsrb_has_tmp_path(text: str) -> bool {
+    let low = ascii_lower(text)
+    let from: u64 = 0
+    while from < low.len() {
+        let idx = find_ci(low, "/tmp", from) ?? low.len()
+        if idx >= low.len() {
+            return false
+        }
+        let before_ok = idx == 0 || rsrb_is_space(low.byte(idx - 1))
+        if before_ok {
+            let end = idx + 4
+            let after_ok = end >= low.len() || !rsrb_is_word(low.byte(end))
+            if after_ok {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn rsrb_job_installs_outside_repository(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> bool {
+    for step in job.steps {
+        let run = step.run ?? ""
+        let cwd = workflow_working_directory(workflow, job, step)
+        let combined = "$run $cwd"
+        if rsrb_has_word_ci(combined, "RUNNER_TEMP")
+            || rsrb_has_runner_temp_expression(combined)
+            || rsrb_has_tmp_path(combined)
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn rsrb_path_matches_bundler_cache(value: str) -> bool {
+    for phrase in "vendor/bundle .bundle rubygems gems".split(" ") {
+        if rsrb_has_bounded_phrase(value, phrase) {
+            return true
+        }
+    }
+    false
+}
+
+fn rsrb_job_has_custom_bundler_cache(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if !is_manual_cache_step(workflow.doc, step) {
+            continue
+        }
+        let uses = match step.uses {
+            .Some(u) => ascii_lower(u),
+            .None => "".clone()
+        }
+        if uses.starts_with("actions/cache/save@") {
+            continue
+        }
+        let values: Vec<str> = Vec.new()
+        match rsrb_with_value(workflow, step, "path") {
+            .Some(.Str(s)) => values.push(s.clone()),
+            .Some(.Seq(items)) => {
+                for item in items {
+                    match item {
+                        .Str(s) => values.push(s.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        for value in values {
+            if rsrb_path_matches_bundler_cache(value) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn check_ruby_setup_ruby_missing_bundler_cache(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || !job_allows_actions_cache_restore(workflow, job) {
+            continue
+        }
+        let .Some(setup_idx) = rsrb_find_uncached_bundler_setup(workflow, job) else { continue }
+        if rsrb_job_runs_inside_container(workflow, job) {
+            continue
+        }
+        if rsrb_job_installs_outside_repository(workflow, job) {
+            continue
+        }
+        if rsrb_job_has_custom_bundler_cache(workflow, job) {
+            continue
+        }
+
+        let setup_step = job.steps[setup_idx]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses `ruby/setup-ruby` and runs `bundle install` manually, but does not enable `bundler-cache: true`.",
+            "ruby/setup-ruby supports built-in Bundler caching via `bundler-cache: true`. When enabled, it runs `bundle install` and caches installed gems automatically, reducing dependency install time on repeated CI runs.",
+            "Consider adding `bundler-cache: true` to the matching `ruby/setup-ruby` step after aligning its Gemfile, environment and working directory with the manual install. Remove only redundant install commands; preserve bundle check, bundle exec and other surrounding work.",
+            "Compare total job duration before and after enabling `bundler-cache: true`.",
+            "In ${workflow.relative_path} job \"${job.id}\", align the matching Ruby setup action's Gemfile, environment and working directory with the manual Bundler install, then consider bundler-cache: true. Preserve preceding bundle configuration and surrounding checks/tests; remove only redundant install invocations after verifying equivalent behavior.",
+            70,
+        )
+        let node: Option<yaml.NodeId> = match setup_step.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(setup_step.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            ruby_setup_ruby_missing_bundler_cache_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

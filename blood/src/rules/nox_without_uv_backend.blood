@@ -1,0 +1,69 @@
+namespace actions_performance_lint
+
+// Port of src/rules/nox-without-uv-backend.ts (workflow path; the
+// scan-context noxfile read and repository-scope diagnostic wait for
+// repository scan context).
+
+pub fn nox_without_uv_backend_meta() -> RuleMeta {
+    RuleMeta.new(
+        "nox-without-uv-backend",
+        .Warning,
+        .Medium,
+        "docs/rules/nox-without-uv-backend.md",
+    )
+}
+
+pub fn check_nox_without_uv_backend(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if !context.python.uses_nox {
+        return Vec.new()
+    }
+
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        for step in job.steps {
+            let commands = collect_nox_commands(
+                step.run ?? "",
+                workflow_step_env(workflow, job, step),
+            )
+            let untuned = false
+            for command in commands {
+                if command.needs_uv {
+                    let wd = workflow_working_directory(workflow, job, step)
+                    let configured = match context.scan_context {
+                        .Some(scan) => nox_has_backend_choice(scan, command.noxfile.clone(), wd),
+                        .None => false
+                    };
+                    if !configured {
+                        untuned = true
+                        break
+                    }
+                }
+            }
+            if !untuned {
+                continue
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" runs nox without visible backend selection.",
+                "The uv backend can reduce nox virtualenv creation and package installation time. Verify session requirements and pip compatibility when changing the backend.",
+                "Select uv with \"--default-venv-backend=uv\" (e.g., \"nox --default-venv-backend=uv -s <session>\") or set nox.options.default_venv_backend = \"uv\" in the applicable noxfile. Preserve session-specific backend requirements.",
+                "Compare nox session setup time before and after selecting the uv backend.",
+                "Review ${workflow.relative_path} job \"${job.id}\" and select the uv backend for the identified nox commands when compatible with their sessions. Preserve command boundaries, session arguments and applicable noxfile settings.",
+                42,
+            )
+            let node: Option<yaml.NodeId> = match step.run_node {
+                .Some(n) => .Some(n),
+                .None => .Some(step.node)
+            }
+            findings.push(build_diagnostic(
+                workflow,
+                nox_without_uv_backend_meta(),
+                node,
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}

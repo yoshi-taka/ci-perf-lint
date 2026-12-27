@@ -1,0 +1,679 @@
+namespace actions_performance_lint
+
+// Port of the markdown side of src/reporters-render.ts, plus the shared
+// render helpers used by reporters_handoff.blood.
+//
+// The TS renderer builds reports from ReportData; this port keeps the same
+// ReportData shape from types.blood. Optional compatibilityFindings are
+// represented by the always-present Vec (empty when absent).
+
+const RR_MAX_RENDERED_AFFECTED_LOCATIONS: u64 = 5
+const RR_PUBLIC_DOCS_BASE_URL: str = "https://ci-perf-lint.veritycost.com"
+const RR_PACKAGE_DETAILS_HINT: str =
+    "Use --findings-only for individual findings or --show-all-locations for every affected path."
+
+// ── Shared terminal formatting helpers ──────────────
+
+fn rr_esc() -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(27)
+    bytes.to_str() catch { _ => "" }
+}
+
+fn rr_ansi(param: str) -> str {
+    "${rr_esc()}[${param}m"
+}
+
+fn rr_with_color(code: str, text: str) -> str {
+    "${code}${text}${rr_ansi("0")}"
+}
+
+fn rr_maybe_color(code: str, text: str, options: RenderOptions) -> str {
+    if options.colors {
+        rr_with_color(code, text)
+    } else {
+        text.clone()
+    }
+}
+
+fn rr_osc8_url(url: str) -> str {
+    "${rr_esc()}]8;;${url}${rr_esc()}\\"
+}
+
+fn rr_osc8_link(url: str, text: str) -> str {
+    "${rr_osc8_url(url)}${text}${rr_osc8_url("")}"
+}
+
+fn rr_resolve_path(cwd: str, file_path: str) -> str {
+    if file_path.starts_with("/") {
+        std.path.normalize(file_path)
+    } else {
+        std.path.normalize(std.path.join(cwd, file_path))
+    }
+}
+
+fn rr_rfind(s: str, needle: str) -> Option<u64> {
+    if !s.contains(needle) {
+        return .None
+    }
+    .Some(s.rfind(needle) ?? 0)
+}
+
+fn rr_all_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn rr_location_url(loc_text: str, cwd: str) -> Option<str> {
+    let .Some(last_idx) = rr_rfind(loc_text, ":") else { return .None }
+    let before_last = loc_text[..last_idx]
+    let .Some(prev_idx) = rr_rfind(before_last, ":") else { return .None }
+    let path = loc_text[..prev_idx].clone()
+    let line = before_last[prev_idx + 1..].clone()
+    let column = loc_text[last_idx + 1..].clone()
+    if path.is_empty() || !rr_all_digits(line) || !rr_all_digits(column) {
+        return .None
+    }
+    let abs_path = rr_resolve_path(cwd, path)
+    .Some("file://${abs_path}#L${line}")
+}
+
+fn rr_hyperlink_location_text(loc_text: str, options: RenderOptions) -> str {
+    if options.hyperlinks {
+        match options.cwd {
+            .Some(cwd) => {
+                if !cwd.is_empty() {
+                    if rr_location_url(loc_text, cwd) is .Some(url) {
+                        return rr_osc8_link(
+                            url,
+                            rr_maybe_color(rr_ansi("90"), loc_text, options),
+                        )
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    rr_maybe_color(rr_ansi("90"), loc_text, options)
+}
+
+fn rr_render_docs_link(docs_path: str, options: RenderOptions) -> str {
+    let prefix = "docs/rules/"
+    let suffix = ".md"
+    let matches_rule_doc = docs_path.starts_with(prefix)
+        && docs_path.ends_with(suffix)
+        && docs_path.len() > prefix.len() + suffix.len()
+    if !matches_rule_doc {
+        let raw = if options.hyperlinks {
+            rr_osc8_link(docs_path, docs_path)
+        } else {
+            docs_path.clone()
+        }
+        return rr_maybe_color(rr_link_color(), raw, options)
+    }
+    let start = prefix.len()
+    let end = docs_path.len() - suffix.len()
+    let slug = docs_path[start..end]
+    let url = "${RR_PUBLIC_DOCS_BASE_URL}/rules/${slug}"
+    let raw = if options.hyperlinks {
+        rr_osc8_link(url, url)
+    } else {
+        url.clone()
+    }
+    rr_maybe_color(rr_link_color(), raw, options)
+}
+
+fn rr_link_color() -> str {
+    "${rr_esc()}[90m${rr_esc()}[4m"
+}
+
+// ── Shared text highlighting used by handoff ─────────
+
+fn rr_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+fn rr_is_path_char(b: u8) -> bool {
+    rr_is_word_byte(b) || b == 46 || b == 47 || b == 64 || b == 45
+}
+
+fn rr_is_filename_char(b: u8) -> bool {
+    rr_is_word_byte(b) || b == 46 || b == 45
+}
+
+fn rr_is_quoted_ident_char(b: u8) -> bool {
+    rr_is_word_byte(b) || b == 64 || b == 46 || b == 47 || b == 45
+}
+
+fn rr_try_ext(text: str, pos: u64, lit: str) -> Option<u64> {
+    if pos + lit.len() > text.len() {
+        return .None
+    }
+    if text[pos..pos + lit.len()] != lit {
+        return .None
+    }
+    let end = pos + lit.len()
+    if end < text.len() && rr_is_word_byte(text.byte(end)) {
+        return .None
+    }
+    .Some(end)
+}
+
+fn rr_ext_end_at(text: str, pos: u64) -> Option<u64> {
+    if rr_try_ext(text, pos, "yaml") is .Some(end) { return .Some(end) }
+    if rr_try_ext(text, pos, "yml") is .Some(end) { return .Some(end) }
+    if rr_try_ext(text, pos, "json") is .Some(end) { return .Some(end) }
+    if rr_try_ext(text, pos, "ts") is .Some(end) { return .Some(end) }
+    if rr_try_ext(text, pos, "js") is .Some(end) { return .Some(end) }
+    if rr_try_ext(text, pos, "tsx") is .Some(end) { return .Some(end) }
+    if rr_try_ext(text, pos, "jsx") is .Some(end) { return .Some(end) }
+    if rr_try_ext(text, pos, "md") is .Some(end) { return .Some(end) }
+    if rr_try_ext(text, pos, "toml") is .Some(end) { return .Some(end) }
+    if rr_try_ext(text, pos, "lock") is .Some(end) { return .Some(end) }
+    if rr_try_ext(text, pos, "txt") is .Some(end) { return .Some(end) }
+    .None
+}
+
+fn rr_try_match_file_path(text: str, start: u64) -> Option<u64> {
+    if start >= text.len() || !rr_is_path_char(text.byte(start)) {
+        return .None
+    }
+    let run_end = start
+    while run_end < text.len() && rr_is_path_char(text.byte(run_end)) {
+        run_end += 1
+    }
+    if run_end <= start + 1 {
+        return .None
+    }
+    if start + 1 >= run_end {
+        return .None
+    }
+    let slash = run_end
+    while slash > start + 1 {
+        slash -= 1
+        if text.byte(slash) == 47 {
+            let fend = slash + 1
+            while fend < run_end && rr_is_filename_char(text.byte(fend)) {
+                fend += 1
+            }
+            if fend > slash + 2 {
+                let p = fend
+                while p > slash + 2 {
+                    p -= 1
+                    if text.byte(p) == 46 {
+                        if rr_ext_end_at(text, p + 1) is .Some(end) {
+                            if end <= fend {
+                                return .Some(end)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn rr_hyperlink_file_path(fp: str, options: RenderOptions) -> str {
+    let colored = rr_with_color(rr_ansi("90"), fp)
+    if !options.hyperlinks {
+        return colored
+    }
+    match options.cwd {
+        .Some(cwd) => {
+            if !cwd.is_empty() {
+                let abs_path = rr_resolve_path(cwd, fp)
+                return rr_osc8_link("file://${abs_path}", colored)
+            }
+        }
+        .None => {}
+    }
+    colored
+}
+
+fn rr_colorize_file_paths(text: str, options: RenderOptions, link_files: bool) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if rr_is_path_char(text.byte(i)) {
+            if rr_try_match_file_path(text, i) is .Some(end) {
+                let matched = text[i..end].clone()
+                if link_files {
+                    out.push(rr_hyperlink_file_path(matched, options))
+                } else {
+                    out.push(rr_with_color(rr_ansi("90"), matched))
+                }
+                i = end
+                continue
+            }
+        }
+        let char_end = utf8_char_end(text, i)
+        out.push(text[i..char_end].clone())
+        i = char_end
+    }
+    out
+}
+
+fn rr_highlight_inline_code(text: str, options: RenderOptions) -> str {
+    if !options.colors {
+        return text.clone()
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 96 {
+            let j = i + 1
+            while j < text.len() && text.byte(j) != 96 {
+                j += 1
+            }
+            if j > i + 1 && j < text.len() {
+                let inner = text[i + 1..j].clone()
+                out.push("`")
+                out.push(rr_with_color(rr_ansi("32"), inner))
+                out.push("`")
+                i = j + 1
+                continue
+            }
+        }
+        let char_end = utf8_char_end(text, i)
+        out.push(text[i..char_end].clone())
+        i = char_end
+    }
+    out
+}
+
+fn rr_highlight_quoted_idents(text: str, options: RenderOptions) -> str {
+    if !options.colors {
+        return text.clone()
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 34 {
+            let j = i + 1
+            while j < text.len() && rr_is_quoted_ident_char(text.byte(j)) {
+                j += 1
+            }
+            if j > i + 1 && j < text.len() && text.byte(j) == 34 {
+                let ident = text[i + 1..j].clone()
+                out.push("\"")
+                out.push(rr_with_color(rr_ansi("32"), ident))
+                out.push("\"")
+                i = j + 1
+                continue
+            }
+        }
+        let char_end = utf8_char_end(text, i)
+        out.push(text[i..char_end].clone())
+        i = char_end
+    }
+    out
+}
+
+fn rr_highlight_message(text: str, options: RenderOptions) -> str {
+    if !options.colors {
+        return text.clone()
+    }
+    let with_paths = rr_colorize_file_paths(text, options, false)
+    let with_code = rr_highlight_inline_code(with_paths, options)
+    rr_highlight_quoted_idents(with_code, options)
+}
+
+fn rr_highlight_ai_handoff(text: str, options: RenderOptions) -> str {
+    if !options.colors {
+        return text.clone()
+    }
+    let with_paths = rr_colorize_file_paths(text, options, true)
+    let with_code = rr_highlight_inline_code(with_paths, options)
+    rr_highlight_quoted_idents(with_code, options)
+}
+
+// ── Shared report data helpers ───────────────────────
+
+fn rr_affected_location_limit(options: RenderOptions) -> u64 {
+    if options.show_all_locations {
+        4_294_967_295
+    } else {
+        RR_MAX_RENDERED_AFFECTED_LOCATIONS
+    }
+}
+
+fn rr_render_backticked_list_with_remainder(
+    values: Vec<str>,
+    limit: u64,
+    options: RenderOptions,
+) -> str {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    let visible: u64 = 0
+    while i < values.len() && i < limit {
+        let linked = rr_hyperlink_location_text(values[i], options)
+        out.push("`${linked}`")
+        visible += 1
+        i += 1
+    }
+    let remaining = values.len() - visible
+    if remaining > 0 {
+        out.push("+${remaining} more")
+    }
+    join_strs(out, ", ")
+}
+
+fn rr_render_top_availability_note(report: ReportData, options: RenderOptions) -> Option<str> {
+    match options.top_count {
+        .Some(requested) => {
+            let group_count = report.top_aggregated_findings.len()
+            if group_count == 0 || group_count >= requested {
+                return .None
+            }
+            let finding_count = report.findings.len()
+            let group_label = if group_count == 1 { "rule group" } else { "rule groups" }
+            let finding_label = if finding_count == 1 { "finding" } else { "findings" }
+            .Some("Only ${group_count} ${group_label} available in this scan mode (${finding_count} ${finding_label} total).")
+        }
+        .None => .None
+    }
+}
+
+fn rr_compatibility_note(report: ReportData) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let count = report.compatibility_findings.len()
+    if count > 0 {
+        out.push("Recognized ${count} compatibility-test target(s), excluded from upgrade warnings. Use --findings-only or --format json for details.")
+    }
+    out
+}
+
+fn rr_render_no_findings_summary(report: ReportData, options: RenderOptions) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out.push("No actionable findings in the current scan mode.")
+    out.push("Repo: ${report.target_path}")
+    out.push("Workflows scanned: ${report.workflow_count}")
+    out.push("Scan time: ${report.scanned_at}")
+    out.push("Next step: no workflow changes are suggested from this scan.")
+    if options.colors {
+        out.push("If you want advisory suggestions too, rerun with ${rr_with_color(rr_ansi("32"), "--mode exploratory")}.")
+    } else {
+        out.push("If you want advisory suggestions too, rerun with --mode exploratory.")
+    }
+    for line in rr_compatibility_note(report) {
+        out.push(line.clone())
+    }
+    out
+}
+
+fn rr_affected_package_count(finding: AggregatedFinding) -> u64 {
+    if finding.scope != .Some(.Repository) {
+        return 0
+    }
+    summarize_locations(finding.locations.clone()).package_count
+}
+
+fn rr_render_aggregated_context(finding: AggregatedFinding) -> str {
+    let summary = summarize_locations(finding.locations.clone())
+    let package_count = summary.package_count
+    let other_location_count = summary.other_location_count
+    if finding.scope == .Some(.Repository) && package_count >= 2 {
+        if other_location_count > 0 {
+            let location_label = if other_location_count == 1 { "location" } else { "locations" }
+            return "${finding.rule_id} affects ${package_count} packages across ${finding.locations.len()} locations (${other_location_count} workflow/source ${location_label}); apply one consistent fix pattern where appropriate."
+        }
+        return "${finding.rule_id} affects ${package_count} packages; apply one consistent fix pattern where appropriate."
+    }
+    if finding.rule_id == "prefer-explicit-import-extensions"
+        && finding.scope == .Some(.Repository)
+        && finding.locations.len() >= 2
+    {
+        return "prefer-explicit-import-extensions appears in ${finding.locations.len()} source/tooling locations. These are relative imports without a runtime file extension, such as `./foo` instead of `./foo.ts` or `./foo.tsx`; resolvers must probe candidate extensions and index files repeatedly, which can slow large Vite-family dev startup, transforms, tests, and builds."
+    }
+    if finding.scope == .Some(.Repository) && finding.locations.len() >= 2 {
+        return "${finding.rule_id} appears in ${finding.locations.len()} source/tooling locations; apply one consistent fix pattern where appropriate."
+    }
+    if finding.workflows.len() >= 2 && finding.jobs.len() >= 1 {
+        return "repeated ${finding.rule_id} findings across multiple workflows; apply one consistent fix pattern where appropriate."
+    }
+    if finding.workflows.len() >= 2 {
+        return "repeated ${finding.rule_id} findings surfaced across multiple workflows; apply one consistent fix pattern where appropriate."
+    }
+    if finding.jobs.len() >= 2 {
+        return "repeated ${finding.rule_id} findings in ${finding.workflow}; apply one consistent fix pattern where appropriate."
+    }
+    if finding.locations.len() >= 2 {
+        return "repeated ${finding.rule_id} findings across ${finding.locations.len()} locations; apply one consistent fix pattern where appropriate."
+    }
+    if finding.messages.len() > 0 {
+        finding.messages[0].clone()
+    } else {
+        "".clone()
+    }
+}
+
+fn rr_findings_only_list(report: ReportData, options: RenderOptions) -> Vec<Diagnostic> {
+    let all: Vec<Diagnostic> = Vec.new()
+    for finding in report.findings {
+        all.push(finding.clone())
+    }
+    for finding in report.compatibility_findings {
+        all.push(finding.clone())
+    }
+    if options.top_count_explicit {
+        if options.top_count is .Some(limit) {
+            let limited: Vec<Diagnostic> = Vec.new()
+            let i: u64 = 0
+            while i < all.len() && i < limit {
+                limited.push(all[i].clone())
+                i += 1
+            }
+            return limited
+        }
+    }
+    all
+}
+
+fn rr_first_location(locations: Vec<str>) -> str {
+    if locations.len() > 0 {
+        locations[0].clone()
+    } else {
+        "".clone()
+    }
+}
+
+fn rr_join_backticked_plain(values: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for value in values {
+        if !first {
+            out.push(", ")
+        }
+        out.push("`")
+        out.push(value.clone())
+        out.push("`")
+        first = false
+    }
+    out
+}
+
+fn rr_join_quoted_plain(values: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for value in values {
+        if !first {
+            out.push(", ")
+        }
+        out.push("\"")
+        out.push(value.clone())
+        out.push("\"")
+        first = false
+    }
+    out
+}
+
+// ── Markdown renderers ───────────────────────────────
+
+/// Markdown report mirroring renderMarkdown in src/reporters-render.ts.
+pub fn render_markdown(report: ReportData, options: RenderOptions) -> str {
+    if report.top_aggregated_findings.len() == 0 {
+        let lines: Vec<str> = Vec.new()
+        lines.push("# ci-perf-lint")
+        lines.push("")
+        for line in rr_render_no_findings_summary(report, options) {
+            lines.push("- ${line}")
+        }
+        return join_strs(lines, "\n")
+    }
+
+    let lines: Vec<str> = Vec.new()
+    lines.push("# ci-perf-lint")
+    lines.push("")
+    lines.push("- Repository: `${report.target_path}`")
+    lines.push("- Workflows scanned: ${report.workflow_count}")
+    lines.push("- Scan time: ${report.scanned_at}")
+    lines.push("")
+    lines.push("## What To Fix First")
+    lines.push("")
+
+    let fix_index: u64 = 0
+    for item in report.fix_first {
+        lines.push("${fix_index + 1}. ${item}")
+        fix_index += 1
+    }
+
+    match rr_render_top_availability_note(report, options) {
+        .Some(note) => {
+            lines.push("")
+            lines.push("_${note}_")
+        }
+        .None => {}
+    }
+
+    lines.push("")
+    lines.push("## Top Findings")
+    lines.push("")
+
+    for finding in report.top_aggregated_findings {
+        lines.push("### ${finding.rule_id}")
+        lines.push("")
+        if finding.scope != .Some(.Repository) {
+            lines.push("- Workflow: `${finding.workflow}`")
+        }
+        lines.push("- Location: `${rr_first_location(finding.locations.clone())}`")
+        if finding.scope == .Some(.Repository) {
+            lines.push("- Scope: `repository-wide source/tooling`")
+        }
+        if finding.scope == .Some(.Repository) && finding.locations.len() >= 2 {
+            let list = rr_render_backticked_list_with_remainder(
+                finding.locations.clone(),
+                rr_affected_location_limit(options),
+                RenderOptions.new(),
+            )
+            lines.push("- Affected locations: ${list}")
+        }
+        if finding.workflows.len() >= 2 {
+            lines.push("- Affected workflows: ${rr_join_backticked_plain(finding.workflows.clone())}")
+            let list = rr_render_backticked_list_with_remainder(
+                finding.locations.clone(),
+                rr_affected_location_limit(options),
+                RenderOptions.new(),
+            )
+            lines.push("- Affected locations: ${list}")
+        }
+        if finding.jobs.len() >= 1 {
+            lines.push("- Affected jobs: ${rr_join_quoted_plain(finding.jobs.clone())}")
+        }
+        if finding.locations.len() >= 2
+            && finding.scope != .Some(.Repository)
+            && finding.workflows.len() < 2
+        {
+            let list = rr_render_backticked_list_with_remainder(
+                finding.locations.clone(),
+                rr_affected_location_limit(options),
+                RenderOptions.new(),
+            )
+            lines.push("- Affected locations: ${list}")
+        }
+        let docs = rr_render_docs_link(finding.docs_path, RenderOptions.new())
+        lines.push("- Rule docs: `${docs}`")
+        lines.push("- Context: ${rr_render_aggregated_context(finding)}")
+        lines.push("- Suggested action: ${finding.suggestion}")
+        lines.push("- Measurement hint: ${finding.measurement_hint}")
+        if rr_affected_package_count(finding) >= 2 {
+            lines.push("- ${RR_PACKAGE_DETAILS_HINT}")
+        }
+        lines.push("")
+    }
+
+    if report.remediation_checks.len() > 0 {
+        lines.push("## Remediation Stability")
+        lines.push("")
+        lines.push("Fixing some findings may surface new issues. Review the following implied checks after remediation:")
+        lines.push("")
+        for check in report.remediation_checks {
+            lines.push("- `${check.source_rule_id}` → `${check.implied_rule_id}`: ${check.reason}")
+        }
+        lines.push("")
+    }
+
+    lines.push("## AI Handoff")
+    lines.push("")
+    if report.ai_handoff.len() == 0 {
+        lines.push("- No findings.")
+    } else {
+        for item in report.ai_handoff {
+            lines.push("- ${item}")
+        }
+    }
+    for line in rr_compatibility_note(report) {
+        lines.push(line.clone())
+    }
+
+    join_strs(lines, "\n")
+}
+
+/// Findings-only markdown mirroring renderFindingsOnlyMarkdown.
+pub fn render_findings_only_markdown(report: ReportData, options: RenderOptions) -> str {
+    let findings = rr_findings_only_list(report, options)
+    let lines: Vec<str> = Vec.new()
+    lines.push("# Findings")
+    lines.push("")
+
+    if findings.len() == 0 {
+        lines.push("- No findings in the current scan mode.")
+        return join_strs(lines, "\n")
+    }
+
+    for finding in findings {
+        lines.push("## ${finding.rule_id}")
+        lines.push("")
+        if finding.scope != .Some(.Repository) {
+            lines.push("- Workflow: `${finding.workflow}`")
+        }
+        lines.push("- Location: `${finding.location.path}:${finding.location.line}:${finding.location.column}`")
+        lines.push("- Severity: `${finding.severity.label()}`")
+        lines.push("- Confidence: `${finding.confidence.label()}`")
+        if finding.scope == .Some(.Repository) {
+            lines.push("- Scope: `repository-wide source/tooling`")
+        }
+        let docs = rr_render_docs_link(finding.docs_path, RenderOptions.new())
+        lines.push("- Rule docs: `${docs}`")
+        lines.push("- Message: ${finding.message}")
+        lines.push("- Why it matters: ${finding.why}")
+        lines.push("- Suggested action: ${finding.suggestion}")
+        lines.push("- Measurement hint: ${finding.measurement_hint}")
+        lines.push("")
+    }
+
+    join_strs(lines, "\n")
+}

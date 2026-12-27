@@ -31,10 +31,13 @@ test("only successful stable tag releases advance docs-main, with no Cloudflare 
   expect(job.if).toBe("github.event_name == 'push' && !contains(github.ref_name, '-')");
   expect(job.permissions.contents).toBe("write");
   expect(job.concurrency).toEqual({ group: "docs-main", "cancel-in-progress": false });
-  expect(job.steps[0]?.with).toEqual({ ref: "${{ github.sha }}", "fetch-depth": 0 });
-  expect(job.steps[1]?.env).toEqual({ DOCS_COMMIT: "${{ github.sha }}" });
-  expect(job.steps[1]?.run).toBe('git push origin "${DOCS_COMMIT}:refs/heads/docs-main"');
-  expect(job.steps).toHaveLength(2);
+  const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+  expect(checkout?.with).toEqual({ ref: "${{ github.sha }}", "fetch-depth": 0 });
+  const advance = job.steps.find((step) => step.run?.startsWith("git push"));
+  expect(advance?.env).toEqual({ DOCS_COMMIT: "${{ github.sha }}" });
+  expect(advance?.run).toBe('git push origin "${DOCS_COMMIT}:refs/heads/docs-main"');
+  expect(job.steps.some((step) => step.run?.includes("checkout.workers"))).toBe(true);
+  expect(job.steps).toHaveLength(3);
 });
 
 test("Workers serves the existing static output with directory URLs and real 404s", async () => {
@@ -91,7 +94,7 @@ test("the real workflow command pushes the release, not newer main, and refuses 
     git("init", "--initial-branch=main");
     git("remote", "add", "origin", path.join(root, "remote.git"));
     const first = commit("first release");
-    const command = (await docsJob()).steps[1]?.run;
+    const command = (await docsJob()).steps.find((step) => step.run?.startsWith("git push"))?.run;
     if (!command) {
       throw new Error("Missing docs push command");
     }

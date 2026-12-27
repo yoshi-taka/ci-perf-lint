@@ -1,0 +1,55 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-next-build-cache.ts.
+
+pub fn missing_next_build_cache_meta() -> RuleMeta {
+    RuleMeta.new(
+        "missing-next-build-cache",
+        .Warning,
+        .Medium,
+        "docs/rules/missing-next-build-cache.md",
+    )
+}
+
+fn job_runs_next_build(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if text_runs_tool(step.run ?? "", "next", "build".split(" ")) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_missing_next_build_cache(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if !context.frameworks.uses_nextjs || workflow_has_cache_path_containing(workflow, ".next/cache") {
+        return Vec.new()
+    }
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !job_allows_actions_cache_restore(workflow, job) || !job_runs_next_build(job) {
+            continue
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs Next.js builds without a visible .next/cache strategy.",
+            "Next.js build cache often saves more repeated work than package-manager dependency caches, but no visible cache path for `.next/cache` is configured here.",
+            "If this CI path rebuilds the same app repeatedly, add one cache strategy for `.next/cache` and keep it only if total build time improves.",
+            "Compare cache restore time, `next build` wall-clock time, and cache save time before and after adding `.next/cache` persistence.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and test whether persisting .next/cache improves total CI time for repeated Next.js builds on this path.",
+            53,
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            missing_next_build_cache_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

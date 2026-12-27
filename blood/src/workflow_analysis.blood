@@ -1,0 +1,929 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-analysis.ts.
+//
+// The TS module caches facts in WeakMaps keyed by job/workflow objects; the
+// port recomputes them per call (cheap, and Blood has no weak maps). Regex
+// patterns are hand-written word/phrase matchers because Blood has no regex.
+
+pub fn workflow_source(workflow: AnyWorkflowDocument) -> str {
+    match workflow {
+        .GithubActions(w) => w.doc.src.clone()
+    }
+}
+
+// ── shared text matchers ─────────────────────
+
+fn wa_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn wa_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+/// Case-insensitive whole-word match.
+fn wa_has_word(text: str, word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, word, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !wa_is_word_byte(text.byte(idx - 1))
+        let end = idx + word.len()
+        let after_ok = end >= text.len() || !wa_is_word_byte(text.byte(end))
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn wa_has_any_word(text: str, words: Vec<str>) -> bool {
+    for word in words {
+        if wa_has_word(text, word) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whole-word match unless the next token is one of `excluded` (the regex
+/// negative lookaheads for metadata commands such as `npm view`).
+fn wa_has_command_word(text: str, word: str, excluded: Vec<str>) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, word, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !wa_is_word_byte(text.byte(idx - 1))
+        let end = idx + word.len()
+        let after_ok = end >= text.len() || !wa_is_word_byte(text.byte(end))
+        if before_ok && after_ok {
+            let k = end
+            while k < text.len() && wa_is_space(text.byte(k)) {
+                k += 1
+            }
+            let next_start = k
+            while k < text.len() && !wa_is_space(text.byte(k)) {
+                k += 1
+            }
+            let next = text[next_start..k]
+            let is_excluded = false
+            for e in excluded {
+                if next == e {
+                    is_excluded = true
+                }
+            }
+            if !is_excluded {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn wa_contains_any(text: str, needles: Vec<str>) -> bool {
+    for needle in needles {
+        if text.contains(needle) {
+            return true
+        }
+    }
+    false
+}
+
+fn wa_join(items: Vec<str>, sep: str) -> str {
+    let out = ""
+    for item in items {
+        if !out.is_empty() {
+            out.push(sep)
+        }
+        out.push(item)
+    }
+    out
+}
+
+fn wa_uses_setup_action(uses: Option<str>, prefix: str) -> bool {
+    match uses {
+        .Some(u) => starts_with_ci(u, prefix),
+        .None => false
+    }
+}
+
+// ── heavy / meta / agentic classification ────
+
+fn wa_heavy_step_signal(text: str) -> bool {
+    wa_has_command_word(text, "npm", "view info search ping".split(" "))
+        || wa_has_any_word(
+            text,
+            "pnpm yarn bun pipenv poetry bundle bundler uv pytest vitest jest eslint biome oxlint claude codex gemini build"
+                .split(" "),
+        )
+        || wa_has_word(text, "go test")
+        || wa_has_word(text, "cargo test")
+        || wa_has_command_word(text, "pip", "index show list freeze search".split(" "))
+}
+
+fn wa_direct_heavy_signal(text: str) -> bool {
+    wa_has_command_word(text, "npm", "view info search ping".split(" "))
+        || wa_has_any_word(
+            text,
+            "pnpm yarn bun pipenv poetry bundle bundler uv integration e2e benchmark bench build test"
+                .split(" "),
+        )
+        || wa_has_word(text, "go test")
+        || wa_has_word(text, "cargo test")
+        || wa_has_word(text, "pytest")
+        || wa_has_word(text, "vitest")
+        || wa_has_word(text, "jest")
+        || wa_has_word(text, "eslint")
+        || wa_has_word(text, "biome")
+        || wa_has_word(text, "oxlint")
+        || wa_has_word(text, "claude")
+        || wa_has_word(text, "codex")
+        || wa_has_word(text, "gemini")
+        || wa_has_command_word(text, "pip", "index show list freeze search".split(" "))
+}
+
+fn wa_meta_check_like(text: str) -> bool {
+    wa_contains_any(
+        text,
+        "danger|commitlint|label|triage|stale|no-response|markdown-link-check|issue|pull request|pull-request"
+            .split("|"),
+    )
+}
+
+fn wa_agentic_like(text: str) -> bool {
+    wa_contains_any(
+        text,
+        "claude|codex|openai|anthropic|gemini|google-gemini|gemini-cli|ai agent|agentic|review bot|autofix|code review"
+            .split("|"),
+    )
+}
+
+fn wa_job_has_test(text: str) -> bool {
+    wa_has_any_word(
+        text,
+        "test tests spec jest vitest pytest mocha rspec".split(" "),
+    ) || wa_has_word(text, "cargo test")
+        || wa_has_word(text, "go test")
+        || wa_has_word(text, "npm test")
+        || wa_has_word(text, "pnpm test")
+        || wa_has_word(text, "bun test")
+}
+
+fn wa_job_has_build(text: str) -> bool {
+    wa_has_any_word(
+        text,
+        "webpack rollup esbuild".split(" "),
+    ) || wa_has_word(text, "npm run build")
+        || wa_has_word(text, "pnpm build")
+        || wa_has_word(text, "yarn build")
+        || wa_has_word(text, "bun run build")
+        || wa_has_word(text, "vite build")
+        || wa_has_word(text, "next build")
+        || wa_has_word(text, "turbo run build")
+        || wa_has_word(text, "nx build")
+        || wa_has_word(text, "gradle build")
+        || wa_has_word(text, "mvn build")
+        || wa_has_word(text, "cargo build")
+        || wa_has_word(text, "go build")
+        || wa_has_word(text, "dotnet build")
+}
+
+fn wa_heavy_job_id(id: str) -> bool {
+    id.contains("build")
+        || id.contains("test")
+        || id.contains("lint")
+        || id.contains("e2e")
+        || id.contains("integration")
+        || id.contains("release")
+        || id.contains("deploy")
+}
+
+fn wa_meta_check_id(id: str) -> bool {
+    wa_has_any_word(id, "danger commitlint label triage stale no-response meta".split(" "))
+}
+
+fn wa_agentic_id(id: str) -> bool {
+    wa_has_any_word(id, "ai agent claude codex openai anthropic gemini review autofix".split(" "))
+}
+
+fn wa_heavy_workflow_name(name: str) -> bool {
+    wa_has_any_word(name, "ci test build lint e2e integration release deploy".split(" "))
+}
+
+fn wa_meta_check_workflow_name(name: str) -> bool {
+    wa_has_any_word(
+        name,
+        "danger commitlint label triage stale meta".split(" "),
+    ) || name.contains("no response")
+        || name.contains("no-response")
+        || name.contains("policy validation")
+}
+
+fn wa_agentic_workflow_name(name: str) -> bool {
+    wa_has_any_word(name, "ai agent claude codex openai anthropic gemini autofix".split(" "))
+        || name.contains("review bot")
+}
+
+fn wa_release_word(text: str) -> bool {
+    wa_has_any_word(text, "release rollback promote nightly tag publish version".split(" "))
+}
+
+fn wa_release_name_word(text: str) -> bool {
+    wa_has_any_word(text, "release rollback promote nightly tag version".split(" "))
+}
+
+// ── step facts ──────────────────────────────
+
+pub struct JobFacts {
+    pub is_heavy_job: bool
+    pub has_direct_heavy_signals: bool
+    pub looks_agentic_like: bool
+    pub looks_release_like: bool
+    pub looks_meta_check_like: bool
+    pub is_heavy_candidate: bool
+    pub is_lightweight_check_only: bool
+    pub heavy_evidence: HeavyEvidence
+    pub has_timeout: bool
+    pub has_test: bool
+    pub has_build: bool
+    pub docker_usage: bool
+    pub has_buildx_bake: bool
+    pub has_install: bool
+    pub install_manager: Option<str>
+    pub has_cache: bool
+    pub has_setup_bun_step: bool
+    pub has_setup_pnpm_step: bool
+    pub has_setup_uv_step: bool
+    pub has_history_dependent_command: bool
+    pub has_opaque_repo_script_execution: bool
+    pub checkout_depth: Option<u64>
+    pub setup_actions: Vec<SetupActionKind>
+    pub install_families: Vec<str>
+    pub lint_tools: Set<str>
+    pub python_tools: Set<str>
+    pub lowered_step_text_blob: str
+}
+
+pub fn get_job_facts(workflow: WorkflowDocument, job: WorkflowJob) -> JobFacts {
+    if job.facts_cache is .Some(cached) {
+        return cached.clone()
+    }
+    let d = workflow.doc
+    let checkout_found = false
+    let checkout_fetch_depth: Option<u64> = .None
+    let found_setup_bun = false
+    let found_setup_pnpm = false
+    let found_setup_uv = false
+    let has_buildx_bake = false
+    let has_docker_build = false
+    let has_heavy_step_signal = false
+    let has_direct_heavy_signals = false
+    let has_history_dependent_command = false
+    let has_opaque_repo_script_execution = false
+    let looks_meta_check_like = false
+    let looks_agentic_like = false
+    let job_has_timeout = false
+    let job_has_test = false
+    let job_has_build = false
+    let job_has_cache = false
+    let job_install_manager: Option<str> = .None
+    let job_has_install = false
+    let setup_actions: Vec<SetupActionKind> = Vec.new()
+    let install_families = Vec.new()
+    let lint_tools = Set.new()
+    let python_tools = Set.new()
+    let lowered_step_texts = Vec.new()
+
+    for step in job.steps {
+        let facts = get_step_facts(d, step)
+
+        if facts.is_checkout && !checkout_found {
+            checkout_found = true
+            checkout_fetch_depth = facts.checkout_depth
+        }
+
+        if wa_uses_setup_action(step.uses, "oven-sh/setup-bun@") {
+            found_setup_bun = true
+        }
+        if wa_uses_setup_action(step.uses, "pnpm/action-setup@") {
+            found_setup_pnpm = true
+        }
+        if wa_uses_setup_action(step.uses, "astral-sh/setup-uv@") {
+            found_setup_uv = true
+        }
+
+        lowered_step_texts.push(facts.lowered_step_text.clone())
+        let run = step.run ?? ""
+        let executable_signals = workflow_command_work_text(run)
+        let work_name = ""
+        if !executable_signals.is_empty() || step.uses is .Some(_) {
+            work_name = step.name ?? ""
+        }
+        let lowered_run_name_text = ascii_lower("$work_name $executable_signals")
+        let heavy_step_text = ascii_lower("${step.uses ?? ""} $lowered_run_name_text")
+
+        let lint_tool = facts.lint_tool.clone()
+        match lint_tool {
+            .Some(t) => {
+                let _ = lint_tools.insert(t.clone())
+            }
+            .None => {}
+        }
+        let python_tool = facts.python_tool.clone()
+        match python_tool {
+            .Some(t) => {
+                let _ = python_tools.insert(t.clone())
+            }
+            .None => {}
+        }
+        match facts.setup_action_kind {
+            .Some(kind) => setup_actions.push(kind),
+            .None => {}
+        }
+
+        if wa_uses_setup_action(step.uses, "actions/cache@")
+            || wa_uses_setup_action(step.uses, "ashleytaylor/cache-action@")
+        {
+            job_has_cache = true
+        }
+        if facts.is_manual_cache_step {
+            job_has_cache = true
+        }
+
+        let install_command = facts.install_command.clone()
+        match install_command {
+            .Some(command) => {
+                install_families.push(command.clone())
+                if job_install_manager is .None {
+                    job_install_manager = .Some(command.clone())
+                }
+                job_has_install = true
+            }
+            .None => {}
+        }
+
+        for invocation in shell_invocations(run, true) {
+            if invocation.len() >= 2 && invocation[0] == "docker" && invocation[1] == "build" {
+                has_docker_build = true
+            }
+        }
+        if text_runs_docker_bake(run) {
+            has_buildx_bake = true
+        }
+        if wa_heavy_step_signal(heavy_step_text) {
+            has_heavy_step_signal = true
+        }
+        if wa_direct_heavy_signal(lowered_run_name_text)
+            || wa_uses_setup_action(step.uses, "goreleaser/goreleaser-action@")
+        {
+            has_direct_heavy_signals = true
+        }
+        if text_has_history_dependent_execution(run) {
+            has_history_dependent_command = true
+        }
+        match step.uses {
+            .Some(uses) => {
+                let lowered_uses = ascii_lower(uses)
+                if lowered_uses.contains("commitlint")
+                    || lowered_uses.contains("semantic-release")
+                    || lowered_uses.contains("release-it")
+                    || lowered_uses.contains("changeset")
+                    || lowered_uses.contains("changelog")
+                {
+                    has_history_dependent_command = true
+                }
+            }
+            .None => {}
+        }
+        if text_has_opaque_repository_execution(run)
+            || workflow_has_unmodeled_shell(workflow, job, step)
+        {
+            has_opaque_repo_script_execution = true
+        }
+        // docker/metadata-action generates OCI image labels; a step name like
+        // "Extract metadata (tags, labels)" must not turn the whole workflow
+        // into a meta-check in the eyes of rules that skip such workflows.
+        if !wa_uses_setup_action(step.uses, "docker/metadata-action@") {
+            if wa_meta_check_like(heavy_step_text) {
+                looks_meta_check_like = true
+            }
+        }
+        if wa_agentic_like(heavy_step_text) {
+            looks_agentic_like = true
+        }
+        if wa_job_has_test(lowered_run_name_text) {
+            job_has_test = true
+        }
+        if wa_job_has_build(lowered_run_name_text) {
+            job_has_build = true
+        }
+    }
+
+    match job.raw(workflow).get("timeout-minutes") {
+        .Some(.Int(_)) => job_has_timeout = true,
+        .Some(.Float(_)) => job_has_timeout = true,
+        .Some(.Str(s)) => job_has_timeout = !s.trim().is_empty(),
+        _ => {}
+    }
+
+    let lowered_id = ascii_lower(job.id)
+    let job_name_match = wa_heavy_job_id(lowered_id)
+    let is_heavy_candidate = job_name_match || has_heavy_step_signal
+    let is_lightweight_check_only = job_is_known_lightweight_check_only(d, job, workflow)
+    let is_heavy = is_heavy_candidate && !is_lightweight_check_only
+
+    let heavy_reasons = Vec.new()
+    let heavy_signals = Vec.new()
+    let strengths: Vec<EvidenceStrength> = Vec.new()
+    if has_heavy_step_signal {
+        heavy_reasons.push("step signals detected")
+        heavy_signals.push("install/build/test/lint commands")
+        strengths.push(.Medium)
+    }
+    if job_name_match {
+        heavy_reasons.push("job name matches heavy pattern")
+        heavy_signals.push("jobId:${job.id}")
+        strengths.push(.Weak)
+    }
+    if is_lightweight_check_only {
+        heavy_reasons.push("known lightweight checks only")
+    }
+    let heavy_evidence = HeavyEvidence {
+        is_heavy,
+        strength: combine_strength(strengths),
+        reasons: heavy_reasons,
+        matched_signals: heavy_signals,
+    }
+
+    JobFacts {
+        is_heavy_job: is_heavy,
+        has_direct_heavy_signals,
+        looks_agentic_like: wa_agentic_id(lowered_id) || looks_agentic_like,
+        looks_release_like: wa_release_word(lowered_id),
+        looks_meta_check_like: wa_meta_check_id(lowered_id) || looks_meta_check_like,
+        is_heavy_candidate,
+        is_lightweight_check_only,
+        heavy_evidence,
+        has_timeout: job_has_timeout,
+        has_test: job_has_test,
+        has_build: job_has_build,
+        docker_usage: has_buildx_bake || has_docker_build,
+        has_buildx_bake,
+        has_install: job_has_install,
+        install_manager: job_install_manager,
+        has_cache: job_has_cache,
+        has_setup_bun_step: found_setup_bun,
+        has_setup_pnpm_step: found_setup_pnpm,
+        has_setup_uv_step: found_setup_uv,
+        has_history_dependent_command,
+        has_opaque_repo_script_execution,
+        checkout_depth: checkout_fetch_depth,
+        setup_actions,
+        install_families,
+        lint_tools,
+        python_tools,
+        lowered_step_text_blob: wa_join(lowered_step_texts, "\n"),
+    }
+}
+
+// Cached single-field accessors avoid cloning whole facts per rule call.
+pub fn job_fact_is_heavy_job(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.facts_cache {
+        .Some(f) => f.is_heavy_job,
+        .None => get_job_facts(workflow, job).is_heavy_job
+    }
+}
+
+pub fn job_fact_has_direct_heavy_signals(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.facts_cache {
+        .Some(f) => f.has_direct_heavy_signals,
+        .None => get_job_facts(workflow, job).has_direct_heavy_signals
+    }
+}
+
+pub fn job_fact_looks_release_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.facts_cache {
+        .Some(f) => f.looks_release_like,
+        .None => get_job_facts(workflow, job).looks_release_like
+    }
+}
+
+pub fn job_fact_looks_agentic_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.facts_cache {
+        .Some(f) => f.looks_agentic_like,
+        .None => get_job_facts(workflow, job).looks_agentic_like
+    }
+}
+
+pub fn job_fact_has_setup_bun_step(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.facts_cache {
+        .Some(f) => f.has_setup_bun_step,
+        .None => get_job_facts(workflow, job).has_setup_bun_step
+    }
+}
+
+pub fn job_fact_has_setup_pnpm_step(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.facts_cache {
+        .Some(f) => f.has_setup_pnpm_step,
+        .None => get_job_facts(workflow, job).has_setup_pnpm_step
+    }
+}
+
+pub fn job_fact_has_setup_uv_step(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.facts_cache {
+        .Some(f) => f.has_setup_uv_step,
+        .None => get_job_facts(workflow, job).has_setup_uv_step
+    }
+}
+
+pub fn job_fact_has_buildx_bake(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.facts_cache {
+        .Some(f) => f.has_buildx_bake,
+        .None => get_job_facts(workflow, job).has_buildx_bake
+    }
+}
+
+pub fn job_fact_has_history_dependent_command(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.facts_cache {
+        .Some(f) => f.has_history_dependent_command,
+        .None => get_job_facts(workflow, job).has_history_dependent_command
+    }
+}
+
+pub fn job_fact_has_opaque_repo_script_execution(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> bool {
+    match job.facts_cache {
+        .Some(f) => f.has_opaque_repo_script_execution,
+        .None => get_job_facts(workflow, job).has_opaque_repo_script_execution
+    }
+}
+
+pub fn workflow_fact_has_concurrency(workflow: WorkflowDocument) -> bool {
+    match workflow.facts_cache {
+        .Some(f) => f.has_concurrency,
+        .None => get_workflow_facts_gha(workflow).has_concurrency
+    }
+}
+
+fn workflow_fact_has_flag(workflow: WorkflowDocument, which: u64) -> bool {
+    match workflow.facts_cache {
+        .Some(f) => if which == 0 {
+            f.looks_meta_check_like
+        } else if which == 1 {
+            f.looks_agentic_like
+        } else {
+            f.is_heavy_workflow
+        },
+        .None => {
+            let facts = get_workflow_facts_gha(workflow)
+            if which == 0 {
+                facts.looks_meta_check_like
+            } else if which == 1 {
+                facts.looks_agentic_like
+            } else {
+                facts.is_heavy_workflow
+            }
+        }
+    }
+}
+
+pub fn workflow_fact_looks_meta_check_like(workflow: WorkflowDocument) -> bool {
+    workflow_fact_has_flag(workflow, 0)
+}
+
+pub fn workflow_fact_looks_agentic_like(workflow: WorkflowDocument) -> bool {
+    workflow_fact_has_flag(workflow, 1)
+}
+
+pub fn workflow_fact_is_heavy_workflow(workflow: WorkflowDocument) -> bool {
+    workflow_fact_has_flag(workflow, 2)
+}
+
+pub fn workflow_fact_lowered_step_text(workflow: WorkflowDocument) -> str {
+    match workflow.facts_cache {
+        .Some(f) => f.lowered_step_text_blob.clone(),
+        .None => get_workflow_facts_gha(workflow).lowered_step_text_blob
+    }
+}
+
+// ── workflow facts ─────────────────────────
+
+fn wa_runs_rye_sync(text: str) -> bool {
+    if !text.contains("rye") {
+        return false
+    }
+    for invocation in shell_invocations(text, false) {
+        if invocation.len() >= 2 && invocation[0] == "rye" && invocation[1] == "sync" {
+            return true
+        }
+    }
+    false
+}
+
+fn wa_active_job(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.raw(workflow).get("if") {
+        .Some(.Bool(b)) => b,
+        .Some(.Str(s)) => s != "false",
+        _ => true
+    }
+}
+
+fn get_workflow_facts_gha(w: WorkflowDocument) -> WorkflowFacts {
+    let facts = WorkflowFacts.new()
+    let lowered_name = ascii_lower(w.name ?? "")
+
+    let job_facts: Vec<JobFacts> = Vec.new()
+    for job in w.jobs {
+        job_facts.push(get_job_facts(w, job))
+    }
+
+    let has_job_concurrency = false
+    let has_heavy_candidate = false
+    let has_meta_check_job = false
+    let has_agentic_job = false
+    let lint_tools = Set.new()
+    let python_tools = Set.new()
+    let lowered_step_texts = Vec.new()
+    let heavy_job_count: u64 = 0
+    let heavy_job_names = Vec.new()
+    let active_count: u64 = 0
+    let all_lightweight = true
+    let checkout_depths_by_job = Map.new()
+    let docker_usage_by_job = Map.new()
+    let timeout_presence_by_job = Map.new()
+    let setup_actions_by_job = Map.new()
+    let install_families_by_job = Map.new()
+    let release_like_job_ids = Set.new()
+
+    let i: u64 = 0
+    while i < job_facts.len() {
+        let jf = job_facts[i]
+        let job = w.jobs[i]
+        if job.concurrency_node is .Some(_) {
+            has_job_concurrency = true
+        }
+        if jf.is_heavy_candidate {
+            has_heavy_candidate = true
+        }
+        if jf.looks_meta_check_like {
+            has_meta_check_job = true
+        }
+        if jf.looks_agentic_like {
+            has_agentic_job = true
+        }
+        jf.lint_tools.for_each { tool =>
+            let _ = lint_tools.insert(tool.clone())
+        }
+        jf.python_tools.for_each { tool =>
+            let _ = python_tools.insert(tool.clone())
+        }
+        lowered_step_texts.push(jf.lowered_step_text_blob.clone())
+        if jf.is_heavy_job {
+            heavy_job_count += 1
+            heavy_job_names.push(job.id.clone())
+        }
+        if wa_active_job(w, job) {
+            active_count += 1
+            if !jf.is_lightweight_check_only {
+                all_lightweight = false
+            }
+        }
+        let _ = checkout_depths_by_job.insert(job.id.clone(), jf.checkout_depth)
+        let _ = docker_usage_by_job.insert(job.id.clone(), jf.docker_usage)
+        let _ = timeout_presence_by_job.insert(job.id.clone(), jf.has_timeout)
+        let _ = setup_actions_by_job.insert(job.id.clone(), jf.setup_actions.clone())
+        let _ = install_families_by_job.insert(job.id.clone(), jf.install_families.clone())
+        if jf.looks_release_like {
+            let _ = release_like_job_ids.insert(job.id.clone())
+        }
+        i += 1
+    }
+
+    let blob = wa_join(lowered_step_texts, "\n")
+    let trigger = get_trigger_facts(w)
+
+    let wf_name_heavy = wa_heavy_workflow_name(lowered_name)
+    let is_lightweight_check_only = active_count > 0 && all_lightweight
+    let is_heavy_workflow = (wf_name_heavy || has_heavy_candidate) && !is_lightweight_check_only
+
+    facts.is_heavy_workflow = is_heavy_workflow
+
+    let wf_heavy_reasons = Vec.new()
+    let wf_heavy_strengths: Vec<EvidenceStrength> = Vec.new()
+    if heavy_job_count > 0 {
+        wf_heavy_reasons.push("${heavy_job_count} heavy job(s)")
+        wf_heavy_strengths.push(.Medium)
+    }
+    if wf_name_heavy {
+        wf_heavy_reasons.push("workflow name matches heavy pattern")
+        wf_heavy_strengths.push(.Weak)
+    }
+    if is_lightweight_check_only {
+        wf_heavy_reasons.push("known lightweight checks only")
+    } else if has_heavy_candidate && heavy_job_count == 0 {
+        wf_heavy_reasons.push("heavy job signal retained because other workflow work is unclassified")
+        wf_heavy_strengths.push(.Weak)
+    }
+    facts.heavy_workflow_evidence = HeavyWorkflowEvidence {
+        is_heavy: is_heavy_workflow,
+        strength: combine_strength(wf_heavy_strengths),
+        reasons: wf_heavy_reasons,
+        heavy_job_count,
+        matched_job_names: heavy_job_names,
+    }
+
+    facts.has_concurrency = w.concurrency_node.is_some() || has_job_concurrency
+    facts.looks_meta_check_like = wa_meta_check_workflow_name(lowered_name) || has_meta_check_job
+    facts.looks_agentic_like = wa_agentic_workflow_name(lowered_name) || has_agentic_job
+    facts.looks_release_like = wa_release_name_word(lowered_name)
+        || trigger.push.has_tags
+        || trigger.push.has_tags_ignore
+    facts.release_like_job_ids = release_like_job_ids
+    facts.checkout_depths_by_job = checkout_depths_by_job
+    facts.docker_usage_by_job = docker_usage_by_job
+    facts.timeout_presence_by_job = timeout_presence_by_job
+    facts.setup_actions_by_job = setup_actions_by_job
+    facts.install_families_by_job = install_families_by_job
+    facts.trigger_facts = trigger
+    facts.lint_tools = lint_tools
+    facts.python_tools = python_tools
+    facts.lowered_step_text_blob = blob.clone()
+
+    let tp = detect_tool_presence(blob).presence
+    let has_python = tp.get("hasPython") ?? false
+    if !has_python && blob.contains("rye") {
+        let has_rye_sync = false
+        for job in w.jobs {
+            for step in job.steps {
+                if !workflow_has_unmodeled_shell(w, job, step) && wa_runs_rye_sync(step.run ?? "") {
+                    has_rye_sync = true
+                }
+            }
+        }
+        if has_rye_sync {
+            let _ = tp.insert("hasPython", true)
+        }
+    }
+    facts.tool_presence = tp
+    facts
+}
+
+pub fn get_workflow_facts(d: AnyWorkflowDocument) -> WorkflowFacts {
+    match d {
+        .GithubActions(w) => get_workflow_facts_gha(w)
+    }
+}
+
+/// Public wrapper for the GHA facts used inside this package.
+pub fn get_workflow_facts_gha_pub(w: WorkflowDocument) -> WorkflowFacts {
+    if w.facts_cache is .Some(cached) {
+        return cached.clone()
+    }
+    get_workflow_facts_gha(w)
+}
+
+/// Fill the per-document fact caches once for multi-rule workflow scans.
+pub fn fill_workflow_fact_caches(mut workflow: WorkflowDocument) {
+    let ji: u64 = 0
+    while ji < workflow.jobs.len() {
+        let si: u64 = 0
+        while si < workflow.jobs[ji].steps.len() {
+            if workflow.jobs[ji].steps[si].facts_cache is .None {
+                let facts = get_step_facts(workflow.doc, workflow.jobs[ji].steps[si])
+                workflow.jobs[ji].steps[si].facts_cache = .Some(facts)
+            }
+            if workflow.jobs[ji].steps[si].env_cache is .None {
+                let root_node = workflow.root
+                let job_node = workflow.jobs[ji].node
+                let step_node = workflow.jobs[ji].steps[si].node
+                let env = compute_workflow_step_env_nodes(root_node, job_node, step_node, workflow.doc)
+                workflow.jobs[ji].steps[si].env_cache = .Some(env)
+            }
+            if workflow.jobs[ji].steps[si].disabled_cache is .None {
+                let disabled = step_is_statically_disabled(workflow.doc, workflow.jobs[ji].steps[si])
+                workflow.jobs[ji].steps[si].disabled_cache = .Some(disabled)
+            }
+            si += 1
+        }
+        ji += 1
+    }
+    let jj: u64 = 0
+    while jj < workflow.jobs.len() {
+        if workflow.jobs[jj].facts_cache is .None {
+            let facts = get_job_facts(workflow, workflow.jobs[jj])
+            workflow.jobs[jj].facts_cache = .Some(facts)
+        }
+        if workflow.jobs[jj].disabled_cache is .None {
+            let disabled = job_is_statically_disabled(workflow, workflow.jobs[jj])
+            workflow.jobs[jj].disabled_cache = .Some(disabled)
+        }
+        jj += 1
+    }
+    if workflow.trigger_facts_cache is .None {
+        let trigger_facts = compute_trigger_facts(workflow)
+        workflow.trigger_facts_cache = .Some(trigger_facts)
+    }
+    if workflow.facts_cache is .None {
+        let facts = get_workflow_facts_gha(workflow)
+        workflow.facts_cache = .Some(facts)
+    }
+    let wf_release_like = match workflow.facts_cache {
+        .Some(f) => f.looks_release_like,
+        .None => false
+    }
+    let release_ids = match workflow.facts_cache {
+        .Some(f) => f.release_like_job_ids.clone(),
+        .None => Set.new()
+    }
+    let mi: u64 = 0
+    while mi < workflow.jobs.len() {
+        let updated: Option<JobFacts> = match workflow.jobs[mi].facts_cache {
+            .Some(f) => {
+                let copy = f.clone()
+                copy.looks_release_like = release_ids.contains(workflow.jobs[mi].id.clone()) || wf_release_like
+                .Some(copy)
+            }
+            .None => .None
+        }
+        workflow.jobs[mi].facts_cache = updated
+        mi += 1
+    }
+}
+
+pub fn workflow_uses_lint_tool(workflow: WorkflowDocument, tool: str) -> bool {
+    match workflow.facts_cache {
+        .Some(f) => f.lint_tools.contains(tool),
+        .None => get_workflow_facts_gha(workflow).lint_tools.contains(tool)
+    }
+}
+
+pub fn workflow_uses_python_tool(workflow: WorkflowDocument, tool: str) -> bool {
+    match workflow.facts_cache {
+        .Some(f) => f.python_tools.contains(tool),
+        .None => get_workflow_facts_gha(workflow).python_tools.contains(tool)
+    }
+}
+
+/// Lowercased step text contains any of the given needles.
+pub fn workflow_step_text_matches_any(workflow: WorkflowDocument, needles: Vec<str>) -> bool {
+    match workflow.facts_cache {
+        .Some(f) => {
+            for needle in needles {
+                if f.lowered_step_text_blob.contains(needle) {
+                    return true
+                }
+            }
+            false
+        }
+        .None => {
+            let blob = get_workflow_facts_gha(workflow).lowered_step_text_blob
+            for needle in needles {
+                if blob.contains(needle) {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+fn is_checkout_action(uses: str) -> bool {
+    let u = ascii_lower(uses)
+    u.starts_with("actions/checkout@") || u.starts_with("useblacksmith/checkout@")
+}
+
+pub fn checkout_step_index(job: WorkflowJob) -> Option<u64> {
+    let i: u64 = 0
+    while i < job.steps.len() {
+        let step = job.steps[i]
+        match step.uses {
+            .Some(uses) => {
+                if is_checkout_action(uses) {
+                    return .Some(i)
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn has_checkout_step(job: WorkflowJob) -> bool {
+    checkout_step_index(job) is .Some(_)
+}

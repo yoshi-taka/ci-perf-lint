@@ -1,0 +1,395 @@
+namespace actions_performance_lint
+
+// Repository-scoped Tailwind v4 upgrade, Tailwind content config, and
+// Lefthook-for-complex-git-hooks diagnostics.
+
+pub fn collect_prefer_tailwind_v4_upgrade_tool_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let candidate_opt = check_tailwind_v4_upgrade_candidate(context.tailwind.clone())
+    let version_spec = match candidate_opt {
+        .Some(v) => v,
+        .None => return findings
+    }
+    let vite_note = tailwind_v4_vite_note(context.frameworks.uses_vite)
+    let message = "The repository is on Tailwind CSS ${version_spec}; this is a good candidate for trying the official v4 upgrade tool first.".clone()
+    let why = "Tailwind's v4 guide says the upgrade tool handles most v3 to v4 migration work, including dependency updates, CSS-based config migration, and template class changes. This rule only fires when no obvious Tailwind config plugins or legacy browser targets were found.${vite_note}".clone()
+    let ai = "Review the Tailwind CSS ${version_spec} setup. If browser support allows modern Tailwind v4 targets, run `npx @tailwindcss/upgrade` on a branch, inspect dependency/config/template changes, and verify visual output in the browser. Official guide: https://tailwindcss.com/docs/upgrade-guide".clone()
+    let diagnostic = rd_build_diagnostic(
+        context,
+        prefer_tailwind_v4_upgrade_tool_meta(),
+        "package.json".clone(),
+        message,
+        why,
+        tailwind_v4_suggestion(),
+        tailwind_v4_measurement_hint(),
+        ai,
+        tailwind_v4_score(context.frameworks.uses_vite),
+        .None,
+        .None,
+    )
+    diagnostic.location.line = 1
+    diagnostic.location.column = 1
+    findings.push(diagnostic)
+    findings
+}
+
+fn rjt_husky_complexity(husky: HuskySignals) -> u64 {
+    let score: u64 = 0
+    if husky.hook_file_count >= 2 { score += 2 }
+    if husky.non_pre_commit_hook_count >= 1 { score += 2 }
+    if husky.multi_command_hook_count >= 1 { score += 2 }
+    if husky.total_hook_command_count >= 4 { score += 1 }
+    if husky.uses_lint_staged { score += 1 }
+    if husky.lint_staged_pattern_count >= 2 { score += 2 }
+    if husky.lint_staged_command_count >= 3 { score += 1 }
+    score
+}
+
+pub fn collect_prefer_lefthook_for_complex_git_hooks_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let husky = context.husky.clone()
+    if !husky.uses_husky && !husky.uses_lint_staged {
+        return findings
+    }
+    let complexity = rjt_husky_complexity(husky.clone())
+    let simple = husky.hook_file_count <= 1 && husky.non_pre_commit_hook_count == 0
+        && husky.total_hook_command_count <= 1 && husky.lint_staged_pattern_count <= 1
+        && husky.lint_staged_command_count <= 1
+    if simple || complexity < 4 {
+        return findings
+    }
+    let path = if husky.hook_file_count > 0 {
+        ".husky".clone()
+    } else {
+        "package.json".clone()
+    }
+    let meta = RuleMeta.new(
+        "prefer-lefthook-for-complex-git-hooks",
+        .Suggestion,
+        .Medium,
+        "docs/rules/prefer-lefthook-for-complex-git-hooks.md",
+    )
+    let message = "Repository git-hook setup looks moderately complex and may be easier to manage with Lefthook.".clone()
+    let why = "This repository appears to combine ${husky.hook_file_count} hook file(s), ${husky.total_hook_command_count} hook command block(s), and ${husky.lint_staged_pattern_count} lint-staged pattern(s). For multi-step git-hook orchestration, Lefthook can be easier to maintain and can reduce ad hoc shell glue.".clone()
+    let suggestion = "If these hooks are expected to keep growing, consider consolidating Husky or lint-staged orchestration under Lefthook rather than extending shell-based hooks further.".clone()
+    let measurement = "Compare local hook startup time and config complexity after migrating a representative pre-commit or commit-msg flow to Lefthook.".clone()
+    let ai = "Review the repository hook topology, especially multi-step pre-commit, commit-msg, pre-push, and lint-staged flows, and consider Lefthook only if the current shell-based setup is becoming hard to maintain.".clone()
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        path,
+        message,
+        why,
+        suggestion,
+        measurement,
+        ai,
+        28 + complexity,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = 1
+    diagnostic.location.column = 1
+    findings.push(diagnostic)
+    findings
+}
+
+fn rjt_cached(scan: RepositoryScanContext, relative: str) -> Option<str> {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_text(key)
+}
+
+fn rjt_has(scan: RepositoryScanContext, relative: str) -> bool {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_has(key) || scan.cached_has_text(key)
+}
+
+fn rjt_find_content_property(text: str) -> Option<u64> {
+    let lower = ascii_lower(text.clone())
+    let n = lower.len()
+    let pos: u64 = 0
+    while pos < n {
+        let rel = lower[pos..].find("content") ?? n
+        if rel >= n { return .None }
+        let idx = pos + rel
+        let before_ok = idx == 0 || {
+            let b = lower.byte(idx - 1)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        let after = idx + 7
+        let after_word = after >= n || {
+            let b = lower.byte(after)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        if before_ok && after_word {
+            let mut_i = after
+            while mut_i < n && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9 || lower.byte(mut_i) == 10) {
+                mut_i += 1
+            }
+            if mut_i < n && (lower.byte(mut_i) == 58 || lower.byte(mut_i) == 61) {
+                return .Some(idx)
+            }
+        }
+        pos = idx + 7
+    }
+    .None
+}
+
+fn rjt_find_broad_glob(text: str) -> Option<u64> {
+    let lower = ascii_lower(text.clone())
+    let a = lower.find("\"./**/*\"") ?? lower.len()
+    let b = lower.find("'./**/*'") ?? lower.len()
+    let idx = if a < b { a } else { b }
+    if idx < lower.len() {
+        .Some(idx)
+    } else {
+        .None
+    }
+}
+
+fn rjt_find_quoted_with(text: str, needle: str) -> Option<(u64, u64)> {
+    // Returns (start_index, quoted_span_length).
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let ch = text.byte(i)
+        if ch == 34 || ch == 39 || ch == 96 {
+            let quote = ch
+            let start = i
+            i += 1
+            while i < n {
+                let c = text.byte(i)
+                if c == 92 {
+                    i += 2
+                    continue
+                }
+                if c == quote {
+                    let inner = text[start..i + 1].clone()
+                    if inner.contains(needle.clone()) {
+                        return .Some((start, i + 1 - start))
+                    }
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+fn rjt_has_mdx_dependency(package_json_text: str) -> bool {
+    for name in ["@mdx-js/react", "@mdx-js/mdx", "@mdx-js/loader", "mdx-bundler", "next-mdx-remote", "@next/mdx", "mdx"] {
+        let double = "\"${name}\"".clone()
+        let single = "'${name}'".clone()
+        if package_json_text.contains(double) || package_json_text.contains(single) {
+            return true
+        }
+    }
+    false
+}
+
+fn rjt_find_release_anchor(text: str) -> Option<u64> {
+    let lower = ascii_lower(text.clone())
+    let a = lower.find("module.exports") ?? lower.len()
+    let b = lower.find("export default") ?? lower.len()
+    let idx = if a < b { a } else { b }
+    if idx < lower.len() {
+        .Some(idx)
+    } else {
+        .None
+    }
+}
+
+pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    if !context.tailwind.uses_tailwind {
+        return findings
+    }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg_text_opt = rjt_cached(scan, "package.json".clone())
+    let skip_missing = context.frameworks.storybook_version_spec.is_some() || {
+        match pkg_text_opt.clone() {
+            .Some(text) => rjt_has_mdx_dependency(text) || text.contains("@storybook/"),
+            .None => false
+        }
+    }
+    let meta = RuleMeta.new(
+        "tailwind-content-config",
+        .Warning,
+        .High,
+        "docs/rules/tailwind-content-config.md",
+    )
+    for file_name in ["tailwind.config.js", "tailwind.config.cjs", "tailwind.config.mjs", "tailwind.config.ts", "tailwind.config.cts", "tailwind.config.mts"] {
+        if !rjt_has(scan, file_name.clone()) {
+            continue
+        }
+        let config_text = rjt_cached(scan, file_name.clone()) ?? continue
+        let has_content = rjt_find_content_property(config_text.clone()).is_some()
+        if !has_content && !skip_missing {
+            let line: u64 = 1
+            let column: u64 = 1
+            match rjt_find_release_anchor(config_text.clone()) {
+                .Some(idx) => {
+                    let lc = line_column_for_index(config_text.clone(), idx)
+                    line = lc.0
+                    column = lc.1
+                }
+                .None => {}
+            }
+            let message = "Tailwind config \"${file_name}\" is missing a content configuration.".clone()
+            let why = "Without a content section, Tailwind cannot determine which files contain utility classes. This may cause all utilities to be included in the output CSS or cause build failures depending on the Tailwind version.".clone()
+            let suggestion = "Add a content section listing the paths to your template files, e.g. content: ['./src/**/*.{html,js,ts,jsx,tsx}'].".clone()
+            let measurement = "Check the output CSS file size before and after adding content paths. It should shrink to only include used utilities.".clone()
+            let ai = "Update ${file_name} to add a content property that covers the project's template files. Keep other config unchanged.".clone()
+            let diagnostic = rd_build_diagnostic(
+                context,
+                meta.clone(),
+                file_name.clone(),
+                message,
+                why,
+                suggestion,
+                measurement,
+                ai,
+                70,
+                .None,
+                .None,
+            )
+            diagnostic.location.line = line
+            diagnostic.location.column = column
+            findings.push(diagnostic)
+        }
+        if has_content {
+            match rjt_find_broad_glob(config_text.clone()) {
+                .Some(idx) => {
+                    let lc = line_column_for_index(config_text.clone(), idx)
+                    let message = "Tailwind config \"${file_name}\" uses a broad glob pattern \"./**/*\" in content.".clone()
+                    let why = "A broad content glob forces Tailwind to scan every file in the repository, which can slow down the CSS build step and increase CI time.".clone()
+                    let suggestion = "Restrict the content glob to specific directories and file extensions, e.g. './src/**/*.{html,js,ts,jsx,tsx}'.".clone()
+                    let measurement = "Compare Tailwind build time before and after narrowing the content glob.".clone()
+                    let ai = "Update the content globs in ${file_name} to target only the directories and file types that actually contain Tailwind classes.".clone()
+                    let diagnostic = rd_build_diagnostic(
+                        context,
+                        meta.clone(),
+                        file_name.clone(),
+                        message,
+                        why,
+                        suggestion,
+                        measurement,
+                        ai,
+                        40,
+                        .None,
+                        .None,
+                    )
+                    diagnostic.location.line = lc.0
+                    diagnostic.location.column = lc.1
+                    findings.push(diagnostic)
+                }
+                .None => {}
+            }
+            match rjt_find_quoted_with(config_text.clone(), "node_modules".clone()) {
+                .Some(hit) => {
+                    let idx = hit.0
+                    let span = config_text[hit.0..hit.0 + hit.1].clone()
+                    let is_scoped = span.contains("node_modules/@")
+                    let lc = line_column_for_index(config_text.clone(), idx)
+                    let message = if is_scoped {
+                        "Tailwind config \"${file_name}\" includes scoped node_modules packages in content.".clone()
+                    } else {
+                        "Tailwind config \"${file_name}\" includes node_modules in content.".clone()
+                    }
+                    let why = if is_scoped {
+                        "Scanning specific scoped packages from node_modules may be necessary for external UI libraries, but adds file I/O overhead.".clone()
+                    } else {
+                        "Scanning node_modules for Tailwind classes adds unnecessary file I/O and can significantly slow down the CSS build.".clone()
+                    }
+                    let suggestion = if is_scoped {
+                        "Verify that each listed package is required. If only a few components are needed, consider copying them into your source tree instead.".clone()
+                    } else {
+                        "Remove node_modules from content and restrict globs to your own source directories. If you need to scan a specific package, list it explicitly.".clone()
+                    }
+                    let measurement = "Compare Tailwind build time before and after removing node_modules from content.".clone()
+                    let ai = if is_scoped {
+                        "Review the scoped node_modules packages in the content section of ${file_name}. Keep only packages that provide Tailwind classes used in your project.".clone()
+                    } else {
+                        "Remove node_modules references from the content section in ${file_name} and restrict to source directories only.".clone()
+                    }
+                    let diagnostic = rd_build_diagnostic(
+                        context,
+                        meta.clone(),
+                        file_name.clone(),
+                        message,
+                        why,
+                        suggestion,
+                        measurement,
+                        ai,
+                        if is_scoped { 30 } else { 50 },
+                        .None,
+                        .None,
+                    )
+                    diagnostic.location.line = lc.0
+                    diagnostic.location.column = lc.1
+                    findings.push(diagnostic)
+                }
+                .None => {}
+            }
+        }
+        break
+    }
+    findings
+}
+
+fn rjt_has_word_ci(text: str, word: str) -> bool {
+    let lower = ascii_lower(text.clone())
+    let n = lower.len()
+    let wlen = word.len()
+    let pos: u64 = 0
+    while pos < n {
+        let rel = lower[pos..].find(word.clone()) ?? n
+        if rel >= n { return false }
+        let idx = pos + rel
+        let before_ok = idx == 0 || {
+            let b = lower.byte(idx - 1)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        let after = idx + wlen
+        let after_ok = after >= n || {
+            let b = lower.byte(after)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        if before_ok && after_ok { return true }
+        pos = idx + wlen
+    }
+    false
+}
+
+pub fn rjt_tailwind_signal_evidence(scan: RepositoryScanContext) -> bool {
+    for name in ["tailwind.config.js", "tailwind.config.cjs", "tailwind.config.mjs", "tailwind.config.ts", "tailwind.config.cts", "tailwind.config.mts", "postcss.config.js", "postcss.config.cjs", "postcss.config.mjs", "postcss.config.ts", ".browserslistrc"] {
+        if rjt_has(scan, name.clone()) {
+            return true
+        }
+    }
+    match rjt_cached(scan, "package.json".clone()) {
+        .Some(text) => {
+            for word in ["tailwind", "postcss", "browserslist"] {
+                if rjt_has_word_ci(text.clone(), word.clone()) {
+                    return true
+                }
+            }
+        }
+        .None => {}
+    }
+    false
+}

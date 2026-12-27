@@ -1,0 +1,19 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/azurite-versions.ts.
+
+pub fn prefer_azurite_336_meta() -> RuleMeta {
+    RuleMeta.new("prefer-azurite-3-36", .Warning, .Medium, "docs/rules/prefer-azurite-3-36.md")
+}
+
+pub fn prefer_azurite_336_why() -> str {
+    "Azurite 3.36.0 improves LokiJS metadata queries by putting more selective indexed properties first, avoiding broad account-level scans in blob, queue, and table lookups. The author's example initial-load workload fell from 12.5 seconds to about 9 seconds; this is not a whole-CI benchmark or guaranteed speedup. The improvement targets the default LokiJS backend, not the optional SQL blob metadata store, and does not require --inMemoryPersistence."
+}
+
+pub fn prefer_azurite_336_suggestion() -> str {
+    "Upgrade Azurite to 3.36.0 or a later compatible stable release. npm installations require Node.js >=21; prefer a supported compatible Node LTS. Preserve endpoint bindings, credentials, persistence paths, SDK/API compatibility, and readiness checks. Do not enable --inMemoryPersistence, --loose, or --skipApiVersionCheck solely for speed."
+}
+
+pub fn prefer_azurite_336_measurement_hint() -> str {
+    "Compare service readiness, fixture-loading time, metadata-heavy request latency, peak memory, and full integration-test duration with equivalent data and runners. Keep Blob, Queue, Table, persistence, and response assertions unchanged where used; verify the metadata backend before attributing a speedup."
+}

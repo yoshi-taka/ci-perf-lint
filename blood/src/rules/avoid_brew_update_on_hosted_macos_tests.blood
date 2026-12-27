@@ -1,0 +1,31 @@
+namespace actions_performance_lint
+
+test "brew update on hosted macos is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: macos-14\n    steps:\n      - run: brew update\n",
+    )?
+    let findings = check_avoid_brew_update_on_hosted_macos(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avoid-brew-update-on-hosted-macos"
+    assert findings[0].location.line == 6
+}
+
+test "brew upgrade with dry-run is not flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: macos-14\n    steps:\n      - run: brew upgrade --dry-run\n",
+    )?
+    assert check_avoid_brew_update_on_hosted_macos(w).len() == 0
+}
+
+test "brew update on linux is not flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: brew update\n",
+    )?
+    assert check_avoid_brew_update_on_hosted_macos(w).len() == 0
+}

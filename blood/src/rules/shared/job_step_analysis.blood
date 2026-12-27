@@ -1,0 +1,129 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/job-step-analysis.ts.
+
+pub struct JobStepAnalysis {
+    pub step_count: u64
+    pub go_vet_step_index: i64
+    pub first_go_test_after_vet_index: i64
+    pub broad_go_build_step_index: i64
+    pub first_race_go_test_after_build_index: i64
+    pub has_broad_serial_go_test: bool
+    pub broad_serial_go_test_step_index: i64
+    pub go_build_occurrence_total: u64
+}
+
+fn jsa_step_runs_go_vet(run: str) -> bool {
+    for words in shell_invocations(run, false) {
+        if words.len() >= 2 && words[0] == "go" && words[1] == "vet" {
+            return true
+        }
+    }
+    false
+}
+
+fn jsa_step_runs_broad_go_build(run: str) -> bool {
+    for command in collect_go_build_commands(run) {
+        if !command.race && command.targets.contains("./...") {
+            return true
+        }
+    }
+    false
+}
+
+fn jsa_step_runs_go_test_without_vet_off(run: str) -> bool {
+    for command in collect_go_test_commands(run) {
+        if (command.flags.get("-vet") ?? "") != "off" {
+            return true
+        }
+    }
+    false
+}
+
+fn jsa_step_runs_broad_race_go_test(run: str) -> bool {
+    for command in collect_go_test_commands(run) {
+        if (command.flags.get("-race") ?? "") == "true" && command.targets.contains("./...") {
+            return true
+        }
+    }
+    false
+}
+
+fn jsa_step_runs_broad_serial_go_test(run: str) -> bool {
+    for command in collect_go_test_commands(run) {
+        if (command.flags.get("-p") ?? "") == "1" && command.targets.contains("./...") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn get_job_step_analysis(job: WorkflowJob) -> JobStepAnalysis {
+    let count = job.steps.len()
+    let go_vet_step_index: i64 = -1
+    let first_go_test_after_vet_index: i64 = -1
+    let broad_go_build_step_index: i64 = -1
+    let first_race_go_test_after_build_index: i64 = -1
+    let has_broad_serial_go_test = false
+    let broad_serial_go_test_step_index: i64 = -1
+    let go_build_occurrence_total: u64 = 0
+
+    let i: u64 = 0
+    while i < count {
+        let run = job.steps[i].run ?? ""
+        let vet = jsa_step_runs_go_vet(run)
+        if vet && go_vet_step_index < 0 {
+            go_vet_step_index = i.to_i64()
+        }
+        let builds = collect_go_build_commands(run)
+        let build = builds.len() > 0
+        go_build_occurrence_total += builds.len()
+        if build && jsa_step_runs_broad_go_build(run) && broad_go_build_step_index < 0 {
+            broad_go_build_step_index = i.to_i64()
+        }
+        i += 1
+    }
+
+    if go_vet_step_index >= 0 {
+        let j: u64 = (go_vet_step_index + 1).to_u64()
+        while j < count {
+            if jsa_step_runs_go_test_without_vet_off(job.steps[j].run ?? "") {
+                first_go_test_after_vet_index = j.to_i64()
+                break
+            }
+            j += 1
+        }
+    }
+
+    if broad_go_build_step_index >= 0 {
+        let j: u64 = (broad_go_build_step_index + 1).to_u64()
+        while j < count {
+            if jsa_step_runs_broad_race_go_test(job.steps[j].run ?? "") {
+                first_race_go_test_after_build_index = j.to_i64()
+                break
+            }
+            j += 1
+        }
+    }
+
+    let j: u64 = 0
+    while j < count {
+        if jsa_step_runs_broad_serial_go_test(job.steps[j].run ?? "") {
+            has_broad_serial_go_test = true
+            broad_serial_go_test_step_index = j.to_i64()
+            break
+        }
+        j += 1
+    }
+
+    JobStepAnalysis {
+        step_count: count,
+        go_vet_step_index,
+        first_go_test_after_vet_index,
+        broad_go_build_step_index,
+        first_race_go_test_after_build_index,
+        has_broad_serial_go_test,
+        broad_serial_go_test_step_index,
+        go_build_occurrence_total,
+    }
+}

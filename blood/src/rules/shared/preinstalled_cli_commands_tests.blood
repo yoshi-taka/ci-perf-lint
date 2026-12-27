@@ -1,0 +1,69 @@
+namespace actions_performance_lint
+
+// Tests for preinstalled-cli-commands.
+
+test "preinstalled CLI installation commands recognize package managers and downloaders" {
+    assert cli_installation_commands("pip install awscli", .Aws).len() == 1
+    assert cli_installation_commands("sudo apt-get install gh", .Gh).len() == 1
+    assert cli_installation_commands("winget install --id GitHub.cli -e", .Gh).len() == 1
+    assert cli_installation_commands("choco install kubernetes-helm -y", .Helm).len() == 1
+    assert cli_installation_commands("scoop install jq", .Jq).len() == 1
+    assert cli_installation_commands("snap install yq", .Yq).len() == 1
+    assert cli_installation_commands("brew install azure-cli", .Az).len() == 1
+
+    assert cli_installation_commands(
+        "curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash",
+        .Helm,
+    ).len() == 1
+    assert cli_installation_commands("./aws/install", .Aws).len() == 1
+    assert cli_installation_commands("az upgrade", .Az).len() == 1
+    assert cli_installation_commands("install-gh", .Gh).len() == 1
+    assert cli_installation_commands("get-helm-3", .Helm).len() == 1
+    assert cli_installation_commands("InstallAzureCLI", .Az).len() == 1
+}
+
+test "preinstalled CLI installation commands reject display, option values and wrong tools" {
+    assert cli_installation_commands("echo 'brew install helm'", .Helm).len() == 0
+    assert cli_installation_commands(
+        "curl --data https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 https://example.invalid/api",
+        .Helm,
+    ).len() == 0
+    assert cli_installation_commands("apt-get install other --log jq", .Jq).len() == 0
+    assert cli_installation_commands("brew install --help helm", .Helm).len() == 0
+    assert cli_installation_commands("apt install --simulate clang", .Helm).len() == 0
+    assert cli_installation_commands("choco install azcopy10 -y", .Azcopy).len() == 1
+}
+
+test "preinstalled CLI version pin detection covers flags, packages and URLs" {
+    assert command_pins_cli_version("brew install helm@3.14".split(" "), .Helm)
+    assert command_pins_cli_version("apt-get install jq=1.7".split(" "), .Jq)
+    assert command_pins_cli_version("pip install awscli==1.2.3".split(" "), .Aws)
+    assert command_pins_cli_version("choco install gh --version 2.89.0 -y".split(" "), .Gh)
+    assert command_pins_cli_version("helm --version v3.14.0".split(" "), .Helm)
+    assert command_pins_cli_version("helm --version=3.14".split(" "), .Helm)
+    assert command_pins_cli_version(
+        "curl -LO https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl".split(" "),
+        .Kubectl,
+    )
+    assert !command_pins_cli_version(
+        "curl -LO https://dl.k8s.io/release/stable/bin/linux/amd64/kubectl".split(" "),
+        .Kubectl,
+    )
+    assert !command_pins_cli_version(
+        "curl -H helm@3.14 https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3".split(" "),
+        .Helm,
+    )
+    assert !command_pins_cli_version(
+        "curl --data https://example.invalid/v1.2.3 https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3".split(" "),
+        .Helm,
+    )
+    assert !command_pins_cli_version("helm --version".split(" "), .Helm)
+    assert !command_pins_cli_version("helm --version latest".split(" "), .Helm)
+}
+
+test "preinstalled CLI metadata helpers cover all commands" {
+    assert preinstalled_clis().len() == 8
+    assert preinstalled_cli_command(.Aws) == "aws"
+    assert preinstalled_cli_label(.Azcopy) == "AzCopy"
+    assert preinstalled_cli_version_env_var(.Kubectl) == "KUBECTL_VERSION"
+}

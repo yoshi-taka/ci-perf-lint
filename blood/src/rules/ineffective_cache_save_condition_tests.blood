@@ -1,0 +1,115 @@
+namespace actions_performance_lint
+
+// Mirrors test/analyze-repository-ineffective-cache-save-condition.test.ts.
+
+fn ics_test_workflow(on: str, cache_step: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: Release\non:\n$on\njobs:\n  build:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n$cache_step      - run: cargo build --locked\n",
+    )?
+}
+
+fn ics_rust_cache(condition: str) -> str {
+    "      - uses: Swatinem/rust-cache@v2\n        with:\n          save-if: $condition\n"
+}
+
+fn ics_tag_and_pr() -> str {
+    "  push:\n    tags: [v*]\n  pull_request:".clone()
+}
+
+test "ineffective-cache-save-condition flags an unreachable branch save-if" {
+    let w = ics_test_workflow(ics_tag_and_pr(), ics_rust_cache("$${{ github.ref == 'refs/heads/main' }}"))?
+    let findings = check_ineffective_cache_save_condition(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "ineffective-cache-save-condition"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 62
+    assert findings[0].message.contains("Job \"build\"")
+    assert findings[0].message.contains("github.ref == 'refs/heads/main'")
+}
+
+test "ineffective-cache-save-condition flags PR-only and tag-only workflows" {
+    let pr = ics_test_workflow("  pull_request:", ics_rust_cache("$${{ github.ref == 'refs/heads/main' }}"))?
+    assert check_ineffective_cache_save_condition(pr).len() == 1
+
+    let tag = ics_test_workflow("  push:\n    tags: [v*]", ics_rust_cache("$${{ github.ref == 'refs/heads/main' }}"))?
+    assert check_ineffective_cache_save_condition(tag).len() == 1
+}
+
+test "ineffective-cache-save-condition flags excluded branch filters" {
+    let w = ics_test_workflow("  push:\n    branches: [release]", ics_rust_cache("$${{ github.ref == 'refs/heads/main' }}"))?
+    assert check_ineffective_cache_save_condition(w).len() == 1
+}
+
+test "ineffective-cache-save-condition detects varied comparison forms" {
+    let forms = [
+        "$${{ github.ref_name == 'main' }}",
+        "$${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+        "github.ref == 'refs/heads/main'",
+        "$${{ github.ref == \"refs/heads/main\" }}",
+        "\"$${{ github.ref == 'refs/heads/main' }}\"",
+        "$${{ GitHub.REF == 'refs/heads/main' }}",
+    ]
+    for condition in forms {
+        let w = ics_test_workflow(ics_tag_and_pr(), ics_rust_cache(condition))?
+        assert check_ineffective_cache_save_condition(w).len() == 1
+    }
+}
+
+test "ineffective-cache-save-condition detects a gated cache-save step" {
+    let save = "      - uses: actions/cache/save@v4\n        with:\n          path: target\n          key: target\n        if: \"$${{ github.ref == 'refs/heads/main' }}\"\n"
+    let w = ics_test_workflow(ics_tag_and_pr(), save)?
+    let findings = check_ineffective_cache_save_condition(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("actions/cache/save")
+}
+
+test "ineffective-cache-save-condition abstains for reachable refs" {
+    let cases = [
+        "  push:\n    branches: [main]",
+        "  push:",
+        "  push:\n    tags: [v*]\n  workflow_dispatch:",
+        "  push:\n    tags: [v*]\n  schedule:\n    - cron: \"0 2 * * *\"",
+        "  push:\n    tags: [v*]\n  pull_request_target:",
+    ]
+    for on in cases {
+        let w = ics_test_workflow(on, ics_rust_cache("$${{ github.ref == 'refs/heads/main' }}"))?
+        assert check_ineffective_cache_save_condition(w).len() == 0
+    }
+}
+
+test "ineffective-cache-save-condition abstains for constants and unknown forms" {
+    let conditions = [
+        "$${{ startsWith(github.ref, 'refs/tags/') }}",
+        "$${{ github.event_name == 'push' }}",
+        "$${{ github.event_name == 'pull_request' }}",
+        "false",
+        "\"false\"",
+        "$${{ github.ref != 'refs/tags/v*' }}",
+        "$${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}",
+        "$${{ env.SAVE_CACHE == 'true' }}",
+        "$${{ format('refs/heads/{0}', inputs.branch) }}",
+    ]
+    for condition in conditions {
+        let w = ics_test_workflow(ics_tag_and_pr(), ics_rust_cache(condition))?
+        assert check_ineffective_cache_save_condition(w).len() == 0
+    }
+}
+
+test "ineffective-cache-save-condition flags startsWith forms with impossible refs" {
+    let heads = ics_test_workflow("  push:\n    tags: [v*]\n  pull_request:", ics_rust_cache("$${{ startsWith(github.ref, 'refs/heads/') }}"))?
+    assert check_ineffective_cache_save_condition(heads).len() == 1
+
+    let tags = ics_test_workflow("  push:\n    branches: [release]", ics_rust_cache("$${{ startsWith(github.ref, 'refs/tags/') }}"))?
+    assert check_ineffective_cache_save_condition(tags).len() == 1
+}
+
+test "ineffective-cache-save-condition consolidates one finding per job" {
+    let steps = "      - uses: Swatinem/rust-cache@v2\n        with:\n          save-if: \"$${{ github.ref == 'refs/heads/main' }}\"\n      - run: cargo build --locked\n      - uses: actions/cache/save@v4\n        with:\n          path: target\n          key: target\n        if: \"$${{ github.ref_name == 'main' }}\"\n"
+    let w = ics_test_workflow(ics_tag_and_pr(), steps)?
+    let findings = check_ineffective_cache_save_condition(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("Job \"build\"")
+}

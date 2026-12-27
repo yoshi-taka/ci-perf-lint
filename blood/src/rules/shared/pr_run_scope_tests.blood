@@ -1,0 +1,27 @@
+namespace actions_performance_lint
+
+test "pull-request-excluding conditions" {
+    assert excludes_pull_request_runs(.Some("github.event_name == 'push'"))
+    assert excludes_pull_request_runs(.Some("github.event_name=='workflow_dispatch'"))
+    assert excludes_pull_request_runs(.Some("github.event_name == \"schedule\""))
+    assert excludes_pull_request_runs(.Some("github.event_name != 'pull_request'"))
+    assert excludes_pull_request_runs(.Some("github.ref == 'refs/heads/main'"))
+    assert excludes_pull_request_runs(.Some("x && github.event_name  ==  'push'"))
+    assert !excludes_pull_request_runs(.Some("github.event_name == 'pull_request'"))
+    assert !excludes_pull_request_runs(.Some("github.ref == 'refs/tags/v1'"))
+    assert !excludes_pull_request_runs(.None)
+}
+
+test "step and job PR scope" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  a:\n    if: github.event_name == 'push'\n    steps:\n      - run: x\n        if: github.event_name == 'push'\n      - run: y\n        if: false\n      - run: z\n",
+    )?
+    let d = w.doc
+    let job = w.jobs[0]
+    assert !job_enabled_on_pull_requests(d, job)
+    assert !step_enabled_on_pull_requests(d, job.steps[0])
+    assert !step_enabled_on_pull_requests(d, job.steps[1])
+    assert step_enabled_on_pull_requests(d, job.steps[2])
+}

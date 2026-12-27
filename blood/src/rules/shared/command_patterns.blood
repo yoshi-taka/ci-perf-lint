@@ -1,0 +1,990 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/command-patterns.ts. The TS process caches are
+// dropped (no global caches in the port); everything is pure.
+
+pub struct ShellToken {
+    pub text: str
+    pub index: u64
+}
+
+fn cp_utf8_width(b: u8) -> u64 {
+    if b >= 240 {
+        4
+    } else if b >= 224 {
+        3
+    } else if b >= 192 {
+        2
+    } else {
+        1
+    }
+}
+
+fn is_space_byte(b: u8) -> bool {
+    b == 32 || b == 9 || b == 13 || b == 10
+}
+
+fn is_separator_byte(b: u8) -> bool {
+    b == 59 || b == 38 || b == 124 || b == 40 || b == 41 || b == 60 || b == 62
+}
+
+/// `text.replace(/\\\r?\n/g, " ")`
+fn join_continuations(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 92 {
+            if i + 1 < text.len() && text.byte(i + 1) == 10 {
+                out.push(text[start..i].clone())
+                out.push(" ")
+                i += 2
+                start = i
+                continue
+            }
+            if i + 2 < text.len() && text.byte(i + 1) == 13 && text.byte(i + 2) == 10 {
+                out.push(text[start..i].clone())
+                out.push(" ")
+                i += 3
+                start = i
+                continue
+            }
+        }
+        i += 1
+    }
+    if start < text.len() {
+        out.push(text[start..].clone())
+    }
+    out
+}
+
+/// Tokenizes with `(?:'[^']*'|"[^"]*"|\\[^\r\n]|[^\s'"\\;&|()<>])+|[;&|()<>]|\r?\n`.
+pub fn shell_tokens(text: str) -> Vec<ShellToken> {
+    let tokens: Vec<ShellToken> = Vec.new()
+    let src = join_continuations(text)
+    let i: u64 = 0
+    while i < src.len() {
+        let b = src.byte(i)
+        if b == 10 {
+            tokens.push(ShellToken { text: "\n", index: i })
+            i += 1
+            continue
+        }
+        if b == 13 && i + 1 < src.len() && src.byte(i + 1) == 10 {
+            tokens.push(ShellToken { text: "\n", index: i })
+            i += 2
+            continue
+        }
+        if is_separator_byte(b) {
+            tokens.push(ShellToken { text: src[i..i + 1].clone(), index: i })
+            i += 1
+            continue
+        }
+        if is_space_byte(b) {
+            i += 1
+            continue
+        }
+        let start = i
+        let going = true
+        while going && i < src.len() {
+            let c = src.byte(i)
+            if c == 39 || c == 34 {
+                let quote = c
+                let j = i + 1
+                while j < src.len() && src.byte(j) != quote {
+                    j += 1
+                }
+                if j < src.len() {
+                    i = j + 1
+                } else {
+                    going = false
+                }
+            } else if c == 92 {
+                if i + 1 < src.len() && src.byte(i + 1) != 10 && src.byte(i + 1) != 13 {
+                    i += 2
+                } else {
+                    going = false
+                }
+            } else if is_space_byte(c) || is_separator_byte(c) {
+                going = false
+            } else {
+                i += 1
+            }
+        }
+        if i > start {
+            tokens.push(ShellToken { text: src[start..i].clone(), index: start })
+        } else {
+            // Unmatched quote or dangling escape: the regex would skip it.
+            i += 1
+        }
+    }
+    tokens
+}
+
+/// Recognize input-document operators without confusing quoted text or comments.
+pub fn has_shell_input_document(text: str) -> bool {
+    let comment = false
+    let previous_less_than_end: Option<u64> = .None
+    for token in shell_tokens(text) {
+        if token.text == "\n" {
+            comment = false
+        }
+        if comment {
+            continue
+        }
+        if token.text.starts_with("#") {
+            comment = true
+        } else if token.text == "<" && previous_less_than_end == .Some(token.index) {
+            return true
+        }
+        previous_less_than_end = if token.text == "<" { .Some(token.index + 1) } else { .None }
+    }
+    false
+}
+
+fn is_command_separator(text: str) -> bool {
+    if text.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if !(b == 59 || b == 38 || b == 124 || b == 40 || b == 41 || b == 13 || b == 10) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// `'([^']*)'|"([^"]*)"` replaced by the group contents.
+fn strip_quotes(t: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < t.len() {
+        let start = i
+        while i < t.len() && t.byte(i) != 39 && t.byte(i) != 34 {
+            i += 1
+        }
+        if i > start {
+            out.push(t[start..i].clone())
+        }
+        if i >= t.len() {
+            break
+        }
+        let quote = t.byte(i)
+        let j = i + 1
+        while j < t.len() && t.byte(j) != quote {
+            j += 1
+        }
+        if j < t.len() {
+            out.push(t[i + 1..j].clone())
+            i = j + 1
+        } else {
+            out.push(t[i..i + 1].clone())
+            i += 1
+        }
+    }
+    out
+}
+
+/// Tokenize command arguments while preserving quoted words and dynamic values.
+pub fn shell_commands(text: str) -> Vec<Vec<str>> {
+    let commands = Vec.new()
+    let tokens: Vec<str> = Vec.new()
+    let comment = false
+    for token in shell_tokens(text) {
+        if token.text == "\n" {
+            comment = false
+        }
+        if comment {
+            continue
+        }
+        if token.text.starts_with("#") {
+            comment = true
+        } else if is_command_separator(token.text) {
+            commands.push(tokens)
+            tokens = Vec.new<str>()
+        } else {
+            tokens.push(strip_quotes(token.text))
+        }
+    }
+    commands.push(tokens)
+    commands
+}
+
+// ── npm run detection ───────────────────────
+
+pub struct NpmRunDetection {
+    pub script: str
+    pub replacement: str
+}
+
+fn is_script_char(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 58
+        || b == 95
+        || b == 46
+        || b == 47
+        || b == 45
+}
+
+fn skip_spaces(t: str, from: u64) -> u64 {
+    let i = from
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == 32 || b == 9 {
+            i += 1
+        } else {
+            return i
+        }
+    }
+    i
+}
+
+/// Mirror of
+/// `^\s*npm\s+(?:run|run-script)\s+([A-Za-z0-9:_./-]+)(\s+--(?:\s+.*)?)?\s*$`.
+pub fn detect_simple_npm_run_from_text(text: str) -> Option<NpmRunDetection> {
+    let t = text.trim()
+    if t.is_empty() || t.contains("\n") {
+        return .None
+    }
+    if !t.starts_with("npm") {
+        return .None
+    }
+    let i = skip_spaces(t, 3)
+    if i == 3 {
+        return .None
+    }
+    let rest = t[i..]
+    let after = if rest.starts_with("run-script") {
+        i + 10
+    } else if rest.starts_with("run") {
+        i + 3
+    } else {
+        return .None
+    }
+    let script_start = skip_spaces(t, after)
+    if script_start == after {
+        return .None
+    }
+    let j = script_start
+    while j < t.len() && is_script_char(t.byte(j)) {
+        j += 1
+    }
+    if j == script_start {
+        return .None
+    }
+    let script = t[script_start..j].clone()
+    let tail = t[j..].trim()
+    if !tail.is_empty() && !tail.starts_with("--") {
+        return .None
+    }
+    let replacement = if tail.is_empty() {
+        "node --run $script".clone()
+    } else {
+        "node --run $script $tail".clone()
+    }
+    Option<NpmRunDetection>.Some(NpmRunDetection { script, replacement })
+}
+
+// ── static words ────────────────────────────
+
+/// Static words only: unknown expansion or shell control must not prove
+/// equivalence.
+pub fn static_shell_words(text: str) -> Option<Vec<str>> {
+    let words = Vec.new()
+    let word = ""
+    let quote = ""
+    let started = false
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 36 || b == 96 {
+            return .None
+        }
+        if b == 92 && quote != "'" {
+            i += 1
+            if i >= text.len() {
+                return .None
+            }
+            if text.byte(i) != 10 {
+                let c = text.byte(i)
+                if c < 128 {
+                    word.push(text[i..i + 1])
+                    i += 1
+                } else {
+                    let width = cp_utf8_width(c)
+                    let end = if i + width <= text.len() { i + width } else { text.len() }
+                    word.push(text[i..end].clone())
+                    i = end
+                }
+                started = true
+            } else {
+                i += 1
+            }
+            continue
+        } else if !quote.is_empty() {
+            if (b == 34 || b == 39) && text[i..i + 1] == quote {
+                quote = "".clone()
+                i += 1
+            } else if b < 128 {
+                word.push(text[i..i + 1])
+                i += 1
+            } else {
+                let width = cp_utf8_width(b)
+                let end = if i + width <= text.len() { i + width } else { text.len() }
+                word.push(text[i..end].clone())
+                i = end
+            }
+            continue
+        } else if b == 34 || b == 39 {
+            quote = text[i..i + 1].clone()
+            started = true
+        } else if b == 59
+            || b == 38
+            || b == 124
+            || b == 60
+            || b == 62
+            || b == 40
+            || b == 41
+            || b == 10
+        {
+            return .None
+        } else if b == 35 && !started {
+            break
+        } else if b == 32 || b == 9 || b == 13 {
+            if started {
+                words.push(word)
+            }
+            word = "".clone()
+            started = false
+        } else if b < 128 {
+            word.push(text[i..i + 1])
+            started = true
+        } else {
+            let width = cp_utf8_width(b)
+            let end = if i + width <= text.len() { i + width } else { text.len() }
+            word.push(text[i..end].clone())
+            started = true
+            i = end - 1
+        }
+        i += 1
+    }
+    if !quote.is_empty() {
+        return .None
+    }
+    if started {
+        words.push(word)
+    }
+    .Some(words)
+}
+
+fn is_blank(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b != 32 && b != 9 && b != 10 && b != 13 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// A token that starts after only whitespace from the previous token.
+pub fn static_command_word(text: str, tokens: Vec<ShellToken>, index: u64) -> Option<str> {
+    if index >= tokens.len() {
+        return .None
+    }
+    let token = tokens[index]
+    let start = if index > 0 { tokens[index - 1].index + tokens[index - 1].text.len() } else { 0 }
+    if !is_blank(text[start..token.index]) {
+        return .None
+    }
+    match static_shell_words(token.text) {
+        .Some(words) => if words.len() == 1 { .Some(words[0].clone()) } else { .None },
+        .None => .None
+    }
+}
+
+// ── bootstrap invocation parsing ────────────
+
+pub struct BootstrapInvocation {
+    pub tool: str
+    pub command: str
+}
+
+fn in_strs(values: [str], x: str) -> bool {
+    for v in values {
+        if v == x {
+            return true
+        }
+    }
+    false
+}
+
+/// ASCII lowercase (Blood has no str case helper in the ported surface).
+pub fn ascii_lower(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            let lower = "abcdefghijklmnopqrstuvwxyz"
+            out.push(lower[(b - 65).to_u64()..(b - 64).to_u64()].clone())
+            i += 1
+        } else if b < 128 {
+            out.push(s[i..i + 1])
+            i += 1
+        } else {
+            let width: u64 = if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
+            let end = if i + width <= s.len() { i + width } else { s.len() }
+            out.push(s[i..end].clone())
+            i = end
+        }
+    }
+    out
+}
+
+/// Options that `uv run`/`uvx` consume without a following value.
+fn uv_boolean_options() -> Vec<str> {
+    "--active --all-extras --all-groups --all-packages --compile-bytecode --dev --exact --frozen --gui-script --help -h --isolated --lfs --locked --managed-python --module -m --native-tls --no-active --no-binary --no-build --no-build-isolation --no-cache -n --no-config --no-default-groups --no-dev --no-editable --no-env-file --no-index --no-managed-python --no-progress --no-project --no-python-downloads --no-refresh --no-reinstall --no-require-build-hashes --no-sources --no-sync --no-workspace --offline --only-dev --quiet -q --refresh --reinstall --require-build-hashes --script -s --system-certs --upgrade -U --verbose -v --version -V --yes -y --no-install"
+        .split(" ")
+}
+
+/// Options that `uv run`/`uvx` consume together with the next word.
+fn uv_value_options() -> Vec<str> {
+    "--allow-insecure-host --build-constraints -b --cache-dir --color --config-file --config-setting -C --config-settings-package --constraints -c --default-index --directory --env-file --exclude-newer --exclude-newer-package --extra --extra-index-url --find-links -f --fork-strategy --from --group --index -i --index-strategy --index-url --keyring-provider --link-mode --no-binary-package --no-build-isolation-package --no-build-package --no-editable-package --no-extra --no-group --no-sources-package --only-group --overrides --package --prerelease --prerelease-package --project --python -p --python-platform --refresh-package --reinstall-package --resolution --torch-backend --upgrade-group --upgrade-package -P --with -w --with-editable --with-requirements"
+        .split(" ")
+}
+
+/// Unknown options stay unresolved instead of being guessed as flags.
+fn skip_uv_options(words: Vec<str>, start: u64) -> u64 {
+    let index = start
+    while index < words.len() {
+        let word = words[index]
+        if !word.starts_with("-") {
+            return index
+        }
+        if word == "--" {
+            return index + 1
+        }
+        let name = if word.contains("=") {
+            word[..(word.find("=") ?? 0)].clone()
+        } else {
+            word.clone()
+        }
+        let inline_value = word.contains("=")
+        if !in_strs(uv_boolean_options(), name) && !in_strs(uv_value_options(), name) {
+            return index
+        }
+        index += 1
+        if !inline_value && in_strs(uv_value_options(), name) {
+            index += 1
+        }
+    }
+    index
+}
+
+fn is_valid_tool_name(t: str) -> bool {
+    if t.is_empty() {
+        return false
+    }
+    let b0 = t.byte(0)
+    if !((b0 >= 48 && b0 <= 57) || (b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122)) {
+        return false
+    }
+    let i: u64 = 1
+    while i < t.len() {
+        let b = t.byte(i)
+        if !((b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 46
+            || b == 45)
+        {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn is_yes_no_bool(t: str) -> bool {
+    t == "--yes=true"
+        || t == "--yes=false"
+        || t == "--no=true"
+        || t == "--no=false"
+}
+
+/// Resolve a known bootstrap prefix without rebuilding the command's arguments.
+pub fn parse_bootstrap_invocation(text: str) -> Option<BootstrapInvocation> {
+    let trimmed = text.trim()
+    let tokens = shell_tokens(trimmed)
+    let runner = ascii_lower(static_command_word(trimmed, tokens, 0) ?? "")
+    let index: u64 = 1
+    if runner == "pnpm" || runner == "yarn" {
+        let w = static_command_word(trimmed, tokens, index)
+        index += 1
+        if w != .Some("dlx") {
+            return .None
+        }
+    } else if runner == "uv" {
+        let w1 = static_command_word(trimmed, tokens, index)
+        index += 1
+        if w1 != .Some("tool") {
+            return .None
+        }
+        let w2 = static_command_word(trimmed, tokens, index)
+        index += 1
+        if w2 != .Some("run") {
+            return .None
+        }
+    } else if runner.is_empty() || !in_strs(["npx", "pnpx", "bunx", "uvx"], runner) {
+        return .None
+    }
+
+    let packages = Vec.new()
+    let tool = static_command_word(trimmed, tokens, index)
+    let going = true
+    while going {
+        match dupe_opt_str(tool) {
+            .Some(t) => {
+                if !t.starts_with("-") {
+                    going = false
+                } else if t == "--" {
+                    index += 1
+                    tool = static_command_word(trimmed, tokens, index)
+                    going = false
+                } else if runner != "npx" {
+                    return .None
+                } else if in_strs(["--yes", "-y", "--no", "--no-install"], t) || is_yes_no_bool(t) {
+                    index += 1
+                    tool = static_command_word(trimmed, tokens, index)
+                } else if t == "--package" || t == "-p" {
+                    index += 1
+                    match static_command_word(trimmed, tokens, index) {
+                        .Some(pkg) => {
+                            if pkg.starts_with("-") {
+                                return .None
+                            }
+                            packages.push(pkg.clone())
+                            index += 1
+                        }
+                        .None => return .None
+                    }
+                    tool = static_command_word(trimmed, tokens, index)
+                } else if t.starts_with("--package=") {
+                    let pkg = t[10..]
+                    if pkg.is_empty() {
+                        return .None
+                    }
+                    packages.push(pkg.clone())
+                    index += 1
+                    tool = static_command_word(trimmed, tokens, index)
+                } else {
+                    return .None
+                }
+            }
+            .None => going = false
+        }
+    }
+
+    let .Some(t) = tool else { return .None }
+    if !is_valid_tool_name(t) || packages.len() > 1 {
+        return .None
+    }
+    if packages.len() == 1 && packages[0] != t {
+        return .None
+    }
+    let .Some(tok) = tokens.get_cloned(index) else { return .None }
+    Option<BootstrapInvocation>.Some(BootstrapInvocation {
+        tool: t.clone(),
+        command: trimmed[tok.index..].clone(),
+    })
+}
+
+fn dupe_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone()),
+        .None => .None
+    }
+}
+
+
+/// 1-based line and column of a byte index.
+pub fn line_column_for_index(text: str, index: u64) -> (u64, u64) {
+    let end = if index > text.len() { text.len() } else { index }
+    let line: u64 = 1
+    let column: u64 = 1
+    let i: u64 = 0
+    while i < end {
+        let b = text.byte(i)
+        if b == 13 {
+            line += 1
+            column = 1
+            if i + 1 < end && text.byte(i + 1) == 10 {
+                i += 2
+            } else {
+                i += 1
+            }
+            continue
+        }
+        if b == 10 {
+            line += 1
+            column = 1
+        } else {
+            column += 1
+        }
+        i += 1
+    }
+    (line, column)
+}
+
+/// Separate simple shell commands without splitting quoted arguments or
+/// continuations.
+pub fn shell_command_segments(text: str) -> Vec<str> {
+    let commands = Vec.new()
+    let command = ""
+    let quote = ""
+    let index: u64 = 0
+    while index < text.len() {
+        let b = text.byte(index)
+        if b == 92 && quote != "'" {
+            let start = index
+            index += 1
+            if index < text.len() {
+                if text.byte(index) != 10 {
+                    let end = utf8_char_end(text, index)
+                    command.push(text[start..end].clone())
+                    index = end
+                } else {
+                    index += 1
+                }
+            } else {
+                command.push(text[start..start + 1].clone())
+            }
+            continue
+        }
+        if !quote.is_empty() {
+            let end = utf8_char_end(text, index)
+            command.push(text[index..end].clone())
+            if (b == 39 || b == 34 || b == 96) && text[index..end] == quote {
+                quote = "".clone()
+            }
+            index = end
+            continue
+        }
+        if b == 39 || b == 34 || b == 96 {
+            quote = text[index..index + 1].clone()
+            command.push(text[index..index + 1])
+            index += 1
+        } else if b == 35 && (command.is_empty() || command.ends_with(" ") || command.ends_with("\t")) {
+            while index + 1 < text.len() && text.byte(index + 1) != 10 {
+                index += 1
+            }
+            index += 1
+        } else if b == 10 || b == 59 || b == 38 || b == 124 {
+            push_segment(mut commands, command)
+            command = "".clone()
+            index += 1
+        } else {
+            let end = utf8_char_end(text, index)
+            command.push(text[index..end].clone())
+            index = end
+        }
+    }
+    push_segment(mut commands, command)
+    commands
+}
+
+fn count_byte(s: str, b: u8) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == b {
+            n += 1
+        }
+        i += 1
+    }
+    n
+}
+
+fn push_segment(mut commands: Vec<str>, command: str) {
+    let trimmed = command.trim()
+    let going = true
+    while going && trimmed.ends_with(")") {
+        let opens = count_byte(trimmed, 40)
+        let closes = count_byte(trimmed, 41)
+        if closes <= opens {
+            going = false
+        } else {
+            trimmed = trimmed[..trimmed.len() - 1].trim_end().clone()
+        }
+    }
+    if !trimmed.is_empty() {
+        commands.push(trimmed.clone())
+    }
+}
+
+// ── pip install analysis ────────────────────
+
+fn pip_global_flags() -> Vec<str> {
+    "--disable-pip-version-check --no-input --isolated --no-cache-dir --require-virtualenv --require-venv --no-color --quiet --verbose -q -v"
+        .split(" ")
+}
+
+fn pip_value_options() -> Vec<str> {
+    "--log --proxy --timeout --retries --cert --client-cert --cache-dir --python --index-url --extra-index-url --trusted-host -r --requirement -e --editable --config-settings -C --target -t --prefix --root --platform --python-version --implementation --abi --report --group --find-links -f"
+        .split(" ")
+}
+
+fn pip_only_flags() -> Vec<str> {
+    "--disable-pip-version-check --no-input --require-virtualenv --require-venv --no-color --log --proxy --retries --trusted-host --use-deprecated --use-feature"
+        .split(" ")
+}
+
+pub struct PlainPipInstall {
+    pub command: str
+    pub replacement: Option<str>
+}
+
+fn before_first_eq(s: str) -> str {
+    if s.contains("=") {
+        s[..(s.find("=") ?? 0)].clone()
+    } else {
+        s.clone()
+    }
+}
+
+fn last_slash_part(s: str) -> str {
+    if s.contains("/") {
+        s[(s.rfind("/") ?? 0) + 1..].clone()
+    } else {
+        s.clone()
+    }
+}
+
+fn is_python_basename(s: str) -> bool {
+    if !s.starts_with("python") {
+        return false
+    }
+    let rest = s[6..]
+    if rest.is_empty() {
+        return true
+    }
+    if rest.byte(0) != 51 {
+        return false
+    }
+    let i: u64 = 1
+    while i < rest.len() {
+        if rest.byte(i) != 46 {
+            return false
+        }
+        i += 1
+        let start = i
+        while i < rest.len() && rest.byte(i) >= 48 && rest.byte(i) <= 57 {
+            i += 1
+        }
+        if i == start {
+            return false
+        }
+    }
+    true
+}
+
+fn is_pip_basename(s: str) -> bool {
+    if !s.starts_with("pip") {
+        return false
+    }
+    let rest = s[3..]
+    if rest.is_empty() {
+        return true
+    }
+    if rest.byte(0) != 51 {
+        return false
+    }
+    let i: u64 = 1
+    while i < rest.len() {
+        if rest.byte(i) != 46 {
+            return false
+        }
+        i += 1
+        let start = i
+        while i < rest.len() && rest.byte(i) >= 48 && rest.byte(i) <= 57 {
+            i += 1
+        }
+        if i == start {
+            return false
+        }
+    }
+    true
+}
+
+fn is_q_or_v_flag(s: str) -> bool {
+    if s.len() < 2 {
+        return false
+    }
+    let first = s.byte(1)
+    if first != 113 && first != 118 {
+        return false
+    }
+    let i: u64 = 2
+    while i < s.len() {
+        if s.byte(i) != first {
+            return false
+        }
+        i += 1
+    }
+    s.byte(0) == 45
+}
+
+fn is_env_assignment(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let first = s.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 61 {
+            return true
+        }
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn is_python_interp_flag(s: str) -> bool {
+    s.len() == 2 && s.byte(0) == 45 && in_strs(["I", "u", "s", "S", "E", "B"], s[1..])
+}
+
+pub fn collect_plain_pip_installs(text: str) -> Vec<PlainPipInstall> {
+    let installs = Vec.new()
+    if has_shell_input_document(text) {
+        return installs
+    }
+    for command in shell_command_segments(text) {
+        let tokens = shell_tokens(command)
+        let index: u64 = if static_command_word(command, tokens, 0) == .Some("env") { 1 } else { 0 }
+        while is_env_assignment(static_command_word(command, tokens, index) ?? "") {
+            index += 1
+        }
+        let executable_index = index
+        let executable = static_command_word(command, tokens, index) ?? ""
+        index += 1
+        let basename = last_slash_part(executable)
+        let python: Option<str> = .None
+        let review_options = executable_index > 0
+        if is_python_basename(basename) {
+            python = match tokens.get_cloned(executable_index) {
+                .Some(tok) => .Some(tok.text.clone()),
+                .None => .None
+            }
+            while is_python_interp_flag(static_command_word(command, tokens, index) ?? "") {
+                review_options = true
+                index += 1
+            }
+            let m = static_command_word(command, tokens, index)
+            index += 1
+            let pip_word = static_command_word(command, tokens, index)
+            index += 1
+            if m != .Some("-m") || pip_word != .Some("pip") {
+                continue
+            }
+        } else if is_pip_basename(basename) {
+            if executable != basename {
+                review_options = true
+            } else if basename != "pip" {
+                python = .Some("python${basename[3..]}")
+            }
+        } else {
+            continue
+        }
+        while (static_command_word(command, tokens, index) ?? "").starts_with("-") {
+            let option = static_command_word(command, tokens, index) ?? ""
+            let name = before_first_eq(option)
+            if !in_strs(pip_global_flags(), option)
+                && !is_q_or_v_flag(option)
+                && !in_strs(pip_value_options(), name)
+            {
+                break
+            }
+            review_options = true
+            if in_strs(pip_value_options(), name) && !option.contains("=") {
+                index += 2
+            } else {
+                index += 1
+            }
+        }
+        if static_command_word(command, tokens, index) != .Some("install") {
+            continue
+        }
+        let inactive = false
+        let arg = index + 1
+        while arg < tokens.len() {
+            let value = static_command_word(command, tokens, arg) ?? ""
+            if value == "--" {
+                break
+            }
+            let option = before_first_eq(value)
+            if in_strs(["--help", "-h", "--version", "--dry-run"], option) {
+                inactive = true
+            }
+            if in_strs(pip_only_flags(), option) {
+                review_options = true
+            }
+            if in_strs(pip_value_options(), option) && !value.contains("=") {
+                arg += 1
+            }
+            arg += 1
+        }
+        let .Some(install_token) = tokens.get_cloned(index) else { continue }
+        let args = command[install_token.index + install_token.text.len()..].trim()
+        if !inactive && !args.is_empty() {
+            let replacement: Option<str> = if review_options {
+                .None
+            } else {
+                match python {
+                    .Some(p) => .Some("uv pip install --python $p $args"),
+                    .None => .Some("uv pip install $args")
+                }
+            }
+            installs.push(PlainPipInstall { command: command.clone(), replacement })
+        }
+    }
+    installs
+}
+
+pub fn detect_plain_pip_install(text: str) -> Option<PlainPipInstall> {
+    let installs = collect_plain_pip_installs(text)
+    if installs.len() > 0 { .Some(installs[0].clone_install()) } else { .None }
+}
+
+pub fn PlainPipInstall.clone_install(i: PlainPipInstall) -> PlainPipInstall {
+    PlainPipInstall {
+        command: i.command.clone(),
+        replacement: match i.replacement {
+            .Some(r) => .Some(r.clone()),
+            .None => .None
+        },
+    }
+}
+
+pub fn pip_install_suggestion(install: PlainPipInstall) -> str {
+    match install.replacement {
+        .Some(r) => "Replace \"${install.command}\" with \"$r\".",
+        .None => "Review \"${install.command}\" and migrate to an equivalent \"uv pip install\" command, preserving its Python environment and translating pip-specific options."
+    }
+}

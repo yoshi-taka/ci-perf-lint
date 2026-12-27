@@ -1,0 +1,66 @@
+[
+  {
+    "name": "terraform-provider-pagerduty",
+    "path": "/Users/as/var/localrepos/terraform-provider-pagerduty",
+    "commit": "3927396eeb20d521efba7bc9cf1d461fd8feac87"
+  },
+  {
+    "name": "moment2",
+    "path": "/Users/as/var/localrepos/moment2",
+    "commit": "5f47f568c1d587e0418246a53a7cc4870b03346e"
+  },
+  {
+    "name": "blood",
+    "path": "/Users/as/var/localrepos/blood",
+    "commit": "0b1897c31e52cd0ff2300341cc11cfaa805dac2e"
+  },
+  {
+    "name": "terraform-provider-github",
+    "path": "/Users/as/var/localrepos/terraform-provider-github",
+    "commit": "c130e2047c1d606625fec30c3af48e93310a63e9"
+  },
+  {
+    "name": "fast-cache-action",
+    "path": "/Users/as/var/localrepos/fast-cache-action",
+    "commit": "a8d350b24bd327a58c3928563f68da8d5ef39e87"
+  },
+  {
+    "name": "mcp-static-context-index",
+    "path": "/Users/as/var/localrepos/mcp-static-context-index",
+    "commit": "61c0fae30c6f19f086b015cc5cfd499fa3601f36"
+  },
+  {
+    "name": "mojimoji",
+    "path": "/Users/as/var/localrepos/mojimoji",
+    "commit": "2fb1f46c96f716da596f02707fdfae8621be6c98"
+  },
+  {
+    "name": "mhlw-search",
+    "path": "/Users/as/var/localrepos/mhlw-search"
+  },
+  {
+    "name": "sqlmap-dev",
+    "path": "/Users/as/var/localrepos/sqlmap-dev",
+    "commit": "a1fc4da3eb0ca5441630c88a8f9dea658f05d305"
+  },
+  {
+    "name": "test-pr",
+    "path": "/Users/as/var/localrepos/test-pr",
+    "commit": "9b7dbd4dcbecdf7c0f5f04d45c6c2fe137aa9c71"
+  },
+  {
+    "name": "fast-cache-action-blood",
+    "path": "/Users/as/var/localrepos/fast-cache-action-blood",
+    "commit": "f3cefbdd00addc3cbfd68a3baa57c05308831480"
+  },
+  {
+    "name": "ddcostopsaas",
+    "path": "/Users/as/var/localrepos/ddcostopsaas",
+    "commit": "6e9c867dbb9ad282e1813976b85b4d4279443fcc"
+  },
+  {
+    "name": "actions-performance-lint",
+    "path": "/Users/as/var/localrepos/actions-performance-lint",
+    "commit": "b0980eab6454752bca8b25ec11a8f679361ff49e"
+  }
+]

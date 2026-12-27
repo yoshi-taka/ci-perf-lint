@@ -1,0 +1,9 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/signal-selector.ts. Stored closures are
+// second-class in Blood, so selectors are direct functions over
+// RepositorySignals instead of objects holding a closure.
+
+pub fn select_docker_has_bake_file(signals: RepositorySignals) -> bool {
+    signals.docker.has_bake_file
+}

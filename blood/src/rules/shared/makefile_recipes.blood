@@ -1,0 +1,227 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/makefile-recipes.ts using preloaded scan text
+// (no filesystem reads inside rule evaluation).
+
+pub struct MfRecipeGroup {
+    pub directory: Option<str>
+    pub recipes: Vec<str>
+}
+
+fn mfr_dir_key(directory: Option<str>) -> str {
+    match directory {
+        .Some(value) => mbc_posix_normalize(value.clone()),
+        .None => ".".clone()
+    }
+}
+
+fn mfr_join_key(dir: str, leaf: str) -> str {
+    if dir == "." || dir.len() == 0 {
+        leaf.clone()
+    } else {
+        mbc_posix_normalize("$dir/$leaf")
+    }
+}
+
+fn mfr_merge_makefiles(parsed_in: ParsedMakefile, included: ParsedMakefile) -> ParsedMakefile {
+    let targets: Map<str, str> = Map.new()
+    for key in parsed_in.targets.keys() {
+        let value = parsed_in.targets.get(key.clone()) ?? ""
+        let _ = targets.insert(key.clone(), value.clone())
+    }
+    for key in included.targets.keys() {
+        if !targets.contains(key.clone()) {
+            let value = included.targets.get(key.clone()) ?? ""
+            let _ = targets.insert(key.clone(), value.clone())
+        }
+    }
+    let variables: Map<str, str> = Map.new()
+    for key in parsed_in.variables.keys() {
+        let value = parsed_in.variables.get(key.clone()) ?? ""
+        let _ = variables.insert(key.clone(), value.clone())
+    }
+    for key in included.variables.keys() {
+        if !variables.contains(key.clone()) {
+            let value = included.variables.get(key.clone()) ?? ""
+            let _ = variables.insert(key.clone(), value.clone())
+        }
+    }
+    let prereqs: Map<str, Vec<str>> = Map.new()
+    for key in parsed_in.prereqs.keys() {
+        match parsed_in.prereqs.lookup(key.clone()) {
+            .Some(value) => {
+                let _ = prereqs.insert(key.clone(), value.clone())
+            }
+            .None => {}
+        }
+    }
+    for key in included.prereqs.keys() {
+        if !prereqs.contains(key.clone()) {
+            match included.prereqs.lookup(key.clone()) {
+                .Some(value) => {
+                    let _ = prereqs.insert(key.clone(), value.clone())
+                }
+                .None => {}
+            }
+        }
+    }
+    ParsedMakefile {
+        targets,
+        variables,
+        includes: parsed_in.includes.clone(),
+        prereqs,
+    }
+}
+
+pub fn load_makefile_for_make_command(
+    workflow: WorkflowDocument,
+    command: MakeBuildCommand,
+    scan_context: Option<RepositoryScanContext>,
+) -> Option<ParsedMakefile> {
+    let _ = workflow
+    let .Some(scan) = scan_context else { return .None }
+    if command.targets.len() == 0 {
+        return .None
+    }
+    if command.custom_makefile && command.makefile.is_none() {
+        return .None
+    }
+    let dir = mfr_dir_key(command.directory.clone())
+    if dir.starts_with("/") || dir == ".." || dir.starts_with("../") {
+        return .None
+    }
+    let names: Vec<str> = match command.makefile.clone() {
+        .Some(name) => {
+            let names: Vec<str> = Vec.new()
+            names.push(name)
+            names
+        }
+        .None => {
+            let names: Vec<str> = Vec.new()
+            names.push("GNUmakefile".clone())
+            names.push("makefile".clone())
+            names.push("Makefile".clone())
+            names
+        }
+    }
+    let parsed_opt: Option<ParsedMakefile> = .None
+    for name in names {
+        if name.starts_with("/") {
+            continue
+        }
+        let key = mfr_join_key(dir.clone(), name)
+        let text_opt = scan.cached_text(key)
+        match text_opt {
+            .Some(text) => {
+                parsed_opt = .Some(parse_makefile(text))
+                break
+            }
+            .None => {}
+        }
+    }
+    let .Some(initial) = parsed_opt else { return .None }
+    let mut_parsed = initial.clone()
+    for inc_raw in initial.includes.clone() {
+        let inc = inc_raw.trim().clone()
+        if inc.len() == 0 || inc.starts_with("/") {
+            continue
+        }
+        let key = mfr_join_key(dir.clone(), inc)
+        let inc_text = scan.cached_text(key) ?? continue
+        let inc_parsed = parse_makefile(inc_text)
+        mut_parsed = mfr_merge_makefiles(mut_parsed.clone(), inc_parsed)
+    }
+    .Some(mut_parsed)
+}
+
+fn mfr_strip_recipe_prefix(line: str) -> str {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == 9 || line.byte(i) == 32) {
+        i += 1
+    }
+    let mark_start = i
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == 64 || b == 43 || b == 45 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i > mark_start && i < line.len() {
+        let b = line.byte(i)
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 36
+            || b == 40
+        if ok {
+            return line[i..].clone()
+        }
+    }
+    line.clone()
+}
+
+fn mfr_expanded_recipes_for_targets(parsed: ParsedMakefile, targets: Vec<str>) -> Vec<str> {
+    let recipes: Vec<str> = Vec.new()
+    for target in targets {
+        for recipe in collect_recipe_chain(target, parsed.clone()) {
+            let expanded = mfp_expand_expression(recipe.clone(), parsed.variables.clone())
+            let stripped: Vec<str> = Vec.new()
+            for line in expanded.split("\n") {
+                stripped.push(mfr_strip_recipe_prefix(line.clone()))
+            }
+            recipes.push(join_strs(stripped, "\n"))
+        }
+    }
+    recipes
+}
+
+pub fn collect_step_makefile_recipe_groups(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    scan_context: Option<RepositoryScanContext>,
+) -> Vec<MfRecipeGroup> {
+    let groups: Vec<MfRecipeGroup> = Vec.new()
+    if scan_context.is_none() || step.run is .None {
+        return groups
+    }
+    let run = step.run ?? ""
+    let env = workflow_step_env(workflow, job, step)
+    let cwd = workflow_working_directory(workflow, job, step)
+    for command in collect_make_build_commands(run, env, .Some(cwd)) {
+        if command.kind != "make" {
+            continue
+        }
+        match load_makefile_for_make_command(workflow, command.clone(), scan_context) {
+            .None => {}
+            .Some(parsed) => {
+                let recipes = mfr_expanded_recipes_for_targets(parsed, command.targets.clone())
+                if recipes.len() > 0 {
+                    groups.push(MfRecipeGroup {
+                        directory: command.directory.clone(),
+                        recipes,
+                    })
+                }
+            }
+        }
+    }
+    groups
+}
+
+pub fn collect_step_makefile_recipes(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    scan_context: Option<RepositoryScanContext>,
+) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for group in collect_step_makefile_recipe_groups(workflow, job, step, scan_context) {
+        for recipe in group.recipes {
+            out.push(recipe.clone())
+        }
+    }
+    out
+}

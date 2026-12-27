@@ -1,0 +1,144 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-timeout-minutes.ts. Repository precedent/consensus
+// enrichment is deferred with the repository signals port.
+
+pub fn missing_timeout_minutes_meta() -> RuleMeta {
+    RuleMeta.new(
+        "missing-timeout-minutes",
+        .Warning,
+        .Medium,
+        "docs/rules/missing-timeout-minutes.md",
+    )
+}
+
+fn mtm_step_looks_heavy(step: WorkflowStep) -> bool {
+    let commands = workflow_command_work_text(step.run ?? "")
+    let name = ""
+    if !commands.is_empty() || step.uses is .Some(_) {
+        name = step.name ?? ""
+    }
+    let uses = step.uses ?? ""
+    let text = ascii_lower("$name $uses $commands")
+    for needle in "build publish release deploy upload npm pnpm yarn bun cargo gradle maven pytest jest vitest tauri electron"
+        .split(" ")
+    {
+        if text.contains(needle) {
+            return true
+        }
+    }
+    false
+}
+
+fn mtm_job_has_heavy_step_timeout(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if step.timeout_node is .Some(_) && mtm_step_looks_heavy(step) {
+            return true
+        }
+    }
+    false
+}
+
+fn mtm_workflow_looks_release_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    get_job_facts(workflow, job).looks_release_like
+        || get_workflow_facts_gha_pub(workflow).looks_release_like
+}
+
+fn mtm_job_looks_release_like_for_timeout(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> bool {
+    if mtm_workflow_looks_release_like(workflow, job) {
+        return true
+    }
+    let lowered_id = ascii_lower(job.id)
+    if wa_has_word(lowered_id, "deploy") || wa_has_word(lowered_id, "publish") {
+        return true
+    }
+    let lowered_name = ascii_lower(workflow.name ?? "")
+    wa_has_word(lowered_name, "deploy") || wa_has_word(lowered_name, "publish")
+}
+
+pub fn check_missing_timeout_minutes(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    check_missing_timeout_minutes_inner(workflow, RuleContext.new())
+}
+
+pub fn check_missing_timeout_minutes_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    check_missing_timeout_minutes_inner(workflow, context)
+}
+
+fn check_missing_timeout_minutes_inner(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if workflow_has_manual_only_trigger(workflow) {
+        return Vec.new()
+    }
+
+    let has_standard_trigger = workflow_has_pull_request_trigger(workflow)
+        || workflow_has_push_trigger(workflow)
+    let events = get_trigger_facts(workflow).events
+    let has_comment_or_review_trigger = events.contains("issue_comment")
+        || events.contains("pull_request_review_comment")
+        || events.contains("pull_request_review")
+
+    if !has_standard_trigger && !has_comment_or_review_trigger {
+        return Vec.new()
+    }
+
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let jf = get_job_facts(workflow, job)
+        if !has_standard_trigger && !jf.looks_agentic_like {
+            continue
+        }
+        let release_like = mtm_job_looks_release_like_for_timeout(workflow, job)
+        let agentic_like = workflow_or_job_looks_agentic_like(workflow, job)
+        let heavy_ok = jf.is_heavy_job && (jf.has_direct_heavy_signals || release_like)
+        if !(heavy_ok || agentic_like) {
+            continue
+        }
+        if job_has_timeout(workflow, job) {
+            continue
+        }
+
+        let heavy_step_timeout = mtm_job_has_heavy_step_timeout(job)
+        let why = if heavy_step_timeout {
+            "This job already times out at least one heavy step, but without a job-level timeout the rest of the job still falls back to the platform default timeout."
+        } else if agentic_like {
+            "Without a job-level timeout, a hung agentic or AI-assisted job falls back to the platform default timeout and can keep consuming runner capacity for much longer than intended."
+        } else if release_like {
+            "Without a job-level timeout, a hung release-like job falls back to the platform default timeout and can keep holding runner capacity and deployment-critical locks much longer than intended."
+        } else {
+            "Without a job-level timeout, a hung or degraded job falls back to the platform default timeout and can keep consuming runner capacity much longer than intended."
+        }
+        let score: u64 = if (release_like || agentic_like) && !heavy_step_timeout { 34 } else { 28 }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" does not define job-level timeout-minutes.",
+            why,
+            "Set a job-level timeout-minutes that matches the expected duration and failure budget for this job.",
+            "Force or simulate a hung run and confirm the job is terminated at the configured timeout.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and add a sensible timeout-minutes value without breaking legitimate long-running work.",
+            score,
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        let diagnostic = build_diagnostic(
+            workflow,
+            missing_timeout_minutes_meta(),
+            node,
+            .Legacy(details),
+        )
+        findings.push(enrich_timeout_minutes(diagnostic, context, workflow, job))
+    }
+
+    findings
+}

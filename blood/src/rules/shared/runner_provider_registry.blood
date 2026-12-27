@@ -1,0 +1,44 @@
+namespace actions_performance_lint
+
+// Slice of src/rules/shared/runner-provider-registry.ts: the prefix matchers
+// for the providers the ported rules use. The full registry (410 lines of
+// exact/prefix/pattern entries) joins as the remaining rules need it.
+
+pub fn matches_runner_provider(label: str, provider: str) -> bool {
+    let l = ascii_lower(label)
+    if provider == "blacksmith" {
+        return l.starts_with("blacksmith-")
+    }
+    if provider == "depot" {
+        return l.starts_with("depot-")
+    }
+    if provider == "avrea" {
+        return l.starts_with("avrea-")
+    }
+    if provider == "namespace" {
+        if l.starts_with("nscloud-ubuntu-")
+            || l.starts_with("nscloud-windows-")
+            || l.starts_with("nscloud-macos-")
+        {
+            return true
+        }
+        if l.starts_with("namespace-profile-") && l.len() > 18 {
+            let rest = l[18..]
+            let i: u64 = 0
+            while i < rest.len() {
+                let b = rest.byte(i)
+                let ok = (b >= 48 && b <= 57)
+                    || (b >= 97 && b <= 122)
+                    || b == 95
+                    || b == 46
+                    || b == 45
+                if !ok {
+                    return false
+                }
+                i += 1
+            }
+            return true
+        }
+    }
+    false
+}

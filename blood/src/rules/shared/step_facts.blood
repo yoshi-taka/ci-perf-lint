@@ -1,0 +1,274 @@
+namespace actions_performance_lint
+
+// Slice of src/rules/shared/step-facts.ts. The docker-build-command and
+// install/bootstrap detectors join when their shared modules are ported; the
+// fields they feed stay at their defaults meanwhile.
+
+pub struct StepFacts {
+    pub step_text: str
+    pub lowered_step_text: str
+    pub install_command: Option<str>
+    pub lint_tool: Option<str>
+    pub build_tool: Option<str>
+    pub python_tool: Option<str>
+    pub redundant_bootstrap_tool: Option<str>
+    pub setup_action_kind: Option<SetupActionKind>
+    pub is_manual_cache_step: bool
+    pub has_dependency_cache_config: bool
+
+    pub is_checkout: bool
+    pub checkout_depth: Option<u64>
+    pub checkout_sparse_checkout: Option<str>
+    pub checkout_filter: Option<str>
+
+    pub is_docker_build: bool
+    pub docker_no_cache: Option<bool>
+    pub docker_load: Option<bool>
+    pub docker_cache_from: Option<str>
+    pub docker_cache_to: Option<str>
+    pub docker_platforms: Option<str>
+
+    pub setup_cache_param: Option<str>
+    pub setup_cache_dependency_path: Option<str>
+}
+
+fn step_fact_with_str(d: YamlDoc, step: WorkflowStep, key: str) -> Option<str> {
+    let _ = d
+    match step.with_cache.get(key) ?? .Null {
+        .Str(s) => .Some(s.clone()),
+        _ => .None
+    }
+}
+
+fn step_with_json_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    let _ = d
+    step.with_cache.get(key)
+}
+
+fn setup_action_kind(uses: str) -> Option<SetupActionKind> {
+    if uses.starts_with("actions/setup-node@") {
+        return .Some(.Node)
+    }
+    if uses.starts_with("actions/setup-python@") {
+        return .Some(.Python)
+    }
+    if uses.starts_with("actions/setup-go@") {
+        return .Some(.Go)
+    }
+    if uses.starts_with("actions/setup-java@") {
+        return .Some(.Java)
+    }
+    if uses.starts_with("ruby/setup-ruby@") {
+        return .Some(.Ruby)
+    }
+    if uses.starts_with("actions/setup-dotnet@") {
+        return .Some(.Dotnet)
+    }
+    if uses.starts_with("oven-sh/setup-bun@") {
+        return .Some(.Bun)
+    }
+    .None
+}
+
+pub fn get_step_facts(d: YamlDoc, step: WorkflowStep) -> StepFacts {
+    match step.facts_cache {
+        .Some(cached) => cached.clone(),
+        .None => compute_step_facts(d, step)
+    }
+}
+
+pub fn get_step_lint_tool(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    match step.facts_cache {
+        .Some(f) => f.lint_tool.clone(),
+        .None => compute_step_facts(d, step).lint_tool
+    }
+}
+
+pub fn get_step_build_tool(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    match step.facts_cache {
+        .Some(f) => f.build_tool.clone(),
+        .None => compute_step_facts(d, step).build_tool
+    }
+}
+
+pub fn get_step_python_tool(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    match step.facts_cache {
+        .Some(f) => f.python_tool.clone(),
+        .None => compute_step_facts(d, step).python_tool
+    }
+}
+
+pub fn get_step_setup_action_kind(d: YamlDoc, step: WorkflowStep) -> Option<SetupActionKind> {
+    match step.facts_cache {
+        .Some(f) => f.setup_action_kind,
+        .None => compute_step_facts(d, step).setup_action_kind
+    }
+}
+
+pub fn get_step_has_dependency_cache_config(d: YamlDoc, step: WorkflowStep) -> bool {
+    match step.facts_cache {
+        .Some(f) => f.has_dependency_cache_config,
+        .None => compute_step_facts(d, step).has_dependency_cache_config
+    }
+}
+
+pub fn get_step_is_manual_cache_step(d: YamlDoc, step: WorkflowStep) -> bool {
+    match step.facts_cache {
+        .Some(f) => f.is_manual_cache_step,
+        .None => compute_step_facts(d, step).is_manual_cache_step
+    }
+}
+
+fn compute_step_facts(d: YamlDoc, step: WorkflowStep) -> StepFacts {
+    let name = step.name ?? ""
+    let uses_raw = step.uses ?? ""
+    let run = step.run ?? ""
+    let step_text = "$name $uses_raw $run".clone()
+    let lowered_step_text = ascii_lower(step_text)
+    let uses = ascii_lower(uses_raw)
+
+    let kind = setup_action_kind(uses)
+
+    let install_family: Option<DependencyFamily> = detect_install_command_from_text(run)
+    if install_family.is_none() {
+        for pair in known_installer_actions() {
+            if uses.starts_with(pair.1) {
+                install_family = .Some(pair.0)
+                break
+            }
+        }
+    }
+    let install_command: Option<str> = match install_family {
+        .Some(f) => .Some(f.label()),
+        .None => .None
+    }
+
+    let is_manual_cache_step = uses.starts_with("actions/cache@")
+        || uses.starts_with("actions/cache/restore@")
+        || uses.starts_with("actions/cache/save@")
+        || uses.starts_with("yoshi-taka/fast-cache-action@")
+        || uses.starts_with("yoshi-taka/fast-cache-action/restore@")
+        || uses.starts_with("yoshi-taka/fast-cache-action/save@")
+
+    let has_dependency_cache_config = false
+    let setup_cache_param: Option<str> = .None
+    let setup_cache_dependency_path: Option<str> = .None
+    if step.uses is .Some(_) && step.with_node is .Some(_) {
+        let cache_value = step_fact_with_str(d, step, "cache")
+        let cache_dep_path = step_fact_with_str(d, step, "cache-dependency-path")
+        has_dependency_cache_config = match cache_value {
+            .Some(c) => !c.trim().is_empty(),
+            .None => false
+        } || match cache_dep_path {
+            .Some(c) => !c.trim().is_empty(),
+            .None => false
+        }
+        if kind.is_some() {
+            setup_cache_param = match cache_value {
+                .Some(c) => .Some(c),
+                .None => .None
+            }
+            setup_cache_dependency_path = match cache_dep_path {
+                .Some(c) => .Some(c),
+                .None => .None
+            }
+        }
+    }
+
+    let is_checkout = false
+    let checkout_depth: Option<u64> = .None
+    let checkout_sparse_checkout: Option<str> = .None
+    let checkout_filter: Option<str> = .None
+    if uses.starts_with("actions/checkout@") || uses.starts_with("useblacksmith/checkout@") {
+        is_checkout = true
+        let fetch_depth: Option<YamlValue> = step_with_json_value(d, step, "fetch-depth")
+        match fetch_depth {
+            .Some(.Int(0)) => checkout_depth = .Some(0)
+            .Some(.Str(s)) => {
+                if s == "0" {
+                    checkout_depth = .Some(0)
+                } else if all_digits(s) {
+                    let n = std.num.parse_u64(s) ?? 0
+                    if n > 1 {
+                        checkout_depth = .Some(n)
+                    }
+                }
+            }
+            .Some(.Int(n)) => {
+                if n > 1 {
+                    checkout_depth = .Some(n.to_u64())
+                }
+            }
+            _ => {}
+        }
+        checkout_sparse_checkout = step_fact_with_str(d, step, "sparse-checkout")
+        checkout_filter = step_fact_with_str(d, step, "filter")
+    }
+
+    let is_docker_build = false
+    let docker_no_cache: Option<bool> = .None
+    let docker_load: Option<bool> = .None
+    let docker_cache_from: Option<str> = .None
+    let docker_cache_to: Option<str> = .None
+    let docker_platforms: Option<str> = .None
+    if uses.starts_with("docker/build-push-action@") || uses.starts_with("depot/build-push-action@") {
+        is_docker_build = true
+        let no_cache_val: Option<YamlValue> = step_with_json_value(d, step, "no-cache")
+        docker_no_cache = .Some(match no_cache_val {
+            .Some(.Bool(b)) => b,
+            .Some(.Str(s)) => s == "true",
+            _ => false
+        })
+        let load_val: Option<YamlValue> = step_with_json_value(d, step, "load")
+        docker_load = .Some(match load_val {
+            .Some(.Bool(b)) => b,
+            .Some(.Str(s)) => s == "true",
+            _ => false
+        })
+        docker_cache_from = step_fact_with_str(d, step, "cache-from")
+        docker_cache_to = step_fact_with_str(d, step, "cache-to")
+        docker_platforms = step_fact_with_str(d, step, "platforms")
+    } else {
+        let builds = docker_build_arguments(run)
+        is_docker_build = builds.len() > 0
+        if is_docker_build {
+            let any_no_cache = false
+            let any_load = false
+            for b in builds {
+                if docker_build_flag(b, "--no-cache") {
+                    any_no_cache = true
+                }
+                if docker_build_flag(b, "--load") {
+                    any_load = true
+                }
+            }
+            docker_no_cache = .Some(any_no_cache)
+            docker_load = .Some(any_load)
+        }
+    }
+
+    StepFacts {
+        step_text,
+        lowered_step_text,
+        install_command,
+        lint_tool: detect_lint_tool_from_text("$name $run"),
+        build_tool: detect_build_tool_from_text("$name $run"),
+        python_tool: detect_python_tool_from_text(run),
+        redundant_bootstrap_tool: detect_redundant_bootstrap_tool_from_text(run),
+        setup_action_kind: kind,
+        is_manual_cache_step,
+        has_dependency_cache_config,
+        is_checkout,
+        checkout_depth,
+        checkout_sparse_checkout,
+        checkout_filter,
+        is_docker_build,
+        docker_no_cache,
+        docker_load,
+        docker_cache_from,
+        docker_cache_to,
+        docker_platforms,
+        setup_cache_param,
+        setup_cache_dependency_path,
+    }
+}

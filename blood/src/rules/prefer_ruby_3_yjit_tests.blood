@@ -1,0 +1,67 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-ruby-3-yjit in the TS suite.
+
+fn yjit_ctx(major: u64, minor: u64) -> RuleContext {
+    let c = RuleContext.new()
+    c.frameworks.ruby_version_spec = .Some("3.2.0")
+    c.frameworks.ruby_major = .Some(major)
+    c.frameworks.ruby_minor = .Some(minor)
+    c
+}
+
+fn yjit_workflow(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    steps:\n      - run: $run\n",
+    )?
+}
+
+test "prefer-ruby-3-yjit flags Ruby 3.2 with Ruby workflow evidence" {
+    let w = yjit_workflow("bin/rails test")?
+    let findings = check_prefer_ruby_3_yjit(w, yjit_ctx(3, 2))
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-ruby-3-yjit"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 60
+    assert findings[0].message.contains("3.2.0")
+}
+
+test "prefer-ruby-3-yjit only targets Ruby 3.2" {
+    let w = yjit_workflow("bin/rails test")?
+    assert check_prefer_ruby_3_yjit(w, yjit_ctx(3, 3)).len() == 0
+    assert check_prefer_ruby_3_yjit(w, yjit_ctx(3, 4)).len() == 0
+    assert check_prefer_ruby_3_yjit(w, yjit_ctx(3, 1)).len() == 0
+    assert check_prefer_ruby_3_yjit(w, yjit_ctx(4, 0)).len() == 0
+    assert check_prefer_ruby_3_yjit(w, RuleContext.new()).len() == 0
+}
+
+test "prefer-ruby-3-yjit honors a setup-ruby override per job" {
+    let newer = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          ruby-version: \"3.3\"\n      - run: bin/rails test\n",
+    )?
+    assert check_prefer_ruby_3_yjit(newer, yjit_ctx(3, 2)).len() == 0
+
+    let older = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          ruby-version: \"3.2\"\n      - run: bin/rails test\n",
+    )?
+    assert check_prefer_ruby_3_yjit(older, yjit_ctx(3, 3)).len() == 1
+
+    let dynamic = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          ruby-version: $${{ matrix.ruby }}\n      - run: bin/rails test\n",
+    )?
+    assert check_prefer_ruby_3_yjit(dynamic, yjit_ctx(3, 2)).len() == 0
+}
+
+test "prefer-ruby-3-yjit needs Ruby workflow evidence" {
+    let w = yjit_workflow("echo hi")?
+    assert check_prefer_ruby_3_yjit(w, yjit_ctx(3, 2)).len() == 0
+}

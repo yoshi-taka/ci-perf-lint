@@ -1,0 +1,26 @@
+namespace actions_performance_lint
+
+// Tests for prek-decision.
+
+fn prek_input(
+    pre_commit_action: bool,
+    runs_pre_commit: bool,
+    prek_action: bool,
+    runs_prek: bool,
+) -> PrekDecisionInput {
+    PrekDecisionInput {
+        uses_pre_commit_action: pre_commit_action,
+        runs_pre_commit,
+        uses_prek_action: prek_action,
+        runs_prek,
+    }
+}
+
+test "prek decision flags pre-commit use unless prek is used in the same job" {
+    assert should_prefer_prek(prek_input(true, false, false, false))
+    assert should_prefer_prek(prek_input(false, true, false, false))
+    assert !should_prefer_prek(prek_input(true, false, true, false))
+    assert !should_prefer_prek(prek_input(false, true, false, true))
+    assert !should_prefer_prek(prek_input(true, true, true, false))
+    assert !should_prefer_prek(prek_input(false, false, false, false))
+}

@@ -1,0 +1,45 @@
+namespace actions_performance_lint
+
+test "blacksmith v2 action refs" {
+    assert is_blacksmith_v2_action("useblacksmith/build-push-action@v2", .BuildPushAction)
+    assert is_blacksmith_v2_action("useblacksmith/build-push-action@v2.1.0", .BuildPushAction)
+    assert is_blacksmith_v2_action("useblacksmith/build-push-action@v2.3", .BuildPushAction)
+    assert is_blacksmith_v2_action(
+        "useblacksmith/build-push-action@cbd1f60d194a98cb3be5523b15134501eaf0fbf3",
+        .BuildPushAction,
+    )
+    assert !is_blacksmith_v2_action(
+        "useblacksmith/setup-docker-builder@cbd1f60d194a98cb3be5523b15134501eaf0fbf3",
+        .SetupDockerBuilder,
+    )
+    assert is_blacksmith_v2_action(
+        "useblacksmith/setup-docker-builder@33803e640bd9d674f2843a8c323aa2a7da478d23",
+        .SetupDockerBuilder,
+    )
+    assert !is_blacksmith_v2_action("useblacksmith/build-push-action@v1", .BuildPushAction)
+    assert !is_blacksmith_v2_action("useblacksmith/build-push-action@main", .BuildPushAction)
+    assert !is_blacksmith_v2_action("useblacksmith/build-push-action@v2.1.2.3", .BuildPushAction)
+    assert !is_blacksmith_v2_action("docker/build-push-action@v2", .BuildPushAction)
+}
+
+test "effective step environment merges workflow, job and step" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\nenv:\n  A: wf\n  B: wf\njobs:\n  build:\n    env:\n      B: job\n      C: job\n    steps:\n      - run: x\n        env:\n          C: step\n      - run: y\n",
+    )?
+    let first = effective_step_environment(w, w.jobs[0], w.jobs[0].steps[0])
+    assert env_label(first, "A") == "wf"
+    assert env_label(first, "B") == "job"
+    assert env_label(first, "C") == "step"
+    let second = effective_step_environment(w, w.jobs[0], w.jobs[0].steps[1])
+    assert env_label(second, "C") == "job"
+}
+
+fn env_label(m: Map<str, YamlValue>, key: str) -> str {
+    match m.get(key) ?? .Null {
+        .Str(s) => s.clone(),
+        .Null => "<missing>".clone(),
+        _ => "<other>".clone()
+    }
+}

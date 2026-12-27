@@ -1,0 +1,266 @@
+namespace actions_performance_lint
+
+// Port of src/rules/docker-gha-cache-scope-collision.ts.
+
+pub fn docker_gha_cache_scope_collision_meta() -> RuleMeta {
+    RuleMeta.new(
+        "docker-gha-cache-scope-collision",
+        .Warning,
+        .Medium,
+        "docs/rules/docker-gha-cache-scope-collision.md",
+    )
+}
+
+struct DgccBuild {
+    job_id: str
+    definition: str
+    scope: str
+    node: yaml.NodeId
+}
+
+fn dgcc_posix_normalize(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return ".".clone()
+    }
+    let absolute = trimmed.starts_with("/")
+    let stack: Vec<str> = Vec.new()
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i <= trimmed.len() {
+        let start = mut_i
+        while mut_i < trimmed.len() && trimmed.byte(mut_i) != 47 {
+            mut_i += 1
+        }
+        let segment = trimmed[start..mut_i]
+        if !segment.is_empty() && segment != "." {
+            if segment == ".." {
+                if stack.len() > 0 && stack[stack.len() - 1] != ".." {
+                    let _ = stack.try_pop()
+                } else if !absolute {
+                    stack.push("..".clone())
+                }
+            } else {
+                stack.push(segment.clone())
+            }
+        }
+        if mut_i >= trimmed.len() {
+            break
+        }
+        mut_i += 1
+    }
+    if absolute {
+        let out = "/"
+        let k: u64 = 0
+        let mut_k = k
+        while mut_k < stack.len() {
+            if mut_k > 0 {
+                out.push("/")
+            }
+            out.push(stack[mut_k])
+            mut_k += 1
+        }
+        out
+    } else if stack.len() == 0 {
+        ".".clone()
+    } else {
+        let out = ""
+        let j: u64 = 0
+        let mut_j = j
+        while mut_j < stack.len() {
+            if mut_j > 0 {
+                out.push("/")
+            }
+            out.push(stack[mut_j])
+            mut_j += 1
+        }
+        out
+    }
+}
+
+fn dgcc_normalized_path(value: str) -> str {
+    let normalized = dgcc_posix_normalize(value)
+    let end: u64 = normalized.len()
+    let mut_end = end
+    while mut_end > 0 && normalized.byte(mut_end - 1) == 47 {
+        mut_end -= 1
+    }
+    if mut_end == 0 {
+        "/".clone()
+    } else {
+        normalized[..mut_end].clone()
+    }
+}
+
+fn dgcc_is_build_push(step: WorkflowStep) -> bool {
+    let uses = ascii_lower(step.uses ?? "")
+    uses.starts_with("docker/build-push-action@")
+        || uses.starts_with("useblacksmith/build-push-action@")
+}
+
+fn dgcc_with_value(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(v) => v.get(key),
+        .None => .None
+    }
+}
+
+fn dgcc_env_has_custom_backend(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> bool {
+    let env = workflow_step_env(workflow, job, step)
+    let found = false
+    env.for_each { name, _ =>
+        if in_strs(
+            ["ACTIONS_CACHE_URL", "ACTIONS_RESULTS_URL", "ACTIONS_CACHE_SERVICE_V2"],
+            name,
+        ) {
+            found = true
+        }
+    }
+    found
+}
+
+fn dgcc_remote_context(context: str) -> bool {
+    context.contains("://") || context.starts_with("git@")
+}
+
+pub fn check_docker_gha_cache_scope_collision(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let groups: Map<str, Vec<DgccBuild>> = Map.new()
+    let order: Vec<str> = Vec.new()
+
+    for job in workflow.jobs {
+        if job.if_node.is_some()
+            || job.uses_reusable_workflow
+            || !job_allows_actions_cache_save(workflow, job)
+        {
+            continue
+        }
+        let i: u64 = 0
+        let mut_i = i
+        while mut_i < job.steps.len() {
+            let step = job.steps[mut_i]
+            if !dgcc_is_build_push(step) || step.if_node.is_some() {
+                mut_i += 1
+                continue
+            }
+            if dgcc_env_has_custom_backend(workflow, job, step) {
+                mut_i += 1
+                continue
+            }
+            let context_value: Option<YamlValue> = match dgcc_with_value(workflow, step, "context") {
+                .Some(v) => .Some(v),
+                .None => .Some(.Str(".".clone()))
+            }
+            if !docker_cache_is_literal(context_value) {
+                mut_i += 1
+                continue
+            }
+            let context_text = match context_value {
+                .Some(.Str(s)) => s.clone(),
+                _ => {
+                    mut_i += 1
+                    continue
+                }
+            }
+            let file_value: Option<YamlValue> = match dgcc_with_value(workflow, step, "file") {
+                .Some(v) => .Some(v),
+                .None => {
+                    let default_file = if context_text.is_empty() {
+                        "Dockerfile".clone()
+                    } else {
+                        "${context_text}/Dockerfile"
+                    }
+                    .Some(.Str(default_file))
+                }
+            }
+            if !docker_cache_is_literal(file_value) {
+                mut_i += 1
+                continue
+            }
+            let file_text = match file_value {
+                .Some(.Str(s)) => s.clone(),
+                _ => {
+                    mut_i += 1
+                    continue
+                }
+            }
+            if dgcc_remote_context(context_text) {
+                mut_i += 1
+                continue
+            }
+            let context_norm = dgcc_normalized_path(context_text)
+            let file_norm = dgcc_normalized_path(file_text)
+            let definition = "${context_norm.len()}:$context_norm:${file_norm.len()}:$file_norm"
+            let anchor_node: yaml.NodeId = match step.with_node {
+                .Some(n) => n,
+                .None => step.node
+            }
+            let cache_to = dgcc_with_value(workflow, step, "cache-to")
+            for cache in gha_cache_entries(cache_to) {
+                let builds: Vec<DgccBuild> = groups.get(cache.key) ?? Vec.new()
+                if builds.len() == 0 {
+                    order.push(cache.key.clone())
+                }
+                builds.push(DgccBuild {
+                    job_id: job.id.clone(),
+                    definition: definition.clone(),
+                    scope: cache.scope.clone(),
+                    node: anchor_node,
+                })
+                let _ = groups.insert(cache.key.clone(), builds)
+            }
+            mut_i += 1
+        }
+    }
+
+    let collision_parts: Vec<str> = Vec.new()
+    let anchor_node: Option<yaml.NodeId> = .None
+    for key in order {
+        let builds: Vec<DgccBuild> = groups.get(key) ?? Vec.new()
+        let definitions: Vec<str> = Vec.new()
+        for build in builds {
+            if !definitions.contains(build.definition) {
+                definitions.push(build.definition.clone())
+            }
+        }
+        if definitions.len() <= 1 {
+            continue
+        }
+        if anchor_node.is_none() {
+            anchor_node = .Some(builds[0].node)
+        }
+        let job_ids: Vec<str> = Vec.new()
+        for build in builds {
+            if !job_ids.contains(build.job_id) {
+                job_ids.push(build.job_id.clone())
+            }
+        }
+        let jobs_text = join_strs(job_ids, ", ")
+        let scope = builds[0].scope
+        collision_parts.push("\"$scope\" ($jobs_text)")
+    }
+
+    if collision_parts.len() == 0 {
+        return Vec.new()
+    }
+    let collision_text = join_strs(collision_parts, "; ")
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Distinct Docker build definitions export to the same GHA cache scope: $collision_text.",
+        "The GHA backend defaults to scope=buildkit. Separate exports to the same scope replace the prior cache record, reducing reuse for other image builds even when builds run sequentially. Image tags do not separate cache scopes.",
+        "Use stable distinct GHA scopes for independent image builds and match cache-from/cache-to scopes. For related images sharing a base, consider one coordinated multi-target export rather than competing exports or blindly splitting shared state.",
+        "Rebuild each image after all cache exports complete, including source-only and dependency changes. Compare per-image cache hits, total build time, and transfer overhead.",
+        "Review ${workflow.relative_path}; separate competing cache-to: type=gha scopes for independent Docker contexts/files and keep matching cache-from scopes. Inspect shared-base relationships before choosing separate scopes or a coordinated export, then verify each image's rebuild after the other exports.",
+        65,
+    )
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        docker_gha_cache_scope_collision_meta(),
+        anchor_node,
+        .Legacy(details),
+    ))
+    findings
+}

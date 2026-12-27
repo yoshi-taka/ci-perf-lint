@@ -1,0 +1,399 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-sparse-checkout-for-scoped-workflow.ts. The
+// optional repository precedent transform waits for repository signal
+// precedence data.
+
+pub fn prefer_sparse_checkout_for_scoped_workflow_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-sparse-checkout-for-scoped-workflow",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-sparse-checkout-for-scoped-workflow.md",
+    )
+}
+
+fn psc_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+}
+
+fn psc_contains_word_ci(text: str, word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let lower = ascii_lower(text)
+    let needle = ascii_lower(word)
+    let from: u64 = 0
+    while from + needle.len() <= lower.len() {
+        let .Some(idx) = find_ci(lower, needle, from) else { return false }
+        let before_ok = idx == 0 || !psc_is_word_byte(lower.byte(idx - 1))
+        let end = idx + needle.len()
+        let after_ok = end >= lower.len() || !psc_is_word_byte(lower.byte(end))
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn psc_checkout_input(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    key: str,
+) -> Option<str> {
+    let .Some(with_id) = step.with_node else { return .None }
+    let .Some(value_id) = workflow.doc.get(with_id, key) else { return .None }
+    match workflow.doc.value(value_id) {
+        .Str(s) => {
+            let trimmed = s.trim()
+            if !trimmed.is_empty() {
+                return .Some(trimmed.clone())
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+fn psc_has_sparse_checkout(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    psc_checkout_input(workflow, step, "sparse-checkout") is .Some(_)
+}
+
+fn psc_job_uses_local_action(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if (step.uses ?? "").starts_with("./") {
+            return true
+        }
+    }
+    false
+}
+
+fn psc_parse_small_u64(text: str) -> u64 {
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        value = value * 10 + (text.byte(i) - 48).to_u64()
+        i += 1
+    }
+    value
+}
+
+fn psc_has_deep_history(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    checkout_index: Option<u64>,
+) -> bool {
+    let .Some(index) = checkout_index else { return false }
+    let step = job.steps[index]
+    let .Some(with_id) = step.with_node else { return false }
+    let .Some(value_id) = workflow.doc.get(with_id, "fetch-depth") else { return false }
+    match workflow.doc.value(value_id) {
+        .Int(n) => n == 0 || n > 1000,
+        .Float(f) => f == 0.0 || f > 1000.0,
+        .Str(s) => {
+            if s == "0" {
+                return true
+            }
+            if s.len() >= 4 && all_digits(s) && psc_parse_small_u64(s) > 1000 {
+                return true
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn psc_count_checkout_steps(job: WorkflowJob) -> u64 {
+    let count: u64 = 0
+    for step in job.steps {
+        if starts_with_ci(step.uses ?? "", "actions/checkout@") {
+            count += 1
+        }
+    }
+    count
+}
+
+fn psc_has_explicit_full_history_signal(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    checkout_index: Option<u64>,
+) -> bool {
+    if psc_has_deep_history(workflow, job, checkout_index) {
+        return true
+    }
+    for step in job.steps {
+        if text_runs_tool(step.run ?? "", "git", "log rev-list describe tag".split(" ")) {
+            return true
+        }
+        let label = ascii_lower("${step.name ?? ""} ${step.uses ?? ""}")
+        if label.contains("previous tag") || label.contains("release notes") {
+            return true
+        }
+    }
+    false
+}
+
+fn psc_has_wide_repo_access(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if text_has_wide_repository_access(step.run ?? "") {
+            return true
+        }
+    }
+    false
+}
+
+fn psc_has_workspace_install(job: WorkflowJob) -> bool {
+    let empty_env: Map<str, str> = Map.new()
+    for step in job.steps {
+        for install in dependency_install_commands(step.run ?? "", empty_env) {
+            if in_strs(["npm", "pnpm", "yarn", "bun"], install.tool) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn psc_has_root_quality_gate(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        let text = ascii_lower("${step.name ?? ""} ${step.uses ?? ""} ${workflow_command_work_text(step.run ?? "")}")
+        for word in "lint typecheck test check build".split(" ") {
+            if psc_contains_word_ci(text, word) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn psc_script_prefix_ok(prefix: str) -> bool {
+    if prefix == "script" || prefix == "scripts" {
+        return true
+    }
+    if prefix.starts_with("script") && prefix.len() > 6 && !psc_is_word_byte(prefix.byte(6)) {
+        return true
+    }
+    if prefix.starts_with("scripts") && prefix.len() > 7 && !psc_is_word_byte(prefix.byte(7)) {
+        return true
+    }
+    false
+}
+
+fn psc_has_only_script_like_scope(prefixes: Vec<str>) -> bool {
+    if prefixes.len() == 0 {
+        return false
+    }
+    for prefix in prefixes {
+        if !psc_script_prefix_ok(prefix) {
+            return false
+        }
+    }
+    true
+}
+
+fn psc_agent_word_match(text: str) -> bool {
+    for word in "opencode claude codex gemini openai anthropic ai agent".split(" ") {
+        if psc_contains_word_ci(text, word) {
+            return true
+        }
+    }
+    false
+}
+
+fn psc_invocation_text(words: Vec<str>) -> str {
+    let out = ""
+    for word in words {
+        if !out.is_empty() {
+            out.push(" ")
+        }
+        out.push(word)
+    }
+    out
+}
+
+fn psc_value_text(value: YamlValue) -> str {
+    match value {
+        .Null => "".clone(),
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Int(n) => "$n",
+        .Float(f) => "$f",
+        .Str(s) => s.clone(),
+        .Seq(items) => {
+            let out = " "
+            for item in items {
+                out.push(psc_value_text(item))
+                out.push(" ")
+            }
+            out
+        }
+        .Map(pairs) => {
+            let out = " "
+            for pair in pairs {
+                out.push(pair.key.clone())
+                out.push(" ")
+                out.push(psc_value_text(pair.value))
+                out.push(" ")
+            }
+            out
+        }
+    }
+}
+
+fn psc_has_agentic_repository_inspection(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> bool {
+    for step in job.steps {
+        let identity = ascii_lower("${step.name ?? ""} ${step.uses ?? ""} ${workflow_command_work_text(step.run ?? "")}")
+        let commands_text = ""
+        for invocation in tool_invocations(step.run ?? "") {
+            let tool = if invocation.len() > 0 { invocation[0] } else { "" }
+            if psc_agent_word_match(tool) {
+                if !commands_text.is_empty() {
+                    commands_text.push(" ")
+                }
+                commands_text.push(psc_invocation_text(invocation))
+            }
+        }
+        let with_text = match step.uses {
+            .Some(_) => match step.with_value(workflow) {
+                .Some(value) => psc_value_text(value),
+                .None => "".clone()
+            },
+            .None => "".clone()
+        }
+        let text = ascii_lower("$identity $commands_text $with_text")
+        if psc_agent_word_match(identity)
+            && (text.contains("commit")
+                || text.contains("changed")
+                || text.contains("review")
+                || text.contains("docs")
+                || text.contains("documentation")
+                || text.contains("packages/web/src/content/docs"))
+        {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_prefer_sparse_checkout_for_scoped_workflow(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = prefer_sparse_checkout_for_scoped_workflow_meta()
+    for job in workflow.jobs {
+        if !(job_fact_looks_release_like(workflow, job) || job_fact_is_heavy_job(workflow, job)) {
+            continue
+        }
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let checkout_index = checkout_step_index(job)
+        let .Some(ci) = checkout_index else { continue }
+        let checkout = job.steps[ci]
+        if psc_has_sparse_checkout(workflow, checkout) {
+            continue
+        }
+        let scope_prefixes = collect_scope_prefixes(workflow, job)
+        if scope_prefixes.len() == 0 || scope_prefixes.len() > 3 {
+            continue
+        }
+        if psc_has_wide_repo_access(job)
+            || psc_has_workspace_install(job)
+            || psc_has_root_quality_gate(job)
+            || psc_job_uses_local_action(job)
+        {
+            continue
+        }
+        let unmodeled_shell = false
+        for step in job.steps {
+            if workflow_has_unmodeled_shell(workflow, job, step) {
+                unmodeled_shell = true
+            }
+        }
+        if psc_has_only_script_like_scope(scope_prefixes)
+            || job_fact_has_opaque_repo_script_execution(workflow, job)
+            || unmodeled_shell
+        {
+            continue
+        }
+        if psc_has_agentic_repository_inspection(workflow, job) {
+            continue
+        }
+        if !psc_has_deep_history(workflow, job, .Some(ci))
+            && !job_fact_has_history_dependent_command(workflow, job)
+        {
+            continue
+        }
+
+        let uses_multiple_checkouts = psc_count_checkout_steps(job) >= 2
+        let has_full_history_signal = psc_has_explicit_full_history_signal(workflow, job, .Some(ci))
+        let quoted_prefixes: Vec<str> = Vec.new()
+        for prefix in scope_prefixes {
+            quoted_prefixes.push("\"${prefix}\"")
+        }
+        let prefixes_text = join_strs(quoted_prefixes, ", ")
+        let job_label = "Job \"${job.id}\""
+        let message = if has_full_history_signal {
+            "$job_label appears to keep history available but only a narrow working tree.".clone()
+        } else if uses_multiple_checkouts {
+            "$job_label uses a narrow working tree and multiple checkouts, so sparse-checkout may still be worth a manual review.".clone()
+        } else {
+            "$job_label uses only a narrow working tree, so sparse-checkout may still be worth testing.".clone()
+        }
+        let why = if has_full_history_signal {
+            "This build or release path appears to use only $prefixes_text, so sparse-checkout could reduce checkout cost without dropping visible history-aware behavior.".clone()
+        } else if uses_multiple_checkouts {
+            "This build or release path appears to use only $prefixes_text, but it also switches branches or re-checks out the repository. Sparse-checkout may still reduce working-tree materialization cost, though this multi-checkout flow needs manual review.".clone()
+        } else {
+            "This build or release path appears to use only $prefixes_text, so sparse-checkout could reduce checkout cost. Visible git-sensitive workflow logic exists, but an obvious full-history requirement is not visible here.".clone()
+        }
+        let sparse_index_note = " If the checkout is large and cone mode is used with visible git index operations, also consider sparse-index (`git config index.sparse true && git sparse-checkout reapply`); it speeds index reads/writes, not checkout/fetch, and needs compatible Git/tools."
+        let suggestion = if has_full_history_signal {
+            "Keep fetch-depth: 0 if history is required, but add checkout sparse-checkout entries for the visible subtrees this job actually uses.${sparse_index_note}"
+        } else {
+            "Add checkout sparse-checkout entries for the visible subtrees this job actually uses, and preserve any branch, release, or git-metadata behavior the workflow depends on.${sparse_index_note}"
+        }
+        let measurement_hint = if has_full_history_signal {
+            "Compare checkout duration, transferred data, and total job time before and after adding sparse-checkout while keeping the same history depth.".clone()
+        } else {
+            "Compare checkout duration, transferred data, and total job time before and after adding sparse-checkout, and verify that any branch or release workflow logic still behaves the same.".clone()
+        }
+        let ai_handoff = if has_full_history_signal {
+            "Review ${workflow.relative_path} job \"${job.id}\" and consider adding sparse-checkout for the visible working-tree paths it uses while keeping history available if the current release or build logic still needs it.".clone()
+        } else {
+            "Review ${workflow.relative_path} job \"${job.id}\" and consider adding sparse-checkout for the visible working-tree paths it uses without breaking its branch, release, or git-metadata behavior.".clone()
+        }
+        let score: u64 = if uses_multiple_checkouts { 39 } else { 72 }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            suggestion,
+            measurement_hint,
+            ai_handoff,
+            score,
+        )
+        if uses_multiple_checkouts {
+            details.severity = .Some(.Suggestion)
+        }
+        let node: Option<yaml.NodeId> = match checkout.with_node {
+            .Some(n) => .Some(n),
+            .None => match checkout.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(checkout.node)
+            }
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            meta,
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

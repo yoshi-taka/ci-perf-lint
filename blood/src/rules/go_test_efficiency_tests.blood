@@ -1,0 +1,60 @@
+namespace actions_performance_lint
+
+fn gte_test_wf(runs: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let body = ""
+    for run in runs.split("|") {
+        body.push("      - run: $run\n")
+    }
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n$body",
+    )?
+}
+
+test "go test repeats vet after go vet" {
+    let w = gte_test_wf("go vet ./...|go test ./...")?
+    let findings = check_go_test_repeats_vet_after_go_vet(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "go-test-repeats-vet-after-go-vet"
+    assert findings[0].score == 67
+    assert findings[0].message.contains("without `-vet=off`")
+
+    let allowed = gte_test_wf("go vet ./...|go test -vet=off ./...")?
+    assert check_go_test_repeats_vet_after_go_vet(allowed).len() == 0
+    let ordered = gte_test_wf("go test ./...|go vet ./...")?
+    assert check_go_test_repeats_vet_after_go_vet(ordered).len() == 1
+}
+
+test "go test install flag removed is flagged on direct commands" {
+    let w = gte_test_wf("go test -i ./...")?
+    let findings = check_go_test_install_flag_removed(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "go-test-install-flag-removed"
+    assert findings[0].score == 60
+    assert findings[0].suggestion.contains("Remove the `-i` flag")
+    assert check_go_test_install_flag_removed(gte_test_wf("go test -vet=off ./...")?).len() == 0
+}
+
+test "go build before race test is flagged only for broad build plus race test" {
+    let w = gte_test_wf("go build ./...|go test -race ./...")?
+    let findings = check_go_build_before_race_test(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "go-build-before-race-test"
+    assert findings[0].score == 65
+    assert findings[0].message.contains("broad `go build ./...`")
+    assert check_go_build_before_race_test(gte_test_wf("go build ./cmd/app|go test -race ./...")?).len() == 0
+    assert check_go_build_before_race_test(gte_test_wf("go test -race ./...|go build ./...")?).len() == 0
+    assert check_go_build_before_race_test(gte_test_wf("go build -race ./...|go test -race ./...")?).len() == 0
+}
+
+test "go test broad package serial p one is flagged only for broad -p 1" {
+    let w = gte_test_wf("go test -p 1 ./...")?
+    let findings = check_go_test_broad_package_serial_p_one(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "go-test-broad-package-serial-p-one"
+    assert findings[0].score == 64
+    assert findings[0].suggestion.contains("Remove `-p 1`")
+    assert check_go_test_broad_package_serial_p_one(gte_test_wf("go test -p 1 ./pkg/...")?).len() == 0
+    assert check_go_test_broad_package_serial_p_one(gte_test_wf("go test -p 4 ./...")?).len() == 0
+}

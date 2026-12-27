@@ -1,0 +1,269 @@
+namespace actions_performance_lint
+
+// Port of src/rule-engine/implication.ts: rule implication validation,
+// cycle detection and scheduling ranks.
+
+@derive(Copy, Eq, Show)
+pub enum ImplicationType {
+    SemanticImplies
+    RemediationHints
+    Ordering
+}
+
+pub fn ImplicationType.label(t: ImplicationType) -> str {
+    match t {
+        .SemanticImplies => "semantic-implies",
+        .RemediationHints => "remediation-hints",
+        .Ordering => "ordering"
+    }
+}
+
+pub struct RuleImplication {
+    pub kind: ImplicationType
+    pub source: str
+    pub target: str
+}
+
+/// A `[BrandedRuleId, BrandedRuleId]` tuple from the TS scheduling model.
+pub struct RulePair {
+    pub a: str
+    pub b: str
+}
+
+pub struct RuleScheduling {
+    pub ordering: Vec<Vec<str>>
+    pub mutual_exclusion: Vec<RulePair>
+}
+
+pub fn RuleScheduling.new() -> RuleScheduling {
+    RuleScheduling { ordering: Vec.new(), mutual_exclusion: Vec.new() }
+}
+
+pub struct RuleTarget {
+    pub source_id: str
+    pub target_id: str
+}
+
+pub struct ImplicationValidationEx {
+    pub missing_targets: Vec<RuleTarget>
+    pub cycles: Vec<Vec<str>>
+    pub valid: bool
+    pub unregistered_rules: Vec<str>
+    pub unregistered_implications: Vec<RuleTarget>
+}
+
+fn cycle_dfs(
+    node: str,
+    implications: Map<str, Vec<str>>,
+    mut visited: Set<str>,
+    mut rec_stack: Set<str>,
+    mut path: Vec<str>,
+    mut cycles: Vec<Vec<str>>,
+) {
+    let _ = visited.insert(node.clone())
+    let _ = rec_stack.insert(node.clone())
+    path.push(node.clone())
+
+    let neighbors = implications.get(node) ?? Vec.new()
+    for neighbor in neighbors {
+        if implications.contains(neighbor) {
+            if !visited.contains(neighbor) {
+                cycle_dfs(neighbor, implications, mut visited, mut rec_stack, mut path, mut cycles)
+            } else if rec_stack.contains(neighbor) && path.contains(neighbor) {
+                let cycle_start = path.index_of(neighbor) ?? 0
+                let cycle = Vec.new()
+                let i: u64 = cycle_start
+                while i < path.len() {
+                    cycle.push(path[i].clone())
+                    i += 1
+                }
+                cycle.push(neighbor.clone())
+                cycles.push(cycle)
+            }
+        }
+    }
+
+    let _ = path.try_pop()
+    let _ = rec_stack.remove(node)
+}
+
+pub fn detect_implication_cycles(implications: Map<str, Vec<str>>) -> Vec<Vec<str>> {
+    let cycles = Vec.new()
+    let visited = Set.new()
+    let rec_stack = Set.new()
+    let path = Vec.new()
+    let nodes = Vec.new()
+    implications.for_each { node, _ => nodes.push(node.clone()) }
+    for node in nodes {
+        if !visited.contains(node) {
+            cycle_dfs(node, implications, mut visited, mut rec_stack, mut path, mut cycles)
+        }
+    }
+    cycles
+}
+
+pub fn validate_implications(
+    rules: Vec<RuleMeta>,
+    extra_known_ids: Vec<str>,
+) -> ImplicationValidationEx {
+    let all_ids = Set.new()
+    let r: u64 = 0
+    while r < rules.len() {
+        let _ = all_ids.insert(rules[r].id.clone())
+        r += 1
+    }
+    for id in extra_known_ids {
+        let _ = all_ids.insert(id.clone())
+    }
+
+    let missing_targets = Vec.new()
+    let graph = Map.new()
+    let unregistered_rules = Vec.new()
+    let unregistered_implications = Vec.new()
+
+    let r2: u64 = 0
+    while r2 < rules.len() {
+        let source_id = rules[r2].id
+        if !is_registered_rule_id(source_id) && !unregistered_rules.contains(source_id) {
+            unregistered_rules.push(source_id.clone())
+        }
+
+        let edges = Vec.new()
+
+        let t: u64 = 0
+        while t < rules[r2].implied_checks.len() {
+            let target = rules[r2].implied_checks[t]
+            if !all_ids.contains(target) {
+                missing_targets.push(RuleTarget { source_id: source_id.clone(), target_id: target.clone() })
+            }
+            if !is_registered_rule_id(target) {
+                unregistered_implications.push(RuleTarget {
+                    source_id: source_id.clone(),
+                    target_id: target.clone(),
+                })
+            }
+            edges.push(target.clone())
+            t += 1
+        }
+
+        let k: u64 = 0
+        while k < rules[r2].implications.len() {
+            let imp = rules[r2].implications[k]
+            if imp.kind != .Ordering {
+                if !all_ids.contains(imp.target) {
+                    missing_targets.push(RuleTarget {
+                        source_id: source_id.clone(),
+                        target_id: imp.target.clone(),
+                    })
+                }
+                if !is_registered_rule_id(imp.target) {
+                    unregistered_implications.push(RuleTarget {
+                        source_id: source_id.clone(),
+                        target_id: imp.target.clone(),
+                    })
+                }
+                edges.push(imp.target.clone())
+            }
+            k += 1
+        }
+
+        if edges.len() > 0 {
+            let _ = graph.insert(source_id.clone(), edges)
+        }
+        r2 += 1
+    }
+
+    let cycles = detect_implication_cycles(graph)
+    ImplicationValidationEx {
+        valid: missing_targets.len() == 0 && cycles.len() == 0,
+        missing_targets,
+        cycles,
+        unregistered_rules,
+        unregistered_implications,
+    }
+}
+
+pub struct SkippedRule {
+    pub rule_id: str
+    pub reason: str
+}
+
+pub struct SchedulingResult {
+    pub ordered_ranks: Vec<Vec<str>>
+    pub skipped: Vec<SkippedRule>
+}
+
+fn one_skipped(rule_id: str, reason: str) -> Vec<SkippedRule> {
+    let v = Vec.new()
+    v.push(SkippedRule { rule_id: rule_id.clone(), reason: reason.clone() })
+    v
+}
+
+pub fn compute_scheduling(rules: Vec<RuleMeta>, fired_rules: Set<str>) -> SchedulingResult {
+    let ordering_constraints = Vec.new()
+
+    let r: u64 = 0
+    while r < rules.len() {
+        let .Some(sched) = rules[r].scheduling else {
+            r += 1
+            continue
+        }
+        for pair in sched.mutual_exclusion {
+            if fired_rules.contains(pair.a) {
+                return SchedulingResult {
+                    ordered_ranks: Vec.new(),
+                    skipped: one_skipped(pair.b, "mutual-exclusion: ${pair.a} fired"),
+                }
+            }
+            if fired_rules.contains(pair.b) {
+                return SchedulingResult {
+                    ordered_ranks: Vec.new(),
+                    skipped: one_skipped(pair.a, "mutual-exclusion: ${pair.b} fired"),
+                }
+            }
+        }
+        for group in sched.ordering {
+            let i: u64 = 0
+            while i + 1 < group.len() {
+                ordering_constraints.push(RulePair {
+                    a: group[i].clone(),
+                    b: group[i + 1].clone(),
+                })
+                i += 1
+            }
+        }
+        r += 1
+    }
+
+    let rank_map = Map.new()
+    for pair in ordering_constraints {
+        let current: u64 = rank_map.get(pair.a) ?? 0
+        let _ = rank_map.insert(pair.a.clone(), current)
+        let after_rank: u64 = rank_map.get(pair.b) ?? 0
+        let new_rank = if after_rank > current + 1 { after_rank } else { current + 1 }
+        let _ = rank_map.insert(pair.b.clone(), new_rank)
+    }
+
+    let rules_by_rank = Map.new()
+    rank_map.for_each { rule_id, rank =>
+        let list: Vec<str> = rules_by_rank.get(rank) ?? Vec.new()
+        list.push(rule_id.clone())
+        let _ = rules_by_rank.insert(rank, list)
+    }
+
+    let max_rank: u64 = 0
+    rank_map.for_each { _, rank =>
+        if rank > max_rank {
+            max_rank = rank
+        }
+    }
+
+    let ordered_ranks = Vec.new()
+    let i: u64 = 0
+    while i <= max_rank {
+        ordered_ranks.push(rules_by_rank.get(i) ?? Vec.new())
+        i += 1
+    }
+
+    SchedulingResult { ordered_ranks, skipped: Vec.new() }
+}

@@ -1,0 +1,576 @@
+namespace actions_performance_lint
+
+// Port of src/rules/cache-key-missing-runner-os.ts.
+
+pub fn cache_key_missing_runner_os_meta() -> RuleMeta {
+    RuleMeta.new(
+        "cache-key-missing-runner-os",
+        .Warning,
+        .Medium,
+        "docs/rules/cache-key-missing-runner-os.md",
+    )
+}
+
+struct CrcOffender {
+    step_index: u64
+    path: str
+}
+
+fn crc_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn crc_boundary_at(text: str, pos: u64) -> bool {
+    let left = pos > 0 && crc_is_word_byte(text.byte(pos - 1))
+    let right = pos < text.len() && crc_is_word_byte(text.byte(pos))
+    left != right
+}
+
+fn crc_contains_word_ci(text: str, needle: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, needle, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        if crc_boundary_at(text, idx) && crc_boundary_at(text, idx + needle.len()) {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn crc_matrix_axes_in_text(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let from: u64 = 0
+    let mut_from = from
+    while mut_from < text.len() {
+        let idx = find_ci(text, "matrix.", mut_from) ?? text.len()
+        if idx >= text.len() {
+            break
+        }
+        let before_ok = idx == 0 || !crc_is_word_byte(text.byte(idx - 1))
+        if before_ok && idx + 7 < text.len() {
+            let first = text.byte(idx + 7)
+            let first_ok = (first >= 65 && first <= 90)
+                || (first >= 97 && first <= 122)
+                || first == 95
+            if first_ok {
+                let mut_j = idx + 8
+                while mut_j < text.len() {
+                    let b = text.byte(mut_j)
+                    if crc_is_word_byte(b) || b == 45 {
+                        mut_j += 1
+                    } else {
+                        break
+                    }
+                }
+                let axis = ascii_lower(text[idx + 7..mut_j].clone())
+                if !out.contains(axis) {
+                    out.push(axis)
+                }
+                mut_from = mut_j
+                continue
+            }
+        }
+        mut_from = idx + 1
+    }
+    out
+}
+
+fn crc_collect_yaml_strings(value: YamlValue, mut out: Vec<str>) {
+    match value {
+        .Str(s) => out.push(s.clone()),
+        .Seq(items) => {
+            for item in items {
+                crc_collect_yaml_strings(item, mut out)
+            }
+        }
+        .Map(pairs) => {
+            for pair in pairs {
+                crc_collect_yaml_strings(pair.value, mut out)
+            }
+        }
+        _ => {}
+    }
+}
+
+fn crc_runs_on_axes(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
+    let value = job.raw(workflow).get("runs-on") ?? .Null
+    let parts: Vec<str> = Vec.new()
+    crc_collect_yaml_strings(value, mut parts)
+    crc_matrix_axes_in_text(join_strs(parts, " "))
+}
+
+fn crc_os_from_label(label: str) -> Option<str> {
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < label.len() {
+        let b = label.byte(mut_i)
+        let before_ok = mut_i == 0 || {
+            let prev = label.byte(mut_i - 1)
+            prev == 45 || prev == 95
+        }
+        if before_ok {
+            for token in "ubuntu macos windows".split(" ") {
+                if starts_with_ci(label[mut_i..], token) {
+                    let after = mut_i + token.len()
+                    let after_ok = after >= label.len() || {
+                        let next = label.byte(after)
+                        next == 45 || next == 95
+                    }
+                    if after_ok {
+                        return .Some(token.clone())
+                    }
+                }
+            }
+        }
+        mut_i += 1
+    }
+    .None
+}
+
+fn crc_os_from_labels(labels: Vec<str>) -> Option<str> {
+    for label in labels {
+        match crc_os_from_label(label) {
+            .Some(os) => return .Some(os),
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn crc_job_os_variants(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
+    let variants: Vec<str> = Vec.new()
+    for form in runs_on_forms(workflow, job) {
+        match crc_os_from_labels(form.labels) {
+            .Some(os) => {
+                if !variants.contains(os) {
+                    variants.push(os.clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    variants
+}
+
+fn crc_os_axis_name(axis: str) -> bool {
+    let low = ascii_lower(axis)
+    for token in "os platform image runner target triple".split(" ") {
+        let from: u64 = 0
+        let mut_from = from
+        while mut_from < low.len() {
+            let idx = find_ci(low, token, mut_from) ?? low.len()
+            if idx >= low.len() {
+                break
+            }
+            let before_ok = idx == 0 || {
+                let b = low.byte(idx - 1)
+                b == 45 || b == 95
+            }
+            let after = idx + token.len()
+            let after_ok = after >= low.len() || {
+                let b = low.byte(after)
+                b == 45 || b == 95
+            }
+            if before_ok && after_ok {
+                return true
+            }
+            mut_from = idx + 1
+        }
+    }
+    false
+}
+
+fn crc_key_os_discriminating(key: str, axes_selecting_runner: Vec<str>) -> bool {
+    if crc_contains_word_ci(key, "runner.os") {
+        return true
+    }
+    if crc_contains_word_ci(key, "strategy.job-index") {
+        return true
+    }
+    let referenced = crc_matrix_axes_in_text(key)
+    if referenced.contains("os") {
+        return true
+    }
+    for axis in referenced {
+        if axes_selecting_runner.contains(axis) || crc_os_axis_name(axis) {
+            return true
+        }
+    }
+    false
+}
+
+fn crc_condition_may_pin_os(text: Option<str>, axes_selecting_runner: Vec<str>) -> bool {
+    let value = match text {
+        .Some(s) => s,
+        .None => return false
+    }
+    if value.is_empty() {
+        return false
+    }
+    if crc_contains_word_ci(value, "runner.os") {
+        return true
+    }
+    for axis in crc_matrix_axes_in_text(value) {
+        if axis == "os" || axes_selecting_runner.contains(axis) {
+            return true
+        }
+    }
+    false
+}
+
+fn crc_with_value(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(v) => v.get(key),
+        .None => .None
+    }
+}
+
+fn crc_cache_key(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
+    match crc_with_value(workflow, step, "key") {
+        .Some(.Str(s)) => .Some(s.clone()),
+        _ => .None
+    }
+}
+
+fn crc_replace_newlines(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 10 {
+            out.push(", ")
+        } else {
+            out.push(text[i..i + 1])
+        }
+        i += 1
+    }
+    out
+}
+
+fn crc_cache_paths(workflow: WorkflowDocument, step: WorkflowStep) -> str {
+    match crc_with_value(workflow, step, "path") {
+        .Some(.Str(s)) => crc_replace_newlines(s),
+        .Some(.Seq(items)) => {
+            let parts: Vec<str> = Vec.new()
+            for item in items {
+                match item {
+                    .Str(s) => parts.push(s.clone()),
+                    _ => {}
+                }
+            }
+            join_strs(parts, ", ")
+        }
+        _ => "a dependency cache".clone()
+    }
+}
+
+fn crc_has_cross_os_archive(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if ascii_lower(pair.key) == "enablecrossosarchive" {
+                    match pair.value {
+                        .Bool(true) => return true,
+                        .Str(s) => {
+                            if s == "true" {
+                                return true
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn crc_step_id(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
+    match workflow.doc.value(step.node).get("id") {
+        .Some(.Str(s)) => .Some(s.clone()),
+        _ => .None
+    }
+}
+
+fn crc_is_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn crc_parse_identifier(text: str, start: u64) -> Option<u64> {
+    if start >= text.len() || !crc_is_ident_start(text.byte(start)) {
+        return .None
+    }
+    let i = start + 1
+    let mut_i = i
+    while mut_i < text.len() {
+        let b = text.byte(mut_i)
+        if crc_is_word_byte(b) || b == 45 {
+            mut_i += 1
+        } else {
+            break
+        }
+    }
+    .Some(mut_i)
+}
+
+fn crc_extract_step_output_ids(key: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let from: u64 = 0
+    let mut_from = from
+    while mut_from < key.len() {
+        let idx = find_ci(key, "steps.", mut_from) ?? key.len()
+        if idx >= key.len() {
+            break
+        }
+        let before_ok = idx == 0 || !crc_is_word_byte(key.byte(idx - 1))
+        if before_ok {
+            let id_start = idx + 6
+            match crc_parse_identifier(key, id_start) {
+                .Some(id_end) => {
+                    if key.len() >= id_end + 9
+                        && starts_with_ci(key[id_end..], ".outputs.")
+                    {
+                        let out_start = id_end + 9
+                        match crc_parse_identifier(key, out_start) {
+                            .Some(out_end) => {
+                                out.push(ascii_lower(key[id_start..id_end].clone()))
+                                mut_from = out_end
+                                continue
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        mut_from = idx + 1
+    }
+    out
+}
+
+fn crc_has_step_output_reference(key: str) -> bool {
+    let from: u64 = 0
+    let mut_from = from
+    while mut_from < key.len() {
+        let idx = find_ci(key, "steps.", mut_from) ?? key.len()
+        if idx >= key.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !crc_is_word_byte(key.byte(idx - 1))
+        if before_ok {
+            let id_start = idx + 6
+            match crc_parse_identifier(key, id_start) {
+                .Some(id_end) => {
+                    if key.len() >= id_end + 9
+                        && starts_with_ci(key[id_end..], ".outputs.")
+                    {
+                        return true
+                    }
+                }
+                .None => {}
+            }
+        }
+        mut_from = idx + 1
+    }
+    false
+}
+
+fn crc_resolve_step_output_key(
+    key: str,
+    visible_keys: Map<str, str>,
+    axes_selecting_runner: Vec<str>,
+    visited: Set<str>,
+) -> OutputKeyResolution {
+    let referenced = crc_extract_step_output_ids(key)
+    if referenced.len() == 0 {
+        return .Unknown
+    }
+    let saw_missing_os = false
+    for id in referenced {
+        if visited.contains(id) {
+            return .Unknown
+        }
+        let producer = visible_keys.get(id) ?? ""
+        if producer.is_empty() {
+            return .Unknown
+        }
+        if crc_key_os_discriminating(producer, axes_selecting_runner) {
+            continue
+        }
+        if !crc_has_step_output_reference(producer) {
+            saw_missing_os = true
+            continue
+        }
+        let next_visited: Set<str> = Set.new()
+        visited.for_each { item =>
+            let _ = next_visited.insert(item.clone())
+        }
+        let _ = next_visited.insert(id.clone())
+        let nested = crc_resolve_step_output_key(
+            producer,
+            visible_keys,
+            axes_selecting_runner,
+            next_visited,
+        )
+        if nested == .Unknown {
+            return .Unknown
+        }
+        if nested == .MissingOs {
+            saw_missing_os = true
+        }
+    }
+    if saw_missing_os { .MissingOs } else { .OsDiscriminating }
+}
+
+pub fn check_cache_key_missing_runner_os(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+
+        let os_variants = crc_job_os_variants(workflow, job)
+        let axes_selecting_runner = crc_runs_on_axes(workflow, job)
+        let job_if: Option<str> = match job.raw(workflow).get("if") {
+            .Some(.Str(s)) => .Some(s.clone()),
+            _ => .None
+        }
+        let job_gated = crc_condition_may_pin_os(job_if, axes_selecting_runner)
+        let cache_allowed = job_allows_actions_cache_restore(workflow, job)
+            || job_allows_actions_cache_save(workflow, job)
+
+        let visible_keys: Map<str, str> = Map.new()
+        for step in job.steps {
+            let id = crc_step_id(workflow, step)
+            let key = crc_cache_key(workflow, step)
+            match id {
+                .Some(id_text) => {
+                    if !id_text.is_empty() {
+                        match key {
+                            .Some(key_text) => {
+                                if !key_text.is_empty() {
+                                    let _ = visible_keys.insert(
+                                        ascii_lower(id_text),
+                                        key_text.clone(),
+                                    )
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+
+        let offenders: Vec<CrcOffender> = Vec.new()
+        let i: u64 = 0
+        let mut_i = i
+        while mut_i < job.steps.len() {
+            let step = job.steps[mut_i]
+            if is_manual_cache_step(workflow.doc, step)
+                && !step_is_statically_disabled(workflow.doc, step)
+            {
+                match crc_cache_key(workflow, step) {
+                    .Some(key) => {
+                        if !key.is_empty() {
+                            let os_discriminating = crc_key_os_discriminating(
+                                key,
+                                axes_selecting_runner,
+                            ) || crc_has_cross_os_archive(workflow, step)
+                            let has_step_output = crc_has_step_output_reference(key)
+                            let output_resolution: OutputKeyResolution = if has_step_output {
+                                let empty_visited: Set<str> = Set.new()
+                                crc_resolve_step_output_key(
+                                    key,
+                                    visible_keys,
+                                    axes_selecting_runner,
+                                    empty_visited,
+                                )
+                            } else {
+                                .Unknown
+                            }
+                            let should_flag = should_flag_cache_key(CacheKeyDecisionInput {
+                                multi_os: os_variants.len() >= 2,
+                                cache_allowed,
+                                gated: job_gated
+                                    || crc_condition_may_pin_os(
+                                        step.if_cond,
+                                        axes_selecting_runner,
+                                    ),
+                                os_discriminating,
+                                has_step_output_reference: has_step_output,
+                                output_resolution,
+                            })
+                            if should_flag {
+                                offenders.push(CrcOffender {
+                                    step_index: mut_i,
+                                    path: crc_cache_paths(workflow, step),
+                                })
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            mut_i += 1
+        }
+
+        if offenders.len() == 0 {
+            continue
+        }
+
+        let sorted_os: Vec<str> = Vec.new()
+        for os in os_variants {
+            sorted_os.push(os.clone())
+        }
+        sorted_os.sort()
+        let os_list = join_strs(sorted_os, ", ")
+
+        let actions: Vec<str> = Vec.new()
+        let paths: Vec<str> = Vec.new()
+        for offender in offenders {
+            let step = job.steps[offender.step_index]
+            let uses = step.uses ?? ""
+            if !actions.contains(uses) {
+                actions.push(uses.clone())
+            }
+            if !paths.contains(offender.path) {
+                paths.push(offender.path.clone())
+            }
+        }
+        let actions_text = join_strs(actions, ", ")
+        let paths_text = join_strs(paths, "; ")
+
+        let anchor = job.steps[offenders[0].step_index]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" caches $paths_text on $os_list runners without an OS-specific cache key ($actions_text).",
+            "GitHub Actions caches are OS-scoped and use OS-specific archive formats, so a key shared by Linux, macOS and Windows only restores on the OS that saved it. Every other leg re-downloads dependencies, uploads a duplicate entry, and can evict useful branch caches.",
+            "Prefix cache keys with `$${{ runner.os }}` (or the matrix OS axis) and scope restore-keys the same way, unless the cache is intentionally shared with `enableCrossOsArchive: true`.",
+            "Compare cache hit rate and upload volume per OS leg before and after; a shared key shows hits on at most one OS.",
+            "Review ${workflow.relative_path} job \"${job.id}\" cache steps ($actions_text). Add runner.os or matrix.os to key and restore-keys, or gate the cache to one OS. Do not change cache paths while fixing the key.",
+            50,
+        )
+        let node: Option<yaml.NodeId> = match anchor.with_node {
+            .Some(n) => .Some(n),
+            .None => match anchor.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(anchor.node)
+            }
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            cache_key_missing_runner_os_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

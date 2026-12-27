@@ -1,0 +1,130 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avrea-docker-cache-url-v2.ts.
+
+pub fn avrea_docker_cache_url_v2_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avrea-docker-cache-url-v2",
+        .Warning,
+        .High,
+        "docs/rules/avrea-docker-cache-url-v2.md",
+    )
+}
+
+fn adc_uses_docker_action(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            starts_with_ci(uses, "docker/build-push-action@")
+                || starts_with_ci(uses, "docker/bake-action@")
+        }
+        .None => false
+    }
+}
+
+fn adc_string_value(value: Option<YamlValue>) -> str {
+    match value {
+        .Some(.Str(s)) => s.clone(),
+        .Some(.Seq(items)) => {
+            let out = ""
+            for item in items {
+                if item is .Str(s) {
+                    if !out.is_empty() {
+                        out.push("\n")
+                    }
+                    out.push(s.clone())
+                }
+            }
+            out
+        }
+        _ => "".clone()
+    }
+}
+
+fn adc_with_value(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn adc_missing_url_v2(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
+    let keys = Vec.new()
+    if !adc_uses_docker_action(step) {
+        return keys
+    }
+    for key in "cache-from cache-to".split(" ") {
+        let value = adc_string_value(adc_with_value(workflow, step, key))
+        let missing = false
+        for line in value.split("\n") {
+            let trimmed = line.trim()
+            if wa_has_word(trimmed, "type=gha") && !contains_ci(trimmed, "url_v2=") {
+                missing = true
+            }
+        }
+        if missing {
+            keys.push(key.clone())
+        }
+    }
+    keys
+}
+
+pub fn check_avrea_docker_cache_url_v2(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !job_runs_on_avrea_runner(workflow, job) {
+            continue
+        }
+        let anchor_index: Option<u64> = .None
+        let keys = Vec.new()
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step_keys = adc_missing_url_v2(workflow, job.steps[i])
+            if step_keys.len() > 0 {
+                if anchor_index is .None {
+                    anchor_index = .Some(i)
+                }
+                for key in step_keys {
+                    if !keys.contains(key) {
+                        keys.push(key.clone())
+                    }
+                }
+            }
+            i += 1
+        }
+        let .Some(anchor_at) = anchor_index else { continue }
+        let anchor = job.steps[anchor_at]
+        let keys_text = ""
+        for key in keys {
+            if !keys_text.is_empty() {
+                keys_text.push(" and ")
+            }
+            keys_text.push("`$key`")
+        }
+        let node: Option<yaml.NodeId> = match anchor.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(anchor.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses the GitHub Actions Docker cache backend without `url_v2` on $keys_text.",
+            "BuildKit's `type=gha` backend talks to GitHub's cache service by default. On Avrea runners it must point at the colocated cache with `url_v2=https://cache.avrea.com/`; without it, Linux amd64 builds fall back to the slow upstream cache and Linux ARM builds fail.",
+            "Add `url_v2=https://cache.avrea.com/` to every `type=gha` cache-from and cache-to value on Avrea Docker builds.",
+            "Run the build twice and confirm the second run restores layers from the Avrea cache with the expected hit rate and wall-clock time.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and add only `url_v2=https://cache.avrea.com/` to the literal `type=gha` cache inputs. Preserve cache scopes, modes, registry caches, and build arguments.",
+            92,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            avrea_docker_cache_url_v2_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

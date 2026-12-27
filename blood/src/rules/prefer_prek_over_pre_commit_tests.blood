@@ -1,0 +1,107 @@
+namespace actions_performance_lint
+
+// Tests for prefer-prek-over-pre-commit (GitHub Actions path).
+
+fn ppk_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n$steps",
+    )?
+}
+
+test "pre-commit action and command forms are flagged per job" {
+    let action = ppk_wf("      - uses: actions/checkout@v4\n      - uses: pre-commit/action@v3\n")?
+    let findings = check_prefer_prek_over_pre_commit(action)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-prek-over-pre-commit"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 45
+    assert findings[0].message.contains("Job \"lint\"")
+    assert findings[0].message.contains("pre-commit/action")
+    assert findings[0].suggestion.contains("j178/prek-action")
+
+    let command = ppk_wf(
+        "      - uses: actions/checkout@v4\n      - name: Run hooks\n        run: |\n          pip install pre-commit\n          pre-commit run --all-files\n",
+    )?
+    let cmd_findings = check_prefer_prek_over_pre_commit(command)
+    assert cmd_findings.len() == 1
+    assert cmd_findings[0].message.contains("(pre-commit)")
+}
+
+test "prek action, command and mixed usage stay silent" {
+    let cases = [
+        "      - uses: j178/prek-action@v3\n",
+        "      - run: prek run --all-files\n",
+        "      - uses: pre-commit/action@v3\n      - run: prek run --all-files\n",
+        "      - run: pre-commit --version\n",
+    ]
+    for steps in cases {
+        let w = ppk_wf(steps)?
+        assert check_prefer_prek_over_pre_commit(w).len() == 0
+    }
+}
+
+test "pre-commit command detection unwraps runners but ignores non-run commands" {
+    let forms = [
+        "      - run: pre-commit run --all-files\n",
+        "      - run: uvx pre-commit run --all-files\n",
+        "      - run: python -m pre_commit run --all-files\n",
+        "      - run: pipx run pre-commit run --all-files\n",
+    ]
+    for steps in forms {
+        let w = ppk_wf(steps)?
+        assert check_prefer_prek_over_pre_commit(w).len() == 1
+    }
+
+    let ignored = [
+        "      - run: pre-commit --help\n",
+        "      - run: pre-commit autoupdate\n",
+        "      - run: \"# pre-commit run --all-files\"\n",
+        "      - run: echo \"pre-commit run --all-files\"\n",
+        "      - run: pre-commit\n",
+    ]
+    for steps in ignored {
+        let w = ppk_wf(steps)?
+        assert check_prefer_prek_over_pre_commit(w).len() == 0
+    }
+}
+
+test "disabled prek steps do not suppress and other jobs do not suppress" {
+    let disabled_prek = ppk_wf(
+        "      - uses: pre-commit/action@v3\n      - if: false\n        run: prek run --all-files\n",
+    )?
+    assert check_prefer_prek_over_pre_commit(disabled_prek).len() == 1
+
+    let multi_job = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: pre-commit/action@v3\n  migrated:\n    runs-on: ubuntu-latest\n    steps:\n      - run: prek run --all-files\n",
+    )?
+    let findings = check_prefer_prek_over_pre_commit(multi_job)
+    assert findings.len() == 1
+    assert findings[0].message.contains("Job \"lint\"")
+}
+
+test "multiple pre-commit steps emit one diagnostic with unique labels" {
+    let w = ppk_wf(
+        "      - uses: pre-commit/action@v3\n      - run: pre-commit run --all-files\n",
+    )?
+    let findings = check_prefer_prek_over_pre_commit(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("pre-commit/action, pre-commit")
+
+    let case_action = ppk_wf("      - uses: Pre-Commit/Action@v3\n")?
+    assert check_prefer_prek_over_pre_commit(case_action).len() == 1
+
+    let disabled_action = ppk_wf("      - uses: pre-commit/action@v3\n        if: false\n")?
+    assert check_prefer_prek_over_pre_commit(disabled_action).len() == 0
+
+    let disabled_job = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - uses: pre-commit/action@v3\n",
+    )?
+    assert check_prefer_prek_over_pre_commit(disabled_job).len() == 0
+}

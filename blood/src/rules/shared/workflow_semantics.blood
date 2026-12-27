@@ -1,0 +1,117 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-semantics.ts. The TS WeakMap cache is
+// dropped (no weak maps in Blood); callers recompute cheaply.
+
+pub struct WorkflowTriggerSemantics {
+    pub has_push: bool
+    pub has_pull_request: bool
+    pub has_schedule: bool
+    pub has_manual_only: bool
+    pub has_tag_only_push: bool
+    pub has_branch_push: bool
+    pub has_path_filter: bool
+}
+
+pub struct JobMetadata {
+    pub id: str
+    pub has_matrix: bool
+    pub has_checkout: bool
+    pub has_install: bool
+    pub install_manager: Option<str>
+    pub has_lint: bool
+    pub lint_tool: Option<str>
+    pub has_test: bool
+    pub has_build: bool
+    pub has_cache: bool
+    pub has_timeout: bool
+}
+
+pub struct WorkflowSemantics {
+    pub trigger: WorkflowTriggerSemantics
+    pub job_count: u64
+    pub step_count: u64
+    pub has_concurrency: bool
+    pub is_heavy: bool
+    pub jobs: Vec<JobMetadata>
+    pub install_managers: Set<str>
+    pub lint_tools: Set<str>
+    pub has_matrix_job: bool
+}
+
+pub fn build_workflow_semantics(workflow: WorkflowDocument) -> WorkflowSemantics {
+    let wf_facts = get_workflow_facts_gha_pub(workflow)
+    let tf = wf_facts.trigger_facts
+
+    let step_count: u64 = 0
+    let has_matrix_job = false
+    let install_managers: Set<str> = Set.new()
+    let lint_tools: Set<str> = Set.new()
+    let jobs: Vec<JobMetadata> = Vec.new()
+
+    for job in workflow.jobs {
+        let jf = get_job_facts(workflow, job)
+        step_count += job.steps.len()
+        let matrix = job_has_matrix(workflow, job)
+        if matrix {
+            has_matrix_job = true
+        }
+
+        let lint_tool: Option<str> = .None
+        jf.lint_tools.for_each { tool =>
+            match lint_tool {
+                .None => {
+                    lint_tool = .Some(tool.clone())
+                }
+                .Some(_) => {}
+            }
+        }
+
+        match jf.install_manager {
+            .Some(manager) => {
+                let _ = install_managers.insert(manager.clone())
+            }
+            .None => {}
+        }
+        match lint_tool {
+            .Some(tool) => {
+                let _ = lint_tools.insert(tool.clone())
+            }
+            .None => {}
+        }
+
+        jobs.push(JobMetadata {
+            id: job.id.clone(),
+            has_matrix: matrix,
+            has_checkout: has_checkout_step(job),
+            has_install: jf.has_install,
+            install_manager: jf.install_manager,
+            has_lint: lint_tool is .Some(_),
+            lint_tool,
+            has_test: jf.has_test,
+            has_build: jf.has_build,
+            has_cache: jf.has_cache,
+            has_timeout: jf.has_timeout,
+        })
+    }
+
+    WorkflowSemantics {
+        trigger: WorkflowTriggerSemantics {
+            has_push: tf.has_push,
+            has_pull_request: tf.has_pull_request,
+            has_schedule: tf.has_schedule,
+            has_manual_only: tf.is_manual_only,
+            has_tag_only_push: tf.push.has_tag_only,
+            has_branch_push: tf.push.has_branch_push,
+            has_path_filter: tf.has_trigger_path_filter,
+        },
+        job_count: workflow.jobs.len(),
+        step_count,
+        has_concurrency: workflow_has_concurrency(workflow),
+        is_heavy: workflow_fact_is_heavy_workflow(workflow),
+        jobs,
+        install_managers,
+        lint_tools,
+        has_matrix_job,
+    }
+}

@@ -1,0 +1,225 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-standard-arm-runner-for-api-cli.ts.
+
+pub fn prefer_standard_arm_runner_for_api_cli_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-standard-arm-runner-for-api-cli",
+        .Suggestion,
+        .Medium,
+        "docs/rules/prefer-standard-arm-runner-for-api-cli.md",
+    )
+}
+
+fn next_word(s: str, prefix: str) -> Option<str> {
+    if !starts_with_word(s, prefix) {
+        return .None
+    }
+    let rest = s[prefix.len()..].trim()
+    if rest.is_empty() {
+        return .None
+    }
+    let end = if rest.contains(" ") { rest.find(" ") ?? 0 } else { rest.len() }
+    .Some(rest[..end].clone())
+}
+
+fn next_words(s: str, prefix: str, count: u64) -> Option<str> {
+    if !starts_with_word(s, prefix) {
+        return .None
+    }
+    let rest = s[prefix.len()..].trim()
+    let out = ""
+    let taken: u64 = 0
+    for word in rest.split(" ") {
+        if taken >= count {
+            break
+        }
+        if !out.is_empty() {
+            out.push(" ")
+        }
+        out.push(word)
+        taken += 1
+    }
+    if taken == count { .Some(out) } else { .None }
+}
+
+fn matches_command_after(s: str, prefix: str, commands: Vec<str>) -> bool {
+    let .Some(w) = next_word(s, prefix) else { return false }
+    in_strs(commands, w)
+}
+
+fn matches_phrases_after(s: str, prefix: str, phrases: Vec<str>) -> bool {
+    for phrase in phrases {
+        if starts_with_word(s, phrase) {
+            // phrase already includes the prefix
+            let _ = prefix
+            return true
+        }
+    }
+    false
+}
+
+/// First matching API-bound CLI in a lowercased joined command.
+fn api_tool_name(s: str) -> Option<str> {
+    if matches_command_after(s, "terraform", ["init", "plan", "apply", "destroy"]) {
+        return .Some("Terraform".clone())
+    }
+    let cdk_text = if starts_with_word(s, "npx") {
+        match next_word(s, "npx") {
+            .Some(w) => s[w.len()..].trim().clone(),
+            .None => s.clone()
+        }
+    } else {
+        s.clone()
+    }
+    if matches_command_after(cdk_text, "cdk", ["synth", "diff", "deploy", "destroy", "bootstrap"])
+        || matches_command_after(
+            cdk_text,
+            "aws-cdk",
+            ["synth", "diff", "deploy", "destroy", "bootstrap"],
+        )
+    {
+        return .Some("AWS CDK".clone())
+    }
+    if matches_command_after(s, "pulumi", ["preview", "up", "destroy", "refresh", "stack", "config"]) {
+        return .Some("Pulumi".clone())
+    }
+    if starts_with_word(s, "aws cloudformation") {
+        let .Some(w) = next_words(s, "aws cloudformation", 1) else { return .None }
+        if in_strs(
+            [
+                "deploy",
+                "validate-template",
+                "create-stack",
+                "update-stack",
+                "delete-stack",
+                "describe-stacks",
+                "create-change-set",
+                "execute-change-set",
+            ],
+            w,
+        ) {
+            return .Some("CloudFormation".clone())
+        }
+    }
+    if matches_command_after(s, "sam", ["validate", "build", "package", "deploy", "delete"]) {
+        return .Some("AWS SAM".clone())
+    }
+    if matches_command_after(s, "serverless", ["package", "deploy", "remove", "info"])
+        || matches_command_after(s, "sls", ["package", "deploy", "remove", "info"])
+    {
+        return .Some("Serverless Framework".clone())
+    }
+    if matches_command_after(s, "sst", ["deploy", "diff", "remove", "refresh", "bind"]) {
+        return .Some("SST".clone())
+    }
+    if starts_with_word(s, "kubectl") {
+        for phrase in [
+            "kubectl apply",
+            "kubectl diff",
+            "kubectl rollout",
+            "kubectl set image",
+            "kubectl get",
+            "kubectl describe",
+            "kubectl wait",
+            "kubectl delete",
+            "kubectl scale",
+        ] {
+            if starts_with_word(s, phrase) {
+                return .Some("Kubernetes".clone())
+            }
+        }
+    }
+    if matches_command_after(
+        s,
+        "helm",
+        ["template", "lint", "diff", "upgrade", "install", "uninstall", "status", "list"],
+    ) {
+        return .Some("Helm".clone())
+    }
+    .None
+}
+
+fn find_api_cli_tool(job: WorkflowJob) -> Option<str> {
+    let commands: Vec<str> = Vec.new()
+    for step in job.steps {
+        for words in shell_invocations(step.run ?? "", true) {
+            commands.push(words_join(words, " "))
+        }
+    }
+    for command in commands {
+        let lower = ascii_lower(command)
+        if api_tool_name(lower) is .Some(name) {
+            return .Some(name)
+        }
+    }
+    .None
+}
+
+fn has_architecture_sensitive_work(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if step.uses is .Some(uses) && architecture_sensitive_uses(uses) {
+            return true
+        }
+        for words in shell_invocations(step.run ?? "", true) {
+            let head = words_join(words.slice(0, min_u64(2, words.len())), " ")
+            let h = ascii_lower(head)
+            if is_architecture_sensitive(h) {
+                return true
+            }
+            if starts_with_word(h, "mvn")
+                || starts_with_word(h, "gradle")
+                || starts_with_word(h, "electron")
+                || starts_with_word(h, "tauri")
+            {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn check_prefer_standard_arm_runner_for_api_cli(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !job_runs_on_standard_x64_ubuntu(workflow.doc, job)
+            || job_runs_on_arm_like_runner(workflow.doc, job)
+            || raw_truthy(workflow.doc, job, "container")
+            || job_has_unresolved_runner_execution(workflow, job)
+        {
+            continue
+        }
+        let .Some(api_tool) = find_api_cli_tool(job) else { continue }
+
+        let severity: Severity = if has_architecture_sensitive_work(job) {
+            .Suggestion
+        } else {
+            .Warning
+        }
+        let arm_label = suggested_standard_arm_ubuntu_runner(workflow.doc, job)
+        let arm_target = match arm_label {
+            .Some(label) => "`$label`",
+            .None => "the standard arm64 Ubuntu runner matching this job's image"
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs $api_tool API-bound CLI work on a standard x64 Ubuntu runner.",
+            "$api_tool jobs often spend time in provider API calls or CLI orchestration rather than CPU-bound local work. These CLIs commonly run on arm64, so the matching standard GitHub-hosted arm64 Ubuntu runner can be a practical runner choice when every action and install path in the job supports arm64.",
+            "Test this API-bound CLI job on $arm_target and keep the switch if the provider CLIs, setup actions, credentials flow, and command behavior stay compatible.",
+            "Compare wall-clock duration, setup time, and failure rate across several runs before and after changing the runner label.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and test whether its $api_tool CLI path can run on $arm_target. Verify all third-party actions and CLI installs support arm64 before changing the default runner.",
+            if severity == .Warning { 52 } else { 36 },
+        )
+        details.severity = .Some(severity)
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_standard_arm_runner_for_api_cli_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

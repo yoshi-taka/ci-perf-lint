@@ -1,0 +1,49 @@
+namespace actions_performance_lint
+
+test "Buildkite plugin weights drive missing timeout and missing if_changed" {
+    let source = "steps:\n  - label: ':go: vet'\n    command: go vet ./...\n    plugins:\n      - docker-compose#v5.12.1:\n          run: app\n  - label: ':build: summary'\n    plugins:\n      - test-summary#v1.0.0:\n          message: ok\n"
+    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+    assert doc.steps.len() == 2
+    assert bk_plugin_weight(doc.steps[0].clone()) == "heavy"
+    assert bk_plugin_weight(doc.steps[1].clone()) == "light"
+    let docs = Vec.new()
+    docs.push(doc.clone())
+    let timeout = collect_missing_timeout_buildkite(docs.clone())
+    assert timeout.len() == 1
+    assert timeout[0].message.contains(":go: vet")
+    let if_changed = collect_buildkite_missing_if_changed(docs, .None)
+    assert if_changed.len() == 1
+    assert if_changed[0].message.contains(":go: vet")
+    assert if_changed[0].location.line == 3
+    assert if_changed[0].location.column == 14
+}
+
+test "Buildkite command reference tracing follows Makefiles and shell scripts" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("Makefile".clone(), "ci-unit:\n\tNODE_INDEX=$$CIRCLE_NODE_INDEX pytest tests/unit\n".clone())
+    let _ = scan.text_cache.insert("scripts/check.sh".clone(), "npm run lint\n".clone())
+    let make_trace = trace_command_references("make ci-unit", .Some(scan.clone()))
+    assert make_trace.delegates
+    assert !make_trace.unresolved
+    assert make_trace.text.contains("CIRCLE_NODE_INDEX")
+    let script_trace = trace_command_references("./scripts/check.sh", .Some(scan))
+    assert script_trace.delegates
+    assert !script_trace.unresolved
+    assert script_trace.text.contains("npm run lint")
+}
+
+test "Buildkite docker-compose prebuild reads plugin config file" {
+    let source = "steps:\n  - label: ':go: Linux Tests'\n    command: .buildkite/steps/tests.sh\n    parallelism: 2\n    plugins:\n      - docker-compose#v4.14.0:\n          config: .buildkite/docker-compose.yml\n          run: agent\n  - label: ':mac: macOS Tests'\n    command: .buildkite/steps/tests.sh\n    plugins:\n      - docker-compose#v4.14.0:\n          config: .buildkite/docker-compose.yml\n          run: agent\n"
+    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        ".buildkite/docker-compose.yml".clone(),
+        "services:\n  agent:\n    build: .\n".clone(),
+    )
+    let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
+    assert findings.len() == 1
+    assert findings[0].message.contains("Service \"agent\"")
+    assert findings[0].message.contains("3 step executions")
+}

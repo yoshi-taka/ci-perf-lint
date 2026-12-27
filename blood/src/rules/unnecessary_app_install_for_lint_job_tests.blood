@@ -1,0 +1,63 @@
+namespace actions_performance_lint
+
+// Mirrors the install-rule cases in test/analyze-repository-shell-output-tooling.test.ts.
+
+fn uai_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n$steps",
+    )?
+}
+
+fn uai_install_then(command: str) -> WorkflowDocument fails { WorkflowParseError } {
+    uai_wf("      - run: npm ci\n      - run: $command\n")?
+}
+
+test "unnecessary-app-install flags an install with lint-only steps" {
+    let w = uai_install_then("npx oxlint .")?
+    let findings = check_unnecessary_app_install_for_lint_job(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "unnecessary-app-install-for-lint-job"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 68
+    assert findings[0].message.contains("Job \"check\"")
+}
+
+test "unnecessary-app-install sees lint invocations inside command substitutions" {
+    let w = uai_install_then("echo \"$$(npx oxlint .)\"")?
+    assert check_unnecessary_app_install_for_lint_job(w, RuleContext.new()).len() == 1
+
+    let printed = uai_install_then("echo 'npx oxlint .'")?
+    assert check_unnecessary_app_install_for_lint_job(printed, RuleContext.new()).len() == 0
+}
+
+test "unnecessary-app-install skips real application or native work" {
+    for command in ["npm test", "tsc --noEmit", "node scripts/verify.js", "cargo zigbuild -p oxlint"] {
+        let w = uai_install_then(command)?
+        assert check_unnecessary_app_install_for_lint_job(w, RuleContext.new()).len() == 0
+    }
+}
+
+test "unnecessary-app-install keeps config-dependent eslint and prettier" {
+    let eslint = uai_install_then("npx eslint .")?
+    assert check_unnecessary_app_install_for_lint_job(eslint, RuleContext.new()).len() == 1
+    let eslint_ctx = RuleContext.new()
+    eslint_ctx.eslint.has_config = true
+    assert check_unnecessary_app_install_for_lint_job(eslint, eslint_ctx).len() == 0
+
+    let prettier = uai_install_then("npx prettier --check .")?
+    assert check_unnecessary_app_install_for_lint_job(prettier, RuleContext.new()).len() == 1
+    let prettier_ctx = RuleContext.new()
+    prettier_ctx.prettier.plugin_names = ["prettier-plugin-x"]
+    assert check_unnecessary_app_install_for_lint_job(prettier, prettier_ctx).len() == 0
+}
+
+test "unnecessary-app-install needs an install and a lint step" {
+    let no_install = uai_wf("      - run: npx oxlint .\n")?
+    assert check_unnecessary_app_install_for_lint_job(no_install, RuleContext.new()).len() == 0
+
+    let no_lint = uai_wf("      - run: npm ci\n      - run: echo hi\n")?
+    assert check_unnecessary_app_install_for_lint_job(no_lint, RuleContext.new()).len() == 0
+}

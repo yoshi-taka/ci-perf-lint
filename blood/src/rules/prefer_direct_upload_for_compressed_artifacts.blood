@@ -1,0 +1,261 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-direct-upload-for-compressed-artifacts.ts.
+
+pub fn prefer_direct_upload_for_compressed_artifacts_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-direct-upload-for-compressed-artifacts",
+        .Warning,
+        .High,
+        "docs/rules/prefer-direct-upload-for-compressed-artifacts.md",
+    )
+}
+
+fn pdu_with_value(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    key: str,
+) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn pdu_get_single_file_path(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
+    match pdu_with_value(workflow, step, "path") {
+        .Some(.Str(text)) => {
+            let trimmed = text.trim()
+            if trimmed.contains("\n") {
+                .None
+            } else {
+                .Some(trimmed.clone())
+            }
+        }
+        .Some(.Seq(items)) => {
+            if items.len() == 1 {
+                let first = items[0]
+                if first is .Str(text) {
+                    .Some(text.trim().clone())
+                } else {
+                    .None
+                }
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+}
+
+fn pdu_looks_like_single_file_path(path: str) -> bool {
+    if path.ends_with("/") {
+        return false
+    }
+    if path.contains("*") || path.contains("?") || path.contains("{") || path.contains("}") {
+        return false
+    }
+    true
+}
+
+fn pdu_useless_extension_names() -> Vec<str> {
+    ".zip .gz .bz2 .xz .7z .rar .zst .lz4 .exe .dll .so .dylib .bin .elf .o .obj .a .lib .jpg .jpeg .png .gif .webp .bmp .ico .tif .tiff .mp3 .mp4 .mov .avi .mkv .flv .wmv .webm .pdf .docx .xlsx .pptx .odt .ods .odp"
+        .split(" ")
+}
+
+fn pdu_has_useless_extension(path: str) -> bool {
+    let lower = ascii_lower(path)
+    if !lower.contains(".") {
+        return false
+    }
+    let last_dot = lower.rfind(".") ?? lower.len()
+    if last_dot == lower.len() - 1 {
+        return false
+    }
+    let ext = lower[last_dot..].clone()
+    in_strs(pdu_useless_extension_names(), ext)
+}
+
+fn pdu_parse_digits(text: str, start: u64) -> Option<(u64, u64)> {
+    if start >= text.len() {
+        return .None
+    }
+    let b0 = text.byte(start)
+    if b0 < 48 || b0 > 57 {
+        return .None
+    }
+    let n: u64 = 0
+    let i = start
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            break
+        }
+        n = n * 10 + (b - 48).to_u64()
+        i += 1
+    }
+    .Some((n, i))
+}
+
+/// Direct `@vN...` suffix on the action reference.
+fn pdu_direct_major(uses: str) -> Option<u64> {
+    if !uses.contains("@") {
+        return .None
+    }
+    let at = uses.rfind("@") ?? uses.len()
+    let rest = uses[at + 1..]
+    if rest.len() < 2 {
+        return .None
+    }
+    let v = rest.byte(0)
+    if v != 118 && v != 86 {
+        return .None
+    }
+    let .Some(parsed) = pdu_parse_digits(rest, 1) else { return .None }
+    let major = parsed.0
+    let mut_pos = parsed.1
+    while mut_pos < rest.len() && rest.byte(mut_pos) == 46 {
+        let .Some(next) = pdu_parse_digits(rest, mut_pos + 1) else {
+            return .None
+        }
+        mut_pos = next.1
+    }
+    if mut_pos >= rest.len() {
+        return .Some(major)
+    }
+    let suffix_start = rest.byte(mut_pos)
+    if suffix_start != 45 && suffix_start != 43 {
+        return .None
+    }
+    .Some(major)
+}
+
+/// `/(?:ratchet:[^@]*@)?v?(\d+)/i` search within a comment.
+fn pdu_comment_major(comment: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < comment.len() {
+        if starts_with_ci(comment[i..], "ratchet:") {
+            let after_colon = i + 8
+            if after_colon <= comment.len() && comment[after_colon..].contains("@") {
+                let at_rel = comment[after_colon..].find("@") ?? 0
+                let at = after_colon + at_rel
+                let pos = at + 1
+                if pos < comment.len()
+                    && (comment.byte(pos) == 118 || comment.byte(pos) == 86)
+                {
+                    pos += 1
+                }
+                match pdu_parse_digits(comment, pos) {
+                    .Some((major, _)) => return .Some(major),
+                    .None => {}
+                }
+            }
+        }
+        let pos = i
+        if pos < comment.len()
+            && (comment.byte(pos) == 118 || comment.byte(pos) == 86)
+        {
+            pos += 1
+        }
+        match pdu_parse_digits(comment, pos) {
+            .Some((major, _)) => return .Some(major),
+            .None => {}
+        }
+        i = utf8_char_end(comment, i)
+    }
+    .None
+}
+
+fn pdu_major_version(workflow: WorkflowDocument, step: WorkflowStep) -> Option<u64> {
+    let .Some(uses) = step.uses else { return .None }
+    match pdu_direct_major(uses) {
+        .Some(major) => return .Some(major),
+        .None => {}
+    }
+    match aae_inline_comment(workflow, step.uses_node) {
+        .Some(comment) => pdu_comment_major(comment),
+        .None => .None
+    }
+}
+
+fn pdu_is_false(value: Option<YamlValue>) -> bool {
+    match value {
+        .Some(.Bool(b)) => !b,
+        .Some(.Str(s)) => s == "false",
+        _ => false
+    }
+}
+
+pub fn check_prefer_direct_upload_for_compressed_artifacts(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if nam_is_namespace_artifact_migration_job(workflow, job) {
+            continue
+        }
+        for step in job.steps {
+            let .Some(uses) = step.uses else { continue }
+            if !ascii_lower(uses).starts_with("actions/upload-artifact@") {
+                continue
+            }
+            let .Some(single_path) = pdu_get_single_file_path(workflow, step) else { continue }
+            if !pdu_looks_like_single_file_path(single_path) {
+                continue
+            }
+            if !pdu_has_useless_extension(single_path) {
+                continue
+            }
+            let has_archive_false = pdu_is_false(pdu_with_value(workflow, step, "archive"))
+            let version = pdu_major_version(workflow, step)
+            let anchor: Option<yaml.NodeId> = match step.uses_node {
+                .Some(node) => .Some(node),
+                .None => .Some(step.node)
+            }
+            match version {
+                .Some(major) => {
+                    if major < 7 {
+                        let details = LegacyWorkflowDiagnosticDetails.new(
+                            "$uses uploads $single_path without direct upload support.",
+                            "actions/upload-artifact v7 added direct (unzipped) uploads for single files. Uploading an already-compressed or binary file through an older version forces an unnecessary zip wrapper, which wastes time and storage.",
+                            "Upgrade to actions/upload-artifact@v7 or later and add `archive: false` for single-file uploads of already-compressed or binary artifacts. Note that with `archive: false` the artifact name becomes the file name and the `name` input is ignored; add `skip-decompress: true` to downstream download-artifact steps when uploading .zip files to prevent double-decompression.",
+                            "Compare artifact upload duration and download size before and after the change.",
+                            "Update the upload-artifact step in ${workflow.relative_path} to use actions/upload-artifact@v7 or later with archive: false for $single_path. Preserve unrelated behavior and verify downstream artifact references.",
+                            60,
+                        )
+                        findings.push(build_diagnostic(
+                            workflow,
+                            prefer_direct_upload_for_compressed_artifacts_meta(),
+                            anchor,
+                            .Legacy(details),
+                        ))
+                    } else if !has_archive_false {
+                        let details = LegacyWorkflowDiagnosticDetails.new(
+                            "$uses uploads $single_path without skipping the zip wrapper.",
+                            "Uploading an already-compressed or binary file with archive wrapping adds unnecessary overhead. actions/upload-artifact v7 supports `archive: false` for single files to skip this.",
+                            "Add `archive: false` to upload-artifact steps that upload already-compressed or binary files. Note that with `archive: false` the artifact name becomes the file name and the `name` input is ignored; add `skip-decompress: true` to downstream download-artifact steps when uploading .zip files to prevent double-decompression.",
+                            "Compare artifact upload duration and download size before and after the change.",
+                            "Add archive: false to the upload-artifact step in ${workflow.relative_path} that uploads $single_path. Preserve unrelated behavior and verify downstream artifact references.",
+                            50,
+                        )
+                        findings.push(build_diagnostic(
+                            workflow,
+                            prefer_direct_upload_for_compressed_artifacts_meta(),
+                            anchor,
+                            .Legacy(details),
+                        ))
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    findings
+}

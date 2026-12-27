@@ -1,0 +1,454 @@
+namespace actions_performance_lint
+
+// Diagnostic enrichment from repository precedents and similar-workflow
+// consensus indexes.
+
+fn re_quote_list(items: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for item in items {
+        if !first {
+            out.push(", ")
+        }
+        out.push("`")
+        out.push(item.clone())
+        out.push("`")
+        first = false
+    }
+    out
+}
+
+fn re_workflow_precedents(entries: Vec<str>, current: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for p in entries {
+        if p != current && out.len() < 3 && !out.contains(p.clone()) {
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+fn re_job_precedents(entries: Vec<RepoJobPrecedent>, current_wf: str, current_job: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for entry in entries {
+        if (entry.workflow_path != current_wf || entry.job_id != current_job)
+            && out.len() < 3
+        {
+            let label = "${entry.workflow_path}:${entry.job_id}"
+            if !out.contains(label.clone()) {
+                out.push(label)
+            }
+        }
+    }
+    out
+}
+
+fn re_append_text(base: str, extra: str) -> str {
+    if base.len() == 0 {
+        return extra.clone()
+    }
+    if extra.len() == 0 {
+        return base.clone()
+    }
+    let out = base.clone()
+    out.push(" ")
+    out.push(extra)
+    out
+}
+
+fn re_apply(
+    diagnostic: Diagnostic,
+    why_extra: str,
+    ai_extra: str,
+    score_bonus: u64,
+) -> Diagnostic {
+    let out = diagnostic.clone()
+    out.why = re_append_text(out.why.clone(), why_extra)
+    out.ai_handoff = re_append_text(out.ai_handoff.clone(), ai_extra)
+    out.score += score_bonus
+    out
+}
+
+fn re_apply_why_ai(diagnostic: Diagnostic, why_extra: str, ai_extra: str) -> Diagnostic {
+    re_apply(diagnostic, why_extra, ai_extra, 0)
+}
+
+fn re_peer_text(paths: Vec<str>, prefix: str) -> str {
+    if paths.len() == 0 {
+        return "".clone()
+    }
+    " $prefix ${re_quote_list(paths)}."
+}
+
+pub fn enrich_missing_concurrency(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+) -> Diagnostic {
+    let mut_diag = diagnostic.clone()
+    let precedents = re_workflow_precedents(
+        context.repository.repo_precedents.concurrency,
+        workflow.relative_path.clone(),
+    )
+    if precedents.len() > 0 {
+        mut_diag = re_apply_why_ai(
+            mut_diag,
+            "This repository already uses concurrency in ${re_quote_list(precedents)}.",
+            "Reuse an existing concurrency pattern only after checking its cancellation and pending-queue policy; never copy latest-only CI cancellation onto publication.",
+        )
+    }
+    let idx = context.repository.similar_workflows.index.concurrency
+    if idx.contains(workflow.relative_path.clone()) {
+        let evidence = idx.get(workflow.relative_path.clone()) ?? SimilarWorkflowConcurrencyEvidence {
+            workflow_path: workflow.relative_path.clone(),
+            peer_count: 0,
+            peer_workflow_paths: Vec.new(),
+        }
+        if evidence.peer_count > 0 {
+            let peer_text = re_peer_text(
+                evidence.peer_workflow_paths.clone(),
+                "Similar workflows already using concurrency include",
+            )
+            let why_extra = "That makes this look more like a repository-local normalization gap than a one-off design choice."
+            let consensus_why = "In this repository, ${evidence.peer_count} similar workflows already use concurrency.$peer_text"
+            let combined_why = "$why_extra $consensus_why"
+            let ai_extra = "Prefer an existing pattern only when its cancellation, pending-queue and publication requirements match; repository precedent does not establish cancellation safety."
+            let consensus_ai = "Match established concurrency only where trigger, cancellation and queued-release retention requirements agree."
+            mut_diag = re_apply(mut_diag, combined_why, "$ai_extra $consensus_ai", 8)
+        }
+    }
+    mut_diag.clone()
+}
+
+pub fn enrich_timeout_minutes(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Diagnostic {
+    let mut_diag = diagnostic.clone()
+    let precedents = re_job_precedents(
+        context.repository.repo_precedents.timeout_minutes,
+        workflow.relative_path.clone(),
+        job.id.clone(),
+    )
+    if precedents.len() > 0 {
+        mut_diag = re_apply_why_ai(
+            mut_diag,
+            "This repository already uses job-level timeout-minutes in ${re_quote_list(precedents)}.",
+            "Use an existing timeout pattern in this repository as a starting point if it matches this job.",
+        )
+    }
+    let by_wf = context.repository.similar_workflows.index.timeout_minutes
+    if by_wf.contains(workflow.relative_path.clone()) {
+        let inner = by_wf.get(workflow.relative_path.clone()) ?? Map.new()
+        if inner.contains(job.id.clone()) {
+            let evidence = inner.get(job.id.clone()) ?? SimilarWorkflowJobEvidence {
+                workflow_path: workflow.relative_path.clone(),
+                job_id: job.id.clone(),
+                peer_count: 0,
+                peer_job_labels: Vec.new(),
+            }
+            if evidence.peer_count > 0 {
+                let peer_text = re_peer_text(
+                    evidence.peer_job_labels.clone(),
+                    "Similar jobs already using timeout-minutes include",
+                )
+                let why_extra = "That makes this look less like a consciously unbounded job and more like one timeout policy gap in an otherwise consistent repository."
+                let consensus_why = "In this repository, ${evidence.peer_count} similar heavy jobs already define job-level timeout-minutes.$peer_text"
+                mut_diag = re_apply(
+                    mut_diag,
+                    "$why_extra $consensus_why",
+                    "Use similar jobs in this repository as the starting point for the timeout value before tuning for this job's actual wall-clock behavior. Align with the timeout pattern already used by similar heavy jobs where that matches the job's runtime expectations.",
+                    6,
+                )
+            }
+        }
+    }
+    mut_diag.clone()
+}
+
+pub fn enrich_missing_paths_filter(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+) -> Diagnostic {
+    let mut_diag = diagnostic.clone()
+    let precedents = re_workflow_precedents(
+        context.repository.repo_precedents.paths_filter,
+        workflow.relative_path.clone(),
+    )
+    if precedents.len() > 0 {
+        mut_diag = re_apply_why_ai(
+            mut_diag,
+            "This repository already uses trigger path filters in ${re_quote_list(precedents)}.",
+            "Use an existing paths/paths-ignore pattern from this repository as the starting point if it matches this workflow.",
+        )
+    }
+    let idx = context.repository.similar_workflows.index.paths_filter
+    if idx.contains(workflow.relative_path.clone()) {
+        let evidence = idx.get(workflow.relative_path.clone()) ?? SimilarWorkflowConcurrencyEvidence {
+            workflow_path: workflow.relative_path.clone(),
+            peer_count: 0,
+            peer_workflow_paths: Vec.new(),
+        }
+        if evidence.peer_count > 0 {
+            let peer_text = re_peer_text(
+                evidence.peer_workflow_paths.clone(),
+                "Similar workflows already using trigger path filters include",
+            )
+            let why_extra = "That makes this look more like a repository-local trigger-filter gap than a case where the workflow truly needs to run on every change."
+            let consensus_why = "In this repository, ${evidence.peer_count} similar workflows already narrow triggers with paths or paths-ignore.$peer_text"
+            mut_diag = re_apply(
+                mut_diag,
+                "$why_extra $consensus_why",
+                "Prefer the repository's existing trigger-filter patterns over inventing a new filter shape unless this workflow has clearly different scope requirements. Prefer the repository's existing trigger-filter style where it fits this workflow.",
+                6,
+            )
+        }
+    }
+    mut_diag.clone()
+}
+
+pub fn enrich_missing_path_ignore(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+) -> Diagnostic {
+    let mut_diag = diagnostic.clone()
+    let precedents = re_workflow_precedents(
+        context.repository.repo_precedents.non_code_ignore,
+        workflow.relative_path.clone(),
+    )
+    if precedents.len() > 0 {
+        mut_diag = re_apply_why_ai(
+            mut_diag,
+            "This repository already ignores obvious non-code changes in ${re_quote_list(precedents)}.",
+            "Use an existing non-code paths-ignore pattern from this repository as the starting point if it matches this workflow.",
+        )
+    }
+    let idx = context.repository.similar_workflows.index.non_code_ignore
+    if idx.contains(workflow.relative_path.clone()) {
+        let evidence = idx.get(workflow.relative_path.clone()) ?? SimilarWorkflowConcurrencyEvidence {
+            workflow_path: workflow.relative_path.clone(),
+            peer_count: 0,
+            peer_workflow_paths: Vec.new(),
+        }
+        if evidence.peer_count > 0 {
+            let peer_text = re_peer_text(
+                evidence.peer_workflow_paths.clone(),
+                "Similar workflows already ignoring obvious non-code changes include",
+            )
+            let why_extra = "That makes this look more like one repository-local exception than an intentional policy to run full CI on docs-only changes."
+            let consensus_why = "In this repository, ${evidence.peer_count} similar workflows already ignore obvious non-code changes.$peer_text"
+            mut_diag = re_apply(
+                mut_diag,
+                "$why_extra $consensus_why",
+                "Prefer the repository's existing non-code ignore conventions over inventing a new ignore list unless this workflow has clearly different scope needs. Prefer the repository's existing non-code ignore patterns where they fit this workflow.",
+                5,
+            )
+        }
+    }
+    mut_diag.clone()
+}
+
+pub fn enrich_single_cache_precedent(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Diagnostic {
+    let precedents = re_job_precedents(
+        context.repository.repo_precedents.setup_cache,
+        workflow.relative_path.clone(),
+        job.id.clone(),
+    )
+    if precedents.len() > 0 {
+        return re_apply_why_ai(
+            diagnostic.clone(),
+            "This repository already relies on setup-action cache without overlapping manual cache in ${re_quote_list(precedents)}.",
+            "Prefer the repository's simpler setup-action cache pattern before keeping overlapping manual cache layers.",
+        )
+    }
+    diagnostic.clone()
+}
+
+pub fn enrich_deep_checkout(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Diagnostic {
+    let mut_diag = diagnostic.clone()
+    let precedents = re_job_precedents(
+        context.repository.repo_precedents.shallow_checkout,
+        workflow.relative_path.clone(),
+        job.id.clone(),
+    )
+    if precedents.len() > 0 {
+        mut_diag = re_apply_why_ai(
+            mut_diag,
+            "This repository already keeps checkout shallow in ${re_quote_list(precedents)}.",
+            "Use one of the repository's existing shallow-checkout jobs as the baseline unless this job truly needs full history.",
+        )
+    }
+    let by_wf = context.repository.similar_workflows.index.deep_checkout
+    if by_wf.contains(workflow.relative_path.clone()) {
+        let inner = by_wf.get(workflow.relative_path.clone()) ?? Map.new()
+        if inner.contains(job.id.clone()) {
+            let evidence = inner.get(job.id.clone()) ?? SimilarWorkflowJobEvidence {
+                workflow_path: workflow.relative_path.clone(),
+                job_id: job.id.clone(),
+                peer_count: 0,
+                peer_job_labels: Vec.new(),
+            }
+            if evidence.peer_count > 0 {
+                let peer_text = re_peer_text(
+                    evidence.peer_job_labels.clone(),
+                    "Similar jobs already using shallow checkout include",
+                )
+                let why_extra = "That makes this look more like an outlier against the repository's usual shallow-checkout practice than a justified history-heavy exception."
+                let consensus_why = "In this repository, ${evidence.peer_count} similar jobs already avoid full-history checkout.$peer_text"
+                mut_diag = re_apply(
+                    mut_diag,
+                    "$why_extra $consensus_why",
+                    "Use similar jobs in this repository as the baseline checkout shape before keeping full history for this one. Match the repository's existing shallow-checkout pattern unless this job truly needs full git history.",
+                    7,
+                )
+            }
+        }
+    }
+    mut_diag.clone()
+}
+
+pub fn enrich_dependency_cache(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Diagnostic {
+    let mut_diag = diagnostic.clone()
+    let precedents = re_job_precedents(
+        context.repository.repo_precedents.dependency_cache,
+        workflow.relative_path.clone(),
+        job.id.clone(),
+    )
+    if precedents.len() > 0 {
+        mut_diag = re_apply_why_ai(
+            mut_diag,
+            "This repository already uses dependency caching in ${re_quote_list(precedents)}.",
+            "Prefer copying an existing cache shape from this repository before adding a new one.",
+        )
+    }
+    let by_wf = context.repository.similar_workflows.index.dependency_cache
+    if by_wf.contains(workflow.relative_path.clone()) {
+        let inner = by_wf.get(workflow.relative_path.clone()) ?? Map.new()
+        if inner.contains(job.id.clone()) {
+            let evidence = inner.get(job.id.clone()) ?? SimilarWorkflowJobEvidence {
+                workflow_path: workflow.relative_path.clone(),
+                job_id: job.id.clone(),
+                peer_count: 0,
+                peer_job_labels: Vec.new(),
+            }
+            if evidence.peer_count > 0 {
+                let peer_text = re_peer_text(
+                    evidence.peer_job_labels.clone(),
+                    "Similar jobs already using dependency cache include",
+                )
+                let why_extra = "That makes the missing cache look more like one repository-local drift point than a deliberate no-cache policy."
+                let consensus_why = "In this repository, ${evidence.peer_count} similar jobs already use dependency caching.$peer_text"
+                mut_diag = re_apply(
+                    mut_diag,
+                    "$why_extra $consensus_why",
+                    "Start from the cache configuration already used by similar jobs in this repository, then verify that it improves total wall-clock time before keeping it. Prefer the cache strategy already used by similar jobs before introducing a new cache shape.",
+                    6,
+                )
+            }
+        }
+    }
+    mut_diag.clone()
+}
+
+pub fn enrich_setup_cache_precedent(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Diagnostic {
+    let precedents = re_job_precedents(
+        context.repository.repo_precedents.setup_cache,
+        workflow.relative_path.clone(),
+        job.id.clone(),
+    )
+    if precedents.len() > 0 {
+        return re_apply_why_ai(
+            diagnostic.clone(),
+            "This repository already uses setup-action cache configuration in ${re_quote_list(precedents)}.",
+            "Prefer an existing current setup-action-plus-cache pattern from this repository before introducing a new one.",
+        )
+    }
+    diagnostic.clone()
+}
+
+pub fn enrich_throttled_schedule(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+) -> Diagnostic {
+    let precedents = re_workflow_precedents(
+        context.repository.repo_precedents.throttled_heavy_schedule,
+        workflow.relative_path.clone(),
+    )
+    if precedents.len() > 0 {
+        return re_apply_why_ai(
+            diagnostic.clone(),
+            "This repository already keeps other heavy scheduled workflows at a slower cadence in ${re_quote_list(precedents)}.",
+            "Use one of the repository's existing slower heavy-schedule patterns as a baseline if this workflow does not truly need its current frequency.",
+        )
+    }
+    diagnostic.clone()
+}
+
+pub fn enrich_missing_release_downstream_success_guard(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Diagnostic {
+    let mut_diag = diagnostic.clone()
+    let precedents = re_job_precedents(
+        context.repository.repo_precedents.release_downstream_success_guard,
+        workflow.relative_path.clone(),
+        job.id.clone(),
+    )
+    if precedents.len() > 0 {
+        mut_diag = re_apply_why_ai(
+            mut_diag,
+            "This repository already uses explicit downstream release success guards in ${re_quote_list(precedents)}.",
+            "Use an existing guarded downstream release pattern from this repository as the starting point if it matches this job's intent.",
+        )
+    }
+    mut_diag.clone()
+}
+
+pub fn enrich_blob_none_release_metadata(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Diagnostic {
+    let mut_diag = diagnostic.clone()
+    let precedents = re_job_precedents(
+        context.repository.repo_precedents.blob_none_release_metadata,
+        workflow.relative_path.clone(),
+        job.id.clone(),
+    )
+    if precedents.len() > 0 {
+        mut_diag = re_apply_why_ai(
+            mut_diag,
+            "This repository already uses checkout `filter: blob:none` for release metadata jobs in ${re_quote_list(precedents)}.",
+            "Use an existing blob:none release-metadata pattern from this repository as the baseline if this job has similar history-only needs.",
+        )
+    }
+    mut_diag.clone()
+}

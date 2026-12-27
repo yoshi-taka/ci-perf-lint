@@ -1,0 +1,43 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of redundant-npx-or-bootstrap in the TS suite.
+
+fn rnb_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n    steps:\n$steps")?
+}
+
+test "redundant-npx flags a bootstrapped tool after an install" {
+    let w = rnb_wf("      - run: npm install\n      - run: npx eslint .\n")?
+    let findings = check_redundant_npx_or_bootstrap(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "redundant-npx-or-bootstrap"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 72
+    assert findings[0].message.contains("build")
+    assert findings[0].message.contains("eslint")
+}
+
+test "redundant-npx recognizes pnpm dlx and other installs" {
+    let w = rnb_wf("      - run: pnpm install\n      - run: pnpm dlx prettier --check .\n")?
+    let findings = check_redundant_npx_or_bootstrap(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("prettier")
+}
+
+test "redundant-npx needs an install in the same job" {
+    let no_install = rnb_wf("      - run: npx eslint .\n")?
+    assert check_redundant_npx_or_bootstrap(no_install).len() == 0
+
+    let other_job = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: npm install\n  b:\n    steps:\n      - run: npx eslint .\n",
+    )?
+    assert check_redundant_npx_or_bootstrap(other_job).len() == 0
+}
+
+test "redundant-npx ignores direct tool invocations" {
+    let w = rnb_wf("      - run: npm install\n      - run: eslint .\n")?
+    assert check_redundant_npx_or_bootstrap(w).len() == 0
+}

@@ -1,0 +1,180 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-prek-over-pre-commit.ts (GitHub Actions document
+// path; Buildkite/GitLab/CircleCI command-based checks wait for those models).
+
+pub fn prefer_prek_over_pre_commit_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "prefer-prek-over-pre-commit",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-prek-over-pre-commit.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn ppk_invoked_tool(words: Vec<str>) -> str {
+    if words.len() >= 2 && words[0] == "pipx" && words[1] == "run" {
+        return if words.len() > 2 { words[2].clone() } else { "".clone() }
+    }
+    if words.len() > 0 {
+        words[0].clone()
+    } else {
+        "".clone()
+    }
+}
+
+pub fn ppk_text_runs_tool(
+    text: str,
+    tools: Vec<str>,
+    required_subcommand: Option<str>,
+) -> bool {
+    for words in shell_invocations(text, true) {
+        let tool = ppk_invoked_tool(words)
+        if tool.is_empty() || !tools.contains(tool) {
+            continue
+        }
+        let first_argument = if words.len() > 0 && words[0] == "pipx" {
+            if words.len() > 3 {
+                words[3]
+            } else {
+                ""
+            }
+        } else {
+            if words.len() > 1 {
+                words[1]
+            } else {
+                ""
+            }
+        }
+        match required_subcommand {
+            .Some(sub) => {
+                if first_argument == sub {
+                    return true
+                }
+            }
+            .None => {
+                if !in_strs(["--help", "-h", "--version", "-V"], first_argument) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn ppk_uses_action(step: WorkflowStep, action: str) -> bool {
+    let uses = ascii_lower(step.uses ?? "")
+    uses.starts_with("$action@")
+}
+
+struct PpkJobEvidence {
+    uses_pre_commit_action: bool
+    runs_pre_commit: bool
+    uses_prek_action: bool
+    runs_prek: bool
+    first_pre_commit_index: Option<u64>
+    labels: Vec<str>
+}
+
+fn ppk_collect_job_evidence(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> PpkJobEvidence {
+    let evidence = PpkJobEvidence {
+        uses_pre_commit_action: false,
+        runs_pre_commit: false,
+        uses_prek_action: false,
+        runs_prek: false,
+        first_pre_commit_index: .None,
+        labels: Vec.new(),
+    };
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < job.steps.len() {
+        let step = job.steps[mut_i]
+        if step_is_statically_disabled(workflow.doc, step) {
+            mut_i += 1
+            continue
+        }
+        if ppk_uses_action(step, "pre-commit/action") {
+            evidence.uses_pre_commit_action = true
+            if evidence.first_pre_commit_index.is_none() {
+                evidence.first_pre_commit_index = .Some(mut_i)
+            }
+            evidence.labels.push("pre-commit/action".clone())
+        }
+        if ppk_uses_action(step, "j178/prek-action") {
+            evidence.uses_prek_action = true
+        }
+        let run = step.run ?? ""
+        if ppk_text_runs_tool(
+            run,
+            "pre-commit pre_commit".split(" "),
+            .Some("run".clone()),
+        ) {
+            evidence.runs_pre_commit = true
+            if evidence.first_pre_commit_index.is_none() {
+                evidence.first_pre_commit_index = .Some(mut_i)
+            }
+            evidence.labels.push("pre-commit".clone())
+        }
+        if ppk_text_runs_tool(run, "prek".split(" "), .None) {
+            evidence.runs_prek = true
+        }
+        mut_i += 1
+    }
+    evidence
+}
+
+pub fn check_prefer_prek_over_pre_commit(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let evidence = ppk_collect_job_evidence(workflow, job)
+        if !should_prefer_prek(PrekDecisionInput {
+            uses_pre_commit_action: evidence.uses_pre_commit_action,
+            runs_pre_commit: evidence.runs_pre_commit,
+            uses_prek_action: evidence.uses_prek_action,
+            runs_prek: evidence.runs_prek,
+        }) {
+            continue
+        }
+        let .Some(anchor_index) = evidence.first_pre_commit_index else { continue }
+        let unique_labels: Vec<str> = Vec.new()
+        for label in evidence.labels {
+            if !unique_labels.contains(label) {
+                unique_labels.push(label.clone())
+            }
+        }
+        let labels_text = join_strs(unique_labels, ", ")
+        let anchor = job.steps[anchor_index]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses pre-commit instead of prek ($labels_text).",
+            "prek is a drop-in replacement for pre-commit that reads the same .pre-commit-config.yaml. It is a single Rust binary, runs hooks in parallel by priority, and shares toolchains between hooks instead of preparing a Python environment per hook.",
+            "Replace pre-commit with prek. Use `j178/prek-action` for the GitHub Action form, or install prek and run `prek run --all-files`; keep the existing .pre-commit-config.yaml.",
+            "Compare hook setup time and total lint job duration on the same configuration before and after.",
+            "Review ${workflow.relative_path} job \"${job.id}\". Replace pre-commit/action with j178/prek-action, or pre-commit run with prek run. Keep .pre-commit-config.yaml and hook revisions unchanged.",
+            45,
+        )
+        let node: Option<yaml.NodeId> = match anchor.uses_node {
+            .Some(n) => .Some(n),
+            .None => match anchor.run_node {
+                .Some(n) => .Some(n),
+                .None => .Some(anchor.node)
+            }
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_prek_over_pre_commit_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

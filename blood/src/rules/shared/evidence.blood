@@ -1,0 +1,79 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/evidence.ts.
+
+@derive(Copy, Eq, Show)
+pub enum EvidenceStrength {
+    Strong
+    Medium
+    Weak
+}
+
+pub fn EvidenceStrength.label(s: EvidenceStrength) -> str {
+    match s {
+        .Strong => "strong",
+        .Medium => "medium",
+        .Weak => "weak"
+    }
+}
+
+pub fn EvidenceStrength.rank(s: EvidenceStrength) -> u64 {
+    match s {
+        .Strong => 3,
+        .Medium => 2,
+        .Weak => 1
+    }
+}
+
+pub struct GradedEvidence<T> {
+    pub value: T
+    pub strength: EvidenceStrength
+    pub signals: Vec<str>
+}
+
+pub struct HeavyEvidence {
+    pub is_heavy: bool
+    pub strength: EvidenceStrength
+    pub reasons: Vec<str>
+    pub matched_signals: Vec<str>
+}
+
+pub struct HeavyWorkflowEvidence {
+    pub is_heavy: bool
+    pub strength: EvidenceStrength
+    pub reasons: Vec<str>
+    pub heavy_job_count: u64
+    pub matched_job_names: Vec<str>
+}
+
+// The TS helpers take rest args (...signals); Blood has no variadics, so the
+// signals are a Vec. Names are prefixed to stay unique in the shared namespace.
+pub fn evidence_strong<T>(move value: T, move signals: Vec<str>) -> GradedEvidence<T> {
+    GradedEvidence { value, strength: .Strong, signals }
+}
+
+pub fn evidence_medium<T>(move value: T, move signals: Vec<str>) -> GradedEvidence<T> {
+    GradedEvidence { value, strength: .Medium, signals }
+}
+
+pub fn evidence_weak<T>(move value: T, move signals: Vec<str>) -> GradedEvidence<T> {
+    GradedEvidence { value, strength: .Weak, signals }
+}
+
+pub fn meets_minimum(
+    move evidence: GradedEvidence<bool>,
+    minimum: EvidenceStrength,
+) -> GradedEvidence<bool> {
+    let passes = evidence.value && evidence.strength.rank() >= minimum.rank()
+    GradedEvidence { value: passes, strength: evidence.strength, signals: evidence.signals }
+}
+
+pub fn combine_strength(strengths: Vec<EvidenceStrength>) -> EvidenceStrength {
+    let best = EvidenceStrength.Weak
+    for s in strengths {
+        if s.rank() > best.rank() {
+            best = s
+        }
+    }
+    best
+}

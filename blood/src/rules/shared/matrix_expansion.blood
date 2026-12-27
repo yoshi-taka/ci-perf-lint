@@ -1,0 +1,176 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/matrix-expansion.ts.
+
+fn mx_clone_map(source: Map<str, YamlValue>) -> Map<str, YamlValue> {
+    let out: Map<str, YamlValue> = Map.new()
+    source.for_each { key, value =>
+        let _ = out.insert(key.clone(), YamlValue.dupe(value))
+    }
+    out
+}
+
+fn mx_entry_matches(combo: Map<str, YamlValue>, entry: YamlValue) -> bool {
+    match entry {
+        .Map(pairs) => {
+            for pair in pairs {
+                let current = combo.get(pair.key) ?? .Null
+                if !YamlValue.same_scalar(current, pair.value) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+fn mx_include_compatible(base: Map<str, YamlValue>, entry: YamlValue) -> bool {
+    match entry {
+        .Map(pairs) => {
+            for pair in pairs {
+                match base.get(pair.key) ?? .Null {
+                    .Null => {}
+                    existing => {
+                        if !YamlValue.same_scalar(existing, pair.value) {
+                            return false
+                        }
+                    }
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+fn mx_merge_into(mut target: Map<str, YamlValue>, entry: YamlValue) {
+    match entry {
+        .Map(pairs) => {
+            for pair in pairs {
+                let _ = target.insert(pair.key.clone(), YamlValue.dupe(pair.value))
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Statically expand a GitHub Actions `strategy.matrix` into its combinations.
+/// Axes form the cartesian product, `exclude` entries remove matching base
+/// combinations, and `include` entries are merged into every base combination
+/// they do not overwrite (a conflicting entry becomes its own combination).
+/// Returns None when the matrix is not a plain mapping.
+pub fn expand_matrix_combinations(matrix: Option<YamlValue>) -> Option<Vec<Map<str, YamlValue>>> {
+    let pairs: Vec<YamlPair> = match matrix {
+        .Some(.Map(p)) => p,
+        _ => return .None
+    }
+
+    let keys: Vec<str> = Vec.new()
+    let arrays: Vec<Vec<YamlValue>> = Vec.new()
+    let excludes: Vec<YamlValue> = Vec.new()
+    let includes: Vec<YamlValue> = Vec.new()
+
+    let i: u64 = 0
+    while i < pairs.len() {
+        let pair = pairs[i]
+        if pair.key == "exclude" || pair.key == "include" {
+            let value = YamlValue.dupe(pair.value)
+            match value {
+                .Seq(items) => {
+                    for item in items {
+                        if pair.key == "exclude" {
+                            excludes.push(YamlValue.dupe(item))
+                        } else {
+                            includes.push(YamlValue.dupe(item))
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            keys.push(pair.key.clone())
+            let value = YamlValue.dupe(pair.value)
+            match value {
+                .Seq(items) => {
+                    let list: Vec<YamlValue> = Vec.new()
+                    for item in items {
+                        list.push(YamlValue.dupe(item))
+                    }
+                    arrays.push(list)
+                }
+                other => {
+                    let list: Vec<YamlValue> = Vec.new()
+                    list.push(other)
+                    arrays.push(list)
+                }
+            }
+        }
+        i += 1
+    }
+
+    let combos: Vec<Map<str, YamlValue>> = Vec.new()
+    combos.push(Map.new())
+    let ai: u64 = 0
+    while ai < arrays.len() {
+        let next: Vec<Map<str, YamlValue>> = Vec.new()
+        for combo in combos {
+            for value in arrays[ai] {
+                let new_combo = mx_clone_map(combo)
+                let _ = new_combo.insert(keys[ai].clone(), YamlValue.dupe(value))
+                next.push(new_combo)
+            }
+        }
+        combos = next
+        ai += 1
+    }
+
+    let bases: Vec<Map<str, YamlValue>> = Vec.new()
+    if keys.len() > 0 {
+        for combo in combos {
+            let excluded = false
+            for entry in excludes {
+                if mx_entry_matches(combo, entry) {
+                    excluded = true
+                }
+            }
+            if !excluded {
+                bases.push(mx_clone_map(combo))
+            }
+        }
+    }
+
+    let expanded: Vec<Map<str, YamlValue>> = Vec.new()
+    for base in bases {
+        expanded.push(mx_clone_map(base))
+    }
+
+    let standalone: Vec<Map<str, YamlValue>> = Vec.new()
+    for entry in includes {
+        let matched = false
+        let next_expanded: Vec<Map<str, YamlValue>> = Vec.new()
+        let bi: u64 = 0
+        while bi < bases.len() {
+            if mx_include_compatible(bases[bi], entry) {
+                // Match against original axis values, but retain earlier
+                // additions; later include entries may overwrite them.
+                let merged = mx_clone_map(expanded[bi])
+                mx_merge_into(mut merged, entry)
+                next_expanded.push(merged)
+                matched = true
+            } else {
+                next_expanded.push(mx_clone_map(expanded[bi]))
+            }
+            bi += 1
+        }
+        expanded = next_expanded
+        if !matched {
+            let only: Map<str, YamlValue> = Map.new()
+            mx_merge_into(mut only, entry)
+            standalone.push(only)
+        }
+    }
+
+    expanded.append_move(standalone)
+    .Some(expanded)
+}

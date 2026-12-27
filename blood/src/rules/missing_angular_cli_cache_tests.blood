@@ -1,0 +1,65 @@
+namespace actions_performance_lint
+
+fn angular_ctx(cache_enabled: bool) -> RuleContext {
+    let c = RuleContext.new()
+    c.frameworks.uses_angular_cli = true
+    c.frameworks.angular_cli_cache_enabled_for_ci = cache_enabled
+    c
+}
+
+test "missing-angular-cli-cache flags ng tasks without CI cache enabled" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: ng build\n",
+    )?
+    let findings = check_missing_angular_cli_cache(w, angular_ctx(false))
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-angular-cli-cache"
+    assert findings[0].message.contains("does not visibly enable Angular CLI cache")
+}
+
+test "missing-angular-cli-cache flags a missing .angular/cache path once CI cache is on" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: ng test\n",
+    )?
+    let findings = check_missing_angular_cli_cache(w, angular_ctx(true))
+    assert findings.len() == 1
+    assert findings[0].message.contains(".angular/cache")
+}
+
+test "missing-angular-cli-cache accepts a persisted Angular cache" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: ng build\n      - uses: actions/cache@v4\n        with:\n          path: .angular/cache\n",
+    )?
+    assert check_missing_angular_cli_cache(w, angular_ctx(true)).len() == 0
+}
+
+test "missing-angular-cli-cache skips without the framework signal or ng tasks" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: ng build\n",
+    )?
+    assert check_missing_angular_cli_cache(w, RuleContext.new()).len() == 0
+
+    let no_task = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: echo hi\n",
+    )?
+    assert check_missing_angular_cli_cache(no_task, angular_ctx(false)).len() == 0
+}
+
+test "missing-angular-cli-cache respects disabled actions cache restore" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\ncache-mode: none\njobs:\n  build:\n    steps:\n      - run: ng build\n",
+    )?
+    assert check_missing_angular_cli_cache(w, angular_ctx(true)).len() == 0
+}

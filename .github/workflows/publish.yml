@@ -35,6 +35,8 @@ jobs:
     environment: npm
 
     steps:
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -129,6 +131,8 @@ jobs:
       group: docs-main
       cancel-in-progress: false
     steps:
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}

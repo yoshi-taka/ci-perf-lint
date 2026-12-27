@@ -1,0 +1,223 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/depot-xcode.ts.
+
+fn dxc_invocation_is_xcodebuild(invocation: Vec<str>) -> bool {
+    if invocation.len() == 0 {
+        return false
+    }
+    if invocation[0] == "xcodebuild" {
+        return true
+    }
+    invocation[0] == "xcrun" && invocation.len() > 1 && invocation[1] == "xcodebuild"
+}
+
+pub fn depot_xcode_xcodebuild_step_indices(job: WorkflowJob) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let i: u64 = 0
+    while i < job.steps.len() {
+        let step = job.steps[i]
+        let run = step.run ?? ""
+        let found = false
+        for invocation in shell_invocations(run, true) {
+            if dxc_invocation_is_xcodebuild(invocation) {
+                found = true
+            }
+        }
+        if found {
+            out.push(i)
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn depot_xcode_first_xcodebuild_index(job: WorkflowJob) -> Option<u64> {
+    let indices = depot_xcode_xcodebuild_step_indices(job)
+    if indices.len() > 0 {
+        return .Some(indices[0])
+    }
+    .None
+}
+
+pub fn depot_xcode_job_runs_depot_macos_xcode(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let spec = get_runs_on_spec(workflow.doc, job)
+    job_runs_on_depot_runner(workflow.doc, job)
+        && spec.is_macos
+        && depot_xcode_first_xcodebuild_index(job) is .Some(_)
+}
+
+fn dxc_env_disabled(value: YamlValue) -> bool {
+    match value {
+        .Int(0) => true,
+        .Float(f) => f == 0.0,
+        .Str(s) => s == "0",
+        _ => false
+    }
+}
+
+pub fn depot_xcode_job_opts_out(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let key = "DEPOT_XCODE_CACHE_ENABLED"
+    for step in job.steps {
+        let run = step.run ?? ""
+        let env = effective_step_environment(workflow, job, step)
+        if dxc_env_disabled(env.get(key) ?? .Null) {
+            return true
+        }
+        let github_env = github_environment_values(run)
+        if (github_env.get(key) ?? "") == "0" {
+            return true
+        }
+        let shell_env = declared_shell_environment_values(run)
+        if (shell_env.get(key) ?? "") == "0" {
+            return true
+        }
+    }
+    false
+}
+
+pub fn depot_xcode_xcodebuild_disables_caching(step: WorkflowStep) -> bool {
+    let target = "COMPILATION_CACHE_ENABLE_CACHING=NO"
+    for invocation in shell_invocations(step.run ?? "", true) {
+        for word in invocation {
+            if ascii_eq_ci(word, target) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn dxc_assignment_name(word: str) -> Option<str> {
+    if word.len() == 0 {
+        return .None
+    }
+    let first = word.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
+        return .None
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let b = word.byte(i)
+        if b == 61 {
+            return .Some(word[..i].clone())
+        }
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+        if !ok {
+            return .None
+        }
+        i += 1
+    }
+    .None
+}
+
+fn dxc_assigns_before_xcodebuild(run: str, name: str) -> bool {
+    for source in shell_execution_texts(run, 0) {
+        for segment in shell_command_segments(source) {
+            let commands = shell_commands(segment)
+            let words: Vec<str> = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
+            let build_index: Option<u64> = .None
+            let i: u64 = 0
+            while i < words.len() {
+                if words[i] == "xcodebuild"
+                    || (words[i] == "xcrun" && i + 1 < words.len() && words[i + 1] == "xcodebuild")
+                {
+                    build_index = .Some(i)
+                    break
+                }
+                i += 1
+            }
+            let limit = match build_index {
+                .Some(index) => index,
+                .None => words.len()
+            }
+            let first = if words.len() > 0 { words[0] } else { "" }
+            let mut_index: u64 = if first == "export" || first == "env" || first == "readonly" {
+                1
+            } else {
+                0
+            }
+            while mut_index < limit {
+                match dxc_assignment_name(words[mut_index]) {
+                    .Some(assigned) => {
+                        if assigned == name {
+                            return true
+                        }
+                    }
+                    .None => break
+                }
+                mut_index += 1
+            }
+            if build_index is .Some(_) {
+                return false
+            }
+        }
+    }
+    false
+}
+
+fn dxc_map_has_key(workflow: WorkflowDocument, node: yaml.NodeId, section: str, key: str) -> bool {
+    let .Some(section_id) = workflow.doc.get(node, section) else { return false }
+    let value = workflow.doc.value(section_id)
+    match value {
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return true
+                }
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+pub fn depot_xcode_xcconfig_override_node(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step_index: u64,
+) -> Option<yaml.NodeId> {
+    let key = "XCODE_XCCONFIG_FILE"
+    let step = job.steps[step_index]
+    let env = effective_step_environment(workflow, job, step)
+    if env.contains(key) {
+        let defines_step = dxc_map_has_key(workflow, step.node, "env", key)
+        let defines_job = dxc_map_has_key(workflow, job.node, "env", key)
+        let defines_workflow = dxc_map_has_key(workflow, workflow.root, "env", key)
+        let node: Option<yaml.NodeId> = if defines_step {
+            workflow.doc.get(step.node, "env")
+        } else if defines_job {
+            workflow.doc.get(job.node, "env")
+        } else if defines_workflow {
+            workflow.doc.get(workflow.root, "env")
+        } else {
+            .None
+        }
+        match node {
+            .Some(n) => return .Some(n),
+            .None => return .Some(step.node)
+        }
+    }
+    if dxc_assigns_before_xcodebuild(step.run ?? "", key) {
+        return .Some(match step.run_node {
+            .Some(n) => n,
+            .None => step.node
+        })
+    }
+    let i: u64 = 0
+    while i < step_index {
+        let previous = job.steps[i]
+        let env_values = github_environment_values(previous.run ?? "")
+        if env_values.contains(key) {
+            return .Some(match previous.run_node {
+                .Some(n) => n,
+                .None => previous.node
+            })
+        }
+        i += 1
+    }
+    .None
+}

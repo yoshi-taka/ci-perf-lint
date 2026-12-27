@@ -1,0 +1,195 @@
+namespace actions_performance_lint
+
+// Tests for ruby-setup-ruby-missing-bundler-cache.
+
+test "ruby setup without bundler-cache and manual bundle install is flagged" {
+    let w = parse_workflow(
+        "test.yml",
+        "",
+        "name: Rails CI\non: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: ruby/setup-ruby@v1\n        with:\n          ruby-version: \"3.3\"\n      - run: bundle install\n      - run: bundle exec rspec\n",
+    )?
+    let findings = check_ruby_setup_ruby_missing_bundler_cache(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "ruby-setup-ruby-missing-bundler-cache"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 70
+    assert findings[0].message.contains("ruby/setup-ruby")
+    assert findings[0].message.contains("bundler-cache")
+    assert findings[0].suggestion.contains("preserve bundle check, bundle exec")
+}
+
+test "ruby setup bundler-cache truthy or unknown values abstain" {
+    let enabled_true = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: true\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(enabled_true).len() == 0
+
+    let enabled_string = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: \"True\"\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(enabled_string).len() == 0
+
+    let unknown = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: '$${{ inputs.cache }}'\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(unknown).len() == 0
+}
+
+test "ruby setup disabled bundler-cache values remain eligible" {
+    let bool_false = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: false\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(bool_false).len() == 1
+
+    let str_false = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: \"false\"\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(str_false).len() == 1
+
+    let empty = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: \"\"\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(empty).len() == 1
+}
+
+test "ruby setup associates installs with the nearest preceding setup step" {
+    let before = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bundle install\n      - uses: ruby/setup-ruby@v1\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(before).len() == 0
+
+    let nearest = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: true\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: false\n      - run: bundle install\n",
+    )?
+    let findings = check_ruby_setup_ruby_missing_bundler_cache(nearest)
+    assert findings.len() == 1
+    assert findings[0].location.line == 9
+
+    let earlier = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - run: bundle install\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: true\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(earlier).len() == 1
+
+    let covered = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - uses: ruby/setup-ruby@v1\n        with:\n          bundler-cache: true\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(covered).len() == 0
+}
+
+test "ruby setup named no-cache opt-out is respected per step" {
+    let named = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - name: disable cache\n        run: bundle install\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(named).len() == 1
+
+    let only_named = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - name: No  Cache\n        run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(only_named).len() == 0
+}
+
+test "ruby setup manual cache coverage requires a non-save cache action path" {
+    let vendor_ok = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - uses: actions/cache@v4\n        with:\n          path: vendor/bundle\n          key: gems\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(vendor_ok).len() == 0
+
+    let restore_list_ok = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - uses: actions/cache/restore@v4\n        with:\n          path:\n            - vendor/bundle\n            - .bundle\n          key: gems\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(restore_list_ok).len() == 0
+
+    let save_only = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - uses: actions/cache/save@v4\n        with:\n          path: vendor/bundle\n          key: gems\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(save_only).len() == 1
+
+    let node_modules = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - uses: actions/cache@v4\n        with:\n          path: node_modules\n          key: npm\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(node_modules).len() == 1
+
+    let vendor_cache = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - uses: actions/cache@v4\n        with:\n          path: vendor/cache\n          key: gems\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(vendor_cache).len() == 1
+}
+
+test "ruby setup skips cache-policy opt-outs, containers and outside-repo installs" {
+    let disabled_policy = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\ncache-mode: write-only\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(disabled_policy).len() == 0
+
+    let container = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    container: ruby:3.3-slim\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - run: bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(container).len() == 0
+
+    let runner_temp = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - run: cd $$RUNNER_TEMP/licensed-5.0.4 && bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(runner_temp).len() == 0
+
+    let tmp_dir = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - run: bundle install\n        working-directory: /tmp/project\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(tmp_dir).len() == 0
+
+    let expr_temp = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ruby/setup-ruby@v1\n      - run: cd '$${{ runner.temp }}/licensed' && bundle install\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(expr_temp).len() == 0
+
+    let reusable = parse_workflow(
+        "test.yml",
+        "",
+        "on: pull_request\njobs:\n  test:\n    uses: org/repo/.github/workflows/ruby.yml@main\n",
+    )?
+    assert check_ruby_setup_ruby_missing_bundler_cache(reusable).len() == 0
+}

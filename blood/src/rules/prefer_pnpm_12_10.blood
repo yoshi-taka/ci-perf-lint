@@ -1,0 +1,72 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-pnpm-12-10.ts.
+
+fn pnpm_version_of(d: YamlDoc, step: WorkflowStep) -> Option<YamlValue> {
+    match step.with_node {
+        .Some(id) => d.value(id).get("version"),
+        .None => .None
+    }
+}
+
+fn version_label(v: Option<YamlValue>) -> str {
+    match v {
+        .Some(x) => match x {
+            .Str(s) => s.clone(),
+            .Int(i) => "$i",
+            .Float(f) => "$f",
+            .Bool(b) => if b { "true".clone() } else { "false".clone() },
+            .Null => "null".clone(),
+            _ => "".clone()
+        },
+        .None => "undefined".clone()
+    }
+}
+
+fn join_strs(items: Vec<str>, sep: str) -> str {
+    let out = ""
+    let first = true
+    for x in items {
+        if !first {
+            out.push(sep)
+        }
+        out.push(x)
+        first = false
+    }
+    out
+}
+
+pub fn check_prefer_pnpm_12_10(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        let versions = Vec.new()
+        let anchor: Option<yaml.NodeId> = .None
+        for step in job.steps {
+            let .Some(uses) = step.uses else { continue }
+            if !ascii_lower(uses).starts_with("pnpm/action-setup@") {
+                continue
+            }
+            if !pnpm_version_is_below_1210(pnpm_version_of(workflow.doc, step)) {
+                continue
+            }
+            if anchor.is_none() {
+                anchor = .Some(step.uses_node ?? step.node)
+            }
+            versions.push(version_label(pnpm_version_of(workflow.doc, step)))
+        }
+        if versions.len() == 0 {
+            continue
+        }
+        let advice = pnpm_1210_advice()
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" pins pnpm below 12.10 in pnpm/action-setup (${join_strs(versions, ", ")}).",
+            advice.why,
+            advice.suggestion,
+            advice.measurement_hint,
+            "Update pnpm/action-setup version inputs in ${workflow.relative_path} job \"${job.id}\" to a stable pnpm 12.10.0 or later and align the packageManager pin. Check removed --resolution-only and explicit --frozen-lockfile boolean arguments, Git dependency transport, and engineStrict behavior when crossing major versions. Verify frozen installs and scripts, then measure install duration.",
+            advice.score,
+        )
+        findings.push(build_diagnostic(workflow, prefer_pnpm_1210_meta(), anchor, .Legacy(details)))
+    }
+    findings
+}

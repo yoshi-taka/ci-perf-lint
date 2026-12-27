@@ -1,0 +1,84 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-aws-cdk-cli-2-1125-for-hotswap.ts (workflow
+// command/version path; the scan-context lockfile/package version default is
+// deferred with repository scan context).
+
+pub fn prefer_aws_cdk_cli_2_1125_for_hotswap_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-aws-cdk-cli-2-1125-for-hotswap",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-aws-cdk-cli-2-1125-for-hotswap.md",
+    )
+}
+
+pub fn check_prefer_aws_cdk_cli_2_1125_for_hotswap(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let fallback_version: Option<PcdkSemver> = match context.scan_context {
+        .Some(scan) => rd_cdk_version_for_dep(scan, "aws-cdk".clone()),
+        .None => .None
+    }
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let candidates = Vec.new()
+        let step_index: u64 = 0
+        while step_index < job.steps.len() {
+            let run_text = job.steps[step_index].run ?? ""
+            let matched = false
+            for segment in shell_command_segments(run_text) {
+                if pcdk_text_uses_cdk_hotswap(segment) {
+                    matched = true
+                    break
+                }
+            }
+            if matched {
+                candidates.push(step_index)
+            }
+            step_index += 1
+        }
+        if candidates.len() == 0 {
+            continue
+        }
+        for group in pcdk_group_cdk_steps_by_cli_version(
+            workflow,
+            job,
+            candidates,
+            .Hotswap,
+            fallback_version.clone(),
+        ) {
+            let .Some(version) = group.version else { continue }
+            if !pcdk_cdk_cli_version_is_below_hotswap_floor(.Some(version)) {
+                continue
+            }
+            let version_label = pcdk_format_semver(version)
+            let step_list = pcdk_step_list_text(group.steps)
+            let first_ref = group.steps[0]
+            let anchor_step = job.steps[first_ref.step_index]
+            let anchor: Option<yaml.NodeId> = match first_ref.run_node {
+                .Some(node) => .Some(node),
+                .None => .Some(anchor_step.node)
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" uses CDK hotswap with aws-cdk $version_label, which predates the Cloud Control API hotswap engine: $step_list.",
+                "CDK CLI 2.1116.0-2.1125.0 added a Cloud Control API based hotswap engine, asset rebundling only when assets change, and synchronization against the last hotswap deployment. Together these cut hotswap deployment time by at least 25% and broaden the resource types hotswap can update. Older CLIs fall back to a small set of hardcoded resource types and slower asset handling.",
+                "Upgrade the aws-cdk CLI to 2.1125.0 or later to get the Cloud Control API hotswap engine and asset rebundling improvements.",
+                "Compare hotswap deployment duration and the set of resources that hotswap can update before and after the CLI upgrade.",
+                "Review ${workflow.relative_path} job \"${job.id}\". Its CDK hotswap command(s) ($step_list) run on aws-cdk $version_label, below the 2.1125.0 release that completes the faster hotswap engine. Bump the aws-cdk CLI version used by this workflow (for example the install step or devDependency) and keep unrelated changes out of the bump.",
+                34,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                prefer_aws_cdk_cli_2_1125_for_hotswap_meta(),
+                anchor,
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}

@@ -1,0 +1,50 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-oxfmt-over-prettier.ts.
+
+pub fn prefer_oxfmt_over_prettier_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-oxfmt-over-prettier",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-oxfmt-over-prettier.md",
+    )
+}
+
+pub fn check_prefer_oxfmt_over_prettier(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if (context.npm.package_manager ?? "") == "bun" {
+        return Vec.new()
+    }
+    let uses_prettier = context.prettier.uses_prettier
+    let uses_oxfmt = context.prettier.uses_oxfmt
+    let workflow_uses_prettier = workflow_uses_lint_tool(workflow, "prettier")
+    let workflow_uses_oxfmt = workflow_step_text_matches_any(workflow, "oxfmt".split(" "))
+    if !workflow_uses_prettier || uses_oxfmt || workflow_uses_oxfmt {
+        return Vec.new()
+    }
+    if uses_prettier {
+        return Vec.new()
+    }
+
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Workflow appears to use Prettier without visible Oxfmt adoption.",
+        "Oxfmt is positioned as a high-performance Prettier-compatible formatter for the JavaScript ecosystem, and its CLI is designed to fit existing Prettier-style format/check workflows with minimal script, CI, and hook changes. The official Prettier migration guide documents `oxfmt --migrate=prettier`, config migration, script and CI updates, plugin limitations, and output differences such as print width defaults.",
+        "Read OXC's 'Migrate from Prettier' guide first, then consider using `oxfmt --migrate=prettier` and replacing the current Prettier entrypoint with Oxfmt to reduce formatter runtime while keeping a drop-in-style migration path.",
+        "Compare formatting step duration and diff output on the same file set before changing CI defaults.",
+        "Start with OXC's 'Migrate from Prettier' guide, review repository formatter scripts, dependencies, CI entrypoints, and hook integrations together, and test whether `oxfmt --migrate=prettier` plus Oxfmt can replace the current Prettier path with equivalent output for the repository's formatted files.",
+        48,
+    )
+    details.scope = .Some(.Workflow)
+
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_oxfmt_over_prettier_meta(),
+        .Some(workflow.root),
+        .Legacy(details),
+    ))
+    findings
+}

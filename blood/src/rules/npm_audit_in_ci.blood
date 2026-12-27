@@ -1,0 +1,88 @@
+namespace actions_performance_lint
+
+// Port of src/rules/npm-audit-in-ci.ts (GitHub Actions path; other CI kinds
+// are treated as ordinary pipelines by the shared decision helper).
+
+pub fn npm_audit_in_ci_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "npm-audit-in-ci",
+        .Suggestion,
+        .High,
+        "docs/rules/npm-audit-in-ci.md",
+    )
+    m.scope = .Some(.All)
+    m.max_findings = .Some(3)
+    m
+}
+
+pub fn nac_invocation_is_npm_audit(words: Vec<str>) -> bool {
+    if words.len() < 2 {
+        return false
+    }
+    if words[0] != "npm" || words[1] != "audit" {
+        return false
+    }
+    if words.len() > 2 && words[2] == "signatures" {
+        return false
+    }
+    let i: u64 = 2
+    while i < words.len() {
+        if in_strs(["--help", "-h", "--version"], words[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn check_npm_audit_in_ci(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let is_github = true
+    let has_github_push_or_pull_request = workflow_has_push_trigger(workflow)
+        || workflow_has_pull_request_trigger(workflow)
+    let workflow_name = match workflow.name {
+        .Some(name) => name,
+        .None => ""
+    }
+    let workflow_is_security_named = wa_has_any_word(
+        workflow_name,
+        "security audit vulnerability dependabot snyk trivy secret scan".split(" "),
+    )
+
+    let findings = Vec.new()
+    for entry in collect_command_entries(workflow) {
+        let has_audit_command = false
+        let invocations = shell_invocations(entry.text, false)
+        for inv in invocations {
+            if nac_invocation_is_npm_audit(inv) {
+                has_audit_command = true
+            }
+        }
+        let entry_is_security_named = false
+
+        if !should_flag_npm_audit(NpmAuditDecisionInput {
+            is_github,
+            has_github_push_or_pull_request,
+            workflow_is_security_named,
+            entry_is_security_named,
+            has_audit_command,
+        }) {
+            continue
+        }
+
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Step \"${entry.step_name}\" runs `npm audit` on every push or PR.",
+            "npm audit queries the registry on every run and rarely produces actionable signal for routine CI. Renovate, Dependabot, and vendor security tools (Snyk, Trivy, etc.) provide better coverage without per-PR overhead.",
+            "Use Renovate or Dependabot for dependency advisories instead of npm audit in CI.",
+            "Check the run duration of npm audit steps — it adds latency proportional to lockfile size even when no advisories exist.",
+            "Remove `npm audit` from ${workflow.relative_path} step \"${entry.step_name}\" and move it to a scheduled security workflow if needed.",
+            30,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            npm_audit_in_ci_meta(),
+            entry.node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

@@ -1,0 +1,616 @@
+namespace actions_performance_lint
+
+// Repository-scoped Python 3.11 configuration diagnostic.
+
+fn pv_cached(scan: RepositoryScanContext, relative: str) -> Option<str> {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_text(key)
+}
+
+fn pv_has(scan: RepositoryScanContext, relative: str) -> bool {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_has(key) || scan.cached_has_text(key)
+}
+
+fn pv_join(dir: str, name: str) -> str {
+    if dir == "." || dir.len() == 0 {
+        name.clone()
+    } else {
+        "${dir}/${name}".clone()
+    }
+}
+
+fn pv_project_dirs(scan: RepositoryScanContext) -> Vec<str> {
+    rdp_python_project_dirs(scan)
+}
+
+fn pv_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn pv_parse_digits(text: str, start: u64) -> Option<(u64, u64)> {
+    if start >= text.len() || !pv_is_digit(text.byte(start)) {
+        return .None
+    }
+    let i = start
+    let value: u64 = 0
+    while i < text.len() && pv_is_digit(text.byte(i)) {
+        value = value * 10 + (text.byte(i) - 48).to_u64()
+        i += 1
+    }
+    .Some((value, i))
+}
+
+fn pv_parse_version_at(text: str, start: u64) -> Option<(u64, Option<u64>, Option<u64>, u64)> {
+    let .Some((major, after1)) = pv_parse_digits(text.clone(), start) else { return .None }
+    let mut_minor: Option<u64> = .None
+    let mut_patch: Option<u64> = .None
+    let mut_i = after1
+    if mut_i < text.len() && text.byte(mut_i) == 46 {
+        if mut_i + 1 < text.len() && pv_is_digit(text.byte(mut_i + 1)) {
+            let .Some((minor, after2)) = pv_parse_digits(text.clone(), mut_i + 1) else {
+                return .Some((major, .None, .None, mut_i))
+            }
+            mut_minor = .Some(minor)
+            mut_i = after2
+            if mut_i < text.len() && text.byte(mut_i) == 46 {
+                if mut_i + 1 < text.len() && pv_is_digit(text.byte(mut_i + 1)) {
+                    let .Some((patch, after3)) = pv_parse_digits(text.clone(), mut_i + 1) else {
+                        return .Some((major, mut_minor, .None, mut_i))
+                    }
+                    mut_patch = .Some(patch)
+                    mut_i = after3
+                }
+            }
+        }
+    }
+    .Some((major, mut_minor, mut_patch, mut_i))
+}
+
+fn pv_compare_with_311(
+    major: u64,
+    minor: Option<u64>,
+    patch: Option<u64>,
+) -> i64 {
+    if major != 3 {
+        return major.to_i64() - 3
+    }
+    let .Some(mi) = minor else { return -11 }
+    if mi != 11 {
+        return mi.to_i64() - 11
+    }
+    (patch ?? 0).to_i64()
+}
+
+fn pv_comparator_allows_311(
+    op: str,
+    major: u64,
+    minor: Option<u64>,
+    patch: Option<u64>,
+    wildcard: bool,
+) -> bool {
+    if wildcard {
+        let matches = major == 3 && minor == .Some(11)
+        if op == "!=" {
+            return !matches
+        }
+        return matches
+    }
+    let comparison = pv_compare_with_311(major, minor, patch)
+    if op == "==" {
+        return comparison == 0
+    }
+    if op == "!=" {
+        return comparison != 0
+    }
+    if op == ">=" {
+        return comparison <= 0
+    }
+    if op == ">" {
+        return comparison < 0
+    }
+    if op == "<=" {
+        return comparison >= 0
+    }
+    if op == "<" {
+        return comparison > 0
+    }
+    if op == "~=" {
+        return match patch {
+            .None => major == 3 && comparison <= 0,
+            .Some(_) => major == 3 && minor == .Some(11)
+        }
+    }
+    true
+}
+
+fn pv_python311_satisfies(alternative: str) -> bool {
+    for raw_clause in alternative.split(",") {
+        let clause = raw_clause.trim().clone()
+        if clause.len() == 0 {
+            continue
+        }
+        let op = "==".clone()
+        let i: u64 = 0
+        if clause.starts_with("<=") {
+            op = "<="
+            i = 2
+        } else if clause.starts_with(">=") {
+            op = ">="
+            i = 2
+        } else if clause.starts_with("==") {
+            op = "=="
+            i = 2
+        } else if clause.starts_with("!=") {
+            op = "!="
+            i = 2
+        } else if clause.starts_with("~=") {
+            op = "~="
+            i = 2
+        } else if clause.starts_with("<") {
+            op = "<"
+            i = 1
+        } else if clause.starts_with(">") {
+            op = ">"
+            i = 1
+        }
+        while i < clause.len() && !pv_is_digit(clause.byte(i)) {
+            i += 1
+        }
+        if i >= clause.len() {
+            continue
+        }
+        let parsed = pv_parse_version_at(clause.clone(), i)
+        let .Some((major, minor, patch, after)) = parsed else { continue }
+        let mut_wildcard = after + 1 < clause.len() && clause.byte(after) == 46
+            && clause.byte(after + 1) == 42
+        if !pv_comparator_allows_311(op, major, minor, patch, mut_wildcard) {
+            return false
+        }
+    }
+    true
+}
+
+fn pv_strip_quotes(text: str) -> str {
+    let trimmed = text.trim().clone()
+    if trimmed.len() >= 2 {
+        let first = trimmed.byte(0)
+        let last = trimmed.byte(trimmed.len() - 1)
+        if (first == 34 || first == 39) && first == last {
+            return trimmed[1..trimmed.len() - 1].clone()
+        }
+    }
+    trimmed
+}
+
+fn pv_requires_below_311(spec: str) -> bool {
+    let unquoted = pv_strip_quotes(spec)
+    let semi = unquoted.find(";") ?? unquoted.len()
+    let slice = unquoted[..semi].clone()
+    let cleaned = slice.replace(" ", "").replace("\t", "").replace("\n", "").replace("\r", "")
+    if cleaned.len() == 0 {
+        return false
+    }
+    // OR alternatives that admit 3.11 are compatibility coverage.
+    let alt_start: u64 = 0
+    let alt_i: u64 = 0
+    while alt_i <= cleaned.len() {
+        if alt_i == cleaned.len() || (alt_i + 1 < cleaned.len() && cleaned[alt_i..alt_i + 2] == "||") {
+            let alt = cleaned[alt_start..alt_i].clone()
+            if pv_python311_satisfies(alt) {
+                return false
+            }
+            alt_start = alt_i + 2
+            alt_i += 2
+            continue
+        }
+        alt_i += 1
+    }
+    // ==X.Y with below-3.11 pins.
+    let pos: u64 = 0
+    while pos + 2 <= cleaned.len() {
+        let rel = cleaned[pos..].find("==") ?? cleaned.len()
+        if rel >= cleaned.len() { break }
+        let idx = pos + rel
+        match pv_parse_version_at(cleaned.clone(), idx + 2) {
+            .Some((major, minor, _patch, _after)) => {
+                if pyver_python_version_is_below_311(.Some(major), minor) {
+                    return true
+                }
+            }
+            .None => {}
+        }
+        pos = idx + 2
+    }
+    // Bare version literal without comparators.
+    let has_cmp = cleaned.contains("<") || cleaned.contains(">") || cleaned.contains("=")
+    if !has_cmp {
+        let idx_bare: u64 = 0
+        while idx_bare < cleaned.len() && !pv_is_digit(cleaned.byte(idx_bare)) {
+            idx_bare += 1
+        }
+        match pv_parse_version_at(cleaned.clone(), idx_bare) {
+            .Some((major, minor, _patch, _after)) => {
+                if pyver_python_version_is_below_311(.Some(major), minor) {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    // <X.Y and <=X.Y.
+    let cpos: u64 = 0
+    while cpos < cleaned.len() {
+        let rel = cleaned[cpos..].find("<") ?? cleaned.len()
+        if rel >= cleaned.len() { break }
+        let idx = cpos + rel
+        let start = idx + 1
+        let inclusive = start < cleaned.len() && cleaned.byte(start) == 61
+        if inclusive {
+            start += 1
+        }
+        match pv_parse_version_at(cleaned.clone(), start) {
+            .Some((major, minor, _patch, _after)) => {
+                let mi = minor ?? 0
+                if major < 3 {
+                    return true
+                }
+                if major == 3 && mi < 11 {
+                    return true
+                }
+                if major == 3 && mi == 11 && !inclusive {
+                    return true
+                }
+            }
+            .None => {}
+        }
+        cpos = idx + 1
+    }
+    // ~=X.Y.Z.
+    let tpos: u64 = 0
+    while tpos < cleaned.len() {
+        let rel = cleaned[tpos..].find("~=") ?? cleaned.len()
+        if rel >= cleaned.len() { break }
+        let idx = tpos + rel
+        match pv_parse_version_at(cleaned.clone(), idx + 2) {
+            .Some((major, minor, patch, _after)) => {
+                if patch.is_some() {
+                    let mi = minor ?? 0
+                    if major < 3 || (major == 3 && mi < 11) {
+                        return true
+                    }
+                }
+            }
+            .None => {}
+        }
+        tpos = idx + 2
+    }
+    false
+}
+
+fn pv_extract_literal(text: str) -> Option<(u64, u64)> {
+    let i: u64 = 0
+    while i < text.len() {
+        if pv_is_digit(text.byte(i)) {
+            match pv_parse_version_at(text.clone(), i) {
+                .Some((major, minor, _patch, _after)) => {
+                    let .Some(mi) = minor else {
+                        i += 1
+                        continue
+                    }
+                    return .Some((major, mi))
+                }
+                .None => { i += 1 }
+            }
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+fn pv_line_start_index(text: str, line_no: u64) -> u64 {
+    if line_no <= 1 {
+        return 0
+    }
+    let current: u64 = 1
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 10 {
+            current += 1
+            if current == line_no {
+                return i + 1
+            }
+        }
+        i += 1
+    }
+    0
+}
+
+struct PvOccurrence {
+    version_spec: str
+    path: str
+    line: u64
+}
+
+fn pv_pyproject_occurrence(text: str, relative: str) -> Option<PvOccurrence> {
+    let in_project = false
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let trimmed = raw.trim().clone()
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            let inner = trimmed[1..trimmed.len() - 1].trim().clone()
+            in_project = inner == "project"
+            continue
+        }
+        if !in_project {
+            continue
+        }
+        let lower = ascii_lower(trimmed.clone())
+        if lower.starts_with("requires-python") {
+            let eq = trimmed.find("=") ?? trimmed.len()
+            if eq < trimmed.len() {
+                let raw_value = trimmed[eq + 1..].trim().clone()
+                let hash = raw_value.find("#") ?? raw_value.len()
+                let raw_no_comment = raw_value[..hash].trim().clone()
+                let value = pv_strip_quotes(raw_no_comment)
+                if pv_requires_below_311(value.clone()) {
+                    let normalized = {
+                        let out = "".clone()
+                        let mut_space = false
+                        for ch in value.split(" ") {
+                            if ch.len() == 0 {
+                                if !mut_space {
+                                    out.push(" ")
+                                    mut_space = true
+                                }
+                            } else {
+                                out.push(ch.clone())
+                                mut_space = false
+                            }
+                        }
+                        out.trim().clone()
+                    }
+                    return .Some(PvOccurrence {
+                        version_spec: normalized,
+                        path: relative.clone(),
+                        line: line_no,
+                    })
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn pv_setup_cfg_occurrence(text: str, relative: str) -> Option<PvOccurrence> {
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let trimmed = raw.trim().clone()
+        let lower = ascii_lower(trimmed.clone())
+        if lower.starts_with("python_requires") {
+            let eq = trimmed.find("=") ?? trimmed.len()
+            if eq < trimmed.len() {
+                let value = trimmed[eq + 1..].clone()
+                let hash = value.find("#") ?? value.len()
+                let semi = value.find(";") ?? value.len()
+                let cut = if hash < semi { hash } else { semi }
+                value = value[..cut].trim().clone()
+                if pv_requires_below_311(value.clone()) {
+                    return .Some(PvOccurrence {
+                        version_spec: value,
+                        path: relative.clone(),
+                        line: line_no,
+                    })
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn pv_extract_basepython(text: str) -> Option<(u64, u64, u64)> {
+    let line_no: u64 = 0
+    let old: Option<(u64, u64, u64)> = .None
+    let saw_new = false
+    for raw in text.split("\n") {
+        line_no += 1
+        let trimmed = raw.trim().clone()
+        let lower = ascii_lower(trimmed.clone())
+        if !lower.starts_with("basepython") {
+            continue
+        }
+        let eq = trimmed.find("=") ?? trimmed.len()
+        if eq >= trimmed.len() {
+            continue
+        }
+        let value = trimmed[eq + 1..].trim().clone()
+        let vl = ascii_lower(value.clone())
+        if vl.starts_with("python") {
+            value = value[6..].clone()
+        }
+        if value.starts_with("v") {
+            value = value[1..].clone()
+        }
+        let start: u64 = 0
+        while start < value.len() && !pv_is_digit(value.byte(start)) {
+            start += 1
+        }
+        match pv_parse_version_at(value.clone(), start) {
+            .Some((major, Some(minor), _patch, _after)) => {
+                if !pyver_python_version_is_below_311(.Some(major), .Some(minor)) {
+                    saw_new = true
+                } else if old.is_none() {
+                    old = .Some((major, minor, line_no))
+                }
+            }
+            _ => {}
+        }
+    }
+    if saw_new {
+        return .None
+    }
+    old
+}
+
+fn pv_version_file_occurrence(text: str, relative: str) -> Option<PvOccurrence> {
+    let requests: Vec<(str, u64)> = Vec.new()
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let trimmed = raw.trim().clone()
+        if trimmed.len() > 0 && !trimmed.starts_with("#") {
+            requests.push((trimmed, line_no))
+        }
+    }
+    if requests.len() != 1 {
+        return .None
+    }
+    let value = requests[0].0.clone()
+    let check = value.clone()
+    let lower = ascii_lower(check.clone())
+    for prefix in ["cpython-", "cpython@", "python-", "python@"] {
+        if lower.starts_with(prefix) {
+            check = check[prefix.len()..].clone()
+            break
+        }
+    }
+    if check.starts_with("v") {
+        check = check[1..].clone()
+    }
+    match pv_parse_version_at(check.clone(), 0) {
+        .Some((major, Some(minor), _patch, after)) => {
+            if after < check.len() && check.byte(after) == 46 {
+                return .None
+            }
+            if after != check.len() {
+                return .None
+            }
+            if pyver_python_version_is_below_311(.Some(major), .Some(minor)) {
+                return .Some(PvOccurrence {
+                    version_spec: "${major}.${minor}".clone(),
+                    path: relative.clone(),
+                    line: requests[0].1,
+                })
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let meta = RuleMeta.new(
+        "prefer-python-3-11",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-python-3-11.md",
+    )
+    for dir in pv_project_dirs(scan) {
+        let mut_occ: Option<PvOccurrence> = .None
+        let pyproject_rel = pv_join(dir.clone(), "pyproject.toml".clone())
+        if pv_has(scan, pyproject_rel.clone()) {
+            match pv_cached(scan, pyproject_rel.clone()) {
+                .Some(text) => {
+                    match pv_pyproject_occurrence(text, pyproject_rel.clone()) {
+                        .Some(o) => mut_occ = .Some(o),
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        }
+        if mut_occ.is_none() {
+            let setup_rel = pv_join(dir.clone(), "setup.cfg".clone())
+            if pv_has(scan, setup_rel.clone()) {
+                match pv_cached(scan, setup_rel.clone()) {
+                    .Some(text) => {
+                        match pv_setup_cfg_occurrence(text, setup_rel.clone()) {
+                            .Some(o) => mut_occ = .Some(o),
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        if mut_occ.is_none() {
+            let tox_rel = pv_join(dir.clone(), "tox.ini".clone())
+            if pv_has(scan, tox_rel.clone()) {
+                match pv_cached(scan, tox_rel.clone()) {
+                    .Some(text) => {
+                        match pv_extract_basepython(text) {
+                            .Some((major, minor, line)) => {
+                                mut_occ = .Some(PvOccurrence {
+                                    version_spec: "${major}.${minor}".clone(),
+                                    path: tox_rel.clone(),
+                                    line,
+                                })
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        if mut_occ.is_none() {
+            for name in [".python-version", "runtime.txt"] {
+                let rel = pv_join(dir.clone(), name.clone())
+                if pv_has(scan, rel.clone()) {
+                    match pv_cached(scan, rel.clone()) {
+                        .Some(text) => {
+                            match pv_version_file_occurrence(text, rel.clone()) {
+                                .Some(o) => {
+                                    mut_occ = .Some(o)
+                                    break
+                                }
+                                .None => {}
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+        let occ = match mut_occ {
+            .Some(o) => o,
+            .None => continue
+        }
+        let dir_label = if dir == "." { "Repository".clone() } else { dir.clone() }
+        let message = "${dir_label} has Python configuration below 3.11 (${occ.version_spec}) in ${occ.path}.".clone()
+        let ai = "Review ${occ.path} at ${occ.line}:1 for project \"${dir}\". This is local configuration evidence, not proof of the CI runtime or wasted work. Consider Python 3.11+ only for tooling that does not require an older runtime. Preserve supported-version matrices, requires-python/package support declarations and intentional compatibility environments; do not raise a support floor or remove an old-version test solely for speed. Verify the actual command/cwd and dependency compatibility, then measure total job time. Do not infer another project's version or upgrade all workspace members.".clone()
+        let diagnostic = rd_build_diagnostic(
+            context,
+            meta.clone(),
+            occ.path.clone(),
+            message,
+            prefer_python_311_why().clone(),
+            prefer_python_311_suggestion().clone(),
+            prefer_python_311_measurement_hint().clone(),
+            ai,
+            52,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = occ.line
+        diagnostic.location.column = 1
+        findings.push(diagnostic)
+    }
+    findings
+}

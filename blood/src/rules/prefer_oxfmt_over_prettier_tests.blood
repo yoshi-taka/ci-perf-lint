@@ -1,0 +1,31 @@
+namespace actions_performance_lint
+
+test "prettier without oxfmt is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: prettier --check .\n",
+    )?
+    let findings = check_prefer_oxfmt_over_prettier(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-oxfmt-over-prettier"
+    assert findings[0].scope == .Some(.Workflow)
+}
+
+test "oxfmt adoption and bun repos suppress the finding" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: prettier --check .\n      - run: oxfmt --check .\n",
+    )?
+    assert check_prefer_oxfmt_over_prettier(w, RuleContext.new()).len() == 0
+
+    let w2 = parse_workflow("wf.yml", "", "on: push\njobs:\n  a:\n    steps:\n      - run: prettier --check .\n")?
+    let bun_ctx = RuleContext.new()
+    bun_ctx.npm.package_manager = .Some("bun".clone())
+    assert check_prefer_oxfmt_over_prettier(w2, bun_ctx).len() == 0
+
+    let ctx = RuleContext.new()
+    ctx.prettier.uses_prettier = true
+    assert check_prefer_oxfmt_over_prettier(w2, ctx).len() == 0
+}

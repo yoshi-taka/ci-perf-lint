@@ -1,0 +1,197 @@
+namespace actions_performance_lint
+
+// Port of src/rules/wasteful-package-install-in-container.ts.
+
+pub fn wasteful_package_install_in_container_meta() -> RuleMeta {
+    RuleMeta.new(
+        "wasteful-package-install-in-container",
+        .Warning,
+        .High,
+        "docs/rules/wasteful-package-install-in-container.md",
+    )
+}
+
+fn wpic_valid_package(pkg: str) -> bool {
+    if pkg.len() == 0 {
+        return false
+    }
+    let first = pkg.byte(0)
+    let first_ok = (first >= 48 && first <= 57)
+        || (first >= 65 && first <= 90)
+        || (first >= 97 && first <= 122)
+    if !first_ok {
+        return false
+    }
+    let i: u64 = 1
+    while i < pkg.len() {
+        let b = pkg.byte(i)
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 46
+            || b == 43
+            || b == 58
+            || b == 47
+            || b == 45
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn wpic_before_equals(pkg: str) -> str {
+    let i: u64 = 0
+    while i < pkg.len() {
+        if pkg.byte(i) == 61 {
+            return pkg[..i].clone()
+        }
+        i += 1
+    }
+    pkg.clone()
+}
+
+fn wpic_extract_packages_from_install(run: str) -> Vec<str> {
+    let normalized = join_continuations(run)
+    let raw_packages = Vec.new()
+    for install in dependency_install_commands(normalized, Map.new()) {
+        if !in_strs(["apt", "apt-get", "yum", "dnf", "apk"], install.tool) {
+            continue
+        }
+        for pkg in install.packages {
+            raw_packages.push(pkg.clone())
+        }
+    }
+    for words in tool_invocations(normalized) {
+        let tool = if words.len() > 0 { words[0] } else { "" }
+        if !in_strs(["brew", "choco"], tool) {
+            continue
+        }
+        let has_help = false
+        for option in invocation_options(words, Vec.new()) {
+            if in_strs(["--help", "-h", "--version", "--dry-run"], option.name) {
+                has_help = true
+            }
+        }
+        if has_help {
+            continue
+        }
+        let operands = invocation_operands(words, Vec.new())
+        let first = if operands.len() > 0 { operands[0] } else { "" }
+        if first == "install" {
+            let j: u64 = 1
+            while j < operands.len() {
+                raw_packages.push(operands[j].clone())
+                j += 1
+            }
+        }
+    }
+
+    let packages: Vec<str> = Vec.new()
+    for pkg in raw_packages {
+        let name = wpic_before_equals(pkg)
+        if !wpic_valid_package(name) {
+            continue
+        }
+        if !packages.contains(name) {
+            packages.push(name)
+        }
+    }
+    packages
+}
+
+fn wpic_unused_packages_later(
+    packages: Vec<str>,
+    steps: Vec<WorkflowStep>,
+    start_index: u64,
+) -> Vec<str> {
+    let later = if start_index + 1 < steps.len() {
+        steps.slice(start_index + 1, steps.len())
+    } else {
+        Vec.new()
+    }
+    let unused: Vec<str> = Vec.new()
+    for pkg in packages {
+        let evidence = package_usage_evidence(pkg.clone(), later.clone())
+        if should_flag_unused_installed_package(evidence) {
+            unused.push(pkg.clone())
+        }
+    }
+    unused
+}
+
+fn wpic_container_label(workflow: WorkflowDocument, job: WorkflowJob) -> str {
+    match job.raw(workflow).get("container") {
+        .Some(.Str(s)) => s.clone(),
+        .Some(.Null) => "null".clone(),
+        .Some(.Bool(b)) => if b { "true".clone() } else { "false".clone() },
+        .Some(.Int(n)) => "$n",
+        .Some(.Float(f)) => "$f",
+        .Some(.Map(_)) => "[object Object]".clone(),
+        .Some(.Seq(_)) => "[object Object]".clone(),
+        .None => "undefined".clone()
+    }
+}
+
+pub fn check_wasteful_package_install_in_container(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        if !job_uses_container(workflow.doc, job) {
+            continue
+        }
+
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            if step.run is .None {
+                i += 1
+                continue
+            }
+            let run = step.run ?? ""
+            let packages = wpic_extract_packages_from_install(run)
+            if packages.len() == 0 {
+                i += 1
+                continue
+            }
+
+            let unused = wpic_unused_packages_later(packages, job.steps.clone(), i)
+            if unused.len() == 0 {
+                i += 1
+                continue
+            }
+
+            let unused_text = join_strs(unused, ", ")
+            let verb = if unused.len() > 1 { "are" } else { "is" }
+            let container_text = wpic_container_label(workflow, job)
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" runs inside a container ($container_text) but installs $unused_text, which $verb not referenced in later steps.",
+                "Dependencies should be baked into the Docker image when a job runs in a container. Installing packages in CI steps adds runtime overhead, breaks reproducibility, and suggests the Dockerfile is incomplete.",
+                "Add $unused_text to the Docker image used by job \"${job.id}\" instead of installing at runtime. Update the Dockerfile and rebuild the image.",
+                "Compare job wall-clock time before and after moving the package install into the Docker image.",
+                "Review job \"${job.id}\" in ${workflow.relative_path}. The step \"$run\" installs packages that are not used later. Add $unused_text to the Dockerfile for the container image used by this job.",
+                62,
+            )
+            let node: Option<yaml.NodeId> = match step.run_node {
+                .Some(n) => .Some(n),
+                .None => .Some(step.node)
+            }
+            findings.push(build_diagnostic(
+                workflow,
+                wasteful_package_install_in_container_meta(),
+                node,
+                .Legacy(details),
+            ))
+            i += 1
+        }
+    }
+
+    findings
+}

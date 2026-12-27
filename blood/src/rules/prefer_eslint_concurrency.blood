@@ -1,0 +1,77 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-eslint-concurrency.ts.
+
+pub fn prefer_eslint_concurrency_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "prefer-eslint-concurrency",
+        .Suggestion,
+        .Medium,
+        "docs/rules/prefer-eslint-concurrency.md",
+    )
+    m.implied_checks = "prefer-oxlint-over-eslint".split(" ")
+    m
+}
+
+pub fn check_prefer_eslint_concurrency(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let uses_eslint = context.eslint.uses_eslint
+    if !eslint_version_supports_concurrency(
+        context.eslint.eslint_major,
+        context.eslint.eslint_minor,
+    ) {
+        return Vec.new()
+    }
+    if !uses_eslint && !workflow_uses_lint_tool(workflow, "eslint") {
+        return Vec.new()
+    }
+
+    let offending_nodes: Vec<Option<yaml.NodeId>> = Vec.new()
+    for job in workflow.jobs {
+        for step in job.steps {
+            let env = effective_step_environment(workflow, job, step)
+            let flat_config = match env.get("ESLINT_USE_FLAT_CONFIG") ?? .Null {
+                .Str(s) => s.clone(),
+                .Bool(b) => if b { "true".clone() } else { "false".clone() },
+                .Int(i) => "$i",
+                _ => "".clone()
+            }
+            if flat_config == "false" {
+                continue
+            }
+            let text = step.run ?? ""
+            if text_runs_eslint_without_concurrency(text) {
+                let node: Option<yaml.NodeId> = match step.run_node {
+                    .Some(n) => .Some(n),
+                    .None => .Some(step.node)
+                }
+                offending_nodes.push(node)
+            }
+        }
+    }
+
+    if offending_nodes.len() == 0 {
+        return Vec.new()
+    }
+
+    let first = offending_nodes[0]
+    let step_word = if offending_nodes.len() == 1 { "step" } else { "steps" }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Workflow runs ESLint without multithread linting in ${offending_nodes.len()} $step_word.",
+        "ESLint 9.34 and later can lint files across worker threads with --concurrency. The flag is opt-in and defaults to off, so a lint step that does not pass it stays single-threaded and takes longer on multi-core CI runners. ESLint reports roughly 1.30x to 3.01x speedups on large projects once files are distributed across threads.",
+        "Pass --concurrency=auto to the ESLint invocation, or set a fixed thread count that matches the CI runner cores.",
+        "Compare the lint step duration before and after adding --concurrency, and test auto against a fixed thread count on the actual CI runner because initialization-heavy configs or limited cores can reduce the gain.",
+        "Review ${workflow.relative_path} and add --concurrency=auto to the ESLint command. Leave the rest of the workflow unchanged and confirm the same files are linted.",
+        40,
+    )
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_eslint_concurrency_meta(),
+        first,
+        .Legacy(details),
+    ))
+    findings
+}

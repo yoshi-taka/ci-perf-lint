@@ -1,0 +1,101 @@
+namespace actions_performance_lint
+
+// Port of src/rules/depot-xcode-deriveddata-restore.ts.
+
+pub fn depot_xcode_deriveddata_restore_meta() -> RuleMeta {
+    RuleMeta.new(
+        "depot-xcode-deriveddata-restore",
+        .Suggestion,
+        .Medium,
+        "docs/rules/depot-xcode-deriveddata-restore.md",
+    )
+}
+
+fn dxdr_cache_path_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
+    let .Some(with_id) = step.with_node else { return "".clone() }
+    let .Some(path_id) = workflow.doc.get(with_id, "path") else { return "".clone() }
+    let value = workflow.doc.value(path_id)
+    match value {
+        .Str(s) => s.clone(),
+        .Seq(items) => {
+            let out = ""
+            for item in items {
+                match item {
+                    .Str(s) => {
+                        if !out.is_empty() {
+                            out.push("\n")
+                        }
+                        out.push(s.clone())
+                    }
+                    _ => {}
+                }
+            }
+            out
+        }
+        _ => "".clone()
+    }
+}
+
+fn dxdr_is_deriveddata_restore_step(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let uses = step.uses ?? ""
+    if !(starts_with_ci(uses, "actions/cache@") || starts_with_ci(uses, "actions/cache/restore@")) {
+        return false
+    }
+    contains_ci(dxdr_cache_path_text(workflow, step), "deriveddata")
+}
+
+fn dxdr_is_unresolved_if(step: WorkflowStep) -> bool {
+    if step.if_node is .None {
+        return false
+    }
+    match step.if_cond {
+        .Some(value) => value != "true",
+        .None => true
+    }
+}
+
+pub fn check_depot_xcode_deriveddata_restore(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = depot_xcode_deriveddata_restore_meta()
+    for job in workflow.jobs {
+        if !depot_xcode_job_runs_depot_macos_xcode(workflow, job) || depot_xcode_job_opts_out(workflow, job) {
+            continue
+        }
+        let .Some(build_index) = depot_xcode_first_xcodebuild_index(job) else { continue }
+        let build = job.steps[build_index]
+        if depot_xcode_xcodebuild_disables_caching(build) {
+            continue
+        }
+        let restore_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < build_index {
+            let step = job.steps[i]
+            if dxdr_is_deriveddata_restore_step(workflow, step) && !dxdr_is_unresolved_if(step) {
+                restore_index = .Some(i)
+                break
+            }
+            i += 1
+        }
+        let .Some(restore_i) = restore_index else { continue }
+        let restore = job.steps[restore_i]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" restores DerivedData before xcodebuild on a Depot macOS runner.",
+            "Depot notes that when DerivedData is already populated, Xcode might not use Depot Cache at all. The cache restore and save also add transfer time that compilation caching may make unnecessary. This is advisory: a populated DerivedData can still be useful for other builds.",
+            "On Depot macOS runners, try removing only the DerivedData restore/save pair. Keep separate SwiftPM or CocoaPods cache paths if they do not include DerivedData, and verify total job time before keeping the change.",
+            "Add depot/xcode-compilation-cache-summary@v1 after the build and compare hit rate, build time and cache transfer time with and without the DerivedData restore.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and test removing only the DerivedData cache. Preserve other cache paths, build settings and publication steps; verify that cache hits and total time improve.",
+            34,
+        )
+        let node: Option<yaml.NodeId> = match restore.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(restore.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            meta,
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

@@ -1,0 +1,91 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of db-io-reduce in the TS suite (workflow path).
+
+fn dbio_workflow(jobs: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n$jobs")?
+}
+
+test "db-io-reduce flags unoptimized service containers" {
+    let w = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    services:\n      postgres:\n        image: postgres:17\n        env:\n          POSTGRES_PASSWORD: postgres\n    steps:\n      - run: npm test\n",
+    )?
+    let findings = check_db_io_reduce(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "db-io-reduce"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 65
+    assert findings[0].message.contains("PostgreSQL")
+    assert findings[0].message.contains("postgres")
+}
+
+test "db-io-reduce accepts service tmpfs and rejects PGOPTIONS as config" {
+    let optimized = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    services:\n      postgres:\n        image: postgres:17\n        options: --tmpfs /var/lib/postgresql/data\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_db_io_reduce(optimized).len() == 0
+
+    let small_tmpfs = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    services:\n      postgres:\n        image: postgres:17\n        options: --tmpfs /tmp\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_db_io_reduce(small_tmpfs).len() == 1
+
+    let pgoptions = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    services:\n      postgres:\n        image: postgres:17\n        env:\n          PGOPTIONS: -c fsync=off\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_db_io_reduce(pgoptions).len() == 1
+}
+
+test "db-io-reduce ignores client images and disabled entries" {
+    for image in ["bitnami/minio-client:latest", "minio/minio-client:latest", "bitnami/kafka-exporter:latest", "bitnami/rabbitmq-operator:latest"] {
+        let w = dbio_workflow(
+            "  test:\n    runs-on: ubuntu-latest\n    services:\n      tool:\n        image: $image\n    steps:\n      - run: npm test\n",
+        )?
+        assert check_db_io_reduce(w).len() == 0
+    }
+
+    let disabled = dbio_workflow(
+        "  test:\n    if: false\n    runs-on: ubuntu-latest\n    services:\n      postgres:\n        image: postgres:17\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_db_io_reduce(disabled).len() == 0
+
+    let disabled_step = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - if: 'false'\n        run: docker run -d postgres:14\n",
+    )?
+    assert check_db_io_reduce(disabled_step).len() == 0
+}
+
+test "db-io-reduce checks docker run tmpfs and flush config" {
+    let cases = ["docker run -d --tmpfs /tmp postgres:16", "docker run -d postgres:16 -c fsync=on", "docker run -d mysql:8 --innodb_flush_log_at_trx_commit=1"]
+    for run in cases {
+        let w = dbio_workflow(
+            "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+        )?
+        assert check_db_io_reduce(w).len() == 1
+    }
+    let ok_cases = ["docker run -d --tmpfs /var/lib/postgresql/data postgres:16", "docker run -d postgres:16 -c fsync=off", "docker run -d mysql:8 --innodb_flush_log_at_trx_commit=2"]
+    for run in ok_cases {
+        let w = dbio_workflow(
+            "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+        )?
+        assert check_db_io_reduce(w).len() == 0
+    }
+}
+
+test "db-io-reduce compose text hint fallback" {
+    let flagged = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose up -d postgres\n",
+    )?
+    let findings = check_db_io_reduce(flagged)
+    assert findings.len() == 1
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 40
+    assert findings[0].message.contains("docker compose")
+
+    let ignored = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose up -d web\n",
+    )?
+    assert check_db_io_reduce(ignored).len() == 0
+}

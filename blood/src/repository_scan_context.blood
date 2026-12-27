@@ -1,0 +1,731 @@
+namespace actions_performance_lint
+
+// Port of the synchronous core of src/repository-scan-context.ts.
+// Filesystem reads are synchronous in Blood; caches are not needed for the
+// single-pass scan path yet.
+
+pub struct PackageJsonEntry {
+    pub path: str
+    pub text: Option<str>
+    pub value: Option<YamlValue>
+}
+
+pub struct RepositoryScanContext {
+    pub repo_root: str
+    pub warnings: Vec<AnalysisWarning>
+    pub package_json_values: Map<str, YamlValue>
+    pub workspace_manifests: Vec<str>
+    pub text_cache: Map<str, str>
+    pub known_paths: Set<str>
+    pub known_dirs: Set<str>
+    pub file_sizes: Map<str, u64>
+    /// Tracked-only inventory for collectors that mirror `git ls-files`.
+    pub tracked_paths: Option<Vec<str>>
+    /// Sorted full inventory shared by path-filtering collectors.
+    pub sorted_paths: Vec<str>
+    pub dockerfile_paths: Vec<str>
+    pub tf_paths: Vec<str>
+    pub inventory_files: Vec<str>
+    pub inventory_ready: bool
+    /// Visible file count matching the TS warmed scanner index, when computed.
+    pub estimated_files: Option<u64>
+    pub workspace_manifests_ready: bool
+    /// Root package.json dependency name -> declared spec.
+    pub package_dep_specs: Map<str, str>
+    pub package_dep_specs_ready: bool
+    pub lock_versions_ready: bool
+    pub lock_npm_versions: Map<str, str>
+    pub lock_pnpm_versions: Map<str, str>
+    pub lock_yarn_versions: Map<str, str>
+    pub lock_yarn_classic: bool
+    pub lock_bun_versions: Map<str, str>
+    pub lock_bun_has_dependencies: bool
+    pub lock_bun_dependencies: Set<str>
+}
+
+fn rsc_is_ignored_dir(name: str) -> bool {
+    let ignored = ".git|node_modules|vendor|dist|build|.next|.turbo|coverage|.nuxt|target|.gradle|__pycache__|.venv|venv|.tox|.terraform"
+        .split("|")
+    for item in ignored {
+        if name == item {
+            return true
+        }
+    }
+    false
+}
+
+fn rsc_strip_trailing_slash(value: str) -> str {
+    let end = value.len()
+    while end > 1 && value.byte(end - 1) == 47 {
+        end -= 1
+    }
+    value[..end].clone()
+}
+
+pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
+    let root = rsc_strip_trailing_slash(repo_root.trim().clone())
+    let normalized = if root.len() == 0 { ".".clone() } else { root }
+    RepositoryScanContext {
+        repo_root: normalized,
+        warnings: Vec.new(),
+        package_json_values: Map.new(),
+        workspace_manifests: Vec.new(),
+        text_cache: Map.new(),
+        known_paths: Set.new(),
+        known_dirs: Set.new(),
+        file_sizes: Map.new(),
+        tracked_paths: .None,
+        sorted_paths: Vec.new(),
+        dockerfile_paths: Vec.new(),
+        tf_paths: Vec.new(),
+        inventory_files: Vec.new(),
+        inventory_ready: false,
+        estimated_files: .None,
+        workspace_manifests_ready: false,
+        package_dep_specs: Map.new(),
+        package_dep_specs_ready: false,
+        lock_versions_ready: false,
+        lock_npm_versions: Map.new(),
+        lock_pnpm_versions: Map.new(),
+        lock_yarn_versions: Map.new(),
+        lock_yarn_classic: false,
+        lock_bun_versions: Map.new(),
+        lock_bun_has_dependencies: false,
+        lock_bun_dependencies: Set.new(),
+    }
+}
+
+pub fn RepositoryScanContext.resolve(scan: RepositoryScanContext, relative: str) -> str {
+    let rel = relative.trim().clone()
+    if rel.starts_with("/") {
+        return rel
+    }
+    let root = scan.repo_root
+    if root == "." || root.len() == 0 {
+        return rel
+    }
+    if rel == "." {
+        return root.clone()
+    }
+    "${root}/${rel}"
+}
+
+pub fn RepositoryScanContext.path_exists(scan: RepositoryScanContext, target: str) -> bool needs { std.sys.Fs } {
+    let result = try std.sys.Fs.stat(target)
+    match result {
+        .Ok(_) => true,
+        .Err(_) => false
+    }
+}
+
+pub fn RepositoryScanContext.read_text_file_or_warn(
+    scan: RepositoryScanContext,
+    target: str,
+) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(target) catch { _ => return .None }
+    .Some(text)
+}
+
+pub fn RepositoryScanContext.read_text_file_lines_or_warn(
+    scan: RepositoryScanContext,
+    target: str,
+) -> Option<Vec<str>> needs { std.sys.Fs } {
+    match scan.read_text_file_or_warn(target) {
+        .Some(text) => {
+            let lines: Vec<str> = Vec.new()
+            for line in text.split("\n") {
+                lines.push(line.clone())
+            }
+            .Some(lines)
+        }
+        .None => .None
+    }
+}
+
+pub fn parse_package_json_object_text(text: str) -> Option<YamlValue> {
+    let doc = YamlDoc.parse(text) catch { _ => return .None }
+    let .Some(root) = doc.root() else { return .None }
+    let value = doc.value(root)
+    match value {
+        .Map(_) => .Some(value),
+        _ => .None
+    }
+}
+
+pub fn RepositoryScanContext.load_package_json(
+    scan: RepositoryScanContext,
+    relative_path: str,
+) -> PackageJsonEntry needs { std.sys.Fs } {
+    let resolved = scan.resolve(relative_path)
+    let key = rsc_cache_key(relative_path.clone())
+    let final_key = if key.starts_with("./") { key[2..].clone() } else { key }
+    if scan.package_json_values.contains(final_key.clone()) {
+        let value = scan.package_json_values.get(final_key.clone()) ?? .Null
+        return PackageJsonEntry { path: resolved, text: .None, value: .Some(value) }
+    }
+    if scan.cached_text(final_key.clone()) is .Some(cached) {
+        let text = cached.clone()
+        let value = parse_package_json_object_text(text.clone())
+        return PackageJsonEntry { path: resolved, text: .Some(text), value }
+    }
+    let exists = scan.path_exists(resolved)
+    if !exists {
+        return PackageJsonEntry { path: resolved, text: .None, value: .None }
+    }
+    let text_opt = scan.read_text_file_or_warn(resolved)
+    match text_opt {
+        .None => PackageJsonEntry { path: resolved, text: .None, value: .None }
+        .Some(text) => {
+            let value = parse_package_json_object_text(text)
+            PackageJsonEntry {
+                path: resolved,
+                text: .Some(text.clone()),
+                value,
+            }
+        }
+    }
+}
+
+pub fn RepositoryScanContext.dependency_index(
+    scan: RepositoryScanContext,
+    relative_path: str,
+) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = Vec.new()
+    let entry = scan.load_package_json(relative_path)
+    let .Some(value) = entry.value else { return names }
+    let sections = "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|")
+    for section in sections {
+        match value.get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    if !names.contains(pair.key.clone()) {
+                        names.push(pair.key.clone())
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+fn rsc_collect_files(absolute_dir: str, relative_prefix: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(absolute_dir) catch { _ => return }
+    for entry in entries {
+        match entry.kind {
+            .Dir => {
+                if !rsc_is_ignored_dir(entry.name) {
+                    let child_abs = if absolute_dir == "." {
+                        entry.name.clone()
+                    } else {
+                        "${absolute_dir}/${entry.name}"
+                    }
+                    let child_rel = if relative_prefix.len() == 0 {
+                        entry.name.clone()
+                    } else {
+                        "${relative_prefix}/${entry.name}"
+                    }
+                    rsc_collect_files(child_abs, child_rel, mut out)
+                }
+            }
+            .File => {
+                let rel = if relative_prefix.len() == 0 {
+                    entry.name.clone()
+                } else {
+                    "${relative_prefix}/${entry.name}"
+                }
+                out.push(rel)
+            }
+            _ => {}
+        }
+    }
+}
+
+fn rsc_path_has_ignored_dir(path: str) -> bool {
+    let segments = path.split("/")
+    if segments.len() <= 1 {
+        return false
+    }
+    let last = segments.len() - 1
+    let i: u64 = 0
+    while i < last {
+        if rsc_is_ignored_dir(segments[i].trim().clone()) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn rsc_git_file_list(
+    scan: RepositoryScanContext,
+    extra_args: Vec<str>,
+) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
+    if !scan.path_exists(scan.resolve(".git".clone())) {
+        return .None
+    }
+    let cmd = std.sys.command("git".clone())
+    std.sys.arg(mut cmd, "-C".clone())
+    std.sys.arg(mut cmd, scan.repo_root.clone())
+    std.sys.arg(mut cmd, "ls-files".clone())
+    std.sys.arg(mut cmd, "-z".clone())
+    for arg in extra_args {
+        std.sys.arg(mut cmd, arg.clone())
+    }
+    let out = std.sys.Process.run(cmd) catch { _ => return .None }
+    let files: Vec<str> = Vec.new()
+    for part in out.stdout.split("\0") {
+        if !part.is_empty() {
+            files.push(part.clone())
+        }
+    }
+    .Some(files)
+}
+
+/// Git-aware file inventory (tracked + untracked non-ignored files, including
+/// hidden files) with fallback to the bounded filesystem walk.
+fn rsc_git_inventory(
+    scan: RepositoryScanContext,
+) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
+    let extra = "--cached --others --exclude-standard".split(" ")
+    let files = rsc_git_file_list(scan, extra) ?? return .None
+    let out: Vec<str> = Vec.new()
+    for file in files {
+        if !rsc_path_has_ignored_dir(file.clone()) {
+            out.push(file.clone())
+        }
+    }
+    out.sort()
+    .Some(out)
+}
+
+/// Tracked-only file list, matching the large-file collector's `git ls-files`
+/// path. Returns `.None` when git is unavailable or the repository has no
+/// tracked files so callers keep the filesystem fallback.
+pub fn RepositoryScanContext.tracked_files(
+    scan: RepositoryScanContext,
+) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
+    let files = rsc_git_file_list(scan, Vec.new()) ?? return .None
+    if files.len() == 0 {
+        return .None
+    }
+    files.sort()
+    .Some(files)
+}
+
+pub fn RepositoryScanContext.walk_files(
+    scan: RepositoryScanContext,
+    relative_dir: str,
+) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = Vec.new()
+    let rel = relative_dir.trim().clone()
+    if scan.inventory_ready {
+        let file_prefix = if rel == "." || rel.len() == 0 {
+            "".clone()
+        } else {
+            "${rel}/"
+        }
+        for file in scan.inventory_files {
+            if file_prefix.len() == 0 || file.starts_with(file_prefix.clone()) {
+                out.push(file.clone())
+            }
+        }
+        return out
+    }
+    let (abs, prefix) = if rel == "." || rel.len() == 0 {
+        (scan.repo_root.clone(), "".clone())
+    } else {
+        (scan.resolve(rel), rel)
+    }
+    match rsc_git_inventory(scan) {
+        .Some(files) => {
+            let file_prefix = if prefix.len() == 0 {
+                "".clone()
+            } else {
+                "${prefix}/"
+            }
+            for file in files {
+                if file_prefix.len() == 0 || file.starts_with(file_prefix.clone()) {
+                    out.push(file.clone())
+                }
+            }
+            return out
+        }
+        .None => {}
+    }
+    rsc_collect_files(abs, prefix, mut out)
+    out.sort()
+    out
+}
+
+pub fn RepositoryScanContext.sorted_files(
+    scan: RepositoryScanContext,
+) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    scan.walk_files(".")
+}
+
+pub fn RepositoryScanContext.find_root_file(
+    scan: RepositoryScanContext,
+    file_names: Vec<str>,
+) -> Option<str> needs { std.sys.Fs } {
+    for name in file_names {
+        if scan.path_exists(scan.resolve(name)) {
+            return .Some(name.clone())
+        }
+    }
+    .None
+}
+
+fn rsc_clean_workspace_pattern(pattern: str) -> str {
+    let cleaned = pattern.trim().clone()
+    let unquoted = if (cleaned.starts_with("\"") && cleaned.ends_with("\""))
+        || (cleaned.starts_with("'") && cleaned.ends_with("'"))
+    {
+        if cleaned.len() >= 2 { cleaned[1..cleaned.len() - 1].clone() } else { cleaned.clone() }
+    } else {
+        cleaned.clone()
+    }
+    let mut_clean = unquoted.trim().clone()
+    while mut_clean.starts_with("./") {
+        mut_clean = mut_clean[2..].clone()
+    }
+    while mut_clean.ends_with("/") {
+        mut_clean = mut_clean[..mut_clean.len() - 1].clone()
+    }
+    mut_clean
+}
+
+fn rsc_collect_workspace_manifests_under(
+    scan: RepositoryScanContext,
+    relative_dir: str,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } {
+    if relative_dir.len() > 0
+        && scan.path_exists(scan.resolve("${relative_dir}/package.json".clone()))
+    {
+        out.push("${relative_dir}/package.json".clone())
+    }
+    let abs = if relative_dir.len() == 0 {
+        scan.repo_root.clone()
+    } else {
+        scan.resolve(relative_dir.clone())
+    }
+    let entries = std.sys.Fs.list(abs) catch { _ => return }
+    for entry in entries {
+        if entry.kind != .Dir || rsc_is_ignored_dir(entry.name) {
+            continue
+        }
+        let child = if relative_dir.len() == 0 {
+            entry.name.clone()
+        } else {
+            "${relative_dir}/${entry.name}".clone()
+        }
+        rsc_collect_workspace_manifests_under(scan, child, mut out)
+    }
+}
+
+fn rsc_workspace_dirs(scan: RepositoryScanContext, pattern: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    let cleaned = rsc_clean_workspace_pattern(pattern)
+    if cleaned.len() == 0 {
+        return out
+    }
+    if !cleaned.contains("*") {
+        let manifest = "${cleaned}/package.json"
+        if scan.path_exists(scan.resolve(manifest.clone())) {
+            out.push(manifest)
+        }
+        return out
+    }
+    if cleaned.contains("**") {
+        let base = if cleaned == "**" {
+            "".clone()
+        } else if cleaned.ends_with("/**") {
+            cleaned[..cleaned.len() - 3].clone()
+        } else if cleaned.ends_with("**") {
+            cleaned[..cleaned.len() - 2].clone()
+        } else {
+            let idx = cleaned.find("**") ?? 0
+            let prefix = cleaned[..idx].trim().clone()
+            if prefix.ends_with("/") {
+                prefix[..prefix.len() - 1].clone()
+            } else {
+                prefix
+            }
+        }
+        rsc_collect_workspace_manifests_under(scan, base, mut out)
+        return out
+    }
+    if cleaned.ends_with("/*") {
+        let base = cleaned[..cleaned.len() - 2].clone()
+        let dir = scan.resolve(base.clone())
+        let entries = std.sys.Fs.list(dir) catch { _ => return out }
+        for entry in entries {
+            if entry.kind == .Dir && !rsc_is_ignored_dir(entry.name) {
+                let manifest = "${base}/${entry.name}/package.json"
+                if scan.path_exists(scan.resolve(manifest.clone())) {
+                    out.push(manifest)
+                }
+            }
+        }
+        return out
+    }
+    // Unsupported middle globs: fall back to exact directory when present.
+    let manifest = "${cleaned}/package.json"
+    if scan.path_exists(scan.resolve(manifest.clone())) {
+        out.push(manifest)
+    }
+    out
+}
+
+fn rsc_pnpm_workspace_patterns(scan: RepositoryScanContext) -> Vec<str> needs { std.sys.Fs } {
+    let patterns: Vec<str> = Vec.new()
+    let text = match scan.cached_text("pnpm-workspace.yaml".clone()) {
+        .Some(t) => t,
+        .None => std.sys.Fs.read_text(scan.resolve("pnpm-workspace.yaml".clone())) catch { _ => return patterns }
+    }
+    let in_packages = false
+    for raw in text.split("\n") {
+        let comment_idx = raw.find("#") ?? raw.len()
+        let no_comment = if comment_idx < raw.len() {
+            raw[..comment_idx].clone()
+        } else {
+            raw.clone()
+        }
+        let trimmed = no_comment.trim().clone()
+        if !in_packages {
+            if trimmed.starts_with("packages:") {
+                let inline = trimmed["packages:".len()..].trim().clone()
+                if inline.starts_with("[") && inline.ends_with("]") {
+                    let inside = inline[1..inline.len() - 1].clone()
+                    for part in inside.split(",") {
+                        let p = rsc_clean_workspace_pattern(part.clone())
+                        if p.len() > 0 {
+                            patterns.push(p)
+                        }
+                    }
+                    return patterns
+                }
+                in_packages = true
+            }
+            continue
+        }
+        if trimmed.len() == 0 {
+            continue
+        }
+        if trimmed.starts_with("- ") {
+            let p = rsc_clean_workspace_pattern(trimmed[2..].clone())
+            if p.len() > 0 {
+                patterns.push(p)
+            }
+            continue
+        }
+        if !trimmed.starts_with("-") {
+            break
+        }
+    }
+    patterns
+}
+
+pub fn RepositoryScanContext.workspace_package_json_paths(
+    scan: RepositoryScanContext,
+) -> Vec<str> needs { std.sys.Fs } {
+    if scan.workspace_manifests_ready || scan.workspace_manifests.len() > 0 {
+        return scan.workspace_manifests.clone()
+    }
+    let manifests: Vec<str> = Vec.new()
+    if scan.path_exists(scan.resolve("package.json")) {
+        manifests.push("package.json".clone())
+    }
+    let patterns: Vec<str> = Vec.new()
+    let entry = scan.load_package_json("package.json")
+    match entry.value {
+        .Some(value) => {
+            match value.get("workspaces") {
+                .Some(.Seq(items)) => {
+                    for item in items {
+                        match item {
+                            .Str(s) => patterns.push(s.clone()),
+                            _ => {}
+                        }
+                    }
+                }
+                .Some(.Map(_)) => {
+                    let workspaces = value.get("workspaces") ?? .Null
+                    match workspaces.get("packages") {
+                        .Some(.Seq(items)) => {
+                            for item in items {
+                                match item {
+                                    .Str(s) => patterns.push(s.clone()),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        .None => {}
+    }
+    for pattern in rsc_pnpm_workspace_patterns(scan) {
+        patterns.push(pattern.clone())
+    }
+    for pattern in patterns {
+        let trimmed = pattern.trim().clone()
+        if trimmed.starts_with("!") {
+            continue
+        }
+        for manifest in rsc_workspace_dirs(scan, pattern) {
+            if !manifests.contains(manifest.clone()) {
+                manifests.push(manifest.clone())
+            }
+        }
+    }
+    manifests
+}
+
+
+pub fn RepositoryScanContext.cached_package_json(
+    scan: RepositoryScanContext,
+    relative_path: str,
+) -> Option<YamlValue> {
+    let value = scan.package_json_values.get(relative_path) ?? .Null
+    match value {
+        .Null => .None,
+        _ => .Some(value.clone())
+    }
+}
+
+pub fn RepositoryScanContext.cached_workspace_package_json_paths(
+    scan: RepositoryScanContext,
+) -> Vec<str> {
+    scan.workspace_manifests.clone()
+}
+
+
+fn rsc_cache_key(relative: str) -> str {
+    let normalized = mbc_posix_normalize(relative.replace("\\", "/"))
+    normalized
+}
+
+pub fn RepositoryScanContext.cached_text(
+    scan: RepositoryScanContext,
+    relative: str,
+) -> Option<str> {
+    let key = rsc_cache_key(relative)
+    if scan.text_cache.contains(key.clone()) {
+        let v = scan.text_cache.get(key) ?? ""
+        return .Some(v.clone())
+    }
+    .None
+}
+
+pub fn RepositoryScanContext.cached_has(scan: RepositoryScanContext, relative: str) -> bool {
+    let key = rsc_cache_key(relative)
+    scan.known_paths.contains(key) || scan.known_dirs.contains(key)
+}
+
+pub fn RepositoryScanContext.cached_has_text(scan: RepositoryScanContext, relative: str) -> bool {
+    let key = rsc_cache_key(relative)
+    scan.text_cache.contains(key)
+}
+
+pub fn RepositoryScanContext.cached_is_dir(scan: RepositoryScanContext, relative: str) -> bool {
+    scan.known_dirs.contains(rsc_cache_key(relative))
+}
+
+
+pub fn RepositoryScanContext.cached_has_prefix(
+    scan: RepositoryScanContext,
+    prefix: str,
+) -> bool {
+    let found = false
+    scan.known_paths.for_each { p =>
+        if p.starts_with(prefix.clone()) {
+            found = true
+        }
+    }
+    found
+}
+
+pub fn RepositoryScanContext.cached_paths(scan: RepositoryScanContext) -> Vec<str> {
+    if scan.inventory_ready {
+        return scan.sorted_paths.clone()
+    }
+    let out: Vec<str> = Vec.new()
+    scan.known_paths.for_each { p => out.push(p.clone()) }
+    out.sort()
+    out
+}
+
+
+pub fn RepositoryScanContext.cached_size(
+    scan: RepositoryScanContext,
+    relative: str,
+) -> Option<u64> {
+    if scan.file_sizes.contains(relative.clone()) {
+        let v = scan.file_sizes.get(relative) ?? 0
+        return .Some(v)
+    }
+    .None
+}
+
+fn rsc_relative_to_root(scan: RepositoryScanContext, line: str) -> str {
+    let normalized = line.replace("\\", "/")
+    let root = scan.repo_root.replace("\\", "/")
+    if root == "." || root.len() == 0 {
+        if normalized.starts_with("./") {
+            return normalized[2..].clone()
+        }
+        return normalized
+    }
+    if normalized.starts_with(root.clone()) {
+        let rest = normalized[root.len()..]
+        if rest.starts_with("/") {
+            return rest[1..].clone()
+        }
+    }
+    normalized
+}
+
+/// Mirror the TS warmed scanner index (rg/bgrep --files --hidden) and drop
+/// ignored directories. Requires process capability; call from scan setup.
+pub fn RepositoryScanContext.estimate_visible_file_count(
+    scan: RepositoryScanContext,
+) -> Option<u64> needs { std.sys.Process } {
+    for binary in ["rg", "bgrep"] {
+        let cmd = std.sys.command(binary.clone())
+        std.sys.arg(mut cmd, "--files".clone())
+        std.sys.arg(mut cmd, "--hidden".clone())
+        std.sys.arg(mut cmd, scan.repo_root.clone())
+        let out = std.sys.Process.run(cmd) catch { _ => continue }
+        let count: u64 = 0
+        for line in out.stdout.split("\n") {
+            if line.len() == 0 {
+                continue
+            }
+            let rel = rsc_relative_to_root(scan, line.clone())
+            if !rsc_path_has_ignored_dir(rel.clone()) {
+                count += 1
+            }
+        }
+        return .Some(count)
+    }
+    .None
+}
+
+/// Count of visible repository files. Blood precomputes the file inventory in
+/// build_repository_context (the TS estimatedFileCount warmed-index path), so
+/// rules can read the count without filesystem capabilities.
+pub fn RepositoryScanContext.estimated_file_count(scan: RepositoryScanContext) -> Option<u64> {
+    match scan.estimated_files {
+        .Some(n) => return .Some(n),
+        .None => {}
+    }
+    if scan.inventory_ready {
+        return .Some(scan.sorted_paths.len())
+    }
+    .None
+}

@@ -1,0 +1,67 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-zstd-compression-for-pushed-docker-images in
+// the TS suite (no dedicated TS test file exists).
+
+fn zstd_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+fn zstd_shell_job(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    zstd_workflow("on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n")?
+}
+
+test "prefer-zstd-compression flags a pushed buildx build without outputs" {
+    let w = zstd_shell_job("docker buildx build --push -t app .")?
+    let findings = check_prefer_zstd_compression_for_pushed_docker_images(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-zstd-compression-for-pushed-docker-images"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 69
+    assert findings[0].message.contains("build")
+}
+
+test "prefer-zstd-compression accepts zstd OCI output" {
+    let w = zstd_shell_job("docker buildx build --push --output type=registry,compression=zstd,oci-mediatypes=true -t app .")?
+    assert check_prefer_zstd_compression_for_pushed_docker_images(w).len() == 0
+}
+
+test "prefer-zstd-compression flags registry outputs without zstd" {
+    let w = zstd_shell_job("docker buildx build --output type=registry -t app .")?
+    assert check_prefer_zstd_compression_for_pushed_docker_images(w).len() == 1
+}
+
+test "prefer-zstd-compression ignores builds that do not push" {
+    let w = zstd_shell_job("docker buildx build -t app .")?
+    assert check_prefer_zstd_compression_for_pushed_docker_images(w).len() == 0
+}
+
+test "prefer-zstd-compression handles the build-push action" {
+    let missing = zstd_workflow(
+        "on: push\njobs:\n  build:\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          push: true\n",
+    )?
+    assert check_prefer_zstd_compression_for_pushed_docker_images(missing).len() == 1
+
+    let string_push = zstd_workflow(
+        "on: push\njobs:\n  build:\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          push: \"true\"\n",
+    )?
+    assert check_prefer_zstd_compression_for_pushed_docker_images(string_push).len() == 1
+
+    let good = zstd_workflow(
+        "on: push\njobs:\n  build:\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          push: true\n          outputs: type=registry,compression=zstd,oci-mediatypes=true\n",
+    )?
+    assert check_prefer_zstd_compression_for_pushed_docker_images(good).len() == 0
+
+    let not_pushed = zstd_workflow(
+        "on: push\njobs:\n  build:\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          push: false\n",
+    )?
+    assert check_prefer_zstd_compression_for_pushed_docker_images(not_pushed).len() == 0
+}
+
+test "prefer-zstd-compression skips reusable-workflow jobs" {
+    let w = zstd_workflow(
+        "on: push\njobs:\n  build:\n    uses: org/repo/.github/workflows/ci.yml@main\n",
+    )?
+    assert check_prefer_zstd_compression_for_pushed_docker_images(w).len() == 0
+}

@@ -1,0 +1,35 @@
+namespace actions_performance_lint
+
+// Tests for the shell-environment-evidence helper.
+
+test "shell-environment names collect assignments and GITHUB_ENV writes" {
+    assert declared_shell_environment_names("FOO=1 npm install").contains("FOO")
+    let exported = declared_shell_environment_names("export A=1 B=2")
+    assert exported.contains("A")
+    assert exported.contains("B")
+    let env_written = declared_shell_environment_names("echo \"C=3\" >> $$GITHUB_ENV")
+    assert env_written.contains("C")
+    assert declared_shell_environment_names("echo C=3").len() == 0
+}
+
+test "shell-environment values keep only literal assignments" {
+    let literal = declared_shell_environment_values("FOO=bar")
+    assert (literal.get("FOO") ?? "") == "bar"
+
+    let expanded = declared_shell_environment_values("FOO=$$BAR")
+    assert (expanded.get("FOO") ?? "") == ""
+
+    let substituted = declared_shell_environment_values("FOO=$$(cmd)")
+    assert (substituted.get("FOO") ?? "") == ""
+
+    let percent = declared_shell_environment_values("FOO=1%x")
+    assert (percent.get("FOO") ?? "") == ""
+}
+
+test "shell-environment github values merge GITHUB_ENV writes" {
+    let written = github_environment_values("echo \"C=3\" >> $$GITHUB_ENV")
+    assert (written.get("C") ?? "") == "3"
+
+    let other = github_environment_values("echo \"C=3\" > other.txt")
+    assert (other.get("C") ?? "") == ""
+}

@@ -1,0 +1,335 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-setup-gradle-6-2-for-enhanced-cache.ts.
+
+pub fn prefer_setup_gradle_62_for_enhanced_cache_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-setup-gradle-6-2-for-enhanced-cache",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-setup-gradle-6-2-for-enhanced-cache.md",
+    )
+}
+
+fn gradle_action() -> str {
+    "gradle/actions/setup-gradle".clone()
+}
+
+fn gradle_with_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_node {
+        .Some(id) => match d.get(id, key) {
+            .Some(v) => .Some(d.value(v)),
+            .None => .None
+        },
+        .None => .None
+    }
+}
+
+fn gradle_is_true(value: Option<YamlValue>) -> bool {
+    match value {
+        .Some(.Bool(b)) => b,
+        .Some(.Str(s)) => s == "true",
+        _ => false
+    }
+}
+
+fn gradle_false_or_default(value: Option<YamlValue>) -> bool {
+    match value {
+        .None => true,
+        .Some(.Bool(b)) => !b,
+        .Some(.Str(s)) => ascii_lower(s.trim()) == "false",
+        _ => false
+    }
+}
+
+fn gradle_pull_request_only(workflow: WorkflowDocument) -> bool {
+    let events = get_trigger_facts(workflow).events
+    if events.len() == 0 {
+        return false
+    }
+    let all_pr = true
+    events.for_each { event =>
+        if event != "pull_request" {
+            all_pr = false
+        }
+    }
+    all_pr
+}
+
+/// `github.event_name == 'pull_request'`, optionally wrapped in `${{ }}`.
+fn gradle_if_is_pr_only(text: str) -> bool {
+    let t = text.trim().clone()
+    if t.starts_with("$${{") {
+        t = t[3..].trim().clone()
+    }
+    if t.ends_with("}}") {
+        t = t[..t.len() - 2].trim().clone()
+    }
+    if !t.starts_with("github.event_name") {
+        return false
+    }
+    let rest = t[17..].trim()
+    if !rest.starts_with("==") {
+        return false
+    }
+    let rhs = rest[2..].trim()
+    if rhs.len() < 2 {
+        return false
+    }
+    let quote = rhs.byte(0)
+    if quote != 39 && quote != 34 {
+        return false
+    }
+    if rhs.byte(rhs.len() - 1) != quote {
+        return false
+    }
+    rhs[1..rhs.len() - 1] == "pull_request"
+}
+
+fn gradle_can_write_enhanced_cache(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> bool {
+    let d = workflow.doc
+    match gradle_with_value(d, step, "cache-provider") {
+        .Some(provider) => {
+            match provider {
+                .Str(s) => if s != "enhanced" { return false },
+                _ => return false
+            }
+        }
+        .None => {}
+    }
+    if !gradle_false_or_default(gradle_with_value(d, step, "cache-disabled"))
+        || !gradle_false_or_default(gradle_with_value(d, step, "cache-read-only"))
+    {
+        return false
+    }
+    match gradle_with_value(d, step, "cache-cleanup") {
+        .Some(cleanup) => match cleanup {
+            .Str(s) => {
+                if s != "on-success" && s != "always" {
+                    return false
+                }
+            }
+            _ => return false
+        },
+        .None => {}
+    }
+    match gradle_with_value(d, step, "gradle-home-cache-cleanup") {
+        .Some(.Bool(false)) => return false,
+        .Some(.Str(s)) => if s == "false" { return false },
+        _ => {}
+    }
+    let read_only = gradle_with_value(d, step, "cache-read-only")
+    let write_only = gradle_is_true(gradle_with_value(d, step, "cache-write-only"))
+    if read_only is .None && !write_only {
+        let job_if = match job.raw(workflow).get("if") {
+            .Some(.Str(s)) => s.trim().clone(),
+            _ => "".clone()
+        }
+        if gradle_pull_request_only(workflow) || gradle_if_is_pr_only(job_if) {
+            return false
+        }
+    }
+    job_allows_actions_cache_save(workflow, job)
+}
+
+fn gradle_is_assignment(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let b = word.byte(0)
+    if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let c = word.byte(i)
+        if c == 61 {
+            return true
+        }
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn gradle_basename(word: str) -> str {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < word.len() {
+        let b = word.byte(i)
+        if b == 47 || b == 92 {
+            start = i + 1
+        }
+        i += 1
+    }
+    word[start..].clone()
+}
+
+fn gradle_is_task_word(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < word.len() {
+        let b = word.byte(i)
+        let ok = (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || (b >= 48 && b <= 57)
+            || b == 95
+            || b == 45
+            || b == 58
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    let start: u64 = if word.contains(":") { (word.rfind(":") ?? 0) + 1 } else { 0 }
+    if start >= word.len() {
+        return false
+    }
+    let b = word.byte(start)
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn gradle_normalize_command(command: str) -> str {
+    let out = command.clone()
+    while out.contains("$${{") && out.contains("}}") {
+        let start = out.find("$${{") ?? 0
+        let rest = out[start + 3..]
+        if !rest.contains("}}") {
+            break
+        }
+        let end = start + 3 + (rest.find("}}") ?? 0) + 2
+        let prefix = out[..start]
+        let suffix = out[end..]
+        out = "${prefix}__dynamic__$suffix"
+    }
+    if out.contains(".\\gradlew.bat") {
+        out = out.replace(".\\gradlew.bat", "./gradlew.bat")
+    }
+    out
+}
+
+fn gradle_runs_task(d: YamlDoc, step: WorkflowStep) -> bool {
+    if step_is_statically_disabled(d, step) {
+        return false
+    }
+    for command in shell_command_segments(step.run ?? "") {
+        let normalized = gradle_normalize_command(command)
+        let .Some(words) = static_shell_words(normalized) else { continue }
+        let start: u64 = 0
+        while start < words.len() && gradle_is_assignment(words[start]) {
+            start += 1
+        }
+        if start >= words.len() {
+            continue
+        }
+        let executable = gradle_basename(words[start])
+        if executable != "gradle" && executable != "gradlew" && executable != "gradlew.bat" {
+            continue
+        }
+        let rest = words.slice(start + 1, words.len())
+        let has_info_flag = false
+        for word in rest {
+            if word == "--version" || word == "-v" || word == "--help" || word == "-h" {
+                has_info_flag = true
+            }
+        }
+        if has_info_flag {
+            continue
+        }
+        let value_flags = "-p --project-dir -g --gradle-user-home -I --init-script -b --build-file -c --settings-file --include-build --console --warning-mode -x --exclude-task -P -D"
+            .split(" ")
+        let index: u64 = 0
+        while index < rest.len() {
+            let word = rest[index]
+            if value_flags.contains(word) {
+                index += 2
+            } else if gradle_is_task_word(word) {
+                return true
+            } else {
+                index += 1
+            }
+        }
+    }
+    false
+}
+
+fn gradle_join(items: Vec<str>, sep: str) -> str {
+    let out = ""
+    for item in items {
+        if !out.is_empty() {
+            out.push(sep)
+        }
+        out.push(item)
+    }
+    out
+}
+
+pub fn check_prefer_setup_gradle_62_for_enhanced_cache(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let first_anchor: Option<yaml.NodeId> = .None
+        let offender_uses = Vec.new()
+        let index: u64 = 0
+        while index < job.steps.len() {
+            let step = job.steps[index]
+            let eligible = !step_is_statically_disabled(workflow.doc, step)
+                && !cache_action_version_is_below(step, gradle_action(), (6, 0, 0))
+                && cache_action_version_is_below(step, gradle_action(), (6, 2, 0))
+                && gradle_can_write_enhanced_cache(workflow, job, step)
+            let has_later_gradle = false
+            if eligible {
+                let j = index + 1
+                while j < job.steps.len() {
+                    if gradle_runs_task(workflow.doc, job.steps[j]) {
+                        has_later_gradle = true
+                    }
+                    j += 1
+                }
+            }
+            if eligible && has_later_gradle {
+                if first_anchor is .None {
+                    first_anchor = .Some(match step.uses_node {
+                        .Some(n) => n,
+                        .None => step.node
+                    })
+                }
+                let uses = step.uses ?? ""
+                offender_uses.push(uses.clone())
+            }
+            index += 1
+        }
+        let anchor = match first_anchor {
+            .Some(n) => n,
+            .None => continue
+        }
+        let uses_list = gradle_join(offender_uses, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" builds with Enhanced caching and setup-gradle v6 below 6.2: $uses_list.",
+            "setup-gradle 6.2 makes Enhanced cache cleanup inspect filesystem state without launching Gradle or a JVM in the post step. It also stores the local build cache separately and excludes transient housekeeping files, reducing cache size and improving reuse. These changes concern Gradle User Home caching, not enabling Gradle task-output caching.",
+            "Upgrade gradle/actions/setup-gradle within v6 to v6.2.0 or a later compatible release, keeping Enhanced caching, cache read/write and cleanup policies, keys and paths intact. Preserve the Gradle version, wrapper and dependency-graph/Build Scan settings. Measure post-step time and cache transfer rather than assuming a build-task speedup.",
+            "Compare cache-cleanup/post-step duration, cache size, restore/save time and total job duration with the same Gradle tasks and cache state. Verify equivalent task outputs and cache behavior.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and update its old v6 setup-gradle refs to v6.2.0 or later. Keep Enhanced provider, cache permissions, cleanup, keys, paths and Gradle version unchanged, then compare post-step JVM startup and cache-transfer costs.",
+            50,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_setup_gradle_62_for_enhanced_cache_meta(),
+            .Some(anchor),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

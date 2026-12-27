@@ -1,0 +1,30 @@
+namespace actions_performance_lint
+
+test "pnpm version comparison" {
+    assert pnpm_version_is_below_1210(.Some(.Str("12.9.0")))
+    assert !pnpm_version_is_below_1210(.Some(.Str("12.10.0")))
+    assert pnpm_version_is_below_1210(.Some(.Str("11")))
+    assert !pnpm_version_is_below_1210(.Some(.Str("12")))
+    assert pnpm_version_is_below_1210(.Some(.Str("v12.9")))
+    assert !pnpm_version_is_below_1210(.Some(.Str("12.x")))
+    assert pnpm_version_is_below_1210(.Some(.Str("12.9+sha256.abc123")))
+    assert !pnpm_version_is_below_1210(.Some(.Str("latest")))
+    assert pnpm_version_is_below_1210(.Some(.Int(11)))
+    assert !pnpm_version_is_below_1210(.None)
+}
+
+test "prefer-pnpm rule flags old pnpm in action-setup" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - uses: pnpm/action-setup@v4\n        with:\n          version: 12.9.0\n      - uses: pnpm/action-setup@v4\n        with:\n          version: 12.10.0\n",
+    )?
+    let findings = check_prefer_pnpm_12_10(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-pnpm-12-10"
+    assert findings[0].confidence == .Medium
+    assert findings[0].severity == .Warning
+    assert findings[0].message.contains("Job \"build\"")
+    assert findings[0].message.contains("12.9.0")
+    assert findings[0].score == 45
+}

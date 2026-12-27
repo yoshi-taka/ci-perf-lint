@@ -1,0 +1,194 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-standard-arm-runner-for-portable-tooling.ts.
+// The TS matcher table is applied to the single unwrapped tool word, so the
+// port classifies that word directly.
+
+pub fn prefer_standard_arm_runner_for_portable_tooling_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-standard-arm-runner-for-portable-tooling",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-standard-arm-runner-for-portable-tooling.md",
+    )
+}
+
+/// Display name for a portable lint/format tool, or `.None`.
+fn portable_tool_name(tool: str) -> Option<str> {
+    let t = ascii_lower(tool)
+    if t == "oxlint" {
+        return .Some("Oxlint".clone())
+    }
+    if t == "oxfmt" {
+        return .Some("Oxfmt".clone())
+    }
+    if t == "ruff" {
+        return .Some("Ruff".clone())
+    }
+    if t == "biome" || t == "@biomejs/biome" {
+        return .Some("Biome".clone())
+    }
+    if t == "actionlint" || t == "--actionlint" {
+        return .Some("actionlint".clone())
+    }
+    if t == "shellcheck" || t == "--shellcheck" {
+        return .Some("ShellCheck".clone())
+    }
+    if t == "yamllint" || t == "--yamllint" {
+        return .Some("yamllint".clone())
+    }
+    if t == "markdownlint" || t == "markdownlint-cli" || t == "markdownlint-cli2" {
+        return .Some("markdownlint".clone())
+    }
+    if t == "cspell" {
+        return .Some("cspell".clone())
+    }
+    .None
+}
+
+fn starts_with_word(s: str, prefix: str) -> bool {
+    if !s.starts_with(prefix) {
+        return false
+    }
+    if s.len() == prefix.len() {
+        return true
+    }
+    let b = s.byte(prefix.len())
+    b == 32 || b == 9
+}
+
+/// `^(?:docker\s+build\b|cargo\s+(?:build|test)\b|go\s+(?:build|test)\b|
+/// (?:mvn|gradle|electron|tauri|make|cmake|node-gyp|playwright|cypress|vitest|
+/// jest|pytest|tsc|typecheck|webpack|rollup)\b|(?:next|vite)\s+build\b)`
+fn is_architecture_sensitive(joined: str) -> bool {
+    let s = ascii_lower(joined)
+    if starts_with_word(s, "docker build") {
+        return true
+    }
+    if starts_with_word(s, "cargo build") || starts_with_word(s, "cargo test") {
+        return true
+    }
+    if starts_with_word(s, "go build") || starts_with_word(s, "go test") {
+        return true
+    }
+    for word in [
+        "mvn", "gradle", "electron", "tauri", "make", "cmake", "node-gyp", "playwright",
+        "cypress", "vitest", "jest", "pytest", "tsc", "typecheck", "webpack", "rollup",
+    ] {
+        if starts_with_word(s, word) {
+            return true
+        }
+    }
+    starts_with_word(s, "next build") || starts_with_word(s, "vite build")
+}
+
+pub struct PortableToolingAnalysis {
+    pub tool_name: Option<str>
+    pub tool_step_index: Option<u64>
+    pub has_architecture_sensitive_work: bool
+}
+
+fn analyze_portable_tooling_job(job: WorkflowJob) -> PortableToolingAnalysis {
+    let tool_name: Option<str> = .None
+    let tool_step_index: Option<u64> = .None
+    let has_architecture_sensitive_work = false
+
+    let step_index: u64 = 0
+    while step_index < job.steps.len() {
+        let step = job.steps[step_index]
+        let commands = shell_invocations(step.run ?? "", true)
+
+        if !has_architecture_sensitive_work {
+            if step.uses is .Some(uses) && architecture_sensitive_uses(uses) {
+                has_architecture_sensitive_work = true
+            }
+            for words in commands {
+                let head = words_join(words.slice(0, min_u64(2, words.len())), " ")
+                if is_architecture_sensitive(head) {
+                    has_architecture_sensitive_work = true
+                }
+                let tool = if words.len() > 0 { words[0] } else { "" }
+                let action = if words.len() > 1 { words[1] } else { "" }
+                if tool.starts_with("$")
+                    || tool.starts_with("`")
+                    || (tool == "cargo" && action != "fmt")
+                    || in_strs(["cross", "napi", "node-gyp"], tool)
+                {
+                    has_architecture_sensitive_work = true
+                }
+            }
+        }
+
+        if tool_name.is_none() {
+            for words in commands {
+                let tool = if words.len() > 0 { words[0] } else { "" }
+                if portable_tool_name(tool) is .Some(name) {
+                    tool_name = .Some(name)
+                    tool_step_index = .Some(step_index)
+                    break
+                }
+            }
+        }
+
+        if tool_name.is_some() && has_architecture_sensitive_work {
+            break
+        }
+        step_index += 1
+    }
+
+    PortableToolingAnalysis { tool_name, tool_step_index, has_architecture_sensitive_work }
+}
+
+fn architecture_sensitive_uses(uses: str) -> bool {
+    let u = ascii_lower(uses)
+    u.starts_with("docker/build-push-action@") || u.starts_with("docker/setup-qemu-action@")
+}
+
+fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+pub fn check_prefer_standard_arm_runner_for_portable_tooling(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !job_runs_on_standard_x64_ubuntu(workflow.doc, job)
+            || job_runs_on_arm_like_runner(workflow.doc, job)
+            || raw_truthy(workflow.doc, job, "container")
+            || job_has_unresolved_runner_execution(workflow, job)
+        {
+            continue
+        }
+
+        let analysis = analyze_portable_tooling_job(job)
+        if analysis.has_architecture_sensitive_work {
+            continue
+        }
+        let .Some(tool_name) = analysis.tool_name else { continue }
+        let .Some(step_index) = analysis.tool_step_index else { continue }
+
+        let arm_label = suggested_standard_arm_ubuntu_runner(workflow.doc, job)
+        let arm_target = match arm_label {
+            .Some(label) => "`$label`",
+            .None => "the standard arm64 Ubuntu runner matching this job's image"
+        }
+
+        let step = job.steps[step_index]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" is lightweight, architecture-portable tooling on a standard x64 Ubuntu runner (detected: $tool_name).",
+            "$tool_name is only the portability signal; the recommendation is about the runner. This job looks like lint/format tooling without visible native builds, browser tests, typechecking, or containers, so it is a reasonable candidate for the matching standard GitHub-hosted arm64 Ubuntu runner. For short portable jobs, many runs are still rounded to a whole billable minute, so switching eligible work off standard x64 can improve cost or runner efficiency, but only if installs, caches, and output stay compatible on arm64.",
+            "Test changing this job's runner label to $arm_target; keep the switch only if the same tooling command installs cleanly, reuses caches as expected, and produces equivalent output.",
+            "Compare wall-clock duration, billed runner time, setup/cache time, and failure rate across several runs before and after changing only the runner label.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and test whether this lightweight portable tooling path can run on $arm_target. Treat $tool_name as the compatibility signal, not as the optimization itself; verify install/cache behavior and output before changing the default runner.",
+            50,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_standard_arm_runner_for_portable_tooling_meta(),
+            .Some(step.run_node ?? step.node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

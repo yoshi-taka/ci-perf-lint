@@ -1,0 +1,176 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/dependency-install-evidence.ts.
+
+pub struct DependencyInstall {
+    pub words: Vec<str>
+    pub tool: str
+    pub python: bool
+    pub options: Vec<InvocationOption>
+    pub packages: Vec<str>
+    pub environment: Map<str, str>
+}
+
+fn die_value_options() -> Vec<str> {
+    "--index-url --extra-index-url --find-links -f --torch-backend --no-binary --only-binary --omit --requirement -r --constraint --log --proxy --timeout --retries --cert --client-cert --cache-dir --target -t --prefix --root --platform --python-version --implementation --abi --report --group --source --registry --trusted-host --config-settings --editable -e"
+        .split(" ")
+}
+
+fn die_option_names() -> Vec<str> {
+    let names = Vec.new()
+    for name in die_value_options() {
+        names.push(name.clone())
+    }
+    names.push("--option".clone())
+    names
+}
+
+fn die_clone_environment(source: Map<str, str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    source.for_each { key, value =>
+        let _ = out.insert(key.clone(), value.clone())
+    }
+    out
+}
+
+fn die_merge(base: Map<str, str>, extra: Map<str, str>) -> Map<str, str> {
+    let out = die_clone_environment(base)
+    extra.for_each { key, value =>
+        let _ = out.insert(key.clone(), value.clone())
+    }
+    out
+}
+
+fn die_is_pip(tool: str) -> bool {
+    tool == "pip" || tool == "pip2" || tool == "pip3"
+}
+
+fn die_is_assignment(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let b = word.byte(0)
+    if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let c = word.byte(i)
+        if c == 61 {
+            return true
+        }
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn die_all_assignments(words: Vec<str>) -> bool {
+    for word in words {
+        if !die_is_assignment(word) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn dependency_install_commands(
+    text: str,
+    initial_environment: Map<str, str>,
+) -> Vec<DependencyInstall> {
+    let out = Vec.new()
+    for source in shell_execution_texts(text, 0) {
+        let environment = die_clone_environment(initial_environment)
+        for segment in shell_command_segments(source) {
+            let declared = declared_shell_environment_values(segment)
+            for name in declared_shell_environment_names(segment) {
+                let existing = declared.get(name) ?? "__die_absent__"
+                if existing == "__die_absent__" {
+                    let _ = declared.insert(name.clone(), "$$__unknown_environment__".clone())
+                }
+            }
+
+            let commands = shell_commands(segment)
+            let raw = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
+            let raw_first = if raw.len() > 0 { raw[0] } else { "" }
+            if raw_first == "export" || raw_first == "readonly" || die_all_assignments(raw) {
+                environment = die_merge(environment, declared)
+            }
+
+            for words in tool_invocations(segment) {
+                let tool = if words.len() > 0 { words[0] } else { "" }
+                let operands = invocation_operands(words, die_option_names())
+                let count: u64 = 1
+                let python = false
+                if die_is_pip(tool) || tool == "pipx" {
+                    python = true
+                    if operands.len() == 0 || operands[0] != "install" {
+                        continue
+                    }
+                } else if tool == "uv" {
+                    python = true
+                    if operands.len() > 1 && operands[0] == "pip" && operands[1] == "install" {
+                        count = 2
+                    } else if operands.len() == 0 || operands[0] != "add" {
+                        continue
+                    }
+                } else if tool == "poetry" {
+                    python = true
+                    if operands.len() == 0
+                        || (operands[0] != "add" && operands[0] != "install")
+                    {
+                        continue
+                    }
+                } else if in_strs(
+                    "npm pnpm yarn bun apt apt-get apk dnf yum".split(" "),
+                    tool,
+                ) {
+                    if operands.len() == 0
+                        || !in_strs("install ci add i".split(" "), operands[0])
+                    {
+                        continue
+                    }
+                } else {
+                    continue
+                }
+
+                let options = invocation_options(words, die_option_names())
+                let has_help = false
+                for option in options {
+                    if option.name == "--help"
+                        || option.name == "-h"
+                        || option.name == "--version"
+                        || option.name == "--dry-run"
+                    {
+                        has_help = true
+                    }
+                }
+                if has_help {
+                    continue
+                }
+
+                let packages: Vec<str> = Vec.new()
+                if count <= operands.len() {
+                    for operand in operands.slice(count, operands.len()) {
+                        packages.push(operand.clone())
+                    }
+                }
+                let owned_words = Vec.new()
+                for word in words {
+                    owned_words.push(word.clone())
+                }
+                out.push(DependencyInstall {
+                    words: owned_words,
+                    tool: tool.clone(),
+                    python,
+                    options,
+                    packages,
+                    environment: die_merge(environment, declared),
+                })
+            }
+        }
+    }
+    out
+}

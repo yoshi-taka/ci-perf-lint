@@ -1,0 +1,116 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avoid-duplicate-prettier-check.ts. Package scripts come
+// from RuleContext instead of the async scan context.
+
+pub fn avoid_duplicate_prettier_check_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "avoid-duplicate-prettier-check",
+        .Warning,
+        .High,
+        "docs/rules/avoid-duplicate-prettier-check.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn entry_display_name(entry: CommandEntry) -> str {
+    if !entry.step_name.is_empty() && entry.step_name != "(unnamed)" {
+        return entry.step_name.clone()
+    }
+    if !entry.job_name.is_empty() && entry.job_name != "(unnamed)" {
+        return entry.job_name.clone()
+    }
+    let text = collapse_whitespace(entry.text)
+    if text.len() > 40 {
+        "`${text[..37]}...`"
+    } else {
+        "`$text`"
+    }
+}
+
+pub struct PrettierOccurrence {
+    pub label: str
+    pub node: Option<yaml.NodeId>
+}
+
+fn join_set(values: Set<str>, sep: str) -> str {
+    let out = ""
+    let first = true
+    values.for_each { v =>
+        if !first {
+            out.push(sep)
+        }
+        out.push(v)
+        first = false
+    }
+    out
+}
+
+fn build_prettier_duplicate_diagnostic(
+    workflow: WorkflowDocument,
+    target: str,
+    list: Vec<PrettierOccurrence>,
+) -> Diagnostic {
+    let labels = Set.new()
+    for o in list {
+        let _ = labels.insert(o.label.clone())
+    }
+    let label_text = join_set(labels, ", ")
+    let first_node: Option<yaml.NodeId> = if list.len() > 0 { list[0].node } else { .None }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Prettier runs `--check $target` more than once in this pipeline ($label_text).",
+        "A package script such as `prettier --check . && eslint .` can hide a formatting check that a separate step also runs. Both runs cover the same file scope, so the second pass repeats work without adding coverage.",
+        "Keep one Prettier check for that scope: either remove it from the composite script or drop the dedicated step, then run ESLint without the duplicated formatting pass.",
+        "Compare step durations and total runner minutes after removing one of the identical `prettier --check` invocations, and confirm the check still fails on formatting drift.",
+        "Review the $label_text steps in ${workflow.relative_path} and the package scripts they call. Remove only the redundant `prettier --check $target` call while preserving formatting enforcement.",
+        64,
+    )
+    build_diagnostic(
+        workflow,
+        avoid_duplicate_prettier_check_meta(),
+        first_node,
+        .Legacy(details),
+    )
+}
+
+pub fn check_avoid_duplicate_prettier_check(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let scripts = context.package_scripts
+    if scripts.len() == 0 {
+        return Vec.new()
+    }
+
+    let skipped_jobs = Set.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || job_has_matrix(workflow, job) {
+            let _ = skipped_jobs.insert(job.id.clone())
+        }
+    }
+
+    let occurrences: Map<str, Vec<PrettierOccurrence>> = Map.new()
+    for entry in collect_command_entries(workflow) {
+        if skipped_jobs.contains(entry.job_name) {
+            continue
+        }
+        for segment in expand_package_script_segments(entry.text, scripts, 4) {
+            let .Some(target) = prettier_check_target(segment) else { continue }
+            let list: Vec<PrettierOccurrence> = occurrences.get(target) ?? Vec.new()
+            list.push(PrettierOccurrence {
+                label: entry_display_name(entry),
+                node: entry.node,
+            })
+            let _ = occurrences.insert(target.clone(), list)
+        }
+    }
+
+    let findings = Vec.new()
+    occurrences.for_each { target, list =>
+        if list.len() >= 2 {
+            findings.push(build_prettier_duplicate_diagnostic(workflow, target, list))
+        }
+    }
+    findings
+}

@@ -1,0 +1,118 @@
+namespace actions_performance_lint
+
+// Tests for reusable-workflow-validation.
+
+fn rwv_test_parse(source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("callee.yml", "", source)?
+}
+
+fn rwv_test_context(build_script: str, test_script: str) -> RuleContext {
+    let ctx = RuleContext.new()
+    let _ = ctx.package_scripts.insert("build", build_script.clone())
+    let _ = ctx.package_scripts.insert("test", test_script.clone())
+    ctx
+}
+
+fn rwv_test_base() -> str {
+    "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n      - run: npm test\n"
+}
+
+test "reusable validation: heavy direct validation is safe" {
+    let workflow = rwv_test_parse(rwv_test_base())?
+    let context = rwv_test_context("tsup src/index.ts", "vitest run")
+    let assessment = assess_reusable_workflow_validation(workflow, context)
+    assert assessment.safe
+    assert assessment.heavy
+    let reason = match assessment.reason {
+        .Some(r) => r.clone(),
+        .None => "".clone()
+    }
+    assert reason.contains("heavy direct job(s)")
+    assert reason.contains("verify")
+    assert reason.contains("direct jobs")
+}
+
+test "reusable validation: job concurrency removes the heavy witness" {
+    let workflow = rwv_test_parse(
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    concurrency: group\n    steps:\n      - run: npm run build\n",
+    )?
+    let context = rwv_test_context("tsup src/index.ts", "vitest run")
+    let assessment = assess_reusable_workflow_validation(workflow, context)
+    assert assessment.safe
+    assert !assessment.heavy
+}
+
+test "reusable validation: unsafe work abstains" {
+    let publish = rwv_test_parse(
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n  upload:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm publish\n",
+    )?
+    let context = rwv_test_context("tsup src/index.ts", "vitest run")
+    let assessment = assess_reusable_workflow_validation(publish, context)
+    assert !assessment.safe
+    let reason = match assessment.reason {
+        .Some(r) => r.clone(),
+        .None => "".clone()
+    }
+    assert reason.contains("not safe")
+    assert reason.contains("upload")
+    assert reason.contains("package publish")
+
+    let unknown_action = rwv_test_parse(
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n      - uses: unknown/task@v1\n",
+    )?
+    let context2 = rwv_test_context("tsup src/index.ts", "vitest run")
+    let assessment2 = assess_reusable_workflow_validation(unknown_action, context2)
+    assert !assessment2.safe
+
+    let hook_context = rwv_test_context("tsup src/index.ts", "vitest run")
+    let _ = hook_context.package_scripts.insert("prebuild", "npm publish")
+    let hook_workflow = rwv_test_parse(rwv_test_base())?
+    assert !assess_reusable_workflow_validation(hook_workflow, hook_context).safe
+}
+
+test "reusable validation: script names alone do not prove expensive work" {
+    let workflow = rwv_test_parse(rwv_test_base())?
+    let context = rwv_test_context("echo build", "printf tests")
+    let assessment = assess_reusable_workflow_validation(workflow, context)
+    assert assessment.safe
+    assert !assessment.heavy
+}
+
+test "reusable validation: custom shells and env abstain" {
+    let custom_shell = rwv_test_parse(
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n        shell: pwsh\n",
+    )?
+    let context = rwv_test_context("tsup src/index.ts", "vitest run")
+    let assessment = assess_reusable_workflow_validation(custom_shell, context)
+    assert !assessment.safe
+
+    let with_env = rwv_test_parse(
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    env:\n      MODE: production\n    steps:\n      - run: npm run build\n",
+    )?
+    let context2 = rwv_test_context("tsup src/index.ts", "vitest run")
+    assert !assess_reusable_workflow_validation(with_env, context2).safe
+
+    let subdir = rwv_test_parse(
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n        working-directory: sub\n",
+    )?
+    let context3 = rwv_test_context("tsup src/index.ts", "vitest run")
+    let assessment3 = assess_reusable_workflow_validation(subdir, context3)
+    assert !assessment3.safe
+    assert assessment3.heavy
+}
+
+test "reusable validation: nested call jobs are excluded" {
+    let workflow = rwv_test_parse(
+        "on: workflow_call\njobs:\n  child:\n    uses: ./.github/workflows/leaf.yml\n",
+    )?
+    let context = rwv_test_context("tsup src/index.ts", "vitest run")
+    let assessment = assess_reusable_workflow_validation(workflow, context)
+    assert assessment.safe
+    assert !assessment.heavy
+    let reason = match assessment.reason {
+        .Some(r) => r.clone(),
+        .None => "".clone()
+    }
+    assert reason.contains("nested call job(s)")
+    assert reason.contains("child")
+}

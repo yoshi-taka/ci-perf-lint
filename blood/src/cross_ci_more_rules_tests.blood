@@ -1,0 +1,502 @@
+namespace actions_performance_lint
+
+test "cross-CI docker bake file unused in CI" {
+    let bk_source = "steps:\n  - label: build\n    command: docker build .\n"
+    let bk = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bk_source)?
+    let bks = Vec.new()
+    bks.push(bk.clone())
+    let fb = collect_docker_bake_file_unused_in_ci_buildkite(bks.clone(), true)
+    assert fb.len() == 1
+    assert fb[0].rule_id == "docker-bake-file-unused-in-ci"
+    assert fb[0].severity == .Warning
+    assert fb[0].confidence == .Medium
+    assert fb[0].score == 70
+    assert fb[0].workflow == ".buildkite/pipeline.yml"
+    assert fb[0].message == "Repository has a Docker bake file, but .buildkite/pipeline.yml builds Docker images without invoking `docker buildx bake`."
+    assert collect_docker_bake_file_unused_in_ci_buildkite(bks, false).len() == 0
+
+    let cc_source = "version: 2.1\njobs:\n  build:\n    docker: [{image: docker:28}]\n    steps:\n      - run: docker build .\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let cc = parse_circleci("/repo/.circleci/config.yml", "/repo", cc_source)?
+    let ccs = Vec.new()
+    ccs.push(cc)
+    let fc = collect_docker_bake_file_unused_in_ci_circleci(ccs, true)
+    assert fc.len() == 1
+    assert fc[0].workflow == ".circleci/config.yml"
+    assert fc[0].message.contains(".circleci/config.yml builds Docker images")
+
+    let gl_source = "build:\n  script:\n    - docker build .\n"
+    let gl = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", gl_source)?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_docker_bake_file_unused_in_ci_gitlab(gls, true)
+    assert fg.len() == 1
+    assert fg[0].workflow == ".gitlab-ci.yml"
+
+    let bake_source = "steps:\n  - label: build\n    command: docker buildx bake\n"
+    let bake = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bake_source)?
+    let bakes = Vec.new()
+    bakes.push(bake)
+    assert collect_docker_bake_file_unused_in_ci_buildkite(bakes, true).len() == 0
+}
+
+test "cross-CI docker cache disabled and prefer buildx" {
+    let bk_source = "steps:\n  - label: build\n    command: docker build --no-cache .\n"
+    let bk = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bk_source)?
+    let bks = Vec.new()
+    bks.push(bk.clone())
+    let cache = collect_docker_build_cache_disabled_in_ci_buildkite(bks)
+    assert cache.len() == 1
+    assert cache[0].rule_id == "docker-build-cache-disabled-in-ci"
+    assert cache[0].confidence == .Medium
+    assert cache[0].score == 80
+    assert cache[0].message == "Job \"build\" disables Docker build cache in CI."
+    let bks2 = Vec.new()
+    bks2.push(bk)
+    let buildx = collect_prefer_buildx_build_over_docker_build_buildkite(bks2)
+    assert buildx.len() == 1
+    assert buildx[0].rule_id == "prefer-buildx-build-over-docker-build"
+    assert buildx[0].score == 68
+    assert buildx[0].message == "Step \"build\" runs `docker build` instead of `docker buildx build`."
+
+    let cc_source = "version: 2.1\njobs:\n  build:\n    docker: [{image: docker:28}]\n    steps:\n      - run: docker build --no-cache .\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let cc = parse_circleci("/repo/.circleci/config.yml", "/repo", cc_source)?
+    let ccs = Vec.new()
+    ccs.push(cc.clone())
+    assert collect_docker_build_cache_disabled_in_ci_circleci(ccs).len() == 1
+    let ccs2 = Vec.new()
+    ccs2.push(cc)
+    let fcc = collect_prefer_buildx_build_over_docker_build_circleci(ccs2)
+    assert fcc.len() == 1
+    assert fcc[0].message == "Step \"(unnamed)\" runs `docker build` instead of `docker buildx build`."
+
+    let gl_source = "build:\n  script:\n    - docker build --no-cache .\n"
+    let gl = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", gl_source)?
+    let gls = Vec.new()
+    gls.push(gl.clone())
+    assert collect_docker_build_cache_disabled_in_ci_gitlab(gls).len() == 1
+    let gls2 = Vec.new()
+    gls2.push(gl)
+    let fgl = collect_prefer_buildx_build_over_docker_build_gitlab(gls2)
+    assert fgl.len() == 1
+    assert fgl[0].message == "Step \"build\" runs `docker build` instead of `docker buildx build`."
+}
+
+test "cross-CI redundant npx bootstrap" {
+    let gl_source = "lint:\n  script:\n    - npm ci\n    - npx eslint .\n"
+    let gl = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", gl_source)?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_redundant_npx_or_bootstrap_gitlab(gls)
+    assert fg.len() == 1
+    assert fg[0].rule_id == "redundant-npx-or-bootstrap"
+    assert fg[0].severity == .Warning
+    assert fg[0].confidence == .Medium
+    assert fg[0].score == 72
+    assert fg[0].message == "Job \"lint\" installs dependencies and still invokes eslint through an x-runner such as npx, pnpx, pnpm dlx, bunx, yarn dlx, uvx, or uv tool run."
+
+    let no_install = "lint:\n  script:\n    - npx eslint .\n"
+    let dg = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", no_install)?
+    let dgs = Vec.new()
+    dgs.push(dg)
+    assert collect_redundant_npx_or_bootstrap_gitlab(dgs).len() == 0
+
+    let cc_source = "version: 2.1\njobs:\n  lint:\n    docker: [{image: cimg/node:22.0}]\n    steps:\n      - run: npm ci\n      - run:\n          name: Lint\n          command: npx eslint .\nworkflows:\n  ci:\n    jobs: [lint]\n"
+    let cc = parse_circleci("/repo/.circleci/config.yml", "/repo", cc_source)?
+    let ccs = Vec.new()
+    ccs.push(cc)
+    let fc = collect_redundant_npx_or_bootstrap_circleci(ccs)
+    assert fc.len() == 1
+    assert fc[0].workflow == ".circleci/config.yml"
+}
+
+test "cross-CI repeated install in same job" {
+    let bk_source = "steps:\n  - label: ci\n    command:\n      - npm install\n      - npm install\n"
+    let bk = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bk_source)?
+    let bks = Vec.new()
+    bks.push(bk)
+    let fb = collect_repeated_install_in_same_job_buildkite(bks)
+    assert fb.len() == 1
+    assert fb[0].rule_id == "repeated-install-in-same-job"
+    assert fb[0].severity == .Warning
+    assert fb[0].confidence == .High
+    assert fb[0].score == 74
+    assert fb[0].message.contains("runs npm install 2 times")
+    assert fb[0].message.contains("#1, #2")
+
+    let gl_source = "ci:\n  script:\n    - npm install\n    - npm install\n"
+    let gl = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", gl_source)?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_repeated_install_in_same_job_gitlab(gls)
+    assert fg.len() == 1
+    assert fg[0].workflow == ".gitlab-ci.yml"
+
+    let cc_source = "version: 2.1\njobs:\n  ci:\n    docker: [{image: cimg/node:22.0}]\n    steps:\n      - run: npm install\n      - run: npm install\nworkflows:\n  ci:\n    jobs: [ci]\n"
+    let cc = parse_circleci("/repo/.circleci/config.yml", "/repo", cc_source)?
+    let ccs = Vec.new()
+    ccs.push(cc)
+    let fc = collect_repeated_install_in_same_job_circleci(ccs)
+    assert fc.len() == 1
+    assert fc[0].workflow == ".circleci/config.yml"
+}
+
+test "cross-CI npm global upgrade diagnostics" {
+    let gl_source = "ci:\n  image: node:24\n  script:\n    - npm install -g npm@latest\n    - npm ci\n"
+    let gl = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", gl_source)?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_unnecessary_npm_global_upgrade_before_npm_install_gitlab(gls)
+    assert fg.len() == 1
+    assert fg[0].rule_id == "unnecessary-npm-global-upgrade-before-npm-install"
+    assert fg[0].severity == .Warning
+    assert fg[0].confidence == .High
+    assert fg[0].score == 60
+    assert fg[0].message == "Step \"ci\" upgrades npm globally before a project npm install step."
+
+    let gl_waste = "ci:\n  image: node:24\n  script:\n    - npm install -g npm@latest\n    - yarn install\n"
+    let dg = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", gl_waste)?
+    let dgs = Vec.new()
+    dgs.push(dg)
+    let fw = collect_wasteful_npm_global_install_gitlab(dgs)
+    assert fw.len() == 1
+    assert fw[0].rule_id == "wasteful-npm-global-install"
+    assert fw[0].severity == .Warning
+    assert fw[0].confidence == .High
+    assert fw[0].score == 65
+    assert fw[0].message == "Step \"ci\" uses yarn/pnpm/bun but also upgrades npm globally."
+
+    let bk_source = "steps:\n  - label: ci\n    command:\n      - npm install -g npm@latest\n      - yarn install\n"
+    let bk = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bk_source)?
+    let bks = Vec.new()
+    bks.push(bk)
+    let fb = collect_wasteful_npm_global_install_buildkite(bks)
+    assert fb.len() == 1
+    assert fb[0].message == "Step \"ci\" uses yarn/pnpm/bun but also upgrades npm globally."
+
+    let cc_source = "version: 2.1\njobs:\n  ci:\n    docker: [{image: cimg/node:24.0}]\n    steps:\n      - run: npm install -g npm@latest\n      - run: npm ci\nworkflows:\n  ci:\n    jobs: [ci]\n"
+    let cc = parse_circleci("/repo/.circleci/config.yml", "/repo", cc_source)?
+    let ccs = Vec.new()
+    ccs.push(cc)
+    let fc = collect_unnecessary_npm_global_upgrade_before_npm_install_circleci(ccs)
+    assert fc.len() == 1
+    assert fc[0].message == "Step \"(unnamed)\" upgrades npm globally before a project npm install step."
+}
+
+test "cross-CI prisma migrate dev" {
+    let gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "migrate:\n  script:\n    - npx prisma migrate dev\n    - npx prisma@5.20.0 migrate dev\n",
+    )?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_avoid_prisma_migrate_dev_in_ci_gitlab(gls)
+    assert fg.len() == 1
+    assert fg[0].rule_id == "avoid-prisma-migrate-dev-in-ci"
+    assert fg[0].severity == .Warning
+    assert fg[0].confidence == .High
+    assert fg[0].score == 60
+    assert fg[0].message == "Job \"migrate\" uses `prisma migrate dev` in CI."
+    assert fg[0].ai_handoff.contains("prisma migrate deploy")
+
+    let cc = parse_circleci(
+        "/repo/.circleci/config.yml",
+        "/repo",
+        "version: 2.1\njobs:\n  migrate:\n    docker: [{image: cimg/node:22.0}]\n    steps:\n      - run: npx prisma migrate dev\nworkflows:\n  ci:\n    jobs: [migrate]\n",
+    )?
+    let ccs = Vec.new()
+    ccs.push(cc)
+    assert collect_avoid_prisma_migrate_dev_in_ci_circleci(ccs).len() == 1
+
+    let bk = parse_buildkite_pipeline(
+        "/repo/.buildkite/pipeline.yml",
+        "/repo",
+        "steps:\n  - label: migrate\n    command:\n      - echo ok\n      - npx prisma migrate dev\n",
+    )?
+    let bks = Vec.new()
+    bks.push(bk)
+    let fb = collect_avoid_prisma_migrate_dev_in_ci_buildkite(bks)
+    assert fb.len() == 1
+    assert fb[0].location.line == 5
+    assert fb[0].location.column == 9
+}
+
+test "cross-CI dynamodb local memory and version diagnostics" {
+    let gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "db:\n  script:\n    - docker run --rm amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb\n",
+    )?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_consider_dynamodb_local_in_memory_gitlab(gls)
+    assert fg.len() == 1
+    assert fg[0].rule_id == "consider-dynamodb-local-in-memory"
+    assert fg[0].severity == .Suggestion
+    assert fg[0].confidence == .Medium
+    assert fg[0].score == 35
+    assert fg[0].message == "Job \"db\" starts disposable amazon/dynamodb-local:latest with -sharedDb and disk-backed storage."
+
+    let cc = parse_circleci(
+        "/repo/.circleci/config.yml",
+        "/repo",
+        "version: 2.1\njobs:\n  db:\n    docker: [{image: cimg/node:22.0}]\n    steps:\n      - run: docker run --rm amazon/dynamodb-local:3.0.0 -jar DynamoDBLocal.jar\n      - run: docker run amazon/dynamodb-local:2.6.0\nworkflows:\n  ci:\n    jobs: [db]\n",
+    )?
+    let ccs = Vec.new()
+    ccs.push(cc)
+    let fc = collect_prefer_dynamodb_local_3_1_circleci(ccs)
+    assert fc.len() == 2
+    assert fc[0].rule_id == "prefer-dynamodb-local-3-1"
+    assert fc[0].score == 45
+    assert fc[0].message.contains("amazon/dynamodb-local:3.0.0")
+    assert fc[1].message.contains("amazon/dynamodb-local:2.6.0")
+
+    let bk = parse_buildkite_pipeline(
+        "/repo/.buildkite/pipeline.yml",
+        "/repo",
+        "steps:\n  - label: db\n    command:\n      - docker run --rm amazon/dynamodb-local:3.0.0 -jar DynamoDBLocal.jar\n",
+    )?
+    let bks = Vec.new()
+    bks.push(bk)
+    assert collect_prefer_dynamodb_local_3_1_buildkite(bks).len() == 1
+}
+
+test "cross-CI npm audit cap and security-name exemption" {
+    let gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "ci:\n  script:\n    - npm audit\n    - npm audit\n    - npm audit\n    - npm audit\nsecurity:\n  script:\n    - npm audit\n",
+    )?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_npm_audit_in_ci_gitlab(gls)
+    assert fg.len() == 3
+    assert fg[0].rule_id == "npm-audit-in-ci"
+    assert fg[0].severity == .Suggestion
+    assert fg[0].confidence == .High
+    assert fg[0].score == 30
+    assert fg[0].message == "Step \"ci\" runs `npm audit` on every push or PR."
+
+    let cc = parse_circleci(
+        "/repo/.circleci/config.yml",
+        "/repo",
+        "version: 2.1\njobs:\n  ci:\n    docker: [{image: cimg/node:22.0}]\n    steps:\n      - run: npm audit\nworkflows:\n  ci:\n    jobs: [ci]\n",
+    )?
+    let ccs = Vec.new()
+    ccs.push(cc)
+    assert collect_npm_audit_in_ci_circleci(ccs).len() == 1
+
+    let bk = parse_buildkite_pipeline(
+        "/repo/.buildkite/pipeline.yml",
+        "/repo",
+        "steps:\n  - label: security\n    command: npm audit\n",
+    )?
+    let bks = Vec.new()
+    bks.push(bk)
+    assert collect_npm_audit_in_ci_buildkite(bks).len() == 0
+}
+
+test "cross-CI mise over nvm and prek over pre-commit" {
+    let gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "ci:\n  script:\n    - npm ci\n    - bash -c \"nvm install 22 && node -v\"\n    - pre-commit run --all-files\n",
+    )?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fnvm = collect_prefer_mise_over_nvm_in_ci_gitlab(gls.clone())
+    assert fnvm.len() == 1
+    assert fnvm[0].rule_id == "prefer-mise-over-nvm-in-ci"
+    assert fnvm[0].score == 45
+    assert fnvm[0].message == "Job \"ci\" uses nvm to install, select, or execute Node.js in CI."
+    let fprek = collect_prefer_prek_over_pre_commit_gitlab(gls)
+    assert fprek.len() == 1
+    assert fprek[0].rule_id == "prefer-prek-over-pre-commit"
+    assert fprek[0].confidence == .Medium
+    assert fprek[0].score == 45
+    assert fprek[0].message == "Job \"ci\" uses pre-commit instead of prek (pre-commit)."
+    assert fprek[0].suggestion == "Replace pre-commit with prek. Install prek and run `prek run --all-files`; keep the existing .pre-commit-config.yaml."
+
+    let bk = parse_buildkite_pipeline(
+        "/repo/.buildkite/pipeline.yml",
+        "/repo",
+        "steps:\n  - label: ci\n    command:\n      - nvm use 22\n      - pre-commit run --all-files\n      - prek run --all-files\n",
+    )?
+    let bks = Vec.new()
+    bks.push(bk)
+    assert collect_prefer_mise_over_nvm_in_ci_buildkite(bks.clone()).len() == 1
+    assert collect_prefer_prek_over_pre_commit_buildkite(bks).len() == 0
+}
+
+test "cross-CI avoid duplicate prettier check" {
+    let gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "lint:\n  script:\n    - npm run lint\nformat:\n  script:\n    - npx prettier --check .\n",
+    )?
+    let gls = Vec.new()
+    gls.push(gl)
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "package.json".clone(),
+        "{\"scripts\":{\"lint\":\"prettier --check . && eslint .\",\"format\":\"prettier --check .\"}}".clone(),
+    )
+    let fg = collect_avoid_duplicate_prettier_check_gitlab(gls, .Some(scan))
+    assert fg.len() == 1
+    assert fg[0].rule_id == "avoid-duplicate-prettier-check"
+    assert fg[0].severity == .Warning
+    assert fg[0].confidence == .High
+    assert fg[0].score == 64
+    assert fg[0].message == "Prettier runs `--check .` more than once in this pipeline (lint, format)."
+    assert fg[0].workflow == ".gitlab-ci.yml"
+}
+
+test "cross-CI consider caching OS packages" {
+    let cc = parse_circleci(
+        "/repo/.circleci/config.yml",
+        "/repo",
+        "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - run: sudo apt-get install -y build-essential gcc\n  cached:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - restore_cache: {keys: [apt-v1]}\n      - run: sudo apt-get install -y build-essential gcc\n  keep:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - run: sudo apt-get install -y build-essential gcc\n      - save_cache: {key: apt-v1, paths: [/var/cache/apt/archives]}\nworkflows:\n  ci:\n    jobs: [build, cached, keep]\n",
+    )?
+    let ccs = Vec.new()
+    ccs.push(cc)
+    let fc = collect_consider_caching_os_packages_or_using_a_custom_image_circleci(ccs)
+    assert fc.len() == 1
+    assert fc[0].rule_id == "consider-caching-os-packages-or-using-a-custom-image"
+    assert fc[0].severity == .Warning
+    assert fc[0].confidence == .Medium
+    assert fc[0].score == 44
+    assert fc[0].message == "Job \"build\" installs OS packages at runtime without visible package caching or a prebuilt image strategy."
+    assert fc[0].suggestion.contains("CircleCI save_cache/restore_cache")
+
+    let gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "build:\n  script:\n    - apt-get install -y build-essential\n",
+    )?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_consider_caching_os_packages_or_using_a_custom_image_gitlab(gls)
+    assert fg.len() == 1
+    assert fg[0].severity == .Suggestion
+    assert fg[0].score == 27
+    assert fg[0].suggestion.contains("custom image")
+
+    let bk = parse_buildkite_pipeline(
+        "/repo/.buildkite/pipeline.yml",
+        "/repo",
+        "steps:\n  - label: build\n    command: apt-get install -y build-essential gcc\n",
+    )?
+    let bks = Vec.new()
+    bks.push(bk)
+    assert collect_consider_caching_os_packages_or_using_a_custom_image_buildkite(bks).len() == 0
+}
+
+test "cross-CI docker build load true unnecessary" {
+    let gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "used:\n  script:\n    - docker buildx build --load -t app .\n    - docker run app\nunused:\n  script:\n    - docker build --load -t app .\n    - echo done\n",
+    )?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_docker_build_load_true_unnecessary_gitlab(gls)
+    assert fg.len() == 1
+    assert fg[0].rule_id == "docker-build-load-true-unnecessary"
+    assert fg[0].severity == .Warning
+    assert fg[0].confidence == .High
+    assert fg[0].score == 50
+    assert fg[0].message == "Job \"unused\" builds with --load (tags: app) but the image is not used by any subsequent command."
+
+    let bk = parse_buildkite_pipeline(
+        "/repo/.buildkite/pipeline.yml",
+        "/repo",
+        "steps:\n  - label: build\n    command:\n      - docker build --load -t app .\n      - docker run app\n  - label: build\n    command:\n      - docker build --load -t app .\n      - echo done\n",
+    )?
+    let bks = Vec.new()
+    bks.push(bk)
+    let fb = collect_docker_build_load_true_unnecessary_buildkite(bks)
+    assert fb.len() == 1
+    assert fb[0].message == "Job \"build\" builds with --load (tags: app) but the image is not used by any subsequent command."
+}
+
+test "cross-CI prefer frozen lockfile" {
+    let gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "ci:\n  script:\n    - pnpm install\n    - pnpm install --frozen-lockfile\n    - bun ci\n    - npm ci\n",
+    )?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_prefer_frozen_lockfile_gitlab(gls)
+    assert fg.len() == 1
+    assert fg[0].rule_id == "prefer-frozen-lockfile"
+    assert fg[0].severity == .Warning
+    assert fg[0].confidence == .High
+    assert fg[0].score == 55
+    assert fg[0].message == "Job \"ci\" uses pnpm without an effective frozen lockfile setting."
+    assert fg[0].suggestion == "Commit a current lockfile and use pnpm install --frozen-lockfile."
+
+    let bk = parse_buildkite_pipeline(
+        "/repo/.buildkite/pipeline.yml",
+        "/repo",
+        "steps:\n  - label: ci\n    command:\n      - yarn install\n      - yarn install --immutable\n",
+    )?
+    let bks = Vec.new()
+    bks.push(bk)
+    assert collect_prefer_frozen_lockfile_buildkite(bks).len() == 0
+}
+
+fn cx_gradle_ctx(configured: bool) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.frameworks.uses_gradle = true
+    ctx.frameworks.gradle_build_cache_configured = configured
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("settings.gradle".clone())
+    let settings_text = if configured {
+        "rootProject.name = \"x\"\nbuildCache { local { enabled = true } }\n".clone()
+    } else {
+        "rootProject.name = \"x\"\n".clone()
+    }
+    let _ = scan.text_cache.insert("settings.gradle".clone(), settings_text)
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+test "cross-CI missing gradle build cache command and orb branches" {
+    let gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "build:\n  script:\n    - ./gradlew build\n",
+    )?
+    let gls = Vec.new()
+    gls.push(gl)
+    let fg = collect_missing_gradle_build_cache_gitlab(gls, cx_gradle_ctx(false))
+    assert fg.len() == 1
+    assert fg[0].rule_id == "missing-gradle-build-cache"
+    assert fg[0].severity == .Warning
+    assert fg[0].confidence == .Medium
+    assert fg[0].score == 51
+    assert fg[0].message == "Job \"build\" runs Gradle tasks without visible build cache configuration in the repository."
+    assert collect_missing_gradle_build_cache_gitlab(Vec.new(), cx_gradle_ctx(false)).len() == 0
+    let gl2 = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "build:\n  script:\n    - ./gradlew build\n",
+    )?
+    let gls2 = Vec.new()
+    gls2.push(gl2)
+    assert collect_missing_gradle_build_cache_gitlab(gls2, cx_gradle_ctx(true)).len() == 0
+
+    let orb = parse_circleci(
+        "/repo/.circleci/config.yml",
+        "/repo",
+        "version: 2.1\norbs:\n  gradle: circleci/gradle@3.0.0\njobs:\n  build:\n    docker: [{image: cimg/openjdk:17.0}]\n    steps:\n      - gradle/run:\n          command: build\nworkflows:\n  ci:\n    jobs: [build]\n",
+    )?
+    let orbs = Vec.new()
+    orbs.push(orb)
+    let fc = collect_missing_gradle_build_cache_circleci(orbs, cx_gradle_ctx(false))
+    assert fc.len() == 1
+    assert fc[0].message == "Job \"build\" uses CircleCI Gradle orb circleci/gradle@3.0.0 without visible build cache configuration in the repository."
+    assert fc[0].ai_handoff.contains("jobs (build)")
+    assert fc[0].score == 51
+}

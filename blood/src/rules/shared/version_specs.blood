@@ -1,0 +1,237 @@
+namespace actions_performance_lint
+
+// Port of versionBounds/versionSpecIsBelow from src/repository-dependency-versions.ts.
+
+struct VersionBounds {
+    lower: (u64, u64, u64)
+    upper: Option<(u64, u64, u64)>
+    lower_exclusive: bool
+    upper_exclusive: bool
+    exact: bool
+}
+
+fn vs_cmp(left: (u64, u64, u64), right: (u64, u64, u64)) -> i64 {
+    if left.0 < right.0 { return -1 }
+    if left.0 > right.0 { return 1 }
+    if left.1 < right.1 { return -1 }
+    if left.1 > right.1 { return 1 }
+    if left.2 < right.2 { return -1 }
+    if left.2 > right.2 { return 1 }
+    0
+}
+
+fn vs_parse_digits(text: str, start: u64) -> Option<(u64, u64)> {
+    let i = start
+    while i < text.len() {
+        let b = text.byte(i)
+        if b >= 48 && b <= 57 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i == start {
+        return .None
+    }
+    let value = std.num.parse_u64(text[start..i].clone()) catch { _ => return .None }
+    .Some((value, i))
+}
+
+fn vs_parse_comparator(token: str) -> Option<(str, (u64, u64, u64))> {
+    let op = if token.starts_with(">=") {
+        ">=".clone()
+    } else if token.starts_with("<=") {
+        "<=".clone()
+    } else if token.starts_with(">") {
+        ">".clone()
+    } else if token.starts_with("<") {
+        "<".clone()
+    } else if token.starts_with("=") {
+        "=".clone()
+    } else {
+        return .None
+    };
+    let mut_i = op.len()
+    let (major, after_major) = match vs_parse_digits(token.clone(), mut_i) { .Some(v) => v, .None => return .None }
+    mut_i = after_major
+    let minor: u64 = 0
+    let patch: u64 = 0
+    if mut_i < token.len() && token.byte(mut_i) == 46 {
+        mut_i += 1
+        let (m, after_m) = match vs_parse_digits(token.clone(), mut_i) { .Some(v) => v, .None => return .None }
+        minor = m
+        mut_i = after_m
+        if mut_i < token.len() && token.byte(mut_i) == 46 {
+            mut_i += 1
+            let (p, after_p) = match vs_parse_digits(token.clone(), mut_i) { .Some(v) => v, .None => return .None }
+            patch = p
+            mut_i = after_p
+        }
+    }
+    if mut_i != token.len() {
+        return .None
+    }
+    .Some((op, (major, minor, patch)))
+}
+
+fn vs_comparator_bounds(spec: str) -> Option<VersionBounds> {
+    let trimmed = spec.trim().clone()
+    let tokens = trimmed.split(" ")
+    let token_list: Vec<str> = Vec.new()
+    for raw in tokens {
+        let t = raw.trim().clone()
+        if t.len() > 0 {
+            token_list.push(t)
+        }
+    }
+    if token_list.len() < 2 || trimmed.contains("|") || trimmed.contains(" - ") {
+        return .None
+    }
+    let mut_lower: (u64, u64, u64) = (0, 0, 0)
+    let mut_upper: Option<(u64, u64, u64)> = .None
+    let mut_lower_exclusive = false
+    let mut_upper_exclusive = false
+    for token in token_list {
+        let parsed_opt = vs_parse_comparator(token.clone())
+        let .Some(parsed) = parsed_opt else { return .None }
+        let op = parsed.0.clone()
+        let version = parsed.1.clone()
+        if op == "=" {
+            return .None
+        }
+        if op == ">" || op == ">=" {
+            let order = vs_cmp(version.clone(), mut_lower.clone())
+            if order > 0 {
+                mut_lower = version.clone()
+                mut_lower_exclusive = op == ">"
+            } else if order == 0 && op == ">" {
+                mut_lower_exclusive = true
+            }
+            continue
+        }
+        match mut_upper.clone() {
+            .None => {
+                mut_upper = .Some(version.clone())
+                mut_upper_exclusive = op == "<"
+            }
+            .Some(upper) => {
+                let order = vs_cmp(version.clone(), upper.clone())
+                if order < 0 {
+                    mut_upper = .Some(version.clone())
+                    mut_upper_exclusive = op == "<"
+                } else if order == 0 && op == "<" {
+                    mut_upper_exclusive = true
+                }
+            }
+        }
+    }
+    match mut_upper.clone() {
+        .Some(upper) => {
+            let order = vs_cmp(mut_lower.clone(), upper.clone())
+            if order > 0 || (order == 0 && (mut_lower_exclusive || mut_upper_exclusive)) {
+                return .None
+            }
+        }
+        .None => {}
+    }
+    .Some(VersionBounds {
+        lower: mut_lower,
+        upper: mut_upper,
+        lower_exclusive: mut_lower_exclusive,
+        upper_exclusive: mut_upper_exclusive,
+        exact: false,
+    })
+}
+
+fn vs_simple_bounds(trimmed: str) -> Option<VersionBounds> {
+    let trimmed = trimmed.trim().clone()
+    if trimmed.len() == 0 {
+        return .None
+    }
+    let mut_i: u64 = 0
+    let mut_prefix = "".clone()
+    let first = trimmed.byte(0)
+    if first == 126 || first == 94 || first == 61 || first == 118 {
+        mut_prefix = trimmed[..1].clone()
+        mut_i = 1
+    }
+    let (major, after_major) = match vs_parse_digits(trimmed.clone(), mut_i) { .Some(v) => v, .None => return .None }
+    mut_i = after_major
+    let mut_minor: Option<u64> = .None
+    let mut_patch: Option<u64> = .None
+    if mut_i < trimmed.len() && trimmed.byte(mut_i) == 46 {
+        mut_i += 1
+        let (m, after_m) = match vs_parse_digits(trimmed.clone(), mut_i) { .Some(v) => v, .None => return .None }
+        mut_minor = .Some(m)
+        mut_i = after_m
+        if mut_i < trimmed.len() && trimmed.byte(mut_i) == 46 {
+            mut_i += 1
+            let (p, after_p) = match vs_parse_digits(trimmed.clone(), mut_i) { .Some(v) => v, .None => return .None }
+            mut_patch = .Some(p)
+            mut_i = after_p
+        }
+    }
+    if mut_i != trimmed.len() {
+        return .None
+    }
+    let minor = mut_minor ?? 0
+    let patch = mut_patch ?? 0
+    let lower = (major, minor, patch)
+    let mut_upper: Option<(u64, u64, u64)> = .None
+    if mut_prefix == "^" {
+        if major > 0 || mut_minor.is_none() {
+            mut_upper = .Some((major + 1, 0, 0))
+        } else if minor > 0 || mut_patch.is_none() {
+            mut_upper = .Some((0, minor + 1, 0))
+        } else {
+            mut_upper = .Some((0, 0, patch + 1))
+        }
+    } else if mut_prefix == "~" || mut_patch.is_none() {
+        if mut_minor.is_none() {
+            mut_upper = .Some((major + 1, 0, 0))
+        } else {
+            mut_upper = .Some((major, minor + 1, 0))
+        }
+    }
+    .Some(VersionBounds {
+        lower,
+        upper: mut_upper.clone(),
+        lower_exclusive: false,
+        upper_exclusive: mut_upper.is_some(),
+        exact: mut_upper.is_none(),
+    })
+}
+
+fn version_bounds(spec: str) -> Option<VersionBounds> {
+    let trimmed = spec.trim().clone()
+    match vs_comparator_bounds(trimmed.clone()) {
+        .Some(b) => return .Some(b),
+        .None => {}
+    }
+    vs_simple_bounds(trimmed)
+}
+
+/// `.None` when the version spec is not a recognized simple range or exact pin.
+pub fn version_spec_is_below(version: str, minimum: (u64, u64, u64)) -> Option<bool> {
+    let bounds_opt = version_bounds(version)
+    let .Some(bounds) = bounds_opt else { return .None }
+    if bounds.exact {
+        return .Some(vs_cmp(bounds.lower.clone(), minimum) < 0)
+    }
+    if vs_cmp(bounds.lower.clone(), minimum) >= 0 {
+        return .Some(false)
+    }
+    match bounds.upper.clone() {
+        .None => .None,
+        .Some(upper) => {
+            let order = vs_cmp(upper, minimum)
+            if order < 0 {
+                .Some(true)
+            } else if order == 0 && bounds.upper_exclusive {
+                .Some(true)
+            } else {
+                .None
+            }
+        }
+    }
+}

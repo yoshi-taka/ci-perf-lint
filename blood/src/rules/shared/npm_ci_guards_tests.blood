@@ -1,0 +1,28 @@
+namespace actions_performance_lint
+
+// Tests for the npm-ci-guards helper.
+
+test "npm-ci-guards recognizes negative existence guards" {
+    assert npm_ci_is_guarded("[[ ! -d node_modules ]] && npm ci", ["node_modules"])
+    assert npm_ci_is_guarded("[ ! -d node_modules ] && npm ci", ["node_modules"])
+    assert npm_ci_is_guarded("test ! -d node_modules && npm ci", ["node_modules"])
+    assert npm_ci_is_guarded("[[ ! -d ./node_modules/ ]] && npm clean-install", ["node_modules"])
+}
+
+test "npm-ci-guards recognizes positive guards only with ||" {
+    assert npm_ci_is_guarded("[[ -d node_modules ]] || npm ci", ["node_modules"])
+    assert npm_ci_is_guarded("test -d node_modules || npm ci", ["node_modules"])
+    assert !npm_ci_is_guarded("[[ -d node_modules ]] && npm ci", ["node_modules"])
+}
+
+test "npm-ci-guards handles multi-line if blocks" {
+    assert npm_ci_is_guarded("if [[ ! -d node_modules ]]; then\n  npm ci\nfi", ["node_modules"])
+    assert npm_ci_is_guarded("[[ ! -d node_modules ]]\n\nnpm ci", ["node_modules"])
+}
+
+test "npm-ci-guards requires the same path and an earlier guard" {
+    assert !npm_ci_is_guarded("[[ ! -d other ]] && npm ci", ["node_modules"])
+    assert !npm_ci_is_guarded("npm ci && [[ ! -d node_modules ]]", ["node_modules"])
+    assert !npm_ci_is_guarded("npm install", ["node_modules"])
+    assert !npm_ci_is_guarded("echo npm ci", ["node_modules"])
+}

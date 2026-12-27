@@ -1,0 +1,170 @@
+namespace actions_performance_lint
+
+// Port of src/rules/rails-db-schema-load-over-migrate.ts.
+
+pub fn rails_db_schema_load_over_migrate_meta() -> RuleMeta {
+    RuleMeta.new(
+        "rails-db-schema-load-over-migrate",
+        .Warning,
+        .High,
+        "docs/rules/rails-db-schema-load-over-migrate.md",
+    )
+}
+
+fn rdsl_db_service(image: str) -> bool {
+    wa_has_any_word(image, "postgres mysql mariadb".split(" "))
+}
+
+fn rdsl_migration_intent(names: str) -> bool {
+    wa_has_any_word(names, "migration migrate rollback upgrade compatibility".split(" "))
+        || wa_has_word(names, "schema check")
+}
+
+fn rdsl_job_uses_ruby_or_rails(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if step_has_ruby_workflow_evidence(step) {
+            return true
+        }
+    }
+    false
+}
+
+fn rdsl_job_has_ephemeral_db_service(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.raw(workflow).get("services") {
+        .Some(.Map(services)) => {
+            for pair in services {
+                match pair.value {
+                    .Map(config) => {
+                        for field in config {
+                            if field.key == "image" {
+                                match field.value {
+                                    .Str(image) => {
+                                        if rdsl_db_service(image) {
+                                            return true
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn rdsl_job_is_in_test_context(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match job.raw(workflow).get("env") {
+        .Some(.Map(env)) => {
+            for pair in env {
+                if pair.key == "RAILS_ENV" || pair.key == "RACK_ENV" {
+                    match pair.value {
+                        .Str(s) => {
+                            if s == "test" {
+                                return true
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    for step in job.steps {
+        for command in rails_commands(step.run ?? "") {
+            if rails_command_runs_tests(command) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn rdsl_find_db_migrate_step(job: WorkflowJob) -> Option<u64> {
+    let i: u64 = 0
+    while i < job.steps.len() {
+        for command in rails_commands(job.steps[i].run ?? "") {
+            if command.tool != .RSpec && command.args.len() > 0 && command.args[0] == "db:migrate" {
+                return .Some(i)
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+fn rdsl_db_migrate_match(job: WorkflowJob, index: u64) -> str {
+    for command in rails_commands(job.steps[index].run ?? "") {
+        if command.tool != .RSpec && command.args.len() > 0 && command.args[0] == "db:migrate" {
+            return "${command.prefix} db:migrate"
+        }
+    }
+    "db:migrate".clone()
+}
+
+fn rdsl_has_migration_intent_name(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step_name: Option<str>,
+) -> bool {
+    let name = ""
+    match step_name {
+        .Some(n) => name = n.clone(),
+        .None => {}
+    }
+    let names = ascii_lower("${workflow.name ?? ""} ${workflow.relative_path} ${job.id} $name")
+    rdsl_migration_intent(names)
+}
+
+pub fn check_rails_db_schema_load_over_migrate(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        if !rdsl_job_uses_ruby_or_rails(job) {
+            continue
+        }
+        let .Some(migrate_index) = rdsl_find_db_migrate_step(job) else { continue }
+        let step = job.steps[migrate_index]
+        if rdsl_has_migration_intent_name(workflow, job, step.name) {
+            continue
+        }
+        if !rdsl_job_is_in_test_context(workflow, job) {
+            continue
+        }
+        if !rdsl_job_has_ephemeral_db_service(workflow, job) {
+            continue
+        }
+
+        let migrate_match = rdsl_db_migrate_match(job, migrate_index)
+        let step_label = match step.name {
+            .Some(n) => n.clone(),
+            .None => "(unnamed)".clone()
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses `db:migrate` for ephemeral CI test database setup instead of loading the schema directly (`db:schema:load`).",
+            "Ephemeral CI databases do not persist schema state between runs. Replaying all migrations on every CI run is slower than loading the schema directly.",
+            "Replace `db:migrate` with `db:schema:load` (Rails 6.1+, loads db/schema.rb or db/structure.sql). On Rails older than 6.1, use `db:structure:load` for db/structure.sql. Keep `db:migrate` only in jobs that intentionally verify migration correctness.",
+            "Compare test database setup time before and after switching from db:migrate to a schema load.",
+            "Review ${workflow.relative_path} job \"${job.id}\", step \"$step_label\". If this CI path uses an ephemeral database service and does not need to verify migration correctness, replace `$migrate_match` with `rails db:schema:load` (or `rails db:structure:load` on Rails older than 6.1) to speed up test database setup.",
+            62,
+        )
+        let node: Option<yaml.NodeId> = match step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            rails_db_schema_load_over_migrate_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

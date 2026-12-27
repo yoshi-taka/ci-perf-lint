@@ -1,0 +1,50 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of avrea-unsupported-trigger in the TS suite.
+
+fn avt_workflow(on: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("/repo/.avrea/workflows/ci.yml", "/repo", "on: $on\njobs: {}\n")?
+}
+
+test "avrea-unsupported-trigger flags unsupported events" {
+    let w = avt_workflow("schedule")?
+    let findings = check_avrea_unsupported_trigger(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avrea-unsupported-trigger"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 90
+    assert findings[0].message.contains("`schedule`")
+}
+
+test "avrea-unsupported-trigger sorts multiple unsupported events" {
+    let doc = parse_workflow(
+        "/repo/.avrea/workflows/ci.yml",
+        "/repo",
+        "on: [push, schedule, merge_group]\njobs: {}\n",
+    )?
+    let findings = check_avrea_unsupported_trigger(doc)
+    assert findings.len() == 1
+    assert findings[0].message.contains("`merge_group`, `schedule`")
+}
+
+test "avrea-unsupported-trigger accepts supported events" {
+    let push = avt_workflow("push")?
+    assert check_avrea_unsupported_trigger(push).len() == 0
+
+    let map = parse_workflow(
+        "/repo/.avrea/workflows/ci.yml",
+        "/repo",
+        "on:\n  pull_request:\n  workflow_dispatch:\njobs: {}\n",
+    )?
+    assert check_avrea_unsupported_trigger(map).len() == 0
+}
+
+test "avrea-unsupported-trigger only applies to Avrea CI workflows" {
+    let w = parse_workflow(
+        "/repo/.github/workflows/ci.yml",
+        "/repo",
+        "on: schedule\njobs: {}\n",
+    )?
+    assert check_avrea_unsupported_trigger(w).len() == 0
+}

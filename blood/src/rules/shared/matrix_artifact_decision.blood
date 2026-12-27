@@ -1,0 +1,403 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/matrix-artifact-decision.ts.
+
+pub struct MatrixArtifactDecisionInput {
+    pub has_matrix: bool
+    pub may_have_multiple_legs: bool
+    pub uploads_artifact: bool
+    pub name_is_static: bool
+    pub gated_by_matrix: bool
+}
+
+/// Pure step-level decision for matrix-artifact-name-collision.
+pub fn should_flag_matrix_artifact_name(input: MatrixArtifactDecisionInput) -> bool {
+    input.has_matrix
+        && input.may_have_multiple_legs
+        && input.uploads_artifact
+        && input.name_is_static
+        && !input.gated_by_matrix
+}
+
+struct MacMatrixConstraint {
+    axis: str
+    operator: str
+    value: str
+}
+
+struct MacAxis {
+    name: str
+    values: Vec<str>
+}
+
+fn mac_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn mac_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn mac_is_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn mac_skip_spaces(text: str, start: u64) -> u64 {
+    let i = start
+    let mut_i = i
+    while mut_i < text.len() && mac_is_space(text.byte(mut_i)) {
+        mut_i += 1
+    }
+    mut_i
+}
+
+pub fn matrix_text_mentions_matrix(text: str) -> bool {
+    let from: u64 = 0
+    let mut_from = from
+    while mut_from < text.len() {
+        let idx = find_ci(text, "matrix.", mut_from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        if idx == 0 || !mac_is_word_byte(text.byte(idx - 1)) {
+            return true
+        }
+        mut_from = idx + 1
+    }
+    false
+}
+
+fn mac_matrix_reference_count(text: str) -> u64 {
+    let count: u64 = 0
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < text.len() {
+        let before_ok = mut_i == 0 || !mac_is_word_byte(text.byte(mut_i - 1))
+        if before_ok && starts_with_ci(text[mut_i..], "matrix.") {
+            let axis_start = mut_i + 7
+            if axis_start < text.len() && mac_is_ident_start(text.byte(axis_start)) {
+                let mut_end = axis_start + 1
+                while mut_end < text.len() {
+                    let b = text.byte(mut_end)
+                    if mac_is_word_byte(b) || b == 45 {
+                        mut_end += 1
+                    } else {
+                        break
+                    }
+                }
+                count += 1
+                mut_i = mut_end
+                continue
+            }
+        }
+        mut_i += 1
+    }
+    count
+}
+
+fn mac_bare_terminator_ok(text: str, pos: u64) -> bool {
+    if pos >= text.len() {
+        return true
+    }
+    let b = text.byte(pos)
+    if mac_is_word_byte(b) || b == 46 || b == 45 {
+        return false
+    }
+    true
+}
+
+fn mac_parse_constraint_at(text: str, start: u64) -> Option<(u64, MacMatrixConstraint)> {
+    let mut_i = start + 7
+    if mut_i >= text.len() || !mac_is_ident_start(text.byte(mut_i)) {
+        return .None
+    }
+    let axis_start = mut_i
+    mut_i += 1
+    while mut_i < text.len() {
+        let b = text.byte(mut_i)
+        if mac_is_word_byte(b) || b == 45 {
+            mut_i += 1
+        } else {
+            break
+        }
+    }
+    let axis = ascii_lower(text[axis_start..mut_i].clone())
+    mut_i = mac_skip_spaces(text, mut_i)
+    let operator = if text[mut_i..].starts_with("==") {
+        "==".clone()
+    } else if text[mut_i..].starts_with("!=") {
+        "!=".clone()
+    } else {
+        return .None
+    }
+    mut_i += 2
+    mut_i = mac_skip_spaces(text, mut_i)
+    if mut_i >= text.len() {
+        return .None
+    }
+    let b = text.byte(mut_i)
+    if b == 39 || b == 34 {
+        let quote = b
+        let value_start = mut_i + 1
+        let mut_end = value_start
+        while mut_end < text.len() && text.byte(mut_end) != quote {
+            mut_end += 1
+        }
+        if mut_end >= text.len() {
+            return .None
+        }
+        let value = ascii_lower(text[value_start..mut_end].clone())
+        mut_i = mut_end + 1
+        return .Some((mut_i, MacMatrixConstraint { axis, operator, value }))
+    }
+    if b >= 48 && b <= 57 {
+        let value_start = mut_i
+        while mut_i < text.len() && text.byte(mut_i) >= 48 && text.byte(mut_i) <= 57 {
+            mut_i += 1
+        }
+        if mut_i + 1 < text.len()
+            && text.byte(mut_i) == 46
+            && text.byte(mut_i + 1) >= 48
+            && text.byte(mut_i + 1) <= 57
+        {
+            mut_i += 1
+            while mut_i < text.len() && text.byte(mut_i) >= 48 && text.byte(mut_i) <= 57 {
+                mut_i += 1
+            }
+        }
+        if !mac_bare_terminator_ok(text, mut_i) {
+            return .None
+        }
+        let value = ascii_lower(text[value_start..mut_i].clone())
+        return .Some((mut_i, MacMatrixConstraint { axis, operator, value }))
+    }
+    if starts_with_ci(text[mut_i..], "true") {
+        let end = mut_i + 4
+        if !mac_bare_terminator_ok(text, end) {
+            return .None
+        }
+        let value = "true".clone()
+        mut_i = end
+        return .Some((mut_i, MacMatrixConstraint { axis, operator, value }))
+    }
+    if starts_with_ci(text[mut_i..], "false") {
+        let end = mut_i + 5
+        if !mac_bare_terminator_ok(text, end) {
+            return .None
+        }
+        let value = "false".clone()
+        mut_i = end
+        return .Some((mut_i, MacMatrixConstraint { axis, operator, value }))
+    }
+    .None
+}
+
+fn mac_parse_matrix_constraints(condition: str) -> Option<Vec<MacMatrixConstraint>> {
+    let start: u64 = 0
+    let mut_start = start
+    while mut_start < condition.len() && mac_is_space(condition.byte(mut_start)) {
+        mut_start += 1
+    }
+    if condition[mut_start..].starts_with("$${{") {
+        mut_start += 3
+    }
+    let mut_end: u64 = condition.len()
+    while mut_end > mut_start && mac_is_space(condition.byte(mut_end - 1)) {
+        mut_end -= 1
+    }
+    if mut_end >= mut_start + 2 && condition[mut_end - 2..mut_end] == "}}" {
+        mut_end -= 2
+    }
+    let text = condition[mut_start..mut_end]
+    let reference_count = mac_matrix_reference_count(text)
+    if reference_count == 0 {
+        return .Some(Vec.new())
+    }
+    if text.contains("||") {
+        return .None
+    }
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < text.len() {
+        if text.byte(mut_i) == 33 {
+            let next_is_equal = mut_i + 1 < text.len() && text.byte(mut_i + 1) == 61
+            let prev = if mut_i == 0 { 0 } else { text.byte(mut_i - 1) }
+            let prev_ok = mut_i == 0 || !(prev == 61 || prev == 33 || prev == 60 || prev == 62)
+            if !next_is_equal && prev_ok {
+                return .None
+            }
+        }
+        mut_i += 1
+    }
+
+    let constraints: Vec<MacMatrixConstraint> = Vec.new()
+    let j: u64 = 0
+    let mut_j = j
+    while mut_j < text.len() {
+        let before_ok = mut_j == 0 || !mac_is_word_byte(text.byte(mut_j - 1))
+        if before_ok && starts_with_ci(text[mut_j..], "matrix.") {
+            match mac_parse_constraint_at(text, mut_j) {
+                .Some((end, constraint)) => {
+                    constraints.push(constraint)
+                    mut_j = end
+                    continue
+                }
+                .None => {}
+            }
+        }
+        mut_j += 1
+    }
+    if constraints.len() != reference_count {
+        return .None
+    }
+    .Some(constraints)
+}
+
+fn mac_scalar_text(value: YamlValue) -> Option<str> {
+    match value {
+        .Str(s) => .Some(ascii_lower(s)),
+        .Int(n) => .Some("$n".clone()),
+        .Float(f) => .Some("$f".clone()),
+        .Bool(b) => .Some(if b { "true".clone() } else { "false".clone() }),
+        _ => .None
+    }
+}
+
+fn mac_unique_values(values: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for value in values {
+        if !out.contains(value) {
+            out.push(value.clone())
+        }
+    }
+    out
+}
+
+/// Whether the given conditions provably leave exactly one matrix leg.
+pub fn matrix_condition_narrows_to_one_leg(
+    matrix: Option<YamlValue>,
+    conditions: Vec<Option<str>>,
+) -> bool {
+    let pairs = match matrix {
+        .Some(.Map(pairs)) => pairs,
+        _ => return false
+    }
+
+    let axes: Vec<MacAxis> = Vec.new()
+    let mut_include_len: u64 = 0
+    let mut_has_include = false
+    for pair in pairs {
+        if pair.key == "include" || pair.key == "exclude" {
+            continue
+        }
+        let values = match pair.value {
+            .Seq(items) => items,
+            _ => return false
+        }
+        if values.len() == 0 {
+            return false
+        }
+        let texts: Vec<str> = Vec.new()
+        for item in values {
+            match mac_scalar_text(YamlValue.dupe(item)) {
+                .Some(text) => texts.push(text),
+                .None => return false
+            }
+        }
+        let low_name = ascii_lower(pair.key)
+        let found_index: Option<u64> = .None
+        let ai: u64 = 0
+        let mut_ai = ai
+        while mut_ai < axes.len() {
+            if axes[mut_ai].name == low_name {
+                found_index = .Some(mut_ai)
+                break
+            }
+            mut_ai += 1
+        }
+        match found_index {
+            .Some(idx) => {
+                axes[idx].values = texts
+            }
+            .None => {
+                axes.push(MacAxis { name: low_name, values: texts })
+            }
+        }
+    }
+    if axes.len() == 0 {
+        return false
+    }
+
+    for pair in pairs {
+        if pair.key == "include" {
+            mut_has_include = true
+            match pair.value {
+                .Seq(items) => {
+                    mut_include_len = items.len()
+                }
+                _ => return false
+            }
+        }
+    }
+    if mut_has_include && mut_include_len > 0 {
+        return false
+    }
+
+    let allowed: Vec<Vec<str>> = Vec.new()
+    for axis in axes {
+        allowed.push(mac_unique_values(axis.values))
+    }
+
+    let saw_matrix_condition = false
+    for condition_opt in conditions {
+        let condition = match condition_opt {
+            .Some(c) => c,
+            .None => continue
+        }
+        if condition.is_empty() || !matrix_text_mentions_matrix(condition) {
+            continue
+        }
+        let constraints = match mac_parse_matrix_constraints(condition) {
+            .Some(c) => c,
+            .None => return false
+        }
+        saw_matrix_condition = true
+        for constraint in constraints {
+            let axis_index: Option<u64> = .None
+            let ai: u64 = 0
+            let mut_ai = ai
+            while mut_ai < axes.len() {
+                if axes[mut_ai].name == constraint.axis {
+                    axis_index = .Some(mut_ai)
+                    break
+                }
+                mut_ai += 1
+            }
+            let idx = match axis_index {
+                .Some(i) => i,
+                .None => return false
+            }
+            let filtered: Vec<str> = Vec.new()
+            for value in allowed[idx] {
+                let keep = if constraint.operator == "==" {
+                    value == constraint.value
+                } else {
+                    value != constraint.value
+                }
+                if keep {
+                    filtered.push(value.clone())
+                }
+            }
+            allowed[idx] = filtered
+        }
+    }
+    if !saw_matrix_condition {
+        return false
+    }
+    for values in allowed {
+        if values.len() != 1 {
+            return false
+        }
+    }
+    true
+}

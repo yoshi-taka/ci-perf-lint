@@ -1,0 +1,455 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/repeated-build-context.ts.
+
+fn rbc_join(items: Vec<str>, sep: str) -> str {
+    let out = ""
+    let first = true
+    for item in items {
+        if !first {
+            out.push(sep)
+        }
+        out.push(item.clone())
+        first = false
+    }
+    out
+}
+
+fn rbc_json_escape(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34 {
+            out.push("\\\"")
+        } else if b == 92 {
+            out.push("\\\\")
+        } else if b == 8 {
+            out.push("\\b")
+        } else if b == 12 {
+            out.push("\\f")
+        } else if b == 10 {
+            out.push("\\n")
+        } else if b == 13 {
+            out.push("\\r")
+        } else if b == 9 {
+            out.push("\\t")
+        } else if b < 32 {
+            let hex = "0123456789abcdef"
+            out.push("\\u00")
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 15).to_u64()
+            out.push(hex[hi..hi + 1].clone())
+            out.push(hex[lo..lo + 1].clone())
+        } else {
+            let end = utf8_char_end(s, i)
+            out.push(s[i..end].clone())
+            i = end
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+fn rbc_json_string(s: str) -> str {
+    "\"${rbc_json_escape(s)}\""
+}
+
+fn rbc_json_string_array(items: Vec<str>) -> str {
+    let parts: Vec<str> = Vec.new()
+    for item in items {
+        parts.push(rbc_json_string(item))
+    }
+    "[${rbc_join(parts, ",")}]"
+}
+
+fn rbc_literal_key(value: YamlValue, depth: u64) -> Option<str> {
+    if depth > 32 {
+        return .None
+    }
+    match value {
+        .Null => .Some("null".clone()),
+        .Bool(b) => .Some(if b { "true".clone() } else { "false".clone() }),
+        .Int(n) => .Some("$n"),
+        .Float(f) => .Some("$f"),
+        .Str(s) => {
+            if s.contains("$") || s.contains("`") {
+                .None
+            } else {
+                .Some(rbc_json_string(s))
+            }
+        }
+        .Seq(items) => {
+            let parts: Vec<str> = Vec.new()
+            for item in items {
+                match rbc_literal_key(item, depth + 1) {
+                    .Some(encoded) => parts.push(encoded),
+                    .None => return .None
+                }
+            }
+            .Some("[${rbc_join(parts, ",")}]")
+        }
+        .Map(pairs) => {
+            let keys: Vec<str> = Vec.new()
+            for pair in pairs {
+                if !keys.contains(pair.key.clone()) {
+                    keys.push(pair.key.clone())
+                }
+            }
+            keys.sort()
+            let parts: Vec<str> = Vec.new()
+            for key in keys {
+                let found: Option<YamlValue> = .None
+                for pair in pairs {
+                    if pair.key == key {
+                        found = .Some(YamlValue.dupe(pair.value))
+                    }
+                }
+                let .Some(child) = found else { return .None }
+                let .Some(encoded) = rbc_literal_key(child, depth + 1) else { return .None }
+                parts.push("${rbc_json_string(key)}:${encoded}")
+            }
+            .Some("{${rbc_join(parts, ",")}}")
+        }
+    }
+}
+
+fn rbc_unconditional(value: Option<YamlValue>) -> bool {
+    match value {
+        .None => true,
+        .Some(.Bool(b)) => b,
+        .Some(.Str(s)) => {
+            let text = s.trim().clone()
+            let mut_t = text.clone()
+            if mut_t.starts_with("$${{") && mut_t.ends_with("}}") {
+                mut_t = mut_t[3..mut_t.len() - 2].trim().clone()
+            }
+            let condition = ascii_lower(mut_t)
+            condition == "true" || condition == "success()" || condition == "always()"
+        }
+        .Some(_) => false
+    }
+}
+
+fn rbc_raw_if(workflow: WorkflowDocument, job: WorkflowJob) -> Option<YamlValue> {
+    match job.raw(workflow).get("if") {
+        .Some(value) => .Some(YamlValue.dupe(value)),
+        .None => .None
+    }
+}
+
+fn rbc_job_field(workflow: WorkflowDocument, job: WorkflowJob, key: str) -> YamlValue {
+    match job.raw(workflow).get(key) {
+        .Some(value) => YamlValue.dupe(value),
+        .None => .Null
+    }
+}
+
+fn rbc_context_key(workflow: WorkflowDocument, job: WorkflowJob) -> Option<str> {
+    let pairs: Vec<YamlPair> = Vec.new()
+    for key in "runs-on container services needs permissions environment".split(" ") {
+        pairs.push(YamlPair {
+            key: key.clone(),
+            value: rbc_job_field(workflow, job, key),
+        })
+    }
+    rbc_literal_key(.Map(pairs), 0)
+}
+
+fn rbc_step_if_value(workflow: WorkflowDocument, step: WorkflowStep) -> Option<YamlValue> {
+    match workflow.doc.get(step.node, "if") {
+        .Some(id) => .Some(workflow.doc.value(id)),
+        .None => .None
+    }
+}
+
+fn rbc_with_get(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn rbc_step_inputs_value(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    strip_setup_inputs: bool,
+) -> YamlValue {
+    let pairs: Vec<YamlPair> = Vec.new()
+    match step.with_value(workflow) {
+        .Some(.Map(input_pairs)) => {
+            for pair in input_pairs {
+                let drop = strip_setup_inputs
+                    && (pair.key == "cache"
+                        || pair.key == "cache-dependency-path"
+                        || pair.key == "package-manager-cache")
+                if !drop {
+                    pairs.push(YamlPair {
+                        key: pair.key.clone(),
+                        value: YamlValue.dupe(pair.value),
+                    })
+                }
+            }
+        }
+        _ => {}
+    }
+    .Map(pairs)
+}
+
+fn rbc_map_to_value(map: Map<str, YamlValue>) -> YamlValue {
+    let pairs: Vec<YamlPair> = Vec.new()
+    map.for_each { key, value =>
+        pairs.push(YamlPair {
+            key: key.clone(),
+            value: YamlValue.dupe(value),
+        })
+    }
+    .Map(pairs)
+}
+
+fn rbc_run_default_shell(raw: YamlValue) -> Option<YamlValue> {
+    let .Some(defaults) = raw.get("defaults") else { return .None }
+    let .Some(run) = defaults.get("run") else { return .None }
+    run.get("shell")
+}
+
+fn rbc_run_context(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> Option<str> {
+    if workflow_has_unmodeled_shell(workflow, job, step) {
+        return .None
+    }
+    let run_value: YamlValue = match step.run {
+        .Some(run) => .Str(run.trim().clone()),
+        .None => .Null
+    }
+    let shell_value: YamlValue = match workflow.doc.get(step.node, "shell") {
+        .Some(id) => workflow.doc.value(id),
+        .None => match rbc_run_default_shell(job.field_value(workflow, "defaults") ?? .Null) {
+            .Some(value) => value,
+            .None => match rbc_run_default_shell(workflow.field_value("defaults") ?? .Null) {
+                .Some(value) => value,
+                .None => .Str("default".clone())
+            }
+        }
+    }
+    let pairs: Vec<YamlPair> = Vec.new()
+    pairs.push(YamlPair { key: "run".clone(), value: run_value })
+    pairs.push(YamlPair {
+        key: "directory".clone(),
+        value: .Str(workflow_working_directory(workflow, job, step)),
+    })
+    pairs.push(YamlPair { key: "shell".clone(), value: shell_value })
+    pairs.push(YamlPair {
+        key: "env".clone(),
+        value: rbc_map_to_value(effective_step_environment(workflow, job, step)),
+    })
+    rbc_literal_key(.Map(pairs), 0)
+}
+
+fn rbc_is_setup_action(uses: str) -> bool {
+    uses.starts_with("actions/setup-node@")
+        || uses.starts_with("actions/setup-python@")
+        || uses.starts_with("actions/setup-go@")
+        || uses.starts_with("actions/setup-java@")
+        || uses.starts_with("actions/setup-dotnet@")
+        || uses.starts_with("oven-sh/setup-bun@")
+        || uses.starts_with("pnpm/action-setup@")
+        || uses.starts_with("ruby/setup-ruby@")
+}
+
+fn rbc_dependency_cache_path_ok(path: str) -> bool {
+    path == "~/.npm"
+        || path == "~/.npm/"
+        || path == "~/.cache/pip"
+        || path == "~/.cache/pip/"
+        || path == "~/.cache/go-build"
+        || path == "~/.cache/go-build/"
+        || path == "~/go/pkg/mod"
+        || path == "~/go/pkg/mod/"
+}
+
+fn rbc_split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 10 {
+            let end = if i > start && text.byte(i - 1) == 13 { i - 1 } else { i }
+            out.push(text[start..end].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push(text[start..].clone())
+    out
+}
+
+fn rbc_is_dependency_cache(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let uses = step.uses ?? ""
+    if !(uses.starts_with("actions/cache@")
+        || uses.starts_with("actions/cache/restore@")
+        || uses.starts_with("actions/cache/save@"))
+    {
+        return false
+    }
+    match rbc_with_get(workflow, step, "path") {
+        .Some(.Str(path)) => {
+            let trimmed = path.trim()
+            for line in rbc_split_lines(trimmed) {
+                if !rbc_dependency_cache_path_ok(line.trim()) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+fn rbc_posix_absolute(path: str) -> bool {
+    path.starts_with("/")
+}
+
+fn rbc_has_parent_segment(path: str) -> bool {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= path.len() {
+        if i == path.len() || path.byte(i) == 47 {
+            if path[start..i] == ".." {
+                return true
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    false
+}
+
+fn rbc_inside_checkout(directory: str, checkout_path: Option<str>) -> bool {
+    match checkout_path {
+        .Some(root) => {
+            if rbc_posix_absolute(directory) || rbc_has_parent_segment(directory) {
+                return false
+            }
+            root == "."
+                || directory == root
+                || directory.starts_with("${root}/")
+        }
+        .None => false
+    }
+}
+
+pub struct RbcComparableBuild {
+    pub key: str
+    pub tool: str
+    pub step_index: u64,
+    pub anchor_node: yaml.NodeId
+}
+
+/// Visible input identity, not proof that arbitrary build scripts are equivalent.
+pub fn rbc_comparable_builds(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Vec<RbcComparableBuild> {
+    let builds: Vec<RbcComparableBuild> = Vec.new()
+    if !rbc_unconditional(rbc_raw_if(workflow, job))
+        || !get_runs_on_spec(workflow.doc, job).is_standard_hosted
+    {
+        return builds
+    }
+    let context = match rbc_context_key(workflow, job) {
+        .Some(value) => value,
+        .None => return builds
+    }
+
+    let prefix: Vec<str> = Vec.new()
+    let checkout_path: Option<str> = .None
+    let i: u64 = 0
+    while i < job.steps.len() {
+        let step = job.steps[i]
+        if rbc_is_dependency_cache(workflow, step) {
+            i += 1
+            continue
+        }
+        if !rbc_unconditional(rbc_step_if_value(workflow, step)) {
+            break
+        }
+        let uses = step.uses ?? ""
+        if !uses.is_empty() {
+            let checkout = uses.starts_with("actions/checkout@")
+            if !checkout && !rbc_is_setup_action(uses) {
+                break
+            }
+            if checkout {
+                if checkout_path.is_some() {
+                    break
+                }
+                let directory = ".".clone()
+                let directory_ok = true
+                match rbc_with_get(workflow, step, "path") {
+                    .Some(.Str(value)) => directory = value.clone(),
+                    .Some(_) => directory_ok = false,
+                    .None => {}
+                }
+                if !directory_ok {
+                    break
+                }
+                checkout_path = .Some(directory)
+            }
+            let inputs = rbc_step_inputs_value(workflow, step, !checkout)
+            let setup_pairs: Vec<YamlPair> = Vec.new()
+            setup_pairs.push(YamlPair { key: "uses".clone(), value: .Str(uses.clone()) })
+            setup_pairs.push(YamlPair { key: "inputs".clone(), value: inputs })
+            setup_pairs.push(YamlPair {
+                key: "env".clone(),
+                value: rbc_map_to_value(effective_step_environment(workflow, job, step)),
+            })
+            match rbc_literal_key(.Map(setup_pairs), 0) {
+                .Some(setup) => prefix.push(setup),
+                .None => break
+            }
+            i += 1
+            continue
+        }
+        if step.run is .None {
+            break
+        }
+        let run = match rbc_run_context(workflow, job, step) {
+            .Some(value) => value,
+            .None => break
+        }
+        let tool = detect_build_tool(workflow.doc, step)
+        let directory = workflow_working_directory(workflow, job, step)
+        let inside_checkout = rbc_inside_checkout(directory, checkout_path)
+        match tool {
+            .Some(tool_name) => {
+                if inside_checkout {
+                    let prefix_text = rbc_json_string_array(prefix.clone())
+                    let key = "[${rbc_json_string(context)},${prefix_text},${rbc_json_string(run)}]"
+                    let anchor = step.run_node ?? step.node
+                    builds.push(RbcComparableBuild {
+                        key,
+                        tool: tool_name.clone(),
+                        step_index: i,
+                        anchor_node: anchor,
+                    })
+                }
+            }
+            .None => {}
+        }
+        prefix.push(run)
+        i += 1
+    }
+    builds
+}

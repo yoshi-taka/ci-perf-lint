@@ -1,0 +1,83 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-oxlint-type-check-over-tsc.ts.
+
+pub fn prefer_oxlint_type_check_over_tsc_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-oxlint-type-check-over-tsc",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-oxlint-type-check-over-tsc.md",
+    )
+}
+
+fn oxl_step_runs_tsc_type_check(step: WorkflowStep) -> bool {
+    text_runs_tsc_type_check(step.run ?? "")
+}
+
+fn oxl_collect_offending_steps(job: WorkflowJob) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < job.steps.len() {
+        if oxl_step_runs_tsc_type_check(job.steps[mut_i]) {
+            out.push(mut_i)
+        }
+        mut_i += 1
+    }
+    out
+}
+
+pub fn check_prefer_oxlint_type_check_over_tsc(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if !context.eslint.uses_oxlint {
+        return Vec.new()
+    }
+
+    let suggestion = oxlint_type_check_suggestion(context.eslint, context.typescript)
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let offending = oxl_collect_offending_steps(job)
+        if offending.len() == 0 {
+            continue
+        }
+        let anchor = job.steps[offending[0]]
+        let names: Vec<str> = Vec.new()
+        for idx in offending {
+            let step = job.steps[idx]
+            let name = match step.name {
+                .Some(n) => n.clone(),
+                .None => match step.run {
+                    .Some(r) => r.clone(),
+                    .None => "".clone()
+                }
+            }
+            names.push(name)
+        }
+        let step_names = join_strs(names, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs a separate tsc type-check ($step_names) while the repository uses oxlint.",
+            oxlint_type_check_why(),
+            suggestion,
+            oxlint_type_check_measurement_hint(),
+            "Review ${workflow.relative_path} job \"${job.id}\". Confirm oxlint and the type-aware backend (`oxlint-tsgolint` or `tsrs`) are current, then replace the separate tsc type-check step with `oxlint --type-aware --type-check` on the lint step and remove the redundant tsc invocation. Keep any declaration/build emit that is separate from type checking.",
+            47,
+        )
+        let node: Option<yaml.NodeId> = match anchor.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(anchor.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_oxlint_type_check_over_tsc_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

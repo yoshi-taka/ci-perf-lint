@@ -1,0 +1,100 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/semantic-adapter.ts for GitHub Actions documents
+// (the multi-CI CIDocument union joins with those document models).
+
+@derive(Copy, Eq, Show)
+pub enum SemanticCommandType {
+    Install
+    Lint
+    Test
+    Build
+    Setup
+    Other
+}
+
+pub fn SemanticCommandType.label(t: SemanticCommandType) -> str {
+    match t {
+        .Install => "install",
+        .Lint => "lint",
+        .Test => "test",
+        .Build => "build",
+        .Setup => "setup",
+        .Other => "other"
+    }
+}
+
+pub struct SemanticStep {
+    pub text: str
+    pub node: Option<yaml.NodeId>
+    pub job_name: str
+    pub step_name: str
+    pub command_type: SemanticCommandType
+    pub working_directory: Option<str>
+}
+
+pub fn sem_classify_command_type(step_name: str, text: str) -> SemanticCommandType {
+    if detect_install_command_from_text(text) is .Some(_) {
+        return .Install
+    }
+    if detect_lint_tool_from_step(step_name, text) is .Some(_) {
+        return .Lint
+    }
+    if detect_build_tool_from_step(step_name, text) is .Some(_) {
+        return .Build
+    }
+    let lower = ascii_lower(text)
+    if wa_has_any_word(
+        lower,
+        "test spec it describe jest vitest pytest".split(" "),
+    ) || wa_has_word(lower, "npx test")
+    {
+        return .Test
+    }
+    if wa_has_any_word(lower, "setup configure init bootstrap".split(" ")) {
+        return .Setup
+    }
+    .Other
+}
+
+fn sem_copy_step(step: SemanticStep) -> SemanticStep {
+    SemanticStep {
+        text: step.text.clone(),
+        node: step.node,
+        job_name: step.job_name.clone(),
+        step_name: step.step_name.clone(),
+        command_type: step.command_type,
+        working_directory: match step.working_directory {
+            .Some(v) => .Some(v.clone()),
+            .None => .None
+        },
+    }
+}
+
+pub fn extract_semantic_steps(workflow: WorkflowDocument) -> Vec<SemanticStep> {
+    let steps = Vec.new()
+    for entry in collect_command_entries(workflow) {
+        steps.push(SemanticStep {
+            text: entry.text.clone(),
+            node: entry.node,
+            job_name: entry.job_name.clone(),
+            step_name: entry.step_name.clone(),
+            command_type: sem_classify_command_type(entry.step_name, entry.text),
+            working_directory: match entry.working_directory {
+                .Some(v) => .Some(v.clone()),
+                .None => .None
+            },
+        })
+    }
+    steps
+}
+
+pub fn group_steps_by_job(steps: Vec<SemanticStep>) -> Map<str, Vec<SemanticStep>> {
+    let groups: Map<str, Vec<SemanticStep>> = Map.new()
+    for step in steps {
+        let group: Vec<SemanticStep> = groups.get(step.job_name) ?? Vec.new()
+        group.push(sem_copy_step(step))
+        let _ = groups.insert(step.job_name.clone(), group)
+    }
+    groups
+}

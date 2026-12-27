@@ -1,0 +1,104 @@
+namespace actions_performance_lint
+
+// Tests for storybook-commands.
+
+fn sbc_test_env(value: str) -> Map<str, str> {
+    let env: Map<str, str> = Map.new()
+    let _ = env.insert("SB_TESTBUILD".clone(), value.clone())
+    env
+}
+
+test "storybook commands detect untuned and tuned builds" {
+    let plain = collect_storybook_commands("storybook build --output-dir storybook-static", Map.new())
+    assert plain.builds.len() == 1 && plain.builds[0] == false
+    assert !plain.test_consumer
+
+    let tuned = collect_storybook_commands(
+        "pnpm exec storybook build --test --output-dir storybook-static",
+        Map.new(),
+    )
+    assert tuned.builds.len() == 1 && tuned.builds[0] == true
+    assert !tuned.test_consumer
+
+    let binary = collect_storybook_commands("/node_modules/.bin/build-storybook", Map.new())
+    assert binary.builds.len() == 1 && binary.builds[0] == false
+}
+
+test "storybook commands understand package manager scripts and filters" {
+    let npm_script = collect_storybook_commands("npm run build-storybook", Map.new())
+    assert npm_script.builds.len() == 1 && npm_script.builds[0] == false
+
+    let pnpm_filter = collect_storybook_commands("pnpm --filter app build-storybook --test", Map.new())
+    assert pnpm_filter.builds.len() == 1 && pnpm_filter.builds[0] == true
+
+    let yarn_script = collect_storybook_commands("yarn run storybook build --test", Map.new())
+    assert yarn_script.builds.len() == 1 && yarn_script.builds[0] == true
+
+    let non_build = collect_storybook_commands("npm run build", Map.new())
+    assert non_build.builds.len() == 0
+}
+
+test "storybook commands honor SB_TESTBUILD from environment and exports" {
+    let env_true = collect_storybook_commands("storybook build", sbc_test_env("true"))
+    assert env_true.builds.len() == 1 && env_true.builds[0] == true
+
+    let env_false = collect_storybook_commands("storybook build", sbc_test_env("false"))
+    assert env_false.builds.len() == 1 && env_false.builds[0] == false
+
+    let inline = collect_storybook_commands("SB_TESTBUILD=true storybook build", Map.new())
+    assert inline.builds.len() == 1 && inline.builds[0] == true
+
+    let exported = collect_storybook_commands(
+        "export SB_TESTBUILD=true\nstorybook build",
+        Map.new(),
+    )
+    assert exported.builds.len() == 1 && exported.builds[0] == true
+
+    let unresolved = collect_storybook_commands("storybook build", sbc_test_env("$${{ matrix.tune }}"))
+    assert unresolved.builds.len() == 0
+}
+
+test "storybook build test mode rejects help, no-test, valued flags and skipped values" {
+    assert collect_storybook_commands("storybook build --help", Map.new()).builds.len() == 0
+    assert collect_storybook_commands("storybook build --no-test", Map.new()).builds.len() == 0
+    assert collect_storybook_commands("storybook build --test=false", Map.new()).builds.len() == 0
+
+    let skipped = collect_storybook_commands("storybook build --config-dir --test", Map.new())
+    assert skipped.builds.len() == 1 && skipped.builds[0] == false
+
+    let valued = collect_storybook_commands("storybook build --config-dir=cfg --test", Map.new())
+    assert valued.builds.len() == 1 && valued.builds[0] == true
+
+    let stats = collect_storybook_commands("storybook build --stats-json out.json --test", Map.new())
+    assert stats.builds.len() == 1 && stats.builds[0] == true
+}
+
+test "storybook test consumers are recognized and help does not count" {
+    let runner = collect_storybook_commands("test-storybook --url http://localhost:6006", Map.new())
+    assert runner.test_consumer
+
+    let chromatic = collect_storybook_commands("chromatic --project-token token", Map.new())
+    assert chromatic.test_consumer
+
+    let npx_runner = collect_storybook_commands("npx @storybook/test-runner", Map.new())
+    assert npx_runner.test_consumer
+
+    let storybook_test = collect_storybook_commands("storybook test", Map.new())
+    assert storybook_test.test_consumer
+
+    let help = collect_storybook_commands("test-storybook --help", Map.new())
+    assert !help.test_consumer
+
+    let build = collect_storybook_commands("storybook build", Map.new())
+    assert !build.test_consumer
+}
+
+test "storybook commands accumulate builds and stop on opaque shell constructs" {
+    let multi = collect_storybook_commands("storybook build --test\nstorybook build", Map.new())
+    assert multi.builds.len() == 2
+    assert multi.builds[0] == true
+    assert multi.builds[1] == false
+
+    let control = collect_storybook_commands("if storybook build; then echo ok; fi", Map.new())
+    assert control.builds.len() == 0 && !control.test_consumer
+}

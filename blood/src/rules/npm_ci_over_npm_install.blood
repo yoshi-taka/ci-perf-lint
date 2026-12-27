@@ -1,0 +1,151 @@
+namespace actions_performance_lint
+
+// Port of src/rules/npm-ci-over-npm-install.ts (rule id prefer-npm-ci).
+// The TS rule gates on package-lock.json/npm-shrinkwrap.json existence through
+// the async scan context; that context is not ported yet, so this is the
+// TS behavior when scan is undefined (plain install is flagged).
+
+pub fn prefer_npm_ci_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-npm-ci",
+        .Warning,
+        .High,
+        "docs/rules/npm-ci-over-npm-install.md",
+    )
+}
+
+fn npm_ci_allowed_flag(word: str) -> bool {
+    if in_strs(
+        "--ignore-scripts --no-audit --no-fund --prefer-offline --offline --legacy-peer-deps"
+            .split(" "),
+        word,
+    ) {
+        return true
+    }
+    for prefix in ["--omit=", "--include="] {
+        if word.starts_with(prefix) {
+            let rest = word[prefix.len()..]
+            if rest.len() == 0 {
+                return false
+            }
+            let i: u64 = 0
+            while i < rest.len() {
+                let b = rest.byte(i)
+                let ok = (b >= 48 && b <= 57)
+                    || (b >= 65 && b <= 90)
+                    || (b >= 97 && b <= 122)
+                    || b == 95
+                    || b == 44
+                if !ok {
+                    return false
+                }
+                i += 1
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// Is this a plain "npm install" (no specific packages) that should be
+/// "npm ci" instead?
+fn npm_ci_plain_install(command: str) -> bool {
+    let .Some(words) = static_shell_words(command) else { return false }
+    if words.len() < 2 || words[0] != "npm" {
+        return false
+    }
+    if words[1] != "install" && words[1] != "i" {
+        return false
+    }
+    let i: u64 = 2
+    while i < words.len() {
+        if !npm_ci_allowed_flag(words[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn check_prefer_npm_ci(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    check_prefer_npm_ci_with_context(workflow, RuleContext.new())
+}
+
+pub fn check_prefer_npm_ci_with_context(workflow: WorkflowDocument, context: RuleContext) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs.clone() {
+        for step in job.steps.clone() {
+            let mut_cwd: Option<str> = .Some(workflow_working_directory(workflow, job, step))
+            for command in shell_command_segments(step.run ?? "") {
+                let .Some(words) = static_shell_words(command) else {
+                    mut_cwd = .None
+                    continue
+                }
+                if words.len() == 2 && words[0] == "cd" && words.len() > 1 && words[1].len() > 0 {
+                    match mut_cwd.clone() {
+                        .Some(cwd) => {
+                            if !words[1].contains("$${{") {
+                                mut_cwd = .Some(mbc_posix_normalize(mbc_posix_join(cwd.clone(), words[1].clone())))
+                            } else {
+                                mut_cwd = .None
+                            }
+                        }
+                        .None => { mut_cwd = .None }
+                    }
+                    continue
+                }
+                if !npm_ci_plain_install(command) {
+                    continue
+                }
+                match context.scan_context {
+                    .Some(scan) => {
+                        let cwd = match mut_cwd.clone() {
+                            .Some(c) => c,
+                            .None => { continue }
+                        }
+                        if cwd.contains("$${{") {
+                            continue
+                        }
+                        let lock_rel = if cwd == "." || cwd.len() == 0 {
+                            "package-lock.json".clone()
+                        } else {
+                            mbc_posix_join(cwd.clone(), "package-lock.json".clone())
+                        }
+                        let shrink_rel = if cwd == "." || cwd.len() == 0 {
+                            "npm-shrinkwrap.json".clone()
+                        } else {
+                            mbc_posix_join(cwd.clone(), "npm-shrinkwrap.json".clone())
+                        }
+                        let has_lock = scan.cached_has(lock_rel.clone())
+                            || scan.cached_has_text(lock_rel.clone())
+                            || scan.cached_has(shrink_rel.clone())
+                            || scan.cached_has_text(shrink_rel)
+                        if !has_lock {
+                            continue
+                        }
+                    }
+                    .None => {}
+                }
+                let details = LegacyWorkflowDiagnosticDetails.new(
+                    "Job \"${job.id}\" uses \"npm install\" instead of \"npm ci\".",
+                    "npm ci is faster and deterministic for CI. It installs exactly what is in package-lock.json without modifying it, while npm install may update the lock file and re-resolve dependencies.",
+                    "Replace \"npm install\" with \"npm ci\" when a package-lock.json exists in the repository.",
+                    "Compare total job duration before and after switching from npm install to npm ci.",
+                    "Review ${workflow.relative_path} job \"${job.id}\" and replace \"npm install\" with \"npm ci\" while preserving unrelated flags.",
+                    60,
+                )
+                let node: Option<yaml.NodeId> = match step.run_node {
+                    .Some(n) => .Some(n),
+                    .None => .Some(step.node)
+                }
+                findings.push(build_diagnostic(
+                    workflow,
+                    prefer_npm_ci_meta(),
+                    node,
+                    .Legacy(details),
+                ))
+            }
+        }
+    }
+    findings
+}

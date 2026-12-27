@@ -1,0 +1,264 @@
+namespace actions_performance_lint
+
+fn ho_test_report() -> ReportData {
+    let top_findings: Vec<Diagnostic> = Vec.new()
+    let top_aggregated: Vec<AggregatedFinding> = Vec.new()
+    let findings: Vec<Diagnostic> = Vec.new()
+    let workflows: Vec<WorkflowSummary> = Vec.new()
+    let compatibility: Vec<Diagnostic> = Vec.new()
+    let fix_first: Vec<str> = Vec.new()
+    let ai_handoff: Vec<str> = Vec.new()
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    let shared: Vec<SharedDiagnostic> = Vec.new()
+    let checks: Vec<ImpliedCheck> = Vec.new()
+    ReportData {
+        target_path: "/repo".clone(),
+        workflow_count: 2,
+        scanned_at: "2026-04-20T00:00:00.000Z".clone(),
+        top_findings: top_findings,
+        top_aggregated_findings: top_aggregated,
+        findings: findings,
+        workflows: workflows,
+        compatibility_findings: compatibility,
+        fix_first: fix_first,
+        ai_handoff: ai_handoff,
+        analysis_warnings: warnings,
+        measure_completeness: .None,
+        propagation_clusters: clusters,
+        shared_diagnostics: shared,
+        remediation_checks: checks,
+    }
+}
+
+fn ho_test_diagnostic(rule_id: str, message: str) -> Diagnostic {
+    let f = Diagnostic.new(
+        rule_id,
+        .Warning,
+        ".github/workflows/ci.yml",
+        SourceLocation.new(".github/workflows/ci.yml", 5, 7),
+        message,
+    )
+    f.confidence = .High
+    f.docs_path = "docs/rules/${rule_id}.md"
+    f.why = "why text"
+    f.suggestion = "fix it"
+    f.measurement_hint = "measure it"
+    f.ai_handoff = "handoff it"
+    f
+}
+
+fn ho_test_aggregated(rule_id: str) -> AggregatedFinding {
+    AggregatedFinding {
+        rule_id: rule_id.clone(),
+        workflow: ".github/workflows/ci.yml".clone(),
+        workflows: Vec.new(),
+        docs_path: "docs/rules/${rule_id}.md",
+        scope: .Some(.Repository),
+        source_kinds: Vec.new(),
+        messages: Vec.new(),
+        ai_handoffs: Vec.new(),
+        locations: Vec.new(),
+        jobs: Vec.new(),
+        why: "why text",
+        suggestion: "fix it",
+        measurement_hint: "measure it",
+        first_index: 0,
+        repair: .None,
+    }
+}
+
+fn ho_test_priority_locations() -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out.push("package.json:1:1".clone())
+    out.push("packages/a/package.json:1:1".clone())
+    out.push("src/file-1.ts:1:1".clone())
+    out.push("src/file-2.ts:1:1".clone())
+    out.push("src/file-3.ts:1:1".clone())
+    out.push("src/file-4.ts:1:1".clone())
+    out.push("src/file-5.ts:1:1".clone())
+    out
+}
+
+test "handoff renderer shows no-findings summary" {
+    let report = ho_test_report()
+    let handoff = render_handoff(report, RenderOptions.new())
+    assert handoff.contains("No actionable findings in the current scan mode.")
+    assert handoff.contains("Repo: /repo")
+    assert handoff.contains("Workflows scanned: 2")
+    assert handoff.contains("Scan time: 2026-04-20T00:00:00.000Z")
+    assert handoff.contains("rerun with --mode exploratory")
+    assert !handoff.contains("Before editing:")
+    assert !handoff.contains("Address these findings first:")
+    assert !handoff.contains("Constraints:")
+}
+
+test "handoff renderer renders aggregated guidance and constraints" {
+    let report = ho_test_report()
+    report.ai_handoff.push("Review the imports.".clone())
+    report.findings.push(ho_test_diagnostic("missing-concurrency", "missing concurrency"))
+    report.findings.push(ho_test_diagnostic("missing-timeout", "missing timeout"))
+    report.compatibility_findings.push(ho_test_diagnostic("old-rule", "compatibility target"))
+
+    let agg = ho_test_aggregated("prefer-explicit-import-extensions")
+    agg.messages.push("Embedded Oxlint scan flagged an extensionless import.")
+    agg.why = "Extensionless imports make resolvers probe multiple files."
+    agg.suggestion = "Add explicit file extensions."
+    agg.measurement_hint = "Compare Vite startup before and after."
+    agg.locations = ho_test_priority_locations()
+    agg.jobs.push("npm".clone())
+    agg.jobs.push("test".clone())
+    report.top_aggregated_findings.push(agg)
+
+    let options = RenderOptions.new()
+    options.top_count = .Some(8)
+    options.mode = .Exploratory
+    let handoff = render_handoff(report, options)
+
+    assert handoff.contains("Update this repository using the performance findings below.")
+    assert handoff.contains("Repo: /repo | Workflows: 2 | Scan: 2026-04-20T00:00:00.000Z")
+    assert handoff.contains("Scope of this handoff: top 8 findings from exploratory mode, sorted by score with deterministic tie-breakers, not the full finding list. Use --top <n> to change this.")
+    assert handoff.contains("Only 1 rule group available in this scan mode (2 findings total).")
+    assert handoff.contains("Recognized 1 compatibility-test target(s), excluded from upgrade warnings. Use --findings-only or --format json for details.")
+    assert handoff.contains("Before editing:")
+    assert handoff.contains("- Review the imports.")
+    assert handoff.contains("Address these findings first:")
+    assert handoff.contains("1. prefer-explicit-import-extensions (package.json:1:1 +6 more, https://ci-perf-lint.veritycost.com/rules/prefer-explicit-import-extensions)")
+    assert handoff.contains("Scope: repository-wide source/tooling.")
+    assert handoff.contains("Affected locations: `package.json:1:1`, `packages/a/package.json:1:1`, `src/file-1.ts:1:1`, `src/file-2.ts:1:1`, `src/file-3.ts:1:1`, +2 more")
+    assert handoff.contains("Context: prefer-explicit-import-extensions affects 2 packages across 7 locations (5 workflow/source locations); apply one consistent fix pattern where appropriate.")
+    assert handoff.contains("Why it matters: Extensionless imports make resolvers probe multiple files.")
+    assert handoff.contains("Suggested action: Add explicit file extensions.")
+    assert handoff.contains("Verify: Compare Vite startup before and after.")
+    assert handoff.contains("Use --findings-only for individual findings or --show-all-locations for every affected path.")
+    assert handoff.contains("Constraints:")
+    assert handoff.contains("- Keep unrelated jobs and release/deployment behavior unchanged.")
+    assert handoff.contains("After editing: report what changed, which findings were addressed, which were deferred with reasons, and how you verified each change. Compare before/after using the measurement hints plus MCP, CI observability links, or logs when available.")
+}
+
+test "handoff renderer lists affected workflows, locations and jobs" {
+    let report = ho_test_report()
+    report.findings.push(ho_test_diagnostic("missing-concurrency", "missing concurrency"))
+    let agg = ho_test_aggregated("missing-concurrency")
+    agg.scope = .Some(.Workflow)
+    agg.workflows.push(".github/workflows/ci.yml".clone())
+    agg.workflows.push(".github/workflows/release.yml".clone())
+    agg.locations.push("src/a.ts:1:1".clone())
+    agg.locations.push("src/b.ts:2:1".clone())
+    agg.jobs.push("npm".clone())
+    agg.jobs.push("test".clone())
+    agg.messages.push("missing concurrency".clone())
+    report.top_aggregated_findings.push(agg)
+
+    let options = RenderOptions.new()
+    options.top_count = .Some(5)
+    let handoff = render_handoff(report, options)
+    assert handoff.contains("1. missing-concurrency (src/a.ts:1:1 +1 more, https://ci-perf-lint.veritycost.com/rules/missing-concurrency)")
+    assert !handoff.contains("Scope: repository-wide source/tooling.")
+    assert handoff.contains("Affected workflows: `.github/workflows/ci.yml`, `.github/workflows/release.yml`")
+    assert handoff.contains("Affected locations: `src/a.ts:1:1`, `src/b.ts:2:1`")
+    assert handoff.contains("Affected jobs: \"npm\", \"test\"")
+    assert handoff.contains("Context: repeated missing-concurrency findings across multiple workflows; apply one consistent fix pattern where appropriate.")
+}
+
+test "handoff renderer supports showAllLocations" {
+    let report = ho_test_report()
+    report.findings.push(ho_test_diagnostic("prefer-explicit-import-extensions", "extensionless import"))
+    let agg = ho_test_aggregated("prefer-explicit-import-extensions")
+    agg.locations = ho_test_priority_locations()
+    agg.messages.push("extensionless import".clone())
+    report.top_aggregated_findings.push(agg)
+
+    let options = RenderOptions.new()
+    options.show_all_locations = true
+    let handoff = render_handoff(report, options)
+    assert handoff.contains("`src/file-5.ts:1:1`")
+    assert !handoff.contains("+2 more")
+}
+
+test "findings-only handoff renders diagnostics and combined findings" {
+    let report = ho_test_report()
+    let f1 = ho_test_diagnostic("outdated-husky-version", "old husky")
+    f1.scope = .Some(.Repository)
+    f1.location = SourceLocation.new("package.json", 6, 5)
+    let f2 = ho_test_diagnostic("missing-concurrency", "missing concurrency")
+    f2.scope = .Some(.Workflow)
+    report.findings.push(f1)
+    report.compatibility_findings.push(f2)
+
+    let limited_options = RenderOptions.new()
+    limited_options.top_count = .Some(1)
+    limited_options.top_count_explicit = true
+    limited_options.mode = .Exploratory
+    let limited = render_findings_only_handoff(report, limited_options)
+    assert limited.contains("Findings: top 1 findings from exploratory mode.")
+    assert limited.contains("1. outdated-husky-version at package.json:6:5")
+    assert limited.contains("Scope: repository-wide source/tooling.")
+    assert limited.contains("Message: old husky")
+    assert limited.contains("Why: why text")
+    assert limited.contains("Suggested action: fix it")
+    assert limited.contains("Measurement hint: measure it")
+    assert limited.contains("Rule docs: https://ci-perf-lint.veritycost.com/rules/outdated-husky-version")
+    assert !limited.contains("missing-concurrency")
+
+    let full = render_findings_only_handoff(report, RenderOptions.new())
+    assert full.contains("Findings: full finding list from strict mode.")
+    assert full.contains("1. outdated-husky-version at package.json:6:5")
+    assert full.contains("2. missing-concurrency at .github/workflows/ci.yml:5:7")
+    assert !full.contains("Scope: repository-wide source/tooling.\n   Message: missing concurrency")
+
+    let empty = render_findings_only_handoff(ho_test_report(), RenderOptions.new())
+    assert empty == "No findings in the current scan mode."
+}
+
+test "handoff renderer applies ANSI colors, inline code highlighting and OSC8 hyperlinks" {
+    let report = ho_test_report()
+    report.ai_handoff.push("Review src/App.ts and `npm ci`.".clone())
+    let finding = ho_test_diagnostic("npm-audit-in-ci", "Step \"test\" runs `npm audit`.")
+    finding.docs_path = "docs/rules/npm-audit-in-ci.md"
+    finding.why = "Consider `dependabot` instead."
+    finding.suggestion = "Remove `npm audit`."
+    finding.measurement_hint = "Run `npm audit` locally."
+    report.findings.push(finding)
+
+    let agg = ho_test_aggregated("npm-audit-in-ci")
+    agg.locations.push(".github/workflows/ci.yml:5:7".clone())
+    agg.messages.push("Step \"test\" runs `npm audit`.".clone())
+    agg.why = "Consider `dependabot` instead."
+    agg.suggestion = "Remove `npm audit`."
+    agg.measurement_hint = "Run `npm audit` locally."
+    report.top_aggregated_findings.push(agg)
+
+    let options = RenderOptions.new()
+    options.colors = true
+    options.hyperlinks = true
+    options.cwd = .Some("/repo".clone())
+    let handoff = render_handoff(report, options)
+    let esc = rr_esc()
+    let cyan = "${esc}[32m"
+    let reset = "${esc}[0m"
+    let dim = "${esc}[90m"
+    let bold = "${esc}[1m"
+
+    assert handoff.contains("${bold}Update this repository using the performance findings below.${reset}")
+    assert handoff.contains("${bold}Before editing:${reset}")
+    assert handoff.contains("${bold}Address these findings first:${reset}")
+    assert handoff.contains("${bold}Constraints:${reset}")
+    assert handoff.contains("${dim}Why it matters:${reset}")
+    assert handoff.contains("${dim}Suggested action:${reset}")
+    assert handoff.contains("${dim}Verify:${reset}")
+    assert handoff.contains("${cyan}npm audit${reset}")
+    assert handoff.contains("Step \"${cyan}test${reset}\" runs")
+    assert handoff.contains("${dim}src/App.ts${reset}")
+    assert handoff.contains("${esc}]8;;file:///repo/src/App.ts")
+    assert handoff.contains("${esc}]8;;https://ci-perf-lint.veritycost.com/rules/npm-audit-in-ci")
+    assert handoff.contains("${dim}.github/workflows/ci.yml:5:7${reset}")
+    assert handoff.contains("${esc}]8;;file:///repo/.github/workflows/ci.yml#L5")
+
+    let findings_only = render_findings_only_handoff(report, options)
+    assert findings_only.contains("${esc}[36mnpm-audit-in-ci${reset}")
+    assert findings_only.contains("${cyan}npm audit${reset}")
+    assert findings_only.contains(".github/workflows/ci.yml:5:7")
+    assert findings_only.contains("${esc}]8;;file:///repo/.github/workflows/ci.yml#L5")
+    assert findings_only.contains("${esc}]8;;https://ci-perf-lint.veritycost.com/rules/npm-audit-in-ci")
+}

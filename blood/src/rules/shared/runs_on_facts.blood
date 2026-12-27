@@ -1,0 +1,480 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/runs-on-facts.ts (caches dropped; provider-registry
+// helpers follow when runner-provider-registry is ported).
+
+@derive(Copy, Eq, Show)
+pub enum RunsOnOs {
+    Ubuntu
+    Windows
+    Macos
+    Unknown
+}
+
+@derive(Copy, Eq, Show)
+pub enum RunsOnArch {
+    X64
+    Arm
+    Unknown
+}
+
+pub struct RunsOnSpec {
+    pub labels: Vec<str>,
+    pub os: RunsOnOs,
+    pub arch: RunsOnArch,
+    pub is_standard_hosted: bool,
+    pub uses_container: bool,
+    pub is_ubuntu: bool,
+    pub is_windows: bool,
+    pub is_macos: bool
+}
+
+fn standard_hosted_non_ubuntu_labels() -> Vec<str> {
+    "windows-latest windows-2025 windows-2022 windows-2019 macos-latest macos-14 macos-15 macos-26 macos-15-intel macos-26-intel"
+        .split(" ")
+}
+
+/// `^ubuntu-(?:latest|\d{2}\.\d{2})$`
+fn is_standard_ubuntu_x64_label(label: str) -> bool {
+    if !starts_with_ci(label, "ubuntu-") {
+        return false
+    }
+    let rest = label[7..]
+    if rest == "latest" {
+        return true
+    }
+    rest.len() == 5 && all_digits(rest[..2]) && rest.byte(2) == 46 && all_digits(rest[3..])
+}
+
+/// `^ubuntu-\d{2}\.\d{2}-arm$`
+fn is_standard_ubuntu_arm_label(label: str) -> bool {
+    if !starts_with_ci(label, "ubuntu-") {
+        return false
+    }
+    let rest = label[7..]
+    rest.len() == 9
+        && all_digits(rest[..2])
+        && rest.byte(2) == 46
+        && all_digits(rest[3..5])
+        && rest[5..] == "-arm"
+}
+
+fn is_standard_ubuntu_label(label: str) -> bool {
+    is_standard_ubuntu_x64_label(label) || is_standard_ubuntu_arm_label(label)
+}
+
+pub struct RunsOnLabelToken {
+    pub key: str
+    pub value: Option<str>
+}
+
+fn runs_on_label_keys() -> Vec<str> {
+    "ami cpu debug disk env extras family fleet image nested-virt pool private ram region retry runs-on runner spot ssh sticky volume zone"
+        .split(" ")
+}
+
+/// Split on RunsOn's separators, ignoring `/` and `,` inside `${{ ... }}`.
+fn split_runs_on_entry(entry: str) -> Vec<str> {
+    let segments = Vec.new()
+    let depth: u64 = 0
+    let start: u64 = 0
+    let index: u64 = 0
+    while index < entry.len() {
+        if starts_at(entry, index, "$${{") {
+            depth += 1
+            index += 3
+            continue
+        }
+        if depth > 0 && starts_at(entry, index, "}}") {
+            depth -= 1
+            index += 2
+            continue
+        }
+        let b = entry.byte(index)
+        if depth == 0 && (b == 47 || b == 44) {
+            segments.push(entry[start..index].trim().clone())
+            start = index + 1
+        }
+        index += 1
+    }
+    segments.push(entry[start..].trim().clone())
+    let out = Vec.new()
+    for s in segments {
+        if !s.is_empty() {
+            out.push(s.clone())
+        }
+    }
+    out
+}
+
+fn starts_at(s: str, at: u64, needle: str) -> bool {
+    at + needle.len() <= s.len() && s[at..at + needle.len()] == needle
+}
+
+fn parse_runs_on_tokens(labels: Vec<str>) -> Vec<RunsOnLabelToken> {
+    let tokens = Vec.new()
+    for label in labels {
+        for segment in split_runs_on_entry(label) {
+            // A bare expression is opaque: it may expand to any label.
+            if segment.starts_with("$${{") {
+                continue
+            }
+            let sep = if segment.contains("=") { segment.find("=") ?? 0 } else { segment.len() }
+            let key = ascii_lower(segment[..sep].trim())
+            if key.is_empty() {
+                continue
+            }
+            let value: Option<str> = if sep == segment.len() {
+                .None
+            } else {
+                .Some(segment[sep + 1..].trim().clone())
+            }
+            tokens.push(RunsOnLabelToken { key, value })
+        }
+    }
+    tokens
+}
+
+fn extract_labels(d: YamlDoc, job: WorkflowJob) -> Vec<str> {
+    let labels = Vec.new()
+    let _ = d
+    match job.raw_value.get("runs-on") {
+        .Some(v) => match v {
+            .Str(s) => labels.push(s.clone()),
+            .Seq(items) => {
+                for item in items {
+                    if item is .Str(s) {
+                        labels.push(s.clone())
+                    }
+                }
+            }
+            _ => {}
+        },
+        .None => {}
+    }
+    labels
+}
+
+pub struct RunsOnLabelSpec {
+    pub is_runs_on: bool
+    pub fleet: bool
+    pub pool: bool
+    pub runner: Option<str>
+    pub sticky: bool
+    pub has_matrix_reference: bool
+    pub unknown_keys: Vec<str>
+    pub repeated_keys: Vec<str>
+}
+
+fn has_matrix_reference(labels: Vec<str>) -> bool {
+    for label in labels {
+        if contains_ci(label, "matrix.") || contains_ci(label, "strategy.job-index") || contains_ci(label, "strategy.job_index") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn get_runs_on_label_spec(d: YamlDoc, job: WorkflowJob) -> RunsOnLabelSpec {
+    let labels = extract_labels(d, job)
+    let tokens = parse_runs_on_tokens(labels)
+    let key_counts = Map.new()
+    for token in tokens {
+        let count: u64 = key_counts.get(token.key) ?? 0
+        let _ = key_counts.insert(token.key.clone(), count + 1)
+    }
+    let runner: Option<str> = .None
+    for token in tokens {
+        if token.key == "runner" && runner.is_none() {
+            if token.value is .Some(v) && !v.contains("$${{") {
+                runner = .Some(v.clone())
+            }
+        }
+    }
+    let unknown_keys = Vec.new()
+    let repeated_keys = Vec.new()
+    key_counts.for_each { key, count =>
+        if !in_strs(runs_on_label_keys(), key) {
+            unknown_keys.push(key.clone())
+        }
+        if count > 1 {
+            repeated_keys.push(key.clone())
+        }
+    }
+    RunsOnLabelSpec {
+        is_runs_on: key_counts.contains("runs-on"),
+        fleet: key_counts.contains("fleet"),
+        pool: key_counts.contains("pool"),
+        runner,
+        sticky: key_counts.contains("sticky"),
+        has_matrix_reference: has_matrix_reference(labels),
+        unknown_keys,
+        repeated_keys,
+    }
+}
+
+fn detect_os(labels: Vec<str>) -> RunsOnOs {
+    for l in labels {
+        if is_os_label(l, "ubuntu") {
+            return .Ubuntu
+        }
+    }
+    for l in labels {
+        if is_os_label(l, "windows") {
+            return .Windows
+        }
+    }
+    for l in labels {
+        if is_os_label(l, "macos") {
+            return .Macos
+        }
+    }
+    .Unknown
+}
+
+/// depot-, blacksmith-Nvcpu- or avrea- prefix then <os>-, case-insensitive.
+fn is_os_label(label: str, os: str) -> bool {
+    let rest = if starts_with_ci(label, "depot-") {
+        label[6..].clone()
+    } else if starts_with_ci(label, "avrea-") {
+        label[6..].clone()
+    } else if starts_with_ci(label, "blacksmith-") {
+        let r = label[11..]
+        let i: u64 = 0
+        while i < r.len() && r.byte(i) >= 48 && r.byte(i) <= 57 {
+            i += 1
+        }
+        if i > 0 && starts_with_ci(r[i..], "vcpu-") {
+            r[i + 5..].clone()
+        } else {
+            r.clone()
+        }
+    } else {
+        label.clone()
+    }
+    starts_with_ci(rest, "$os-")
+}
+
+fn arch_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn label_has_arch_token(label: str, token: str) -> bool {
+    let from: u64 = 0
+    while from < label.len() {
+        let idx = find_ci(label, token, from) ?? label.len()
+        if idx >= label.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !arch_word_byte(label.byte(idx - 1))
+        let after = idx + token.len()
+        let after_ok = after >= label.len() || !arch_word_byte(label.byte(after))
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn detect_arch(labels: Vec<str>) -> RunsOnArch {
+    for label in labels {
+        if (starts_with_ci(label, "depot-macos-")
+            || starts_with_ci(label, "avrea-macos-")
+            || starts_with_ci(label, "blacksmith-macos-"))
+        {
+            return .Arm
+        }
+    }
+    for l in labels {
+        if label_has_arch_token(l, "arm")
+            || label_has_arch_token(l, "arm64")
+            || label_has_arch_token(l, "aarch64")
+        {
+            return .Arm
+        }
+    }
+    .X64
+}
+
+fn is_standard_hosted(labels: Vec<str>) -> bool {
+    if labels.len() == 0 {
+        return false
+    }
+    for label in labels {
+        if !in_strs(standard_hosted_non_ubuntu_labels(), label) && !is_standard_ubuntu_label(label) {
+            return false
+        }
+    }
+    true
+}
+
+/// Case-insensitive check for a complete standard GitHub-hosted label set.
+pub fn is_standard_hosted_label_list(labels: Vec<str>) -> bool {
+    let lowered = Vec.new()
+    for label in labels {
+        lowered.push(ascii_lower(label))
+    }
+    is_standard_hosted(lowered)
+}
+
+fn rof_matrix_values(job: WorkflowJob, key: str) -> Vec<str> {
+    let matrix: Option<YamlValue> = match job.raw_value.get("strategy") {
+        .Some(strategy) => strategy.get("matrix"),
+        .None => .None
+    };
+    let combos = match expand_matrix_combinations(matrix) {
+        .Some(c) => c,
+        .None => return Vec.new()
+    };
+    let lower_key = ascii_lower(key)
+    let values: Vec<str> = Vec.new()
+    for combo in combos {
+        combo.for_each { candidate, value =>
+            if ascii_lower(candidate) == lower_key {
+                match ron_scalar_text(value) {
+                    .Some(text) => values.push(text),
+                    .None => {}
+                }
+            }
+        }
+    }
+    let unique: Vec<str> = Vec.new()
+    for value in values {
+        if !unique.contains(value) {
+            unique.push(value.clone())
+        }
+    }
+    unique
+}
+
+fn rof_expand_label(job: WorkflowJob, label: str) -> Vec<str> {
+    let out = Vec.new()
+    match ron_matrix_ref(label) {
+        .Some((start, end, key)) => {
+            let values = rof_matrix_values(job, key)
+            if values.len() == 0 {
+                out.push(label.clone())
+                return out
+            }
+            let prefix = label[..start].clone()
+            let suffix = label[end..].clone()
+            for value in values {
+                let replaced = "$prefix$value$suffix"
+                for expanded in rof_expand_label(job, replaced) {
+                    out.push(expanded.clone())
+                }
+            }
+        }
+        .None => out.push(label.clone())
+    }
+    out
+}
+
+fn rof_label_variants(d: YamlDoc, job: WorkflowJob) -> Vec<Vec<str>> {
+    let raw = extract_labels(d, job)
+    if raw.len() == 0 {
+        return Vec.new()
+    }
+    let variants: Vec<Vec<str>> = Vec.new()
+    variants.push(Vec.new())
+    for label in raw {
+        let expanded = rof_expand_label(job, label)
+        let next: Vec<Vec<str>> = Vec.new()
+        for prefix in variants {
+            for value in expanded {
+                let item = Vec.new()
+                for part in prefix {
+                    item.push(part.clone())
+                }
+                item.push(value.clone())
+                next.push(item)
+            }
+        }
+        variants = next
+    }
+    variants
+}
+
+pub fn get_runs_on_spec(d: YamlDoc, job: WorkflowJob) -> RunsOnSpec {
+    let labels = extract_labels(d, job)
+    let lowered_labels = Vec.new()
+    for l in labels {
+        lowered_labels.push(ascii_lower(l))
+    }
+    let os = detect_os(lowered_labels)
+    let arch = detect_arch(lowered_labels)
+    let is_macos = os == .Macos
+    for variant in rof_label_variants(d, job) {
+        let lowered = Vec.new()
+        for l in variant {
+            lowered.push(ascii_lower(l))
+        }
+        if detect_os(lowered) == .Macos {
+            is_macos = true
+        }
+    }
+    let uses_container = match job.raw_value.get("container") {
+        .Some(v) => value_truthy(v),
+        .None => false
+    }
+    RunsOnSpec {
+        is_standard_hosted: is_standard_hosted(lowered_labels),
+        labels: lowered_labels,
+        os,
+        arch,
+        uses_container,
+        is_ubuntu: os == .Ubuntu,
+        is_windows: os == .Windows,
+        is_macos: is_macos,
+    }
+}
+
+/// A job with a statically resolved standard GitHub-hosted macOS matrix leg.
+pub fn job_runs_on_standard_hosted_macos(d: YamlDoc, job: WorkflowJob) -> bool {
+    for variant in rof_label_variants(d, job) {
+        let lowered = Vec.new()
+        for l in variant {
+            lowered.push(ascii_lower(l))
+        }
+        if is_standard_hosted(lowered.clone()) && detect_os(lowered) == .Macos {
+            return true
+        }
+    }
+    false
+}
+
+pub fn job_runs_on_standard_x64_ubuntu(d: YamlDoc, job: WorkflowJob) -> bool {
+    for label in get_runs_on_spec(d, job).labels {
+        if is_standard_ubuntu_x64_label(label) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn job_runs_on_arm_like_runner(d: YamlDoc, job: WorkflowJob) -> bool {
+    get_runs_on_spec(d, job).arch == .Arm
+}
+
+/// Static provider evidence only; an expression mentioning Blacksmith is not
+/// a resolved label. (Simplified until runner-provider-registry is ported.)
+pub fn job_runs_on_blacksmith_runner(d: YamlDoc, job: WorkflowJob) -> bool {
+    for label in get_runs_on_spec(d, job).labels {
+        if !label.contains("$${{") && matches_runner_provider(label, "blacksmith") {
+            return true
+        }
+    }
+    false
+}
+
+/// Static provider evidence only; an expression mentioning Depot is not a
+/// resolved label.
+pub fn job_runs_on_depot_runner(d: YamlDoc, job: WorkflowJob) -> bool {
+    for label in get_runs_on_spec(d, job).labels {
+        if !label.contains("$${{") && matches_runner_provider(label, "depot") {
+            return true
+        }
+    }
+    false
+}

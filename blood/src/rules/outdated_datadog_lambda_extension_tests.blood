@@ -1,0 +1,23 @@
+namespace actions_performance_lint
+
+test "datadog extension major parsing" {
+    assert datadog_extension_major("datadog/datadog-lambda-extension@v87") == .Some(87)
+    assert datadog_extension_major("DataDog/Datadog-Lambda-Extension@v88.1.2") == .Some(88)
+    assert datadog_extension_major("datadog/datadog-lambda-extension@v1") == .Some(1)
+    assert datadog_extension_major("datadog/datadog-lambda-extension@v") .is_none()
+    assert datadog_extension_major("datadog/datadog-lambda-extension@v87.x").is_none()
+    assert datadog_extension_major("other/action@v87").is_none()
+}
+
+test "outdated datadog extension is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: datadog/datadog-lambda-extension@v87\n      - uses: datadog/datadog-lambda-extension@v88\n",
+    )?
+    let findings = check_outdated_datadog_lambda_extension(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "outdated-datadog-lambda-extension"
+    assert findings[0].message.contains("v87")
+    assert findings[0].score == 80
+}

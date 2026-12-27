@@ -1,0 +1,45 @@
+namespace actions_performance_lint
+
+// Port of src/severity.ts. Severity ordering is shared by finding sorting,
+// reporters and severity promotion.
+
+@derive(Copy, Eq, Ord, Show)
+pub enum Severity {
+    Suggestion
+    Warning
+    Error
+}
+
+pub fn Severity.rank(s: Severity) -> u64 {
+    match s {
+        .Suggestion => 0
+        .Warning => 1
+        .Error => 2
+    }
+}
+
+/// The label used in JSON/SARIF/text output.
+pub fn Severity.label(s: Severity) -> str {
+    match s {
+        .Suggestion => "suggestion"
+        .Warning => "warning"
+        .Error => "error"
+    }
+}
+
+pub fn Severity.parse(text: str) -> Option<Severity> {
+    match text {
+        "suggestion" => .Some(.Suggestion)
+        "warning" => .Some(.Warning)
+        "error" => .Some(.Error)
+        _ => .None
+    }
+}
+
+pub fn join_severity(a: Severity, b: Severity) -> Severity {
+    if a.rank() >= b.rank() { a } else { b }
+}
+
+pub fn severity_compare(a: Severity, b: Severity) -> i64 {
+    a.rank().to_i64() - b.rank().to_i64()
+}

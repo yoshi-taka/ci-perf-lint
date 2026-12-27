@@ -1,0 +1,75 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-buildx-bake-for-multiple-images.ts.
+
+pub fn prefer_buildx_bake_for_multiple_images_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-buildx-bake-for-multiple-images",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-buildx-bake-for-multiple-images.md",
+    )
+}
+
+fn pbbm_step_runs_docker_build_command(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            if starts_with_ci(uses, "docker/build-push-action@") {
+                return true
+            }
+        }
+        .None => {}
+    }
+    text_runs_docker_build(step.run ?? "")
+}
+
+pub fn check_prefer_buildx_bake_for_multiple_images(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || job_runs_buildx_bake(workflow, job) {
+            continue
+        }
+
+        let first_build: Option<u64> = .None
+        let build_count: u64 = 0
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if pbbm_step_runs_docker_build_command(job.steps[i]) {
+                if first_build is .None {
+                    first_build = .Some(i)
+                }
+                build_count += 1
+            }
+            i += 1
+        }
+        if build_count < 2 {
+            continue
+        }
+        let .Some(index) = first_build else { continue }
+        let step = job.steps[index]
+        let node: Option<yaml.NodeId> = match step.run_node {
+            .Some(n) => .Some(n),
+            .None => match step.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(step.node)
+            }
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" builds $build_count Docker images or targets without using `docker buildx bake`.",
+            "Multiple separate Docker build invocations make CI own scheduling and dependency ordering. buildx bake can model the image set as one BuildKit graph, enabling shared configuration, parallel execution, and target dependencies.",
+            "Move repeated Docker image builds into a docker-bake.hcl target or group and invoke `docker buildx bake` from CI.",
+            "Compare Docker build wall-clock time and runner minutes before and after replacing repeated build commands with buildx bake.",
+            "Review job \"${job.id}\" in ${workflow.relative_path} and replace repeated Docker build invocations with a `docker-bake.hcl` group plus `docker buildx bake` where the images are part of the same release set.",
+            71,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_buildx_bake_for_multiple_images_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

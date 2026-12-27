@@ -1,0 +1,255 @@
+namespace actions_performance_lint
+
+// Non-GitHub CI branch of repository-scoped consider-faster-python-type-checker.
+
+struct RptcCiEntry {
+    path: str
+    text: str
+    cwd: Option<str>
+    line: u64
+    column: u64
+}
+
+struct RptcCiCandidate {
+    path: str
+    cwd: Option<str>
+    line: u64
+    column: u64
+    config: Option<str>
+}
+
+fn rptc_ci_evaluate(
+    context: RuleContext,
+    entries: Vec<RptcCiEntry>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let candidates: Vec<RptcCiCandidate> = Vec.new()
+    for entry in entries {
+        let text = entry.text.clone()
+        if text.len() == 0 {
+            continue
+        }
+        if rptc_has_alternative_tool_invocation(text.clone())
+            || rptc_installs_alternative(text.clone())
+        {
+            return findings
+        }
+        let calls = rptc_python_type_checker_calls(text.clone())
+        for call in calls.clone() {
+            if call.len() > 0 && call[0] != "mypy" {
+                return findings
+            }
+        }
+        let has_directory_change = {
+            let found = false
+            for words in shell_invocations(text.clone(), false) {
+                if words.len() > 0 && (words[0] == "cd" || words[0] == "pushd" || words[0] == "popd") {
+                    found = true
+                }
+            }
+            found
+        }
+        if has_directory_change {
+            continue
+        }
+        for call in calls {
+            if call.len() == 0 || call[0] != "mypy" {
+                continue
+            }
+            let options = invocation_options(
+                call,
+                "--config-file --python-executable --python-version --platform --cache-dir --exclude --module -m --package -p --follow-imports --custom-typeshed-dir --junit-xml --html-report --txt-report --num-workers -n".split(" "),
+            );
+            let mut_help = false
+            let mut_config: Option<str> = .None
+            let mut_config_dynamic = false
+            let mut_saw_config = false
+            for opt in options {
+                if opt.name == "--help" || opt.name == "-h" || opt.name == "--version" || opt.name == "-V" {
+                    mut_help = true
+                }
+                if opt.name == "--config-file" {
+                    mut_saw_config = true
+                    match opt.value.clone() {
+                        .Some(v) => {
+                            if v.contains("$") || v.contains("`") || v.contains("__shell_substitution__") {
+                                mut_config_dynamic = true
+                            }
+                            mut_config = .Some(v.clone())
+                        }
+                        .None => mut_config_dynamic = true
+                    }
+                }
+            }
+            if mut_help || (mut_saw_config && mut_config_dynamic) {
+                continue
+            }
+            candidates.push(RptcCiCandidate {
+                path: entry.path.clone(),
+                cwd: entry.cwd.clone(),
+                line: entry.line,
+                column: entry.column,
+                config: mut_config,
+            })
+        }
+    }
+    if candidates.len() == 0 {
+        return findings
+    }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    if rptc_has_blocker(scan) {
+        return findings
+    }
+    for candidate in candidates.clone() {
+        let cwd = match candidate.cwd.clone() {
+            .Some(w) => w.clone(),
+            .None => ".".clone()
+        }
+        if cwd.contains("$") || cwd.contains("`") || cwd.contains("__shell_substitution__") {
+            continue
+        }
+        if cwd.starts_with("/") || cwd.contains("..") {
+            continue
+        }
+        match candidate.config.clone() {
+            .Some(cfg) => {
+                if rptc_custom_config_blocks(scan, cwd.clone(), cfg) {
+                    return findings
+                }
+            }
+            .None => {}
+        }
+        let meta = RuleMeta.new(
+            "consider-faster-python-type-checker",
+            .Warning,
+            .Medium,
+            "docs/rules/consider-faster-python-type-checker.md",
+        )
+        let message = "CI runs mypy without a detected mypy plugin or alternative Python type checker.".clone()
+        let why = "ty, Pyright and Pyrefly offer alternative type-checking engines with potential CI speed and memory benefits. Static evidence does not establish that this job is slow or that another checker is faster on this project.".clone()
+        let suggestion = "Evaluate ty (Astral), Pyright (Microsoft), or Pyrefly (Meta) alongside mypy. Keep the same checked files and review differences in inference, strictness, stubs, ignores and framework support before choosing a checker.".clone()
+        let measurement = "Compare wall-clock time and peak memory on the same runner, dependencies and checked files, including the current mypy cache/worker settings. Review added and missing diagnostics; do not compare reduced coverage.".clone()
+        let ai = "Review ${candidate.path} and trial ty, Pyright or Pyrefly alongside mypy in a branch. Preserve the existing required check and checked-file coverage. Compare time, peak memory and diagnostic differences; mypy configuration and plugins are not drop-in compatible. Do not remove mypy, suppress errors in bulk, or change CI gates until compatibility is validated.".clone()
+        let diagnostic = rd_build_diagnostic(
+            context,
+            meta,
+            candidate.path.clone(),
+            message,
+            why,
+            suggestion,
+            measurement,
+            ai,
+            35,
+            .None,
+            .None,
+        )
+        diagnostic.workflow = candidate.path.clone()
+        diagnostic.location.path = candidate.path.clone()
+        diagnostic.location.line = candidate.line
+        diagnostic.location.column = candidate.column
+        findings.push(diagnostic)
+        return findings
+    }
+    findings
+}
+
+pub fn collect_consider_faster_python_type_checker_circleci(
+    docs: Vec<CircleCiDocument>,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let entries: Vec<RptcCiEntry> = Vec.new()
+    for doc in docs {
+        for job in doc.jobs {
+            for step in job.steps {
+                if step.command.len() == 0 {
+                    continue
+                }
+                let cwd: Option<str> = if step.working_directory.len() > 0 {
+                    .Some(step.working_directory.clone())
+                } else {
+                    .None
+                }
+                entries.push(RptcCiEntry {
+                    path: doc.relative_path.clone(),
+                    text: step.command.clone(),
+                    cwd,
+                    line: step.command_line,
+                    column: step.command_column,
+                })
+            }
+        }
+    }
+    rptc_ci_evaluate(context, entries)
+}
+
+pub fn collect_consider_faster_python_type_checker_gitlab(
+    docs: Vec<GitlabCiDocument>,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let entries: Vec<RptcCiEntry> = Vec.new()
+    for doc in docs {
+        for job in doc.jobs {
+            for entry in job.script_entries {
+                entries.push(RptcCiEntry {
+                    path: doc.relative_path.clone(),
+                    text: entry.text.clone(),
+                    cwd: .None,
+                    line: entry.line,
+                    column: entry.column,
+                })
+            }
+        }
+    }
+    rptc_ci_evaluate(context, entries)
+}
+
+pub fn collect_consider_faster_python_type_checker_buildkite(
+    docs: Vec<BuildkitePipeline>,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let entries: Vec<RptcCiEntry> = Vec.new()
+    for doc in docs {
+        for step in doc.steps {
+            if step.is_wait || step.is_block || step.is_trigger || step.is_group {
+                continue
+            }
+            let commands: Vec<str> = Vec.new()
+            if step.commands.len() > 0 {
+                for c in step.commands.clone() {
+                    commands.push(c.clone())
+                }
+            } else if step.command.len() > 0 {
+                commands.push(step.command.clone())
+            }
+            let mut_idx: u64 = 0
+            for command in commands {
+                let line = if mut_idx < step.command_locations.len() {
+                    step.command_locations[mut_idx].0
+                } else if step.command_line > 0 {
+                    step.command_line
+                } else {
+                    step.line
+                };
+                let column = if mut_idx < step.command_locations.len() {
+                    step.command_locations[mut_idx].1
+                } else if step.command_column > 0 {
+                    step.command_column
+                } else {
+                    step.column
+                };
+                mut_idx += 1
+                entries.push(RptcCiEntry {
+                    path: doc.relative_path.clone(),
+                    text: command.clone(),
+                    cwd: .None,
+                    line,
+                    column,
+                })
+            }
+        }
+    }
+    rptc_ci_evaluate(context, entries)
+}

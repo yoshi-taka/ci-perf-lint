@@ -1,0 +1,63 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-tuist-test-over-xcodebuild in the TS suite.
+
+fn tu_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  ios:\n    runs-on: macos-latest\n    steps:\n$steps",
+    )?
+}
+
+fn tu_generate(path: str) -> str {
+    if path.is_empty() {
+        "      - run: tuist generate\n".clone()
+    } else {
+        "      - run: tuist generate --path $path\n"
+    }
+}
+
+fn tu_xcodebuild_test(target: str) -> str {
+    "      - run: xcodebuild test -workspace $target -scheme App\n".clone()
+}
+
+test "prefer-tuist-test flags xcodebuild test after tuist generate" {
+    let w = tu_wf("${tu_generate("")}${tu_xcodebuild_test("App.xcworkspace")}")?
+    let findings = check_prefer_tuist_test_over_xcodebuild(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-tuist-test-over-xcodebuild"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 50
+    assert findings[0].message.contains("#2")
+}
+
+test "prefer-tuist-test respects generation order and directories" {
+    let reversed = tu_wf("${tu_xcodebuild_test("App.xcworkspace")}${tu_generate("")}")?
+    assert check_prefer_tuist_test_over_xcodebuild(reversed).len() == 0
+
+    let outside = tu_wf("${tu_generate("Sub")}${tu_xcodebuild_test("Other/App.xcworkspace")}")?
+    assert check_prefer_tuist_test_over_xcodebuild(outside).len() == 0
+
+    let inside = tu_wf("${tu_generate("Sub")}${tu_xcodebuild_test("Sub/App.xcworkspace")}")?
+    assert check_prefer_tuist_test_over_xcodebuild(inside).len() == 1
+}
+
+test "prefer-tuist-test stays quiet when tuist test already runs" {
+    let w = tu_wf("${tu_generate("")}      - run: tuist test\n${tu_xcodebuild_test("App.xcworkspace")}")?
+    assert check_prefer_tuist_test_over_xcodebuild(w).len() == 0
+}
+
+test "prefer-tuist-test reads actions not option values" {
+    let build_only = tu_wf("${tu_generate("")}      - run: xcodebuild build -scheme App\n")?
+    assert check_prefer_tuist_test_over_xcodebuild(build_only).len() == 0
+
+    let scheme_named_test = tu_wf("${tu_generate("")}      - run: xcodebuild -scheme test build\n")?
+    assert check_prefer_tuist_test_over_xcodebuild(scheme_named_test).len() == 0
+}
+
+test "prefer-tuist-test unwraps mise exec" {
+    let w = tu_wf("${tu_generate("")}      - run: mise exec -- xcodebuild test -scheme App\n")?
+    assert check_prefer_tuist_test_over_xcodebuild(w).len() == 1
+}

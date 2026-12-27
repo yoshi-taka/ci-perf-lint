@@ -1,0 +1,420 @@
+namespace actions_performance_lint
+
+// Port of src/rules/db-io-reduce.ts on the GitHub Actions workflow path.
+// Compose file inspection waits for repository scan context; like the TS rule
+// without a scan, compose steps fall back to the text hint.
+
+pub fn db_io_reduce_meta() -> RuleMeta {
+    RuleMeta.new(
+        "db-io-reduce",
+        .Warning,
+        .High,
+        "docs/rules/db-io-reduce.md",
+    )
+}
+
+fn db_rule_value_get(value: YamlValue, key: str) -> Option<YamlValue> {
+    match value {
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn dbio_last_slash_part(value: str) -> str {
+    if value.contains("/") {
+        let slash = value.rfind("/") ?? 0
+        return value[slash + 1..].clone()
+    }
+    value.clone()
+}
+
+fn dbio_server_args(arguments: Vec<str>) -> str {
+    let end: u64 = arguments.len()
+    let i: u64 = 0
+    while i < arguments.len() {
+        if arguments[i] == ">" || arguments[i] == "<" {
+            end = i
+            break
+        }
+        i += 1
+    }
+    let parts: Vec<str> = Vec.new()
+    let j: u64 = 0
+    while j < end {
+        parts.push(arguments[j].clone())
+        j += 1
+    }
+    join_strs(parts, " ")
+}
+
+fn dbio_check_service_containers(
+    mut findings: Vec<Diagnostic>,
+    workflow: WorkflowDocument,
+    meta: RuleMeta,
+    job: WorkflowJob,
+) {
+    let raw = job.raw(workflow)
+    let .Some(services) = db_rule_value_get(raw, "services") else { return }
+    match services {
+        .Map(service_pairs) => {
+            for svc in service_pairs {
+                let service_name = svc.key.clone()
+                match svc.value {
+                    .Map(fields) => {
+                        let image_opt: Option<str> = .None
+                        let options = "".clone()
+                        let env_opt: Option<YamlValue> = .None
+                        for field in fields {
+                            if field.key == "image" {
+                                match field.value {
+                                    .Str(s) => image_opt = .Some(s.clone()),
+                                    _ => {}
+                                }
+                            } else if field.key == "options" {
+                                match field.value {
+                                    .Str(s) => options = s.clone(),
+                                    _ => {}
+                                }
+                            } else if field.key == "env" {
+                                env_opt = .Some(YamlValue.dupe(field.value))
+                            }
+                        }
+                        let .Some(image) = image_opt else { continue }
+                        let .Some(db_type) = dbio_detect_db_type(image) else { continue }
+                        if dbio_service_is_optimized(db_type, image, options, env_opt) {
+                            continue
+                        }
+                        let info_name = dbio_name(db_type)
+                        let tmpfs = if db_type is .Postgres {
+                            dbio_postgres_tmpfs_advice(image, env_opt)
+                        } else if db_type is .Mongodb {
+                            dbio_mongodb_tmpfs_advice("", image)
+                        } else {
+                            "--tmpfs ${dbio_default_data_dir(db_type, image)}"
+                        }
+                        let service_label = "\"${service_name}\""
+                        let job_label = "Job \"${job.id}\""
+                        let details = LegacyWorkflowDiagnosticDetails.new(
+                            "$job_label uses $info_name service container $service_label without disk I/O optimization",
+                            "$info_name containers in CI write to disk by default. On GitHub Actions hosted runners this causes unnecessary I/O overhead that can slow down test suites.",
+                            "For disposable test data only, add $tmpfs to services.$service_name.options. ${dbio_config_advice(db_type)} Verify memory limits and preserve durability tests.",
+                            "Compare test duration before and after adding tmpfs or DB config to the $service_label service in ${workflow.relative_path}.",
+                            "In ${workflow.relative_path}, job \"${job.id}\", verify the $service_label service contains only disposable test data. Check image version, data directory overrides and memory limits before adding $tmpfs. ${dbio_handoff_config_note(db_type)} ${dbio_handoff_service_note(db_type)} Preserve durability tests.",
+                            65,
+                        )
+                        let node: Option<yaml.NodeId> = match job.id_node {
+                            .Some(n) => .Some(n),
+                            .None => .Some(job.node)
+                        }
+                        findings.push(build_diagnostic(
+                            workflow,
+                            meta,
+                            node,
+                            .Legacy(details),
+                        ))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn dbio_check_docker_run_steps(
+    mut findings: Vec<Diagnostic>,
+    workflow: WorkflowDocument,
+    meta: RuleMeta,
+    job: WorkflowJob,
+) {
+    for step in job.steps {
+        if step_is_statically_disabled(workflow.doc, step) {
+            continue
+        }
+        let selected_image: Option<str> = .None
+        let selected_args: Option<str> = .None
+        let selected_type: Option<DbType> = .None
+        for command in docker_run_commands(step.run ?? "") {
+            if selected_type is .Some(_) {
+                continue
+            }
+            let .Some(db_type) = dbio_detect_db_type(command.image) else { continue }
+            let server_names = dbio_server_names(db_type)
+            let entrypoint = command.options.get("--entrypoint") ?? "__dbio_absent__"
+            if entrypoint != "__dbio_absent__" {
+                let base = dbio_last_slash_part(entrypoint)
+                if !server_names.contains(base) {
+                    continue
+                }
+            }
+            let first = if command.arguments.len() > 0 { command.arguments[0] } else { "" }
+            if !first.is_empty() && !first.starts_with("-")
+                && !server_names.contains(first)
+                && first != ">"
+                && first != "<"
+            {
+                continue
+            }
+            let args_clone: Vec<str> = Vec.new()
+            let arg_i: u64 = 0
+            while arg_i < command.arguments.len() {
+                args_clone.push(command.arguments[arg_i].clone())
+                arg_i += 1
+            }
+            let server_args = dbio_server_args(args_clone)
+            if dbio_run_has_tmpfs_over_data_dir(db_type, command.image, command.options, server_args) {
+                continue
+            }
+            if dbio_text_has_flush_config(db_type, server_args) {
+                continue
+            }
+            selected_image = .Some(command.image.clone())
+            selected_args = .Some(server_args.clone())
+            selected_type = .Some(db_type)
+        }
+        let .Some(db_type) = selected_type else { continue }
+        let image = selected_image ?? ""
+        let server_args = selected_args ?? ""
+        let info_name = dbio_name(db_type)
+        let tmpfs = if db_type is .Postgres {
+            dbio_postgres_tmpfs_advice(image, .None)
+        } else if db_type is .Mongodb {
+            dbio_mongodb_tmpfs_advice(server_args, image)
+        } else {
+            "--tmpfs ${dbio_default_data_dir(db_type, image)}"
+        }
+        let step_label = step_display_name(step)
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" starts $info_name via `docker run` without disk I/O optimization",
+            "$info_name containers in CI write to disk by default. On GitHub Actions hosted runners this causes unnecessary I/O overhead that can slow down test suites.",
+            "For disposable test data only, add $tmpfs to the docker run options. ${dbio_docker_config_advice(db_type)} Check memory limits and preserve durability tests.",
+            "Compare test duration before and after adding tmpfs or DB config to the docker run step in ${workflow.relative_path}.",
+            "In ${workflow.relative_path}, job \"${job.id}\", review the step \"$step_label\". For disposable data only, verify the image version, PGDATA or other data directory overrides and memory limits before adding $tmpfs. ${dbio_handoff_config_note(db_type)} Preserve durability tests.",
+            60,
+        )
+        let node: Option<yaml.NodeId> = match step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            meta,
+            node,
+            .Legacy(details),
+        ))
+    }
+}
+
+fn dbio_check_docker_compose_steps(
+    mut findings: Vec<Diagnostic>,
+    workflow: WorkflowDocument,
+    meta: RuleMeta,
+    job: WorkflowJob,
+    context: RuleContext,
+) {
+    for step in job.steps.clone() {
+        if step_is_statically_disabled(workflow.doc, step) {
+            continue
+        }
+        let hint_emitted = false
+        let emitted_keys: Vec<str> = Vec.new()
+        for invocation in parse_compose_invocations(step) {
+            let skip_hint = false
+            match context.scan_context {
+                .Some(scan) => {
+                            let groups = dbio_compose_file_groups(
+                                workflow,
+                                job,
+                                step,
+                                invocation.clone(),
+                            )
+                            let services_opt: Option<Vec<DbioComposeService>> = .None
+                            for group in groups {
+                                if services_opt.is_some() {
+                                    break
+                                }
+                                match dbio_compose_read_services(scan, group) {
+                                    .Some(services) => services_opt = .Some(services),
+                                    .None => {}
+                                }
+                            }
+                            match services_opt {
+                                .Some(services) => {
+                                    let env_profiles = dbio_compose_profiles_for_step(
+                                        workflow,
+                                        job,
+                                        step,
+                                    )
+                                    let started = dbio_compose_started_services(
+                                        invocation.clone(),
+                                        services.clone(),
+                                        env_profiles,
+                                    )
+                                    let runtime_tmpfs = dbio_tmpfs_mount_paths(
+                                        join_strs(invocation.args.clone(), " "),
+                                    )
+                                    let unknown_db = {
+                                        let found = false
+                                        for svc in services.clone() {
+                                            if started.contains(svc.name.clone()) && svc.unresolved {
+                                                found = true
+                                            }
+                                        }
+                                        found
+                                    }
+                                    let variable_image = {
+                                        let found = false
+                                        for svc in services.clone() {
+                                            if started.contains(svc.name.clone()) && svc.unresolved_image {
+                                                found = true
+                                            }
+                                        }
+                                        found
+                                    }
+                                    if !unknown_db {
+                                        for svc in services.clone() {
+                                            if !started.contains(svc.name.clone()) {
+                                                continue
+                                            }
+                                            let image = svc.image ?? ""
+                                            let db_type_opt: Option<DbType> = if image.len() > 0 {
+                                                dbio_detect_db_type(image.clone())
+                                            } else {
+                                                .None
+                                            }
+                                            match db_type_opt {
+                                                .Some(db_type) => {
+                                                    let data_dir = dbio_resolve_data_dir(
+                                                        db_type,
+                                                        image.clone(),
+                                                        svc.command.clone(),
+                                                        svc.env.clone(),
+                                                    )
+                                                    let all_paths: Vec<str> = svc.tmpfs_paths.clone()
+                                                    let mut_paths = all_paths
+                                                    for p in runtime_tmpfs.clone() {
+                                                        mut_paths.push(p.clone())
+                                                    }
+                                                    let optimized = dbio_tmpfs_covers_data_dir(
+                                                        mut_paths,
+                                                        data_dir,
+                                                    ) || dbio_text_has_flush_config(
+                                                        db_type,
+                                                        svc.command.clone(),
+                                                    )
+                                                    if optimized {
+                                                        continue
+                                                    }
+                                                    let key = "${svc.file}|${svc.name}"
+                                                    if emitted_keys.contains(key.clone()) {
+                                                        continue
+                                                    }
+                                                    emitted_keys.push(key)
+                                                    let info_name = dbio_name(db_type)
+                                                    let advice = dbio_compose_tmpfs_advice(
+                                                        db_type,
+                                                        image.clone(),
+                                                        svc.command.clone(),
+                                                    )
+                                                    let step_label = step_display_name(step)
+                                                    let details = LegacyWorkflowDiagnosticDetails.new(
+                                                        "Job \"${job.id}\" starts $info_name service \"${svc.name}\" via `docker compose` without disk I/O optimization",
+                                                        "$info_name containers in CI write to disk by default. ${svc.file} does not configure tmpfs or database I/O settings for the \"${svc.name}\" service.",
+                                                        "For disposable test data only, add $advice to the \"${svc.name}\" service in ${svc.file}. ${dbio_config_advice(db_type)} Verify memory limits and preserve durability tests.",
+                                                        "Compare test duration before and after adding tmpfs or DB config to the \"${svc.name}\" service in ${svc.file}.",
+                                                        "In ${workflow.relative_path}, job \"${job.id}\", the step \"$step_label\" runs `docker compose` with ${svc.file}. Verify the \"${svc.name}\" service contains only disposable test data, then add $advice. ${dbio_handoff_config_note(db_type)} Preserve durability tests.",
+                                                        45,
+                                                    )
+                                                    details.severity = .Some(.Warning)
+                                                    details.confidence = .Some(.Medium)
+                                                    let node: Option<yaml.NodeId> = match step.run_node {
+                                                        .Some(n) => .Some(n),
+                                                        .None => .Some(step.node)
+                                                    }
+                                                    findings.push(build_diagnostic(
+                                                        workflow,
+                                                        meta.clone(),
+                                                        node,
+                                                        .Legacy(details),
+                                                    ))
+                                                }
+                                                .None => {}
+                                            }
+                                        }
+                                    }
+                                    skip_hint = !unknown_db && !variable_image
+                                }
+                                .None => {}
+                            }
+                }
+                .None => {}
+            }
+            if skip_hint {
+                continue
+            }
+            if !compose_has_db_hint(step, invocation) {
+                continue
+            }
+            if hint_emitted {
+                continue
+            }
+            hint_emitted = true
+            let step_label = step_display_name(step)
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" starts services via `docker compose` (step mentions MySQL/PostgreSQL/MongoDB) without visible disk I/O optimization",
+                "Database containers in CI write to disk by default. Compose files should configure tmpfs or database-specific I/O settings for MySQL, PostgreSQL, or MongoDB services.",
+                "Verify your docker compose file adds tmpfs mounts or DB config flags (innodb_flush_log_at_trx_commit for MySQL, fsync=off for PostgreSQL, tmpfs for MongoDB) to database service definitions.",
+                "Review the compose file referenced in the step and compare test duration before/after adding disk I/O optimization.",
+                "In ${workflow.relative_path}, job \"${job.id}\", the step \"$step_label\" runs `docker compose` with MySQL/PostgreSQL/MongoDB hints. Check the compose file and add `--tmpfs` or appropriate DB config flags to database services.",
+                40,
+            )
+            details.severity = .Some(.Warning)
+            details.confidence = .Some(.Medium)
+            let node: Option<yaml.NodeId> = match step.run_node {
+                .Some(n) => .Some(n),
+                .None => .Some(step.node)
+            }
+            findings.push(build_diagnostic(
+                workflow,
+                meta.clone(),
+                node,
+                .Legacy(details),
+            ))
+        }
+    }
+}
+
+pub fn check_db_io_reduce(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    check_db_io_reduce_inner(workflow, RuleContext.new())
+}
+
+pub fn check_db_io_reduce_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    check_db_io_reduce_inner(workflow, context)
+}
+
+fn check_db_io_reduce_inner(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let meta = db_io_reduce_meta()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        dbio_check_service_containers(mut findings, workflow, meta.clone(), job)
+        dbio_check_docker_run_steps(mut findings, workflow, meta.clone(), job)
+        dbio_check_docker_compose_steps(mut findings, workflow, meta.clone(), job, context)
+    }
+    findings
+}

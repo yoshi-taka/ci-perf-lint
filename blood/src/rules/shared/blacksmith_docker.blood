@@ -1,0 +1,144 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/blacksmith-docker.ts. The TS result carries the
+// whole step; the port keeps only the anchor node the rule needs (steps hold
+// borrowed views and cannot be stored in a Vec).
+
+@derive(Copy, Eq, Show)
+pub enum BlacksmithBuilderState {
+    Missing
+    Persistent
+    Unknown
+}
+
+pub struct BlacksmithDockerBuild {
+    pub job_id: str
+    pub anchor_node: yaml.NodeId
+    pub with_node: Option<yaml.NodeId>
+    pub cache_to: Option<str>
+    pub persistent: bool
+    pub missing: bool
+}
+
+fn builder_environment_names() -> Vec<str> {
+    "BUILDX_BUILDER DOCKER_HOST DOCKER_CONTEXT DOCKER_BUILDKIT".split(" ")
+}
+
+fn step_if_is_disabled(d: YamlDoc, step: WorkflowStep) -> bool {
+    let condition: YamlValue = match step.if_node {
+        .Some(id) => d.value(id),
+        .None => .Null
+    }
+    match condition {
+        .Bool(false) => true,
+        .Str(s) => s == "false" || s == "$${{ false }}",
+        _ => false
+    }
+}
+
+fn with_field(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_node {
+        .Some(id) => d.value(id).get(key),
+        .None => .None
+    }
+}
+
+fn mentions_runner_env(run: str) -> bool {
+    run.contains("$$GITHUB_ENV")
+        || run.contains("$${GITHUB_ENV")
+        || run.contains("$$GITHUB_PATH")
+        || run.contains("$${GITHUB_PATH")
+}
+
+/// Unknown setup or shell execution may select a different builder. Do not
+/// guess.
+pub fn blacksmith_docker_builds(workflow: WorkflowDocument) -> Vec<BlacksmithDockerBuild> {
+    let builds = Vec.new()
+    let d = workflow.doc
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow
+            || raw_truthy(d, job, "container")
+            || !job_runs_on_blacksmith_runner(d, job)
+        {
+            continue
+        }
+        let state: BlacksmithBuilderState = .Missing
+        let runner_environment_unknown = false
+        for step in job.steps {
+            if step_if_is_disabled(d, step) {
+                continue
+            }
+            let uses = match step.uses {
+                .Some(u) => ascii_lower(u),
+                .None => "".clone()
+            }
+            let environment = effective_step_environment(workflow, job, step)
+            let override = environment_has_builder_env(environment)
+            let opaque_shell = match step.run {
+                .Some(run) => !step_has_known_runner_shell(workflow, job, step)
+                    || !blacksmith_shell_preserves_builder(run),
+                .None => false
+            }
+            if opaque_shell {
+                if step.run is .Some(run) && mentions_runner_env(run) {
+                    runner_environment_unknown = true
+                }
+            }
+            if uses.starts_with("useblacksmith/setup-docker-builder@") {
+                let key = with_field(d, step, "cache-key")
+                let key_ok = match key {
+                    .Some(.Str(k)) => !k.trim().is_empty() && !k.contains("$${{"),
+                    _ => false
+                }
+                state = if is_blacksmith_v2_action(uses, .SetupDockerBuilder)
+                    && key_ok
+                    && step.if_node.is_none()
+                    && !override
+                    && !runner_environment_unknown
+                {
+                    .Persistent
+                } else {
+                    .Unknown
+                }
+            } else if uses.starts_with("docker/build-push-action@")
+                || uses.starts_with("useblacksmith/build-push-action@")
+            {
+                let builder_set = with_field(d, step, "builder") is .Some(_)
+                let cache_to_value = with_field(d, step, "cache-to")
+                let cache_to: Option<str> = match cache_to_value {
+                    .Some(.Str(s)) => .Some(s.clone()),
+                    _ => .None
+                }
+                builds.push(BlacksmithDockerBuild {
+                    job_id: job.id.clone(),
+                    anchor_node: step.uses_node ?? step.node,
+                    with_node: step.with_node,
+                    cache_to,
+                    persistent: state == .Persistent && !override && !builder_set,
+                    missing: state == .Missing
+                        && is_blacksmith_v2_action(uses, .BuildPushAction)
+                        && !override
+                        && !builder_set,
+                })
+            } else if opaque_shell || (!uses.is_empty() && !is_neutral_action(uses)) {
+                state = .Unknown
+            }
+        }
+    }
+    builds
+}
+
+fn environment_has_builder_env(environment: Map<str, YamlValue>) -> bool {
+    for name in builder_environment_names() {
+        if environment.contains(name) {
+            return true
+        }
+    }
+    false
+}
+
+fn is_neutral_action(uses: str) -> bool {
+    uses.starts_with("actions/checkout@")
+        || uses.starts_with("docker/login-action@")
+        || uses.starts_with("docker/metadata-action@")
+}

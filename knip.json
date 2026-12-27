@@ -5,15 +5,13 @@
     "test/arbitraries/index.ts"
   ],
   "ignoreBinaries": [
+    "blood",
     "hyperfine"
   ],
   "ignoreDependencies": [
     "@codspeed/core"
   ],
   "ignoreIssues": {
-    "src/repository-similar-workflows-similarity.ts": [
-      "exports"
-    ],
     "src/rules/shared/similar-workflow-consensus-consensus.ts": [
       "exports"
     ],
@@ -36,7 +34,8 @@
         "test/**/*.test.ts",
         "stryker/stryker.*.config.mjs",
         "src/mutation/harness-child.ts",
-        "src/fuzz/worker.ts"
+        "src/fuzz/worker.ts",
+        "blood/scripts/*.ts"
       ]
     },
     "site": {

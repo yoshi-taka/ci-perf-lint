@@ -1,0 +1,54 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of depot-xcode-deriveddata-restore in the TS suite.
+
+fn dxdr_workflow(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: depot-macos-26\n    steps:\n$steps",
+    )?
+}
+
+test "depot-xcode-deriveddata flags DerivedData restore before build" {
+    let w = dxdr_workflow(
+        "      - uses: actions/cache@v4\n        with:\n          path: ~/Library/Developer/Xcode/DerivedData\n          key: derived\n      - run: xcodebuild -scheme App build\n",
+    )?
+    let findings = check_depot_xcode_deriveddata_restore(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "depot-xcode-deriveddata-restore"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 34
+    assert findings[0].why.contains("might not use Depot Cache")
+    assert findings[0].message.contains("restores DerivedData")
+}
+
+test "depot-xcode-deriveddata accepts cache/restore and array paths" {
+    let w = dxdr_workflow(
+        "      - uses: actions/cache/restore@v4\n        with:\n          path:\n            - ~/.cache/org.swift.swiftpm\n            - ~/Library/Developer/Xcode/DerivedData\n          key: derived\n      - run: xcodebuild build\n",
+    )?
+    assert check_depot_xcode_deriveddata_restore(w).len() == 1
+}
+
+test "depot-xcode-deriveddata excludes safe cases" {
+    let swiftpm = dxdr_workflow(
+        "      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/org.swift.swiftpm\n          key: spm\n      - run: xcodebuild build\n",
+    )?
+    assert check_depot_xcode_deriveddata_restore(swiftpm).len() == 0
+
+    let after = dxdr_workflow(
+        "      - run: xcodebuild build\n      - uses: actions/cache@v4\n        with:\n          path: ~/Library/Developer/Xcode/DerivedData\n          key: derived\n",
+    )?
+    assert check_depot_xcode_deriveddata_restore(after).len() == 0
+
+    let conditional = dxdr_workflow(
+        "      - uses: actions/cache@v4\n        if: github.ref == 'refs/heads/main'\n        with:\n          path: ~/Library/Developer/Xcode/DerivedData\n          key: derived\n      - run: xcodebuild build\n",
+    )?
+    assert check_depot_xcode_deriveddata_restore(conditional).len() == 0
+
+    let disabled = dxdr_workflow(
+        "      - uses: actions/cache@v4\n        with:\n          path: ~/Library/Developer/Xcode/DerivedData\n          key: derived\n      - run: xcodebuild COMPILATION_CACHE_ENABLE_CACHING=NO build\n",
+    )?
+    assert check_depot_xcode_deriveddata_restore(disabled).len() == 0
+}

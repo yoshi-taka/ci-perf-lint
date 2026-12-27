@@ -1,0 +1,283 @@
+namespace actions_performance_lint
+
+// Port of the handoff renderers in src/reporters-render.ts.
+
+fn ho_mode_label(mode: AuditMode) -> str {
+    match mode {
+        .Strict => "strict"
+        .Exploratory => "exploratory"
+    }
+}
+
+fn ho_workflow_list(workflows: Vec<str>, options: RenderOptions) -> str {
+    let out = ""
+    let first = true
+    for workflow in workflows {
+        if !first {
+            out.push(", ")
+        }
+        out.push("`")
+        out.push(rr_maybe_color(rr_ansi("90"), workflow, options))
+        out.push("`")
+        first = false
+    }
+    out
+}
+
+fn ho_maybe_file_link(text: str, file_path: str, line: u64, options: RenderOptions) -> str {
+    let linked = text.clone()
+    if options.hyperlinks {
+        match options.cwd {
+            .Some(cwd) => {
+                if !cwd.is_empty() {
+                    let abs_path = rr_resolve_path(cwd, file_path)
+                    linked = rr_osc8_link("file://${abs_path}#L${line}", text)
+                }
+            }
+            .None => {}
+        }
+    }
+    rr_maybe_color(rr_ansi("90"), linked, options)
+}
+
+fn ho_render_source_location(finding: Diagnostic, options: RenderOptions) -> str {
+    let text = "${finding.location.path}:${finding.location.line}:${finding.location.column}"
+    ho_maybe_file_link(text, finding.location.path, finding.location.line, options)
+}
+
+fn ho_rendered_locations(finding: AggregatedFinding) -> str {
+    let first = rr_first_location(finding.locations.clone())
+    if finding.locations.len() == 1 {
+        first
+    } else if finding.locations.len() > 1 {
+        "${first} +${finding.locations.len() - 1} more"
+    } else {
+        "".clone()
+    }
+}
+
+fn ho_labeled_line(label: str, value: str, options: RenderOptions) -> str {
+    "   ${rr_maybe_color(rr_ansi("90"), label, options)} ${value}"
+}
+
+/// Consolidated handoff output mirroring renderHandoff.
+pub fn render_handoff(report: ReportData, options: RenderOptions) -> str {
+    if report.findings.len() == 0 {
+        return join_strs(rr_render_no_findings_summary(report, options), "\n")
+    }
+
+    let lines: Vec<str> = Vec.new()
+    let top_count: u64 = match options.top_count {
+        .Some(n) => n,
+        .None => report.top_aggregated_findings.len()
+    }
+    let mode = ho_mode_label(options.mode)
+
+    lines.push(rr_maybe_color(
+        rr_ansi("1"),
+        "Update this repository using the performance findings below.",
+        options,
+    ))
+    lines.push("")
+    lines.push(rr_maybe_color(
+        rr_ansi("90"),
+        "Repo: ${report.target_path} | Workflows: ${report.workflow_count} | Scan: ${report.scanned_at}",
+        options,
+    ))
+    lines.push("Scope of this handoff: top ${top_count} findings from ${mode} mode, sorted by score with deterministic tie-breakers, not the full finding list. Use --top <n> to change this.")
+    match rr_render_top_availability_note(report, options) {
+        .Some(note) => lines.push(rr_maybe_color(rr_ansi("90"), note, options)),
+        .None => {}
+    }
+    for line in rr_compatibility_note(report) {
+        lines.push(line.clone())
+    }
+    lines.push("")
+    lines.push(rr_maybe_color(rr_ansi("1"), "Before editing:", options))
+
+    if report.ai_handoff.len() == 0 {
+        lines.push("- No findings.")
+    } else {
+        for item in report.ai_handoff {
+            lines.push("${rr_maybe_color(rr_ansi("90"), "-", options)} ${rr_highlight_ai_handoff(item, options)}")
+        }
+    }
+
+    lines.push("")
+    lines.push(rr_maybe_color(rr_ansi("1"), "Address these findings first:", options))
+
+    if report.top_aggregated_findings.len() == 0 {
+        lines.push("- No findings.")
+    } else {
+        let index: u64 = 0
+        for finding in report.top_aggregated_findings {
+            let rendered_locations = ho_rendered_locations(finding)
+            let rule_id = rr_maybe_color(rr_ansi("36"), finding.rule_id, options)
+            let number = rr_maybe_color(rr_ansi("93"), "${index + 1}.", options)
+            let location_link = rr_hyperlink_location_text(rendered_locations, options)
+            let docs_link = rr_render_docs_link(finding.docs_path, options)
+            lines.push("${number} ${rule_id} (${location_link}, ${docs_link})")
+
+            if finding.scope == .Some(.Repository) {
+                lines.push(ho_labeled_line(
+                    "Scope:",
+                    "repository-wide source/tooling.",
+                    options,
+                ))
+            }
+            if finding.scope == .Some(.Repository) && finding.locations.len() >= 2 {
+                let list = rr_render_backticked_list_with_remainder(
+                    finding.locations.clone(),
+                    rr_affected_location_limit(options),
+                    options,
+                )
+                lines.push(ho_labeled_line("Affected locations:", list, options))
+                lines.push(ho_labeled_line(
+                    "Context:",
+                    rr_highlight_message(rr_render_aggregated_context(finding), options),
+                    options,
+                ))
+            } else if finding.workflows.len() >= 2 && finding.jobs.len() >= 1 {
+                let workflows = ho_workflow_list(finding.workflows.clone(), options)
+                lines.push(ho_labeled_line("Affected workflows:", workflows, options))
+                let list = rr_render_backticked_list_with_remainder(
+                    finding.locations.clone(),
+                    rr_affected_location_limit(options),
+                    options,
+                )
+                lines.push(ho_labeled_line("Affected locations:", list, options))
+                let jobs = rr_join_quoted_plain(finding.jobs.clone())
+                lines.push(ho_labeled_line("Affected jobs:", jobs, options))
+                lines.push(ho_labeled_line(
+                    "Context:",
+                    rr_highlight_message(rr_render_aggregated_context(finding), options),
+                    options,
+                ))
+            } else if finding.workflows.len() >= 2 {
+                let workflows = ho_workflow_list(finding.workflows.clone(), options)
+                lines.push(ho_labeled_line("Affected workflows:", workflows, options))
+                lines.push(ho_labeled_line(
+                    "Context:",
+                    rr_highlight_message(rr_render_aggregated_context(finding), options),
+                    options,
+                ))
+            } else if finding.jobs.len() >= 2 {
+                let jobs = rr_join_quoted_plain(finding.jobs.clone())
+                lines.push(ho_labeled_line("Affected jobs:", jobs, options))
+                lines.push(ho_labeled_line(
+                    "Context:",
+                    rr_highlight_message(rr_render_aggregated_context(finding), options),
+                    options,
+                ))
+            } else if finding.scope != .Some(.Repository) && finding.locations.len() >= 2 {
+                let list = rr_render_backticked_list_with_remainder(
+                    finding.locations.clone(),
+                    rr_affected_location_limit(options),
+                    options,
+                )
+                lines.push(ho_labeled_line("Affected locations:", list, options))
+                lines.push(ho_labeled_line(
+                    "Context:",
+                    rr_highlight_message(rr_render_aggregated_context(finding), options),
+                    options,
+                ))
+            } else {
+                lines.push(ho_labeled_line(
+                    "Context:",
+                    rr_highlight_message(rr_render_aggregated_context(finding), options),
+                    options,
+                ))
+            }
+
+            lines.push(ho_labeled_line(
+                "Why it matters:",
+                rr_highlight_message(finding.why, options),
+                options,
+            ))
+            lines.push(ho_labeled_line(
+                "Suggested action:",
+                rr_highlight_message(finding.suggestion, options),
+                options,
+            ))
+            lines.push(ho_labeled_line(
+                "Verify:",
+                rr_highlight_message(finding.measurement_hint, options),
+                options,
+            ))
+            if rr_affected_package_count(finding) >= 2 {
+                lines.push("   ${rr_maybe_color(rr_ansi("90"), RR_PACKAGE_DETAILS_HINT, options)}")
+            }
+            index += 1
+        }
+    }
+
+    lines.push("")
+    lines.push(rr_maybe_color(rr_ansi("1"), "Constraints:", options))
+    lines.push("- Keep unrelated jobs and release/deployment behavior unchanged.")
+    lines.push("- Prefer minimal edits. If repo intent is unclear, confirm from git history or prior discussion first.")
+    lines.push("")
+    lines.push(rr_maybe_color(
+        rr_ansi("90"),
+        "After editing: report what changed, which findings were addressed, which were deferred with reasons, and how you verified each change. Compare before/after using the measurement hints plus MCP, CI observability links, or logs when available.",
+        options,
+    ))
+
+    join_strs(lines, "\n")
+}
+
+/// Findings-only handoff mirroring renderFindingsOnlyHandoff.
+pub fn render_findings_only_handoff(report: ReportData, options: RenderOptions) -> str {
+    let findings = rr_findings_only_list(report, options)
+    if findings.len() == 0 {
+        return "No findings in the current scan mode."
+    }
+
+    let mode = ho_mode_label(options.mode)
+    let scope_label = if options.top_count_explicit && options.top_count is .Some(limit) {
+        "top ${limit} findings from ${mode} mode"
+    } else {
+        "full finding list from ${mode} mode"
+    }
+    let lines: Vec<str> = Vec.new()
+    lines.push("Findings: ${scope_label}.")
+    lines.push("")
+
+    let index: u64 = 0
+    for finding in findings {
+        let rule_id = rr_maybe_color(rr_ansi("36"), finding.rule_id, options)
+        let location = ho_render_source_location(finding, options)
+        lines.push("${index + 1}. ${rule_id} at ${location}")
+        if finding.scope == .Some(.Repository) {
+            lines.push(ho_labeled_line(
+                "Scope:",
+                "repository-wide source/tooling.",
+                options,
+            ))
+        }
+        lines.push(ho_labeled_line(
+            "Message:",
+            rr_highlight_message(finding.message, options),
+            options,
+        ))
+        lines.push(ho_labeled_line(
+            "Why:",
+            rr_highlight_message(finding.why, options),
+            options,
+        ))
+        lines.push(ho_labeled_line(
+            "Suggested action:",
+            rr_highlight_message(finding.suggestion, options),
+            options,
+        ))
+        lines.push(ho_labeled_line(
+            "Measurement hint:",
+            rr_highlight_message(finding.measurement_hint, options),
+            options,
+        ))
+        let docs_link = rr_render_docs_link(finding.docs_path, options)
+        lines.push(ho_labeled_line("Rule docs:", docs_link, options))
+        index += 1
+    }
+
+    join_strs(lines, "\n")
+}

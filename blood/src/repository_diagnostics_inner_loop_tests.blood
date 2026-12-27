@@ -1,0 +1,191 @@
+namespace actions_performance_lint
+
+fn il_test_context(
+    files: Vec<(str, str)>,
+    visibility: Option<str>,
+) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+    ctx.repository_visibility = visibility.clone()
+    let scan = RepositoryScanContext.new(".")
+    for pair in files {
+        let _ = scan.known_paths.insert(pair.0.clone())
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+    }
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+fn il_test_activity(runs_tenths: u64, setup_seconds: u64, lower_bound: bool) -> Map<str, IlActivity> {
+    let map: Map<str, IlActivity> = Map.new()
+    let _ = map.insert(".github/workflows/ci.yml#lint".clone(), IlActivity {
+        runs_tenths,
+        active_days: 5,
+        setup_seconds,
+        lower_bound,
+        timezone: "UTC".clone(),
+    })
+    map
+}
+
+fn il_test_workflow() -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "/repo/.github/workflows/ci.yml",
+        "/repo",
+        "name: Checks\non: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: oven-sh/setup-bun@v2\n      - run: bun install --frozen-lockfile\n      - run: bun run lint\n",
+    )?
+}
+
+fn il_test_files() -> Vec<(str, str)> {
+    [
+        ("package.json".clone(), "{\"scripts\":{\"lint\":\"oxlint .\"}}".clone()),
+        ("AGENTS.md".clone(), "Before opening a PR, run `bun run lint` and `bun run test`.".clone()),
+        (
+            ".agents/skills/validate/SKILL.md".clone(),
+            "---\nname: validate\ndescription: Validate changes\n---\nRun `bun run lint` and fix failures.".clone(),
+        ),
+    ].to_vec()
+}
+
+test "prefer inner loop checks repository diagnostic emits verified activity message" {
+    let ctx = il_test_context(il_test_files(), .Some("private".clone()))
+    let wfs = Vec.new()
+    wfs.push(il_test_workflow()?)
+    let f = collect_prefer_inner_loop_checks_with_activity(
+        ctx,
+        wfs,
+        il_test_activity(200, 60, false),
+    )
+    assert f.len() == 1
+    assert f[0].rule_id == "prefer-inner-loop-checks"
+    assert f[0].severity == .Warning
+    assert f[0].confidence == .Medium
+    assert f[0].score == 35
+    assert f[0].workflow == ".github/workflows/ci.yml"
+    assert f[0].location.path == ".github/workflows/ci.yml"
+    assert f[0].location.line == 4
+    assert f[0].message == "Job \"lint\" runs only lint/format checks and setup in a verified private repository with agent validation policy and automation (AGENTS.md, .agents/skills/validate/SKILL.md). Over the last five complete weekdays (UTC): 20.0 repository workflow runs/day across 5 active days; recognized setup 60s (single job observation, not a median)."
+    assert f[0].why == "A dedicated check job pays runner/container startup, checkout, and dependency setup costs even when fast checks can run inside the agent's development loop."
+    assert f[0].suggestion.contains("agent inner loop")
+    assert f[0].measurement_hint.contains("runner minutes")
+    assert f[0].ai_handoff.contains("Confirm equivalent checks actually run")
+    assert f[0].docs_path == "docs/rules/prefer-inner-loop-checks.md"
+
+    let lower = collect_prefer_inner_loop_checks_with_activity(
+        ctx.clone(),
+        wfs.clone(),
+        il_test_activity(100, 60, true),
+    )
+    assert lower.len() == 1
+    assert lower[0].message.contains("at least 10.0 repository workflow runs/day")
+    assert lower[0].message.contains("at least 5 active days")
+}
+
+test "prefer inner loop checks evidence and visibility gates" {
+    let wfs = Vec.new()
+    wfs.push(il_test_workflow()?)
+    let activity = il_test_activity(200, 60, false)
+    let public_ctx = il_test_context(il_test_files(), .Some("public".clone()))
+    assert collect_prefer_inner_loop_checks_with_activity(
+        public_ctx,
+        wfs.clone(),
+        activity.clone(),
+    ).len() == 0
+
+    let weak = il_test_context([
+        ("package.json".clone(), "{\"scripts\":{\"lint\":\"oxlint .\"}}".clone()),
+        ("AGENTS.md".clone(), "Before opening a PR, run commands.".clone()),
+        (".agents/skills/validate/SKILL.md".clone(), "".clone()),
+    ].to_vec(), .Some("private".clone()))
+    assert collect_prefer_inner_loop_checks_with_activity(
+        weak,
+        wfs.clone(),
+        activity.clone(),
+    ).len() == 0
+
+    let claude = il_test_context([
+        ("package.json".clone(), "{\"scripts\":{\"lint\":\"oxlint .\"}}".clone()),
+        ("AGENTS.md".clone(), "".clone()),
+        ("CLAUDE.md".clone(), "Before opening a PR, run `bun run lint` and `bun run test`.".clone()),
+        (
+            ".claude/settings.json".clone(),
+            "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"bun run lint\"}]}]}}".clone(),
+        ),
+    ].to_vec(), .Some("private".clone()))
+    let f = collect_prefer_inner_loop_checks_with_activity(
+        claude,
+        wfs.clone(),
+        activity.clone(),
+    )
+    assert f.len() == 1
+    assert f[0].message.contains("(CLAUDE.md, .claude/settings.json)")
+
+    let display_hook = il_test_context([
+        ("package.json".clone(), "{\"scripts\":{\"lint\":\"oxlint .\"}}".clone()),
+        ("CLAUDE.md".clone(), "Before opening a PR, run `bun run lint` and `bun run test`.".clone()),
+        (
+            ".claude/settings.json".clone(),
+            "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo 'bun run lint'\"}]}]}}".clone(),
+        ),
+    ].to_vec(), .Some("private".clone()))
+    assert collect_prefer_inner_loop_checks_with_activity(
+        display_hook,
+        wfs,
+        activity,
+    ).len() == 0
+}
+
+test "prefer inner loop checks handles multibyte policy text" {
+    assert il_strip_html_comments("日本語 <!-- 日本 --> 🙂".clone()) == "日本語  🙂"
+    assert il_has_timing("before commit 日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語".clone())
+}
+
+test "prefer inner loop checks check-only job gating" {
+    let ctx = il_test_context(il_test_files(), .Some("private".clone()))
+    let activity = il_test_activity(200, 60, false)
+
+    let mixed = parse_workflow(
+        "/repo/.github/workflows/ci.yml",
+        "/repo",
+        "on: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun install --frozen-lockfile\n      - run: bun run lint\n      - run: bun run test\n",
+    )?
+    let mixed_wfs = Vec.new()
+    mixed_wfs.push(mixed)
+    assert collect_prefer_inner_loop_checks_with_activity(
+        ctx.clone(),
+        mixed_wfs,
+        activity.clone(),
+    ).len() == 0
+
+    let help_version = parse_workflow(
+        "/repo/.github/workflows/ci.yml",
+        "/repo",
+        "on: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun install --frozen-lockfile\n      - run: bun run lint\n",
+    )?
+    let help_files = [
+        ("package.json".clone(), "{\"scripts\":{\"lint\":\"oxlint --version\"}}".clone()),
+        ("AGENTS.md".clone(), "Before opening a PR, run `bun run lint` and `bun run test`.".clone()),
+        (".agents/skills/validate/SKILL.md".clone(), "Run `bun run lint` and fix failures.".clone()),
+    ].to_vec()
+    let help_ctx = il_test_context(help_files, .Some("private".clone()))
+    let help_wfs = Vec.new()
+    help_wfs.push(help_version)
+    assert collect_prefer_inner_loop_checks_with_activity(
+        help_ctx,
+        help_wfs,
+        activity.clone(),
+    ).len() == 0
+
+    let unknown_shell = parse_workflow(
+        "/repo/.github/workflows/ci.yml",
+        "/repo",
+        "on: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun install --frozen-lockfile\n      - run: bun run lint\n        shell: python\n",
+    )?
+    let shell_wfs = Vec.new()
+    shell_wfs.push(unknown_shell)
+    assert collect_prefer_inner_loop_checks_with_activity(
+        ctx,
+        shell_wfs,
+        activity,
+    ).len() == 0
+}

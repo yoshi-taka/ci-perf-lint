@@ -1,0 +1,64 @@
+namespace actions_performance_lint
+
+// Mirrors test/analyze-repository-nodiscard-heavy-deletion.test.ts.
+
+fn nod_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+test "consider-nodiscard flags large deletions on hosted Ubuntu" {
+    let w = nod_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: jlumbroso/free-disk-space@main\n      - run: |\n          rm -rf node_modules\n          docker system prune -af\n      - run: npm ci\n",
+    )?
+    let findings = check_consider_nodiscard_for_heavy_deletion(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "consider-nodiscard-for-heavy-deletion"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 45
+    assert findings[0].message.contains("Job \"build\"")
+    assert findings[0].message.contains("steps #2, #3")
+}
+
+test "consider-nodiscard stays quiet when nodiscard is configured" {
+    let configured = nod_workflow(
+        "on: push\njobs:\n  configured:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: lockyer-labs/github-actions-hacks/nodiscard@v0.5.0\n      - run: rm -rf node_modules\n      - run: docker system prune -af\n",
+    )?
+    assert check_consider_nodiscard_for_heavy_deletion(configured).len() == 0
+
+    let remounted = nod_workflow(
+        "on: push\njobs:\n  remounted:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sudo mount -o remount,nodiscard /\n      - run: rm -rf ~/.cache\n",
+    )?
+    assert check_consider_nodiscard_for_heavy_deletion(remounted).len() == 0
+}
+
+test "consider-nodiscard stays quiet for small or inapplicable deletions" {
+    let small = nod_workflow(
+        "on: push\njobs:\n  small_deletion:\n    runs-on: ubuntu-latest\n    steps:\n      - run: rm -rf /tmp/build-tmp\n",
+    )?
+    assert check_consider_nodiscard_for_heavy_deletion(small).len() == 0
+
+    let disabled = nod_workflow(
+        "on: push\njobs:\n  disabled_step:\n    runs-on: ubuntu-latest\n    steps:\n      - if: false\n        run: rm -rf node_modules\n",
+    )?
+    assert check_consider_nodiscard_for_heavy_deletion(disabled).len() == 0
+
+    let macos = nod_workflow(
+        "on: push\njobs:\n  macos:\n    runs-on: macos-latest\n    steps:\n      - run: rm -rf node_modules\n",
+    )?
+    assert check_consider_nodiscard_for_heavy_deletion(macos).len() == 0
+
+    let containerized = nod_workflow(
+        "on: push\njobs:\n  containerized:\n    runs-on: ubuntu-latest\n    container: ubuntu:24.04\n    steps:\n      - run: rm -rf node_modules\n",
+    )?
+    assert check_consider_nodiscard_for_heavy_deletion(containerized).len() == 0
+}
+
+test "consider-nodiscard recognizes package cache cleanup commands" {
+    let w = nod_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm store prune\n      - run: cargo clean\n",
+    )?
+    let findings = check_consider_nodiscard_for_heavy_deletion(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("steps #1, #2")
+}

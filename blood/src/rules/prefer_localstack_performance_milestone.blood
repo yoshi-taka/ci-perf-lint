@@ -1,0 +1,239 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-localstack-performance-milestone.ts.
+
+pub fn prefer_localstack_performance_milestone_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-localstack-performance-milestone",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-localstack-performance-milestone.md",
+    )
+}
+
+struct PlpmVersion {
+    major: u64
+    minor: u64
+    patch: u64
+}
+
+struct PlpmMilestone {
+    target: str
+    why: str
+}
+
+fn plpm_parse_u64(text: str) -> Option<u64> {
+    if !all_digits(text) {
+        return .None
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        n = n * 10 + (text.byte(i) - 48).to_u64()
+        i += 1
+    }
+    .Some(n)
+}
+
+/// `^(?:docker\.io\/)?localstack\/localstack(?:-pro)?:(\d+)\.(\d+)\.(\d+)$`
+fn plpm_image_version(image: str) -> Option<PlpmVersion> {
+    let rest = image.clone()
+    if rest.starts_with("docker.io/") {
+        rest = rest[10..].clone()
+    }
+    let prefix = "localstack/localstack"
+    if !rest.starts_with(prefix) {
+        return .None
+    }
+    rest = rest[prefix.len()..].clone()
+    if rest.starts_with("-pro") {
+        rest = rest[4..].clone()
+    }
+    if !rest.starts_with(":") {
+        return .None
+    }
+    let version = rest[1..].clone()
+    let parts = version.split(".")
+    if parts.len() != 3 {
+        return .None
+    }
+    let .Some(major) = plpm_parse_u64(parts[0]) else { return .None }
+    let .Some(minor) = plpm_parse_u64(parts[1]) else { return .None }
+    let .Some(patch) = plpm_parse_u64(parts[2]) else { return .None }
+    .Some(PlpmVersion { major, minor, patch })
+}
+
+fn plpm_milestone(major: u64, minor: u64, names: Vec<str>) -> Option<PlpmMilestone> {
+    if major < 2 {
+        return .Some(PlpmMilestone {
+            target: "2.0".clone(),
+            why: "LocalStack 2.0 separated Community and Pro images, substantially reducing image sizes, and introduced a faster Lambda provider. Published service benchmarks are not predicted CI savings.".clone(),
+        })
+    }
+    if major < 3 && (names.contains("s3") || names.contains("dynamodb")) {
+        return .Some(PlpmMilestone {
+            target: "3.0".clone(),
+            why: "LocalStack 3.0 made the native S3 provider the default, improving throughput and large-object memory use, and improved DynamoDB write performance.".clone(),
+        })
+    }
+    if (major < 4 || minor < 1) && names.contains("events") {
+        return .Some(PlpmMilestone {
+            target: "4.1".clone(),
+            why: "LocalStack 4.1 replaced the Java event-rule engine with a native Python engine, removing the Java runtime dependency for event pattern matching.".clone(),
+        })
+    }
+    if (major < 4 || minor < 6) && names.contains("appsync") {
+        return .Some(PlpmMilestone {
+            target: "4.6".clone(),
+            why: "LocalStack 4.6 replaced Docker-based AppSync JavaScript resolver execution with a lightweight Node.js runtime. The release reports execution dropping from over one second to single-digit milliseconds; actual CI savings depend on JavaScript resolver use.".clone(),
+        })
+    }
+    .None
+}
+
+fn plpm_service_names(workflow: WorkflowDocument, service_node: yaml.NodeId) -> Vec<str> {
+    let names = Vec.new()
+    let .Some(env_node) = workflow.doc.get(service_node, "env") else { return names }
+    if workflow.doc.kind(env_node) != .Map {
+        return names
+    }
+    let .Some(services_node) = workflow.doc.get(env_node, "SERVICES") else { return names }
+    let .Some(enabled) = workflow.doc.scalar_text(services_node) else { return names }
+    for part in enabled.split(",") {
+        names.push(part.trim().clone())
+    }
+    names
+}
+
+fn plpm_services_from_docker_run(words: Vec<str>) -> Vec<str> {
+    let index: u64 = 0
+    while index < words.len() {
+        let word = words[index]
+        let value = ""
+        let has_value = false
+        if word == "-e" || word == "--env" {
+            index += 1
+            if index < words.len() {
+                value = words[index].clone()
+                has_value = true
+            }
+        } else if word.starts_with("--env=SERVICES=") || word.starts_with("-e=SERVICES=") {
+            let eq = word.find("=") ?? 0
+            value = word[eq + 1..].clone()
+            has_value = true
+        } else if word.starts_with("SERVICES=") {
+            value = word.clone()
+            has_value = true
+        }
+        if has_value && value.starts_with("SERVICES=") {
+            let names = Vec.new()
+            let tail = value[9..].clone()
+            let parts = tail.split(",")
+            for part in parts {
+                let trimmed = part.trim()
+                if !trimmed.is_empty() {
+                    names.push(trimmed.clone())
+                }
+            }
+            return names
+        }
+        index += 1
+    }
+    Vec.new()
+}
+
+fn plpm_add(
+    mut findings: Vec<Diagnostic>,
+    workflow: WorkflowDocument,
+    image: str,
+    node: Option<yaml.NodeId>,
+    job_label: str,
+    service_label: Option<str>,
+    names: Vec<str>,
+) {
+    let .Some(version) = plpm_image_version(image) else { return }
+    if version.major > 4 {
+        return
+    }
+    let _ = version.patch
+    let .Some(target) = plpm_milestone(version.major, version.minor, names) else { return }
+    let subject = match service_label {
+        .Some(service) => "service \"$service\" pins".clone(),
+        .None => "runs".clone()
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Job \"$job_label\" $subject $image, below the LocalStack ${target.target} performance milestone.",
+        target.why,
+        "Upgrade the LocalStack runtime image to at least ${target.target}.x within the 4.x ceiling. Preserve the image edition and review provider, networking, persistence, and Lambda migration requirements. Do not migrate to calendar-versioned releases.",
+        "Compare image pull, service readiness, and integration-test wall-clock times; verify service behavior and test results remain correct.",
+        "Review ${workflow.relative_path} job \"$job_label\" and LocalStack image $image. Upgrade to at least ${target.target}.x, never beyond 4.x. Preserve edition and service configuration, review migration guides and intentional compatibility pins, then run integration tests.",
+        55,
+    )
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_localstack_performance_milestone_meta(),
+        node,
+        .Legacy(details),
+    ))
+}
+
+pub fn check_prefer_localstack_performance_milestone(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let .Some(services) = workflow.doc.get(job.node, "services") else { continue }
+        if workflow.doc.kind(services) != .Map {
+            continue
+        }
+        let i: u64 = 0
+        while i < workflow.doc.len(services) {
+            match workflow.doc.pair_value(services, i) {
+                .Some(service) => {
+                    if workflow.doc.kind(service) == .Map {
+                        match workflow.doc.get(service, "image") {
+                            .Some(image_node) => {
+                                match workflow.doc.scalar_text(image_node) {
+                                    .Some(image) => {
+                                        let key_node = workflow.doc.pair_key(services, i) ?? services
+                                        let key_text = workflow.doc.scalar_text(key_node) ?? ""
+                                        let names = plpm_service_names(workflow, service)
+                                        plpm_add(
+                                            mut findings,
+                                            workflow,
+                                            image,
+                                            .Some(image_node),
+                                            job.id,
+                                            .Some(key_text),
+                                            names,
+                                        )
+                                    }
+                                    .None => {}
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+            i += 1
+        }
+    }
+    for run in docker_image_runs(workflow, { image => plpm_image_version(image).is_some() }) {
+        let names = plpm_services_from_docker_run(run.words)
+        plpm_add(
+            mut findings,
+            workflow,
+            run.image,
+            run.node,
+            run.job_name,
+            .None,
+            names,
+        )
+    }
+    findings
+}

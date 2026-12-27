@@ -1,0 +1,98 @@
+namespace actions_performance_lint
+
+// Mirrors the dispatch-discovery cases in
+// test/analyze-repository-workflow-rules-release-and-scope.test.ts.
+
+fn wd_wf(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: workflow_dispatch\njobs:\n  dispatch:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+    )?
+}
+
+fn wd_dispatch() -> str {
+    "gh api \"repos/r/actions/workflows/w/dispatches\" -f ref=main".clone()
+}
+
+fn wd_listing() -> str {
+    "run_id=$$(gh api \"repos/r/actions/workflows/w/runs?event=workflow_dispatch\" --jq \".workflow_runs[0].id\")"
+        .clone()
+}
+
+fn wd_discovery() -> str {
+    "for attempt in 1 2 3; do sleep 5; ${wd_listing()}; done".clone()
+}
+
+test "prefer-workflow-dispatch-run-details flags API discovery loops" {
+    let w = wd_wf("${wd_dispatch()}; ${wd_discovery()}")?
+    let findings = check_prefer_workflow_dispatch_run_details(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-workflow-dispatch-run-details"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 45
+    assert findings[0].suggestion.contains("workflow_run_id")
+}
+
+test "prefer-workflow-dispatch-run-details flags CLI discovery and wrapped dispatch" {
+    let plain = wd_wf("gh workflow run ci.yml --ref main; ${wd_discovery()}")?
+    let findings = check_prefer_workflow_dispatch_run_details(plain)
+    assert findings.len() == 1
+    assert findings[0].suggestion.contains("gh 2.87.0")
+
+    let wrapped = wd_wf("if ! gh workflow run ci.yml --ref main; then exit 1; fi; ${wd_discovery()}")?
+    assert check_prefer_workflow_dispatch_run_details(wrapped).len() == 1
+}
+
+test "prefer-workflow-dispatch-run-details ignores completion polling and split loops" {
+    let completion = wd_wf("gh workflow run ci.yml; while true; do sleep 5; gh run view 123 --json status; done")?
+    assert check_prefer_workflow_dispatch_run_details(completion).len() == 0
+
+    let split = wd_wf(
+        "${wd_dispatch()}; for i in 1 2; do sleep 5; done; for i in 1 2; do ${wd_listing()}; done",
+    )?
+    assert check_prefer_workflow_dispatch_run_details(split).len() == 0
+}
+
+test "prefer-workflow-dispatch-run-details ignores captured URLs and details requests" {
+    let captured = wd_wf("run_url=$$(gh workflow run ci.yml --ref main); ${wd_discovery()}")?
+    assert check_prefer_workflow_dispatch_run_details(captured).len() == 0
+
+    let details = wd_wf(
+        "gh api \"repos/r/actions/workflows/w/dispatches\" -F return_run_details=true; ${wd_discovery()}",
+    )?
+    assert check_prefer_workflow_dispatch_run_details(details).len() == 0
+
+    let no_id = wd_wf(
+        "${wd_dispatch()}; for attempt in 1 2 3; do sleep 5; run_id=$$(gh api \"repos/r/actions/workflows/w/runs?event=workflow_dispatch\" --jq \".workflow_runs[0].status\"); done",
+    )?
+    assert check_prefer_workflow_dispatch_run_details(no_id).len() == 0
+}
+
+fn wd_lasith(version: str, method: str, discover: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: workflow_dispatch\njobs:\n  dispatch:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: lasith-kg/dispatch-workflow@$version\n        with:\n          dispatch-method: $method\n          discover: $discover\n",
+    )?
+}
+
+test "prefer-workflow-dispatch-run-details flags legacy lasith discovery" {
+    let legacy = wd_lasith("v2", "workflow_dispatch", "true")?
+    let findings = check_prefer_workflow_dispatch_run_details(legacy)
+    assert findings.len() == 1
+    assert findings[0].message.contains("legacy polling")
+
+    let patch = wd_lasith("v2.0.4", "workflow_dispatch", "\"true\"")?
+    assert check_prefer_workflow_dispatch_run_details(patch).len() == 1
+
+    let v3 = wd_lasith("v3", "workflow_dispatch", "true")?
+    assert check_prefer_workflow_dispatch_run_details(v3).len() == 0
+
+    let other_method = wd_lasith("v2", "repository_dispatch", "true")?
+    assert check_prefer_workflow_dispatch_run_details(other_method).len() == 0
+
+    let no_discover = wd_lasith("v2", "workflow_dispatch", "false")?
+    assert check_prefer_workflow_dispatch_run_details(no_discover).len() == 0
+}

@@ -1,0 +1,330 @@
+namespace actions_performance_lint
+
+// Port of src/fix-engine.ts: apply or preview machine-safe suggested edits.
+
+pub struct FixOutcome {
+    pub applied: u64
+    pub skipped: u64
+    pub changed_files: Vec<str>
+    pub diff: str
+}
+
+fn fe_edit_key(edit: SuggestedEdit) -> str {
+    "${edit.path}\t${edit.start}\t${edit.end}\t${edit.replacement}"
+}
+
+fn fe_compare_edit_asc(a: SuggestedEdit, b: SuggestedEdit) -> Ordering {
+    if a.start < b.start {
+        .Less
+    } else if a.start > b.start {
+        .Greater
+    } else if a.end < b.end {
+        .Less
+    } else if a.end > b.end {
+        .Greater
+    } else if a.replacement < b.replacement {
+        .Less
+    } else if a.replacement > b.replacement {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+fn fe_compare_edit_desc(a: SuggestedEdit, b: SuggestedEdit) -> Ordering {
+    fe_compare_edit_asc(b, a)
+}
+
+fn fe_apply_edits(text: str, edits: Vec<SuggestedEdit>) -> str {
+    let sorted = edits.clone()
+    sorted.sort_by { a, b => fe_compare_edit_desc(a, b) }
+    let mut_text = text.clone()
+    for edit in sorted {
+        let start = if edit.start <= mut_text.len() { edit.start } else { mut_text.len() }
+        let end = if edit.end <= mut_text.len() { edit.end } else { mut_text.len() }
+        if start <= end {
+            mut_text = "${mut_text[..start]}${edit.replacement}${mut_text[end..]}"
+        }
+    }
+    mut_text
+}
+
+fn fe_line_starts(text: str) -> Vec<u64> {
+    let starts: Vec<u64> = Vec.new()
+    starts.push(0u64)
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 10 {
+            starts.push(i + 1)
+        }
+        i += 1
+    }
+    starts
+}
+
+fn fe_line_index_at(starts: Vec<u64>, offset: u64) -> u64 {
+    let low: u64 = 0
+    let high = if starts.len() > 0 { starts.len() - 1 } else { 0 }
+    let mut_low = low
+    let mut_high = high
+    while mut_low < mut_high {
+        let middle = (mut_low + mut_high + 1) / 2
+        if middle < starts.len() && starts[middle] <= offset {
+            mut_low = middle
+        } else {
+            if middle == 0 {
+                break
+            }
+            mut_high = middle - 1
+        }
+    }
+    mut_low
+}
+
+fn fe_newline_count(text: str) -> u64 {
+    if text.split("\n").len() == 0 {
+        0
+    } else {
+        text.split("\n").len() - 1
+    }
+}
+
+struct FeRange {
+    start_line: u64
+    end_line: u64
+    edit: SuggestedEdit
+}
+
+struct FeHunk {
+    old_start: u64
+    old_end: u64
+    edits: Vec<FeRange>
+}
+
+fn fe_compare_range(a: FeRange, b: FeRange) -> Ordering {
+    if a.start_line < b.start_line {
+        .Less
+    } else if a.start_line > b.start_line {
+        .Greater
+    } else if a.end_line < b.end_line {
+        .Less
+    } else if a.end_line > b.end_line {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+fn fe_render_diff(
+    relative_path: str,
+    before: str,
+    after: str,
+    edits: Vec<SuggestedEdit>,
+) -> str {
+    let before_lines: Vec<str> = Vec.new()
+    for line in before.split("\n") {
+        before_lines.push(line.clone())
+    }
+    let after_lines: Vec<str> = Vec.new()
+    for line in after.split("\n") {
+        after_lines.push(line.clone())
+    }
+    let starts = fe_line_starts(before)
+    let ranges: Vec<FeRange> = Vec.new()
+    for edit in edits.clone() {
+        let start_line = fe_line_index_at(starts.clone(), edit.start)
+        let end_base = if edit.end > edit.start { edit.end - 1 } else { edit.start }
+        let end_line = fe_line_index_at(starts.clone(), end_base)
+        ranges.push(FeRange { start_line, end_line, edit: edit.clone() })
+    }
+    ranges.sort_by { a, b => fe_compare_range(a, b) }
+
+    let hunks: Vec<FeHunk> = Vec.new()
+    for range in ranges {
+        let added = false
+        if hunks.len() > 0 {
+            let last_index = hunks.len() - 1
+            let last = hunks[last_index]
+            if range.start_line <= last.old_end + 2 + 1 {
+                last.old_end = if range.end_line > last.old_end { range.end_line } else { last.old_end }
+                last.edits.push(range.clone())
+                added = true
+            }
+        }
+        if !added {
+            let edits_vec: Vec<FeRange> = Vec.new()
+            edits_vec.push(range.clone())
+            hunks.push(FeHunk {
+                old_start: range.start_line,
+                old_end: range.end_line,
+                edits: edits_vec,
+            })
+        }
+    }
+
+    let out: Vec<str> = Vec.new()
+    out.push("--- a/$relative_path")
+    out.push("+++ b/$relative_path")
+    let mut_line_shift: i64 = 0
+    for hunk in hunks {
+        let old_start = if hunk.old_start > 2 { hunk.old_start - 2 } else { 0 }
+        let max_end = if before_lines.len() > 0 { before_lines.len() - 1 } else { 0 }
+        let old_end_raw = hunk.old_end + 2
+        let old_end = if old_end_raw < max_end { old_end_raw } else { max_end }
+        let old_slice = if old_start <= old_end && old_start < before_lines.len() {
+            before_lines.slice(old_start, old_end + 1)
+        } else {
+            Vec.new()
+        }
+        let mut_delta: i64 = 0
+        for range in hunk.edits.clone() {
+            let edit = range.edit
+            let before_slice = if edit.start <= before.len() && edit.end <= before.len() && edit.start <= edit.end {
+                before[edit.start..edit.end].clone()
+            } else {
+                "".clone()
+            }
+            mut_delta += fe_newline_count(edit.replacement).to_i64()
+                - fe_newline_count(before_slice).to_i64()
+        }
+        let new_start_i = old_start.to_i64() + mut_line_shift
+        let new_start = if new_start_i < 0 { 0 } else { new_start_i.to_u64() }
+        let wanted_len = old_slice.len().to_i64() + mut_delta
+        let mut_new_end = new_start + if wanted_len < 0 { 0 } else { wanted_len.to_u64() }
+        if new_start < after_lines.len() {
+            if mut_new_end > after_lines.len() {
+                mut_new_end = after_lines.len()
+            }
+            let new_slice = after_lines.slice(new_start, mut_new_end)
+            out.push("@@ -${old_start + 1},${old_slice.len()} +${new_start + 1},${new_slice.len()} @@")
+            let mut_prefix: u64 = 0
+            while mut_prefix < old_slice.len() && mut_prefix < new_slice.len()
+                && old_slice[mut_prefix] == new_slice[mut_prefix]
+            {
+                mut_prefix += 1
+            }
+            let mut_suffix: u64 = 0
+            while mut_suffix < old_slice.len() - mut_prefix
+                && mut_suffix < new_slice.len() - mut_prefix
+                && old_slice[old_slice.len() - 1 - mut_suffix] == new_slice[new_slice.len() - 1 - mut_suffix]
+            {
+                mut_suffix += 1
+            }
+            let pi: u64 = 0
+            while pi < mut_prefix {
+                out.push(" ${old_slice[pi]}")
+                pi += 1
+            }
+            let di: u64 = mut_prefix
+            while di < old_slice.len() - mut_suffix {
+                out.push("-${old_slice[di]}")
+                di += 1
+            }
+            let ai: u64 = mut_prefix
+            while ai < new_slice.len() - mut_suffix {
+                out.push("+${new_slice[ai]}")
+                ai += 1
+            }
+            let mut_si = mut_suffix
+            while mut_si > 0 {
+                out.push(" ${old_slice[old_slice.len() - mut_si]}")
+                mut_si -= 1
+            }
+        }
+        mut_line_shift += mut_delta
+    }
+    join_strs(out, "\n")
+}
+
+fn fe_join_path(root: str, relative: str) -> str {
+    if relative.starts_with("/") {
+        relative.clone()
+    } else if root.len() == 0 || root == "." {
+        relative.clone()
+    } else if root.ends_with("/") {
+        "$root$relative"
+    } else {
+        "$root/$relative"
+    }
+}
+
+fn fe_compare_path(a: str, b: str) -> Ordering {
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// Apply (or preview) the suggested edits attached to findings.
+pub fn apply_suggested_edits(
+    findings: Vec<Diagnostic>,
+    repo_root: str,
+    write: bool,
+) -> FixOutcome needs { std.sys.Fs } {
+    let by_path: Map<str, Vec<SuggestedEdit>> = Map.new()
+    let seen: Set<str> = Set.new()
+    for finding in findings {
+        for edit in finding.edits {
+            let key = fe_edit_key(edit.clone())
+            if seen.contains(key.clone()) {
+                continue
+            }
+            let _ = seen.insert(key)
+            let list = by_path.lookup(edit.path.clone()) ?? Vec.new()
+            list.push(edit.clone())
+            let _ = by_path.insert(edit.path.clone(), list)
+        }
+    }
+    let paths: Vec<str> = Vec.new()
+    for key in by_path.keys() {
+        paths.push(key.clone())
+    }
+    paths.sort_by { a, b => fe_compare_path(a, b) }
+
+    let mut_applied: u64 = 0
+    let mut_skipped: u64 = 0
+    let changed: Vec<str> = Vec.new()
+    let diffs: Vec<str> = Vec.new()
+    for relative_path in paths {
+        let edits = by_path.get(relative_path.clone()) ?? Vec.new()
+        let sorted = edits.clone()
+        sorted.sort_by { a, b => fe_compare_edit_asc(a, b) }
+        let accepted: Vec<SuggestedEdit> = Vec.new()
+        let mut_last_end: i64 = -1
+        for edit in sorted {
+            if edit.start.to_i64() < mut_last_end {
+                continue
+            }
+            accepted.push(edit.clone())
+            let end = edit.end.to_i64()
+            if end > mut_last_end {
+                mut_last_end = end
+            }
+        }
+        mut_skipped += edits.len() - accepted.len()
+        if accepted.len() == 0 {
+            continue
+        }
+        let full_path = fe_join_path(repo_root.clone(), relative_path.clone())
+        let before = std.sys.Fs.read_text(full_path.clone()) catch { _ => continue }
+        let after = fe_apply_edits(before.clone(), accepted.clone())
+        if after == before {
+            continue
+        }
+        changed.push(relative_path.clone())
+        mut_applied += accepted.len()
+        diffs.push(fe_render_diff(relative_path.clone(), before.clone(), after.clone(), accepted.clone()))
+        if write {
+            let _ = std.sys.write_text(full_path, after) catch { _ => {} }
+        }
+    }
+    FixOutcome {
+        applied: mut_applied,
+        skipped: mut_skipped,
+        changed_files: changed,
+        diff: join_strs(diffs, "\n"),
+    }
+}

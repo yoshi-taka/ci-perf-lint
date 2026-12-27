@@ -1,0 +1,54 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of cargo-build-before-test in the TS suite.
+
+fn cbt_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n$steps",
+    )?
+}
+
+test "cargo-build-before-test flags identical build then test" {
+    let w = cbt_wf("      - run: cargo build\n      - run: cargo test\n")?
+    let findings = check_cargo_build_before_test(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "cargo-build-before-test"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 62
+}
+
+test "cargo-build-before-test compares profiles" {
+    let same = cbt_wf("      - run: cargo build --release\n      - run: cargo test --release\n")?
+    assert check_cargo_build_before_test(same).len() == 1
+
+    let different = cbt_wf("      - run: cargo build --release\n      - run: cargo test\n")?
+    assert check_cargo_build_before_test(different).len() == 0
+}
+
+test "cargo-build-before-test compares directory, env and distance" {
+    let directories = cbt_wf(
+        "      - run: cargo build\n        working-directory: a\n      - run: cargo test\n        working-directory: b\n",
+    )?
+    assert check_cargo_build_before_test(directories).len() == 0
+
+    let env = cbt_wf(
+        "      - run: cargo build\n        env:\n          FOO: \"1\"\n      - run: cargo test\n",
+    )?
+    assert check_cargo_build_before_test(env).len() == 0
+
+    let far = cbt_wf(
+        "      - run: cargo build\n      - run: echo a\n      - run: echo b\n      - run: echo c\n      - run: cargo test\n",
+    )?
+    assert check_cargo_build_before_test(far).len() == 0
+}
+
+test "cargo-build-before-test abstains on no-run and unknown flags" {
+    let no_run = cbt_wf("      - run: cargo build\n      - run: cargo test --no-run\n")?
+    assert check_cargo_build_before_test(no_run).len() == 0
+
+    let unknown = cbt_wf("      - run: cargo build --some-unknown-flag\n      - run: cargo test\n")?
+    assert check_cargo_build_before_test(unknown).len() == 0
+}

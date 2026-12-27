@@ -1,0 +1,141 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/buildkite-command-wrappers.ts.
+
+fn bcw_values(tool: str) -> Option<Vec<str>> {
+    if tool == "xargs" {
+        return .Some("-n -P -L -s -I -d -E -a --max-args --max-procs --max-lines --max-chars --replace --delimiter --eof --arg-file".split(" "))
+    }
+    if tool == "timeout" {
+        return .Some("-k -s --kill-after --signal".split(" "))
+    }
+    if tool == "nice" {
+        return .Some("-n --adjustment".split(" "))
+    }
+    .None
+}
+
+fn bcw_flags(tool: str) -> Vec<str> {
+    if tool == "xargs" {
+        return "-0 -r -t -p -x --null --no-run-if-empty --verbose --interactive --exit".split(" ")
+    }
+    if tool == "timeout" {
+        return "--foreground --preserve-status -v --verbose".split(" ")
+    }
+    Vec.new()
+}
+
+fn bcw_has_dollar_or_backtick(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 36 || b == 96 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn bcw_unwrap_depth(words: Vec<str>, depth: u64) -> Option<Vec<str>> {
+    if words.len() == 0 {
+        return .None
+    }
+    let program = words[0]
+    let program_tool = if program == "/usr/bin/xargs" || program == "/bin/xargs" {
+        "xargs".clone()
+    } else if program == "/usr/bin/timeout" || program == "/bin/timeout" {
+        "timeout".clone()
+    } else if program == "/usr/bin/nice" || program == "/bin/nice" {
+        "nice".clone()
+    } else {
+        program.clone()
+    }
+    let .Some(valued) = bcw_values(program_tool) else { return .Some(words.slice(0, words.len())) }
+    if depth >= 4 {
+        return .None
+    }
+    let flags = bcw_flags(program_tool)
+    let index: u64 = 1
+    let replacement = ""
+    let has_replacement = false
+    while index < words.len() && words[index].starts_with("-") && words[index] != "--" {
+        let word = words[index]
+        index += 1
+        if flags.contains(word) {
+            continue
+        }
+        let equal = if word.contains("=") { word.find("=") ?? 0 } else { 0 }
+        if program_tool == "xargs" && equal == 0
+            && (word == "--replace" || word == "--eof" || word == "--max-lines")
+        {
+            if word == "--replace" && !has_replacement {
+                replacement = "{}".clone()
+                has_replacement = true
+            }
+            continue
+        }
+        let mut_name = if equal > 0 { word[..equal].clone() } else { word.clone() }
+        let mut_value: Option<str> = if equal > 0 { .Some(word[equal + 1..].clone()) } else { .None }
+        if !valued.contains(mut_name) && !word.starts_with("--") {
+            let short = if word.len() >= 2 { word[..2].clone() } else { word.clone() }
+            if valued.contains(short) {
+                mut_name = short
+                if word.len() > 2 {
+                    mut_value = .Some(word[2..].clone())
+                }
+            }
+        }
+        if !valued.contains(mut_name) {
+            return .None
+        }
+        let value = match mut_value {
+            .Some(v) => v.clone(),
+            .None => {
+                if index < words.len() {
+                    let v = words[index].clone()
+                    index += 1
+                    v
+                } else {
+                    "".clone()
+                }
+            }
+        }
+        if value.len() == 0 {
+            return .None
+        }
+        if mut_name == "-I" || mut_name == "--replace" {
+            if bcw_has_dollar_or_backtick(value) {
+                return .None
+            }
+            replacement = value.clone()
+            has_replacement = true
+        }
+    }
+    if index < words.len() && words[index] == "--" {
+        index += 1
+    }
+    if program_tool == "timeout" {
+        if index >= words.len() {
+            return .None
+        }
+        index += 1
+    }
+    let command = words.slice(index, words.len())
+    if command.len() == 0 {
+        if program_tool == "xargs" {
+            let echo = Vec.new()
+            echo.push("echo".clone())
+            return .Some(echo)
+        }
+        return .None
+    }
+    if has_replacement && command[0].contains(replacement) {
+        return .None
+    }
+    bcw_unwrap_depth(command, depth + 1)
+}
+
+pub fn unwrap_buildkite_command(words: Vec<str>) -> Option<Vec<str>> {
+    bcw_unwrap_depth(words, 0)
+}

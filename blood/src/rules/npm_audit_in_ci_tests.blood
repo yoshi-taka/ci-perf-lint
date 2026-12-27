@@ -1,0 +1,82 @@
+namespace actions_performance_lint
+
+// Tests for npm-audit-in-ci.
+
+test "npm audit on push or pull request is flagged" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm audit\n",
+    )?
+    let findings = check_npm_audit_in_ci(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "npm-audit-in-ci"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .High
+    assert findings[0].score == 30
+    assert findings[0].message.contains("npm audit")
+    assert findings[0].suggestion.contains("Renovate")
+    assert findings[0].message.contains("runs")
+}
+
+test "npm audit is allowed in security-named workflows and schedules" {
+    let security = parse_workflow(
+        "security.yml",
+        "",
+        "name: Security Audit\non:\n  push:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit\n",
+    )?
+    assert check_npm_audit_in_ci(security).len() == 0
+
+    let scheduled = parse_workflow(
+        "security.yml",
+        "",
+        "name: CI\non:\n  schedule:\n    - cron: \"0 6 * * 1\"\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit\n",
+    )?
+    assert check_npm_audit_in_ci(scheduled).len() == 0
+
+    let dispatch = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: workflow_dispatch\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit\n",
+    )?
+    assert check_npm_audit_in_ci(dispatch).len() == 0
+}
+
+test "npm audit ignores signatures, help and non-executed text" {
+    let signatures = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit signatures\n",
+    )?
+    assert check_npm_audit_in_ci(signatures).len() == 0
+
+    let help = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit --help\n      - run: npm audit -h\n",
+    )?
+    assert check_npm_audit_in_ci(help).len() == 0
+
+    let echoed = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo npm audit\n",
+    )?
+    assert check_npm_audit_in_ci(echoed).len() == 0
+}
+
+test "npm audit meta carries scope and finding cap" {
+    let m = npm_audit_in_ci_meta()
+    assert m.id == "npm-audit-in-ci"
+    assert m.scope == .Some(.All)
+    assert m.max_findings == .Some(3)
+
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit --audit-level=high\n",
+    )?
+    let findings = check_npm_audit_in_ci(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("npm audit")
+}

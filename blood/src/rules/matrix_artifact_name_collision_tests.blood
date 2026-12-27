@@ -1,0 +1,94 @@
+namespace actions_performance_lint
+
+// Tests for matrix-artifact-name-collision.
+
+fn manc_parse(source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("ci.yml", "", source)?
+}
+
+test "flags a static artifact name in a multi-leg matrix" {
+    let w = manc_parse(
+        "name: CI\non:\n  push:\n  pull_request:\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: coverage\n          path: coverage/\n",
+    )?
+    let findings = check_matrix_artifact_name_collision(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "matrix-artifact-name-collision"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 50
+    assert findings[0].message.contains("\"coverage\"")
+}
+
+test "accepts a case-variant Matrix gate" {
+    let w = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    steps:\n      - uses: actions/upload-artifact@v4\n        if: Matrix.os == 'ubuntu-latest'\n        with:\n          name: coverage\n          path: coverage/\n",
+    )?
+    assert check_matrix_artifact_name_collision(w).len() == 0
+}
+
+test "partial axis gate still flags while pinning every axis stays silent" {
+    let partial = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n        node: [18, 20]\n    steps:\n      - uses: actions/upload-artifact@v4\n        if: matrix.os == 'ubuntu-latest'\n        with:\n          name: coverage\n          path: coverage/\n",
+    )?
+    assert check_matrix_artifact_name_collision(partial).len() == 1
+
+    let pinned = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n        node: [18, 20]\n    steps:\n      - uses: actions/upload-artifact@v4\n        if: matrix.os == 'ubuntu-latest' && matrix.node == 18\n        with:\n          name: coverage\n          path: coverage/\n",
+    )?
+    assert check_matrix_artifact_name_collision(pinned).len() == 0
+}
+
+test "bare matrix gate is not evaluable and still flags" {
+    let w = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n        node: [18, 20]\n    steps:\n      - uses: actions/upload-artifact@v4\n        if: matrix.os\n        with:\n          name: coverage\n          path: coverage/\n",
+    )?
+    assert check_matrix_artifact_name_collision(w).len() == 1
+}
+
+test "statically disabled upload step is ignored" {
+    let w = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    steps:\n      - uses: actions/upload-artifact@v4\n        if: false\n        with:\n          name: coverage\n          path: coverage/\n",
+    )?
+    assert check_matrix_artifact_name_collision(w).len() == 0
+}
+
+test "default artifact name and dynamic matrix are flagged" {
+    let default_name = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          path: logs/\n",
+    )?
+    let findings = check_matrix_artifact_name_collision(default_name)
+    assert findings.len() == 1
+    assert findings[0].message.contains("\"artifact\"")
+
+    let dynamic = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix: $${{ fromJSON(needs.plan.outputs.matrix) }}\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: coverage\n          path: coverage/\n",
+    )?
+    assert check_matrix_artifact_name_collision(dynamic).len() == 1
+}
+
+test "matrix value in name, matrix gate and single-leg matrix stay silent" {
+    let named = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: coverage-$${{ matrix.os }}\n          path: coverage/\n",
+    )?
+    assert check_matrix_artifact_name_collision(named).len() == 0
+
+    let gated = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    steps:\n      - uses: actions/upload-artifact@v4\n        if: matrix.os == 'ubuntu-latest'\n        with:\n          name: coverage\n          path: coverage/\n",
+    )?
+    assert check_matrix_artifact_name_collision(gated).len() == 0
+
+    let single = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        node: [20]\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: coverage\n          path: coverage/\n",
+    )?
+    assert check_matrix_artifact_name_collision(single).len() == 0
+}
+
+test "multiple uploads in one job emit one diagnostic with all names" {
+    let w = manc_parse(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: coverage\n          path: coverage/\n      - uses: actions/upload-artifact@v4\n        with:\n          name: logs\n          path: logs/\n",
+    )?
+    let findings = check_matrix_artifact_name_collision(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("coverage")
+    assert findings[0].message.contains("logs")
+}

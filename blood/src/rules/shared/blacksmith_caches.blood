@@ -1,0 +1,90 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/blacksmith-caches.ts.
+
+fn required_container_env_names() -> Vec<str> {
+    "VM_ID GITHUB_REPO_NAME BLACKSMITH_STICKYDISK_TOKEN BLACKSMITH_INSTALLATION_MODEL_ID BLACKSMITH_REGION"
+        .split(" ")
+}
+
+fn sticky_disk_container_configured(d: YamlDoc, job: WorkflowJob) -> bool {
+    let _ = d
+    let container = job.raw_value.get("container") ?? .Null
+    if !value_truthy(container) {
+        return true
+    }
+    match container {
+        .Map(_) => {
+            let options = container.get("options") ?? .Null
+            let words: Option<Vec<str>> = match options {
+                .Str(s) => static_shell_words(s),
+                _ => .None
+            }
+            let has_privileged = match words {
+                .Some(ws) => ws.contains("--privileged") && !ws.contains("--privileged=false"),
+                .None => false
+            }
+            if !has_privileged {
+                return false
+            }
+            let env = container.get("env") ?? .Null
+            match env {
+                .Map(env_pairs) => {
+                    for name in required_container_env_names() {
+                        let ok = false
+                        for p in env_pairs {
+                            if p.key == name {
+                                if p.value is .Str(s) && !s.trim().is_empty() {
+                                    ok = true
+                                }
+                            }
+                        }
+                        if !ok {
+                            return false
+                        }
+                    }
+                    true
+                }
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+/// Visible host-side persistence, not proof of a cache hit or dashboard
+/// configuration.
+pub fn is_blacksmith_sticky_disk_cache_step(
+    d: YamlDoc,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> bool {
+    let key: Option<YamlValue> = match step.with_node {
+        .Some(id) => d.value(id).get("key"),
+        .None => .None
+    }
+    let cache_path: Option<YamlValue> = match step.with_node {
+        .Some(id) => d.value(id).get("path"),
+        .None => .None
+    }
+    let uses_ok = match step.uses {
+        .Some(u) => ascii_lower(u).starts_with("useblacksmith/stickydisk@"),
+        .None => false
+    }
+    let key_ok = match key {
+        .Some(.Str(s)) => !s.trim().is_empty(),
+        _ => false
+    }
+    let path_ok = match cache_path {
+        .Some(.Str(s)) => {
+            !s.contains("\r") && !s.contains("\n") && !s.trim().is_empty()
+        }
+        _ => false
+    }
+    job_runs_on_blacksmith_runner(d, job)
+        && sticky_disk_container_configured(d, job)
+        && step.if_node.is_none()
+        && uses_ok
+        && key_ok
+        && path_ok
+}

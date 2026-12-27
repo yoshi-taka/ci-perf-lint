@@ -1,0 +1,242 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-parallel-checkout-for-large-checkout.ts.
+
+pub fn prefer_parallel_checkout_for_large_checkout_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "prefer-parallel-checkout-for-large-checkout",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-parallel-checkout-for-large-checkout.md",
+    )
+    m.max_findings = .Some(3)
+    m
+}
+
+/// Only recommend the workaround for repositories whose working tree is large enough to matter.
+const ppc_large_checkout_file_threshold: u64 = 1000
+
+fn ppc_is_checkout_step(step: WorkflowStep) -> bool {
+    starts_with_ci(step.uses ?? "", "actions/checkout@")
+}
+
+fn ppc_has_sparse_checkout(step: WorkflowStep) -> bool {
+    match step.with_cache.get("sparse-checkout") ?? .Null {
+        .Str(s) => !s.trim().is_empty(),
+        .Seq(items) => items.len() > 0,
+        _ => false
+    }
+}
+
+fn ppc_has_explicit_checkout_workers_input(step: WorkflowStep) -> bool {
+    match step.with_cache.get("checkout-workers") ?? .Null {
+        .Str(s) => !s.trim().is_empty(),
+        .Int(_) => true,
+        .Float(_) => true,
+        .Bool(_) => true,
+        _ => false
+    }
+}
+
+fn ppc_is_read_only_git_config_flag(word: str) -> bool {
+    word == "--get"
+        || word == "--get-all"
+        || word == "--get-regexp"
+        || word == "--list"
+        || word == "-l"
+        || word == "--unset"
+        || word == "--unset-all"
+        || word == "--remove-section"
+}
+
+/// Return `.Some(true)` for enabled (`0` or `>= 2`), `.Some(false)` for
+/// disabled (`1`), or `.None` when the command does not set checkout.workers.
+fn ppc_checkout_workers_value(args: Vec<str>) -> Option<bool> {
+    let key_index: Option<u64> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i]
+        if key_index.is_none()
+            && (word == "checkout.workers" || word.starts_with("checkout.workers="))
+        {
+            key_index = .Some(i)
+        }
+        i += 1
+    }
+    let .Some(index) = key_index else { return .None }
+    let mut_i: u64 = 0
+    while mut_i < args.len() {
+        if ppc_is_read_only_git_config_flag(args[mut_i].clone()) {
+            return .None
+        }
+        mut_i += 1
+    }
+    let key = args[index]
+    let raw_value: Option<str> = if key.contains("=") {
+        let eq = key.find("=") ?? 0
+        .Some(key[eq + 1..].clone())
+    } else if index + 1 < args.len() {
+        .Some(args[index + 1].clone())
+    } else {
+        .None
+    }
+    let .Some(raw) = raw_value else { return .None }
+    if raw.len() == 0 || !all_digits(raw.clone()) {
+        return .None
+    }
+    let workers = std.num.parse_u64(raw.clone()) catch { _ => return .None }
+    .Some(workers == 0 || workers >= 2)
+}
+
+fn ppc_args_have_global_scope(args: Vec<str>) -> bool {
+    for word in args {
+        if word == "--global" || word == "--system" {
+            return true
+        }
+    }
+    false
+}
+
+fn ppc_update_parallel_checkout_state(run: str, current: bool) -> bool {
+    let state = current
+    for words in shell_invocations(run, true) {
+        if words.len() < 2 || words[0] != "git" || words[1] != "config" {
+            continue
+        }
+        let args = words.slice(2, words.len())
+        if !ppc_args_have_global_scope(args.clone()) {
+            continue
+        }
+        match ppc_checkout_workers_value(args) {
+            .Some(enabled) => state = enabled,
+            .None => {}
+        }
+    }
+    state
+}
+
+fn ppc_parallel_checkout_enabled_at_checkout(
+    steps: Vec<WorkflowStep>,
+    checkout_index: u64,
+) -> bool {
+    let enabled = false
+    let i: u64 = 0
+    while i < checkout_index {
+        let step = steps[i]
+        match step.run {
+            .Some(run) => {
+                enabled = ppc_update_parallel_checkout_state(run, enabled)
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    enabled || ppc_has_explicit_checkout_workers_input(steps[checkout_index])
+}
+
+struct PpcJobCheckoutEvidence {
+    pub has_checkout: bool
+    pub parallel_enabled: bool
+    pub sparse_checkout: bool
+    pub anchor: Option<WorkflowStep>
+}
+
+fn ppc_job_checkout_evidence(workflow: WorkflowDocument, job: WorkflowJob) -> PpcJobCheckoutEvidence {
+    let has_checkout = false
+    let parallel_enabled = true
+    let sparse_checkout = false
+    let anchor: Option<WorkflowStep> = .None
+    let enabled_steps: Vec<WorkflowStep> = Vec.new()
+    for step in job.steps {
+        if !step_is_statically_disabled(workflow.doc, step) {
+            enabled_steps.push(step.clone())
+        }
+    }
+    let i: u64 = 0
+    while i < enabled_steps.len() {
+        let step = enabled_steps[i]
+        if !ppc_is_checkout_step(step) {
+            i += 1
+            continue
+        }
+        has_checkout = true
+        if anchor.is_none() {
+            anchor = .Some(step.clone())
+        }
+        if ppc_has_sparse_checkout(step) {
+            sparse_checkout = true
+            i += 1
+            continue
+        }
+        if !ppc_parallel_checkout_enabled_at_checkout(enabled_steps.clone(), i) {
+            parallel_enabled = false
+        }
+        i += 1
+    }
+    PpcJobCheckoutEvidence {
+        has_checkout,
+        parallel_enabled,
+        sparse_checkout,
+        anchor,
+    }
+}
+
+pub fn check_prefer_parallel_checkout_for_large_checkout(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let file_count: Option<u64> = match context.scan_context {
+        .Some(scan) => scan.estimated_file_count(),
+        .None => .None
+    }
+    let .Some(count) = file_count else { return Vec.new() }
+    let large_checkout = count >= ppc_large_checkout_file_threshold
+    if !large_checkout {
+        return Vec.new()
+    }
+    let findings = Vec.new()
+    let meta = prefer_parallel_checkout_for_large_checkout_meta()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow
+            || job_is_statically_disabled(workflow, job)
+            || job_uses_container(workflow.doc, job)
+            || !job_runs_on_standard_hosted_runner(workflow.doc, job)
+        {
+            continue
+        }
+        let spec = get_runs_on_spec(workflow.doc, job)
+        let hosted_linux_or_macos = job_runs_on_standard_hosted_runner(workflow.doc, job)
+            && !spec.is_windows
+        if !hosted_linux_or_macos {
+            continue
+        }
+        let analysis = ppc_job_checkout_evidence(workflow, job)
+        if !should_recommend_parallel_checkout(ParallelCheckoutDecisionInput {
+            large_checkout: large_checkout,
+            hosted_linux_or_macos: hosted_linux_or_macos,
+            has_checkout: analysis.has_checkout,
+            parallel_checkout_configured: analysis.parallel_enabled,
+            sparse_checkout_configured: analysis.sparse_checkout,
+        }) {
+            continue
+        }
+        let anchor = match analysis.anchor {
+            .Some(step) => step,
+            .None => job.steps[0].clone()
+        }
+        let anchor_node: Option<yaml.NodeId> = match anchor.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(anchor.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" checks out a large repository (~$count files) without enabling Git parallel checkout.",
+            "Git 2.32+ supports parallel checkout via checkout.workers, but actions/checkout does not enable it by default yet (actions/checkout#2635). For large working trees, enabling it can reduce checkout time on SSD-backed runners. The benefit depends on file count, runner disk, and platform.",
+            "Before actions/checkout, add a step that enables parallel checkout for the runner, for example `git config --global checkout.workers 0` (auto workers) or a fixed worker count. Keep `sparse-checkout` when it already narrows the checkout; skip this on Git versions below 2.32 or platforms where parallel checkout is known to be problematic.",
+            "Compare checkout step duration and total job time with and without the config on the same runner and repository. Confirm no checkout errors or file integrity differences.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and the actions/checkout steps. If the repository checkout is large and parallel checkout is not already configured via checkout.workers or a future checkout-workers input, add a pre-checkout git config step (for example git config --global checkout.workers 0) and verify checkout duration and integrity. Preserve sparse-checkout and other checkout inputs.",
+            48,
+        )
+        findings.push(build_diagnostic(workflow, meta, anchor_node, .Legacy(details)))
+    }
+    findings
+}

@@ -1,0 +1,209 @@
+namespace actions_performance_lint
+
+// Port of src/rules/ungated-heavy-job.ts. Stacked-diff enrichment is
+// deferred with repository signals; the base decision and score match.
+
+pub fn ungated_heavy_job_meta() -> RuleMeta {
+    RuleMeta.new(
+        "ungated-heavy-job",
+        .Warning,
+        .High,
+        "docs/rules/ungated-heavy-job.md",
+    )
+}
+
+fn uhj_condition(workflow: WorkflowDocument, job: WorkflowJob) -> str {
+    let raw = match job.field_value(workflow, "if") {
+        .Some(v) => v,
+        .None => return "".clone()
+    }
+    match raw {
+        .Str(s) => {
+            let trimmed = s.trim().clone()
+            let inner = if trimmed.starts_with("$${{") && trimmed.ends_with("}}") {
+                trimmed[3..trimmed.len() - 2].clone()
+            } else {
+                trimmed.clone()
+            }
+            let lowered = ascii_lower(inner)
+            let out = ""
+            let i: u64 = 0
+            while i < lowered.len() {
+                let b = lowered.byte(i)
+                if b != 32 && b != 9 && b != 10 && b != 13 {
+                    out.push(lowered[i..i + 1].clone())
+                }
+                i += 1
+            }
+            out
+        }
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Null => "".clone(),
+        _ => "unknown".clone()
+    }
+}
+
+fn uhj_step_env_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
+    let out = ""
+    match step.field_value(workflow, "env") {
+        .Some(v) => wj_append_value_text(mut out, v),
+        .None => {}
+    }
+    out
+}
+
+fn uhj_lower_has_needs_reference(text: str) -> bool {
+    let lower = ascii_lower(text)
+    if lower.contains("tojson(needs") || lower.contains("tojson( needs") {
+        return true
+    }
+    let from: u64 = 0
+    while from < lower.len() {
+        let idx = find_ci(lower, "needs.", from) ?? lower.len()
+        if idx >= lower.len() {
+            return false
+        }
+        let mut_i = idx + 6
+        let mut_ok = false
+        while mut_i < lower.len() {
+            let b = lower.byte(mut_i)
+            let is_word = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+                || b == 95 || b == 45
+            if is_word {
+                mut_i += 1
+                continue
+            }
+            if b == 46 && mut_i > idx + 6 {
+                mut_ok = true
+            }
+            break
+        }
+        if mut_ok {
+            return true
+        }
+        from = idx + 6
+    }
+    false
+}
+
+fn uhj_job_aggregates_upstream_results(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if uhj_condition(workflow, job) != "always()" {
+        return false
+    }
+    let has_needs = match job.field_value(workflow, "needs") {
+        .Some(.Str(s)) => !s.trim().is_empty(),
+        .Some(.Seq(items)) => items.len() > 0,
+        _ => false
+    }
+    if !has_needs {
+        return false
+    }
+    for step in job.steps {
+        let text = "${step.if_cond ?? ""} ${uhj_step_env_text(workflow, step)} ${step.run ?? ""}"
+        if uhj_lower_has_needs_reference(text) {
+            return true
+        }
+    }
+    false
+}
+
+fn uhj_has_job_filter(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    jobs: Vec<WorkflowJob>,
+    mut seen: Vec<str>,
+) -> bool {
+    if seen.contains(job.id) {
+        return false
+    }
+    seen.push(job.id.clone())
+    let expression = uhj_condition(workflow, job)
+    if expression.len() > 0 && expression != "true" && expression != "success()"
+        && expression != "always()"
+    {
+        return true
+    }
+    if expression == "always()" {
+        return false
+    }
+    let deps: Vec<str> = Vec.new()
+    match job.field_value(workflow, "needs") {
+        .Some(.Str(s)) => {
+            if !s.trim().is_empty() {
+                deps.push(s.trim().clone())
+            }
+        }
+        .Some(.Seq(items)) => {
+            for item in items {
+                match item {
+                    .Str(s) => deps.push(s.clone()),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    for dep_id in deps {
+        for upstream in jobs {
+            if upstream.id == dep_id {
+                if uhj_has_job_filter(workflow, upstream, jobs, mut seen.clone()) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn check_ungated_heavy_job(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if !context.repository.looks_large_or_complex {
+        return Vec.new()
+    }
+    let triggers = get_trigger_facts(workflow)
+    if !triggers.has_pull_request && !triggers.has_push {
+        return Vec.new()
+    }
+    if triggers.has_trigger_path_filter
+        || triggers.push.has_branches
+        || triggers.push.has_branches_ignore
+        || triggers.push.has_tags
+        || triggers.push.has_tags_ignore
+        || triggers.pull_request.has_branches
+        || triggers.pull_request.has_branches_ignore
+    {
+        return Vec.new()
+    }
+    let producers = workflow_change_selection_producer_ids(workflow)
+    let findings = Vec.new()
+    let meta = ungated_heavy_job_meta()
+    let job_count = workflow.jobs.len()
+    for job in workflow.jobs {
+        if !job_fact_is_heavy_job(workflow, job)
+            || !job_fact_has_direct_heavy_signals(workflow, job)
+            || producers.contains(job.id.clone())
+            || uhj_job_aggregates_upstream_results(workflow, job)
+            || uhj_has_job_filter(workflow, job, workflow.jobs, mut Vec.new())
+        {
+            continue
+        }
+        let score: u64 = 78 - (if workflow_has_concurrency(workflow) { 8 } else { 0 })
+            - (if job_count > 6 { 8 } else { 0 })
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" looks heavy, but no workflow branch/tag/path filter or job execution filter is visible.",
+            "Neither the workflow triggers nor this job's execution path narrow which branches or changes run the heavy work. Concurrency can stop stale runs, but does not select relevant changes.",
+            "Review whether this job should be narrowed by branch, event, paths, or another condition.",
+            "Check whether non-critical changes can skip this job after adding gating.",
+            "Review job \"${job.id}\" in ${workflow.relative_path} and add safe gating only if the job does not need to run for every event. This suggestion is prioritized because the repository looks large or CI-complex.",
+            score,
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}

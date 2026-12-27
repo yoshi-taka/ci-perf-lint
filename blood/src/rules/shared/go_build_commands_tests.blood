@@ -1,0 +1,21 @@
+namespace actions_performance_lint
+
+test "go-build-commands parses targets, flags and variants" {
+    let builds = collect_go_build_commands("go build -tags=debug -o bin/app ./cmd/app ./cmd/api")
+    assert builds.len() == 1
+    assert builds[0].targets.len() == 2
+    assert builds[0].targets[0] == "./cmd/app"
+    assert !builds[0].race
+
+    let race = collect_go_build_commands("GOOS=linux go build -race ./cmd/app")
+    assert race.len() == 1
+    assert race[0].race
+    assert race[0].variant != builds[0].variant
+}
+
+test "go-build-commands rejects control flow, substitutions and opaque flags" {
+    assert collect_go_build_commands("cd one && go build ./cmd/a").len() == 0
+    assert collect_go_build_commands("cat <<EOF\ngo build ./cmd/a\nEOF").len() == 0
+    assert collect_go_build_commands("go build -h").len() == 0
+    assert collect_go_build_commands("echo 'go build ./cmd/a'").len() == 0
+}

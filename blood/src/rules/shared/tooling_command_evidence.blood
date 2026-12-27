@@ -1,0 +1,74 @@
+namespace actions_performance_lint
+
+// First slice of src/rules/shared/tooling-command-evidence.ts.
+
+/// A command whose execution is native, opaque or a wrapper, so its work
+/// cannot be modeled from the words alone.
+pub fn invocation_has_native_or_opaque_work(inv: Vec<str>) -> bool {
+    let tool = if inv.len() > 0 { inv[0] } else { "" }
+    let action = if inv.len() > 1 { inv[1] } else { "" }
+    if tool.starts_with("$") || tool.starts_with("`") {
+        return true
+    }
+    if tool.contains("__shell_substitution__") {
+        return true
+    }
+    if tool.contains("/") && !tool.starts_with("@") {
+        return true
+    }
+    if in_strs(["bash", "sh", "node", "python", "python3"], tool)
+        && action != "--version"
+        && action != "-V"
+    {
+        return true
+    }
+    if tool == "cargo" && action != "fmt" {
+        return true
+    }
+    in_strs(["cross", "napi", "node-gyp"], tool)
+}
+
+/// Executable/task names only: flags, argument filenames, labels and display
+/// text are not work.
+pub fn invocation_work_name(inv: Vec<str>) -> str {
+    let tool = if inv.len() > 0 { inv[0] } else { "" }
+    let action = if inv.len() > 1 { inv[1] } else { "" }
+    let task = if inv.len() > 2 { inv[2] } else { "" }
+    if tool == "npm" && (action == "run" || action == "run-script") {
+        return task.clone()
+    }
+    if in_strs(["npm", "pnpm", "yarn", "bun"], tool)
+        && !action.is_empty()
+        && !action.starts_with("-")
+        && !in_strs(
+            [
+                "ci", "install", "i", "add", "update", "upgrade", "exec", "dlx", "x", "view",
+                "info", "list",
+            ],
+            action,
+        )
+    {
+        return action.clone()
+    }
+    if in_strs(["poetry", "pipenv"], tool) && action == "run" {
+        return task.clone()
+    }
+    tool.clone()
+}
+
+pub fn tooling_work_names(text: str) -> Vec<str> {
+    let out = Vec.new()
+    for inv in shell_invocations(text, true) {
+        out.push(invocation_work_name(inv))
+    }
+    out
+}
+
+pub fn has_native_or_opaque_tooling_work(text: str) -> bool {
+    for inv in shell_invocations(text, true) {
+        if invocation_has_native_or_opaque_work(inv) {
+            return true
+        }
+    }
+    false
+}

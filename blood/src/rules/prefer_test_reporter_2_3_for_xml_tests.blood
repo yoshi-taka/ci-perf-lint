@@ -1,0 +1,29 @@
+namespace actions_performance_lint
+
+test "old test-reporter with an XML reporter is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: dorny/test-reporter@v2.2.0\n        with:\n          reporter: jest-junit\n",
+    )?
+    let findings = check_prefer_test_reporter_2_3_for_xml(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-test-reporter-2-3-for-xml"
+    assert findings[0].message.contains("jest-junit")
+}
+
+test "new versions and non-XML reporters are not flagged" {
+    let new_version = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: dorny/test-reporter@v2.3.0\n        with:\n          reporter: jest-junit\n",
+    )?
+    assert check_prefer_test_reporter_2_3_for_xml(new_version).len() == 0
+
+    let other = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: dorny/test-reporter@v2.2.0\n        with:\n          reporter: mocha-json\n",
+    )?
+    assert check_prefer_test_reporter_2_3_for_xml(other).len() == 0
+}

@@ -1,0 +1,155 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avrea-workflow-run-unmatched.ts.
+
+pub fn avrea_workflow_run_unmatched_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avrea-workflow-run-unmatched",
+        .Warning,
+        .High,
+        "docs/rules/avrea-workflow-run-unmatched.md",
+    )
+}
+
+fn awr_on_record(workflow: WorkflowDocument) -> Option<YamlValue> {
+    match workflow.on() {
+        .Some(.Str(s)) => {
+            let pairs = Vec.new()
+            pairs.push(YamlPair { key: s.clone(), value: .Null })
+            .Some(.Map(pairs))
+        }
+        .Some(.Seq(items)) => {
+            let pairs = Vec.new()
+            for item in items {
+                if item is .Str(s) {
+                    pairs.push(YamlPair { key: s.clone(), value: .Null })
+                }
+            }
+            .Some(.Map(pairs))
+        }
+        .Some(.Map(pairs)) => .Some(.Map(pairs)),
+        _ => .None
+    }
+}
+
+fn awr_workflow_run_names(workflow: WorkflowDocument) -> Vec<str> {
+    let names = Vec.new()
+    let record = match awr_on_record(workflow) {
+        .Some(v) => v,
+        .None => return names
+    };
+    let config = match record.get("workflow_run") {
+        .Some(v) => v,
+        .None => return names
+    };
+    let config_pairs = match config {
+        .Map(pairs) => pairs,
+        _ => return names
+    };
+    for pair in config_pairs {
+        if pair.key == "workflows" {
+            match pair.value {
+                .Seq(items) => {
+                    for item in items {
+                        if item is .Str(s) && !s.trim().is_empty() {
+                            names.push(s.clone())
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    names
+}
+
+fn awr_matches_target(candidate: WorkflowDocument, target: str) -> bool {
+    if !is_avrea_ci_workflow(candidate) {
+        return false
+    }
+    let normalized = candidate.relative_path.replace("\\", "/")
+    let wanted_pre = target.replace("\\", "/")
+    let wanted = if wanted_pre.starts_with("./") {
+        wanted_pre[2..].clone()
+    } else {
+        wanted_pre
+    }
+    match candidate.name {
+        .Some(name) => {
+            if name == target {
+                return true
+            }
+        }
+        .None => {}
+    }
+    if normalized == wanted || normalized.ends_with("/$wanted") {
+        return true
+    }
+    let segments = normalized.split("/")
+    if segments.len() == 0 {
+        return false
+    }
+    let last = segments.len() - 1
+    segments[last] == wanted
+}
+
+pub fn check_avrea_workflow_run_unmatched(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if !is_avrea_ci_workflow(workflow) {
+        return Vec.new()
+    }
+    let names = awr_workflow_run_names(workflow)
+    let candidates = context.all_workflows
+    if names.len() == 0 || candidates.len() == 0 {
+        return Vec.new()
+    }
+
+    let unmatched = Vec.new()
+    for name in names {
+        if name.contains("$${{") {
+            continue
+        }
+        let matched = false
+        for candidate in candidates {
+            if awr_matches_target(candidate, name) {
+                matched = true
+            }
+        }
+        if !matched {
+            unmatched.push(name.clone())
+        }
+    }
+    if unmatched.len() == 0 {
+        return Vec.new()
+    }
+
+    let names_text = ""
+    for name in unmatched {
+        if !names_text.is_empty() {
+            names_text.push(", ")
+        }
+        names_text.push("`$name`")
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "workflow_run names $names_text, but no matching Avrea CI workflow exists.",
+        "Only Avrea CI runs trigger an Avrea CI workflow_run workflow; GitHub Actions runs in `.github/workflows/` do not. A workflow that still waits for a GitHub Actions workflow never starts.",
+        "Copy the named workflow to `.avrea/workflows/` and match its `name` or path, or keep the whole workflow_run chain on GitHub Actions.",
+        "Complete the named workflow and confirm the dependent Avrea CI workflow starts with the expected branch filter.",
+        "Review ${workflow.relative_path} and move the named upstream workflow to Avrea CI together with its dependent workflow_run workflow. Preserve event filters, secrets, and deployment safeguards.",
+        86,
+    )
+    let node: Option<yaml.NodeId> = match workflow.on_node {
+        .Some(n) => .Some(n),
+        .None => workflow.name_node
+    }
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        avrea_workflow_run_unmatched_meta(),
+        node,
+        .Legacy(details),
+    ))
+    findings
+}

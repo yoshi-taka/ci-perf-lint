@@ -1,0 +1,384 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-fail-fast-cancellation.ts.
+
+pub fn missing_fail_fast_cancellation_meta() -> RuleMeta {
+    RuleMeta.new(
+        "missing-fail-fast-cancellation",
+        .Suggestion,
+        .Medium,
+        "docs/rules/missing-fail-fast-cancellation.md",
+    )
+}
+
+fn mff_normalize(text: str) -> str {
+    let out = ""
+    let in_space = false
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            in_space = true
+        } else {
+            if in_space && !out.is_empty() {
+                out.push(" ")
+            }
+            in_space = false
+            let end = utf8_char_end(text, i)
+            out.push(text[i..end].clone())
+            i = end
+            continue
+        }
+        i += 1
+    }
+    ascii_lower(out)
+}
+
+fn mff_has_any_word(text: str, words: Vec<str>) -> bool {
+    for word in words {
+        if wa_has_word(text, word) {
+            return true
+        }
+    }
+    false
+}
+
+fn mff_strict_gate_pattern(job_id: str) -> bool {
+    let lowered = ascii_lower(job_id)
+    for token in lowered.split("-") {
+        if token == "lint" || token == "fmt" || token == "format" || token == "style" {
+            return true
+        }
+    }
+    for token in lowered.split("_") {
+        if token == "lint" || token == "fmt" || token == "format" || token == "style" {
+            return true
+        }
+    }
+    false
+}
+
+/// `\bfailure\s*\(\s*\)` on normalized text.
+fn mff_has_call(text: str, name: str) -> bool {
+    let normalized = mff_normalize(text)
+    let from: u64 = 0
+    while from < normalized.len() {
+        let rel = normalized[from..].find(name) ?? normalized.len()
+        if rel >= normalized.len() {
+            return false
+        }
+        let idx = from + rel
+        let before_ok = idx == 0 || !wa_is_word_byte(normalized.byte(idx - 1))
+        if before_ok {
+            let k = idx + name.len()
+            while k < normalized.len() && normalized.byte(k) == 32 {
+                k += 1
+            }
+            if k < normalized.len() && normalized.byte(k) == 40 {
+                k += 1
+                while k < normalized.len() && normalized.byte(k) == 32 {
+                    k += 1
+                }
+                if k < normalized.len() && normalized.byte(k) == 41 {
+                    return true
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mff_has_cancel_word(text: str) -> bool {
+    let normalized = mff_normalize(text)
+    let from: u64 = 0
+    while from < normalized.len() {
+        let rel = normalized[from..].find("cancel") ?? normalized.len()
+        if rel >= normalized.len() {
+            return false
+        }
+        let idx = from + rel
+        let before_ok = idx == 0 || !(normalized.byte(idx - 1) >= 97 && normalized.byte(idx - 1) <= 122)
+        if before_ok {
+            let end = idx + 6
+            if end >= normalized.len() {
+                return true
+            }
+            if normalized[end..].starts_with("-run") {
+                let after = end + 4
+                if after >= normalized.len() || !wa_is_word_byte(normalized.byte(after)) {
+                    return true
+                }
+            } else if !wa_is_word_byte(normalized.byte(end)) {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn mff_cancellation_mechanism_text(text: str) -> bool {
+    let normalized = mff_normalize(text)
+    normalized.contains("gh run cancel")
+        || normalized.contains("cancel-workflow")
+        || normalized.contains("cancel_workflow")
+        || mff_has_cancel_word(normalized)
+}
+
+fn mff_job_needs(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
+    let needs = Vec.new()
+    match job.raw(workflow).get("needs") {
+        .Some(.Str(s)) => needs.push(s.clone()),
+        .Some(.Seq(items)) => {
+            for item in items {
+                if item is .Str(s) {
+                    needs.push(s.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    needs
+}
+
+fn mff_job_index(workflow: WorkflowDocument, id: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < workflow.jobs.len() {
+        if workflow.jobs[i].id == id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn mff_is_heavy(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    job_fact_is_heavy_job(workflow, job)
+}
+
+fn mff_needs_closure_includes(
+    workflow: WorkflowDocument,
+    start_index: u64,
+    gate_id: str,
+) -> bool {
+    let visited = Set.new()
+    let queue = Vec.new()
+    for need in mff_job_needs(workflow, workflow.jobs[start_index]) {
+        queue.push(need.clone())
+    }
+    let cursor: u64 = 0
+    while cursor < queue.len() {
+        let current = queue[cursor]
+        cursor += 1
+        if current == gate_id {
+            return true
+        }
+        if visited.contains(current) {
+            continue
+        }
+        let _ = visited.insert(current.clone())
+        match mff_job_index(workflow, current) {
+            .Some(idx) => {
+                for need in mff_job_needs(workflow, workflow.jobs[idx]) {
+                    queue.push(need.clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+/// Minutes as u64 when the raw `timeout-minutes` is a number or digit string.
+fn mff_job_timeout(workflow: WorkflowDocument, job: WorkflowJob) -> Option<u64> {
+    match job.raw(workflow).get("timeout-minutes") {
+        .Some(.Int(n)) => .Some(n.to_u64()),
+        .Some(.Float(f)) => .Some(f.to_u64()),
+        .Some(.Str(s)) => {
+            let text = s.trim()
+            if text.is_empty() {
+                return .None
+            }
+            let value: u64 = 0
+            let i: u64 = 0
+            while i < text.len() {
+                let b = text.byte(i)
+                if b < 48 || b > 57 {
+                    return .None
+                }
+                value = value * 10 + (b - 48).to_u64()
+                i += 1
+            }
+            .Some(value)
+        }
+        _ => .None
+    }
+}
+
+fn mff_job_if(workflow: WorkflowDocument, job: WorkflowJob) -> str {
+    match job.raw(workflow).get("if") {
+        .Some(.Str(s)) => s.clone(),
+        _ => "".clone()
+    }
+}
+
+fn mff_is_gate_candidate(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if job.uses_reusable_workflow {
+        return false
+    }
+    let lowered_id = ascii_lower(job.id)
+    if !mff_has_any_word(lowered_id, "lint fmt format style check".split(" ")) {
+        return false
+    }
+    let job_if = mff_job_if(workflow, job)
+    if mff_has_call(job_if, "failure") || mff_has_call(job_if, "always") {
+        return false
+    }
+    for need in mff_job_needs(workflow, job) {
+        match mff_job_index(workflow, need) {
+            .Some(idx) => {
+                if mff_is_heavy(workflow, workflow.jobs[idx]) {
+                    return false
+                }
+            }
+            .None => {}
+        }
+    }
+    true
+}
+
+fn mff_is_cancellation_mechanism(workflow: WorkflowDocument, gate_id: str) -> bool {
+    for job in workflow.jobs {
+        let job_if = mff_job_if(workflow, job)
+        let text = "$job_if"
+        for step in job.steps {
+            text.push(" ")
+            text.push(step.if_cond ?? "")
+            text.push(" ")
+            text.push(step.run ?? "")
+        }
+        if mff_cancellation_mechanism_text(text) {
+            return true
+        }
+        if mff_has_call(job_if, "failure") && mff_job_needs(workflow, job).contains(gate_id) {
+            return true
+        }
+    }
+    false
+}
+
+fn mff_uncancelled_heavy_lanes(workflow: WorkflowDocument, gate_index: u64) -> Vec<u64> {
+    let lanes = Vec.new()
+    let i: u64 = 0
+    while i < workflow.jobs.len() {
+        let job = workflow.jobs[i]
+        let skip = i == gate_index
+            || job_is_statically_disabled(workflow, job)
+            || !mff_is_heavy(workflow, job)
+            || mff_needs_closure_includes(workflow, i, workflow.jobs[gate_index].id)
+        let job_if = mff_job_if(workflow, job)
+        if !skip
+            && !mff_has_call(job_if, "failure")
+            && !mff_has_call(job_if, "always")
+            && job_enabled_on_pull_requests(workflow.doc, job)
+        {
+            lanes.push(i)
+        }
+        i += 1
+    }
+    lanes
+}
+
+pub fn check_missing_fail_fast_cancellation(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let facts = get_trigger_facts(workflow)
+    if !facts.has_pull_request || !(facts.has_push && !facts.push.has_tag_only) {
+        return Vec.new()
+    }
+
+    let gate_hits = Vec.new()
+    let lane_counts = Vec.new()
+    let anchor_index: Option<u64> = .None
+    let gate_index: u64 = 0
+    while gate_index < workflow.jobs.len() {
+        let gate = workflow.jobs[gate_index]
+        if !mff_is_gate_candidate(workflow, gate)
+            || mff_is_cancellation_mechanism(workflow, gate.id)
+        {
+            gate_index += 1
+            continue
+        }
+        let lanes = mff_uncancelled_heavy_lanes(workflow, gate_index)
+        if lanes.len() < 2 {
+            gate_index += 1
+            continue
+        }
+        // Fire only when the shape declares its own cost: either the gate says
+        // it is fast (a small explicit timeout), or a strict lint/format gate
+        // runs beside at least two lanes that declare themselves long.
+        let gate_timeout: u64 = mff_job_timeout(workflow, gate) ?? 999999
+        let gate_is_declared_fast = gate_timeout <= 15
+        if !gate_is_declared_fast {
+            if !mff_strict_gate_pattern(gate.id) {
+                gate_index += 1
+                continue
+            }
+            let declared_long_lanes: u64 = 0
+            for lane_index in lanes {
+                let timeout: u64 = mff_job_timeout(workflow, workflow.jobs[lane_index]) ?? 0
+                if timeout >= 20 {
+                    declared_long_lanes += 1
+                }
+            }
+            if declared_long_lanes < 2 {
+                gate_index += 1
+                continue
+            }
+        }
+        gate_hits.push(gate.id.clone())
+        lane_counts.push(lanes.len())
+        if anchor_index is .None {
+            anchor_index = .Some(gate_index)
+        }
+        gate_index += 1
+    }
+
+    if gate_hits.len() == 0 {
+        return Vec.new()
+    }
+
+    let anchor = workflow.jobs[anchor_index ?? 0]
+    let gate_names = ""
+    for name in gate_hits {
+        if !gate_names.is_empty() {
+            gate_names.push(", ")
+        }
+        gate_names.push(name)
+    }
+    let lane_count: u64 = 0
+    for count in lane_counts {
+        if count > lane_count {
+            lane_count = count
+        }
+    }
+    let plural_gates = gate_hits.len() > 1
+    let gate_word = if plural_gates { "jobs" } else { "job" }
+    let fail_word = if plural_gates { "fail" } else { "fails" }
+    let them = if plural_gates { "them" } else { "it" }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Fast gate $gate_word $gate_names $fail_word without cancelling the heavy lanes that do not depend on $them (up to $lane_count lanes).",
+        "Once a gate has failed, the run's verdict cannot change, yet lanes that do not need it keep occupying runners until they finish — capacity that other queued pull requests are waiting for. Cancelling preserves the verdict at a fraction of the burn. The tradeoff is real: cancelled lanes lose their partial failure signal, so a team that reads every lane's failures in one pass may prefer to keep them running.",
+        "Consider a small job with a needs-and-failure condition on the early gate that cancels the run on pull_request events, or accept the extra runner cost deliberately when reading all lanes' failures at once matters. Keep branch-protection required checks reporting from the pull_request runs.",
+        "Compare runner minutes of failed runs and the queue wait of other pull requests before and after adding the cancellation job. Confirm required checks still complete on pull_request runs.",
+        "Review ${workflow.relative_path}: the gate $gate_word $gate_names can fail while heavy lanes keep running. If capacity matters more than complete failure signal, add a needs-and-failure cancellation job for the gate; otherwise document the deliberate choice.",
+        38,
+    )
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        missing_fail_fast_cancellation_meta(),
+        .Some(anchor.node),
+        .Legacy(details),
+    ))
+    findings
+}

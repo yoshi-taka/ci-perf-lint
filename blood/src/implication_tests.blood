@@ -1,0 +1,73 @@
+namespace actions_performance_lint
+
+fn meta_with_impied(id: str, move implied: Vec<str>) -> RuleMeta {
+    let m = RuleMeta.new(id, .Warning, .High, "docs/rules/$id.md")
+    m.implied_checks = implied
+    m
+}
+
+test "validate implications reports missing and unregistered targets" {
+    let rules = Vec.new()
+    rules.push(meta_with_impied("missing-concurrency", ["prefer-npm-ci"]))
+    rules.push(meta_with_impied("prefer-npm-ci", []))
+    let extra = Vec.new()
+    let ok = validate_implications(rules, extra)
+    assert ok.valid
+    assert ok.missing_targets.len() == 0
+    assert ok.cycles.len() == 0
+    assert ok.unregistered_rules.len() == 0
+
+    let rules2 = Vec.new()
+    let bad = meta_with_impied("custom-rule", ["not-a-rule"])
+    rules2.push(bad)
+    let r2 = validate_implications(rules2, Vec.new())
+    assert !r2.valid
+    assert r2.missing_targets.len() == 1
+    assert r2.missing_targets[0].source_id == "custom-rule"
+    assert r2.missing_targets[0].target_id == "not-a-rule"
+    assert r2.unregistered_rules.len() == 1
+    assert r2.unregistered_rules[0] == "custom-rule"
+    assert r2.unregistered_implications.len() == 1
+}
+
+test "validate implications detects cycles" {
+    let rules = Vec.new()
+    rules.push(meta_with_impied("missing-concurrency", ["prefer-npm-ci"]))
+    rules.push(meta_with_impied("prefer-npm-ci", ["missing-concurrency"]))
+    let r = validate_implications(rules, Vec.new())
+    assert !r.valid
+    assert r.cycles.len() > 0
+    assert r.cycles[0][0] == r.cycles[0][r.cycles[0].len() - 1]
+}
+
+test "compute scheduling ranks ordering constraints" {
+    let rules = Vec.new()
+    let m = RuleMeta.new("missing-concurrency", .Warning, .High, "docs/rules/missing-concurrency.md")
+    let sched = RuleScheduling.new()
+    sched.ordering.push(["a", "b", "c"])
+    m.scheduling = .Some(sched)
+    rules.push(m)
+    let fired = Set.new()
+    let result = compute_scheduling(rules, fired)
+    assert result.skipped.len() == 0
+    assert result.ordered_ranks.len() == 3
+    assert result.ordered_ranks[0] == ["a"]
+    assert result.ordered_ranks[1] == ["b"]
+    assert result.ordered_ranks[2] == ["c"]
+}
+
+test "compute scheduling honors mutual exclusion" {
+    let rules = Vec.new()
+    let m = RuleMeta.new("missing-concurrency", .Warning, .High, "docs/rules/missing-concurrency.md")
+    let sched = RuleScheduling.new()
+    sched.mutual_exclusion.push(RulePair { a: "a", b: "b" })
+    m.scheduling = .Some(sched)
+    rules.push(m)
+    let fired = Set.new()
+    let _ = fired.insert("a")
+    let result = compute_scheduling(rules, fired)
+    assert result.ordered_ranks.len() == 0
+    assert result.skipped.len() == 1
+    assert result.skipped[0].rule_id == "b"
+    assert result.skipped[0].reason == "mutual-exclusion: a fired"
+}

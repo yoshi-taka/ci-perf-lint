@@ -1,0 +1,76 @@
+namespace actions_performance_lint
+
+// Tests for the namespace-cache-order helper.
+
+fn nco_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  a:\n    steps:\n$steps")?
+}
+
+test "namespace-cache-order keeps workspace-local cache paths" {
+    let w = nco_wf(
+        "      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          path: |\n            src/cache\n            ~/.cache\n            /absolute\n\n            $${{ github.workspace }}/local\n            $${{ matrix.dir }}\n            $$GITHUB_WORKSPACE/gh\n          cache: cocoapods\n",
+    )?
+    let paths = workspace_local_cache_paths(w, w.jobs[0].steps[0])
+    assert paths.contains("src/cache")
+    assert paths.contains("$${{ github.workspace }}/local")
+    assert paths.contains("$$GITHUB_WORKSPACE/gh")
+    assert paths.contains("./Pods")
+    assert !paths.contains("~/.cache")
+    assert !paths.contains("/absolute")
+    assert !paths.contains("$${{ matrix.dir }}")
+}
+
+test "namespace-cache-order checkout path containment" {
+    let w = nco_wf("      - uses: actions/checkout@v4\n        with:\n          path: sub\n")?
+    let checkout = w.jobs[0].steps[0]
+    assert checkout_wipes_path(w, checkout, "sub/x")
+    assert checkout_wipes_path(w, checkout, "sub")
+    assert !checkout_wipes_path(w, checkout, "other")
+
+    let root = nco_wf("      - uses: actions/checkout@v4\n")?
+    assert checkout_wipes_path(root, root.jobs[0].steps[0], "anything")
+
+    let dynamic = nco_wf("      - uses: actions/checkout@v4\n        with:\n          path: $${{ matrix.dir }}\n")?
+    assert !checkout_wipes_path(dynamic, dynamic.jobs[0].steps[0], "x")
+}
+
+test "namespace-cache-order maps presets to required toolchains and families" {
+    let w = nco_wf("      - uses: namespacelabs/nscloud-cache-action@v1\n        with:\n          cache: pnpm,npm,poetry\n")?
+    let step = w.jobs[0].steps[0]
+    let tools = required_toolchains(w, step)
+    assert tools.contains(NcoToolchain.Pnpm)
+    assert tools.contains(NcoToolchain.Node)
+    let families = cache_families(w, step)
+    assert families.contains(NcoDependencyFamily.Pnpm)
+    assert families.contains(NcoDependencyFamily.Python)
+}
+
+test "namespace-cache-order detects setup toolchains" {
+    let setup = nco_wf("      - uses: actions/setup-node@v4\n")?
+    assert setup_toolchains(setup, setup.jobs[0].steps[0]).contains(NcoToolchain.Node)
+
+    let corepack = nco_wf("      - run: corepack enable\n")?
+    let tools = setup_toolchains(corepack, corepack.jobs[0].steps[0])
+    assert tools.contains(NcoToolchain.Yarn)
+    assert tools.contains(NcoToolchain.Pnpm)
+
+    let mise = nco_wf("      - uses: jdx/mise-action@v2\n")?
+    assert setup_toolchains(mise, mise.jobs[0].steps[0]).contains(NcoToolchain.Node)
+}
+
+test "namespace-cache-order detects installed dependency families" {
+    let npm = nco_wf("      - run: npm ci\n")?
+    assert installed_families(npm.jobs[0].steps[0]).contains(NcoDependencyFamily.Npm)
+
+    let uv = nco_wf("      - run: uv sync\n")?
+    assert installed_families(uv.jobs[0].steps[0]).contains(NcoDependencyFamily.Python)
+
+    let ruby = nco_wf("      - run: bundle install\n")?
+    assert installed_families(ruby.jobs[0].steps[0]).contains(NcoDependencyFamily.Ruby)
+
+    let java = nco_wf("      - run: gradle build\n")?
+    assert installed_families(java.jobs[0].steps[0]).contains(NcoDependencyFamily.Java)
+
+    let printed = nco_wf("      - run: echo npm ci\n")?
+    assert installed_families(printed.jobs[0].steps[0]).len() == 0
+}

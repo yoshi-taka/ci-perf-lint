@@ -1,0 +1,93 @@
+namespace actions_performance_lint
+
+// Port of src/rules/repeated-build-in-same-workflow.ts.
+
+pub fn repeated_build_in_same_workflow_meta() -> RuleMeta {
+    RuleMeta.new(
+        "repeated-build-in-same-workflow",
+        .Warning,
+        .Medium,
+        "docs/rules/repeated-build-in-same-workflow.md",
+    )
+}
+
+struct RbsBuildOccurrence {
+    job_id: str
+    tool: str
+    anchor_node: yaml.NodeId
+}
+
+struct RbsBuildGroup {
+    job_index: Map<str, u64>,
+    occurrences: Vec<RbsBuildOccurrence>
+}
+
+fn rbs_new_group() -> RbsBuildGroup {
+    RbsBuildGroup {
+        job_index: Map.new(),
+        occurrences: Vec.new(),
+    }
+}
+
+pub fn check_repeated_build_in_same_workflow(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let groups: Map<str, RbsBuildGroup> = Map.new()
+    let order: Vec<str> = Vec.new()
+
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || job_has_matrix(workflow, job) {
+            continue
+        }
+        for build in rbc_comparable_builds(workflow, job) {
+            let key = build.key.clone()
+            if !groups.contains(key.clone()) {
+                order.push(key.clone())
+            }
+            let group = groups.get(key.clone()) ?? rbs_new_group()
+            let occurrence = RbsBuildOccurrence {
+                job_id: job.id.clone(),
+                tool: build.tool.clone(),
+                anchor_node: build.anchor_node,
+            }
+            if group.job_index.contains(job.id.clone()) {
+                let idx = group.job_index.get(job.id.clone()) ?? 0
+                group.occurrences[idx] = occurrence
+            } else {
+                let idx = group.occurrences.len()
+                let _ = group.job_index.insert(job.id.clone(), idx)
+                group.occurrences.push(occurrence)
+            }
+            let _ = groups.insert(key, group)
+        }
+    }
+
+    let findings: Vec<Diagnostic> = Vec.new()
+    for key in order {
+        let group = groups.get(key.clone()) ?? rbs_new_group()
+        if group.occurrences.len() < 2 {
+            continue
+        }
+        let job_ids: Vec<str> = Vec.new()
+        for occurrence in group.occurrences {
+            job_ids.push(occurrence.job_id.clone())
+        }
+        job_ids.sort()
+        let job_list = join_strs(job_ids, ", ")
+        let first_tool = group.occurrences[0].tool.clone()
+        let first_anchor = group.occurrences[0].anchor_node
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Jobs ($job_list) repeat the same $first_tool command with matching visible build inputs.",
+            "Checkout, working directory, command, runner, setup sequence and environment match. Rebuilding may repeat work, but this does not prove artifact equivalence or that downstream validation is redundant.",
+            "Consider sharing build artifacts while preserving each job's downstream tests and isolation. Compare artifact upload/download overhead with the avoided build time.",
+            "Compare workflow duration and runner minutes after removing or consolidating one duplicated build path.",
+            "Review matching $first_tool build inputs in ${workflow.relative_path} jobs $job_list. Share outputs only after verifying artifact compatibility, preserving downstream checks, and measuring total runner time.",
+            59,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            repeated_build_in_same_workflow_meta(),
+            .Some(first_anchor),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

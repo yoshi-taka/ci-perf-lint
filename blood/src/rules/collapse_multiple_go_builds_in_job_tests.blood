@@ -1,0 +1,66 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of collapse-multiple-go-builds-in-job in the TS suite.
+
+fn cmgb_workflow(runs: Vec<str>) -> WorkflowDocument fails { WorkflowParseError } {
+    let source = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+    for run in runs {
+        source.push("      - run: |\n")
+        for line in run.split("\n") {
+            source.push("          $line\n")
+        }
+    }
+    parse_workflow("wf.yml", "", source)?
+}
+
+test "collapse-go-builds flags compatible repeated builds" {
+    let w = cmgb_workflow(["go build -o bin/a ./cmd/a", "go build -o bin/b ./cmd/b"])?
+    let findings = check_collapse_multiple_go_builds_in_job(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "collapse-multiple-go-builds-in-job"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 66
+    assert findings[0].message.contains("2 separate `go build` commands")
+
+    let debug_tags = cmgb_workflow(["go build -tags=debug ./cmd/a", "go build -tags debug ./cmd/b"])?
+    assert check_collapse_multiple_go_builds_in_job(debug_tags).len() == 1
+
+    let same_env = cmgb_workflow(["GOOS=linux go build ./cmd/a", "GOOS=linux go build ./cmd/b"])?
+    assert check_collapse_multiple_go_builds_in_job(same_env).len() == 1
+}
+
+test "collapse-go-builds keeps different variants separate" {
+    let env_diff = cmgb_workflow(["GOOS=linux go build ./cmd/a", "GOOS=darwin go build ./cmd/b"])?
+    assert check_collapse_multiple_go_builds_in_job(env_diff).len() == 0
+
+    let race = cmgb_workflow(["go build -race ./cmd/a", "go build ./cmd/b"])?
+    assert check_collapse_multiple_go_builds_in_job(race).len() == 0
+
+    let dir = cmgb_workflow(["go -C one build ./cmd/a", "go -C two build ./cmd/b"])?
+    assert check_collapse_multiple_go_builds_in_job(dir).len() == 0
+}
+
+test "collapse-go-builds skips multi-package builds and non-builds" {
+    let multi = cmgb_workflow(["go build ./cmd/a ./cmd/b"])?
+    assert check_collapse_multiple_go_builds_in_job(multi).len() == 0
+
+    let multi_mixed = cmgb_workflow(["go build ./cmd/a", "go build ./cmd/b ./cmd/c"])?
+    assert check_collapse_multiple_go_builds_in_job(multi_mixed).len() == 0
+
+    let opaque = cmgb_workflow(["go build -h", "go build -n ./cmd/a"])?
+    assert check_collapse_multiple_go_builds_in_job(opaque).len() == 0
+
+    let control = cmgb_workflow(["cd one && go build ./cmd/a", "go build ./cmd/b"])?
+    assert check_collapse_multiple_go_builds_in_job(control).len() == 0
+
+    let heredoc = cmgb_workflow(["cat <<EOF\ngo build ./cmd/a\ngo build ./cmd/b\nEOF"])?
+    assert check_collapse_multiple_go_builds_in_job(heredoc).len() == 0
+}
+
+test "collapse-go-builds counts a single step with two builds" {
+    let w = cmgb_workflow(["go build ./cmd/a\ngo build ./cmd/b"])?
+    let findings = check_collapse_multiple_go_builds_in_job(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("2 separate `go build` commands")
+}

@@ -1,0 +1,140 @@
+namespace actions_performance_lint
+
+// Port of src/rules/namespace-cache-after-install.ts.
+
+pub fn namespace_cache_after_install_meta() -> RuleMeta {
+    RuleMeta.new(
+        "namespace-cache-after-install",
+        .Suggestion,
+        .Medium,
+        "docs/rules/namespace-cache-after-install.md",
+    )
+}
+
+fn nci_family_label(family: NcoDependencyFamily) -> str {
+    match family {
+        .Npm => "npm",
+        .Pnpm => "pnpm",
+        .Yarn => "Yarn",
+        .Bun => "Bun",
+        .Go => "Go",
+        .Rust => "Cargo",
+        .Python => "Python",
+        .Java => "Java/Gradle",
+        .Ruby => "Bundler",
+        .Php => "Composer"
+    }
+}
+
+fn nci_installed_before(job: WorkflowJob, end: u64) -> Vec<NcoDependencyFamily> {
+    let families = Vec.new()
+    let i: u64 = 0
+    while i < end {
+        for family in installed_families(job.steps[i]) {
+            if !families.contains(family) {
+                families.push(family.clone())
+            }
+        }
+        i += 1
+    }
+    families
+}
+
+fn nci_cached_before(workflow: WorkflowDocument, job: WorkflowJob, end: u64) -> Vec<NcoDependencyFamily> {
+    let families = Vec.new()
+    let i: u64 = 0
+    while i < end {
+        if uses_namespace_cache_action(job.steps[i]) {
+            for family in cache_families(workflow, job.steps[i]) {
+                if !families.contains(family) {
+                    families.push(family.clone())
+                }
+            }
+        }
+        i += 1
+    }
+    families
+}
+
+pub fn check_namespace_cache_after_install(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || !job_runs_on_namespace_runner(workflow.doc, job) {
+            continue
+        }
+
+        let first_cache: Option<u64> = .None
+        let fresh_families: Vec<NcoDependencyFamily> = Vec.new()
+        let cache_index: u64 = 0
+        while cache_index < job.steps.len() {
+            let cache_step = job.steps[cache_index]
+            if !uses_namespace_cache_action(cache_step) {
+                cache_index += 1
+                continue
+            }
+            let families = cache_families(workflow, cache_step)
+            if families.len() == 0 {
+                cache_index += 1
+                continue
+            }
+            let earlier = nci_installed_before(job, cache_index)
+            let matched = Vec.new()
+            for family in families {
+                if earlier.contains(family) {
+                    matched.push(family.clone())
+                }
+            }
+            if matched.len() == 0 {
+                cache_index += 1
+                continue
+            }
+            let already_cached = nci_cached_before(workflow, job, cache_index)
+            let fresh = Vec.new()
+            for family in matched {
+                if !already_cached.contains(family) {
+                    fresh.push(family.clone())
+                }
+            }
+            if fresh.len() > 0 {
+                if first_cache is .None {
+                    first_cache = .Some(cache_index)
+                }
+                for family in fresh {
+                    if !fresh_families.contains(family) {
+                        fresh_families.push(family.clone())
+                    }
+                }
+            }
+            cache_index += 1
+        }
+
+        let .Some(cache_at) = first_cache else { continue }
+        let cache_step = job.steps[cache_at]
+        let names = ""
+        for family in fresh_families {
+            if !names.is_empty() {
+                names.push(", ")
+            }
+            names.push(nci_family_label(family))
+        }
+        let node: Option<yaml.NodeId> = match cache_step.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(cache_step.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" connects the Namespace $names cache after the dependency install step.",
+            "The cache action links cacheable directories to the Cache Volume. When dependencies are installed before that link exists, the install cannot populate or reuse the cached directory and the run pays full download cost.",
+            "Move the Namespace cache action before the $names install step, after checkout and toolchain setup. Keep all cached paths and install commands unchanged.",
+            "Compare dependency download time and cache-hit output on a warm run after moving the cache step earlier, and confirm build and test results are unchanged.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and move the Namespace cache action before the matching install step, keeping checkout and toolchain setup ahead of it. Preserve install commands, cache modes, versions, publication and any other cache steps.",
+            49,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            namespace_cache_after_install_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

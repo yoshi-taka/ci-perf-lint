@@ -1,0 +1,369 @@
+namespace actions_performance_lint
+
+// Port of src/rules/workflow-input-condition-type.ts.
+
+pub fn workflow_input_condition_type_meta() -> RuleMeta {
+    RuleMeta.new(
+        "workflow-input-condition-type",
+        .Warning,
+        .High,
+        "docs/rules/workflow-input-condition-type.md",
+    )
+}
+
+struct WictDeclaration {
+    event: str
+    input_type: DeclaredInputType
+}
+
+struct WictInputRef {
+    name: str
+    full_end: u64
+    via_event_inputs: bool
+}
+
+struct WictMismatch {
+    name: str
+    input_type: DeclaredInputType
+    event: str
+    via_event_inputs: bool
+    ambiguous: bool
+}
+
+fn wict_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn wict_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn wict_boundary_at(text: str, pos: u64) -> bool {
+    let left = pos > 0 && wict_is_word_byte(text.byte(pos - 1))
+    let right = pos < text.len() && wict_is_word_byte(text.byte(pos))
+    left != right
+}
+
+fn wict_declared_type(type_text: Option<str>, event_name: str) -> DeclaredInputType {
+    match type_text {
+        .Some(text) => {
+            let declared = ascii_lower(text)
+            if declared == "boolean" {
+                .Boolean
+            } else if declared == "number" {
+                .Number
+            } else if declared == "string" {
+                .String
+            } else if event_name == "workflow_dispatch" {
+                .String
+            } else {
+                .Unknown
+            }
+        }
+        .None => if event_name == "workflow_dispatch" {
+            .String
+        } else {
+            .Unknown
+        }
+    }
+}
+
+fn wict_declared_input_types(
+    workflow: WorkflowDocument,
+) -> Map<str, Vec<WictDeclaration>> {
+    let types: Map<str, Vec<WictDeclaration>> = Map.new()
+    let on = match workflow.on() {
+        .Some(v) => v,
+        .None => return types
+    }
+    let on_pairs = match on {
+        .Map(pairs) => pairs,
+        _ => return types
+    }
+
+    for event_name in ["workflow_call", "workflow_dispatch"] {
+        let event_value: Option<YamlValue> = .None
+        for pair in on_pairs {
+            if pair.key == event_name {
+                event_value = .Some(YamlValue.dupe(pair.value))
+            }
+        }
+        let event_map = match event_value {
+            .Some(.Map(pairs)) => pairs,
+            _ => continue
+        }
+        let inputs_value: Option<YamlValue> = .None
+        for pair in event_map {
+            if pair.key == "inputs" {
+                inputs_value = .Some(YamlValue.dupe(pair.value))
+            }
+        }
+        let input_pairs = match inputs_value {
+            .Some(.Map(pairs)) => pairs,
+            _ => continue
+        }
+        for input_pair in input_pairs {
+            let type_text: Option<str> = .None
+            match input_pair.value {
+                .Map(raw_pairs) => {
+                    for raw_pair in raw_pairs {
+                        if raw_pair.key == "type" {
+                            match raw_pair.value {
+                                .Str(s) => {
+                                    type_text = .Some(s.clone())
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let input_type = wict_declared_type(type_text, event_name)
+            let existing: Vec<WictDeclaration> = types.get(input_pair.key) ?? Vec.new()
+            existing.push(WictDeclaration {
+                event: event_name.clone(),
+                input_type,
+            })
+            let _ = types.insert(input_pair.key.clone(), existing)
+        }
+    }
+    types
+}
+
+fn wict_find_input_refs(text: str) -> Vec<WictInputRef> {
+    let out: Vec<WictInputRef> = Vec.new()
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < text.len() {
+        let before_ok = mut_i == 0 || !wict_is_word_byte(text.byte(mut_i - 1))
+        if before_ok {
+            let prefix: Option<(u64, bool)> = if text[mut_i..].starts_with("github.event.inputs.") {
+                .Some((mut_i + 20, true))
+            } else if text[mut_i..].starts_with("inputs.") {
+                .Some((mut_i + 7, false))
+            } else {
+                .None
+            }
+            match prefix {
+                .Some((name_start, via_event)) => {
+                    if name_start < text.len() {
+                        let first = text.byte(name_start)
+                        let first_ok = (first >= 65 && first <= 90)
+                            || (first >= 97 && first <= 122)
+                            || first == 95
+                        if first_ok {
+                            let mut_end = name_start + 1
+                            while mut_end < text.len() {
+                                let b = text.byte(mut_end)
+                                if wict_is_word_byte(b) || b == 45 {
+                                    mut_end += 1
+                                } else {
+                                    break
+                                }
+                            }
+                            let after_ok = mut_end >= text.len()
+                                || !wict_is_word_byte(text.byte(mut_end))
+                            if after_ok {
+                                out.push(WictInputRef {
+                                    name: text[name_start..mut_end].clone(),
+                                    full_end: mut_end,
+                                    via_event_inputs: via_event,
+                                })
+                                mut_i = mut_end
+                                continue
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        mut_i += 1
+    }
+    out
+}
+
+fn wict_classify_quoted(raw: str) -> InputUsage {
+    match classify_comparison_literal(raw) {
+        .StringTrue => .StringLiteral,
+        .StringFalse => .StringLiteral,
+        .BooleanTrue => .BooleanLiteral,
+        .BooleanFalse => .BooleanLiteral,
+        .Other => .Other
+    }
+}
+
+fn wict_classify_token(rest: str) -> InputUsage {
+    if rest.len() == 0 {
+        return .Other
+    }
+    let b0 = rest.byte(0)
+    if b0 == 39 || b0 == 34 {
+        let mut_i = 1
+        while mut_i < rest.len() && rest.byte(mut_i) != b0 {
+            mut_i += 1
+        }
+        if mut_i < rest.len() {
+            return wict_classify_quoted(rest[..mut_i + 1].clone())
+        }
+        return .Other
+    }
+    if starts_with_ci(rest, "true")
+        && (rest.len() == 4 || !wict_is_word_byte(rest.byte(4)))
+    {
+        return .BooleanLiteral
+    }
+    if starts_with_ci(rest, "false")
+        && (rest.len() == 5 || !wict_is_word_byte(rest.byte(5)))
+    {
+        return .BooleanLiteral
+    }
+    if b0 >= 48 && b0 <= 57 {
+        return .NumberLiteral
+    }
+    .Other
+}
+
+fn wict_classify_usage(condition: str, reference_end: u64) -> InputUsage {
+    if reference_end >= condition.len() {
+        return .Bare
+    }
+    let after = condition[reference_end..]
+    let i = 0
+    let mut_i = i
+    while mut_i < after.len() && wict_is_space(after.byte(mut_i)) {
+        mut_i += 1
+    }
+    let op_len: u64 = if after[mut_i..].starts_with("==")
+        || after[mut_i..].starts_with("!=")
+    {
+        2
+    } else {
+        0
+    }
+    if op_len == 0 {
+        return .Bare
+    }
+    let after_op = mut_i + 2
+    if after_op >= after.len() {
+        return .Bare
+    }
+    let rest = after[after_op..].trim()
+    wict_classify_token(rest)
+}
+
+pub fn check_workflow_input_condition_type(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let types = wict_declared_input_types(workflow)
+    if types.len() == 0 {
+        return Vec.new()
+    }
+
+    let diagnostics = Vec.new()
+    for job in workflow.jobs {
+        let mismatches: Vec<WictMismatch> = Vec.new()
+        let anchor: Option<yaml.NodeId> = .None
+
+        let sites: Vec<ConditionSite> = Vec.new()
+        match job_condition_site(workflow, job) {
+            .Some(site) => sites.push(site),
+            .None => {}
+        }
+        for site in condition_sites(job) {
+            sites.push(ConditionSite {
+                text: site.text.clone(),
+                node: site.node,
+                scope: site.scope,
+                label: site.label.clone(),
+            })
+        }
+
+        for site in sites {
+            let refs = wict_find_input_refs(site.text)
+            for input_ref in refs {
+                let declarations: Vec<WictDeclaration> =
+                    types.get(input_ref.name) ?? Vec.new()
+                if declarations.len() == 0 {
+                    continue
+                }
+                let usage = wict_classify_usage(site.text, input_ref.full_end)
+                let unique_types: Vec<DeclaredInputType> = Vec.new()
+                for declaration in declarations {
+                    if !unique_types.contains(declaration.input_type) {
+                        unique_types.push(declaration.input_type)
+                    }
+                }
+                let ambiguous = unique_types.len() > 1
+                for declaration in declarations {
+                    if declaration.input_type == .Unknown {
+                        continue
+                    }
+                    if !workflow_input_condition_is_broken(
+                        WorkflowInputConditionDecisionInput {
+                            declared_type: declaration.input_type,
+                            usage,
+                            via_event_inputs: input_ref.via_event_inputs,
+                        },
+                    ) {
+                        continue
+                    }
+                    if anchor.is_none() {
+                        anchor = site.node
+                    }
+                    mismatches.push(WictMismatch {
+                        name: input_ref.name.clone(),
+                        input_type: declaration.input_type,
+                        event: declaration.event.clone(),
+                        via_event_inputs: input_ref.via_event_inputs,
+                        ambiguous,
+                    })
+                }
+            }
+        }
+
+        if mismatches.len() == 0 {
+            continue
+        }
+
+        let details: Vec<str> = Vec.new()
+        for mismatch in mismatches {
+            let type_label = mismatch.input_type.label()
+            let declared: str = if mismatch.ambiguous {
+                "${mismatch.event}: $type_label"
+            } else {
+                type_label
+            }
+            let line = if mismatch.via_event_inputs {
+                "\"${mismatch.name}\" ($declared) read through github.event.inputs"
+            } else if mismatch.input_type == .Boolean {
+                "\"${mismatch.name}\" ($declared) compared with a string literal"
+            } else {
+                "\"${mismatch.name}\" ($declared) compared with an unquoted boolean"
+            }
+            if !details.contains(line) {
+                details.push(line)
+            }
+        }
+        let details_text = join_strs(details, "; ")
+        let details_obj = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" misuses typed workflow inputs: $details_text.",
+            "`github.event.inputs` converts every value to a string, and comparing a Boolean with a quoted string coerces both sides to numbers: 'true' becomes NaN, so the comparison is false regardless of the input. A bare string input is truthy even when its text is \"false\".",
+            "Read values from `inputs` and compare within the declared type: `if: inputs.flag` or `== true` for booleans, `== 'true'` for strings. Do not test `github.event.inputs.<boolean>` directly.",
+            "Toggle the input true and false and confirm the guarded job or step follows the value instead of always running or always skipping.",
+            "Review ${workflow.relative_path} job \"${job.id}\". Switch github.event.inputs references to inputs, and make each comparison match the declared input type. Keep the workflow_call / workflow_dispatch input declarations unchanged.",
+            52,
+        )
+        let node: Option<yaml.NodeId> = match anchor {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        diagnostics.push(build_diagnostic(
+            workflow,
+            workflow_input_condition_type_meta(),
+            node,
+            .Legacy(details_obj),
+        ))
+    }
+
+    diagnostics
+}

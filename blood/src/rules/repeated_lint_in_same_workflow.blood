@@ -1,0 +1,128 @@
+namespace actions_performance_lint
+
+// Port of src/rules/repeated-lint-in-same-workflow.ts.
+
+pub fn repeated_lint_in_same_workflow_meta() -> RuleMeta {
+    RuleMeta.new(
+        "repeated-lint-in-same-workflow",
+        .Warning,
+        .Medium,
+        "docs/rules/repeated-lint-in-same-workflow.md",
+    )
+}
+
+struct RepeatedLintOccurrence {
+    job_id: str
+    anchor: yaml.NodeId
+    position: StepPosition
+}
+
+pub fn check_repeated_lint_in_same_workflow(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let seq = build_step_sequence(workflow)
+    let occurrences_by_tool: Map<str, Vec<RepeatedLintOccurrence>> = Map.new()
+    let tool_order: Vec<str> = Vec.new()
+
+    let global_index: u64 = 0
+    let job_idx: u64 = 0
+    while job_idx < workflow.jobs.len() {
+        let job = workflow.jobs[job_idx]
+        job_idx += 1
+        if job.uses_reusable_workflow || job_has_matrix(workflow, job) {
+            global_index += job.steps.len()
+            continue
+        }
+        let seen_in_job: Set<str> = Set.new()
+        let step_idx: u64 = 0
+        while step_idx < job.steps.len() {
+            let step = job.steps[step_idx]
+            let position = seq.positions[global_index]
+            global_index += 1
+            step_idx += 1
+
+            let tool = match detect_lint_tool(workflow.doc, step) {
+                .Some(value) => value,
+                .None => continue
+            }
+            let run = normalize_run_command(step.run)
+            let key = if !run.is_empty() {
+                "${tool}::${run}"
+            } else {
+                tool
+            }
+            if seen_in_job.contains(key) {
+                continue
+            }
+            let _ = seen_in_job.insert(key.clone())
+
+            let occurrence = RepeatedLintOccurrence {
+                job_id: job.id.clone(),
+                anchor: step.run_node ?? step.node,
+                position: StepPosition {
+                    global_index: position.global_index,
+                    job_id: position.job_id.clone(),
+                    job_step_index: position.job_step_index,
+                },
+            }
+            if !occurrences_by_tool.contains(key.clone()) {
+                tool_order.push(key.clone())
+            }
+            let occurrences: Vec<RepeatedLintOccurrence> =
+                occurrences_by_tool.get(key.clone()) ?? Vec.new()
+            occurrences.push(occurrence)
+            let _ = occurrences_by_tool.insert(key, occurrences)
+        }
+    }
+
+    let findings = Vec.new()
+    for key in tool_order {
+        let occurrences: Vec<RepeatedLintOccurrence> =
+            occurrences_by_tool.get(key.clone()) ?? Vec.new()
+        if occurrences.len() < 2 {
+            continue
+        }
+        let max_prox: f64 = 0.0
+        let i: u64 = 0
+        while i < occurrences.len() {
+            let j: u64 = i + 1
+            while j < occurrences.len() {
+                let prox = compute_pair_proximity_default(
+                    occurrences[i].position,
+                    occurrences[j].position,
+                    seq.boundaries,
+                )
+                if prox > max_prox {
+                    max_prox = prox
+                }
+                j += 1
+            }
+            i += 1
+        }
+        if max_prox < 0.3 {
+            continue
+        }
+
+        let job_ids: Vec<str> = Vec.new()
+        for occurrence in occurrences {
+            job_ids.push(occurrence.job_id.clone())
+        }
+        job_ids.sort()
+        let job_list = join_strs(job_ids, ", ")
+        let anchor = occurrences[0].anchor
+        let message = "$key appears in multiple jobs ($job_list) within the same workflow and may partially overlap."
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            "Repeating the same lint family across separate jobs can increase total runner time, but similarly named lint commands are sometimes intentionally scoped differently.",
+            "Confirm whether the repeated lint runs truly cover the same files or checks before consolidating anything.",
+            "Compare workflow duration and runner minutes after removing or consolidating one of the duplicate lint paths.",
+            "Review repeated $key execution in ${workflow.relative_path} across jobs $job_list and consolidate only if the coverage is truly overlapping.",
+            68,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            repeated_lint_in_same_workflow_meta(),
+            .Some(anchor),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

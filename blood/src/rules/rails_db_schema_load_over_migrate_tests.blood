@@ -1,0 +1,82 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of rails-db-schema-load-over-migrate in the TS suite.
+
+fn rdsl_wf(name: str, env: str, services: str, steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: $name\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n$services$env    steps:\n$steps",
+    )?
+}
+
+fn rdsl_postgres() -> str {
+    "    services:\n      db:\n        image: postgres:16\n".clone()
+}
+
+fn rdsl_test_env() -> str {
+    "    env:\n      RAILS_ENV: test\n".clone()
+}
+
+test "rails-db-schema-load flags db:migrate for an ephemeral test database" {
+    let w = rdsl_wf("CI", rdsl_test_env(), rdsl_postgres(), "      - run: bin/rails db:migrate\n")?
+    let findings = check_rails_db_schema_load_over_migrate(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "rails-db-schema-load-over-migrate"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 62
+    assert findings[0].message.contains("test")
+}
+
+test "rails-db-schema-load recognizes mysql and mariadb services" {
+    let mysql = rdsl_wf(
+        "CI",
+        rdsl_test_env(),
+        "    services:\n      db:\n        image: mysql:8\n",
+        "      - run: bin/rails db:migrate\n",
+    )?
+    assert check_rails_db_schema_load_over_migrate(mysql).len() == 1
+
+    let mariadb = rdsl_wf(
+        "CI",
+        rdsl_test_env(),
+        "    services:\n      db:\n        image: mariadb:11\n",
+        "      - run: bin/rails db:migrate\n",
+    )?
+    assert check_rails_db_schema_load_over_migrate(mariadb).len() == 1
+}
+
+test "rails-db-schema-load needs a database service" {
+    let w = rdsl_wf("CI", rdsl_test_env(), "", "      - run: bin/rails db:migrate\n")?
+    assert check_rails_db_schema_load_over_migrate(w).len() == 0
+}
+
+test "rails-db-schema-load skips migration-intent names" {
+    let step_name = rdsl_wf(
+        "CI",
+        rdsl_test_env(),
+        rdsl_postgres(),
+        "      - name: migration compatibility\n        run: bin/rails db:migrate\n",
+    )?
+    assert check_rails_db_schema_load_over_migrate(step_name).len() == 0
+
+    let workflow_name = rdsl_wf("Schema check", rdsl_test_env(), rdsl_postgres(), "      - run: bin/rails db:migrate\n")?
+    assert check_rails_db_schema_load_over_migrate(workflow_name).len() == 0
+}
+
+test "rails-db-schema-load needs a test context and Ruby evidence" {
+    let production = rdsl_wf(
+        "CI",
+        "    env:\n      RAILS_ENV: production\n",
+        rdsl_postgres(),
+        "      - run: bin/rails db:migrate\n",
+    )?
+    assert check_rails_db_schema_load_over_migrate(production).len() == 0
+
+    let test_command = rdsl_wf("CI", "", rdsl_postgres(), "      - run: bin/rails db:migrate\n      - run: bin/rails test\n")?
+    assert check_rails_db_schema_load_over_migrate(test_command).len() == 1
+
+    let no_ruby = rdsl_wf("CI", rdsl_test_env(), rdsl_postgres(), "      - run: echo hi\n")?
+    assert check_rails_db_schema_load_over_migrate(no_ruby).len() == 0
+}

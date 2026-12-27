@@ -1,0 +1,372 @@
+namespace actions_performance_lint
+
+// Repository-scoped recommend-rspack-over-webpack diagnostic.
+
+fn rrw_get(value: YamlValue, key: str) -> Option<YamlValue> {
+    match value {
+        .Map(pairs) => {
+            for p in pairs {
+                if p.key == key {
+                    return .Some(p.value.clone())
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn rrw_dependency_version(pkg: YamlValue, dep: str) -> Option<str> {
+    for section in ["devDependencies", "dependencies", "peerDependencies", "optionalDependencies"] {
+        match rrw_get(pkg.clone(), section) ?? .Null {
+            .Map(pairs) => {
+                for p in pairs {
+                    if p.key == dep {
+                        match p.value {
+                            .Str(s) => {
+                                let trimmed = s.trim().clone()
+                                if trimmed.len() > 0 {
+                                    return .Some(trimmed)
+                                }
+                                return .None
+                            }
+                            _ => return .None
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+fn rrw_has_dep(pkg: YamlValue, dep: str) -> bool {
+    rrw_dependency_version(pkg, dep).is_some()
+}
+
+fn rrw_dependency_line(text: str, dep: str) -> u64 {
+    let needle = "\"${dep}\"".clone()
+    let line_no: u64 = 0
+    for line in text.split("\n") {
+        line_no += 1
+        if line.contains(needle.clone()) {
+            return line_no
+        }
+    }
+    1
+}
+
+fn rrw_spec_major(spec: str) -> Option<u64> {
+    let n = spec.len()
+    let i: u64 = 0
+    while i < n {
+        let b = spec.byte(i)
+        if b >= 48 && b <= 57 {
+            let start = i
+            while i < n && spec.byte(i) >= 48 && spec.byte(i) <= 57 {
+                i += 1
+            }
+            let value = std.num.parse_u64(spec[start..i].clone()) catch { _ => return .None }
+            return .Some(value)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn rrw_has_spaced_pattern(text: str, a: str, b: str) -> bool {
+    let lower = text.clone()
+    let idx = lower.find(a.clone()) ?? lower.len()
+    if idx >= lower.len() {
+        return false
+    }
+    let i = idx + a.len()
+    while i < lower.len() && (lower.byte(i) == 32 || lower.byte(i) == 9 || lower.byte(i) == 10 || lower.byte(i) == 13) {
+        i += 1
+    }
+    if i >= lower.len() {
+        return false
+    }
+    lower[i..].starts_with(b.clone())
+}
+
+fn rrw_has_plugins_config(content: str) -> bool {
+    // plugins: [
+    if rrw_has_spaced_pattern(content.clone(), "plugins", ":".clone()) {
+        let lower = content.clone()
+        let idx = lower.find("plugins") ?? lower.len()
+        if idx < lower.len() {
+            let i = idx + 7
+            while i < lower.len() && (lower.byte(i) == 32 || lower.byte(i) == 9 || lower.byte(i) == 10) {
+                i += 1
+            }
+            if i < lower.len() && lower.byte(i) == 58 {
+                i += 1
+                while i < lower.len() && (lower.byte(i) == 32 || lower.byte(i) == 9 || lower.byte(i) == 10) {
+                    i += 1
+                }
+                if i < lower.len() && lower.byte(i) == 91 {
+                    return true
+                }
+            }
+        }
+    }
+    // new XPlugin(
+    let pos: u64 = 0
+    while pos < content.len() {
+        let rel = content[pos..].find("new ") ?? content.len()
+        if rel >= content.len() { break }
+        let idx = pos + rel + 4
+        let j = idx
+        while j < content.len() {
+            let b = content.byte(j)
+            let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+            if !ok { break }
+            j += 1
+        }
+        if j > idx && content[j..].starts_with("Plugin") {
+            let k = j + 6
+            while k < content.len() && (content.byte(k) == 32 || content.byte(k) == 9) {
+                k += 1
+            }
+            if k < content.len() && content.byte(k) == 40 {
+                return true
+            }
+        }
+        pos = idx
+    }
+    // .use(
+    if content.contains(".use(") || content.contains(".use (") {
+        return true
+    }
+    // apply(compiler
+    let apos: u64 = 0
+    while apos < content.len() {
+        let rel = content[apos..].find("apply") ?? content.len()
+        if rel >= content.len() { break }
+        let idx = apos + rel
+        let k = idx + 5
+        while k < content.len() && (content.byte(k) == 32 || content.byte(k) == 9) {
+            k += 1
+        }
+        if k < content.len() && content.byte(k) == 40 {
+            let m = k + 1
+            while m < content.len() && (content.byte(m) == 32 || content.byte(m) == 9) {
+                m += 1
+            }
+            if content[m..].starts_with("compiler") {
+                return true
+            }
+        }
+        apos = idx + 5
+    }
+    false
+}
+
+fn rrw_has_compiler_hooks(content: str) -> bool {
+    for pat in ["compiler.hooks.", "compilation.hooks.", ".tap(", ".tapPromise(", ".tapAsync(", "emit:", "afterEmit:", "done:", "compile:", "thisCompilation:", "make:", "shouldEmit:"] {
+        if content.contains(pat) {
+            return true
+        }
+    }
+    false
+}
+
+fn rrw_has_devserver_pattern(content: str, key: str) -> bool {
+    let pos: u64 = 0
+    while pos < content.len() {
+        let rel = content[pos..].find("devServer") ?? content.len()
+        if rel >= content.len() { return false }
+        let idx = pos + rel
+        let i = idx + 9
+        while i < content.len() && (content.byte(i) == 32 || content.byte(i) == 9) {
+            i += 1
+        }
+        if i < content.len() && content.byte(i) == 58 {
+            i += 1
+            while i < content.len() && (content.byte(i) == 32 || content.byte(i) == 9 || content.byte(i) == 10) {
+                i += 1
+            }
+            if i < content.len() && content.byte(i) == 123 {
+                let close = content[i..].find("}") ?? content.len()
+                let block = content[i..i + close].clone()
+                if block.contains(key) {
+                    let kpos = block.find(key) ?? block.len()
+                    let k = kpos + key.len()
+                    while k < block.len() && (block.byte(k) == 32 || block.byte(k) == 9) {
+                        k += 1
+                    }
+                    if k < block.len() && block.byte(k) == 58 {
+                        return true
+                    }
+                }
+            }
+        }
+        pos = idx + 9
+    }
+    false
+}
+
+fn rrw_has_resolve_plugins(content: str) -> bool {
+    let pos: u64 = 0
+    while pos < content.len() {
+        let rel = content[pos..].find("resolve") ?? content.len()
+        if rel >= content.len() { return false }
+        let idx = pos + rel
+        let before_ok = idx == 0 || {
+            let b = content.byte(idx - 1)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        let i = idx + 7
+        while i < content.len() && (content.byte(i) == 32 || content.byte(i) == 9) {
+            i += 1
+        }
+        if before_ok && i < content.len() && content.byte(i) == 58 {
+            i += 1
+            while i < content.len() && (content.byte(i) == 32 || content.byte(i) == 9 || content.byte(i) == 10) {
+                i += 1
+            }
+            if i < content.len() && content.byte(i) == 123 {
+                let close = content[i..].find("}") ?? content.len()
+                let block = content[i..i + close].clone()
+                if block.contains("plugins") {
+                    let k = block.find("plugins") ?? block.len()
+                    let j = k + 7
+                    while j < block.len() && (block.byte(j) == 32 || block.byte(j) == 9) {
+                        j += 1
+                    }
+                    if j < block.len() && block.byte(j) == 58 {
+                        return true
+                    }
+                }
+            }
+        }
+        pos = idx + 7
+    }
+    false
+}
+
+fn rrw_has_deep_customization(content: str) -> bool {
+    for key in ["setup", "before", "after", "onListening", "middleware", "setupMiddlewares", "onBeforeSetupMiddleware", "onAfterSetupMiddleware"] {
+        if rrw_has_devserver_pattern(content.clone(), key.clone()) {
+            return true
+        }
+    }
+    if content.contains("devServer.app") || content.contains("devServer.middleware") {
+        return true
+    }
+    if rrw_has_resolve_plugins(content.clone()) || content.contains("resolver.factory.hook")
+        || content.contains("new ResolverPlugin") || content.contains(".resolve.toModules")
+    {
+        return true
+    }
+    false
+}
+
+pub fn collect_recommend_rspack_over_webpack_repository(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
+    let pkg_opt = parse_package_json_object_text(pkg_text.clone())
+    let pkg = match pkg_opt {
+        .Some(v) => v,
+        .None => return findings
+    }
+    let meta = RuleMeta.new(
+        "recommend-rspack-over-webpack",
+        .Suggestion,
+        .Medium,
+        "docs/rules/recommend-rspack-over-webpack.md",
+    )
+    for cra in ["react-scripts", "@rescripts/cli", "@craco/craco"] {
+        if rrw_has_dep(pkg.clone(), cra.clone()) {
+            let line = rrw_dependency_line(pkg_text.clone(), cra.clone())
+            let message = "${cra} is used; consider migrating off Create React App to Vite or Rsbuild.".clone()
+            let why = "Create React App relies on an internal webpack build that cannot be swapped for rspack through a normal webpack config. The React team deprecated Create React App for new apps on 2025-02-14 (https://react.dev/blog/2025/02/14/sunsetting-create-react-app). The React blog links a Vite Create React App migration guide (https://www.robinwieruch.de/vite-create-react-app/) and Rsbuild publishes one too (https://rsbuild.dev/guide/migration/cra). Visible evidence: ${cra} in package.json.".clone()
+            let suggestion = "Migrate from ${cra} to Vite or Rsbuild using their Create React App migration guides. Keep eslint-config-prettier style formatting separate, and verify environment variables, public assets, aliases, and polyfills after the switch.".clone()
+            let measurement = "Compare dev server startup time, hot update latency, production build time, and bundle size before and after migrating off Create React App.".clone()
+            let ai = "Review the ${cra} setup (including CRACO or rescripts overrides) and migrate to Vite or Rsbuild with the published Create React App guide. Preserve build output behavior and required checks.".clone()
+            let diagnostic = rd_build_diagnostic(
+                context,
+                meta.clone(),
+                "package.json".clone(),
+                message,
+                why,
+                suggestion,
+                measurement,
+                ai,
+                44,
+                .None,
+                .None,
+            )
+            diagnostic.location.line = line
+            diagnostic.location.column = 1
+            findings.push(diagnostic)
+            return findings
+        }
+    }
+    let webpack_spec_opt = rrw_dependency_version(pkg, "webpack".clone())
+    let webpack_spec = match webpack_spec_opt {
+        .Some(s) => s,
+        .None => return findings
+    }
+    let major_opt = rrw_spec_major(webpack_spec.clone())
+    let major = match major_opt {
+        .Some(m) => m,
+        .None => return findings
+    }
+    if major != 5 {
+        return findings
+    }
+    let config_content = "".clone()
+    let config_path = "".clone()
+    let mut_found_config = false
+    for pattern in ["webpack.config.js", "webpack.config.ts", "webpack.config.mjs", "webpack.config.cjs"] {
+        if mut_found_config { break }
+        match scan.cached_text(pattern.clone()) {
+            .Some(content) => {
+                if content.len() > 0 {
+                    config_content = content
+                    config_path = pattern.clone()
+                    mut_found_config = true
+                }
+            }
+            .None => {}
+        }
+    }
+    if !mut_found_config {
+        return findings
+    }
+    if rrw_has_plugins_config(config_content.clone())
+        || rrw_has_compiler_hooks(config_content.clone())
+        || rrw_has_deep_customization(config_content)
+    {
+        return findings
+    }
+    let message = "webpack ${webpack_spec} is used but rspack could provide faster builds.".clone()
+    let why = "rspack is a webpack-compatible bundler built with Rust. It offers significantly faster build times, HMR, and production builds while maintaining high webpack API compatibility.".clone()
+    let suggestion = "Consider migrating from webpack to rspack. Detected config: ${config_path}. rspack can often be used as a drop-in replacement with minimal configuration changes.".clone()
+    let measurement = "Compare build time, HMR speed, and output bundle size between webpack and rspack.".clone()
+    let ai = "Review ${config_path} and package.json for rspack compatibility. Replace webpack with @rspack/core and adjust config syntax where needed. Do not change build output behavior.".clone()
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        "package.json".clone(),
+        message,
+        why,
+        suggestion,
+        measurement,
+        ai,
+        40,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = 1
+    diagnostic.location.column = 1
+    findings.push(diagnostic)
+    findings
+}

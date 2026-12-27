@@ -1,0 +1,92 @@
+namespace actions_performance_lint
+
+// Port of src/rules/consider-slim-over-alpine-for-ci.ts.
+
+pub fn consider_slim_over_alpine_for_ci_meta() -> RuleMeta {
+    RuleMeta.new(
+        "consider-slim-over-alpine-for-ci",
+        .Suggestion,
+        .Medium,
+        "docs/rules/consider-slim-over-alpine-for-ci.md",
+    )
+}
+
+fn alpine_image_has_word(image: str, word: str) -> bool {
+    let lowered = ascii_lower(image)
+    let from: u64 = 0
+    while from < lowered.len() {
+        let idx = find_ci(lowered, word, from) ?? lowered.len()
+        if idx >= lowered.len() {
+            return false
+        }
+        let before_ok = idx == 0 || {
+            let b = lowered.byte(idx - 1)
+            b == 58 || b == 47 || b == 64 || b == 45
+        }
+        let end = idx + word.len()
+        let after_ok = end >= lowered.len() || {
+            let b = lowered.byte(end)
+            b == 58 || b == 47 || b == 64 || b == 45
+        }
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn job_container_image(workflow: WorkflowDocument, job: WorkflowJob) -> Option<str> {
+    match job.raw(workflow).get("container") {
+        .Some(.Str(s)) => .Some(s.clone()),
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == "image" {
+                    match pair.value {
+                        .Str(s) => return .Some(s.clone()),
+                        _ => return .None
+                    }
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+pub fn check_consider_slim_over_alpine_for_ci(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        let image = match job_container_image(workflow, job) {
+            .Some(image) => image,
+            .None => continue
+        }
+        if !alpine_image_has_word(image, "alpine") && !alpine_image_has_word(image, "musl") {
+            continue
+        }
+        if !job_fact_is_heavy_job(workflow, job)
+            && !job_fact_has_direct_heavy_signals(workflow, job)
+        {
+            continue
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs in Alpine or musl-based container image \"$image\".",
+            "Alpine or musl-based containers can be the right choice, but they often add friction for wheels, native addons, and prebuilt binaries in CI. That can increase package-install complexity or cause unexpected fallbacks to source builds. If musl compatibility is not actually required on this path, a slim Debian-based image is often easier to maintain.",
+            "Confirm whether Alpine or musl is truly required for this CI path. If not, consider a slim Debian-based image instead and compare total job time and setup complexity.",
+            "Compare total job duration, package-install complexity, and source-build or native-build frequency between the current Alpine or musl image and a slim Debian-based image.",
+            "Review whether this CI job really needs Alpine or musl compatibility. If not, test an equivalent slim Debian-based image and only keep the switch if it reduces package-install friction, source-build fallbacks, or total runtime without changing required behavior.",
+            29,
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            consider_slim_over_alpine_for_ci_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

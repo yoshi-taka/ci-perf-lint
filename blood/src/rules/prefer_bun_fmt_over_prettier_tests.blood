@@ -1,0 +1,44 @@
+namespace actions_performance_lint
+
+fn bun_ctx() -> RuleContext {
+    let c = RuleContext.new()
+    c.npm.package_manager = .Some("bun".clone())
+    c
+}
+
+test "prettier in a bun repo without bun fmt is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  fmt:\n    steps:\n      - run: prettier --check .\n",
+    )?
+    let findings = check_prefer_bun_fmt_over_prettier(w, bun_ctx())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-bun-fmt-over-prettier"
+    assert findings[0].scope == .Some(.Workflow)
+}
+
+test "bun fmt suppresses the finding" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  fmt:\n    steps:\n      - run: prettier --check .\n      - run: bun fmt --check\n",
+    )?
+    assert check_prefer_bun_fmt_over_prettier(w, bun_ctx()).len() == 0
+}
+
+test "non-bun package managers are ignored" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  fmt:\n    steps:\n      - run: prettier --check .\n",
+    )?
+    assert check_prefer_bun_fmt_over_prettier(w, RuleContext.new()).len() == 0
+}
+
+test "bun fmt word boundary" {
+    assert contains_bun_fmt("bun fmt --check")
+    assert contains_bun_fmt("a && bun   fmt .")
+    assert !contains_bun_fmt("bun test && prettier fmt")
+    assert !contains_bun_fmt("bunx fmt")
+}

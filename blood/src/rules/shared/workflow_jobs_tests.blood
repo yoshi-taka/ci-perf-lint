@@ -1,0 +1,57 @@
+namespace actions_performance_lint
+
+test "step conditions that are statically disabled" {
+    assert step_condition_is_statically_disabled(false, .Some("false"))
+    assert step_condition_is_statically_disabled(false, .Some("${{ false }}"))
+    assert step_condition_is_statically_disabled(
+        false,
+        .Some("steps.cache.outputs.cache-hit == false"),
+    )
+    assert step_condition_is_statically_disabled(
+        false,
+        .Some("steps.cache.outputs.cache-hit == false && steps.x.outputs.y == 'true'"),
+    )
+}
+
+test "step conditions that still run" {
+    assert !step_condition_is_statically_disabled(false, .None)
+    assert !step_condition_is_statically_disabled(false, .Some("steps.x.outputs.y == 'true'"))
+    assert !step_condition_is_statically_disabled(false, .Some("steps.cache.outputs.cache-hit != false"))
+    assert !step_condition_is_statically_disabled(false, .Some("!steps.cache.outputs.cache-hit == false"))
+    assert !step_condition_is_statically_disabled(
+        false,
+        .Some("steps.cache.outputs.cache-hit == false || steps.x.outputs.y == 'true'"),
+    )
+    assert !step_condition_is_statically_disabled(false, .Some("steps.cache.outputs.cache-hit == 'false'"))
+    assert !step_condition_is_statically_disabled(false, .Some("steps.x.outputs.y == 'false'"))
+}
+
+test "scalar if false disables the step" {
+    assert step_condition_is_statically_disabled(true, .Some("steps.x.outputs.y == 'true'"))
+}
+
+test "job helpers read the raw job map" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  matrix:\n    strategy:\n      matrix:\n        os: [a, b]\n    steps: []\n  timed:\n    timeout-minutes: 5\n    steps: []\n  off:\n    if: false\n    steps: []\n  plain:\n    steps: []\n",
+    )?
+    assert workflow_job_count(w) == 4
+    assert job_has_matrix(w, w.jobs[0])
+    assert !job_has_matrix(w, w.jobs[3])
+    assert job_has_timeout(w, w.jobs[1])
+    assert !job_has_timeout(w, w.jobs[3])
+    assert job_is_statically_disabled(w, w.jobs[2])
+    assert !job_is_statically_disabled(w, w.jobs[3])
+}
+
+test "step disabled reads the step if node" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: echo off\n        if: false\n      - run: echo on\n",
+    )?
+    let d = w.doc
+    assert step_is_statically_disabled(d, w.jobs[0].steps[0])
+    assert !step_is_statically_disabled(d, w.jobs[0].steps[1])
+}

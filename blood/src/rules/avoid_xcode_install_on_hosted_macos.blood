@@ -1,0 +1,316 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avoid-xcode-install-on-hosted-macos.ts.
+
+pub fn avoid_xcode_install_on_hosted_macos_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avoid-xcode-install-on-hosted-macos",
+        .Warning,
+        .Medium,
+        "docs/rules/avoid-xcode-install-on-hosted-macos.md",
+    )
+}
+
+pub struct XcodeSetupCommand {
+    pub step_index: u64
+    pub command: str
+    pub platform: Option<str>
+}
+
+fn join_words(words: Vec<str>, sep: str) -> str {
+    let out = ""
+    let first = true
+    for w in words {
+        if !first {
+            out.push(sep)
+        }
+        out.push(w)
+        first = false
+    }
+    out
+}
+
+fn has_help_flag(action: str, args: Vec<str>) -> bool {
+    if in_strs(["--help", "-h", "--version"], action) {
+        return true
+    }
+    for a in args {
+        if in_strs(["--help", "-h", "--version"], a) {
+            return true
+        }
+    }
+    false
+}
+
+fn is_xcode_xip_name(s: str) -> bool {
+    // `(?:^|/)Xcode[^\s]*\.xip$` case-insensitive
+    let base = if s.contains("/") { s[(s.rfind("/") ?? 0) + 1..].clone() } else { s.clone() }
+    starts_with_ci(base, "Xcode") && ends_with_ci(base, ".xip")
+}
+
+fn is_xcode_xip_url(url: str) -> bool {
+    // ^(?:https?|ftp):\/\/[^\s]*\/Xcode[^\s/?#]*\.xip(?:[?#].*)?$
+    if !(starts_with_ci(url, "http://") || starts_with_ci(url, "https://") || starts_with_ci(url, "ftp://")) {
+        return false
+    }
+    if url.contains(" ") {
+        return false
+    }
+    let cut = if url.contains("?") {
+        url.find("?") ?? 0
+    } else if url.contains("#") {
+        url.find("#") ?? 0
+    } else {
+        url.len()
+    }
+    let before = url[..cut]
+    if !ends_with_ci(before, ".xip") {
+        return false
+    }
+    let slash = before.rfind("/") ?? 0
+    let name = before[slash + 1..]
+    starts_with_ci(name, "Xcode")
+}
+
+fn get_xcode_install_step(steps: Vec<WorkflowStep>) -> Option<XcodeSetupCommand> {
+    let step_index: u64 = 0
+    while step_index < steps.len() {
+        let step = steps[step_index]
+        let run = step.run ?? ""
+        for inv in shell_invocations(run, false) {
+            if inv.len() < 2 {
+                continue
+            }
+            let tool = inv[0]
+            let action = inv[1]
+            let args = if inv.len() > 2 { inv.slice(2, inv.len()) } else { Vec.new() }
+            if has_help_flag(action, args.slice(0, args.len())) {
+                continue
+            }
+            let is_xcodes = (tool == "xcodes" || tool == "xcversion") && action == "install"
+            let first_arg = if args.len() > 0 { args[0] } else { "" }
+            let is_mise = tool == "mise" && action == "install" && first_arg.starts_with("xcode@")
+            let is_platform = tool == "xcodebuild" && action == "-downloadPlatform"
+            let is_xip = tool == "xip" && action == "--expand" && is_xcode_xip_name(first_arg)
+            if is_xcodes || is_mise {
+                return Option<XcodeSetupCommand>.Some(XcodeSetupCommand {
+                    step_index,
+                    command: join_words(inv, " "),
+                    platform: .None,
+                })
+            }
+            if is_platform {
+                let platform: Option<str> = if first_arg.starts_with("-") {
+                    .None
+                } else {
+                    .Some(first_arg.clone())
+                }
+                return Option<XcodeSetupCommand>.Some(XcodeSetupCommand {
+                    step_index,
+                    command: join_words(inv, " "),
+                    platform,
+                })
+            }
+            if is_xip {
+                return Option<XcodeSetupCommand>.Some(XcodeSetupCommand {
+                    step_index,
+                    command: first_arg.clone(),
+                    platform: .None,
+                })
+            }
+            for url in download_command_urls(inv.slice(0, inv.len())) {
+                if is_xcode_xip_url(url) {
+                    return Option<XcodeSetupCommand>.Some(XcodeSetupCommand {
+                        step_index,
+                        command: url.clone(),
+                        platform: .None,
+                    })
+                }
+            }
+        }
+        step_index += 1
+    }
+    .None
+}
+
+fn read_version_head(s: str, i0: u64) -> Option<(str, u64)> {
+    // `v?\d+(?:\.\d+){0,2}`
+    let i = i0
+    if i < s.len() && (s.byte(i) == 118 || s.byte(i) == 86) {
+        i += 1
+    }
+    let start = i
+    while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 {
+        i += 1
+    }
+    if i == start {
+        return .None
+    }
+    let dots: u64 = 0
+    while dots < 2 && i < s.len() && s.byte(i) == 46 {
+        let j = i + 1
+        let seg = j
+        while j < s.len() && s.byte(j) >= 48 && s.byte(j) <= 57 {
+            j += 1
+        }
+        if j == seg {
+            break
+        }
+        i = j
+    }
+    .Some((s[start..i].clone(), i))
+}
+
+fn clean_version(v: str) -> str {
+    let replaced = v.replace("_", " ").replace("-", " ")
+    let out = ""
+    let first = true
+    for part in replaced.split(" ") {
+        if part.is_empty() {
+            continue
+        }
+        if !first {
+            out.push(" ")
+        }
+        out.push(part)
+        first = false
+    }
+    out
+}
+
+fn requested_xcode_version(command: str) -> Option<str> {
+    // mise install xcode@vX
+    if command.contains("xcode@") {
+        let at = command.find("xcode@") ?? 0
+        if read_version_head(command, at + 6) is .Some((v, rest)) {
+            return .Some(trailing_beta(command, rest, v))
+        }
+    }
+    // Xcode_<version>.xip / Xcode-<version>.xip
+    let from: u64 = 0
+    let scanning = true
+    while scanning {
+        let idx = find_ci(command, "xcode", from) ?? command.len()
+        if idx + 6 >= command.len() {
+            scanning = false
+        } else {
+            let sep = command.byte(idx + 5)
+            if sep == 95 || sep == 45 {
+                if read_version_head(command, idx + 6) is .Some((v, rest)) {
+                    return .Some(trailing_beta(command, rest, v))
+                }
+            }
+            from = idx + 1
+        }
+    }
+    // xcodes/xcversion install ... [Xcode] vX
+    if command.contains("install") {
+        let mut_idx = (command.find("install") ?? 0) + 7
+        let going = true
+        while going {
+            while mut_idx < command.len() && command.byte(mut_idx) == 32 {
+                mut_idx += 1
+            }
+            if mut_idx < command.len() && command.byte(mut_idx) == 45 {
+                // flag: --path takes a value
+                let word_end = next_space(command, mut_idx)
+                let flag = command[mut_idx..word_end]
+                if flag == "--path" {
+                    mut_idx = next_space(command, word_end)
+                } else {
+                    mut_idx = word_end
+                }
+            } else {
+                going = false
+            }
+        }
+        if starts_at(command, mut_idx, "Xcode") {
+            mut_idx += 5
+            while mut_idx < command.len() && command.byte(mut_idx) == 32 {
+                mut_idx += 1
+            }
+        }
+        if read_version_head(command, mut_idx) is .Some((v, rest)) {
+            return .Some(trailing_beta(command, rest, v))
+        }
+    }
+    .None
+}
+
+fn next_space(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) != 32 {
+        i += 1
+    }
+    i
+}
+
+/// Appends ` beta N` / ` rc N` when the text right after the version says so.
+fn trailing_beta(command: str, rest: u64, version: str) -> str {
+    let tail = command[rest..]
+    let lower = ascii_lower(tail)
+    for label in ["beta", "rc"] {
+        if contains_word(lower, label) {
+            return clean_version("$version $label")
+        }
+    }
+    clean_version(version)
+}
+
+pub fn check_avoid_xcode_install_on_hosted_macos(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !job_runs_on_hosted_macos(workflow.doc, job) || job_uses_container(workflow.doc, job) {
+            continue
+        }
+        let .Some(install) = get_xcode_install_step(job.steps) else { continue }
+        let step = job.steps[install.step_index]
+        let requested_version: Option<str> = match install.platform {
+            .Some(_) => .None,
+            .None => requested_xcode_version(install.command)
+        }
+        let platform = install.platform
+        let subject = match platform {
+            .Some(p) => "the $p platform runtime".clone(),
+            .None => match requested_version {
+                .Some(v) => "requested Xcode $v".clone(),
+                .None => "Xcode".clone()
+            }
+        }
+        let is_platform = platform.is_some()
+        let why = if is_platform {
+            "Platform runtimes are large downloads. GitHub-hosted macOS runner images usually include the runtimes for their preinstalled Xcode versions, so downloading one during CI can add several minutes unless the requested runtime is missing."
+        } else {
+            "GitHub-hosted macOS runner images usually include multiple Xcode versions. Installing Xcode during CI can add very large setup time unless the requested version is not present on the selected runner image."
+        }
+        let suggestion = if is_platform {
+            "Check the runner image's Included Software list. If the platform runtime is already present, remove the download. If it is not, keep it only when the job needs that platform and the setup time is acceptable."
+        } else {
+            "Check the runner image's Included Software list. If the requested Xcode version is already present, replace the install with xcode-select or DEVELOPER_DIR. If it is not present, pin the runner label and keep the install only if the extra setup time is acceptable."
+        }
+        let measurement_hint = if is_platform {
+            "Compare platform download time and total job duration before and after removing the download."
+        } else {
+            "Compare Xcode setup time and total job duration before and after replacing the install with a preinstalled Xcode selection."
+        }
+        let ai_handoff = match platform {
+            .Some(p) => "Review ${workflow.relative_path} job \"${job.id}\", check whether the $p platform runtime is already included on the selected macOS runner image, and remove the xcodebuild -downloadPlatform command when it is.",
+            .None => "Review ${workflow.relative_path} job \"${job.id}\", check whether $subject is already included on the selected macOS runner image, and replace the install or download with xcode-select or DEVELOPER_DIR when possible."
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" installs or downloads $subject on a GitHub-hosted macOS runner.",
+            why,
+            suggestion,
+            measurement_hint,
+            ai_handoff,
+            58,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            avoid_xcode_install_on_hosted_macos_meta(),
+            .Some(step.run_node ?? step.node),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

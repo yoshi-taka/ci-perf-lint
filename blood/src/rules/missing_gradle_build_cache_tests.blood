@@ -1,0 +1,56 @@
+namespace actions_performance_lint
+
+fn mgbc_test_wf(run: str, runs_on: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: $runs_on\n    steps:\n      - run: $run\n",
+    )?
+}
+
+fn mgbc_ctx(cache_configured: bool) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.frameworks.uses_gradle = true
+    ctx.frameworks.gradle_build_cache_configured = cache_configured
+    ctx
+}
+
+test "missing gradle build cache flags lifecycle tasks without cache config" {
+    let w = mgbc_test_wf("./gradlew build", "ubuntu-latest")?
+    let findings = check_missing_gradle_build_cache(w, mgbc_ctx(false))
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-gradle-build-cache"
+    assert findings[0].score == 51
+    assert findings[0].message.contains("runs Gradle tasks without visible build cache")
+    assert findings[0].why.contains("org.gradle.caching=true")
+    assert check_missing_gradle_build_cache(w, mgbc_ctx(true)).len() == 0
+    assert check_missing_gradle_build_cache(mgbc_test_wf("echo hi", "ubuntu-latest")?, mgbc_ctx(false)).len() == 0
+    let non_lifecycle = mgbc_test_wf("./gradlew dependencies", "ubuntu-latest")?
+    assert check_missing_gradle_build_cache(non_lifecycle, mgbc_ctx(false)).len() == 0
+}
+
+test "missing gradle build cache detects scanned settings and avrea runners" {
+    let w = mgbc_test_wf("./gradlew test", "ubuntu-latest")?
+    let ctx = mgbc_ctx(false)
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("settings.gradle".clone())
+    let _ = scan.text_cache.insert("settings.gradle".clone(), "buildCache { local { enabled = true } }".clone())
+    ctx.scan_context = .Some(scan)
+    assert check_missing_gradle_build_cache(w, ctx).len() == 0
+
+    let configured = mgbc_ctx(false)
+    let scan2 = RepositoryScanContext.new(".")
+    let _ = scan2.known_paths.insert("gradle.properties".clone())
+    let _ = scan2.known_paths.insert("build.gradle".clone())
+    let _ = scan2.text_cache.insert("gradle.properties".clone(), "org.gradle.caching=true\n".clone())
+    configured.scan_context = .Some(scan2)
+    let w2 = mgbc_test_wf("./gradlew check", "ubuntu-latest")?
+    assert check_missing_gradle_build_cache(w2, configured).len() == 0
+
+    let avrea = mgbc_test_wf("./gradlew assemble", "avrea-linux-x64")?
+    let f = check_missing_gradle_build_cache(avrea, mgbc_ctx(false))
+    assert f.len() == 1
+    assert f[0].severity == .Suggestion
+    assert f[0].score == 32
+    assert f[0].message.contains("Avrea runner")
+}

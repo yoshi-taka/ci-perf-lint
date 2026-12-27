@@ -1,0 +1,50 @@
+namespace actions_performance_lint
+
+// Tests for the namespace-runs-on helper.
+
+test "namespace-runner labels match the provider registry" {
+    assert is_namespace_runner_label("namespace-profile-foo")
+    assert is_namespace_runner_label("nscloud-ubuntu-22.04")
+    assert is_namespace_runner_label("nscloud-windows-2022")
+    assert !is_namespace_runner_label("ubuntu-latest")
+    assert !is_namespace_runner_label("namespace-profile-")
+}
+
+test "namespace-runner job evidence is static-only" {
+    let ns = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: namespace-profile-foo\n    steps: []\n",
+    )?
+    assert job_runs_on_namespace_runner(ns.doc, ns.jobs[0])
+
+    let dynamic = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: $${{ inputs.runner }}\n    steps: []\n",
+    )?
+    assert !job_runs_on_namespace_runner(dynamic.doc, dynamic.jobs[0])
+}
+
+test "namespace-runner opt-outs are literal labels" {
+    let opt_out = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: [ubuntu-latest, nscloud-no-remote-builders]\n    steps: []\n",
+    )?
+    assert job_opts_out_of_namespace_remote_builders(opt_out.doc, opt_out.jobs[0])
+
+    let in_runner = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: nscloud-in-runner-builder-x\n    steps: []\n",
+    )?
+    assert job_opts_out_of_namespace_remote_builders(in_runner.doc, in_runner.jobs[0])
+
+    let plain = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    assert !job_opts_out_of_namespace_remote_builders(plain.doc, plain.jobs[0])
+}

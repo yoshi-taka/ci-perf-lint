@@ -1,0 +1,133 @@
+namespace actions_performance_lint
+
+// Mirrors the workflow intent of test/analyze-repository-dynamodb-local.test.ts.
+
+fn pddb31_indent(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 10 {
+            out.push("          ")
+            out.push(text[start..i])
+            out.push("\n")
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push("          ")
+    out.push(text[start..])
+    out.push("\n")
+    out
+}
+
+fn pddb31_wf(
+    run: str,
+    job_disabled: bool,
+    step_disabled: bool,
+    service: Option<str>,
+) -> WorkflowDocument fails { WorkflowParseError } {
+    let job_line = if job_disabled { "    if: false\n" } else { "    timeout-minutes: 10\n" }
+    let step_if = if step_disabled { "      - if: false\n        run: |\n" } else { "      - run: |\n" }
+    let services = match service {
+        .Some(image) => "    services:\n      db:\n        image: '${image}'\n",
+        .None => ""
+    }
+    let indented = pddb31_indent(run)
+    let source = "name: DynamoDB Local\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n$job_line$services    steps:\n$step_if$indented"
+    parse_workflow("ci.yml", "", source)?
+}
+
+test "prefer-dynamodb-local-3-1 flags old pinned commands and service images" {
+    let image = "amazon/dynamodb-local"
+    let old = [
+        "docker run --rm ${image}:3.0.0 -jar DynamoDBLocal.jar -sharedDb",
+        "docker run ${image}:2.6.0",
+        "docker run --rm docker.io/${image}:3.0.0 -jar DynamoDBLocal.jar -sharedDb",
+    ]
+    for run in old {
+        let w = pddb31_wf(run, false, false, .None)?
+        let findings = check_prefer_dynamodb_local_3_1(w)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "prefer-dynamodb-local-3-1"
+        assert findings[0].severity == .Warning
+        assert findings[0].confidence == .Medium
+        assert findings[0].docs_path == "docs/rules/prefer-dynamodb-local-3-1.md"
+        assert findings[0].score == 45
+        assert findings[0].message.contains("DynamoDB Local 3.1.0 PartiQL performance milestone")
+        assert findings[0].why.contains("PartiQL")
+        assert findings[0].suggestion.contains("3.1.0")
+        assert findings[0].measurement_hint.contains("ordinary DynamoDB")
+        assert findings[0].ai_handoff.contains("Preserve startup flags")
+    }
+
+    let service = pddb31_wf("echo test", false, false, .Some("${image}:3.0.0"))?
+    let findings = check_prefer_dynamodb_local_3_1(service)
+    assert findings.len() == 1
+    assert findings[0].message.contains("${image}:3.0.0")
+}
+
+test "prefer-dynamodb-local-3-1 ignores floating, current, partial, prerelease and dynamic pins" {
+    let image = "amazon/dynamodb-local"
+    let latest = "docker run --rm -d -p 8000:8000 ${image}:latest -jar DynamoDBLocal.jar -sharedDb"
+    let silent = [
+        latest,
+        "docker run --rm ${image} -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm ${image}@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm ${image}:3.1.0 -jar DynamoDBLocal.jar -sharedDb",
+        "docker run ${image}:3.3.2",
+        "docker run ${image}:3.0",
+        "docker run ${image}:3.0.0-rc.1",
+        "docker run --rm example.com/${image}:3.0.0 -jar DynamoDBLocal.jar -sharedDb",
+        "docker run --rm ${image}:$$VERSION -jar DynamoDBLocal.jar -sharedDb",
+        "echo '${latest}'",
+        "# ${latest}",
+        "cat <<'EOF'\n${latest}\nEOF",
+        "some-wrapper ${latest}",
+    ]
+    for run in silent {
+        let w = pddb31_wf(run, false, false, .None)?
+        assert check_prefer_dynamodb_local_3_1(w).len() == 0
+    }
+
+    let service_latest = pddb31_wf("echo test", false, false, .Some("${image}:latest"))?
+    assert check_prefer_dynamodb_local_3_1(service_latest).len() == 0
+
+    let service_digest = pddb31_wf(
+        "echo test",
+        false,
+        false,
+        .Some("${image}:3.0.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    )?
+    assert check_prefer_dynamodb_local_3_1(service_digest).len() == 0
+}
+
+test "prefer-dynamodb-local-3-1 skips statically disabled jobs and steps" {
+    let run = "docker run --rm amazon/dynamodb-local:3.0.0 -jar DynamoDBLocal.jar -sharedDb"
+    let disabled_job = pddb31_wf(run, true, false, .None)?
+    assert check_prefer_dynamodb_local_3_1(disabled_job).len() == 0
+
+    let disabled_step = pddb31_wf(run, false, true, .None)?
+    assert check_prefer_dynamodb_local_3_1(disabled_step).len() == 0
+
+    let disabled_service = pddb31_wf(
+        "echo test",
+        true,
+        false,
+        .Some("amazon/dynamodb-local:3.0.0"),
+    )?
+    assert check_prefer_dynamodb_local_3_1(disabled_service).len() == 0
+}
+
+test "prefer-dynamodb-local-3-1 reports each old run in one script" {
+    let w = pddb31_wf(
+        "docker run --rm amazon/dynamodb-local:3.0.0 -jar DynamoDBLocal.jar\n\n# next\ndocker run amazon/dynamodb-local:2.6.0\n",
+        false,
+        false,
+        .None,
+    )?
+    let findings = check_prefer_dynamodb_local_3_1(w)
+    assert findings.len() == 2
+    assert findings[0].message.contains("3.0.0")
+    assert findings[1].message.contains("2.6.0")
+}

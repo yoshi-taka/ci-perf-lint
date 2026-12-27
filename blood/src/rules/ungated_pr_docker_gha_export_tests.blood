@@ -1,0 +1,66 @@
+namespace actions_performance_lint
+
+// Mirrors test/analyze-repository-ungated-pr-docker-gha-export.test.ts.
+
+fn ung_wf(on: str, cache_to: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n$on\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          cache-to: $cache_to\n",
+    )?
+}
+
+fn ung_pr_and_push() -> str {
+    "  pull_request:\n  push:\n    branches: [main]".clone()
+}
+
+test "ungated-pr-docker-gha-export flags a bare mode=max gha export" {
+    let w = ung_wf(ung_pr_and_push(), "type=gha,mode=max,scope=build")?
+    let findings = check_ungated_pr_docker_gha_export(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "ungated-pr-docker-gha-export"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 35
+    assert findings[0].message.contains("exports mode=max GitHub Actions cache layers")
+}
+
+test "ungated-pr-docker-gha-export reads only the mode parameter" {
+    let min_scope_max = ung_wf(ung_pr_and_push(), "type=gha,mode=min,scope=build-max")?
+    assert check_ungated_pr_docker_gha_export(min_scope_max).len() == 0
+
+    let max_scope_build = ung_wf(ung_pr_and_push(), "type=gha,mode=max,scope=build")?
+    assert check_ungated_pr_docker_gha_export(max_scope_build).len() == 1
+
+    let registry = ung_wf(ung_pr_and_push(), "type=registry,ref=ghcr.io/org/cache:build,mode=max")?
+    assert check_ungated_pr_docker_gha_export(registry).len() == 0
+}
+
+test "ungated-pr-docker-gha-export handles expression modes and push-only guards" {
+    let fallback_max = ung_wf(
+        ung_pr_and_push(),
+        "type=gha,mode=$${{ matrix.app == 'api' && 'min' || 'max' }},scope=$${{ matrix.app }}",
+    )?
+    assert check_ungated_pr_docker_gha_export(fallback_max).len() == 1
+
+    let push_only = ung_wf(
+        ung_pr_and_push(),
+        "$${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}",
+    )?
+    assert check_ungated_pr_docker_gha_export(push_only).len() == 0
+}
+
+test "ungated-pr-docker-gha-export respects step guards and trigger gates" {
+    let guarded = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        if: github.event_name == 'push'\n        with:\n          cache-to: type=gha,mode=max\n",
+    )?
+    assert check_ungated_pr_docker_gha_export(guarded).len() == 0
+
+    let tag_only = ung_wf("  pull_request:\n  push:\n    tags: [v*]", "type=gha,mode=max")?
+    assert check_ungated_pr_docker_gha_export(tag_only).len() == 0
+
+    let pr_only = ung_wf("  pull_request:", "type=gha,mode=max")?
+    assert check_ungated_pr_docker_gha_export(pr_only).len() == 0
+}

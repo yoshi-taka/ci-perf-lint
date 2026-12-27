@@ -1,0 +1,55 @@
+namespace actions_performance_lint
+
+// Tests for os-package-commands.
+
+test "apt install commands collect packages and command text" {
+    let commands = collect_apt_install_commands(
+        "sudo apt-get update && sudo apt-get install -y build-essential clang",
+    )
+    assert commands.len() == 1
+    assert commands[0].packages.len() == 2
+    assert commands[0].packages[0] == "build-essential"
+    assert commands[0].packages[1] == "clang"
+    assert commands[0].command == "apt-get install -y build-essential clang"
+}
+
+test "apt install commands skip option values and support options before install" {
+    let commands = collect_apt_install_commands(
+        "apt-get install -t bookworm -y jq --no-install-recommends tree",
+    )
+    assert commands.len() == 1
+    assert commands[0].packages.len() == 2
+    assert commands[0].packages[0] == "jq"
+    assert commands[0].packages[1] == "tree"
+
+    let before = collect_apt_install_commands(
+        "apt-get -o Dpkg::Options::=--force-confold install curl",
+    )
+    assert before.len() == 1
+    assert before[0].packages.len() == 1
+    assert before[0].packages[0] == "curl"
+}
+
+test "apt install commands reject unknown switches and non-install invocations" {
+    assert collect_apt_install_commands("apt-get install -y --unknown jq").len() == 0
+    assert collect_apt_install_commands("apt-get update").len() == 0
+    assert collect_apt_install_commands("apt-get remove jq").len() == 0
+    assert collect_apt_install_commands("apt-get install -y").len() == 0
+    assert collect_apt_install_commands("echo apt-get install -y jq").len() == 0
+}
+
+test "apt install commands validate package token forms" {
+    let commands = collect_apt_install_commands(
+        "apt-get install -y jq=1.6 pkg:amd64 libstdc++6 libfoo/bar123 gcc-12+b1",
+    )
+    assert commands.len() == 1
+    assert commands[0].packages.len() == 5
+    assert commands[0].packages.contains("jq=1.6")
+    assert commands[0].packages.contains("pkg:amd64")
+    assert commands[0].packages.contains("libfoo/bar123")
+
+    let filtered = collect_apt_install_commands("apt-get install -y jq BadUpper bad_pkg")
+    assert filtered.len() == 1
+    assert filtered[0].packages.len() == 1
+    assert filtered[0].packages[0] == "jq"
+}

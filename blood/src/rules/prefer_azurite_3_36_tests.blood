@@ -1,0 +1,48 @@
+namespace actions_performance_lint
+
+test "old azurite service images are flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    services:\n      azurite:\n        image: mcr.microsoft.com/azure-storage/azurite:3.35.0\n    steps:\n      - run: echo hi\n",
+    )?
+    let findings = check_prefer_azurite_3_36(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-azurite-3-36"
+    assert findings[0].message.contains("azurite:3.35.0")
+}
+
+test "new azurite and unrelated images are not flagged" {
+    let new_version = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    services:\n      azurite:\n        image: mcr.microsoft.com/azure-storage/azurite:3.36.0\n    steps:\n      - run: echo hi\n",
+    )?
+    assert check_prefer_azurite_3_36(new_version).len() == 0
+
+    let other = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    services:\n      db:\n        image: postgres:16\n    steps:\n      - run: echo hi\n",
+    )?
+    assert check_prefer_azurite_3_36(other).len() == 0
+}
+
+test "old azurite docker run is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: docker run mcr.microsoft.com/azure-storage/azurite:3.35.0 azurite --silent\n",
+    )?
+    let findings = check_prefer_azurite_3_36(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("runs")
+}
+
+test "version comparison" {
+    assert version_spec_is_below("3.35.0", (3, 36, 0)) == .Some(true)
+    assert version_spec_is_below("3.36.0", (3, 36, 0)) == .Some(false)
+    assert version_spec_is_below("v3.35.9", (3, 36, 0)) == .Some(true)
+    assert version_spec_is_below("4.0.0", (3, 36, 0)) == .Some(false)
+    assert version_spec_is_below("latest", (3, 36, 0)).is_none()
+}

@@ -1,0 +1,237 @@
+namespace actions_performance_lint
+
+test "repository scan context resolves paths and parses package json" {
+    let scan = RepositoryScanContext.new("./repo/")
+    assert scan.repo_root == "./repo"
+    assert scan.resolve("package.json") == "./repo/package.json"
+    assert scan.resolve("/tmp/x") == "/tmp/x"
+    let parsed = parse_package_json_object_text("{\"name\":\"app\",\"dependencies\":{\"next\":\"^14.1.0\",\"typescript\":\"5.4.2\"},\"scripts\":{\"test\":\"bun test\"}}")
+    assert parsed.is_some()
+    let value = parsed ?? .Null
+    match value.get("name") {
+        .Some(.Str(s)) => assert s == "app",
+        _ => assert false
+    }
+    assert value.get("dependencies") is .Some(.Map(_))
+    assert value.get("array") is .None
+    let bad = parse_package_json_object_text("[1,2]")
+    assert bad.is_none()
+}
+
+test "effective dependency spec prefers package-lock resolved version" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "package-lock.json".clone(),
+        "{\"lockfileVersion\":3,\"packages\":{\"node_modules/eslint\":{\"version\":\"9.34.0\"}}}".clone(),
+    )
+    let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    let resolved = effective_dependency_version_spec(scan.clone(), pkg.clone(), "eslint".split("|"))
+    assert resolved == .Some("9.34.0".clone())
+    let fallback_scan = RepositoryScanContext.new(".")
+    let declared = effective_dependency_version_spec(fallback_scan, pkg.clone(), "eslint".split("|"))
+    assert declared == .Some("^9.0.0".clone())
+    let workspace_pkg = parse_package_json_object_text("{\"dependencies\":{\"eslint\":\"workspace:*\"}}") ?? .Null
+    assert effective_dependency_version_spec(scan, workspace_pkg, "eslint".split("|")).is_none()
+}
+
+fn pnr_lock_scan(lockfile: str, text: str) -> RepositoryScanContext {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(lockfile.clone(), text.clone())
+    scan
+}
+
+test "effective dependency spec reads pnpm lockfile importers" {
+    let scan = pnr_lock_scan(
+        "pnpm-lock.yaml".clone(),
+        "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      eslint:\n        specifier: ^9.0.0\n        version: 9.34.0\n".clone(),
+    )
+    let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+}
+
+test "effective dependency spec reads yarn classic and berry lockfiles" {
+    let classic = pnr_lock_scan(
+        "yarn.lock".clone(),
+        "# yarn lockfile v1\n\neslint@^9.0.0:\n  version \"9.34.0\"\n".clone(),
+    )
+    let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    assert effective_dependency_version_spec(classic, pkg.clone(), "eslint".split("|")) == .Some("9.34.0".clone())
+
+    let berry = pnr_lock_scan(
+        "yarn.lock".clone(),
+        "__metadata:\n  version: 8\n\"eslint@npm:^9.0.0\":\n  version: 9.34.0\n  resolution: \"eslint@npm:9.34.0\"\n".clone(),
+    )
+    assert effective_dependency_version_spec(berry, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+}
+
+test "effective dependency spec reads bun lockfile with comments" {
+    let scan = pnr_lock_scan(
+        "bun.lock".clone(),
+        "{\n  // lockfile comment\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\"\": {\"dependencies\": {\"eslint\": \"^9.0.0\"}}},\n  \"packages\": {\"eslint\": [\"eslint@9.34.0\", \"\", {}, \"sha512-x\"],},\n}\n".clone(),
+    )
+    let pkg = parse_package_json_object_text("{\"dependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+}
+
+test "walk_files uses git inventory for gitignore hidden and untracked parity" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-git-scan")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.write_text("$root/.gitignore", "ignored.txt\nignored.bin\nignored_dir/\n")?
+        std.sys.write_text("$root/tracked.txt", "tracked\n")?
+        std.sys.write_text("$root/tracked.bin", "tracked-bin\n")?
+        std.sys.write_text("$root/.hidden", "hidden\n")?
+        std.sys.write_text("$root/untracked.txt", "untracked\n")?
+        std.sys.write_text("$root/untracked.bin", "untracked-bin\n")?
+        std.sys.write_text("$root/ignored.txt", "ignored\n")?
+        std.sys.write_text("$root/ignored.bin", "ignored-bin\n")?
+        std.sys.Fs.make_dir_all("$root/ignored_dir")?
+        std.sys.write_text("$root/ignored_dir/file.txt", "ignored-dir\n")?
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.write_text("$root/src/a.ts", "a\n")?
+
+        let init_cmd = std.sys.argv_command([
+            "git".clone(),
+            "-C".clone(),
+            root.clone(),
+            "init".clone(),
+            "-q".clone(),
+        ])
+        let _ = std.sys.Process.run(init_cmd)?
+        let add_cmd = std.sys.argv_command([
+            "git".clone(),
+            "-C".clone(),
+            root.clone(),
+            "add".clone(),
+            "tracked.txt".clone(),
+            "tracked.bin".clone(),
+            ".gitignore".clone(),
+        ])
+        let _ = std.sys.Process.run(add_cmd)?
+
+        let scan = RepositoryScanContext.new(root.clone())
+        let files = scan.walk_files(".")
+        assert files.contains(".gitignore".clone())
+        assert files.contains(".hidden".clone())
+        assert files.contains("tracked.txt".clone())
+        assert files.contains("tracked.bin".clone())
+        assert files.contains("untracked.txt".clone())
+        assert files.contains("untracked.bin".clone())
+        assert files.contains("src/a.ts".clone())
+        assert !files.contains("ignored.txt".clone())
+        assert !files.contains("ignored.bin".clone())
+        assert !files.contains("ignored_dir/file.txt".clone())
+        assert !files.contains(".git/HEAD".clone())
+
+        let tracked = scan.tracked_files()
+        let .Some(tracked_files) = tracked else { assert false; return }
+        assert tracked_files.contains(".gitignore".clone())
+        assert tracked_files.contains("tracked.txt".clone())
+        assert tracked_files.contains("tracked.bin".clone())
+        assert !tracked_files.contains("untracked.txt".clone())
+        assert !tracked_files.contains("untracked.bin".clone())
+        assert !tracked_files.contains("ignored.bin".clone())
+        assert !tracked_files.contains(".hidden".clone())
+
+        scan.tracked_paths = .Some(tracked_files)
+        let _ = scan.known_paths.insert("tracked.bin".clone())
+        let _ = scan.file_sizes.insert("tracked.bin".clone(), 20 * 1024 * 1024)
+        let _ = scan.known_paths.insert("untracked.bin".clone())
+        let _ = scan.file_sizes.insert("untracked.bin".clone(), 20 * 1024 * 1024)
+        let _ = scan.known_paths.insert("ignored.bin".clone())
+        let _ = scan.file_sizes.insert("ignored.bin".clone(), 20 * 1024 * 1024)
+        let ctx = RuleContext.new()
+        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        ctx.scan_context = .Some(scan)
+        let findings = collect_detected_large_files(ctx, false)
+        assert findings.len() == 1
+        assert findings[0].message.contains("tracked.bin")
+        assert !findings[0].message.contains("untracked.bin")
+        assert !findings[0].message.contains("ignored.bin")
+    }
+}
+
+test "effective dependency spec reads pnpm lockfile fast path variants" {
+    let text = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      \"@scope/pkg\":\n        specifier: ^1.0.0\n        version: '2.3.4(react@19.0.0)'\n    devDependencies:\n      vitest:\n        specifier: ^2.0.0\n        version: 2.1.9\n  packages/other:\n    dependencies:\n      eslint:\n        specifier: ^9.0.0\n        version: 9.34.0\n".clone()
+    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
+    let pkg = parse_package_json_object_text(
+        "{\"dependencies\":{\"@scope/pkg\":\"^1.0.0\",\"vitest\":\"^2.0.0\",\"eslint\":\"^9.0.0\"}}",
+    ) ?? .Null
+    assert effective_dependency_version_spec(scan.clone(), pkg.clone(), "@scope/pkg".split("|")) == .Some("2.3.4".clone())
+    assert effective_dependency_version_spec(scan.clone(), pkg.clone(), "vitest".split("|")) == .Some("2.1.9".clone())
+    // Other importers are not root dependency evidence.
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("^9.0.0".clone())
+}
+
+test "effective dependency spec reads pnpm lockfile boot document and tabs" {
+    let text = "lockfileVersion: '6.0'\n---\nlockfileVersion: '9.0'\nimporters:\n\t.:\n\t\tdevDependencies:\n\t\t\teslint:\n\t\t\t\tspecifier: ^9.0.0\n\t\t\t\tversion: 9.34.0\n".clone()
+    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
+    let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+}
+
+test "workspace manifest discovery is reused after caching" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-ws-cache")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/packages/a")?
+        std.sys.Fs.make_dir_all("$root/packages/b")?
+        std.sys.write_text("$root/package.json", "{\"workspaces\":[\"packages/*\"]}")?
+        std.sys.write_text("$root/packages/a/package.json", "{\"name\":\"a\"}")?
+        std.sys.write_text("$root/packages/b/package.json", "{\"name\":\"b\"}")?
+        let scan = RepositoryScanContext.new(root.clone())
+        let first = scan.workspace_package_json_paths()
+        assert first.len() == 3
+        assert first.contains("packages/a/package.json".clone())
+        scan.workspace_manifests = first.clone()
+        scan.workspace_manifests_ready = true
+        let second = scan.workspace_package_json_paths()
+        assert second == first
+    }
+}
+
+test "effective dependency spec reads pnpm lockfile without importers block" {
+    let scan = pnr_lock_scan(
+        "pnpm-lock.yaml".clone(),
+        "lockfileVersion: '5.4'\ndependencies:\n  eslint:\n    specifier: ^9.0.0\n    version: 9.34.0\n".clone(),
+    )
+    let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+}
+
+test "workspace manifest discovery reads pnpm-workspace literal packages" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-pnpm-ws")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/backend/node-react-email")?
+        std.sys.write_text("$root/package.json", "{\"private\":true}")?
+        std.sys.write_text(
+            "$root/pnpm-workspace.yaml",
+            "packages:\n  - \"backend/node-react-email\"\n  - frontend/site\n",
+        )?
+        std.sys.write_text("$root/backend/node-react-email/package.json", "{\"name\":\"mail\"}")?
+        let scan = RepositoryScanContext.new(root.clone())
+        let manifests = scan.workspace_package_json_paths()
+        assert manifests.contains("package.json".clone())
+        assert manifests.contains("backend/node-react-email/package.json".clone())
+        assert !manifests.contains("frontend/site/package.json".clone())
+    }
+}
+
+test "walk_files reuses precomputed inventory and filters subdirectories" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let scan = RepositoryScanContext.new(".")
+        scan.inventory_files = ["a.ts".clone(), "src/b.ts".clone(), "src/nested/c.ts".clone()]
+        scan.sorted_paths = scan.inventory_files.clone()
+        scan.inventory_ready = true
+        assert scan.walk_files(".") == scan.inventory_files
+        let src_files = scan.walk_files("src")
+        assert src_files.len() == 2
+        assert src_files.contains("src/b.ts".clone())
+        assert src_files.contains("src/nested/c.ts".clone())
+        assert scan.cached_paths() == scan.sorted_paths
+    }
+}

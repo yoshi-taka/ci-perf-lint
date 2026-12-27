@@ -1,0 +1,349 @@
+namespace actions_performance_lint
+
+// Repository-scoped diagnostic: CI runs Oxlint with explicit warning rules or
+// categories and no warning failure threshold.
+
+fn oxw_cached(scan: RepositoryScanContext, relative: str) -> Option<str> {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_text(key)
+}
+
+fn oxw_has(scan: RepositoryScanContext, relative: str) -> bool {
+    let key = if relative.starts_with("./") {
+        relative[2..].clone()
+    } else {
+        relative.clone()
+    }
+    scan.cached_has(key) || scan.cached_has_text(key)
+}
+
+fn oxw_script_command(scripts: Vec<(str, str)>, name: str) -> Option<str> {
+    for pair in scripts {
+        if pair.0 == name {
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+fn oxw_needs_warnings_or_unknown_config(words: Vec<str>) -> bool {
+    for word in words {
+        if word == "--deny-warnings" || word == "--max-warnings" || word.starts_with("--max-warnings=")
+            || word == "--fix" || word == "--fix-suggestions" || word == "--fix-dangerously"
+            || word == "--format" || word.starts_with("--format=")
+            || word == "--config" || word.starts_with("--config=")
+            || word == "--allow" || word.starts_with("--allow=")
+            || word == "--warn" || word.starts_with("--warn=")
+            || word == "--deny" || word.starts_with("--deny=")
+            || word == "--init" || word == "--print-config"
+            || word == "--rules" || word == "--lsp" || word == "--debug"
+            || word == "--help" || word == "--version"
+            || word == "--report-unused-disable-directives"
+            || word.starts_with("--report-unused-disable-directives=")
+            || word == "-c" || word == "-f" || word == "-A" || word == "-W" || word == "-D"
+            || word == "-h" || word == "-V"
+            || word.starts_with("-c=") || word.starts_with("-f=")
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn oxw_is_env_assignment(word: str) -> bool {
+    let eq = word.find("=") ?? word.len()
+    if eq == 0 || eq >= word.len() {
+        return false
+    }
+    let first = word.byte(0)
+    let alpha = (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95
+    if !alpha { return false }
+    let i: u64 = 0
+    while i < eq {
+        let b = word.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+fn oxw_runs_advisory(
+    text: str,
+    scripts: Vec<(str, str)>,
+    seen: Vec<str>,
+) -> bool {
+    let commands = shell_commands(text);
+    for words in commands.clone() {
+        let first = if words.len() > 0 { words[0].clone() } else { "".clone() }
+        if first == "cd" || first == "pushd" || first == "popd" {
+            return false
+        }
+        for word in words {
+            if word.contains("$") || word.contains("`") || word.contains("<") || word.contains(">") {
+                return false
+            }
+        }
+    }
+    for words in commands {
+        if oxw_needs_warnings_or_unknown_config(words.clone()) {
+            continue
+        }
+        let mut_index: u64 = 0
+        while mut_index < words.len() && oxw_is_env_assignment(words[mut_index].clone()) {
+            mut_index += 1
+        }
+        if mut_index >= words.len() {
+            continue
+        }
+        let tool = words[mut_index].clone()
+        mut_index += 1
+        if tool == "oxlint" {
+            return true
+        }
+        if tool == "npx" || tool == "bunx" {
+            if mut_index < words.len() && words[mut_index] == "oxlint" {
+                return true
+            }
+            continue
+        }
+        if !(tool == "npm" || tool == "pnpm" || tool == "yarn" || tool == "bun") {
+            continue
+        }
+        if mut_index < words.len() && (words[mut_index] == "exec" || words[mut_index] == "x") {
+            if mut_index + 1 < words.len() && words[mut_index + 1] == "oxlint" {
+                return true
+            }
+            continue
+        }
+        if mut_index < words.len() && (words[mut_index] == "run" || words[mut_index] == "run-script") {
+            mut_index += 1
+        }
+        if mut_index + 1 != words.len() || mut_index >= words.len() {
+            continue
+        }
+        let name = words[mut_index].clone()
+        if seen.contains(name.clone()) || seen.len() >= 8 {
+            continue
+        }
+        match oxw_script_command(scripts.clone(), name.clone()) {
+            .Some(command) => {
+                let mut_next = seen.clone()
+                mut_next.push(name)
+                if oxw_runs_advisory(command, scripts.clone(), mut_next) {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn oxw_package_scripts(pkg: YamlValue) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    match pkg.get("scripts") ?? .Null {
+        .Map(pairs) => {
+            for p in pairs {
+                match p.value {
+                    .Str(s) => out.push((p.key.clone(), s.clone())),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn oxw_count_warning_rules(rules: YamlValue) -> u64 {
+    let count: u64 = 0
+    match rules {
+        .Map(pairs) => {
+            for p in pairs {
+                match p.value {
+                    .Int(i) => { if i == 1 { count += 1 } }
+                    .Str(s) => { if s == "warn" { count += 1 } }
+                    .Seq(items) => {
+                        if items.len() > 0 {
+                            match items[0] {
+                                .Int(i) => { if i == 1 { count += 1 } }
+                                .Str(s) => { if s == "warn" { count += 1 } }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    count
+}
+
+fn oxw_count_warning_categories(categories: YamlValue) -> u64 {
+    let count: u64 = 0
+    match categories {
+        .Map(pairs) => {
+            for p in pairs {
+                match p.value {
+                    .Int(i) => { if i == 1 { count += 1 } }
+                    .Str(s) => { if s == "warn" { count += 1 } }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    count
+}
+
+fn oxw_first_rule_name(rules: YamlValue, categories: YamlValue) -> str {
+    match rules {
+        .Map(pairs) => {
+            for p in pairs {
+                match p.value {
+                    .Int(i) => { if i == 1 { return p.key.clone() } }
+                    .Str(s) => { if s == "warn" { return p.key.clone() } }
+                    .Seq(items) => {
+                        if items.len() > 0 {
+                            match items[0] {
+                                .Int(i) => { if i == 1 { return p.key.clone() } }
+                                .Str(s) => { if s == "warn" { return p.key.clone() } }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    match categories {
+        .Map(pairs) => {
+            for p in pairs {
+                match p.value {
+                    .Int(i) => { if i == 1 { return p.key.clone() } }
+                    .Str(s) => { if s == "warn" { return p.key.clone() } }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    "".clone()
+}
+
+pub fn collect_consider_oxlint_warning_rules_off_in_ci_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg_text = oxw_cached(scan, "package.json".clone()) ?? return findings
+    let pkg_opt = parse_package_json_object_text(pkg_text)
+    let pkg = match pkg_opt {
+        .Some(v) => v,
+        .None => return findings
+    }
+    let scripts = oxw_package_scripts(pkg)
+    let runs_in_ci = {
+        let found = false
+        for workflow in workflows {
+            for job in workflow.jobs.clone() {
+                for step in job.steps.clone() {
+                    let wd = workflow_working_directory(workflow, job, step)
+                    if wd == "." || wd == "./" {
+                        let run = step.run ?? ""
+                        if run.len() > 0 && oxw_runs_advisory(run, scripts.clone(), Vec.new()) {
+                            found = true
+                            break
+                        }
+                    }
+                }
+                if found { break }
+            }
+            if found { break }
+        }
+        found
+    }
+    if !runs_in_ci {
+        return findings
+    }
+    for file in ["oxlint.config.ts", "oxlint.config.mts", ".oxlintrc.jsonc"] {
+        if oxw_has(scan, file.clone()) {
+            return findings
+        }
+    }
+    if !oxw_has(scan, ".oxlintrc.json".clone()) {
+        return findings
+    }
+    let text = oxw_cached(scan, ".oxlintrc.json".clone()) ?? return findings
+    let config_opt = parse_package_json_object_text(text.clone())
+    let config = match config_opt {
+        .Some(v) => v,
+        .None => return findings
+    }
+    if config.get("extends").is_some() || config.get("options").is_some()
+        || config.get("overrides").is_some()
+    {
+        return findings
+    }
+    let rules = config.get("rules") ?? .Null
+    let categories = config.get("categories") ?? .Null
+    let rule_warnings = oxw_count_warning_rules(rules.clone())
+    let category_warnings = oxw_count_warning_categories(categories.clone())
+    let warning_count = rule_warnings + category_warnings
+    if warning_count == 0 {
+        return findings
+    }
+    let first_name = oxw_first_rule_name(rules, categories)
+    let mut_line: u64 = 1
+    let mut_column: u64 = 1
+    if first_name.len() > 0 {
+        let needle = "\"${first_name}\"".clone()
+        let idx = text.find(needle) ?? text.len()
+        if idx < text.len() {
+            let lc = line_column_for_index(text.clone(), idx)
+            mut_line = lc.0
+            mut_column = lc.1
+        }
+    }
+    let meta = RuleMeta.new(
+        "consider-oxlint-warning-rules-off-in-ci",
+        .Suggestion,
+        .Medium,
+        "docs/rules/consider-oxlint-warning-rules-off-in-ci.md",
+    )
+    let message = "CI runs Oxlint with ${warning_count} explicitly warning-level rule or category setting(s) and no warning failure threshold.".clone()
+    let why = "Warning-level rules and categories still perform lint analysis even when warnings do not fail CI. Oxlint --quiet and --silent only suppress diagnostic output; they do not skip warning-rule execution. Rules and categories used only for local feedback can add unnecessary CI work.".clone()
+    let suggestion = "Review whether these warnings are consumed in CI logs or reports. Only for local-only feedback, turn those rules or category severities off in a CI-specific config or gate their severity on process.env.CI in a JS/TS config, retaining error rules and local warnings. --quiet and --silent alone do not save warning analysis work. Keep warnings needed for quality gates, fixes, or reporting.".clone()
+    let measurement = "Compare Oxlint wall-clock time on the same CI runner and inputs; confirm required errors and reports remain covered. No speedup is guaranteed.".clone()
+    let ai = "Review .oxlintrc.json and CI lint entrypoints. Confirm warning consumers before disabling local-only warning rules via a CI-specific config or process.env.CI-gated severity in JS/TS config. Preserve rule options, error rules and local warnings. Do not disable embedded scanner diagnostics, replace warn with error for speed, or assume --quiet, --silent or --deny-warnings skips analysis. Preserve required CI checks.".clone()
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        ".oxlintrc.json".clone(),
+        message,
+        why,
+        suggestion,
+        measurement,
+        ai,
+        25,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = mut_line
+    diagnostic.location.column = mut_column
+    findings.push(diagnostic)
+    findings
+}

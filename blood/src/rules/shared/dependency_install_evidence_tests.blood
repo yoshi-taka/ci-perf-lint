@@ -1,0 +1,38 @@
+namespace actions_performance_lint
+
+// Tests for the dependency-install-evidence helper.
+
+test "dependency-install collects pip installs with packages" {
+    let installs = dependency_install_commands("pip install ruff", Map.new())
+    assert installs.len() == 1
+    assert installs[0].tool == "pip"
+    assert installs[0].python
+    assert installs[0].packages.len() == 1 && installs[0].packages[0] == "ruff"
+}
+
+test "dependency-install handles uv, poetry and npm" {
+    let uv = dependency_install_commands("uv pip install requests", Map.new())
+    assert uv.len() == 1 && uv[0].packages.len() == 1 && uv[0].packages[0] == "requests"
+
+    let poetry = dependency_install_commands("poetry add django", Map.new())
+    assert poetry.len() == 1 && poetry[0].python
+
+    let npm = dependency_install_commands("npm ci", Map.new())
+    assert npm.len() == 1 && npm[0].tool == "npm" && !npm[0].python
+}
+
+test "dependency-install ignores non-installs and help" {
+    assert dependency_install_commands("npm run build", Map.new()).len() == 0
+    assert dependency_install_commands("pip install --help", Map.new()).len() == 0
+    assert dependency_install_commands("echo pip install ruff", Map.new()).len() == 0
+}
+
+test "dependency-install tracks declared environment values" {
+    let literal = dependency_install_commands("FOO=bar pip install x", Map.new())
+    assert literal.len() == 1
+    assert (literal[0].environment.get("FOO") ?? "") == "bar"
+
+    let unknown = dependency_install_commands("FOO=$$BAR pip install x", Map.new())
+    assert unknown.len() == 1
+    assert (unknown[0].environment.get("FOO") ?? "") == "$$__unknown_environment__"
+}

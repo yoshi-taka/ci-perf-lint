@@ -1,0 +1,193 @@
+namespace actions_performance_lint
+
+// Port of src/rules/deep-checkout-excessive-depth.ts. Repository precedent
+// and consensus enrichment are deferred with the repository signals port.
+
+pub fn deep_checkout_excessive_depth_meta() -> RuleMeta {
+    RuleMeta.new(
+        "deep-checkout-excessive-depth",
+        .Warning,
+        .Medium,
+        "docs/rules/deep-checkout-excessive-depth.md",
+    )
+}
+
+fn dced_job_uses_known_history_requiring_action(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        let uses = ascii_lower(step.uses ?? "")
+        for action in "e18e/action-dependency-diff@ chromaui/action@ lunariajs/action@ goreleaser/goreleaser-action@"
+            .split(" ")
+        {
+            if uses.starts_with(action) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn dced_parse_u64(text: str) -> Option<u64> {
+    if !all_digits(text) {
+        return .None
+    }
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if value > 1844674407370955161 {
+            return .None
+        }
+        value = value * 10 + (text.byte(i) - 48).to_u64()
+        i += 1
+    }
+    .Some(value)
+}
+
+fn dced_excessive_fetch_depth(workflow: WorkflowDocument, step: WorkflowStep) -> Option<u64> {
+    let with_value = match step.with_value(workflow) {
+        .Some(v) => v,
+        .None => return .None
+    }
+    match with_value.get("fetch-depth") {
+        .Some(.Int(n)) => if n >= 1000 { .Some(n.to_u64()) } else { .None },
+        .Some(.Float(f)) => if f >= 1000.0 { .Some(f.to_u64()) } else { .None },
+        .Some(.Str(s)) => {
+            match dced_parse_u64(s) {
+                .Some(n) => if n >= 1000 { .Some(n) } else { .None },
+                .None => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+fn dced_has_fetch_tags(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let with_value = match step.with_value(workflow) {
+        .Some(v) => v,
+        .None => return false
+    }
+    match with_value.get("fetch-tags") {
+        .Some(.Bool(b)) => b,
+        .Some(.Str(s)) => s == "true",
+        _ => false
+    }
+}
+
+fn dced_permissions_write_like(value: YamlValue) -> bool {
+    match value {
+        .Map(pairs) => {
+            for p in pairs {
+                if p.value is .Str(s) {
+                    if contains_ci(s, "write") || contains_ci(s, "admin") {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn dced_job_may_mutate_repository(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let has_mutation_permission = match job.raw(workflow).get("permissions") {
+        .Some(v) => dced_permissions_write_like(v),
+        .None => false
+    }
+    if !has_mutation_permission {
+        match workflow.field_value("permissions") {
+            .Some(v) => {
+                if dced_permissions_write_like(v) {
+                    has_mutation_permission = true
+                }
+            }
+            .None => {}
+        }
+    }
+    if !has_mutation_permission {
+        return false
+    }
+    for step in job.steps {
+        let name = step.name ?? ""
+        let uses = step.uses ?? ""
+        let run = step.run ?? ""
+        let text = ascii_lower("$name $uses $run")
+        for needle in "create pull request create-pr open pr pull-request comment issue label vouch release publish changeset bump-version version"
+            .split(" ")
+        {
+            if text.contains(needle) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn dced_workflow_looks_release_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    get_job_facts(workflow, job).looks_release_like
+        || get_workflow_facts_gha_pub(workflow).looks_release_like
+}
+
+pub fn check_deep_checkout_excessive_depth(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        let has_unmodeled_shell = false
+        for command in job.steps {
+            if workflow_has_unmodeled_shell(workflow, job, command) {
+                has_unmodeled_shell = true
+            }
+        }
+        if job_has_history_dependent_command(workflow, job)
+            || job_has_opaque_repo_script_execution(workflow, job)
+            || has_unmodeled_shell
+            || dced_job_may_mutate_repository(workflow, job)
+            || dced_workflow_looks_release_like(workflow, job)
+            || dced_job_uses_known_history_requiring_action(job)
+        {
+            continue
+        }
+
+        for step in job.steps {
+            if !uses_setup_action(step.uses, "actions/checkout@") {
+                continue
+            }
+            let depth = match dced_excessive_fetch_depth(workflow, step) {
+                .Some(n) => n,
+                .None => continue
+            }
+            let has_fetch_tags = dced_has_fetch_tags(workflow, step)
+            let message = if has_fetch_tags {
+                "actions/checkout uses fetch-depth: $depth with fetch-tags in job \"${job.id}\", but the depth may still be excessive."
+            } else {
+                "actions/checkout uses fetch-depth: $depth in job \"${job.id}\", but no history-dependent command was detected."
+            }
+            let why = if has_fetch_tags {
+                "fetch-depth: $depth transfers a large amount of history even with fetch-tags. A more bounded depth (e.g. 100 or 200) with fetch-tags is usually sufficient for tag resolution."
+            } else {
+                "fetch-depth: $depth transfers a large amount of history. A depth of 100 or less typically suffices when the job does not need full project history."
+            }
+            let suggestion = if has_fetch_tags {
+                "Reduce fetch-depth to a lower bounded value (e.g. 100 or 200) while keeping fetch-tags: true. If tags alone drove the depth increase, a much shallower depth with fetch-tags is usually sufficient."
+            } else {
+                "Reduce fetch-depth to a lower bounded value such as 100 or less. If this was set for tag-based versioning or changelog generation, prefer `fetch-tags: true` with a bounded depth instead."
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                message,
+                why,
+                suggestion,
+                "Compare checkout duration before and after reducing fetch-depth, and verify any tag/version/changelog step still produces the same result.",
+                "Inspect ${workflow.relative_path} job \"${job.id}\" and consider reducing fetch-depth from $depth to a more bounded value (e.g. 100 or less).",
+                60,
+            )
+            let node = step.with_node ?? step.uses_node ?? step.node
+            findings.push(build_diagnostic(
+                workflow,
+                deep_checkout_excessive_depth_meta(),
+                .Some(node),
+                .Legacy(details),
+            ))
+        }
+    }
+
+    findings
+}

@@ -1,0 +1,68 @@
+namespace actions_performance_lint
+
+// Port of src/rules/runs-on-invalid-label.ts.
+
+pub fn runs_on_invalid_label_meta() -> RuleMeta {
+    RuleMeta.new("runs-on-invalid-label", .Warning, .Medium, "docs/rules/runs-on-invalid-label.md")
+}
+
+fn quoted(keys: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for key in keys {
+        if !first {
+            out.push(", ")
+        }
+        out.push("\"")
+        out.push(key)
+        out.push("\"")
+        first = false
+    }
+    out
+}
+
+pub fn check_runs_on_invalid_label(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let spec = get_runs_on_label_spec(workflow.doc, job)
+        if !spec.is_runs_on {
+            continue
+        }
+        let pool_and_fleet = spec.pool && spec.fleet
+        if !should_flag_runs_on_label(RunsOnLabelValidityInput {
+            unknown_labels: spec.unknown_keys.len() > 0,
+            repeated_labels: spec.repeated_keys.len() > 0,
+            pool_and_fleet,
+        }) {
+            continue
+        }
+        let issues = Vec.new()
+        if spec.unknown_keys.len() > 0 {
+            issues.push("unknown ${quoted(spec.unknown_keys)}")
+        }
+        if spec.repeated_keys.len() > 0 {
+            issues.push("repeated ${quoted(spec.repeated_keys)}")
+        }
+        if pool_and_fleet {
+            issues.push("\"pool\" combined with \"fleet\"".clone())
+        }
+        let issues_text = join_strs(issues, "; ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses RunsOn labels that the stack refuses: $issues_text.",
+            "Since RunsOn v3.8, a job whose labels are unknown, repeated, or combine `pool` with `fleet` gets no runner: it stays queued until the label is fixed.",
+            "Use only documented RunsOn labels, each once, and target either a pool or a fleet. To make a label unique, suffix the run ID instead of adding a custom label.",
+            "Re-run the job and confirm that a runner is assigned, and that the RunsOn application log no longer reports `Rejecting job with disallowed or mismatched RunsOn labels`.",
+            "Fix the runs-on label of job \"${job.id}\" in ${workflow.relative_path}: remove or replace unknown tokens, de-duplicate repeated keys, and keep either pool= or fleet=. Preserve the runner shape, run ID and steps.",
+            60,
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(workflow, runs_on_invalid_label_meta(), node, .Legacy(details)))
+    }
+    findings
+}

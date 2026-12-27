@@ -1,0 +1,60 @@
+namespace actions_performance_lint
+
+// Tests for matrix-artifact-decision.
+
+test "matrix artifact decision truth table" {
+    assert should_flag_matrix_artifact_name(MatrixArtifactDecisionInput {
+        has_matrix: true,
+        may_have_multiple_legs: true,
+        uploads_artifact: true,
+        name_is_static: true,
+        gated_by_matrix: false,
+    })
+    assert !should_flag_matrix_artifact_name(MatrixArtifactDecisionInput {
+        has_matrix: true,
+        may_have_multiple_legs: true,
+        uploads_artifact: true,
+        name_is_static: true,
+        gated_by_matrix: true,
+    })
+    assert !should_flag_matrix_artifact_name(MatrixArtifactDecisionInput {
+        has_matrix: true,
+        may_have_multiple_legs: false,
+        uploads_artifact: true,
+        name_is_static: true,
+        gated_by_matrix: false,
+    })
+    assert !should_flag_matrix_artifact_name(MatrixArtifactDecisionInput {
+        has_matrix: true,
+        may_have_multiple_legs: true,
+        uploads_artifact: false,
+        name_is_static: true,
+        gated_by_matrix: false,
+    })
+}
+
+fn macd_matrix() -> YamlValue {
+    let axis = Vec.new()
+    axis.push(YamlValue.Str("ubuntu-latest".clone()))
+    axis.push(YamlValue.Str("windows-latest".clone()))
+    let pairs = Vec.new()
+    pairs.push(YamlPair {
+        key: "os".clone(),
+        value: YamlValue.Seq(axis),
+    })
+    YamlValue.Map(pairs)
+}
+
+test "matrix condition narrows only when every axis is pinned" {
+    let conditions: Vec<Option<str>> = Vec.new()
+    conditions.push(.Some("matrix.os == 'ubuntu-latest'"))
+    assert matrix_condition_narrows_to_one_leg(.Some(macd_matrix()), conditions)
+
+    let partial: Vec<Option<str>> = Vec.new()
+    partial.push(.Some("matrix.os == 'ubuntu-latest' && matrix.node == 20"))
+    assert !matrix_condition_narrows_to_one_leg(.Some(macd_matrix()), partial)
+
+    let bare: Vec<Option<str>> = Vec.new()
+    bare.push(.Some("matrix.os"))
+    assert !matrix_condition_narrows_to_one_leg(.Some(macd_matrix()), bare)
+}

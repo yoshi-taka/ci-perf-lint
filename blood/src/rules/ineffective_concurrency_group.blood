@@ -1,0 +1,244 @@
+namespace actions_performance_lint
+
+// Port of src/rules/ineffective-concurrency-group.ts.
+
+pub fn ineffective_concurrency_group_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "ineffective-concurrency-group",
+        .Warning,
+        .High,
+        "docs/rules/ineffective-concurrency-group.md",
+    )
+    m.skip_if = .Some(workflow_fact(.IsHeavyWorkflow, false))
+    m
+}
+
+struct IcgCandidate {
+    node: Option<yaml.NodeId>
+    expression: str
+    label: str
+}
+
+fn icg_starts_at(text: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > text.len() {
+        return false
+    }
+    let k: u64 = 0
+    while k < needle.len() {
+        if text.byte(at + k) != needle.byte(k) {
+            return false
+        }
+        k += 1
+    }
+    true
+}
+
+fn icg_normalize_expression(inner: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < inner.len() {
+        let b = inner.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
+            i += 1
+            continue
+        }
+        let end = utf8_char_end(inner, i)
+        out.push(inner[i..end].clone())
+        i = end
+    }
+    ascii_lower(out)
+}
+
+fn icg_unique_run_expression_in_group(group: str) -> Option<str> {
+    let i: u64 = 0
+    while i < group.len() {
+        if icg_starts_at(group, i, "$${{") {
+            let inner_start = i + 3
+            let j = inner_start
+            let closed = false
+            while j < group.len() {
+                let b = group.byte(j)
+                if b == 123 {
+                    break
+                }
+                if b == 125 {
+                    if j + 1 < group.len() && group.byte(j + 1) == 125 {
+                        closed = true
+                    }
+                    break
+                }
+                j = utf8_char_end(group, j)
+            }
+            if closed {
+                let expr = icg_normalize_expression(group[inner_start..j].clone())
+                if expr == "github.run_id" || expr == "github.run_number" {
+                    return .Some(expr)
+                }
+                if expr == "github.pull_request.number||github.run_id"
+                    || expr == "github.pull_request.number||github.run_number"
+                {
+                    return .Some(expr)
+                }
+                i = j + 2
+                continue
+            }
+        }
+        i = utf8_char_end(group, i)
+    }
+    .None
+}
+
+fn icg_unique_run_expression(
+    workflow: WorkflowDocument,
+    node: Option<yaml.NodeId>,
+) -> Option<str> {
+    let id = match node {
+        .None => return .None,
+        .Some(n) => n
+    }
+    if workflow.doc.kind(id) != .Map {
+        return .None
+    }
+    let .Some(cancel_node) = workflow.doc.get(id, "cancel-in-progress") else { return .None }
+    let cancel_ok = match workflow.doc.value(cancel_node) {
+        .Bool(true) => true,
+        .Str(s) => s == "$${{ true }}",
+        _ => false
+    }
+    if !cancel_ok {
+        return .None
+    }
+    let .Some(group_node) = workflow.doc.get(id, "group") else { return .None }
+    let group = match workflow.doc.value(group_node) {
+        .Str(s) => s,
+        _ => return .None
+    }
+    icg_unique_run_expression_in_group(group)
+}
+
+fn icg_accepts_pr_updates(workflow: WorkflowDocument) -> bool {
+    if !get_trigger_semantics(workflow).has_pull_request {
+        return false
+    }
+    let on_val = match workflow.on() {
+        .Some(v) => v,
+        .None => return true
+    }
+    let pairs = match on_val {
+        .Map(p) => p,
+        _ => return true
+    }
+    let pr: Option<YamlValue> = .None
+    for p in pairs {
+        if p.key == "pull_request" {
+            pr = .Some(YamlValue.dupe(p.value))
+        }
+    }
+    let pr_value = match pr {
+        .Some(v) => v,
+        .None => return true
+    }
+    let pr_pairs = match pr_value {
+        .Map(p) => p,
+        _ => return true
+    }
+    let types: Option<YamlValue> = .None
+    for p in pr_pairs {
+        if p.key == "types" {
+            types = .Some(YamlValue.dupe(p.value))
+        }
+    }
+    match types {
+        .None => true,
+        .Some(.Seq(items)) => {
+            for item in items {
+                if item is .Str(s) && s == "synchronize" {
+                    return true
+                }
+            }
+            false
+        }
+        .Some(_) => false
+    }
+}
+
+pub fn check_ineffective_concurrency_group(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    if !icg_accepts_pr_updates(workflow) {
+        return Vec.new()
+    }
+    let top = workflow.concurrency_node
+    let top_expr = icg_unique_run_expression(workflow, top)
+    if top is .Some(_) && top_expr is .None {
+        return Vec.new()
+    }
+
+    let candidates: Vec<IcgCandidate> = Vec.new()
+    match top_expr {
+        .Some(expr) => {
+            let any_unprotected = false
+            for job in workflow.jobs {
+                match job.concurrency_node {
+                    .None => any_unprotected = true,
+                    .Some(_) => {
+                        if icg_unique_run_expression(workflow, job.concurrency_node) is .Some(_) {
+                            any_unprotected = true
+                        }
+                    }
+                }
+            }
+            if any_unprotected {
+                candidates.push(IcgCandidate {
+                    node: top,
+                    expression: expr.clone(),
+                    label: "Workflow".clone(),
+                })
+            }
+        }
+        .None => {
+            for job in workflow.jobs {
+                match icg_unique_run_expression(workflow, job.concurrency_node) {
+                    .Some(expr) => {
+                        candidates.push(IcgCandidate {
+                            node: job.concurrency_node,
+                            expression: expr,
+                            label: "Job \"${job.id}\"",
+                        })
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+
+    let findings = Vec.new()
+    for candidate in candidates {
+        let anchor: Option<yaml.NodeId> = match candidate.node {
+            .None => .None,
+            .Some(id) => {
+                if workflow.doc.kind(id) == .Map {
+                    workflow.doc.get(id, "group")
+                } else {
+                    .Some(id)
+                }
+            }
+        }
+        let message = "${candidate.label} concurrency uses a run-specific group despite cancel-in-progress: true."
+        let why = "The expression \"${candidate.expression}\" gives each new run a different group, so this setting cannot cancel superseded PR runs. Older builds and tests can keep occupying runners."
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            "If newer PR commits should replace older validation, use a workflow- and PR-scoped group such as github.workflow plus github.event.pull_request.number. Preserve intentionally independent runs and matrix identities.",
+            "Update the same PR while validation is running; confirm the older run is cancelled without cancelling another PR or another matrix leg.",
+            "Review concurrency in ${workflow.relative_path}. Use github.event.pull_request.number (not github.pull_request.number), preserve non-PR behavior, and verify cancellation across two PR updates.",
+            60,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            ineffective_concurrency_group_meta(),
+            anchor,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

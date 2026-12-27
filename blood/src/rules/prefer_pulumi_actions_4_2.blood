@@ -1,0 +1,109 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-pulumi-actions-4-2.ts.
+
+pub fn prefer_pulumi_actions_4_2_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-pulumi-actions-4-2",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-pulumi-actions-4-2.md",
+    )
+}
+
+/// `^v?\d+\.\d+\.\d+$`
+fn is_semver3(s: str) -> bool {
+    let t = if s.starts_with("v") { s[1..].clone() } else { s.clone() }
+    let parts = t.split(".")
+    if parts.len() != 3 {
+        return false
+    }
+    for p in parts {
+        if !all_digits(p) {
+            return false
+        }
+    }
+    true
+}
+
+fn cli_constraint(d: YamlDoc, step: WorkflowStep) -> Option<str> {
+    let version: Option<YamlValue> = match step.with_node {
+        .Some(id) => d.value(id).get("pulumi-version"),
+        .None => .None
+    }
+    match version {
+        .None => .Some("^3".clone()),
+        .Some(.Str(s)) => {
+            if s.contains("$${{") {
+                return .None
+            }
+            let literal = s.trim().clone()
+            if literal == "^3" || is_semver3(literal) {
+                .Some(literal)
+            } else {
+                .None
+            }
+        }
+        .Some(_) => .None
+    }
+}
+
+fn step_if_is_active(d: YamlDoc, step: WorkflowStep) -> bool {
+    match step.if_node {
+        .Some(id) => d.value(id) is .Bool(true),
+        .None => true
+    }
+}
+
+pub fn check_prefer_pulumi_actions_4_2(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let runner = get_runs_on_spec(workflow.doc, job)
+        let persistent_runner = runner.labels.contains("self-hosted") && !runner.uses_container
+        let installed_constraints = Set.new()
+        let offenders = Vec.new()
+        let anchor: Option<yaml.NodeId> = .None
+        for step in job.steps {
+            let .Some(uses) = step.uses else { continue }
+            if !ascii_lower(uses).starts_with("pulumi/actions@")
+                || step_is_statically_disabled(workflow.doc, step)
+            {
+                continue
+            }
+            let .Some(constraint) = cli_constraint(workflow.doc, step) else { continue }
+            if cache_action_version_is_below(step, "pulumi/actions", (4, 2, 0))
+                && (persistent_runner || installed_constraints.contains(constraint))
+            {
+                offenders.push(uses.clone())
+                if anchor.is_none() {
+                    anchor = .Some(step.uses_node ?? step.node)
+                }
+            }
+            if step_if_is_active(workflow.doc, step) {
+                let _ = installed_constraints.insert(constraint.clone())
+            }
+        }
+        if anchor.is_none() {
+            continue
+        }
+        let offenders_text = join_strs(offenders, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" can reuse an installed Pulumi CLI but pins pulumi/actions before v4.2.0: $offenders_text.",
+            "pulumi/actions v4.2.0 checks whether the runner's installed Pulumi CLI satisfies pulumi-version and skips both the CLI download and version lookup when it does. Repeated setup or a persistent self-hosted runner can benefit; a missing or incompatible CLI still requires installation. This does not accelerate resource deployment itself.",
+            "Upgrade pulumi/actions to v4.2.0 or a later compatible release while preserving pulumi-version, stack, command, credentials and deployment options. Confirm the existing CLI satisfies the constraint; a compatible installed CLI may be older than the newest matching release.",
+            "Compare CLI setup duration and network downloads with the same installed CLI and version constraint. Verify the selected CLI version and preview/deployment behavior before adopting reuse.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and upgrade old pulumi/actions refs to v4.2.0 or later. Preserve CLI constraints and deployment inputs, verify which installed CLI is reused, and compare setup duration.",
+            40,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_pulumi_actions_4_2_meta(),
+            anchor,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

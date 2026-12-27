@@ -1,0 +1,24 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/npm-audit-decision.ts.
+
+pub struct NpmAuditDecisionInput {
+    pub is_github: bool
+    pub has_github_push_or_pull_request: bool
+    pub workflow_is_security_named: bool
+    pub entry_is_security_named: bool
+    pub has_audit_command: bool
+}
+
+/// Pure per-command decision for npm-audit-in-ci. GitHub trigger/name
+/// exemptions apply only to GitHub documents; other CI formats are treated as
+/// ordinary pipelines.
+pub fn should_flag_npm_audit(input: NpmAuditDecisionInput) -> bool {
+    if !input.has_audit_command || input.entry_is_security_named {
+        return false
+    }
+    if !input.is_github {
+        return true
+    }
+    input.has_github_push_or_pull_request && !input.workflow_is_security_named
+}

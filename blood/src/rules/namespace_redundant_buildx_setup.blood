@@ -1,0 +1,114 @@
+namespace actions_performance_lint
+
+// Port of src/rules/namespace-redundant-buildx-setup.ts.
+
+pub fn namespace_redundant_buildx_setup_meta() -> RuleMeta {
+    RuleMeta.new(
+        "namespace-redundant-buildx-setup",
+        .Warning,
+        .High,
+        "docs/rules/namespace-redundant-buildx-setup.md",
+    )
+}
+
+fn nsb_uses_setup_buildx(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "docker/setup-buildx-action@"),
+        .None => false
+    }
+}
+
+fn nsb_builds_images(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        match step.uses {
+            .Some(uses) => {
+                if starts_with_ci(uses, "docker/build-push-action@")
+                    || starts_with_ci(uses, "docker/bake-action@")
+                {
+                    return true
+                }
+            }
+            .None => {}
+        }
+        for invocation in shell_invocations(step.run ?? "", true) {
+            if invocation.len() == 0 {
+                continue
+            }
+            let tool = invocation[0]
+            let action = if invocation.len() > 1 { invocation[1] } else { "" }
+            let subcommand = if invocation.len() > 2 { invocation[2] } else { "" }
+            if tool == "docker" {
+                if action == "build" {
+                    return true
+                }
+                if action == "buildx" && (subcommand == "build" || subcommand == "bake") {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn nsb_selects_default_builder(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for invocation in shell_invocations(step.run ?? "", true) {
+            if invocation.len() >= 4
+                && invocation[0] == "docker"
+                && invocation[1] == "buildx"
+                && invocation[2] == "use"
+                && invocation[3] == "default"
+            {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn check_namespace_redundant_buildx_setup(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || !job_runs_on_namespace_runner(workflow.doc, job) {
+            continue
+        }
+        if job_opts_out_of_namespace_remote_builders(workflow.doc, job)
+            || nsb_selects_default_builder(job)
+            || !nsb_builds_images(job)
+        {
+            continue
+        }
+
+        let setup_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if nsb_uses_setup_buildx(job.steps[i]) {
+                setup_index = .Some(i)
+                i = job.steps.len()
+            } else {
+                i += 1
+            }
+        }
+        let .Some(index) = setup_index else { continue }
+        let step = job.steps[index]
+        let node: Option<yaml.NodeId> = match step.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" sets up a local buildx builder on a Namespace runner while also building Docker images.",
+            "Namespace runners configure Remote Builders by default and document that docker/setup-buildx-action overwrites that configuration. The build then loses distributed compute and the shared layer cache that the runner provides automatically.",
+            "Remove docker/setup-buildx-action from Namespace runner jobs that build images, or keep it only when a local builder is explicitly intended.",
+            "Compare warm build duration, cache-hit output and push time after removal. Confirm image tags, platforms, publication and any intentionally local build path are unchanged.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and remove only the docker/setup-buildx-action step. Preserve the Docker build steps, platforms, tags, push settings and any explicit default-builder switch. Keep the step if Remote Builders are disabled for this job.",
+            72,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            namespace_redundant_buildx_setup_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

@@ -1,0 +1,72 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-mutation.ts.
+
+fn wm_permissions_record(value: YamlValue) -> Option<YamlValue> {
+    match value {
+        .Map(_) => .Some(value.clone()),
+        _ => .None
+    }
+}
+
+fn wm_has_write_like_permission(permissions: Option<YamlValue>) -> bool {
+    let .Some(p) = permissions else { return false }
+    match p {
+        .Map(pairs) => {
+            for pair in pairs {
+                match pair.value {
+                    .Str(s) => {
+                        if ascii_contains_write_or_admin(s) {
+                            return true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn ascii_contains_write_or_admin(s: str) -> bool {
+    let lower = ascii_lower(s)
+    let i: u64 = 0
+    while i < lower.len() {
+        let rest = lower[i..]
+        if rest.starts_with("write") || rest.starts_with("admin") {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn wm_text_is_mutating(text: str) -> bool {
+    let lower = ascii_lower(text)
+    let needles = "create pull request|create-pr|open pr|pull-request|comment|issue|label|vouch|release|publish|changeset|bump-version|version"
+        .split("|")
+    for needle in needles {
+        if lower.contains(needle) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn job_may_mutate_repository(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let workflow_permissions = wm_permissions_record(workflow.field_value("permissions") ?? .Null)
+    let job_permissions = wm_permissions_record(job.raw(workflow).get("permissions") ?? .Null)
+    let has_mutation_permission = wm_has_write_like_permission(job_permissions)
+        || wm_has_write_like_permission(workflow_permissions)
+    if !has_mutation_permission {
+        return false
+    }
+    for step in job.steps {
+        let text = "${step.name ?? ""} ${step.uses ?? ""} ${step.run ?? ""}"
+        if wm_text_is_mutating(text) {
+            return true
+        }
+    }
+    false
+}

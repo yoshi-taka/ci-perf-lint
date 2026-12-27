@@ -1,0 +1,61 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of namespace-redundant-buildx-setup in the TS suite.
+
+fn nsb_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+test "namespace-redundant-buildx flags buildx setup beside docker builds on Namespace" {
+    let w = nsb_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/setup-buildx-action@v3\n      - run: docker build -t app .\n",
+    )?
+    let findings = check_namespace_redundant_buildx_setup(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "namespace-redundant-buildx-setup"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 72
+    assert findings[0].message.contains("build")
+}
+
+test "namespace-redundant-buildx also counts buildx bake and build-push actions" {
+    let bake = nsb_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: nscloud-ubuntu-22.04\n    steps:\n      - uses: docker/setup-buildx-action@v3\n      - run: docker buildx bake\n",
+    )?
+    assert check_namespace_redundant_buildx_setup(bake).len() == 1
+
+    let action = nsb_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: nscloud-ubuntu-22.04\n    steps:\n      - uses: docker/setup-buildx-action@v3\n      - uses: docker/build-push-action@v6\n",
+    )?
+    assert check_namespace_redundant_buildx_setup(action).len() == 1
+}
+
+test "namespace-redundant-buildx skips non-Namespace runners and opt-outs" {
+    let plain = nsb_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/setup-buildx-action@v3\n      - run: docker build -t app .\n",
+    )?
+    assert check_namespace_redundant_buildx_setup(plain).len() == 0
+
+    let opt_out = nsb_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: [namespace-profile-foo, nscloud-no-remote-builders]\n    steps:\n      - uses: docker/setup-buildx-action@v3\n      - run: docker build -t app .\n",
+    )?
+    assert check_namespace_redundant_buildx_setup(opt_out).len() == 0
+}
+
+test "namespace-redundant-buildx skips explicit default builders and non-build jobs" {
+    let default_builder = nsb_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/setup-buildx-action@v3\n      - run: docker buildx use default\n      - run: docker build -t app .\n",
+    )?
+    assert check_namespace_redundant_buildx_setup(default_builder).len() == 0
+
+    let no_build = nsb_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - uses: docker/setup-buildx-action@v3\n",
+    )?
+    assert check_namespace_redundant_buildx_setup(no_build).len() == 0
+
+    let no_setup = nsb_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: namespace-profile-foo\n    steps:\n      - run: docker build -t app .\n",
+    )?
+    assert check_namespace_redundant_buildx_setup(no_setup).len() == 0
+}

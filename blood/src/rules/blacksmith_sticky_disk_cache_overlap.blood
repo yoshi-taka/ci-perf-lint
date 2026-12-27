@@ -1,0 +1,325 @@
+namespace actions_performance_lint
+
+// Port of src/rules/blacksmith-sticky-disk-cache-overlap.ts. npmrc presence
+// comes from RuleContext until repository npm signals are ported.
+
+pub fn blacksmith_sticky_disk_cache_overlap_meta() -> RuleMeta {
+    RuleMeta.new(
+        "blacksmith-sticky-disk-cache-overlap",
+        .Suggestion,
+        .Medium,
+        "docs/rules/blacksmith-sticky-disk-cache-overlap.md",
+    )
+}
+
+fn contains_forbidden_path_byte(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 36 || b == 96 || b == 92 || b == 42 || b == 63 || b == 91 || b == 93 || b == 123
+            || b == 125 || b == 33 || b == 13 || b == 10
+        {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn normalize_posix(p: str) -> str {
+    let parts: Vec<str> = Vec.new()
+    for seg in p.split("/") {
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if parts.len() > 0 && parts[parts.len() - 1] != ".." {
+                let _ = parts.try_pop()
+            } else if !p.starts_with("/") {
+                parts.push("..".clone())
+            }
+        } else {
+            parts.push(seg.clone())
+        }
+    }
+    let out = if p.starts_with("/") { "/" } else { "".clone() }
+    let first = true
+    for part in parts {
+        if !first {
+            out.push("/")
+        }
+        out.push(part)
+        first = false
+    }
+    let end = out.len()
+    while end > 0 && out.byte(end - 1) == 47 {
+        end -= 1
+    }
+    let trimmed = out[..end].clone()
+    if trimmed.is_empty() { "/" } else { trimmed }
+}
+
+/// Compare literal paths only; never equate a runner-specific absolute home
+/// with ~.
+fn cache_path(value: Option<YamlValue>) -> Option<str> {
+    let .Some(.Str(s)) = value else { return .None }
+    if s.trim().is_empty() {
+        return .None
+    }
+    let text = s.trim().clone()
+    let normalized = if starts_with_ci(text, "$$HOME/") {
+        "~/${text[6..]}".clone()
+    } else if starts_with_ci(text, "$${HOME}/") {
+        "~/${text[7..]}".clone()
+    } else {
+        text.clone()
+    }
+    if contains_forbidden_path_byte(normalized) {
+        return .None
+    }
+    for seg in normalized.split("/") {
+        if seg == ".." {
+            return .None
+        }
+    }
+    .Some(normalize_posix(normalized))
+}
+
+fn setup_node_major(uses: str) -> Option<u64> {
+    // ^actions/setup-node@v(\d+)(?:\.\d+(?:\.\d+)?)?$
+    let prefix = "actions/setup-node@v"
+    if !uses.starts_with(prefix) {
+        return .None
+    }
+    let rest = uses[prefix.len()..]
+    let i: u64 = 0
+    while i < rest.len() && rest.byte(i) >= 48 && rest.byte(i) <= 57 {
+        i += 1
+    }
+    if i == 0 {
+        return .None
+    }
+    let major = std.num.parse_u64(rest[..i]) ?? 0
+    if i == rest.len() {
+        return .Some(major)
+    }
+    if rest.byte(i) != 46 {
+        return .None
+    }
+    i += 1
+    let mut_i = i
+    while mut_i < rest.len() && rest.byte(mut_i) >= 48 && rest.byte(mut_i) <= 57 {
+        mut_i += 1
+    }
+    if mut_i == i {
+        return .None
+    }
+    if mut_i == rest.len() {
+        return .Some(major)
+    }
+    if rest.byte(mut_i) != 46 {
+        return .None
+    }
+    mut_i += 1
+    let last = mut_i
+    while mut_i < rest.len() && rest.byte(mut_i) >= 48 && rest.byte(mut_i) <= 57 {
+        mut_i += 1
+    }
+    if mut_i == last || mut_i != rest.len() {
+        return .None
+    }
+    .Some(major)
+}
+
+fn step_with_str(d: YamlDoc, step: WorkflowStep, key: str) -> Option<str> {
+    match step.with_node {
+        .Some(id) => match d.value(id).get(key) ?? .Null {
+            .Str(s) => .Some(s.clone()),
+            _ => .None
+        },
+        .None => .None
+    }
+}
+
+fn archive_paths(d: YamlDoc, step: WorkflowStep, npm_config_unknown: bool) -> Vec<str> {
+    let out = Vec.new()
+    if step.if_node.is_some() {
+        return out
+    }
+    let uses = match step.uses {
+        .Some(u) => ascii_lower(u),
+        .None => "".clone()
+    }
+    if uses.starts_with("actions/setup-node@") {
+        match setup_node_major(uses) {
+            .Some(major) => {
+                if major >= 3 && step_with_str(d, step, "cache") == .Some("npm") && !npm_config_unknown {
+                    out.push("~/.npm".clone())
+                }
+            }
+            .None => {}
+        }
+        return out
+    }
+    // Split restore/save actions and partial/glob paths need separate
+    // lifecycle analysis.
+    if !uses.starts_with("actions/cache@") {
+        return out
+    }
+    let key = step_with_str(d, step, "key") ?? ""
+    if key.trim().is_empty() {
+        return out
+    }
+    let .Some(path_text) = step_with_str(d, step, "path") else { return out }
+    for line in path_text.split("\n") {
+        if cache_path(.Some(.Str(line.clone()))) is .Some(normalized) {
+            out.push(normalized)
+        }
+    }
+    out
+}
+
+fn env_name_is_unknown(name: str) -> bool {
+    let lower = ascii_lower(name)
+    if lower == "home"
+        || lower == "userprofile"
+        || lower == "xdg_cache_home"
+        || lower == "node_options"
+        || lower == "bash_env"
+        || lower == "env"
+    {
+        return true
+    }
+    lower.starts_with("npm_config_")
+}
+
+fn uses_allows_scan(uses: str) -> bool {
+    if uses.is_empty() {
+        return true
+    }
+    uses.starts_with("actions/checkout@")
+        || uses.starts_with("useblacksmith/checkout@")
+        || uses.starts_with("actions/setup-node@")
+        || uses.starts_with("actions/cache@")
+        || uses.starts_with("useblacksmith/stickydisk@")
+}
+
+fn is_checkout(uses: str) -> bool {
+    uses.starts_with("actions/checkout@") || uses.starts_with("useblacksmith/checkout@")
+}
+
+pub fn check_blacksmith_sticky_disk_cache_overlap(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let d = workflow.doc
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow
+            || raw_truthy(d, job, "container")
+            || !job_runs_on_blacksmith_runner(d, job)
+            || !get_runs_on_spec(d, job).is_ubuntu
+        {
+            continue
+        }
+        let disks: Set<str> = Set.new()
+        let archives: Set<str> = Set.new()
+        let reported: Set<str> = Set.new()
+        let location: Option<yaml.NodeId> = .None
+        for step in job.steps {
+            // Unknown execution can change HOME, npm configuration, mounts or
+            // workspace paths. Abstain for the remaining job.
+            let uses = match step.uses {
+                .Some(u) => ascii_lower(u),
+                .None => "".clone()
+            }
+            let environment = effective_step_environment(workflow, job, step)
+            let env_unknown = false
+            environment.for_each { name, _ =>
+                if env_name_is_unknown(name) {
+                    env_unknown = true
+                }
+            }
+            if step.run is .Some(_) || env_unknown || !uses_allows_scan(uses) {
+                break
+            }
+            // A checkout between cache steps can replace a workspace path.
+            if is_checkout(uses) {
+                disks.clear()
+                archives.clear()
+                continue
+            }
+            let disk_path: Option<str> = if is_blacksmith_sticky_disk_cache_step(d, job, step) {
+                match step.with_node {
+                    .Some(id) => cache_path(d.value(id).get("path")),
+                    .None => .None
+                }
+            } else {
+                .None
+            }
+            match disk_path {
+                .Some(p) => {
+                    let _ = disks.insert(p.clone())
+                }
+                .None => {}
+            }
+            let paths = archive_paths(d, step, context.npm_npmrc_present)
+            for entry in clone_vec_str(paths) {
+                let _ = archives.insert(entry.clone())
+            }
+            let candidates = match disk_path {
+                .Some(p) => {
+                    let one = Vec.new()
+                    one.push(p)
+                    one
+                }
+                .None => clone_vec_str(paths)
+            }
+            for entry in candidates {
+                if !disks.contains(entry) || !archives.contains(entry) || reported.contains(entry) {
+                    continue
+                }
+                let _ = reported.insert(entry.clone())
+                if location.is_none() {
+                    location = .Some(step.with_node ?? step.node)
+                }
+            }
+        }
+        if location is .Some(loc) {
+            let paths_text = ""
+            let first = true
+            reported.for_each { entry =>
+                if !first {
+                    paths_text.push(", ")
+                }
+                paths_text.push("\"")
+                paths_text.push(entry.clone())
+                paths_text.push("\"")
+                first = false
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" configures Sticky Disk and archive caching for the same paths: $paths_text.",
+                "Both cache strategies can add restore/save work for the same directory. Mount and post-step order can also make them operate on different directory contents.",
+                "Review whether one cache strategy is sufficient. Keep archive caching needed by other runners, fallback or migration; verify actual paths and conditions before disabling it.",
+                "Compare archive restore/save and Sticky Disk snapshot time across warm runs. Verify hit behavior and consumers; configuration overlap alone does not prove a speedup.",
+                "Review job \"${job.id}\" in ${workflow.relative_path}: Sticky Disk and archive caching overlap at $paths_text. Check actual paths, mount/unmount and post-step order, external consumers, fallback and trust boundaries. Do not automatically remove or reorder either cache.",
+                40,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                blacksmith_sticky_disk_cache_overlap_meta(),
+                .Some(loc),
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}
+
+fn clone_vec_str(v: Vec<str>) -> Vec<str> {
+    let out = Vec.new()
+    for s in v {
+        out.push(s.clone())
+    }
+    out
+}

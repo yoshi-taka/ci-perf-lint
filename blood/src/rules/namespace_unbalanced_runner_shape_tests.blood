@@ -1,0 +1,82 @@
+namespace actions_performance_lint
+
+// Tests for namespace-unbalanced-runner-shape.
+
+fn nur_job(runs_on_yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: $runs_on_yaml\n    steps:\n      - run: echo build\n",
+    )?
+}
+
+test "unbalanced namespace shapes are suggested for the standard shape" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  memory-heavy:\n    runs-on: nscloud-ubuntu-24.04-amd64-4x16\n    steps:\n      - run: echo build\n  high-memory:\n    runs-on: nscloud-ubuntu-24.04-arm64-8x32\n    steps:\n      - run: echo build\n  windows:\n    runs-on: nscloud-windows-2022-amd64-4x16\n    steps:\n      - run: echo build\n  small:\n    runs-on: nscloud-ubuntu-24.04-amd64-2x8\n    steps:\n      - run: echo build\n",
+    )?
+    let findings = check_namespace_unbalanced_runner_shape(w)
+    assert findings.len() == 4
+    assert findings[0].rule_id == "namespace-unbalanced-runner-shape"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .High
+    assert findings[0].score == 46
+    assert findings[0].message.contains("Job \"memory-heavy\"")
+    assert findings[0].suggestion.contains("8x16")
+    assert findings[0].ai_handoff.contains("8x16")
+}
+
+test "unbalanced shape recommendations cover sizes and Windows" {
+    let sizes = [
+        ["nscloud-ubuntu-24.04-amd64-4x16", "8x16"],
+        ["nscloud-ubuntu-24.04-amd64-2x8", "4x8"],
+        ["nscloud-ubuntu-24.04-amd64-8x32", "16x32"],
+        ["nscloud-ubuntu-24.04-amd64-16x64", "32x64"],
+        ["nscloud-ubuntu-24.04-amd64-4x32", "16x32"],
+        ["nscloud-ubuntu-24.04-amd64-2x2", "2x4"],
+        ["nscloud-windows-2022-amd64-4x16", "8x16"],
+    ]
+    for entry in sizes {
+        let w = nur_job(entry[0])?
+        let findings = check_namespace_unbalanced_runner_shape(w)
+        assert findings.len() == 1
+        assert findings[0].suggestion.contains(entry[1])
+    }
+}
+
+test "memory-heavy shape explains the memory shortfall" {
+    let w = nur_job("nscloud-ubuntu-24.04-amd64-8x8")?
+    let findings = check_namespace_unbalanced_runner_shape(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("without receiving its memory")
+    assert findings[0].why.contains("only 8 GB of memory instead of 16 GB")
+    assert !findings[0].why.contains("8 vCPU instead of 8")
+}
+
+test "standard, excluded and companion-label shapes stay silent" {
+    let silent = [
+        "nscloud-ubuntu-24.04-amd64-2x4",
+        "nscloud-ubuntu-24.04-amd64-4x8",
+        "nscloud-ubuntu-24.04-amd64-8x16",
+        "nscloud-ubuntu-24.04-amd64-16x32",
+        "nscloud-ubuntu-24.04-amd64-32x64",
+        "namespace-profile-builds",
+        "nscloud-macos-tahoe-arm64-6x14",
+        "nscloud-ubuntu-24.04-arm64-8x32;linux-on-apple-silicon=true",
+        "[nscloud-ubuntu-24.04-arm64-8x32, 'namespace-features:linux-on-apple-silicon=true']",
+        "nscloud-ubuntu-24.04-amd64-64x128",
+        "nscloud-ubuntu-24.04-amd64-4x17",
+        "'$${{ matrix.runner }}'",
+        "nscloud-ubuntu-22.04",
+    ]
+    for runs_on in silent {
+        let w = nur_job(runs_on)?
+        assert check_namespace_unbalanced_runner_shape(w).len() == 0
+    }
+
+    let with_companion = nur_job(
+        "[nscloud-ubuntu-24.04-amd64-4x16, nscloud-cache-tag-example]",
+    )?
+    assert check_namespace_unbalanced_runner_shape(with_companion).len() == 1
+}

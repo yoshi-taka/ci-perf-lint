@@ -1,0 +1,1236 @@
+namespace actions_performance_lint
+
+// Repository-scoped prefer-cargo-shear-in-ci diagnostic with a bounded Cargo
+// workspace/dependency metadata reader and CI coverage analysis.
+
+struct CsMeta {
+    has_package: bool
+    has_workspace: bool
+    members: Vec<str>
+    exclude: Vec<str>
+    package_workspace: Option<str>
+    dependency_paths: Vec<str>
+    inherited_dependencies: Vec<str>
+    workspace_dependencies: Vec<(str, Option<str>)>
+    has_dependencies: bool
+    package_audit_config: bool
+    workspace_audit_config: bool
+}
+
+struct CsProject {
+    directory: str
+    meta: CsMeta
+}
+
+struct CsWorkspace {
+    directory: str
+    meta: CsMeta
+    packages: Vec<CsProject>
+}
+
+struct CsProjectRead {
+    directory: str
+    workspace: CsWorkspace
+}
+
+struct CsCoverage {
+    workspaces: Vec<CsWorkspace>
+    checked: Vec<str>
+    uncertain: Vec<str>
+    recursive: Vec<str>
+    unknown: bool
+}
+
+fn cs_strip_comment(line: str) -> str {
+    let out = "".clone()
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if quote != 0 {
+            out.push(line[i..i + 1].clone())
+            if b == 92 && quote == 34 && i + 1 < line.len() {
+                i += 1
+                out.push(line[i..i + 1].clone())
+            } else if b == quote {
+                quote = 0
+            }
+        } else if b == 34 || b == 39 {
+            quote = b
+            out.push(line[i..i + 1].clone())
+        } else if b == 35 {
+            break
+        } else {
+            out.push(line[i..i + 1].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+fn cs_bracket_balance(text: str) -> i64 {
+    let balance: i64 = 0
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if quote != 0 {
+            if b == 92 && quote == 34 && i + 1 < text.len() {
+                i += 2
+                continue
+            }
+            if b == quote {
+                quote = 0
+            }
+        } else if b == 34 || b == 39 {
+            quote = b
+        } else if b == 91 || b == 123 {
+            balance += 1
+        } else if b == 93 || b == 125 {
+            balance -= 1
+        }
+        i += 1
+    }
+    balance
+}
+
+fn cs_unquote(value: str) -> Option<str> {
+    let trimmed = value.trim().clone()
+    if trimmed.len() < 2 {
+        return .None
+    }
+    let b0 = trimmed.byte(0)
+    if b0 != 34 && b0 != 39 {
+        return .None
+    }
+    if trimmed.byte(trimmed.len() - 1) != b0 {
+        return .None
+    }
+    .Some(trimmed[1..trimmed.len() - 1].clone())
+}
+
+fn cs_parse_string_array(value: str) -> Option<Vec<str>> {
+    let trimmed = value.trim().clone()
+    if !trimmed.starts_with("[") || !trimmed.ends_with("]") {
+        return .None
+    }
+    let inner = trimmed[1..trimmed.len() - 1].clone()
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < inner.len() {
+        while i < inner.len() && (inner.byte(i) == 32 || inner.byte(i) == 9 || inner.byte(i) == 10 || inner.byte(i) == 13 || inner.byte(i) == 44) {
+            i += 1
+        }
+        if i >= inner.len() {
+            break
+        }
+        let b = inner.byte(i)
+        if b != 34 && b != 39 {
+            return .None
+        }
+        let mut_j = i + 1
+        while mut_j < inner.len() && inner.byte(mut_j) != b {
+            mut_j += 1
+        }
+        if mut_j >= inner.len() {
+            return .None
+        }
+        out.push(inner[i + 1..mut_j].clone())
+        i = mut_j + 1
+        while i < inner.len() && (inner.byte(i) == 32 || inner.byte(i) == 9 || inner.byte(i) == 10 || inner.byte(i) == 13) {
+            i += 1
+        }
+        if i < inner.len() && inner.byte(i) != 44 {
+            return .None
+        }
+    }
+    .Some(out)
+}
+
+fn cs_parse_inline_fields(value: str) -> Option<Vec<(str, str)>> {
+    let trimmed = value.trim().clone()
+    if !trimmed.starts_with("{") || !trimmed.ends_with("}") {
+        return .None
+    }
+    let inner = trimmed[1..trimmed.len() - 1].clone()
+    let out: Vec<(str, str)> = Vec.new()
+    let i: u64 = 0
+    while i < inner.len() {
+        while i < inner.len() && (inner.byte(i) == 32 || inner.byte(i) == 9 || inner.byte(i) == 10 || inner.byte(i) == 13 || inner.byte(i) == 44) {
+            i += 1
+        }
+        if i >= inner.len() {
+            break
+        }
+        let key_start = i
+        while i < inner.len() && inner.byte(i) != 61 && inner.byte(i) != 44 {
+            i += 1
+        }
+        if i >= inner.len() || inner.byte(i) != 61 {
+            return .None
+        }
+        let key = inner[key_start..i].trim().clone()
+        i += 1
+        let val_start = i
+        let mut_quote: u8 = 0
+        let mut_depth: i64 = 0
+        while i < inner.len() {
+            let b = inner.byte(i)
+            if mut_quote != 0 {
+                if b == 92 && mut_quote == 34 && i + 1 < inner.len() {
+                    i += 2
+                    continue
+                }
+                if b == mut_quote {
+                    mut_quote = 0
+                }
+            } else if b == 34 || b == 39 {
+                mut_quote = b
+            } else if b == 123 || b == 91 {
+                mut_depth += 1
+            } else if b == 125 || b == 93 {
+                mut_depth -= 1
+            } else if b == 44 && mut_depth == 0 {
+                break
+            }
+            i += 1
+        }
+        let val = inner[val_start..i].trim().clone()
+        if key.len() > 0 {
+            out.push((key, val))
+        }
+        if i < inner.len() && inner.byte(i) == 44 {
+            i += 1
+        }
+    }
+    .Some(out)
+}
+
+fn cs_inline_path(fields: Vec<(str, str)>) -> Option<str> {
+    for pair in fields {
+        if pair.0 == "path" {
+            return cs_unquote(pair.1)
+        }
+    }
+    .None
+}
+
+fn cs_inline_workspace_true(fields: Vec<(str, str)>) -> bool {
+    for pair in fields {
+        if pair.0 == "workspace" && pair.1.trim() == "true" {
+            return true
+        }
+    }
+    false
+}
+
+fn cs_string_array_from_value(value: str) -> Option<Vec<str>> {
+    cs_parse_string_array(value)
+}
+
+fn cs_meta_parse(text: str) -> Option<CsMeta> {
+    let raw_lines: Vec<str> = Vec.new()
+    for line in text.split("\n") {
+        raw_lines.push(line.clone())
+    }
+    let mut_has_package = false
+    let mut_has_workspace = false
+    let members: Vec<str> = Vec.new()
+    let exclude: Vec<str> = Vec.new()
+    let mut_seen_members = false
+    let mut_seen_exclude = false
+    let mut_package_workspace: Option<str> = .None
+    let dependency_paths: Vec<str> = Vec.new()
+    let inherited: Vec<str> = Vec.new()
+    let workspace_deps: Vec<(str, Option<str>)> = Vec.new()
+    let mut_has_dependencies = false
+    let mut_package_audit = false
+    let mut_workspace_audit = false
+    let tables: Vec<str> = Vec.new()
+    let mut_table = "".clone()
+    let li: u64 = 0
+    while li < raw_lines.len() {
+        let line = cs_strip_comment(raw_lines[li].clone()).trim().clone()
+        li += 1
+        if line.len() == 0 {
+            continue
+        }
+        if line.starts_with("[[") {
+            return .None
+        }
+        if line.starts_with("[") && line.ends_with("]") {
+            let name = line[1..line.len() - 1].trim().clone()
+            if tables.contains(name.clone()) {
+                return .None
+            }
+            tables.push(name.clone())
+            mut_table = name.clone()
+            let parts = name.split(".")
+            if parts.len() > 0 && parts[0] == "workspace" {
+                mut_has_workspace = true
+            }
+            if name == "package" {
+                mut_has_package = true
+            }
+            if parts.len() >= 3 && (parts[0] == "package" || parts[0] == "workspace")
+                && parts[1] == "metadata"
+                && (parts[2] == "cargo-shear" || parts[2] == "shear"
+                    || parts[2] == "cargo-machete" || parts[2] == "machete")
+            {
+                if parts[0] == "package" {
+                    mut_package_audit = true
+                } else {
+                    mut_workspace_audit = true
+                }
+            }
+            continue
+        }
+        let eq = line.find("=") ?? line.len()
+        if eq >= line.len() {
+            return .None
+        }
+        let key = line[..eq].trim().clone()
+        let mut_value = line[eq + 1..].trim().clone()
+        while cs_bracket_balance(mut_value.clone()) > 0 && li < raw_lines.len() {
+            let next = cs_strip_comment(raw_lines[li].clone()).trim().clone()
+            li += 1
+            if next.len() == 0 {
+                continue
+            }
+            mut_value.push(" ")
+            mut_value.push(next)
+        }
+        if mut_table == "workspace" {
+            if key == "members" {
+                if mut_seen_members {
+                    return .None
+                }
+                mut_seen_members = true
+                match cs_string_array_from_value(mut_value) {
+                    .Some(v) => {
+                        for item in v {
+                            members.push(item.clone())
+                        }
+                        mut_has_workspace = true
+                    }
+                    .None => return .None
+                }
+            } else if key == "exclude" {
+                if mut_seen_exclude {
+                    return .None
+                }
+                mut_seen_exclude = true
+                match cs_string_array_from_value(mut_value) {
+                    .Some(v) => {
+                        for item in v {
+                            exclude.push(item.clone())
+                        }
+                        mut_has_workspace = true
+                    }
+                    .None => return .None
+                }
+            }
+            continue
+        }
+        if mut_table == "package" && key == "workspace" {
+            match cs_unquote(mut_value) {
+                .Some(v) => mut_package_workspace = .Some(v),
+                .None => return .None
+            }
+            continue
+        }
+        let table_parts = mut_table.split(".")
+        let is_workspace_deps = table_parts.len() >= 2 && table_parts[0] == "workspace"
+            && table_parts[1] == "dependencies"
+        let is_member_deps = {
+            let last = if table_parts.len() > 0 { table_parts[table_parts.len() - 1] } else { "" }
+            !is_workspace_deps && (last == "dependencies" || last == "dev-dependencies"
+                || last == "build-dependencies")
+        }
+        if is_workspace_deps {
+            mut_has_dependencies = true
+            let alias = key.clone()
+            let mut_path: Option<str> = .None
+            if mut_value.starts_with("{") {
+                match cs_parse_inline_fields(mut_value.clone()) {
+                    .Some(fields) => mut_path = cs_inline_path(fields),
+                    .None => return .None
+                }
+            } else if cs_unquote(mut_value.clone()).is_none() {
+                return .None
+            }
+            let mut_exists = false
+            let existing: Vec<(str, Option<str>)> = Vec.new()
+            for pair in workspace_deps.clone() {
+                if pair.0 == alias {
+                    existing.push((alias.clone(), mut_path.clone()))
+                    mut_exists = true
+                } else {
+                    existing.push(pair.clone())
+                }
+            }
+            if mut_exists {
+                workspace_deps = existing
+            } else {
+                workspace_deps.push((alias.clone(), mut_path.clone()))
+            }
+            continue
+        }
+        if is_member_deps {
+            mut_has_dependencies = true
+            let parts = key.split(".")
+            if parts.len() >= 2 && parts[1] == "workspace" {
+                if mut_value.trim() != "true" {
+                    return .None
+                }
+                if !inherited.contains(parts[0].clone()) {
+                    inherited.push(parts[0].clone())
+                }
+                continue
+            }
+            if parts.len() >= 2 && parts[1] == "path" {
+                match cs_unquote(mut_value) {
+                    .Some(p) => dependency_paths.push(p),
+                    .None => return .None
+                }
+                continue
+            }
+            if parts.len() == 1 {
+                if mut_value.starts_with("{") {
+                    match cs_parse_inline_fields(mut_value.clone()) {
+                        .Some(fields) => {
+                            match cs_inline_path(fields.clone()) {
+                                .Some(p) => dependency_paths.push(p),
+                                .None => {}
+                            }
+                            if cs_inline_workspace_true(fields) {
+                                if !inherited.contains(key.clone()) {
+                                    inherited.push(key.clone())
+                                }
+                            }
+                        }
+                        .None => return .None
+                    }
+                } else if cs_unquote(mut_value).is_none() {
+                    return .None
+                }
+            }
+            continue
+        }
+    }
+    if !mut_has_package && !mut_has_workspace {
+        return .None
+    }
+    .Some(CsMeta {
+        has_package: mut_has_package,
+        has_workspace: mut_has_workspace,
+        members,
+        exclude,
+        package_workspace: mut_package_workspace,
+        dependency_paths,
+        inherited_dependencies: inherited,
+        workspace_dependencies: workspace_deps,
+        has_dependencies: mut_has_dependencies,
+        package_audit_config: mut_package_audit,
+        workspace_audit_config: mut_workspace_audit,
+    })
+}
+
+fn cs_cargo_relative(base: str, value: str) -> Option<str> {
+    if value.len() == 0 || value.starts_with("/") {
+        return .None
+    }
+    let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@./ *-"
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        let mut_ok = false
+        let k: u64 = 0
+        while k < allowed.len() {
+            if allowed.byte(k) == b {
+                mut_ok = true
+            }
+            k += 1
+        }
+        if !mut_ok {
+            return .None
+        }
+        i += 1
+    }
+    let joined = if base == "." || base.len() == 0 {
+        value.clone()
+    } else {
+        "${base}/${value}".clone()
+    }
+    let normalized = mbc_posix_normalize(joined)
+    if normalized == ".." || normalized.starts_with("../") {
+        return .None
+    }
+    .Some(normalized)
+}
+
+fn cs_manifest_path(directory: str) -> str {
+    if directory == "." || directory.len() == 0 {
+        "Cargo.toml".clone()
+    } else {
+        "${directory}/Cargo.toml".clone()
+    }
+}
+
+fn cs_manifest(scan: RepositoryScanContext, directory: str) -> Option<CsProject> {
+    let text = scan.cached_text(cs_manifest_path(directory.clone())) ?? return .None
+    let meta = cs_meta_parse(text)?;
+    .Some(CsProject { directory: directory.clone(), meta: meta.clone() })
+}
+
+fn cs_dirname(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    if slash < path.len() {
+        path[..slash].clone()
+    } else {
+        ".".clone()
+    }
+}
+
+fn cs_parent(directory: str) -> str {
+    if directory == "." || directory.len() == 0 {
+        return "".clone()
+    }
+    let slash = directory.rfind("/") ?? directory.len()
+    if slash >= directory.len() {
+        ".".clone()
+    } else {
+        directory[..slash].clone()
+    }
+}
+
+fn cs_excluded(meta: CsMeta, root_dir: str, target: str) -> Option<bool> {
+    for ex in meta.exclude {
+        let rel = cs_cargo_relative(root_dir.clone(), ex.clone())?;
+        if rel.contains("*") {
+            return .None
+        }
+        if target == rel || target.starts_with("${rel}/".clone()) {
+            return .Some(true)
+        }
+    }
+    .Some(false)
+}
+
+fn cs_has_package(packages: Vec<CsProject>, directory: str) -> bool {
+    for p in packages {
+        if p.directory == directory {
+            return true
+        }
+    }
+    false
+}
+
+fn cs_owned_dir(scan: RepositoryScanContext, directory: str) -> bool {
+    if directory == "." || directory.len() == 0 {
+        return true
+    }
+    if directory.starts_with("/") {
+        return false
+    }
+    scan.cached_has_prefix("${directory}/".clone())
+}
+
+fn cs_add_pending(mut pending: Vec<str>, directory: str) {
+    if !pending.contains(directory.clone()) {
+        pending.push(directory.clone())
+    }
+}
+
+fn cs_workspace_dependency_has(meta: CsMeta, alias: str) -> Option<Option<str>> {
+    for pair in meta.workspace_dependencies {
+        if pair.0 == alias {
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+fn cs_workspace_build(
+    scan: RepositoryScanContext,
+    directory: str,
+    root_meta: CsMeta,
+) -> Option<CsWorkspace> {
+    if !root_meta.has_workspace {
+        if !root_meta.has_package {
+            return .None
+        }
+        let root = cs_manifest(scan, directory.clone())?;
+        let packages: Vec<CsProject> = Vec.new()
+        packages.push(root.clone())
+        return .Some(CsWorkspace { directory: directory.clone(), meta: root_meta.clone(), packages })
+    }
+    let pending: Vec<str> = Vec.new()
+    if root_meta.has_package {
+        pending.push(directory.clone())
+    }
+    for member in root_meta.members.clone() {
+        let relative = cs_cargo_relative(directory.clone(), member.clone())?;
+        if relative.contains("*") {
+            let suffix = "/*"
+            if !relative.ends_with(suffix) {
+                return .None
+            }
+            let prefix = relative[..relative.len() - 2].clone()
+            if prefix.contains("*") {
+                return .None
+            }
+            let base_prefix = if prefix == "." || prefix.len() == 0 {
+                "".clone()
+            } else {
+                "${prefix}/".clone()
+            }
+            let dirs: Vec<str> = Vec.new()
+            for path in scan.cached_paths() {
+                if base_prefix.len() > 0 && !path.starts_with(base_prefix.clone()) {
+                    continue
+                }
+                if base_prefix.len() == 0 && path.starts_with(".") {
+                    continue
+                }
+                let rest = path[base_prefix.len()..].clone()
+                let slash = rest.find("/") ?? rest.len()
+                if slash >= rest.len() {
+                    continue
+                }
+                let seg = rest[..slash].clone()
+                let dir = if prefix == "." || prefix.len() == 0 {
+                    seg.clone()
+                } else {
+                    "${prefix}/${seg}".clone()
+                };
+                if dir.len() > 0 && !dirs.contains(dir.clone()) {
+                    dirs.push(dir)
+                }
+            }
+            if dirs.len() == 0 {
+                return .None
+            }
+            dirs.sort()
+            for dir in dirs {
+                let excluded = cs_excluded(root_meta.clone(), directory.clone(), dir.clone())?;
+                if excluded {
+                    continue
+                }
+                if cs_manifest(scan, dir.clone()).is_none() {
+                    return .None
+                }
+                cs_add_pending(mut pending, dir)
+            }
+        } else {
+            let excluded = cs_excluded(root_meta.clone(), directory.clone(), relative.clone())?;
+            if excluded {
+                continue
+            }
+            if cs_manifest(scan, relative.clone()).is_none() {
+                return .None
+            }
+            cs_add_pending(mut pending, relative)
+        }
+    }
+    if pending.len() == 0 {
+        return .None
+    }
+    pending.sort()
+    let packages: Vec<CsProject> = Vec.new()
+    let idx: u64 = 0
+    while idx < pending.len() {
+        let current = pending[idx].clone()
+        if cs_has_package(packages.clone(), current.clone()) {
+            idx += 1
+            continue
+        }
+        let member = cs_manifest(scan, current.clone())?;
+        if !member.meta.has_package {
+            return .None
+        }
+        if current != directory && member.meta.has_workspace {
+            return .None
+        }
+        match member.meta.package_workspace.clone() {
+            .Some(pw) => {
+                let relative = cs_cargo_relative(current.clone(), pw)?;
+                if relative != directory {
+                    return .None
+                }
+            }
+            .None => {}
+        }
+        packages.push(member.clone())
+        let dependency_targets: Vec<str> = Vec.new()
+        for dep in member.meta.dependency_paths.clone() {
+            let target = cs_cargo_relative(current.clone(), dep)?;
+            dependency_targets.push(target)
+        }
+        for alias in member.meta.inherited_dependencies.clone() {
+            match cs_workspace_dependency_has(root_meta.clone(), alias.clone()) {
+                .None => return .None,
+                .Some(path_opt) => {
+                    match path_opt {
+                        .Some(path) => {
+                            let target = cs_cargo_relative(directory.clone(), path)?;
+                            dependency_targets.push(target)
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+        for target in dependency_targets {
+            if directory != "." && target != directory
+                && !target.starts_with("${directory}/".clone())
+            {
+                continue
+            }
+            let excluded = cs_excluded(root_meta.clone(), directory.clone(), target.clone())?;
+            if excluded {
+                continue
+            }
+            let candidate = cs_manifest(scan, target.clone())?;
+            if candidate.meta.has_workspace && target != directory {
+                continue
+            }
+            if !cs_has_package(packages.clone(), target.clone()) {
+                cs_add_pending(mut pending, target)
+            }
+        }
+        idx += 1
+    }
+    if packages.len() == 0 {
+        return .None
+    }
+    packages.sort_by { a, b => if a.directory < b.directory { Ordering.Less } else if a.directory > b.directory { Ordering.Greater } else { Ordering.Equal } }
+    .Some(CsWorkspace {
+        directory: directory.clone(),
+        meta: root_meta.clone(),
+        packages,
+    })
+}
+
+fn cs_find_package(workspace: CsWorkspace, directory: str) -> bool {
+    for p in workspace.packages {
+        if p.directory == directory {
+            return true
+        }
+    }
+    false
+}
+
+fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option<CsWorkspace> {
+    if start.starts_with("/") || !cs_owned_dir(scan, start.clone()) {
+        return .None
+    }
+    let mut_directory = start.clone()
+    let mut_depth: u64 = 0
+    while mut_depth < 128 {
+        let manifest_path = cs_manifest_path(mut_directory.clone())
+        if scan.cached_has_text(manifest_path) {
+            let project = cs_manifest(scan, mut_directory.clone())?;
+            if project.meta.has_workspace {
+                return cs_workspace_build(scan, mut_directory, project.meta)
+            }
+            match project.meta.package_workspace.clone() {
+                .Some(pw) => {
+                    let selected = cs_cargo_relative(mut_directory.clone(), pw)?;
+                    let root = cs_manifest(scan, selected.clone())?;
+                    if !root.meta.has_workspace {
+                        return .None
+                    }
+                    match cs_excluded(root.meta.clone(), root.directory.clone(), mut_directory.clone()) {
+                        .Some(false) => {}
+                        _ => return .None
+                    }
+                    let workspace = cs_workspace_build(scan, root.directory.clone(), root.meta)?;
+                    if cs_find_package(workspace.clone(), mut_directory.clone()) {
+                        return .Some(workspace)
+                    }
+                    return .None
+                }
+                .None => {
+                    let ancestor = mut_directory.clone()
+                    let mut_search: u64 = 0
+                    while mut_search < 128 && ancestor != "." {
+                        let next_ancestor = if ancestor.contains("/") {
+                            let slash = ancestor.rfind("/") ?? ancestor.len()
+                            ancestor[..slash].clone()
+                        } else {
+                            ".".clone()
+                        }
+                        ancestor = next_ancestor
+                        if scan.cached_has_text(cs_manifest_path(ancestor.clone())) {
+                            let root = cs_manifest(scan, ancestor.clone())?;
+                            if !root.meta.has_workspace {
+                                mut_search += 1
+                                continue
+                            }
+                            match cs_excluded(root.meta.clone(), ancestor.clone(), mut_directory.clone()) {
+                                .None => return .None,
+                                .Some(true) => {
+                                    return cs_workspace_build(
+                                        scan,
+                                        mut_directory.clone(),
+                                        project.meta.clone(),
+                                    )
+                                }
+                                .Some(false) => {
+                                    let workspace = cs_workspace_build(
+                                        scan,
+                                        ancestor.clone(),
+                                        root.meta.clone(),
+                                    )?;
+                                    if cs_find_package(workspace.clone(), mut_directory.clone()) {
+                                        return .Some(workspace)
+                                    }
+                                    return .None
+                                }
+                            }
+                        }
+                        mut_search += 1
+                    }
+                    return cs_workspace_build(scan, mut_directory.clone(), project.meta)
+                }
+            }
+        }
+        if explicit || mut_directory == "." {
+            return .None
+        }
+        mut_directory = cs_parent(mut_directory)
+        mut_depth += 1
+    }
+    .None
+}
+
+fn cs_read_project(
+    scan: RepositoryScanContext,
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    args: Vec<str>,
+) -> Option<CsProjectRead> {
+    let cwd_opt = pnx_rust_workflow_directory(workflow, job, step)
+    let .Some(cwd) = cwd_opt else { return .None }
+    let selectors: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--manifest-path" {
+            if i + 1 >= args.len() {
+                return .None
+            }
+            selectors.push(args[i + 1].clone())
+            i += 1
+        } else if arg.starts_with("--manifest-path=") {
+            selectors.push(arg[16..].clone())
+        }
+        i += 1
+    }
+    if selectors.len() > 1 {
+        return .None
+    }
+    let has_manifest = selectors.len() == 1
+    let manifest = if has_manifest { selectors[0].clone() } else { "".clone() }
+    let target = if !has_manifest {
+        cwd.clone()
+    } else {
+        cs_cargo_relative(cwd.clone(), manifest.clone())?
+    }
+    if target.contains("*") {
+        return .None
+    }
+    if has_manifest && mbc_posix_basename(target.clone()) != "Cargo.toml" {
+        return .None
+    }
+    let start_dir = if has_manifest {
+        cs_dirname(target.clone())
+    } else {
+        target.clone()
+    }
+    let workspace = cs_resolve(scan, start_dir, has_manifest)?;
+    .Some(CsProjectRead {
+        directory: workspace.directory.clone(),
+        workspace,
+    })
+}
+
+fn cs_add_workspace(mut workspaces: Vec<CsWorkspace>, workspace: CsWorkspace) {
+    let mut_exists = false
+    let existing: Vec<CsWorkspace> = Vec.new()
+    for item in workspaces.clone() {
+        if item.directory == workspace.directory {
+            existing.push(workspace.clone())
+            mut_exists = true
+        } else {
+            existing.push(item.clone())
+        }
+    }
+    if mut_exists {
+        workspaces = existing
+    } else {
+        workspaces.push(workspace.clone())
+    }
+}
+
+fn cs_with_nonempty(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let .Some(with_id) = step.with_node else { return false }
+    let value = workflow.doc.value(with_id)
+    match value {
+        .Map(pairs) => pairs.len() > 0,
+        .Null => false,
+        _ => true
+    }
+}
+
+fn cs_compute_coverage(scan: RepositoryScanContext, workflows: Vec<WorkflowDocument>) -> CsCoverage {
+    let workspaces: Vec<CsWorkspace> = Vec.new()
+    let checked: Vec<str> = Vec.new()
+    let uncertain: Vec<str> = Vec.new()
+    let recursive: Vec<str> = Vec.new()
+    let mut_unknown = false
+    match cs_resolve(scan, ".".clone(), true) {
+        .Some(root) => cs_add_workspace(mut workspaces, root),
+        .None => {}
+    }
+    for workflow in workflows {
+        for job in workflow.jobs.clone() {
+            for step in job.steps.clone() {
+                let uses = step.uses ?? "".clone()
+                if uses.starts_with("bnjbvr/cargo-machete@") {
+                    let checkouts: Vec<WorkflowStep> = Vec.new()
+                    for candidate in job.steps.clone() {
+                        if (candidate.uses ?? "".clone()).starts_with("actions/checkout@") {
+                            checkouts.push(candidate.clone())
+                        }
+                    }
+                    let mut_bad = checkouts.len() > 1;
+                    if checkouts.len() > 0 && checkouts[0].with_cache.get("repository").is_some() {
+                        mut_bad = true
+                    }
+                    if cs_with_nonempty(workflow, step) {
+                        mut_bad = true
+                    }
+                    if mut_bad {
+                        mut_unknown = true
+                    } else {
+                        recursive.push(".".clone())
+                    }
+                }
+                let run = step.run ?? "".clone()
+                for invocation in shell_invocations(run.clone(), false) {
+                    if invocation.len() == 0 {
+                        continue
+                    }
+                    let tool = invocation[0].clone()
+                    let mut_args: Vec<str> = Vec.new()
+                    let mut_action = "".clone()
+                    let mut_valid_tool = false
+                    if tool == "cargo" {
+                        mut_valid_tool = true
+                        let rest: Vec<str> = invocation.slice(1, invocation.len())
+                        let mut_start: u64 = 0
+                        if rest.len() > 0 && rest[0].starts_with("+") {
+                            mut_start = 1
+                        }
+                        if mut_start < rest.len() {
+                            mut_action = rest[mut_start].clone()
+                            let mut_i = mut_start + 1
+                            while mut_i < rest.len() {
+                                mut_args.push(rest[mut_i].clone())
+                                mut_i += 1
+                            }
+                        }
+                    } else if tool == "cargo-shear" {
+                        mut_valid_tool = true
+                        mut_action = "shear".clone()
+                        let mut_i = 1
+                        while mut_i < invocation.len() {
+                            mut_args.push(invocation[mut_i].clone())
+                            mut_i += 1
+                        }
+                    } else if tool == "cargo-machete" {
+                        mut_valid_tool = true
+                        mut_action = "machete".clone()
+                        let mut_i = 1
+                        while mut_i < invocation.len() {
+                            mut_args.push(invocation[mut_i].clone())
+                            mut_i += 1
+                        }
+                    } else if tool == "cargo-udeps" {
+                        mut_valid_tool = true
+                        mut_action = "udeps".clone()
+                        let mut_i = 1
+                        while mut_i < invocation.len() {
+                            mut_args.push(invocation[mut_i].clone())
+                            mut_i += 1
+                        }
+                    }
+                    if !mut_valid_tool {
+                        continue
+                    }
+                    let audit = mut_action == "shear" || mut_action == "machete" || mut_action == "udeps"
+                    if !audit && mut_action != "build" && mut_action != "check"
+                        && mut_action != "test" && mut_action != "bench" && mut_action != "clippy"
+                        && mut_action != "doc" && mut_action != "run" && mut_action != "nextest"
+                    {
+                        continue
+                    }
+                    let mut_help = false
+                    for arg in mut_args.clone() {
+                        if arg == "--help" || arg == "-h" || arg == "--version" || arg == "-V" {
+                            mut_help = true
+                        }
+                    }
+                    if mut_help {
+                        continue
+                    }
+                    if mut_action == "machete" {
+                        let cwd_opt = pnx_rust_workflow_directory(workflow, job, step)
+                        let mut_paths: Vec<str> = Vec.new()
+                        let mut_is_unknown = cwd_opt.is_none()
+                        let cwd = match cwd_opt.clone() {
+                            .Some(v) => v,
+                            .None => "".clone()
+                        }
+                        for arg in mut_args.clone() {
+                            if arg == "--with-metadata" || arg == "--json" || arg == "--quiet" {
+                                continue
+                            }
+                            let target_opt: Option<str> = if cwd_opt.is_none() || arg.starts_with("-") {
+                                .None
+                            } else {
+                                cs_cargo_relative(cwd.clone(), arg.clone())
+                            }
+                            match target_opt {
+                                .Some(target) => {
+                                    if target.contains("*")
+                                        || !cs_owned_dir(scan, target.clone())
+                                    {
+                                        mut_is_unknown = true
+                                    } else {
+                                        mut_paths.push(target)
+                                    }
+                                }
+                                .None => mut_is_unknown = true
+                            }
+                        }
+                        if mut_is_unknown {
+                            mut_unknown = true
+                        } else if mut_paths.len() > 0 {
+                            for p in mut_paths {
+                                if !recursive.contains(p.clone()) {
+                                    recursive.push(p.clone())
+                                }
+                            }
+                        } else if cwd.len() > 0 {
+                            if !recursive.contains(cwd.clone()) {
+                                recursive.push(cwd)
+                            }
+                        }
+                        match cs_read_project(
+                            scan,
+                            workflow,
+                            job,
+                            step,
+                            Vec.new(),
+                        ) {
+                            .Some(project) => cs_add_workspace(mut workspaces, project.workspace),
+                            .None => {}
+                        }
+                        continue
+                    }
+                    match cs_read_project(
+                        scan,
+                        workflow,
+                        job,
+                        step,
+                        mut_args.clone(),
+                    ) {
+                        .Some(project) => {
+                            let workspace_dir = project.directory.clone();
+                            let has_ws = project.workspace.meta.has_workspace;
+                            cs_add_workspace(mut workspaces, project.workspace)
+                            if !audit {
+                                continue
+                            }
+                            let mut_scope_args: u64 = 0
+                            for arg in mut_args.clone() {
+                                if arg == "--deny-warnings" || arg == "--fix" || arg == "--expand"
+                                    || arg == "--all-targets" || arg == "--all-features"
+                                    || arg == "--workspace" || arg == "--all"
+                                    || arg.starts_with("--format=")
+                                {
+                                    continue
+                                }
+                                mut_scope_args += 1
+                            }
+                            let mut_uncertain = mut_scope_args > 0
+                            if mut_action == "udeps" && has_ws {
+                                let mut_has_ws_flag = false
+                                for arg in mut_args.clone() {
+                                    if arg == "--workspace" || arg == "--all" {
+                                        mut_has_ws_flag = true
+                                    }
+                                }
+                                if !mut_has_ws_flag {
+                                    mut_uncertain = true
+                                }
+                            }
+                            if mut_uncertain {
+                                if !uncertain.contains(workspace_dir.clone()) {
+                                    uncertain.push(workspace_dir)
+                                }
+                            } else if !checked.contains(workspace_dir.clone()) {
+                                checked.push(workspace_dir)
+                            }
+                        }
+                        .None => {
+                            if audit {
+                                mut_unknown = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    workspaces.sort_by { a, b => if a.directory < b.directory { Ordering.Less } else if a.directory > b.directory { Ordering.Greater } else { Ordering.Equal } }
+    CsCoverage { workspaces, checked, uncertain, recursive, unknown: mut_unknown }
+}
+
+fn cs_covered(coverage: CsCoverage, workspace_dir: str, directory: str) -> bool {
+    if coverage.checked.contains(workspace_dir) {
+        return true
+    }
+    for base in coverage.recursive.clone() {
+        if base == "." || directory == base || directory.starts_with("${base}/".clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn cs_uncertain(coverage: CsCoverage, workspace_dir: str) -> bool {
+    coverage.unknown || coverage.uncertain.contains(workspace_dir)
+}
+
+fn cs_has_config_file(scan: RepositoryScanContext, directory: str) -> bool {
+    for name in [".cargo-shear.toml", ".shear.toml", "shear.toml", ".machete.toml"] {
+        let path = cs_cargo_relative(directory.clone(), name.clone()) ?? continue
+        if scan.cached_has(path.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn cs_push_unique(mut items: Vec<str>, value: str) {
+    if !items.contains(value.clone()) {
+        items.push(value.clone())
+    }
+}
+
+fn cs_join(items: Vec<str>, sep: str) -> str {
+    let out = "".clone()
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 { out.push(sep.clone()) }
+        out.push(items[i].clone())
+        i += 1
+    }
+    out
+}
+
+fn cs_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-cargo-shear-in-ci",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-cargo-shear-in-ci.md",
+    )
+}
+
+pub fn collect_prefer_cargo_shear_in_ci_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let coverage = cs_compute_coverage(scan, workflows)
+    let meta = cs_meta()
+    for workspace in coverage.workspaces.clone() {
+        let directory = workspace.directory.clone()
+        let configured = cs_has_config_file(scan, directory.clone())
+        if cs_uncertain(coverage.clone(), directory.clone())
+            || configured || workspace.meta.workspace_audit_config
+        {
+            continue
+        }
+        let uncovered: Vec<str> = Vec.new()
+        if workspace.meta.workspace_dependencies.len() > 0
+            && !cs_covered(coverage.clone(), directory.clone(), directory.clone())
+        {
+            cs_push_unique(mut uncovered, directory.clone())
+        }
+        for member in workspace.packages.clone() {
+            if !member.meta.has_dependencies || member.meta.package_audit_config
+                || cs_covered(coverage.clone(), directory.clone(), member.directory.clone())
+            {
+                continue
+            }
+            let configured_member = if member.directory == directory {
+                false
+            } else {
+                cs_has_config_file(scan, member.directory.clone())
+            }
+            if !configured_member {
+                cs_push_unique(mut uncovered, member.directory)
+            }
+        }
+        if uncovered.len() == 0 {
+            continue
+        }
+        uncovered.sort()
+        let mut_ai_paths: Vec<str> = Vec.new()
+        let count = if uncovered.len() > 8 { 8 } else { uncovered.len() }
+        let i: u64 = 0
+        while i < count {
+            let p = cs_manifest_path(uncovered[i].clone())
+            mut_ai_paths.push(p)
+            i += 1
+        }
+        let mut_ai_text = cs_join(mut_ai_paths, ", ".clone())
+        if uncovered.len() > 8 {
+            mut_ai_text.push(", ...")
+        }
+        let location_path = cs_manifest_path(directory.clone())
+        let message = "Rust project \"${directory}\" has dependency declarations without a visible covering unused-dependency check (cargo-shear or cargo-machete) in CI.".clone()
+        let why = "Unused dependencies can add compilation work and build-graph synchronization. A static dependency audit can identify candidates, but declared dependencies alone do not prove waste; generated imports, features and platforms need review.".clone()
+        let suggestion = "If compatible, run cargo shear --deny-warnings (or an equivalent cargo-machete check) from project \"${directory}\". Review false positives and intentional exclusions before removing dependencies.".clone()
+        let measurement = "Compare equivalent cargo build/check time, dependency counts and target size after reviewing and removing confirmed-unused dependencies.".clone()
+        let ai = "Review project \"${directory}\" and uncovered dependency declarations at ${mut_ai_text}. Check actual CI cwd and checker scope. Workspace metadata applies to members; a member's package ignore does not configure siblings. Preserve macro-generated imports, feature-only dependencies, intentional exclusions and workspace-hack crates. Trial a covering audit with the same workspace/features, review each finding, then build and test. Do not edit unrelated root/sibling projects merely to clear this warning.".clone()
+        let diagnostic = rd_build_diagnostic(
+            context,
+            meta.clone(),
+            location_path.clone(),
+            message,
+            why,
+            suggestion,
+            measurement,
+            ai,
+            45,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = 1
+        diagnostic.location.column = 1
+        findings.push(diagnostic)
+    }
+    findings
+}

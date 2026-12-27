@@ -1,0 +1,67 @@
+namespace actions_performance_lint
+
+// Mirrors test/analyze-repository-ungated-pr-cache-save.test.ts. The TS cases
+// run through analyzeRepository; the Blood port calls the check directly.
+// `$${{ ... }}` is the Blood spelling of a literal `${{ ... }}`.
+
+fn ungated_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+test "ungated-pr-cache-save flags a commit-pinned unguarded save on a pull_request workflow" {
+    let w = ungated_workflow(
+        "name: CI\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n      - uses: actions/cache@v5\n        with:\n          path: .turbo/cache\n          key: turbo-build-$${{ runner.os }}-$${{ github.sha }}\n      - run: pnpm build\n",
+    )?
+    let findings = check_ungated_pr_cache_save(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "ungated-pr-cache-save"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 55
+    assert findings[0].message.contains("saves Actions caches from pull_request runs")
+}
+
+test "ungated-pr-cache-save abstains without a branch consumer" {
+    let tags = ungated_workflow(
+        "on:\n  push:\n    tags: [v*]\n  pull_request:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v5\n        with:\n          key: k-$${{ github.sha }}\n",
+    )?
+    assert check_ungated_pr_cache_save(tags).len() == 0
+
+    let pr_only = ungated_workflow(
+        "on:\n  pull_request:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v5\n        with:\n          key: k-$${{ github.sha }}\n",
+    )?
+    assert check_ungated_pr_cache_save(pr_only).len() == 0
+}
+
+test "ungated-pr-cache-save treats merge-group saves as dead regardless of key" {
+    let w = ungated_workflow(
+        "on:\n  merge_group:\n    types: [checks_requested]\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v5\n        with:\n          path: .turbo/cache\n          key: turbo-hash\n",
+    )?
+    let findings = check_ungated_pr_cache_save(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("merge-queue runs")
+}
+
+test "ungated-pr-cache-save skips push-gated and restore-only steps" {
+    let gated = ungated_workflow(
+        "on:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache/save@v5\n        if: github.ref == 'refs/heads/main' && github.event_name == 'push'\n        with:\n          path: .turbo/cache\n          key: turbo-$${{ github.sha }}\n",
+    )?
+    assert check_ungated_pr_cache_save(gated).len() == 0
+
+    let restore_only = ungated_workflow(
+        "on:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v5\n        with:\n          path: ~/.pnpm-store\n          key: pnpm-$${{ hashFiles('pnpm-lock.yaml') }}\n      - uses: actions/cache/restore@v5\n        with:\n          path: .turbo/cache\n          key: turbo-$${{ github.sha }}\n",
+    )?
+    assert check_ungated_pr_cache_save(restore_only).len() == 0
+}
+
+test "ungated-pr-cache-save respects cache-mode and job-level guards" {
+    let read_mode = ungated_workflow(
+        "on:\n  pull_request:\n  push:\n    branches: [main]\ncache-mode: read\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v5\n        with:\n          key: k-$${{ github.sha }}\n",
+    )?
+    assert check_ungated_pr_cache_save(read_mode).len() == 0
+
+    let job_guard = ungated_workflow(
+        "on:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    if: github.event_name == 'push'\n    steps:\n      - uses: actions/cache@v5\n        with:\n          key: k-$${{ github.sha }}\n",
+    )?
+    assert check_ungated_pr_cache_save(job_guard).len() == 0
+}

@@ -1,0 +1,56 @@
+namespace actions_performance_lint
+
+// Tests for the repeated-build-context helper.
+
+fn rbc_test_wf(jobs: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n$jobs")?
+}
+
+test "comparable build finds a build after matching setup" {
+    let w = rbc_test_wf(
+        "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - run: npm ci\n      - run: npm run build\n",
+    )?
+    let builds = rbc_comparable_builds(w, w.jobs[0])
+    assert builds.len() == 1
+    assert builds[0].tool == "npm-build"
+    assert builds[0].step_index == 3
+}
+
+test "comparable build requires a standard hosted runner" {
+    let w = rbc_test_wf(
+        "  build:\n    runs-on: self-hosted\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run build\n",
+    )?
+    assert rbc_comparable_builds(w, w.jobs[0]).len() == 0
+}
+
+test "comparable build keys differ for visible input changes" {
+    let first = rbc_test_wf(
+        "  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run build\n",
+    )?
+    let other = rbc_test_wf(
+        "  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: main\n      - run: npm run build\n",
+    )?
+    let a = rbc_comparable_builds(first, first.jobs[0])
+    let b = rbc_comparable_builds(other, other.jobs[0])
+    assert a.len() == 1 && b.len() == 1
+    assert a[0].key != b[0].key
+}
+
+test "comparable build ignores dependency-only cache steps" {
+    let w = rbc_test_wf(
+        "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm\n      - run: npm run build\n",
+    )?
+    assert rbc_comparable_builds(w, w.jobs[0]).len() == 1
+}
+
+test "comparable build stops at opaque steps and expressions" {
+    let opaque = rbc_test_wf(
+        "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: ./.github/actions/prepare\n      - run: npm run build\n",
+    )?
+    assert rbc_comparable_builds(opaque, opaque.jobs[0]).len() == 0
+
+    let dynamic = rbc_test_wf(
+        "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm run build -- $${{ inputs.target }}\n",
+    )?
+    assert rbc_comparable_builds(dynamic, dynamic.jobs[0]).len() == 0
+}

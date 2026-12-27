@@ -1,0 +1,26 @@
+namespace actions_performance_lint
+
+// Tests for workflow-input-condition-decision.
+
+fn wic_decision(
+    declared: DeclaredInputType,
+    usage: InputUsage,
+    via_event: bool,
+) -> WorkflowInputConditionDecisionInput {
+    WorkflowInputConditionDecisionInput {
+        declared_type: declared,
+        usage,
+        via_event_inputs: via_event,
+    }
+}
+
+test "workflow input condition decision for booleans and strings" {
+    assert workflow_input_condition_is_broken(wic_decision(.Boolean, .StringLiteral, false))
+    assert !workflow_input_condition_is_broken(wic_decision(.Boolean, .Bare, false))
+    assert workflow_input_condition_is_broken(wic_decision(.Boolean, .Bare, true))
+    assert !workflow_input_condition_is_broken(wic_decision(.Boolean, .StringLiteral, true))
+    assert workflow_input_condition_is_broken(wic_decision(.String, .BooleanLiteral, false))
+    assert !workflow_input_condition_is_broken(wic_decision(.String, .StringLiteral, false))
+    assert !workflow_input_condition_is_broken(wic_decision(.Number, .StringLiteral, false))
+    assert !workflow_input_condition_is_broken(wic_decision(.Unknown, .Bare, true))
+}

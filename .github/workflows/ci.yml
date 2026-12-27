@@ -12,6 +12,12 @@ on:
       - "docs/**"
       - "**/*.md"
   workflow_dispatch:
+    inputs:
+      macos:
+        description: "Also run the best-effort macOS arm64 job"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -21,10 +27,210 @@ permissions:
   contents: read
 
 jobs:
+  blood:
+    name: Blood (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+    env:
+      BLOOD_VERSION: "0.0.25"
+
+    steps:
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Cache Blood toolchain
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl --fail --location --silent --show-error \
+              --retry 4 --retry-delay 2 --retry-max-time 120 \
+              --connect-timeout 15 --max-time 120 \
+              "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
+              --output "$RUNNER_TEMP/install-blood.sh"
+            sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Blood check
+        working-directory: blood
+        run: blood check
+
+      - name: Blood test
+        working-directory: blood
+        run: blood test
+
+      - name: Blood release build
+        working-directory: blood
+        run: blood build --release -o "$RUNNER_TEMP/ci-perf-lint"
+
+      - name: Smoke test release binary
+        run: |
+          "$RUNNER_TEMP/ci-perf-lint" --version
+          "$RUNNER_TEMP/ci-perf-lint" . --workflow-only --format text > /dev/null
+
+  blood-macos:
+    name: Blood (macos-arm64, opt-in)
+    if: ${{ inputs.macos }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      BLOOD_VERSION: "0.0.25"
+
+    steps:
+      - name: Disable Spotlight indexing (macOS)
+        run: sudo mdutil -a -i off
+
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Cache Blood toolchain
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl --fail --location --silent --show-error \
+              --retry 4 --retry-delay 2 --retry-max-time 120 \
+              --connect-timeout 15 --max-time 120 \
+              "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
+              --output "$RUNNER_TEMP/install-blood.sh"
+            sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Blood release build
+        working-directory: blood
+        run: blood build --release -o "$RUNNER_TEMP/ci-perf-lint"
+
+      - name: Smoke test release binary
+        run: |
+          "$RUNNER_TEMP/ci-perf-lint" --version
+          "$RUNNER_TEMP/ci-perf-lint" . --workflow-only --format text > /dev/null
+
+  blood-windows:
+    name: Blood (windows-x86_64)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      BLOOD_VERSION: "0.0.25"
+      LLVM_VERSION: "21.1.8"
+      LLVM_WIN64_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+      LLVM_WIN64_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+
+    steps:
+      - name: Allow sparse checkout past Windows-reserved repo paths
+        shell: pwsh
+        run: git config --global core.protectNTFS false
+
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The repository has Windows-reserved paths under src/; Blood tests
+          # only need the self-contained package.
+          sparse-checkout: blood
+
+      - name: Cache LLVM
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: D:\blood-ci-tools\llvm-${{ env.LLVM_VERSION }}
+          key: win-llvm-${{ env.LLVM_VERSION }}-x64-${{ env.LLVM_WIN64_SHA256 }}
+
+      - name: Provision LLVM
+        shell: pwsh
+        run: |
+          $llvmRoot = "D:\blood-ci-tools\llvm-$($env:LLVM_VERSION)"
+          $llvmBin = Join-Path $llvmRoot "bin"
+          if (-not (Test-Path -LiteralPath (Join-Path $llvmBin "clang.exe"))) {
+            New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
+            $archive = Join-Path $env:RUNNER_TEMP $env:LLVM_WIN64_ARCHIVE
+            $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$($env:LLVM_VERSION)/$($env:LLVM_WIN64_ARCHIVE)"
+            curl.exe -fsSL --retry 3 --retry-delay 5 -o $archive $url
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM $($env:LLVM_VERSION)" }
+            $actualSha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha -ne $env:LLVM_WIN64_SHA256.ToLowerInvariant()) {
+              throw "LLVM SHA-256 mismatch: expected $($env:LLVM_WIN64_SHA256), got $actualSha"
+            }
+            tar.exe -xf $archive --strip-components=1 -C $llvmRoot
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract LLVM" }
+            Remove-Item -LiteralPath $archive -Force
+          }
+          foreach ($req in @("clang.exe", "lld-link.exe", "llvm-objdump.exe", "LLVM-C.dll")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $llvmBin $req))) {
+              throw "Missing required LLVM component: $req"
+            }
+          }
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "BLOOD_LLVM_DLL=$(Join-Path $llvmBin 'LLVM-C.dll')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BLOOD_LIBLLVM=$(Join-Path $llvmBin 'LLVM-C.dll')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & (Join-Path $llvmBin "clang.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "clang.exe --version failed" }
+
+      - name: Cache Blood toolchain
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: D:\blood-toolchain
+          key: blood-win-x64-${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $bin = "D:\blood-toolchain\bin"
+          if (-not (Test-Path -LiteralPath (Join-Path $bin "blood.exe"))) {
+            $installer = Join-Path $env:RUNNER_TEMP "install-blood.ps1"
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $installer
+            pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot "D:\blood-toolchain" -NoPathUpdate -SkipDoctor
+            if ($LASTEXITCODE -ne 0) { throw "Blood installer failed ($LASTEXITCODE)" }
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin "blood.exe") --version
+
+      - name: Blood check
+        working-directory: blood
+        run: blood check
+
+      - name: Blood test
+        working-directory: blood
+        run: blood test
+
+      - name: Blood release build
+        working-directory: blood
+        run: blood build --release -o "$env:RUNNER_TEMP\ci-perf-lint.exe"
+
+      - name: Smoke test release binary
+        run: |
+          & "$env:RUNNER_TEMP\ci-perf-lint.exe" --version
+          & "$env:RUNNER_TEMP\ci-perf-lint.exe" . --workflow-only --format text | Out-Null
+
   formal:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -82,6 +288,8 @@ jobs:
     timeout-minutes: 20
 
     steps:
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
       - name: Checkout
         uses: actions/checkout@v7
 

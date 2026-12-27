@@ -1,0 +1,217 @@
+namespace actions_performance_lint
+
+// Port of src/rules/matrix-artifact-name-collision.ts.
+
+pub fn matrix_artifact_name_collision_meta() -> RuleMeta {
+    RuleMeta.new(
+        "matrix-artifact-name-collision",
+        .Warning,
+        .Medium,
+        "docs/rules/matrix-artifact-name-collision.md",
+    )
+}
+
+struct MacMatrixShape {
+    present: bool
+    may_have_multiple_legs: bool
+}
+
+struct MacArtifactName {
+    name: str
+    is_static: bool
+}
+
+fn mac_job_matrix(d: YamlDoc, job: WorkflowJob) -> Option<YamlValue> {
+    let .Some(strategy) = d.get(job.node, "strategy") else { return .None }
+    if d.kind(strategy) != .Map {
+        return .None
+    }
+    match d.get(strategy, "matrix") {
+        .Some(matrix_node) => .Some(d.value(matrix_node)),
+        .None => .None
+    }
+}
+
+fn mac_matrix_shape(matrix: Option<YamlValue>) -> MacMatrixShape {
+    match matrix {
+        .Some(.Str(s)) => MacMatrixShape {
+            present: s.trim().len() > 0,
+            may_have_multiple_legs: true,
+        },
+        .Some(.Map(pairs)) => {
+            let base_legs: u64 = 1
+            let has_base_axis = false
+            let included: u64 = 0
+            for pair in pairs {
+                if pair.key == "include" {
+                    match pair.value {
+                        .Seq(items) => {
+                            included = items.len()
+                        }
+                        _ => {}
+                    }
+                    continue
+                }
+                if pair.key == "exclude" {
+                    continue
+                }
+                has_base_axis = true
+                match pair.value {
+                    .Str(s) => {
+                        if s.contains("$${{") {
+                            return MacMatrixShape {
+                                present: true,
+                                may_have_multiple_legs: true,
+                            }
+                        }
+                    }
+                    .Seq(items) => {
+                        let count = items.len()
+                        if count > 1 {
+                            base_legs = base_legs * count
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let legs = if has_base_axis { base_legs } else { included }
+            let max_legs = if legs > included { legs } else { included }
+            MacMatrixShape {
+                present: true,
+                may_have_multiple_legs: max_legs > 1,
+            }
+        }
+        _ => MacMatrixShape {
+            present: false,
+            may_have_multiple_legs: false,
+        }
+    }
+}
+
+fn mac_uploads_artifact(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => ascii_lower(uses).starts_with("actions/upload-artifact@"),
+        .None => false
+    }
+}
+
+fn mac_artifact_name(d: YamlDoc, step: WorkflowStep) -> MacArtifactName {
+    let .Some(with_node) = step.with_node else {
+        return MacArtifactName {
+            name: "artifact".clone(),
+            is_static: true,
+        }
+    }
+    let .Some(name_node) = d.get(with_node, "name") else {
+        return MacArtifactName {
+            name: "artifact".clone(),
+            is_static: true,
+        }
+    }
+    match d.value(name_node) {
+        .Str(s) => {
+            let name = if s.len() > 0 { s.clone() } else { "artifact".clone() }
+            MacArtifactName {
+                name,
+                is_static: !s.contains("$${{"),
+            }
+        }
+        _ => MacArtifactName {
+            name: "artifact".clone(),
+            is_static: false,
+        }
+    }
+}
+
+fn mac_mentions_matrix(text: Option<str>) -> bool {
+    match text {
+        .Some(value) => matrix_text_mentions_matrix(value),
+        .None => false
+    }
+}
+
+fn mac_narrows(d: YamlDoc, job: WorkflowJob, job_if: Option<str>, step_if: Option<str>, both: bool) -> bool {
+    let conditions: Vec<Option<str>> = Vec.new()
+    conditions.push(job_if.clone())
+    if both {
+        conditions.push(step_if.clone())
+    }
+    matrix_condition_narrows_to_one_leg(mac_job_matrix(d, job), conditions)
+}
+
+pub fn check_matrix_artifact_name_collision(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+
+        let shape = mac_matrix_shape(mac_job_matrix(workflow.doc, job))
+        let job_if = wf_scalar_string(workflow.doc, job.if_node)
+        let job_narrows = mac_narrows(workflow.doc, job, job_if.clone(), .None, false)
+        let names: Vec<str> = Vec.new()
+        let found = false
+        let first_anchor: Option<yaml.NodeId> = .None
+
+        for step in job.steps {
+            if step_is_statically_disabled(workflow.doc, step) {
+                continue
+            }
+            let step_if = step.if_cond
+            let gated_by_matrix = (mac_mentions_matrix(job_if.clone())
+                || mac_mentions_matrix(step_if.clone()))
+                && (job_narrows
+                    || mac_narrows(workflow.doc, job, job_if.clone(), step_if.clone(), true))
+            let artifact = mac_artifact_name(workflow.doc, step)
+            let flagged = should_flag_matrix_artifact_name(MatrixArtifactDecisionInput {
+                has_matrix: shape.present,
+                may_have_multiple_legs: shape.may_have_multiple_legs,
+                uploads_artifact: mac_uploads_artifact(step),
+                name_is_static: artifact.is_static,
+                gated_by_matrix,
+            })
+            if flagged {
+                if !names.contains(artifact.name) {
+                    names.push(artifact.name.clone())
+                }
+                if !found {
+                    first_anchor = .Some(step.with_node ?? step.uses_node ?? step.node)
+                    found = true
+                }
+            }
+        }
+
+        if !found {
+            continue
+        }
+
+        let quoted: Vec<str> = Vec.new()
+        for name in names {
+            quoted.push("\"$name\"")
+        }
+        let names_text = join_strs(quoted, ", ")
+        let names_plain = join_strs(names, ", ")
+        let message = "Job \"${job.id}\" uploads artifacts named $names_text from a matrix without a matrix value in the name."
+        let why = "Every matrix leg that reaches the step uses the same artifact name. upload-artifact v4 and later treat an artifact as immutable, so another leg cannot add to it: the upload fails or later legs lose their files."
+        let suggestion = "Include a matrix value in the artifact name, for example `name: report-$${{ matrix.os }}`, or gate the step to a single matrix leg."
+        let measurement = "Check the workflow run for failed or overwritten artifact uploads, then compare the number of legs with the number of distinct artifact names."
+        let ai_handoff = "Review ${workflow.relative_path} job \"${job.id}\". Add the distinguishing matrix value to each artifact name ($names_plain) or gate the step to one leg. Do not change the uploaded paths."
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            suggestion,
+            measurement,
+            ai_handoff,
+            50,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            matrix_artifact_name_collision_meta(),
+            first_anchor,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

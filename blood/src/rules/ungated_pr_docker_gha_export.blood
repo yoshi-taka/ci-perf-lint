@@ -1,0 +1,204 @@
+namespace actions_performance_lint
+
+// Port of src/rules/ungated-pr-docker-gha-export.ts.
+
+pub fn ungated_pr_docker_gha_export_meta() -> RuleMeta {
+    RuleMeta.new(
+        "ungated-pr-docker-gha-export",
+        .Suggestion,
+        .Medium,
+        "docs/rules/ungated-pr-docker-gha-export.md",
+    )
+}
+
+fn ung_step_uses_docker_build_push(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "docker/build-push-action@"),
+        .None => false
+    }
+}
+
+fn ung_cache_to_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == "cache-to" {
+                    match pair.value {
+                        .Str(s) => return s.clone(),
+                        _ => return "".clone()
+                    }
+                }
+            }
+            "".clone()
+        }
+        _ => "".clone()
+    }
+}
+
+fn ung_equals_index(part: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < part.len() {
+        if part.byte(i) == 61 {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Split on a separator outside `${{ ... }}` and quotes.
+fn ung_split_top_level(text: str, separator: u8) -> Vec<str> {
+    let parts = Vec.new()
+    let current = ""
+    let depth: u64 = 0
+    let quote: u8 = 0
+    let index: u64 = 0
+    while index < text.len() {
+        let char = text.byte(index)
+        if quote != 0 {
+            current.push(text[index..index + 1])
+            if char == quote {
+                quote = 0
+            }
+            index += 1
+            continue
+        }
+        if char == 39 || char == 34 {
+            quote = char
+            current.push(text[index..index + 1])
+            index += 1
+            continue
+        }
+        if text[index..].starts_with("$${{") {
+            depth += 1
+            current.push("$${{")
+            index += 3
+            continue
+        }
+        if depth > 0 && text[index..].starts_with("}}") {
+            depth -= 1
+            current.push("}}")
+            index += 2
+            continue
+        }
+        if char == separator && depth == 0 {
+            parts.push(current.clone())
+            current = ""
+            index += 1
+            continue
+        }
+        current.push(text[index..index + 1])
+        index += 1
+    }
+    parts.push(current)
+    parts
+}
+
+fn ung_cache_to_gha_modes(text: str) -> Vec<str> {
+    let modes = Vec.new()
+    for line in ung_split_top_level(text, 10) {
+        for entry in ung_split_top_level(line, 59) {
+            let parameters: Map<str, str> = Map.new()
+            for part in ung_split_top_level(entry, 44) {
+                match ung_equals_index(part) {
+                    .Some(equal) => {
+                        if equal > 0 {
+                            let _ = parameters.insert(
+                                part[..equal].trim().clone(),
+                                part[equal + 1..].trim().clone(),
+                            )
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            let mode = parameters.get("mode") ?? "__ung_missing__"
+            if (parameters.get("type") ?? "") == "gha" && mode != "__ung_missing__" {
+                modes.push(mode)
+            }
+        }
+    }
+    modes
+}
+
+/// GHA backend with a reachable mode=max arm (literal or expression).
+fn ung_exports_max_layers_to_gha(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let text = ung_cache_to_text(workflow, step)
+    let has_max = false
+    for mode in ung_cache_to_gha_modes(text) {
+        if mode.contains("$${{") {
+            if wa_has_word(mode, "max") {
+                has_max = true
+            }
+        } else if mode == "max" {
+            has_max = true
+        }
+    }
+    // A push-only expression (anthropics/buffa shape) never exports on PRs.
+    has_max && !excludes_pull_request_runs(.Some(text))
+}
+
+pub fn check_ungated_pr_docker_gha_export(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let facts = get_trigger_facts(workflow)
+    if !facts.has_pull_request || !(facts.has_push && !facts.push.has_tag_only) {
+        return findings
+    }
+
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow
+            || job_is_statically_disabled(workflow, job)
+            || !job_enabled_on_pull_requests(workflow.doc, job)
+            || !job_allows_actions_cache_save(workflow, job)
+        {
+            continue
+        }
+
+        let anchor_node: Option<yaml.NodeId> = .None
+        let offender_names = Vec.new()
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            if ung_step_uses_docker_build_push(step)
+                && step_enabled_on_pull_requests(workflow.doc, step)
+                && ung_exports_max_layers_to_gha(workflow, step)
+            {
+                if anchor_node is .None {
+                    anchor_node = match step.with_node {
+                        .Some(n) => .Some(n),
+                        .None => match step.uses_node {
+                            .Some(n) => .Some(n),
+                            .None => .Some(step.node)
+                        }
+                    }
+                }
+                let name = match step.name {
+                    .Some(n) => n.clone(),
+                    .None => (step.uses ?? "").clone()
+                }
+                offender_names.push(name.clone())
+            }
+            i += 1
+        }
+        if offender_names.len() == 0 {
+            continue
+        }
+
+        let names_list = wa_join(offender_names, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" exports mode=max GitHub Actions cache layers from pull_request runs without a non-PR guard ($names_list).",
+            "A GHA cache entry written on a pull request is readable only by that same pull request, and mode=max uploads every intermediate stage: the write costs export time and the shared cache quota that branch builds rely on, while the only possible reader is a later run of the same PR. Branch builds get the deepest layer reuse from mode=max; pull-request runs often serve themselves better with mode=min or no export at all. Large images in PR-heavy flows have measured full exports evicting each other before reuse, at minutes of cost per build.",
+            "Prefer `mode=min` for pull-request builds, or skip the export on PR runs and keep mode=max for branch builds (for example `cache-to: $${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}`). Keep the unguarded PR export only when same-PR layer reuse measurably outweighs the export and quota cost.",
+            "Compare export upload time per pull-request build, eviction of branch-scoped layer entries, and warm layer reuse on PR and branch runs before and after scoping the export.",
+            "Review ${workflow.relative_path} job \"${job.id}\". Scope the GHA cache export to branch builds or switch pull-request builds to mode=min. Preserve cache-from and provenance settings while changing the export policy.",
+            35,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            ungated_pr_docker_gha_export_meta(),
+            anchor_node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

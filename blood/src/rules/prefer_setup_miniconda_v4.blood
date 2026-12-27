@@ -1,0 +1,55 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-setup-miniconda-v4.ts.
+
+pub fn prefer_setup_miniconda_v4_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-setup-miniconda-v4",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-setup-miniconda-v4.md",
+    )
+}
+
+fn is_old_miniconda(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    cache_action_version_is_below(step, "conda-incubator/setup-miniconda", (4, 0, 0))
+        && !step_is_statically_disabled(workflow.doc, step)
+}
+
+pub fn check_prefer_setup_miniconda_v4(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let offenders = Vec.new()
+        let anchor: Option<yaml.NodeId> = .None
+        for step in job.steps {
+            if is_old_miniconda(workflow, step) {
+                offenders.push((step.uses ?? "").clone())
+                if anchor.is_none() {
+                    anchor = .Some(step.uses_node ?? step.node)
+                }
+            }
+        }
+        if offenders.len() == 0 {
+            continue
+        }
+        let offenders_text = join_strs(offenders, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses setup-miniconda before the v4 setup-performance milestone: $offenders_text.",
+            "setup-miniconda v4 removes HTML index scraping for Miniconda version validation, replaces environment/configuration subprocesses with local YAML reads and direct .condarc writes, and avoids duplicate channel configuration. On Windows it also parallelizes takeown calls and speeds post-run cleanup by moving extracted package directories instead of deleting files individually. Benefits depend on the installation path and inputs; this is not merely a Node runtime or ESM version bump.",
+            "Upgrade conda-incubator/setup-miniconda to v4 or a later compatible release. Preserve Python/Conda/Miniforge versions, installer URLs, environment files, channels, solver and mamba settings, activation inputs, and shell initialization. Verify Node 24 runner support and measure setup plus post-cleanup time without changing the dependency environment.",
+            "Compare setup-miniconda and post-cleanup duration with the same environment and cache state on cold and warm runs. Verify package versions, channel order, activated environment and login-shell behavior still match.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and upgrade its old setup-miniconda refs to v4 or later. Preserve environment/installer/version pins, channels and solver settings, activation and login-shell configuration, and run-post policy. Check runner support and compare setup/post-cleanup timings.",
+            50,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_setup_miniconda_v4_meta(),
+            anchor,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

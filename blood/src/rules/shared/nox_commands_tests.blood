@@ -1,0 +1,148 @@
+namespace actions_performance_lint
+
+// Tests for nox-commands.
+
+fn nxc_env_with(key: str, value: YamlValue) -> Map<str, YamlValue> {
+    let env: Map<str, YamlValue> = Map.new()
+    let _ = env.insert(key.clone(), value.clone())
+    env
+}
+
+fn nxc_empty_env() -> Map<str, YamlValue> {
+    Map.new()
+}
+
+test "nox commands detect untuned and tuned invocations" {
+    let empty = nxc_empty_env()
+    let base = collect_nox_commands("nox -s tests", empty)
+    assert base.len() == 1
+    assert base[0].needs_uv
+    assert base[0].noxfile == "noxfile.py"
+
+    let tuned = collect_nox_commands("nox --uv -s tests", nxc_empty_env())
+    assert tuned.len() == 1 && !tuned[0].needs_uv
+
+    let backend = collect_nox_commands(
+        "nox --default-venv-backend=uv -s tests",
+        nxc_empty_env(),
+    )
+    assert backend.len() == 1 && !backend[0].needs_uv
+
+    let backend_space = collect_nox_commands(
+        "nox --default-venv-backend conda -s tests",
+        nxc_empty_env(),
+    )
+    assert backend_space.len() == 1 && !backend_space[0].needs_uv
+
+    let force = collect_nox_commands(
+        "nox --force-venv-backend=conda -s tests",
+        nxc_empty_env(),
+    )
+    assert force.len() == 1 && !force[0].needs_uv
+
+    let list_only = collect_nox_commands("nox --list-sessions", nxc_empty_env())
+    assert list_only.len() == 1 && !list_only[0].needs_uv
+
+    let no_venv = collect_nox_commands("nox --no-venv", nxc_empty_env())
+    assert no_venv.len() == 1 && !no_venv[0].needs_uv
+}
+
+test "nox commands strip wrappers and honor python module invocation" {
+    assert collect_nox_commands("python3.12 -m nox -s tests", nxc_empty_env())[0].needs_uv
+    assert collect_nox_commands("python -m nox -s tests", nxc_empty_env())[0].needs_uv
+    assert !collect_nox_commands("python3.12 -m nox --uv", nxc_empty_env())[0].needs_uv
+    assert collect_nox_commands("uv run nox -s tests", nxc_empty_env())[0].needs_uv
+    assert !collect_nox_commands("uvx nox --uv", nxc_empty_env())[0].needs_uv
+    assert collect_nox_commands("python2.7 -m nox -s tests", nxc_empty_env()).len() == 0
+    assert collect_nox_commands("python3 -B -m nox --uv", nxc_empty_env())[0].needs_uv == false
+    assert collect_nox_commands("python3 -b -m nox", nxc_empty_env()).len() == 0
+}
+
+test "nox commands ignore option values and respect selection values" {
+    let quoted = collect_nox_commands("nox -k \"tests --uv\"", nxc_empty_env())
+    assert quoted.len() == 1 && quoted[0].needs_uv
+
+    let escaped = collect_nox_commands("nox -- --uv", nxc_empty_env())
+    assert escaped.len() == 1 && escaped[0].needs_uv
+
+    let selection = collect_nox_commands("nox -s tests lint --uv", nxc_empty_env())
+    assert selection.len() == 1 && !selection[0].needs_uv
+
+    let after_end = collect_nox_commands("nox -s tests -- --uv", nxc_empty_env())
+    assert after_end.len() == 1 && after_end[0].needs_uv
+
+    let unknown = collect_nox_commands("nox --unknown -s tests", nxc_empty_env())
+    assert unknown.len() == 1 && unknown[0].needs_uv
+}
+
+test "nox commands track noxfile paths and opaque directories" {
+    let custom = collect_nox_commands("nox -f custom.py -s tests", nxc_empty_env())
+    assert custom.len() == 1 && custom[0].needs_uv
+    assert custom[0].noxfile == "custom.py"
+
+    let inline = collect_nox_commands("nox --noxfile=custom.py", nxc_empty_env())
+    assert inline.len() == 1 && inline[0].noxfile == "custom.py"
+
+    let absolute = collect_nox_commands("nox -f /abs/noxfile.py -s tests", nxc_empty_env())
+    assert absolute.len() == 1 && !absolute[0].needs_uv
+
+    let expr_file = collect_nox_commands("nox -f '$$NOXFILE' -s tests", nxc_empty_env())
+    assert expr_file.len() == 1 && !expr_file[0].needs_uv
+
+    let cd_first = collect_nox_commands("cd sub && nox -s tests", nxc_empty_env())
+    assert cd_first.len() == 1 && !cd_first[0].needs_uv
+}
+
+test "nox commands combine environment and command evidence" {
+    let env_true = collect_nox_commands(
+        "nox -s tests",
+        nxc_env_with("NOX_DEFAULT_VENV_BACKEND", .Str("uv".clone())),
+    )
+    assert env_true.len() == 1 && !env_true[0].needs_uv
+
+    let env_empty = collect_nox_commands(
+        "nox -s tests",
+        nxc_env_with("NOX_DEFAULT_VENV_BACKEND", .Str("".clone())),
+    )
+    assert env_empty[0].needs_uv
+
+    let env_bool_false = collect_nox_commands(
+        "nox -s tests",
+        nxc_env_with("NOX_DEFAULT_VENV_BACKEND", .Bool(false)),
+    )
+    assert env_bool_false[0].needs_uv
+
+    let assigned = collect_nox_commands("NOX_DEFAULT_VENV_BACKEND=uv nox -s tests", nxc_empty_env())
+    assert !assigned[0].needs_uv
+
+    let two = collect_nox_commands("nox --uv -s lint && nox -s tests", nxc_empty_env())
+    assert two.len() == 2
+    assert !two[0].needs_uv
+    assert two[1].needs_uv
+
+    let displayed = collect_nox_commands("echo 'nox -s tests'", nxc_empty_env())
+    assert displayed.len() == 0
+
+    let heredoc = collect_nox_commands("cat <<EOF\nnox -s tests\nEOF", nxc_empty_env())
+    assert heredoc.len() == 0
+}
+
+test "nox config detects active backend choices and ignores comments and strings" {
+    assert nox_config_has_backend_choice("nox.options.uv = True")
+    assert nox_config_has_backend_choice("nox . options . default_venv_backend = \"uv\"")
+    assert nox_config_has_backend_choice("nox.options.force_venv_backend = 'uv|virtualenv'")
+    assert nox_config_has_backend_choice("nox.options.default_venv_backend = \"uv|none\"")
+    assert nox_config_has_backend_choice("nox.options.default_venv_backend = \"none\"")
+    assert nox_config_has_backend_choice("nox.options.uv = True # comment")
+    assert nox_config_has_backend_choice("nox.options.default_venv_backend = \"uv\" # comment")
+
+    assert !nox_config_has_backend_choice("nox.options.uv = False")
+    assert !nox_config_has_backend_choice("nox.options.uv = True\nnox.options.uv = False")
+    assert !nox_config_has_backend_choice("# nox.options.uv = True")
+    assert !nox_config_has_backend_choice("example = \"nox.options.uv = True\"")
+    assert !nox_config_has_backend_choice("uv = True")
+    assert !nox_config_has_backend_choice("\"\"\"\nnox.options.uv = True\n\"\"\"")
+    assert !nox_config_has_backend_choice("'''\nnox.options.uv = True\n'''")
+    assert !nox_config_has_backend_choice("nox.options.default_venv_backend = None")
+    assert !nox_config_has_backend_choice("nox.options.default_venv_backend = \"uv\",")
+}

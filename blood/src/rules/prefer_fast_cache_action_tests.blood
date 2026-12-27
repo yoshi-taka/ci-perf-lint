@@ -1,0 +1,118 @@
+namespace actions_performance_lint
+
+fn pfca_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n$steps",
+    )?
+}
+
+fn pfca_wf_mode(mode: str, uses: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    cache-mode: $mode\n    steps:\n      - uses: $uses\n",
+    )?
+}
+
+test "prefer-fast-cache-action flags actions/cache restore and save" {
+    let cases = "actions/cache@v4|actions/cache/restore@v5|actions/cache/save@v4".split("|")
+    for uses in cases {
+        let w = pfca_wf("      - uses: actions/checkout@v4\n      - uses: $uses\n        with:\n          path: ~/.npm\n          key: npm\n      - run: npm ci\n")?
+        let findings = check_prefer_fast_cache_action(w)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "prefer-fast-cache-action"
+        assert findings[0].message.contains("Job \"test\"")
+        assert findings[0].message.contains(uses.clone())
+        assert findings[0].suggestion.contains("yoshi-taka/fast-cache-action")
+        assert !findings[0].suggestion.contains("\"test\"")
+    }
+}
+
+test "prefer-fast-cache-action emits one diagnostic per job and sorts action refs" {
+    let w = pfca_wf(
+        "      - uses: actions/cache/save@v4\n        with:\n          path: ~/.npm\n          key: npm\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: other\n",
+    )?
+    let findings = check_prefer_fast_cache_action(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("`actions/cache/save@v4`, `actions/cache@v4`")
+}
+
+test "prefer-fast-cache-action recognizes action refs case-insensitively" {
+    let w = pfca_wf("      - uses: Actions/Cache@v4\n")?
+    assert check_prefer_fast_cache_action(w).len() == 1
+}
+
+test "prefer-fast-cache-action skips jobs already using Fast Cache Action" {
+    let cases = "yoshi-taka/fast-cache-action@v0.4.1|yoshi-taka/fast-cache-action/restore@v0.4.1|yoshi-taka/fast-cache-action/save@v0.4.1".split("|")
+    for uses in cases {
+        let w = pfca_wf(
+            "      - uses: $uses\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm\n",
+        )?
+        assert check_prefer_fast_cache_action(w).len() == 0
+    }
+}
+
+test "prefer-fast-cache-action still flags another legacy job" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  migrated:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: yoshi-taka/fast-cache-action@v0.4.1\n  legacy:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.npm\n          key: npm\n",
+    )?
+    let findings = check_prefer_fast_cache_action(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("Job \"legacy\"")
+}
+
+test "prefer-fast-cache-action ignores disabled steps jobs and similar actions" {
+    let disabled_step = pfca_wf("      - uses: actions/cache@v4\n        if: false\n")?
+    assert check_prefer_fast_cache_action(disabled_step).len() == 0
+
+    let extra = pfca_wf("      - uses: actions/cache-extra@v4\n")?
+    assert check_prefer_fast_cache_action(extra).len() == 0
+
+    let other = pfca_wf("      - uses: useblacksmith/cache@v1\n")?
+    assert check_prefer_fast_cache_action(other).len() == 0
+
+    let disabled_job = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n",
+    )?
+    assert check_prefer_fast_cache_action(disabled_job).len() == 0
+}
+
+test "prefer-fast-cache-action respects cache-mode" {
+    assert check_prefer_fast_cache_action(pfca_wf_mode("none", "actions/cache/restore@v4")?).len() == 0
+    assert check_prefer_fast_cache_action(pfca_wf_mode("none", "actions/cache/save@v4")?).len() == 0
+    assert check_prefer_fast_cache_action(pfca_wf_mode("none", "actions/cache@v4")?).len() == 0
+
+    assert check_prefer_fast_cache_action(pfca_wf_mode("write-only", "actions/cache/restore@v4")?).len() == 0
+    assert check_prefer_fast_cache_action(pfca_wf_mode("write-only", "actions/cache/save@v4")?).len() == 1
+    assert check_prefer_fast_cache_action(pfca_wf_mode("write-only", "actions/cache@v4")?).len() == 1
+
+    assert check_prefer_fast_cache_action(pfca_wf_mode("read", "actions/cache/restore@v4")?).len() == 1
+    assert check_prefer_fast_cache_action(pfca_wf_mode("read", "actions/cache/save@v4")?).len() == 0
+    assert check_prefer_fast_cache_action(pfca_wf_mode("read", "actions/cache@v4")?).len() == 1
+
+    let workflow_none = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\ncache-mode: none\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n",
+    )?
+    assert check_prefer_fast_cache_action(workflow_none).len() == 0
+}
+
+test "prefer-fast-cache-action counts as a manual dependency cache and bootstrap setup step" {
+    assert rbs_is_setup_uses("yoshi-taka/fast-cache-action@v0.4.1")
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: yoshi-taka/fast-cache-action@v0.4.1\n        with:\n          path: ~/.npm\n          key: npm\n      - run: npm ci\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n",
+    )?
+    let cache_step = w.jobs[0].steps[1]
+    assert get_step_facts(w.doc, cache_step).is_manual_cache_step
+    assert manual_cache_step_matches_dependency_family(w.doc, cache_step, .Npm)
+    assert check_missing_dependency_cache(w).len() == 0
+}

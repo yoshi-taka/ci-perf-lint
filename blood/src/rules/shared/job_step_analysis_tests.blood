@@ -1,0 +1,12 @@
+namespace actions_performance_lint
+
+test "job-step-analysis counts go build occurrences" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go build ./cmd/a\n      - run: go build ./cmd/b\n",
+    )?
+    let analysis = get_job_step_analysis(w.jobs[0])
+    assert analysis.step_count == 2
+    assert analysis.go_build_occurrence_total == 2
+}

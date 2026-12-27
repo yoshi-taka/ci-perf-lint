@@ -1,0 +1,81 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avrea-unsupported-trigger.ts.
+
+pub fn avrea_unsupported_trigger_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avrea-unsupported-trigger",
+        .Warning,
+        .High,
+        "docs/rules/avrea-unsupported-trigger.md",
+    )
+}
+
+fn avt_supported_triggers() -> Vec<str> {
+    "push pull_request workflow_dispatch workflow_run workflow_call".split(" ")
+}
+
+fn avt_event_names(workflow: WorkflowDocument) -> Vec<str> {
+    let events = Vec.new()
+    match workflow.on() {
+        .Some(.Str(s)) => events.push(s.clone()),
+        .Some(.Seq(items)) => {
+            for item in items {
+                if item is .Str(s) {
+                    events.push(s.clone())
+                }
+            }
+        }
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                events.push(pair.key.clone())
+            }
+        }
+        _ => {}
+    }
+    events
+}
+
+pub fn check_avrea_unsupported_trigger(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    if !is_avrea_ci_workflow(workflow) {
+        return Vec.new()
+    }
+    let unsupported = Vec.new()
+    for event in avt_event_names(workflow) {
+        if !in_strs(avt_supported_triggers(), event) {
+            unsupported.push(event.clone())
+        }
+    }
+    unsupported.sort()
+    if unsupported.len() == 0 {
+        return Vec.new()
+    }
+
+    let names = ""
+    for event in unsupported {
+        if !names.is_empty() {
+            names.push(", ")
+        }
+        names.push("`$event`")
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Avrea CI does not run the $names trigger here.",
+        "Avrea CI schedules only push, pull request, manual, reusable-workflow, and its own workflow_run events. GitHub Actions events such as schedule, repository_dispatch, pull_request_target, and merge_group do not create Avrea CI runs, so the workflow can appear configured while never running.",
+        "Keep unsupported-event workflows on GitHub Actions, or move the work to a trigger Avrea CI supports and verify a run appears in the Avrea console.",
+        "Trigger the event and confirm a matching Avrea CI run is created; a missing run means the trigger is still unsupported.",
+        "Review ${workflow.relative_path} and move only the unsupported trigger's work to a supported Avrea CI event or back to GitHub Actions. Preserve deployment, credentials, and required checks.",
+        90,
+    )
+    let node: Option<yaml.NodeId> = match workflow.on_node {
+        .Some(n) => .Some(n),
+        .None => workflow.name_node
+    }
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        avrea_unsupported_trigger_meta(),
+        node,
+        .Legacy(details),
+    ))
+    findings
+}

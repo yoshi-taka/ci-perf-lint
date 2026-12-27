@@ -1,0 +1,104 @@
+namespace actions_performance_lint
+
+fn plpm_test_wf(image: str, services: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: localstack\non: push\njobs:\n  integration:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    services:\n      aws:\n        image: '$image'\n        env:\n          SERVICES: '$services'\n    steps:\n      - run: echo test\n",
+    )?
+}
+
+fn plpm_test_run(image: str, services: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: localstack run\non: push\njobs:\n  integration:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: docker run -d --rm -e SERVICES=$services -p 4566:4566 $image\n",
+    )?
+}
+
+test "localstack milestone flags old versions for the affected services" {
+    let old = plpm_test_wf("localstack/localstack:1.1.0", "")?
+    let f1 = check_prefer_localstack_performance_milestone(old)
+    assert f1.len() == 1
+    assert f1[0].rule_id == "prefer-localstack-performance-milestone"
+    assert f1[0].severity == .Warning
+    assert f1[0].confidence == .Medium
+    assert f1[0].score == 55
+    assert f1[0].message.contains("LocalStack 2.0")
+    assert f1[0].suggestion.contains("4.x ceiling")
+
+    let s3 = plpm_test_wf("localstack/localstack:2.0.0", "s3")?
+    assert check_prefer_localstack_performance_milestone(s3)[0].message.contains("LocalStack 3.0")
+
+    let events = plpm_test_wf("localstack/localstack:3.0.0", "events")?
+    assert check_prefer_localstack_performance_milestone(events)[0].message.contains("LocalStack 4.1")
+
+    let events4 = plpm_test_wf("localstack/localstack:4.0.0", "events")?
+    assert check_prefer_localstack_performance_milestone(events4)[0].message.contains("LocalStack 4.1")
+
+    let appsync = plpm_test_wf("localstack/localstack:4.5.9", "appsync")?
+    assert check_prefer_localstack_performance_milestone(appsync)[0].message.contains("LocalStack 4.6")
+}
+
+test "localstack milestone accepts current and unrelated versions" {
+    for image in [
+        "localstack/localstack:4.6.0",
+        "localstack/localstack:4.14.0",
+        "localstack/localstack:latest",
+        "localstack/localstack:4",
+        "localstack/localstack:4.5",
+        "localstack/localstack:4.6.0-rc.1",
+        "localstack/localstack:2026.03.0",
+        "localstack/localstack:5.0.0",
+    ] {
+        let w = plpm_test_wf(image, "appsync")?
+        assert check_prefer_localstack_performance_milestone(w).len() == 0
+    }
+    for image in [
+        "localstack/localstack:4.1.0",
+        "localstack/localstack:3.0.0",
+        "localstack/localstack:2.0.0",
+    ] {
+        let w = plpm_test_wf(image, "sqs")?
+        assert check_prefer_localstack_performance_milestone(w).len() == 0
+    }
+    let s3_dynamo = plpm_test_wf("localstack/localstack:3.0.0", "s3,dynamodb")?
+    assert check_prefer_localstack_performance_milestone(s3_dynamo).len() == 0
+    let sqs = plpm_test_wf("localstack/localstack:2.0.0", "sqs")?
+    assert check_prefer_localstack_performance_milestone(sqs).len() == 0
+    let no_services = plpm_test_wf("localstack/localstack:2.0.0", "")?
+    assert check_prefer_localstack_performance_milestone(no_services).len() == 0
+    let mirror = plpm_test_wf("example.com/localstack/localstack:1.1.0", "")?
+    assert check_prefer_localstack_performance_milestone(mirror).len() == 0
+}
+
+test "localstack milestone supports pro images and skips disabled jobs" {
+    let pro = plpm_test_wf("docker.io/localstack/localstack-pro:4.5.0", " appsync ")?
+    let findings = check_prefer_localstack_performance_milestone(pro)
+    assert findings.len() == 1
+    assert findings[0].message.contains("LocalStack 4.6")
+
+    let disabled = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  integration:\n    if: false\n    runs-on: ubuntu-latest\n    services:\n      aws:\n        image: localstack/localstack:1.1.0\n    steps:\n      - run: echo test\n",
+    )?
+    assert check_prefer_localstack_performance_milestone(disabled).len() == 0
+}
+
+test "localstack milestone checks docker run and its SERVICES env option" {
+    let old = plpm_test_run("localstack/localstack:1.1.0", "sqs")?
+    let f1 = check_prefer_localstack_performance_milestone(old)
+    assert f1.len() == 1
+    assert f1[0].message.contains("LocalStack 2.0")
+    assert f1[0].message.contains("runs")
+
+    let s3 = plpm_test_run("localstack/localstack:2.0.0", "s3")?
+    assert check_prefer_localstack_performance_milestone(s3)[0].message.contains("LocalStack 3.0")
+
+    let appsync = plpm_test_run("localstack/localstack:4.5.9", "appsync")?
+    assert check_prefer_localstack_performance_milestone(appsync)[0].message.contains("LocalStack 4.6")
+
+    let current = plpm_test_run("localstack/localstack:4.6.0", "appsync")?
+    assert check_prefer_localstack_performance_milestone(current).len() == 0
+}

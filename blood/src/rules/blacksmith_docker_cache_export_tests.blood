@@ -1,0 +1,40 @@
+namespace actions_performance_lint
+
+test "cache export with a persistent builder is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    steps:\n      - uses: useblacksmith/setup-docker-builder@v2\n        with:\n          cache-key: key-1\n      - uses: useblacksmith/build-push-action@v2\n        with:\n          cache-to: type=gha,mode=max\n",
+    )?
+    let findings = check_blacksmith_docker_cache_export(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "blacksmith-docker-cache-export"
+    assert findings[0].severity == .Suggestion
+}
+
+test "cache export without a persistent builder is not flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    steps:\n      - uses: useblacksmith/build-push-action@v2\n        with:\n          cache-to: type=gha\n",
+    )?
+    assert check_blacksmith_docker_cache_export(w).len() == 0
+}
+
+test "non-exporting cache-to values are not flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n    steps:\n      - uses: useblacksmith/setup-docker-builder@v2\n        with:\n          cache-key: key-1\n      - uses: useblacksmith/build-push-action@v2\n        with:\n          cache-to: type=local,dest=/tmp/cache\n",
+    )?
+    assert check_blacksmith_docker_cache_export(w).len() == 0
+}
+
+test "cache-to type matching needs boundaries" {
+    assert cache_to_exports_type("type=gha")
+    assert cache_to_exports_type("a, type=registry,mode=max")
+    assert cache_to_exports_type("type=inline\nfoo")
+    assert !cache_to_exports_type("xtype=gha")
+    assert !cache_to_exports_type("type=gha2")
+    assert !cache_to_exports_type("type=local")
+}

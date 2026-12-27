@@ -1,0 +1,122 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/any-step.ts for GitHub Actions documents (other CI
+// platforms join with their document models). The entry cache is dropped.
+
+pub struct CommandEntry {
+    pub text: str
+    pub node: Option<yaml.NodeId>
+    pub job_name: str
+    pub job_identity: str
+    pub step_name: str
+    pub working_directory: Option<str>
+}
+
+/// Strips ANSI SGR/CSI escapes: ESC `[` [0-9;]* [a-zA-Z].
+pub fn strip_ansi(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 27 && i + 1 < text.len() && text.byte(i + 1) == 91 {
+            let j = i + 2
+            while j < text.len() {
+                let b = text.byte(j)
+                if (b >= 48 && b <= 57) || b == 59 {
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            if j < text.len() {
+                let b = text.byte(j)
+                if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+                    i = j + 1
+                    continue
+                }
+            }
+        }
+        let end = utf8_char_end(text, i)
+        out.push(text[i..end].clone())
+        i = end
+    }
+    out
+}
+
+fn max_run_preview() -> u64 {
+    40
+}
+
+/// Collapses runs of whitespace and trims.
+fn collapse_whitespace(text: str) -> str {
+    let out = ""
+    let in_space = false
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            in_space = true
+        } else {
+            if in_space && !out.is_empty() {
+                out.push(" ")
+            }
+            in_space = false
+            let end = utf8_char_end(text, i)
+            out.push(text[i..end].clone())
+            i = end
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn step_display_name(step: WorkflowStep) -> str {
+    match step.name {
+        .Some(name) => strip_ansi(name),
+        .None => match step.run {
+            .Some(run) => {
+                let text = strip_ansi(collapse_whitespace(run))
+                if text.len() <= max_run_preview() {
+                    "`$text`"
+                } else {
+                    "`${text[..max_run_preview() - 3]}...`"
+                }
+            }
+            .None => match step.uses {
+                .Some(uses) => strip_ansi(uses),
+                .None => "(unnamed)".clone()
+            }
+        }
+    }
+}
+
+pub fn get_step_command_text(step: WorkflowStep) -> str {
+    let name = step.name ?? ""
+    let run = step.run ?? ""
+    let uses = step.uses ?? ""
+    ascii_lower("$name $run $uses")
+        .clone()
+}
+
+/// GitHub Actions command entries: every `run` step, with its working
+/// directory resolved from workflow/job/step defaults.
+pub fn collect_command_entries(workflow: WorkflowDocument) -> Vec<CommandEntry> {
+    let entries = Vec.new()
+    for job in workflow.jobs {
+        for step in job.steps {
+            let .Some(run) = step.run else { continue }
+            entries.push(CommandEntry {
+                text: run.clone(),
+                node: step.run_node,
+                job_name: job.id.clone(),
+                job_identity: job.id.clone(),
+                step_name: match step.name {
+                    .Some(n) => n.clone(),
+                    .None => job.id.clone()
+                },
+                working_directory: .Some(workflow_working_directory(workflow, job, step)),
+            })
+        }
+    }
+    entries
+}

@@ -1,0 +1,110 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of docker-cache-export-without-import in the TS suite.
+
+fn dcei_workflow(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n$steps",
+    )?
+}
+
+test "docker-cache-export flags default-scope export without import" {
+    let w = dcei_workflow(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=gha,mode=max\n",
+    )?
+    let findings = check_docker_cache_export_without_import(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "docker-cache-export-without-import"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 55
+    assert findings[0].message.contains("\"buildkit\"")
+    assert findings[0].edits.len() == 1
+    assert findings[0].edits[0].replacement == "          cache-from: type=gha,scope=buildkit\n"
+}
+
+test "docker-cache-export accepts matching import and ignores non-GHA caches" {
+    let matching = dcei_workflow(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-from: type=gha\n          cache-to: type=gha,mode=max\n",
+    )?
+    assert check_docker_cache_export_without_import(matching).len() == 0
+
+    let registry = dcei_workflow(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=registry,ref=example/app:cache\n",
+    )?
+    assert check_docker_cache_export_without_import(registry).len() == 0
+}
+
+test "docker-cache-export flags scope mismatch and matches versions" {
+    let mismatch = dcei_workflow(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-from: type=gha,scope=worker\n          cache-to: type=gha,scope=app\n",
+    )?
+    assert check_docker_cache_export_without_import(mismatch).len() == 1
+
+    let versioned = dcei_workflow(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-from: type=gha,scope=app,version=2\n          cache-to: type=gha,scope=app,version=2\n",
+    )?
+    assert check_docker_cache_export_without_import(versioned).len() == 0
+}
+
+test "docker-cache-export skips edits for backend identity and existing cache-from" {
+    let backend = dcei_workflow(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=gha,scope=app,version=2\n",
+    )?
+    let findings = check_docker_cache_export_without_import(backend)
+    assert findings.len() == 1
+    assert findings[0].edits.len() == 0
+
+    let existing = dcei_workflow(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-from: type=gha,scope=app\n          cache-to: type=gha,scope=app,version=2\n",
+    )?
+    let existing_findings = check_docker_cache_export_without_import(existing)
+    assert existing_findings.len() == 1
+    assert existing_findings[0].edits.len() == 0
+}
+
+test "docker-cache-export suggested edit adds cache-from to new line" {
+    let w = dcei_workflow(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=gha,scope=app\n",
+    )?
+    let findings = check_docker_cache_export_without_import(w)
+    assert findings.len() == 1
+    assert findings[0].edits.len() == 1
+    assert findings[0].edits[0].path == "wf.yml"
+    assert findings[0].edits[0].replacement.contains("cache-from: type=gha,scope=app")
+}
+
+test "docker-cache-export skips flow-style with maps" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with: {cache-to: 'type=gha,scope=app'}\n",
+    )?
+    let findings = check_docker_cache_export_without_import(w)
+    assert findings.len() == 1
+    assert findings[0].edits.len() == 0
+}
+
+test "docker-cache-export summarizes multiple scopes and ignores disabled entries" {
+    let w = dcei_workflow(
+        "      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=gha,scope=app\n      - uses: useblacksmith/build-push-action@v1\n        with:\n          cache-to: type=gha,scope=worker\n",
+    )?
+    let findings = check_docker_cache_export_without_import(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("\"app\"")
+    assert findings[0].message.contains("\"worker\"")
+
+    let disabled = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          cache-to: type=gha,scope=app\n",
+    )?
+    assert check_docker_cache_export_without_import(disabled).len() == 0
+
+    let disabled_step = dcei_workflow(
+        "      - uses: docker/build-push-action@v6\n        if: false\n        with:\n          cache-to: type=gha,scope=app\n",
+    )?
+    assert check_docker_cache_export_without_import(disabled_step).len() == 0
+}

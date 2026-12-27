@@ -1,0 +1,59 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-sccache-action-0-0-6.ts.
+
+pub fn prefer_sccache_action_0_0_6_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-sccache-action-0-0-6",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-sccache-action-0-0-6.md",
+    )
+}
+
+fn sccache_step_is_old(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    cache_action_version_is_below(step, "mozilla-actions/sccache-action", (0, 0, 6))
+        && !step_is_statically_disabled(workflow.doc, step)
+}
+
+pub fn check_prefer_sccache_action_0_0_6(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        let runner = get_runs_on_spec(workflow.doc, job)
+        if job_is_statically_disabled(workflow, job)
+            || !runner.labels.contains("self-hosted")
+            || runner.uses_container
+        {
+            continue
+        }
+        let offenders = Vec.new()
+        let anchor: Option<yaml.NodeId> = .None
+        for step in job.steps {
+            if sccache_step_is_old(workflow, step) {
+                offenders.push((step.uses ?? "").clone())
+                if anchor.is_none() {
+                    anchor = .Some(step.uses_node ?? step.node)
+                }
+            }
+        }
+        if offenders.len() == 0 {
+            continue
+        }
+        let offenders_text = join_strs(offenders, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses sccache-action before v0.0.6 on a self-hosted runner: $offenders_text.",
+            "sccache-action v0.0.6 checks the local tool cache before downloading the sccache archive and checksum. Older releases download even when the requested binary is already cached. Persistent self-hosted runners can avoid this setup work; this does not change compilation-cache hit rates and needs a warm tool cache.",
+            "Upgrade mozilla-actions/sccache-action to v0.0.6 or a later compatible release, preserving the sccache version, token and backend configuration. Confirm the runner retains its tool cache between jobs.",
+            "Compare warm sccache setup duration and archive/checksum downloads with the same sccache version and runner. Measure compilation-cache behavior separately.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and update old sccache-action pins to v0.0.6 or later. Preserve binary version and cache backend settings, confirm persistent tool-cache reuse, and measure warm setup time.",
+            40,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_sccache_action_0_0_6_meta(),
+            anchor,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

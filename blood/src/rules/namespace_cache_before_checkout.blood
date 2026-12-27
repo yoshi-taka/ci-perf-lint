@@ -1,0 +1,86 @@
+namespace actions_performance_lint
+
+// Port of src/rules/namespace-cache-before-checkout.ts.
+
+pub fn namespace_cache_before_checkout_meta() -> RuleMeta {
+    RuleMeta.new(
+        "namespace-cache-before-checkout",
+        .Warning,
+        .Medium,
+        "docs/rules/namespace-cache-before-checkout.md",
+    )
+}
+
+pub fn check_namespace_cache_before_checkout(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || !job_runs_on_namespace_runner(workflow.doc, job) {
+            continue
+        }
+
+        let first_offender: Option<u64> = .None
+        let cache_index: u64 = 0
+        while cache_index < job.steps.len() {
+            let cache_step = job.steps[cache_index]
+            if !uses_namespace_cache_action(cache_step) {
+                cache_index += 1
+                continue
+            }
+            let paths = workspace_local_cache_paths(workflow, cache_step)
+            if paths.len() == 0 {
+                cache_index += 1
+                continue
+            }
+            let checkout_index: Option<u64> = .None
+            let i = cache_index + 1
+            while i < job.steps.len() {
+                if uses_checkout_action(job.steps[i]) {
+                    checkout_index = .Some(i)
+                    i = job.steps.len()
+                } else {
+                    i += 1
+                }
+            }
+            let .Some(checkout_at) = checkout_index else {
+                cache_index += 1
+                continue
+            }
+            let checkout = job.steps[checkout_at]
+            let wipes = false
+            for path in paths {
+                if checkout_wipes_path(workflow, checkout, path) {
+                    wipes = true
+                }
+            }
+            if wipes && first_offender is .None {
+                first_offender = .Some(cache_index)
+            }
+            cache_index += 1
+        }
+
+        let .Some(offender_at) = first_offender else { continue }
+        let first = job.steps[offender_at]
+        let node: Option<yaml.NodeId> = match first.with_node {
+            .Some(n) => .Some(n),
+            .None => match first.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(first.node)
+            }
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" connects a Namespace cache to workspace paths before a checkout step that can wipe them.",
+            "Namespace documents that checkout wipes the workspace directory. A cache connected to a workspace-local path before checkout can lose its contents or stop persisting new writes.",
+            "Run the checkout step before the Namespace cache action. Keep the cached paths and all other steps unchanged.",
+            "After moving checkout earlier, confirm cached directories still exist after checkout and compare warm run duration and cache-hit behavior.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and move the checkout step before the Namespace cache action. Preserve the cache paths, versions, publication and any secondary checkout with an explicit path outside the cached directories.",
+            58,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            namespace_cache_before_checkout_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

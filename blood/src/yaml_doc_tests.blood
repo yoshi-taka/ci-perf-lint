@@ -1,0 +1,93 @@
+namespace actions_performance_lint
+
+const SAMPLE_WORKFLOW: str =
+    "name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n"
+
+test "line_column is 1-based" {
+    assert line_column("a\nbc\ndef", 0) == (1, 1)
+    assert line_column("a\nbc\ndef", 2) == (2, 1)
+    assert line_column("a\nbc\ndef", 4) == (2, 3)
+    assert line_column("a\nbc\ndef", 5) == (3, 1)
+    assert line_column("", 0) == (1, 1)
+}
+
+test "node locations point at the scalar value" {
+    let d = YamlDoc.parse(SAMPLE_WORKFLOW)?
+    let .Some(root) = d.root() else { assert false; return }
+    let .Some(name) = d.get(root, "name") else { assert false; return }
+    let name_loc = d.location("wf.yml", name)
+    assert name_loc.path == "wf.yml"
+    assert name_loc.line == 1 && name_loc.column == 7
+
+    let .Some(on) = d.get(root, "on") else { assert false; return }
+    let on_loc = d.location("wf.yml", on)
+    assert on_loc.line == 2 && on_loc.column == 5
+
+    let .Some(jobs) = d.get(root, "jobs") else { assert false; return }
+    let .Some(build) = d.get(jobs, "build") else { assert false; return }
+    let .Some(runs_on) = d.get(build, "runs-on") else { assert false; return }
+    let runs_on_loc = d.location("wf.yml", runs_on)
+    assert runs_on_loc.line == 5 && runs_on_loc.column == 14
+
+    let .Some(steps) = d.get(build, "steps") else { assert false; return }
+    assert d.kind(steps) == .Seq && d.len(steps) == 1
+    let .Some(step) = d.at(steps, 0) else { assert false; return }
+    let .Some(uses) = d.get(step, "uses") else { assert false; return }
+    let uses_loc = d.location("wf.yml", uses)
+    assert uses_loc.line == 7 && uses_loc.column == 15
+    assert d.scalar_text(uses) == .Some("actions/checkout@v4")
+}
+
+fn scalar_label(v: YamlValue) -> str {
+    match v {
+        .Null => "null",
+        .Bool(b) => if b { "bool:true" } else { "bool:false" },
+        .Int(i) => "int:$i",
+        .Float(f) => "float:$f",
+        .Str(s) => "str:$s",
+        .Seq(_) => "seq",
+        .Map(_) => "map"
+    }
+}
+
+fn label_at(v: YamlValue, key: str) -> str {
+    match v.get(key) {
+        .Some(x) => scalar_label(x),
+        .None => "<missing>"
+    }
+}
+
+test "value builds a JSON-like tree" {
+    let d = YamlDoc.parse(SAMPLE_WORKFLOW)?
+    let .Some(root) = d.root() else { assert false; return }
+    let v = d.value(root)
+    match v.get("name") {
+        .Some(.Str(s)) => assert s == "CI",
+        _ => assert false
+    }
+    let .Some(jobs) = v.get("jobs") else { assert false; return }
+    let .Some(build) = jobs.get("build") else { assert false; return }
+    let .Some(steps) = build.get("steps") else { assert false; return }
+    let .Some(seq) = steps_is_seq(move steps) else { assert false; return }
+    assert seq.len() == 1
+}
+
+fn steps_is_seq(move v: YamlValue) -> Option<Vec<YamlValue>> {
+    match v {
+        .Seq(items) => .Some(items),
+        _ => .None
+    }
+}
+
+test "scalar resolution follows the core schema" {
+    let d = YamlDoc.parse("t: true\nf: false\nn: 42\nx: 3.5\ns: hello\nu:\nnil: ~\n")?
+    let .Some(root) = d.root() else { assert false; return }
+    let v = d.value(root)
+    assert label_at(v, "t") == "bool:true"
+    assert label_at(v, "f") == "bool:false"
+    assert label_at(v, "n") == "int:42"
+    assert label_at(v, "x") == "float:3.5"
+    assert label_at(v, "s") == "str:hello"
+    assert label_at(v, "u") == "null"
+    assert label_at(v, "nil") == "null"
+}

@@ -1,0 +1,46 @@
+namespace actions_performance_lint
+
+fn peni_test_service(extra: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "name: ElasticMQ\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    services:\n      sqs:\n        image: softwaremill/elasticmq:1.6.7\n$extra    steps:\n      - run: echo test\n",
+    )?
+}
+
+test "elasticmq native image suggests native for customizable JVM service" {
+    let w = peni_test_service("")?
+    let findings = check_prefer_elasticmq_native_image(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-elasticmq-native-image"
+    assert findings[0].score == 45
+    assert findings[0].message.contains("JVM ElasticMQ image")
+    assert findings[0].suggestion.contains("elasticmq-native")
+    assert findings[0].measurement_hint.contains("cold image pull")
+}
+
+test "elasticmq native image skips native, old, customized and unsafe services" {
+    for image in [
+        "softwaremill/elasticmq-native:1.6.7",
+        "softwaremill/elasticmq:1.6.6",
+        "softwaremill/elasticmq:1.3.5",
+        "softwaremill/elasticmq:latest",
+    ] {
+        let w = parse_workflow(
+            "wf.yml",
+            "",
+            "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    services:\n      sqs:\n        image: '$image'\n    steps:\n      - run: echo test\n",
+        )?
+        let findings = check_prefer_elasticmq_native_image(w)
+        if image == "softwaremill/elasticmq:latest" {
+            assert findings.len() == 1
+        } else {
+            assert findings.len() == 0
+        }
+    }
+    assert check_prefer_elasticmq_native_image(peni_test_service("        env:\n          JAVA_OPTS: -Xmx512m\n")?).len() == 0
+    assert check_prefer_elasticmq_native_image(peni_test_service("        volumes:\n          - /tmp:/tmp\n")?).len() == 0
+    assert check_prefer_elasticmq_native_image(peni_test_service("        command: ['-jar']\n")?).len() == 0
+    assert check_prefer_elasticmq_native_image(peni_test_service("        options: \"--init\"\n")?).len() == 1
+    assert check_prefer_elasticmq_native_image(peni_test_service("        options: \"--entrypoint sh\"\n")?).len() == 0
+}

@@ -1,0 +1,116 @@
+namespace actions_performance_lint
+
+// Tests for prefer-storybook-test-flag.
+
+fn psf_ctx(spec: Option<str>, major: Option<u64>, minor: Option<u64>) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.frameworks.storybook_version_spec = match spec {
+        .Some(s) => .Some(s.clone()),
+        .None => .None
+    }
+    ctx.frameworks.storybook_major = major
+    ctx.frameworks.storybook_minor = minor
+    ctx
+}
+
+test "storybook test flag is suggested for untuned test builds" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  storybook:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pnpm exec storybook build --output-dir storybook-static\n      - run: pnpm exec test-storybook --url http://localhost:6006\n",
+    )?
+    let findings = check_prefer_storybook_test_flag(
+        w,
+        psf_ctx(.Some("^8.0.0"), .Some(8), .Some(0)),
+    )
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-storybook-test-flag"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 55
+    assert findings[0].message.contains("Job \"storybook\"")
+    assert findings[0].suggestion.contains("--test")
+}
+
+test "storybook test flag is not suggested when build already uses --test" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  storybook:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm exec storybook build --test --output-dir storybook-static\n      - run: pnpm exec test-storybook --url http://localhost:6006\n",
+    )?
+    assert check_prefer_storybook_test_flag(
+        w,
+        psf_ctx(.Some("^8.0.0"), .Some(8), .Some(0)),
+    ).len() == 0
+}
+
+test "storybook test flag requires Storybook 7.6 or newer" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  storybook:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build-storybook\n      - run: npx @storybook/test-runner\n",
+    )?
+    assert check_prefer_storybook_test_flag(
+        w,
+        psf_ctx(.Some("7.5.3"), .Some(7), .Some(5)),
+    ).len() == 0
+
+    let found = check_prefer_storybook_test_flag(
+        w,
+        psf_ctx(.Some("7.6.0"), .Some(7), .Some(6)),
+    )
+    assert found.len() == 1
+
+    assert check_prefer_storybook_test_flag(
+        w,
+        psf_ctx(.None, .Some(8), .Some(0)),
+    ).len() == 0
+    assert check_prefer_storybook_test_flag(
+        w,
+        psf_ctx(.Some("8.0.0"), .None, .None),
+    ).len() == 0
+}
+
+test "storybook test flag recognizes Chromatic action and SB_TESTBUILD" {
+    let chromatic = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build-storybook\n      - uses: chromaui/action@v11\n",
+    )?
+    assert check_prefer_storybook_test_flag(
+        chromatic,
+        psf_ctx(.Some("8.0.0"), .Some(8), .Some(0)),
+    ).len() == 1
+
+    let tuned_env = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build-storybook\n        env:\n          SB_TESTBUILD: true\n      - uses: chromaui/action@v11\n",
+    )?
+    assert check_prefer_storybook_test_flag(
+        tuned_env,
+        psf_ctx(.Some("8.0.0"), .Some(8), .Some(0)),
+    ).len() == 0
+}
+
+test "storybook test flag needs a consumer and skips reusable workflows" {
+    let no_consumer = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  storybook:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build-storybook\n",
+    )?
+    assert check_prefer_storybook_test_flag(
+        no_consumer,
+        psf_ctx(.Some("8.0.0"), .Some(8), .Some(0)),
+    ).len() == 0
+
+    let reusable = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  storybook:\n    uses: org/repo/.github/workflows/storybook.yml@main\n",
+    )?
+    assert check_prefer_storybook_test_flag(
+        reusable,
+        psf_ctx(.Some("8.0.0"), .Some(8), .Some(0)),
+    ).len() == 0
+}

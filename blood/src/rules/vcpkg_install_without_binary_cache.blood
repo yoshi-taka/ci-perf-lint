@@ -1,0 +1,224 @@
+namespace actions_performance_lint
+
+// Port of src/rules/vcpkg-install-without-binary-cache.ts. Entries keep the
+// step index instead of a step view (for-loop elements are borrowed views).
+
+pub fn vcpkg_install_without_binary_cache_meta() -> RuleMeta {
+    RuleMeta.new(
+        "vcpkg-install-without-binary-cache",
+        .Warning,
+        .Medium,
+        "docs/rules/vcpkg-install-without-binary-cache.md",
+    )
+}
+
+pub struct VcpkgInstallEntry {
+    pub index: u64
+    pub has_binary_source_arg: bool
+}
+
+fn vcpkg_is_tool(word: str) -> bool {
+    let normalized = ""
+    let i: u64 = 0
+    while i < word.len() {
+        let b = word.byte(i)
+        normalized.push(if b == 92 { "/".clone() } else { word[i..i + 1].clone() })
+        i += 1
+    }
+    let base = if normalized.contains("/") {
+        normalized[(normalized.rfind("/") ?? 0) + 1..].clone()
+    } else {
+        normalized
+    }
+    let lower = ascii_lower(base)
+    lower == "vcpkg" || lower == "vcpkg.exe"
+}
+
+fn vcpkg_has_binary_source_arg(args: Vec<str>) -> bool {
+    for arg in args {
+        if arg == "--binarysource"
+            || arg.starts_with("--binarysource=")
+            || arg == "--x-binarysource"
+            || arg.starts_with("--x-binarysource=")
+        {
+            return true
+        }
+    }
+    false
+}
+
+/// `Some(hasBinarySourceArg)` when the words are a vcpkg install, else None.
+fn vcpkg_install_args(words: Vec<str>) -> Option<bool> {
+    if words.len() == 0 || !vcpkg_is_tool(words[0]) {
+        return .None
+    }
+    let index: u64 = 1
+    while index < words.len() && words[index].starts_with("-") {
+        if words[index] == "--triplet"
+            || words[index] == "--vcpkg-root"
+            || words[index] == "--overlay-ports"
+        {
+            index += 2
+        } else {
+            index += 1
+        }
+    }
+    if index < words.len() && words[index] == "install" {
+        return .Some(vcpkg_has_binary_source_arg(words.slice(index + 1, words.len())))
+    }
+    .None
+}
+
+fn vcpkg_has_binary_source_env(env: Map<str, YamlValue>) -> bool {
+    let found = false
+    env.for_each { key, value =>
+        if ascii_lower(key) == "vcpkg_binary_sources" {
+            match value {
+                .Str(s) => if !s.trim().is_empty() { found = true },
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+fn vcpkg_step_caches(step: WorkflowStep, d: YamlDoc) -> bool {
+    let uses = ""
+    match step.uses {
+        .Some(u) => uses = ascii_lower(u),
+        .None => {}
+    }
+    if uses.contains("vcpkg") {
+        return true
+    }
+    if !uses.starts_with("actions/cache") {
+        return false
+    }
+    match step.with_node {
+        .Some(id) => match d.get(id, "path") {
+            .Some(path_node) => match d.value(path_node) {
+                .Str(path) => contains_ci(path, "vcpkg"),
+                _ => false
+            },
+            .None => false
+        },
+        .None => false
+    }
+}
+
+fn vcpkg_step_declares_binary_source(step: WorkflowStep) -> Option<str> {
+    let declarations = github_environment_declarations(step.run ?? "")
+    let found: Option<str> = .None
+    declarations.for_each { name, value =>
+        if found is .None && ascii_lower(name) == "vcpkg_binary_sources" {
+            found = .Some(value.clone())
+        }
+    }
+    found
+}
+
+fn vcpkg_job_findings(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    entries: Vec<VcpkgInstallEntry>,
+) -> Vec<Diagnostic> {
+    let uncached: Vec<VcpkgInstallEntry> = Vec.new()
+    let persisted = false
+    let index: u64 = 0
+    while index < job.steps.len() {
+        let step = job.steps[index]
+        let env = workflow_step_env(workflow, job, step)
+        for entry in entries.clone() {
+            if entry.index == index {
+                let has_source = vcpkg_has_binary_source_env(env.clone()) || persisted
+                if !has_source && !entry.has_binary_source_arg {
+                    uncached.push(VcpkgInstallEntry {
+                        index: entry.index,
+                        has_binary_source_arg: entry.has_binary_source_arg,
+                    })
+                }
+            }
+        }
+        if !step_is_statically_disabled(workflow.doc, step) {
+            match vcpkg_step_declares_binary_source(step) {
+                .Some(declaration) => {
+                    persisted = declaration.trim().len() > 0
+                }
+                .None => {}
+            }
+        }
+        index += 1
+    }
+    if uncached.len() == 0 {
+        return Vec.new()
+    }
+    let first = uncached[0]
+    let i: u64 = 0
+    while i < first.index {
+        if !step_is_statically_disabled(workflow.doc, job.steps[i])
+            && vcpkg_step_caches(job.steps[i], workflow.doc)
+        {
+            return Vec.new()
+        }
+        i += 1
+    }
+
+    let labels = ""
+    for entry in uncached {
+        if !labels.is_empty() {
+            labels.push(", ")
+        }
+        labels.push("#${entry.index + 1}")
+    }
+    let first_step = job.steps[first.index]
+    let node: Option<yaml.NodeId> = match first_step.run_node {
+        .Some(n) => .Some(n),
+        .None => .Some(first_step.node)
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Job \"${job.id}\" runs vcpkg install at steps $labels without a vcpkg binary cache.",
+        "Without a binary cache, vcpkg rebuilds dependencies from source on every job. Hosted runners start clean, so the work repeats even when the same packages were built in an earlier run.",
+        "Configure VCPKG_BINARY_SOURCES (or pass --binarysource) for a filesystem or NuGet-backed cache, restore it with actions/cache before vcpkg install, or use a vcpkg setup action that handles caching.",
+        "Compare the vcpkg step duration with a cold and a warm binary cache, and check the cache size and restore time.",
+        "Review ${workflow.relative_path} job \"${job.id}\" which runs vcpkg install at steps $labels. Add a binary cache source and an actions/cache restore before the install, preserving the existing triplets and package list.",
+        58,
+    )
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        vcpkg_install_without_binary_cache_meta(),
+        node,
+        .Legacy(details),
+    ))
+    findings
+}
+
+pub fn check_vcpkg_install_without_binary_cache(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let entries = Vec.new()
+        let index: u64 = 0
+        while index < job.steps.len() {
+            let step = job.steps[index]
+            if !step_is_statically_disabled(workflow.doc, step) {
+                for words in shell_invocations(step.run ?? "", false) {
+                    match vcpkg_install_args(words) {
+                        .Some(has_arg) => entries.push(VcpkgInstallEntry {
+                            index,
+                            has_binary_source_arg: has_arg,
+                        }),
+                        .None => {}
+                    }
+                }
+            }
+            index += 1
+        }
+        if entries.len() > 0 {
+            findings.append_move(vcpkg_job_findings(workflow, job, entries))
+        }
+    }
+    findings
+}

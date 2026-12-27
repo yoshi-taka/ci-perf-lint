@@ -1,0 +1,152 @@
+namespace actions_performance_lint
+
+// Tests for native-dependency-may-fall-back-to-source-build.
+
+fn ndfb_test_ctx(primary: Option<str>, node: Vec<str>, python: Vec<str>) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = match primary {
+        .Some(p) => .Some(p.clone()),
+        .None => .None
+    }
+    ctx.native_packages.node = Vec.new()
+    for pkg in node {
+        ctx.native_packages.node.push(pkg.clone())
+    }
+    ctx.native_packages.python = Vec.new()
+    for pkg in python {
+        ctx.native_packages.python.push(pkg.clone())
+    }
+    ctx
+}
+
+test "native dependency source-build risk reports overlapping smells" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: pull_request\njobs:\n  build_native:\n    runs-on: ubuntu-latest\n    steps:\n      - run: apt-get update && apt-get install -y build-essential python3\n      - run: npm ci --no-optional\n      - run: npm rebuild\n",
+    )?
+    let ctx = ndfb_test_ctx(.None, ["sharp", "esbuild"], Vec.new())
+    let findings = check_native_dependency_may_fall_back_to_source_build(w, ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "native-dependency-may-fall-back-to-source-build"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 35
+    assert findings[0].why.contains("sharp")
+    assert findings[0].why.contains("esbuild")
+    assert findings[0].why.contains("optional dependency bypass")
+    assert findings[0].why.contains("native build toolchain install")
+}
+
+test "native dependency source-build risk needs both packages and smells" {
+    let clean = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n",
+    )?
+    let ctx = ndfb_test_ctx(.None, ["sharp"], Vec.new())
+    assert check_native_dependency_may_fall_back_to_source_build(clean, ctx).len() == 0
+
+    let no_packages = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm rebuild\n",
+    )?
+    assert check_native_dependency_may_fall_back_to_source_build(
+        no_packages,
+        ndfb_test_ctx(.None, Vec.new(), Vec.new()),
+    ).len() == 0
+}
+
+test "native dependency source-build risk reports only the primary workflow" {
+    let ctx = ndfb_test_ctx(.Some("primary.yml"), ["sharp"], Vec.new())
+    let other = parse_workflow(
+        "other.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: npm rebuild\n",
+    )?
+    assert check_native_dependency_may_fall_back_to_source_build(other, ctx).len() == 0
+    let primary = parse_workflow(
+        "primary.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: npm rebuild\n",
+    )?
+    assert check_native_dependency_may_fall_back_to_source_build(primary, ctx).len() == 1
+}
+
+test "native dependency source-build risk checks python no-binary paths" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: PIP_NO_BINARY=lxml pip install lxml\n",
+    )?
+    let ctx = ndfb_test_ctx(.None, Vec.new(), ["lxml"])
+    let findings = check_native_dependency_may_fall_back_to_source_build(w, ctx)
+    assert findings.len() == 1
+    assert findings[0].why.contains("Python: lxml")
+    assert findings[0].why.contains("pip no-binary path")
+    assert findings[0].score == 32
+
+    let option_w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: |\n          pip install --no-binary :all: lxml\n",
+    )?
+    let ctx2 = ndfb_test_ctx(.None, Vec.new(), ["lxml"])
+    assert check_native_dependency_may_fall_back_to_source_build(option_w, ctx2).len() == 1
+
+    let none_w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: |\n          pip install --no-binary :none: lxml\n",
+    )?
+    let ctx3 = ndfb_test_ctx(.None, Vec.new(), ["lxml"])
+    assert check_native_dependency_may_fall_back_to_source_build(none_w, ctx3).len() == 0
+}
+
+test "native dependency source-build risk ignores unresolved or false install flags" {
+    let unresolved = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: pip install lxml\n        env:\n          PIP_NO_BINARY: $${{ matrix.flags }}\n",
+    )?
+    assert check_native_dependency_may_fall_back_to_source_build(
+        unresolved,
+        ndfb_test_ctx(.None, Vec.new(), ["lxml"]),
+    ).len() == 0
+
+    let numeric_env = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: pip install lxml\n        env:\n          PIP_NO_BINARY: 123\n",
+    )?
+    assert check_native_dependency_may_fall_back_to_source_build(
+        numeric_env,
+        ndfb_test_ctx(.None, Vec.new(), ["lxml"]),
+    ).len() == 0
+
+    let disabled_flags = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: npm ci --no-optional=false --omit=dev\n      - run: pip install --build-from-source=false lxml\n",
+    )?
+    assert check_native_dependency_may_fall_back_to_source_build(
+        disabled_flags,
+        ndfb_test_ctx(.None, Vec.new(), ["lxml"]),
+    ).len() == 0
+}
+
+test "native dependency source-build risk recognizes build-from-source and omit" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: pip install --build-from-source lxml\n      - run: npm ci --omit optional\n",
+    )?
+    let findings = check_native_dependency_may_fall_back_to_source_build(
+        w,
+        ndfb_test_ctx(.None, ["sharp"], ["lxml"]),
+    )
+    assert findings.len() == 1
+    assert findings[0].why.contains("explicit native build path")
+    assert findings[0].why.contains("optional dependency bypass")
+}

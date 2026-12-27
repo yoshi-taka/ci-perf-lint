@@ -1,0 +1,298 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-node-run-over-npm-run.ts (GitHub Actions path;
+// other CI document models are not ported).
+
+pub fn prefer_node_run_over_npm_run_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "prefer-node-run-over-npm-run",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-node-run-over-npm-run.md",
+    )
+    m.scope = .Some(.All)
+    m.implied_checks = "prefer-npm-ci".split(" ")
+    m
+}
+
+fn pnr_has_byte(s: str, target: u8) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == target {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn pnr_has_backslash(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 92 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn pnr_parse_visible_node_major(value: YamlValue) -> Option<u64> {
+    match value {
+        .Int(n) => {
+            if n >= 0 {
+                .Some(n.to_u64())
+            } else {
+                .None
+            }
+        }
+        .Str(s) => {
+            let trimmed = s.trim().clone()
+            if trimmed.starts_with("$${{") {
+                return .None
+            }
+            let mut_i: u64 = 0
+            if mut_i < trimmed.len() && (trimmed.byte(mut_i) == 118 || trimmed.byte(mut_i) == 86) {
+                mut_i += 1
+            }
+            let start = mut_i
+            while mut_i < trimmed.len() {
+                let b = trimmed.byte(mut_i)
+                if b < 48 || b > 57 {
+                    break
+                }
+                mut_i += 1
+            }
+            if mut_i == start {
+                return .None
+            }
+            if mut_i < trimmed.len() {
+                let b = trimmed.byte(mut_i)
+                if b != 46 && b != 120 && b != 88 {
+                    return .None
+                }
+            }
+            let digits = trimmed[start..mut_i].clone()
+            .Some(std.num.parse_u64(digits) ?? 0)
+        }
+        _ => .None
+    }
+}
+
+fn pnr_visible_node_major_before(workflow: WorkflowDocument, job: WorkflowJob, step_index: u64) -> Option<u64> {
+    let major: Option<u64> = .None
+    let i: u64 = 0
+    while i < step_index {
+        let step = job.steps[i]
+        if get_setup_action_kind(workflow.doc, step) == .Some(.Node) {
+            match step.with_cache.get("node-version") {
+                .Some(v) => {
+                    major = pnr_parse_visible_node_major(v.clone())
+                }
+                .None => {
+                    major = .None
+                }
+            }
+        }
+        i += 1
+    }
+    major
+}
+
+fn pnr_has_hooks_in_pkg(pkg: YamlValue, script: str) -> bool {
+    match pkg.get("scripts") {
+        .Some(.Map(pairs)) => {
+            let pre = "pre$script"
+            let post = "post$script"
+            for pair in pairs {
+                if pair.key == pre || pair.key == post {
+                    match pair.value {
+                        .Str(_) => return true,
+                        _ => {}
+                    }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn pnr_has_known_hooks(
+    context: RuleContext,
+    script: str,
+    directory: str,
+) -> bool {
+    if directory.starts_with("/") || directory.contains("$") || pnr_has_byte(directory.clone(), 96)
+        || pnr_has_backslash(directory.clone())
+    {
+        return false
+    }
+    let manifest = if directory == "." || directory.len() == 0 {
+        "package.json".clone()
+    } else {
+        "$directory/package.json"
+    }
+    if manifest.starts_with("../") {
+        return false
+    }
+    match context.scan_context {
+        .Some(scan) => {
+            match scan.cached_text(manifest) {
+                .Some(text) => {
+                    match parse_package_json_object_text(text) {
+                        .Some(pkg) => pnr_has_hooks_in_pkg(pkg, script),
+                        .None => false
+                    }
+                }
+                .None => false
+            }
+        }
+        .None => {
+            directory == "."
+                && (context.npm.lifecycle_hook_scripts.contains("pre$script".clone())
+                    || context.npm.lifecycle_hook_scripts.contains("post$script".clone()))
+        }
+    }
+}
+
+fn pnr_compatibility_evidence(context: RuleContext, script: str) -> str {
+    let evidence = ""
+    let pre = "pre$script"
+    let post = "post$script"
+    let hooks: Vec<str> = Vec.new()
+    if context.npm.lifecycle_hook_scripts.contains(pre.clone()) {
+        hooks.push(pre)
+    }
+    if context.npm.lifecycle_hook_scripts.contains(post.clone()) {
+        hooks.push(post)
+    }
+    if hooks.len() > 0 {
+        evidence.push("lifecycle hooks ")
+        evidence.push(join_strs(hooks, "/"))
+    }
+    if context.npm.npmrc_relevant_settings.len() > 0 {
+        if evidence.len() > 0 {
+            evidence.push("; ")
+        }
+        evidence.push("npmrc settings ")
+        let quoted: Vec<str> = Vec.new()
+        for setting in context.npm.npmrc_relevant_settings {
+            quoted.push(json_str(setting))
+        }
+        evidence.push(join_strs(quoted, ", "))
+    } else if context.npm.npmrc_files.len() > 0 {
+        if evidence.len() > 0 {
+            evidence.push("; ")
+        }
+        evidence.push("npmrc files ")
+        let quoted: Vec<str> = Vec.new()
+        for f in context.npm.npmrc_files {
+            quoted.push(json_str(f))
+        }
+        evidence.push(join_strs(quoted, ", "))
+    }
+    if context.npm.package_script_env_references.len() > 0 {
+        if evidence.len() > 0 {
+            evidence.push("; ")
+        }
+        evidence.push("package scripts reference npm-provided env in ")
+        let quoted: Vec<str> = Vec.new()
+        for name in context.npm.package_script_env_references {
+            quoted.push(json_str(name))
+        }
+        evidence.push(join_strs(quoted, ", "))
+    }
+    if context.npm.workflow_env_references.len() > 0 {
+        if evidence.len() > 0 {
+            evidence.push("; ")
+        }
+        evidence.push("workflows reference npm-related env in ")
+        let quoted: Vec<str> = Vec.new()
+        for file in context.npm.workflow_env_references {
+            quoted.push(json_str(file))
+        }
+        evidence.push(join_strs(quoted, ", "))
+    }
+    if evidence.len() > 0 {
+        let out = "Visible npm-specific compatibility evidence: "
+        out.push(evidence)
+        out.push(".")
+        out
+    } else {
+        "Repository scan found no visible .npmrc file, matching pre/post lifecycle script, or npm-specific environment reference.".clone()
+    }
+}
+
+pub fn check_prefer_node_run_over_npm_run(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = prefer_node_run_over_npm_run_meta()
+    for job in workflow.jobs {
+        let index: u64 = 0
+        let mut_index = index
+        while mut_index < job.steps.len() {
+            let step = job.steps[mut_index]
+            let node_major = pnr_visible_node_major_before(workflow, job, mut_index)
+            match node_major {
+                .Some(major) => {
+                    if major < 22 {
+                        mut_index += 1
+                        continue
+                    }
+                }
+                .None => {
+                    mut_index += 1
+                    continue
+                }
+            }
+            let npm_run = detect_simple_npm_run_from_text(step.run ?? "")
+            let .Some(run) = npm_run else {
+                mut_index += 1
+                continue
+            }
+            let directory = workflow_working_directory(workflow, job, step)
+            if pnr_has_known_hooks(context, run.script.clone(), directory) {
+                mut_index += 1
+                continue
+            }
+            let evidence = pnr_compatibility_evidence(context, run.script.clone())
+            let job_label = json_str(job.id.clone())
+            let script_label = json_str(run.script.clone())
+            let message = "Job "
+            message.push(job_label.clone())
+            message.push(" runs package script ")
+            message.push(script_label.clone())
+            message.push(" through npm run.")
+            let script_text = run.script.clone()
+            let replacement_text = run.replacement.clone()
+            let ai_handoff = "Review "
+            ai_handoff.push(workflow.relative_path.clone())
+            ai_handoff.push(" job ")
+            ai_handoff.push(job_label.clone())
+            ai_handoff.push(" step running `npm run ")
+            ai_handoff.push(script_text.clone())
+            ai_handoff.push("`. Only replace it with `")
+            ai_handoff.push(replacement_text.clone())
+            ai_handoff.push("` after checking the collected compatibility evidence: ")
+            ai_handoff.push(evidence.clone())
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                message,
+                "For simple package-script execution on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required.",
+                "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed.",
+                "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs.",
+                ai_handoff,
+                30,
+            )
+            let node: Option<yaml.NodeId> = match step.run_node {
+                .Some(n) => .Some(n),
+                .None => .Some(step.node)
+            }
+            findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+            mut_index += 1
+        }
+    }
+    findings
+}

@@ -1,0 +1,23 @@
+namespace actions_performance_lint
+
+test "job-component-scope returns component directories" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  api:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: apps/api\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n  scoped:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n        working-directory: packages/@acme/api/tests\n",
+    )?
+    assert job_component_scope(w, w.jobs[0]) == .Some("apps/api")
+    assert job_component_scope(w, w.jobs[1]) == .Some("packages/@acme/api")
+}
+
+test "job-component-scope rejects root, dynamic and ambiguous scopes" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  root:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n  dynamic:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n        working-directory: $${{ inputs.component }}\n  mixed:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test\n        working-directory: apps/api\n      - run: npm test\n        working-directory: apps/web\n  cd:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cd ../web && npm test\n",
+    )?
+    assert job_component_scope(w, w.jobs[0]) is .None
+    assert job_component_scope(w, w.jobs[1]) is .None
+    assert job_component_scope(w, w.jobs[2]) is .None
+    assert job_component_scope(w, w.jobs[3]) is .None
+}

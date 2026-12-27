@@ -1,0 +1,436 @@
+namespace actions_performance_lint
+
+// Port of src/rules/scheduled-heavy-workflow-without-throttling.ts, including
+// the schedule-harmonics subset it consumes. Repository precedent enrichment
+// is deferred with the repository signals port.
+
+pub fn scheduled_heavy_workflow_without_throttling_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "scheduled-heavy-workflow-without-throttling",
+        .Suggestion,
+        .Medium,
+        "docs/rules/scheduled-heavy-workflow-without-throttling.md",
+    )
+    m.required_features = .Some(RequiredFeatures {
+        workflow_facts: .Some(WorkflowFactsProjection {
+            is_heavy_workflow: .Some(true),
+            has_concurrency: .None,
+            looks_meta_check_like: .None,
+            looks_agentic_like: .None,
+            looks_release_like: .None,
+        }),
+        tool_presence: Map.new(),
+    })
+    m
+}
+
+fn sched_heavy_split_ws(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let word = ""
+    let started = false
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
+            if started {
+                out.push(word.clone())
+                word = "".clone()
+                started = false
+            }
+            i += 1
+        } else {
+            let end = utf8_char_end(text, i)
+            word.push(text[i..end].clone())
+            started = true
+            i = end
+        }
+    }
+    if started {
+        out.push(word)
+    }
+    out
+}
+
+fn sched_heavy_parse_digits(text: str) -> Option<u64> {
+    if !all_digits(text) {
+        return .None
+    }
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if value > 1844674407370955161 {
+            return .None
+        }
+        value = value * 10 + (text.byte(i) - 48).to_u64()
+        i += 1
+    }
+    .Some(value)
+}
+
+fn sched_heavy_star_step(field: str) -> Option<u64> {
+    if !field.starts_with("*/") {
+        return .None
+    }
+    sched_heavy_parse_digits(field[2..].clone())
+}
+
+fn sched_heavy_compare_u64(a: u64, b: u64) -> Ordering {
+    if a < b {
+        return .Less
+    }
+    if a > b {
+        return .Greater
+    }
+    .Equal
+}
+
+fn sched_heavy_hour_list_step(hour: str) -> Option<u64> {
+    let parts = hour.split(",")
+    if parts.len() < 2 {
+        return .None
+    }
+    let values: Vec<u64> = Vec.new()
+    for p in parts {
+        match sched_heavy_parse_digits(p.clone()) {
+            .Some(n) => values.push(n),
+            .None => return .None
+        }
+    }
+    values.sort_by { a, b => sched_heavy_compare_u64(a, b) }
+    if values.len() < 2 {
+        return .None
+    }
+    let first = values[0]
+    let second = values[1]
+    let diff = if second > first { second - first } else { 0 }
+    .Some(if diff < 1 { 1 } else { diff })
+}
+
+pub fn estimate_schedule_minutes(cron: str) -> Option<u64> {
+    let parts = sched_heavy_split_ws(cron)
+    if parts.len() < 5 {
+        return .None
+    }
+    let minute = parts[0]
+    let hour = parts[1]
+    if minute.is_empty() || hour.is_empty() {
+        return .None
+    }
+
+    match sched_heavy_star_step(minute) {
+        .Some(n) => return .Some(n),
+        .None => {}
+    }
+    if minute == "*" && hour == "*" {
+        return .Some(1)
+    }
+    if minute == "*" {
+        return .Some(1)
+    }
+    if all_digits(minute) && hour == "*" {
+        return .Some(60)
+    }
+    match sched_heavy_star_step(hour) {
+        .Some(n) => return .Some(n * 60),
+        .None => {}
+    }
+    match sched_heavy_hour_list_step(hour) {
+        .Some(n) => return .Some(n * 60),
+        .None => {}
+    }
+    if all_digits(minute) && all_digits(hour) {
+        return .Some(1440)
+    }
+    .None
+}
+
+fn sched_heavy_extract_phase(cron: str) -> u64 {
+    let parts = sched_heavy_split_ws(cron)
+    if parts.len() < 5 {
+        return 0
+    }
+    let minute = parts[0]
+    let hour = parts[1]
+    let minute_num = match sched_heavy_parse_digits(minute.clone()) {
+        .Some(n) => n,
+        .None => 0
+    }
+    if all_digits(hour) && all_digits(minute) {
+        let hour_num = match sched_heavy_parse_digits(hour.clone()) {
+            .Some(n) => n,
+            .None => 0
+        }
+        return hour_num * 60 + minute_num
+    }
+    minute_num
+}
+
+fn sched_heavy_day_bit(d: u64) -> u64 {
+    let idx = if d == 7 { 0 } else { d }
+    if idx >= 64 {
+        return 0
+    }
+    let one: u64 = 1
+    one << idx
+}
+
+fn sched_heavy_parse_day_of_week(field: str) -> u64 {
+    if field.is_empty() || field == "*" {
+        return 127
+    }
+    let mask: u64 = 0
+    for seg in field.split(",") {
+        let s = seg.trim()
+        let ranged = s.split("-")
+        if ranged.len() == 2 && all_digits(ranged[0]) && all_digits(ranged[1]) {
+            let lo = match sched_heavy_parse_digits(ranged[0].clone()) {
+                .Some(n) => n,
+                .None => 0
+            }
+            let hi = match sched_heavy_parse_digits(ranged[1].clone()) {
+                .Some(n) => n,
+                .None => 0
+            }
+            let d = lo
+            while d <= hi {
+                mask = mask | sched_heavy_day_bit(d)
+                if d == hi {
+                    break
+                }
+                d += 1
+            }
+            continue
+        }
+        let prefix = ""
+        let i: u64 = 0
+        while i < s.len() {
+            let b = s.byte(i)
+            if b < 48 || b > 57 {
+                break
+            }
+            let end = utf8_char_end(s, i)
+            prefix.push(s[i..end].clone())
+            i = end
+        }
+        if !prefix.is_empty() {
+            match sched_heavy_parse_digits(prefix) {
+                .Some(d) => mask = mask | sched_heavy_day_bit(d),
+                .None => {}
+            }
+        }
+    }
+    mask
+}
+
+struct SchedHeavyComponent {
+    pub interval: u64
+    pub phase: u64
+    pub day_mask: u64
+}
+
+struct SchedHeavySpectrum {
+    pub min_interval: f64
+    pub exact_events_per_day: f64
+    pub component_count: u64
+}
+
+fn sched_heavy_parse_component(cron: str) -> Option<SchedHeavyComponent> {
+    let interval = match estimate_schedule_minutes(cron) {
+        .Some(n) => n,
+        .None => return .None
+    }
+    let parts = sched_heavy_split_ws(cron)
+    let day_field = if parts.len() >= 5 { parts[4].clone() } else { "*".clone() }
+    .Some(SchedHeavyComponent {
+        interval,
+        phase: sched_heavy_extract_phase(cron),
+        day_mask: sched_heavy_parse_day_of_week(day_field),
+    })
+}
+
+fn sched_heavy_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y > 0 {
+        let t = y
+        y = x % y
+        x = t
+    }
+    x
+}
+
+fn sched_heavy_lcm(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 {
+        return 0
+    }
+    (a / sched_heavy_gcd(a, b)) * b
+}
+
+fn sched_heavy_abs_diff(a: u64, b: u64) -> u64 {
+    if a >= b { a - b } else { b - a }
+}
+
+fn sched_heavy_popcount(mask: u64) -> u64 {
+    let m = mask
+    let count: u64 = 0
+    while m > 0 {
+        count += m & 1
+        m = m >> 1
+    }
+    count
+}
+
+fn sched_heavy_build_spectrum(crons: Vec<str>) -> SchedHeavySpectrum {
+    let components: Vec<SchedHeavyComponent> = Vec.new()
+    for cron in crons {
+        match sched_heavy_parse_component(cron.clone()) {
+            .Some(c) => components.push(c),
+            .None => {}
+        }
+    }
+
+    let min_interval: f64 = std.f64.INFINITY
+    if components.len() > 0 {
+        let min_value = components[0].interval
+        let i: u64 = 1
+        while i < components.len() {
+            if components[i].interval < min_value {
+                min_value = components[i].interval
+            }
+            i += 1
+        }
+        min_interval = std.u64.to_f64(min_value)
+    }
+
+    let exact_events: f64 = 0.0
+    let i: u64 = 0
+    while i < components.len() {
+        let a_interval = components[i].interval
+        let a_phase = components[i].phase
+        let a_mask = components[i].day_mask
+        let j = i + 1
+        while j < components.len() {
+            let b_interval = components[j].interval
+            let b_phase = components[j].phase
+            let b_mask = components[j].day_mask
+            let g = sched_heavy_gcd(a_interval, b_interval)
+            let lcm = sched_heavy_lcm(a_interval, b_interval)
+            let gap: u64 = if g == 0 {
+                sched_heavy_abs_diff(a_phase, b_phase)
+            } else {
+                let d = sched_heavy_abs_diff(a_phase, b_phase) % g
+                let other = if g > d { g - d } else { 0 }
+                if d < other { d } else { other }
+            }
+            let exact_overlap = gap == 0
+            let day_overlap = a_mask & b_mask
+            if exact_overlap && day_overlap > 0 && lcm > 0 {
+                let fraction = std.u64.to_f64(sched_heavy_popcount(day_overlap)) / 7.0
+                exact_events += (1440.0 / std.u64.to_f64(lcm)) * fraction
+            }
+            j += 1
+        }
+        i += 1
+    }
+
+    SchedHeavySpectrum {
+        min_interval,
+        exact_events_per_day: exact_events,
+        component_count: components.len(),
+    }
+}
+
+fn sched_heavy_format_one_decimal(value: f64) -> str {
+    let scaled = value * 10.0
+    let rounded: u64 = (scaled + 0.5).to_u64()
+    let whole = rounded / 10
+    let fraction = rounded % 10
+    "$whole.$fraction"
+}
+
+fn sched_heavy_workflow_looks_nightly_like(workflow: WorkflowDocument) -> bool {
+    let name = ascii_lower(workflow.name ?? "")
+    for word in "nightly release publish e2e benchmark perf".split(" ") {
+        if wa_has_word(name, word) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_scheduled_heavy_workflow_without_throttling(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    check_scheduled_heavy_workflow_without_throttling_inner(workflow, RuleContext.new())
+}
+
+pub fn check_scheduled_heavy_workflow_without_throttling_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    check_scheduled_heavy_workflow_without_throttling_inner(workflow, context)
+}
+
+fn check_scheduled_heavy_workflow_without_throttling_inner(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if workflow_has_manual_only_trigger(workflow) || !workflow_has_schedule_trigger(workflow) {
+        return Vec.new()
+    }
+
+    let crons = get_workflow_schedule_crons(workflow)
+    let spectrum = sched_heavy_build_spectrum(crons)
+    let has_fast_interval = spectrum.min_interval < 180.0
+    let has_resonance = spectrum.exact_events_per_day >= 1.0
+
+    if !has_fast_interval && !has_resonance {
+        return Vec.new()
+    }
+
+    let name = match workflow.name {
+        .Some(n) => n.clone(),
+        .None => workflow.relative_path.clone()
+    }
+    let nightly = sched_heavy_workflow_looks_nightly_like(workflow)
+    let resonance_detail = if has_resonance {
+        let formatted = sched_heavy_format_one_decimal(spectrum.exact_events_per_day)
+        " $formatted overlapping triggers per day across ${spectrum.component_count} schedules."
+    } else {
+        "".clone()
+    }
+
+    let message = if has_fast_interval {
+        "Heavy scheduled workflow \"${name}\" runs more often than every 3 hours."
+    } else {
+        "Heavy scheduled workflow \"${name}\" has harmonic schedule overlap$resonance_detail"
+    }
+    let why = if nightly {
+        "Heavy scheduled release, nightly, or benchmarking paths can consume runners and create noisy churn when they run too frequently without a strong reason.$resonance_detail"
+    } else {
+        "Heavy scheduled workflows can create avoidable CI cost and queue pressure when they run very frequently.$resonance_detail"
+    }
+    let score: u64 = if has_resonance { 40 } else { 32 }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        message,
+        why,
+        "If this schedule does not need to run this often, reduce the cron frequency or add a visible no-change skip path so repeated scheduled runs do less work.",
+        "Compare scheduled run count, total runner minutes, and useful output before and after reducing frequency or adding a no-change skip.",
+        "Review ${workflow.relative_path} and confirm whether its current cron frequency is still justified. If not, test a slower schedule or a visible no-change skip path and keep the change only if it reduces CI cost without losing needed coverage.",
+        score,
+    )
+
+    let node = match workflow.on_node {
+        .Some(n) => n,
+        .None => workflow.root
+    }
+    let findings = Vec.new()
+    let diagnostic = build_diagnostic(
+        workflow,
+        scheduled_heavy_workflow_without_throttling_meta(),
+        .Some(node),
+        .Legacy(details),
+    )
+    findings.push(enrich_throttled_schedule(diagnostic, context, workflow))
+    findings
+}

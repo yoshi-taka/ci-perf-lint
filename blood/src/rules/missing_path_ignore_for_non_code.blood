@@ -1,0 +1,151 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-path-ignore-for-non-code.ts. Repository
+// precedent/consensus enrichment is deferred with the repository signals port.
+
+pub fn missing_path_ignore_for_non_code_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "missing-path-ignore-for-non-code",
+        .Warning,
+        .High,
+        "docs/rules/missing-path-ignore-for-non-code.md",
+    )
+    m.required_features = .Some(RequiredFeatures {
+        workflow_facts: .Some(WorkflowFactsProjection {
+            is_heavy_workflow: .Some(true),
+            has_concurrency: .None,
+            looks_meta_check_like: .Some(false),
+            looks_agentic_like: .None,
+            looks_release_like: .None,
+        }),
+        tool_presence: Map.new(),
+    })
+    m
+}
+
+fn mpign_is_boundary(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+        || b == 47 || b == 95 || b == 46 || b == 45
+}
+
+fn mpign_starts_at(text: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > text.len() {
+        return false
+    }
+    let k: u64 = 0
+    while k < needle.len() {
+        if text.byte(at + k) != needle.byte(k) {
+            return false
+        }
+        k += 1
+    }
+    true
+}
+
+fn mpign_find_from(text: str, needle: str, from: u64) -> Option<u64> {
+    if needle.is_empty() || from >= text.len() {
+        return .None
+    }
+    let i = from
+    while i + needle.len() <= text.len() {
+        if mpign_starts_at(text, i, needle) {
+            return .Some(i)
+        }
+        i = utf8_char_end(text, i)
+    }
+    .None
+}
+
+fn mpign_has_documentation_purpose(text: str) -> bool {
+    if text.is_empty() {
+        return false
+    }
+    let lower = ascii_lower(text)
+    for token in "doc docs documentation".split(" ") {
+        let from: u64 = 0
+        while from < lower.len() {
+            let .Some(idx) = mpign_find_from(lower, token, from) else { break }
+            let before_ok = idx == 0 || mpign_is_boundary(lower.byte(idx - 1))
+            let after = idx + token.len()
+            let after_ok = after >= lower.len() || mpign_is_boundary(lower.byte(after))
+            if before_ok && after_ok {
+                return true
+            }
+            from = idx + 1
+        }
+    }
+    false
+}
+
+pub fn check_missing_path_ignore_for_non_code(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    match workflow.name {
+        .Some(name) => {
+            if mpign_has_documentation_purpose(name) {
+                return Vec.new()
+            }
+        }
+        .None => {}
+    }
+    if mpign_has_documentation_purpose(workflow.relative_path) {
+        return Vec.new()
+    }
+    for job in workflow.jobs {
+        let job_text = "${job.id} "
+        match job.raw(workflow).get("name") {
+            .Some(.Str(s)) => job_text.push(s),
+            _ => {}
+        }
+        if mpign_has_documentation_purpose(job_text) {
+            return Vec.new()
+        }
+    }
+
+    let ts = get_trigger_semantics(workflow)
+
+    if (!ts.has_pull_request && !ts.has_branch_push) || ts.has_tag_only_push {
+        return Vec.new()
+    }
+
+    if workflow_pull_request_triggers_only_on_closed(workflow) {
+        return Vec.new()
+    }
+
+    if ts.has_non_code_ignore || ts.has_trigger_path_filter {
+        return Vec.new()
+    }
+
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "No docs or markdown-oriented paths-ignore rule was found for push/pull_request.",
+        "Small documentation-only changes can still trigger expensive CI.",
+        "Consider paths-ignore entries for docs, markdown, and other clearly non-code files. If branch protection requires this workflow check, prefer keeping the workflow runnable and skipping only the heavy jobs.",
+        "Create a docs-only change and confirm either the heavy workflow is skipped or the expensive jobs are skipped without leaving required checks pending.",
+        "Add safe non-code paths-ignore patterns to ${workflow.relative_path} only if docs-only changes do not need full CI and required checks will not remain pending. Otherwise keep the workflow runnable and gate the heavy jobs inside it.",
+        90,
+    )
+
+    let node: Option<yaml.NodeId> = match workflow.on_node {
+        .Some(n) => .Some(n),
+        .None => workflow.name_node
+    }
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        missing_path_ignore_for_non_code_meta(),
+        node,
+        .Legacy(details),
+    ))
+    findings
+}
+
+
+pub fn check_missing_path_ignore_for_non_code_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let base = check_missing_path_ignore_for_non_code(workflow)
+    let out: Vec<Diagnostic> = Vec.new()
+    for d in base {
+        out.push(enrich_missing_path_ignore(d, context, workflow))
+    }
+    out
+}

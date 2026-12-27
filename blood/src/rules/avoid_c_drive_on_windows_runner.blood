@@ -1,0 +1,136 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avoid-c-drive-on-windows-runner.ts.
+
+pub fn avoid_c_drive_on_windows_runner_meta() -> RuleMeta {
+    RuleMeta.new(
+        "avoid-c-drive-on-windows-runner",
+        .Warning,
+        .High,
+        "docs/rules/avoid-c-drive-on-windows-runner.md",
+    )
+}
+
+fn is_c_drive_path_text(s: str) -> bool {
+    s.len() >= 3 && (s.byte(0) == 67 || s.byte(0) == 99) && s.byte(1) == 58
+        && (s.byte(2) == 92 || s.byte(2) == 47)
+}
+
+fn is_c_drive_path(d: YamlDoc, id: yaml.NodeId) -> bool {
+    match d.scalar_text(id) {
+        .Some(s) => is_c_drive_path_text(s),
+        .None => false
+    }
+}
+
+fn find_c_drive_env_entries(d: YamlDoc, env_node: yaml.NodeId) -> Vec<(str, yaml.NodeId)> {
+    let out = Vec.new()
+    if d.kind(env_node) != .Map {
+        return out
+    }
+    let i: u64 = 0
+    while i < d.len(env_node) {
+        if d.pair_key(env_node, i) is .Some(k) {
+            if d.pair_value(env_node, i) is .Some(v) {
+                if d.scalar_text(k) is .Some(key) && is_c_drive_path(d, v) {
+                    out.push((key.clone(), v))
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+pub struct CDriveFinding {
+    pub node: yaml.NodeId
+    pub message: str
+}
+
+fn find_c_drive_paths_in_job(d: YamlDoc, job: WorkflowJob) -> Vec<CDriveFinding> {
+    let out = Vec.new()
+    if d.get(job.node, "env") is .Some(env_node) {
+        for entry in find_c_drive_env_entries(d, env_node) {
+            out.push(CDriveFinding {
+                node: entry.1,
+                message: "Job \"${job.id}\" sets env \"${entry.0}\" to a C:\\ drive path.".clone(),
+            })
+        }
+    }
+    match d.get(job.node, "defaults") {
+        .Some(defaults) => match d.get(defaults, "run") {
+            .Some(run) => match d.get(run, "working-directory") {
+                .Some(wd) => {
+                    if is_c_drive_path(d, wd) {
+                        out.push(CDriveFinding {
+                            node: wd,
+                            message: "Job \"${job.id}\" sets defaults.run.working-directory to a C:\\ drive path.".clone(),
+                        })
+                    }
+                }
+                .None => {}
+            },
+            .None => {}
+        },
+        .None => {}
+    }
+    for step in job.steps {
+        let display = step_display_name(step)
+        match step.working_directory_node {
+            .Some(wd_node) => {
+                if is_c_drive_path(d, wd_node) {
+                    out.push(CDriveFinding {
+                        node: wd_node,
+                        message: "Step \"$display\" in job \"${job.id}\" sets working-directory to a C:\\ drive path.".clone(),
+                    })
+                }
+            }
+            .None => {}
+        }
+        if d.get(step.node, "env") is .Some(step_env) {
+            for entry in find_c_drive_env_entries(d, step_env) {
+                out.push(CDriveFinding {
+                    node: entry.1,
+                    message: "Step \"$display\" in job \"${job.id}\" sets env \"${entry.0}\" to a C:\\ drive path.".clone(),
+                })
+            }
+        }
+        if d.get(step.node, "with") is .Some(with_node) {
+            if d.get(with_node, "path") is .Some(path_node) {
+                if is_c_drive_path(d, path_node) {
+                    out.push(CDriveFinding {
+                        node: path_node,
+                        message: "Step \"$display\" in job \"${job.id}\" passes a C:\\ drive path to the \"path\" input.".clone(),
+                    })
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn check_avoid_c_drive_on_windows_runner(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let diagnostics = Vec.new()
+    for job in workflow.jobs {
+        if !job_runs_on_hosted_windows(workflow.doc, job) {
+            continue
+        }
+        for finding in find_c_drive_paths_in_job(workflow.doc, job) {
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                finding.message,
+                "GitHub-hosted Windows runners provision the OS on a slower C:\\ drive and provide a faster, larger temporary D:\\ drive. Hardcoding C:\\ paths for build outputs, caches, or temporary files increases I/O latency and risks running out of space on the OS disk. Consider using Dev Drive (ReFS with copy-on-write) for even faster build and cache performance.",
+                "Use D:\\ drive paths, runner.temp, or github.workspace for temporary and working data instead of hardcoding C:\\ paths. If available, configure a Dev Drive for build outputs and dependency caches to reduce I/O overhead.",
+                "Compare job duration and disk I/O before and after moving heavy file operations off C:\\. If you adopt Dev Drive, also measure build and cache restore times against the default NTFS layout.",
+                "Update ${workflow.relative_path} to replace C:\\ drive paths with D:\\, runner.temp, or github.workspace while preserving the intended behavior. Consider configuring a Dev Drive for build outputs and caches if the runner image supports it.",
+                55,
+            )
+            diagnostics.push(build_diagnostic(
+                workflow,
+                avoid_c_drive_on_windows_runner_meta(),
+                .Some(finding.node),
+                .Legacy(details),
+            ))
+        }
+    }
+    diagnostics
+}

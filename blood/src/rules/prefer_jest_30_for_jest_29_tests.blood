@@ -1,0 +1,59 @@
+namespace actions_performance_lint
+
+fn pj30_test_wf(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+    )?
+}
+
+fn pj30_ctx(spec: str, major: Option<u64>, minor: Option<u64>) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.jest.version_spec = .Some(spec.clone())
+    ctx.jest.major = major
+    ctx.jest.minor = minor
+    ctx
+}
+
+test "jest 30 migration flags sufficient jest29 repositories" {
+    let w = pj30_test_wf("jest --runInBand")?
+    let ctx = pj30_ctx("29.7.0", .Some(29), .Some(7))
+    ctx.typescript.version_spec = .Some("5.4.2".clone())
+    ctx.typescript.major = .Some(5)
+    ctx.typescript.minor = .Some(4)
+    ctx.jest.jsdom_version_spec = .Some("26.0.0".clone())
+    ctx.jest.jsdom_major = .Some(26)
+    let findings = check_prefer_jest_30_for_jest_29(w, ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-jest-30-for-jest-29"
+    assert findings[0].score == 71
+    assert findings[0].message.contains("Jest 29.7.0")
+    assert findings[0].suggestion.contains("30.5.1")
+}
+
+test "jest 30 migration requires compatibility floors for jest29" {
+    let w = pj30_test_wf("jest")?
+    let ctx = pj30_ctx("29.7.0", .Some(29), .Some(7))
+    assert check_prefer_jest_30_for_jest_29(w, ctx).len() == 0
+    let ctx2 = pj30_ctx("29.7.0", .Some(29), .Some(7))
+    ctx2.typescript.major = .Some(5)
+    ctx2.typescript.minor = .Some(3)
+    ctx2.jest.jsdom_major = .Some(26)
+    assert check_prefer_jest_30_for_jest_29(w, ctx2).len() == 0
+    let ctx3 = pj30_ctx("29.7.0", .Some(29), .Some(7))
+    ctx3.typescript.major = .Some(5)
+    ctx3.typescript.minor = .Some(4)
+    ctx3.jest.jsdom_environment_major = .Some(30)
+    assert check_prefer_jest_30_for_jest_29(w, ctx3).len() == 1
+}
+
+test "jest 30.x below 30.5 is flagged and current is accepted" {
+    let w = pj30_test_wf("npx jest")?
+    let f = check_prefer_jest_30_for_jest_29(w, pj30_ctx("30.4.1", .Some(30), .Some(4)))
+    assert f.len() == 1
+    assert f[0].score == 60
+    assert f[0].message.contains("below the Jest 30.5")
+    assert check_prefer_jest_30_for_jest_29(w, pj30_ctx("30.5.1", .Some(30), .Some(5))).len() == 0
+    assert check_prefer_jest_30_for_jest_29(w, RuleContext.new()).len() == 0
+}

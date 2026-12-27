@@ -1,0 +1,22 @@
+namespace actions_performance_lint
+
+test "json report renders diagnostic fields" {
+    let w = parse_workflow("wf.yml", "", "name: CI\non:\n  pull_request:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm test\n")?
+    let findings = evaluate_all_workflow_rules(mut w)
+    assert findings.len() == 1
+    let json = render_json(findings, 1)
+    assert json.contains("\"workflowCount\": 1")
+    assert json.contains("\"ruleId\": \"missing-concurrency\"")
+    assert json.contains("\"severity\": \"warning\"")
+    assert json.contains("\"confidence\": \"high\"")
+    assert json.contains("\"location\": {\"path\": \"wf.yml\"")
+    assert json.contains("\"score\": 58")
+    assert json.contains("\"measurementHint\":")
+}
+
+test "json escaping" {
+    assert json_escape("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
+    let text = render_json(Vec.new(), 0)
+    assert text.contains("\"workflowCount\": 0")
+    assert text.contains("\"findings\": []")
+}

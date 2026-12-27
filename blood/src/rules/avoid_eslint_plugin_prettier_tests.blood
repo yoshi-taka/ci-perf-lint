@@ -1,0 +1,27 @@
+namespace actions_performance_lint
+
+test "eslint-plugin-prettier integration is flagged" {
+    let hit = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    steps:\n      - run: eslint --plugin prettier/prettier .\n",
+    )?
+    let findings = check_avoid_eslint_plugin_prettier(hit)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avoid-eslint-plugin-prettier"
+    assert findings[0].scope == .Some(.Workflow)
+
+    let eslint_only = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    steps:\n      - run: eslint .\n",
+    )?
+    assert check_avoid_eslint_plugin_prettier(eslint_only).len() == 0
+
+    let prettier_only = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    steps:\n      - run: prettier/prettier\n",
+    )?
+    assert check_avoid_eslint_plugin_prettier(prettier_only).len() == 0
+}

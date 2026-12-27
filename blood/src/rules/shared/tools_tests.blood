@@ -1,0 +1,8 @@
+namespace actions_performance_lint
+
+test "normalize run command unwraps known bootstraps" {
+    assert normalize_run_command(.Some("npx --yes eslint .")) == "eslint ."
+    assert normalize_run_command(.Some("  npm test  ")) == "npm test"
+    assert normalize_run_command(.None) == ""
+    assert normalize_run_command(.Some("")) == ""
+}

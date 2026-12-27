@@ -1,0 +1,208 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-setup-bun-for-lightweight-node-tooling.ts.
+
+pub fn prefer_setup_bun_for_lightweight_node_tooling_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-setup-bun-for-lightweight-node-tooling",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-setup-bun-for-lightweight-node-tooling.md",
+    )
+}
+
+fn psb_step_looks_lightweight(d: YamlDoc, step: WorkflowStep) -> bool {
+    if detect_lint_tool(d, step) is .Some(_) || detect_redundant_bootstrap_tool(d, step) is .Some(_) {
+        return true
+    }
+    let matcher = "prettier oxfmt eslint oxlint biome markdownlint markdownlint-cli markdownlint-cli2 cspell actionlint shellcheck yamllint commitlint textlint check verify quality repo-health static-analysis"
+        .split(" ")
+    for name in tooling_work_names(step.run ?? "") {
+        if wa_has_any_word(name, matcher) {
+            return true
+        }
+    }
+    false
+}
+
+fn psb_step_looks_non_lightweight(d: YamlDoc, step: WorkflowStep) -> bool {
+    let run = step.run ?? ""
+    if detect_build_tool(d, step) is .Some(_) || has_native_or_opaque_tooling_work(run) {
+        return true
+    }
+    let matcher = "vitest jest playwright cypress e2e integration test typecheck tsc build compile bundle webpack rollup esbuild release deploy publish"
+        .split(" ")
+    for name in tooling_work_names(run) {
+        if wa_has_any_word(name, matcher)
+            || wa_has_word(name, "vite build")
+            || wa_has_word(name, "next build")
+            || wa_has_word(name, "nuxt build")
+            || wa_has_word(name, "storybook")
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn psb_job_uses_node_setup(d: YamlDoc, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if get_setup_action_kind(d, step) == .Some(.Node) {
+            return true
+        }
+    }
+    false
+}
+
+fn psb_job_runs_nx(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for invocation in shell_invocations(step.run ?? "", true) {
+            if invocation.len() >= 2 && invocation[0] == "nx" {
+                let action = invocation[1]
+                if action == "affected"
+                    || action == "run-many"
+                    || action == "run"
+                    || action == "graph"
+                    || action == "show"
+                {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn psb_job_looks_like_lightweight_node_tooling(d: YamlDoc, job: WorkflowJob) -> bool {
+    let has_tooling_signals = false
+    let has_non_lightweight_signals = false
+    for step in job.steps {
+        if psb_step_looks_lightweight(d, step) {
+            has_tooling_signals = true
+        }
+        if psb_step_looks_non_lightweight(d, step) {
+            has_non_lightweight_signals = true
+        }
+    }
+    has_tooling_signals && !has_non_lightweight_signals
+}
+
+fn psb_job_uses_node_tool_runner(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for invocation in shell_invocations(step.run ?? "", false) {
+            if invocation.len() == 0 {
+                continue
+            }
+            let tool = invocation[0]
+            let action = if invocation.len() > 1 { invocation[1] } else { "" }
+            if tool == "npx" || tool == "bunx" {
+                return true
+            }
+            if tool == "npm" && action == "exec" {
+                return true
+            }
+            if (tool == "pnpm" || tool == "yarn") && (action == "exec" || action == "dlx") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn psb_node_package_manager(d: YamlDoc, job: WorkflowJob) -> Option<DependencyFamily> {
+    for step in job.steps {
+        match detect_install_command(d, step) {
+            .Some(family) => match family {
+                .Npm => return .Some(.Npm),
+                .Yarn => return .Some(.Yarn),
+                .Pnpm => return .Some(.Pnpm),
+                .Bun => return .Some(.Bun),
+                _ => {}
+            },
+            .None => {}
+        }
+    }
+    .None
+}
+
+pub fn check_prefer_setup_bun_for_lightweight_node_tooling(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !psb_job_uses_node_setup(workflow.doc, job) {
+            continue
+        }
+        if job_fact_has_setup_bun_step(workflow, job)
+            || job_fact_has_setup_pnpm_step(workflow, job)
+        {
+            continue
+        }
+        if psb_job_runs_nx(job) {
+            continue
+        }
+        if !psb_job_looks_like_lightweight_node_tooling(workflow.doc, job) {
+            continue
+        }
+
+        let package_manager = psb_node_package_manager(workflow.doc, job)
+        if package_manager == .Some(.Bun) || package_manager == .Some(.Pnpm) {
+            continue
+        }
+        if package_manager is .None && !psb_job_uses_node_tool_runner(job) {
+            continue
+        }
+
+        let package_manager_text = match package_manager {
+            .Some(family) => "${family.label()}-based",
+            .None => "node-based".clone()
+        }
+
+        let anchor_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if psb_step_looks_lightweight(workflow.doc, job.steps[i]) {
+                anchor_index = .Some(i)
+                i = job.steps.len()
+            } else {
+                i += 1
+            }
+        }
+        if anchor_index is .None {
+            let j: u64 = 0
+            while j < job.steps.len() {
+                if get_setup_action_kind(workflow.doc, job.steps[j]) == .Some(.Node) {
+                    anchor_index = .Some(j)
+                    j = job.steps.len()
+                } else {
+                    j += 1
+                }
+            }
+        }
+        let .Some(anchor_at) = anchor_index else { continue }
+
+        let anchor = job.steps[anchor_at]
+        let node: Option<yaml.NodeId> = match anchor.run_node {
+            .Some(n) => .Some(n),
+            .None => match anchor.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(anchor.node)
+            }
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" looks like a lightweight $package_manager_text tooling path and does not use setup-bun.",
+            "For lint, format, docs, and similar non-product Node tooling jobs, Bun can reduce setup and command startup overhead compared with a plain setup-node plus npm/yarn path.",
+            "If this job only runs lightweight tooling and does not rely on npm/yarn-specific behavior, consider switching the job to oven-sh/setup-bun and bun or bunx. Note that setup-bun only caches the Bun executable, so pair the switch with an explicit dependency cache for ~/.bun/install/cache when install cost matters.",
+            "Compare total job duration after replacing setup-node plus npm/yarn-based lightweight tooling commands with setup-bun plus bun or bunx, including any dependency cache restore and save time.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and, if it only runs lightweight repository tooling, test replacing setup-node and npm/yarn-based commands with setup-bun and Bun equivalents without changing actual coverage.",
+            52,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_setup_bun_for_lightweight_node_tooling_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

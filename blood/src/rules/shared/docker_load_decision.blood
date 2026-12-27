@@ -1,0 +1,15 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/docker-load-decision.ts.
+// Pure decision kept separate so the Boolean contract can be compared with a
+// formal model.
+
+pub struct DockerLoadDecisionInput {
+    pub loads_image: bool
+    pub resolved_tags: bool
+    pub used_later: bool
+}
+
+pub fn should_flag_unused_loaded_image(input: DockerLoadDecisionInput) -> bool {
+    input.loads_image && input.resolved_tags && !input.used_later
+}

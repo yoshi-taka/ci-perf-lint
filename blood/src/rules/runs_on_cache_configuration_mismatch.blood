@@ -1,0 +1,127 @@
+namespace actions_performance_lint
+
+// Port of src/rules/runs-on-cache-configuration-mismatch.ts.
+
+pub fn runs_on_cache_configuration_mismatch_meta() -> RuleMeta {
+    RuleMeta.new(
+        "runs-on-cache-configuration-mismatch",
+        .Warning,
+        .Medium,
+        "docs/rules/runs-on-cache-configuration-mismatch.md",
+    )
+}
+
+/// `^\d+cpu-linux-(?:x64|arm64)$`
+fn is_built_in_runner(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 {
+        i += 1
+    }
+    if i == 0 {
+        return false
+    }
+    let rest = s[i..]
+    rest == "cpu-linux-x64" || rest == "cpu-linux-arm64"
+}
+
+fn is_runs_on_action(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(u) => starts_with_ci(u, "runs-on/action@"),
+        .None => false
+    }
+}
+
+fn has_input(v: Option<YamlValue>) -> bool {
+    match v {
+        .Some(.Str(s)) => !s.trim().is_empty(),
+        .Some(.Null) => false,
+        .Some(_) => true,
+        .None => false
+    }
+}
+
+fn step_with_field(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_node {
+        .Some(id) => d.value(id).get(key),
+        .None => .None
+    }
+}
+
+pub fn check_runs_on_cache_configuration_mismatch(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let spec = get_runs_on_label_spec(workflow.doc, job)
+        // Pool jobs take the pool runner's configuration, and Fleet runners
+        // are configured in Terraform, so the workflow label proves nothing.
+        if !spec.is_runs_on || spec.fleet || spec.pool {
+            continue
+        }
+        let first_action_node: Option<yaml.NodeId> = .None
+        let first_sticky_node: Option<yaml.NodeId> = .None
+        let sticky_count: u64 = 0
+        for step in job.steps {
+            if !is_runs_on_action(step) {
+                continue
+            }
+            if first_action_node.is_none() {
+                first_action_node = .Some(step.uses_node ?? step.node)
+            }
+            if has_input(step_with_field(workflow.doc, step, "sticky_cache")) {
+                sticky_count += 1
+                if first_sticky_node.is_none() {
+                    first_sticky_node = .Some(step.with_node ?? step.uses_node ?? step.node)
+                }
+            }
+        }
+        let custom_runner = match spec.runner {
+            .Some(r) => !is_built_in_runner(r),
+            .None => false
+        }
+        let issues = runs_on_sticky_cache_issues(RunsOnStickyCacheDecisionInput {
+            sticky_cache: sticky_count > 0,
+            sticky_disk: spec.sticky,
+            custom_runner,
+            container: raw_truthy(workflow.doc, job, "container"),
+        })
+        let problems = Vec.new()
+        if issues.missing_disk {
+            problems.push("`sticky_cache` is requested without a `sticky=` label".clone())
+        }
+        if issues.container {
+            problems.push("`sticky_cache` is not supported in container jobs".clone())
+        }
+        if problems.len() == 0 {
+            continue
+        }
+        let problems_text = join_strs(problems, "; ")
+        let evidence: Option<yaml.NodeId> = match first_sticky_node {
+            .Some(n) => .Some(n),
+            .None => match first_action_node {
+                .Some(n) => .Some(n),
+                .None => job.id_node
+            }
+        }
+        let node: Option<yaml.NodeId> = match evidence {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" has incomplete RunsOn cache configuration: $problems_text.",
+            "`sticky_cache` paths in `runs-on/action` need a sticky disk on the job, and the action does not support container jobs. Without a disk the action fails, and in a container it waits for a disk it cannot see.",
+            "Set a `sticky=` disk on the job for every `sticky_cache` path, or remove the paths, and keep sticky-disk steps out of container jobs.",
+            "Check the `Complete runner` cache summary and the job log for RunsOn cache warnings, then compare cache hits and job duration after the change.",
+            "Review job \"${job.id}\" in ${workflow.relative_path}. Align the runs-on/action sticky_cache inputs with the job's sticky disk label or remove them, and keep sticky-disk steps out of container jobs. Keep unrelated steps, cache keys and runner shape unchanged.",
+            45,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            runs_on_cache_configuration_mismatch_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

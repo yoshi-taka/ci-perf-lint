@@ -1,0 +1,167 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-gradle-build-cache.ts (GitHub Actions path;
+// CircleCI branches wait for the other CI document models).
+
+struct MgPending {
+    job_name: str
+    node: Option<yaml.NodeId>
+}
+
+pub fn missing_gradle_build_cache_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "missing-gradle-build-cache",
+        .Warning,
+        .Medium,
+        "docs/rules/missing-gradle-build-cache.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn mgbc_task_is_lifecycle(task: str) -> bool {
+    let prefixes = "build|test|assemble|check".split("|")
+    for p in prefixes {
+        if task == p {
+            return true
+        }
+        if task.starts_with(p) {
+            let rest = task[p.len()..]
+            if rest.len() > 0 {
+                let b = rest.byte(0)
+                if b >= 65 && b <= 90 {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn mgbc_lifecycle_directories(text: str, working_directory: str) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = Vec.new()
+    for source in shell_execution_texts(text, 0) {
+        let env: Map<str, YamlValue> = Map.new()
+        for command in collect_gradle_commands(source, env, .Some(working_directory.clone())) {
+            if !command.lifecycle {
+                continue
+            }
+            let matched = false
+            for task in command.tasks {
+                if mgbc_task_is_lifecycle(task) {
+                    matched = true
+                }
+            }
+            if matched {
+                out.push(command.directory.clone())
+            }
+        }
+    }
+    out
+}
+
+fn mgbc_has_gradle_build_file(context: RuleContext) -> bool {
+    match context.scan_context {
+        .None => true,
+        .Some(scan) => {
+            let candidates = "settings.gradle|settings.gradle.kts|build.gradle|build.gradle.kts"
+                .split("|")
+            for name in candidates {
+                if scan.cached_has(name.clone()) {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+fn mgbc_root_has_cache(context: RuleContext, directory: Option<str>) -> bool {
+    match context.scan_context {
+        .None => context.frameworks.gradle_build_cache_configured,
+        .Some(scan) => {
+            match find_gradle_build_root(scan, directory) {
+                .None => context.frameworks.gradle_build_cache_configured,
+                .Some(root) => gradle_build_cache_configured_at(scan, root)
+            }
+        }
+    }
+}
+
+pub fn check_missing_gradle_build_cache(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if !context.frameworks.uses_gradle {
+        return Vec.new()
+    }
+    let findings = Vec.new()
+    let meta = missing_gradle_build_cache_meta()
+    let pending: Vec<MgPending> = Vec.new()
+    for entry in collect_command_entries(workflow) {
+        let mut_seen = false
+        for p in pending {
+            if p.job_name == entry.job_name {
+                mut_seen = true
+            }
+        }
+        if mut_seen {
+            continue
+        }
+        let directories = mgbc_lifecycle_directories(
+            entry.text.clone(),
+            entry.working_directory.clone() ?? ".".clone(),
+        )
+        if directories.len() == 0 {
+            continue
+        }
+        for directory in directories {
+            if !mgbc_root_has_cache(context, directory) {
+                pending.push(MgPending { job_name: entry.job_name.clone(), node: entry.node })
+                break
+            }
+        }
+    }
+    for item in pending {
+        let mut_on_avrea = false
+        for job in workflow.jobs {
+            if job.id == item.job_name {
+                mut_on_avrea = job_runs_on_avrea_runner(workflow, job)
+            }
+        }
+        let message = if mut_on_avrea {
+            "Job \"${item.job_name}\" runs Gradle tasks on an Avrea runner; Avrea preconfigures a Gradle build cache."
+        } else {
+            "Job \"${item.job_name}\" runs Gradle tasks without visible build cache configuration in the repository."
+        }
+        let why = if mut_on_avrea {
+            "Avrea injects Gradle HttpBuildCache configuration for supported builds, but repository settings control cache access and Linux job containers may need explicit setup. The workflow cannot resolve that setting or actual cache hits."
+        } else {
+            "Gradle build cache can reuse task outputs across builds, but no visible `buildCache` configuration was found in `settings.gradle`/`settings.gradle.kts`, and `org.gradle.caching=true` was not found in `gradle.properties`."
+        }
+        let suggestion = if mut_on_avrea {
+            "Check Avrea's cache settings and the job log for Gradle build-cache hits before adding repository-level build cache configuration. For Linux job containers, verify the cache setup explicitly."
+        } else {
+            "If this repository repeats the same Gradle tasks in CI, configure Gradle build cache in the repository and keep it only if total job time improves."
+        }
+        let measurement = "Compare Gradle task duration, reported build-cache hits, and total job time before and after enabling Gradle build cache."
+        let ai = if mut_on_avrea {
+            "Review ${workflow.relative_path} job \"${item.job_name}\". Check Avrea's cache settings and same-job logs for Gradle build-cache hits before changing repository build cache configuration. Preserve container-specific setup and other cache providers."
+        } else {
+            "Review ${workflow.relative_path} job \"${item.job_name}\" together with the repository's Gradle settings. If this CI path repeats the same Gradle tasks, test repository-level build cache configuration and keep it only when total time improves."
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            message,
+            why,
+            suggestion,
+            measurement,
+            ai,
+            if mut_on_avrea { 32 } else { 51 },
+        )
+        if mut_on_avrea {
+            details.severity = .Some(.Suggestion)
+        }
+        findings.push(build_diagnostic(workflow, meta, item.node, .Legacy(details)))
+    }
+    findings
+}

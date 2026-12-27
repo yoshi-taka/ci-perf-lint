@@ -1,0 +1,34 @@
+namespace actions_performance_lint
+
+// Tests for npm-audit-decision.
+
+fn nad_input(
+    is_github: bool,
+    has_push_or_pr: bool,
+    workflow_security: bool,
+    entry_security: bool,
+    has_audit: bool,
+) -> NpmAuditDecisionInput {
+    NpmAuditDecisionInput {
+        is_github,
+        has_github_push_or_pull_request: has_push_or_pr,
+        workflow_is_security_named: workflow_security,
+        entry_is_security_named: entry_security,
+        has_audit_command: has_audit,
+    }
+}
+
+test "npm audit decision flags routine GitHub push or PR workflows" {
+    assert should_flag_npm_audit(nad_input(true, true, false, false, true))
+    assert !should_flag_npm_audit(nad_input(true, false, false, false, true))
+    assert !should_flag_npm_audit(nad_input(true, true, true, false, true))
+    assert !should_flag_npm_audit(nad_input(true, true, false, true, true))
+    assert !should_flag_npm_audit(nad_input(true, true, false, false, false))
+}
+
+test "npm audit decision treats other CI as ordinary pipelines" {
+    assert should_flag_npm_audit(nad_input(false, false, false, false, true))
+    assert should_flag_npm_audit(nad_input(false, false, true, false, true))
+    assert !should_flag_npm_audit(nad_input(false, false, false, true, true))
+    assert !should_flag_npm_audit(nad_input(false, false, false, false, false))
+}

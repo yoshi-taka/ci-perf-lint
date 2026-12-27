@@ -1,0 +1,126 @@
+namespace actions_performance_lint
+
+fn filter_workflow() -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "name: x\non: push\njobs: {}\n")?
+}
+
+test "workflow contains kind" {
+    let w = filter_workflow()?
+    let any = AnyWorkflowDocument.GithubActions(w)
+    assert workflow_contains_kind(any, .Trigger)
+    assert !workflow_contains_kind(any, .Concurrency)
+}
+
+test "skip predicate evaluates against workflow facts and source" {
+    let any = AnyWorkflowDocument.GithubActions(filter_workflow()?)
+    let no_concurrency = should_skip_for_workflow(
+        workflow_fact(.HasConcurrency, false),
+        move any,
+        Vec.new(),
+    )
+    assert no_concurrency
+
+    let any2 = AnyWorkflowDocument.GithubActions(filter_workflow()?)
+    let has_push = should_skip_for_workflow(source_contains("on: push"), move any2, Vec.new())
+    assert has_push
+}
+
+test "rule filter gate records a skip" {
+    let rule = RuleMeta.new("missing-concurrency", .Warning, .High, "docs/rules/missing-concurrency.md")
+    let tracker = MeasureCompletenessTracker.new(1)
+    let context = RuleContext.new()
+    context.measure_completeness = .Some(tracker)
+    let warnings = Vec.new()
+    let excluded = should_evaluate_rule_filtered(
+        rule,
+        mut context,
+        "wf.yml",
+        mut warnings,
+        true,
+        { r => r.id != "missing-concurrency" },
+    )
+    assert !excluded
+
+    let rule2 = RuleMeta.new("missing-concurrency", .Warning, .High, "docs/rules/missing-concurrency.md")
+    let tracker2 = MeasureCompletenessTracker.new(1)
+    let allowed_warnings = Vec.new()
+    let context2 = RuleContext.new()
+    context2.measure_completeness = .Some(tracker2)
+    let allowed = should_evaluate_rule_filtered(
+        rule2,
+        mut context2,
+        "wf.yml",
+        mut allowed_warnings,
+        true,
+        { r => r.id == "missing-concurrency" },
+    )
+    assert allowed
+}
+
+test "singularity tracker classifies and quarantines essential failures" {
+    let essential = classify_singularity(
+        "non-deterministic mutation detected",
+        "missing-concurrency",
+        .Some("wf.yml".clone()),
+    )
+    assert essential.class == .Essential
+    let tracker = SingularityTracker.new()
+    tracker.record(essential)
+    assert tracker.is_quarantined("missing-concurrency".clone())
+    assert !tracker.is_quarantined("missing-timeout-minutes".clone())
+
+    let pole = classify_singularity(
+        "Maximum call stack size exceeded",
+        "missing-timeout-minutes",
+        .Some("job:build".clone()),
+    )
+    assert pole.class == .Pole
+    tracker.record(pole)
+    assert !tracker.is_quarantined("missing-timeout-minutes".clone())
+    assert tracker.has_pole_trigger(
+        "missing-timeout-minutes".clone(),
+        "workflow wf.yml job:build".clone(),
+    )
+    assert tracker.failures.len() == 2
+
+    let removable = classify_singularity("unexpected failure", "some-rule", .None)
+    assert removable.class == .Pole
+}
+
+test "quarantined rule gate records a skip and warning" {
+    let rule = RuleMeta.new("missing-concurrency", .Warning, .High, "docs/rules/missing-concurrency.md")
+    let tracker = SingularityTracker.new()
+    tracker.record(classify_singularity(
+        "unstable state corruption",
+        "missing-concurrency",
+        .None,
+    ))
+    let context = RuleContext.new()
+    context.singularities = .Some(tracker)
+    context.measure_completeness = .Some(MeasureCompletenessTracker.new(1))
+    let warnings = Vec.new()
+    let allowed = should_evaluate_rule(
+        rule,
+        mut context,
+        "wf.yml",
+        mut warnings,
+        true,
+    )
+    assert !allowed
+    assert warnings.len() == 1
+    assert warnings[0].kind == .GateSkipped
+    assert warnings[0].message.contains("quarantined")
+}
+
+test "push analysis warning is gated" {
+    let warnings = Vec.new()
+    let w = AnalysisWarning.new(.RuleError, "wf.yml", "boom")
+    push_analysis_warning(mut warnings, move w, true)
+    assert warnings.len() == 1
+    assert warnings[0].kind == .RuleError
+
+    let warnings2 = Vec.new()
+    let w2 = AnalysisWarning.new(.RuleError, "wf.yml", "boom")
+    push_analysis_warning(mut warnings2, move w2, false)
+    assert warnings2.len() == 0
+}

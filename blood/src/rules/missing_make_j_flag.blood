@@ -1,0 +1,282 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-make-j-flag.ts. Makefile recipe chain scanning
+// waits for the Makefile parser port; direct make/cmake invocations match TS
+// without a scan context.
+
+pub fn missing_make_j_flag_meta() -> RuleMeta {
+    RuleMeta.new(
+        "missing-make-j-flag",
+        .Warning,
+        .High,
+        "docs/rules/missing-make-j-flag.md",
+    )
+}
+
+struct MmjDelinquent {
+    step_index: u64
+    kind: str
+}
+
+fn mmj_env(workflow: WorkflowDocument, job: WorkflowJob, step: WorkflowStep) -> Map<str, YamlValue> {
+    workflow_step_env(workflow, job, step)
+}
+
+fn mmj_format_suggestion(delinquent: Vec<MmjDelinquent>) -> str {
+    let has_make = false
+    let has_cmake = false
+    for d in delinquent {
+        if d.kind == "make" {
+            has_make = true
+        }
+        if d.kind == "cmake" {
+            has_cmake = true
+        }
+    }
+    let parts: Vec<str> = Vec.new()
+    if has_make {
+        parts.push("Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in workflow/job/step env.".clone())
+    }
+    if has_cmake {
+        parts.push("Add -j$(nproc) or --parallel to cmake --build, or set CMAKE_BUILD_PARALLEL_LEVEL in workflow/job/step env.".clone())
+    }
+    let out = ""
+    let first = true
+    for part in parts {
+        if !first {
+            out.push(" ")
+        }
+        out.push(part)
+        first = false
+    }
+    out
+}
+
+fn mmj_runtime_env_name(name: str) -> bool {
+    name == "MAKEFLAGS" || name == "GNUMAKEFLAGS" || name == "CMAKE_BUILD_PARALLEL_LEVEL"
+}
+
+fn mmj_apply_runtime_environment_write(run: str, mut runtime_env: Map<str, str>) {
+    let updates = github_environment_raw_values(run)
+    updates.for_each { name, value =>
+        if mmj_runtime_env_name(name.clone()) {
+            let _ = runtime_env.insert(name.clone(), value.clone())
+        }
+    }
+}
+
+fn mmj_apply_step_runtime_environment(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    mut runtime_env: Map<str, str>,
+) {
+    if step_is_statically_disabled(workflow.doc, step) {
+        return
+    }
+    mmj_apply_runtime_environment_write(step.run ?? "", mut runtime_env)
+    let uses = match step.uses {
+        .Some(u) => u.clone(),
+        .None => return
+    }
+    let action_path = ca_local_action_path(uses) ?? return
+    match workflow.local_action_steps.lookup(action_path) {
+        .Some(action_steps) => {
+            for action_step in action_steps.clone() {
+                if !step_is_statically_disabled(workflow.doc, action_step) {
+                    mmj_apply_runtime_environment_write(action_step.run ?? "", mut runtime_env)
+                }
+            }
+        }
+        .None => {}
+    }
+}
+
+fn mmj_step_env_with_runtime(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    runtime_env: Map<str, str>,
+) -> Map<str, YamlValue> {
+    let env = workflow_step_env(workflow, job, step)
+    runtime_env.for_each { name, value =>
+        let _ = env.insert(name.clone(), .Str(value.clone()))
+    }
+    match workflow.doc.get(step.node, "env") {
+        .Some(env_id) => match workflow.doc.value(env_id) {
+            .Map(pairs) => {
+                for pair in pairs {
+                    let _ = env.insert(pair.key.clone(), YamlValue.dupe(pair.value))
+                }
+            }
+            _ => {}
+        }
+        .None => {}
+    }
+    env
+}
+
+fn mmj_target_is_internal_parallel(
+    workflow: WorkflowDocument,
+    command: MakeBuildCommand,
+    scan_context: Option<RepositoryScanContext>,
+) -> bool {
+    let parsed = load_makefile_for_make_command(workflow, command.clone(), scan_context) ?? return false
+    let target_names: Vec<str> = Vec.new()
+    for target in command.targets.clone() {
+        if mfp_valid_target_name(target.clone()) {
+            target_names.push(target.clone())
+        }
+    }
+    if target_names.len() == 0 {
+        return false
+    }
+    for name in target_names {
+        let recipes = collect_recipe_chain(name.clone(), parsed.clone())
+        if recipes.len() == 0
+            || !detect_internal_parallel_tool(recipes.clone(), parsed.variables.clone())
+        {
+            return false
+        }
+    }
+    true
+}
+
+pub fn check_missing_make_j_flag(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let context = RuleContext.new()
+    check_missing_make_j_flag_with_context(workflow, context)
+}
+
+pub fn check_missing_make_j_flag_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = missing_make_j_flag_meta()
+    for job in workflow.jobs {
+        let generators: Map<str, Option<str>> = Map.new()
+        let delinquent: Vec<MmjDelinquent> = Vec.new()
+        let runtime_env: Map<str, str> = Map.new()
+        let si: u64 = 0
+        while si < job.steps.len() {
+            let step = job.steps[si]
+            let env = mmj_step_env_with_runtime(workflow, job, step, runtime_env.clone())
+            let cwd = workflow_working_directory(workflow, job, step)
+            let commands = collect_make_build_commands(step.run ?? "", env, .Some(cwd))
+            let job_make = false
+            let job_cmake = false
+            for command in commands {
+                if command.kind == "cmake-configure" {
+                    match command.directory {
+                        .Some(dir) => {
+                            let _ = generators.insert(dir.clone(), command.generator.clone())
+                        }
+                        .None => {
+                            let _ = generators.insert("__none__".clone(), command.generator.clone())
+                        }
+                    }
+                    continue
+                }
+                if !command.needs_parallel {
+                    continue
+                }
+                if command.kind == "make"
+                    && mmj_target_is_internal_parallel(workflow, command, context.scan_context)
+                {
+                    continue
+                }
+                let generator: Option<str> = match command.directory {
+                    .Some(dir) => generators.get(dir.clone()) ?? .None,
+                    .None => generators.get("__none__".clone()) ?? .None
+                }
+                if command.kind == "cmake" {
+                    match generator {
+                        .Some(g) => {
+                            if g == "Ninja" || g == "Ninja Multi-Config" {
+                                continue
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                if command.kind == "make" {
+                    job_make = true
+                } else if command.kind == "cmake" {
+                    job_cmake = true
+                }
+            }
+            if job_make && !delinquent_has(delinquent, si, "make") {
+                delinquent.push(MmjDelinquent { step_index: si, kind: "make".clone() })
+            }
+            if job_cmake && !delinquent_has(delinquent, si, "cmake") {
+                delinquent.push(MmjDelinquent { step_index: si, kind: "cmake".clone() })
+            }
+            mmj_apply_step_runtime_environment(workflow, step, mut runtime_env)
+            si += 1
+        }
+        if delinquent.len() == 0 {
+            continue
+        }
+        let first_index = delinquent[0].step_index
+        let step_numbers: Vec<u64> = Vec.new()
+        for d in delinquent {
+            if !step_numbers.contains(d.step_index) {
+                step_numbers.push(d.step_index)
+            }
+        }
+        let step_list = if step_numbers.len() == 1 {
+            "step #${step_numbers[0] + 1}"
+        } else {
+            let list = ""
+            let idx = 0
+            while idx < step_numbers.len() {
+                if idx > 0 {
+                    list.push(", #")
+                }
+                list.push("${step_numbers[idx] + 1}")
+                idx += 1
+            }
+            "steps #$list"
+        }
+        let has_make = false
+        let has_cmake = false
+        for d in delinquent {
+            if d.kind == "make" {
+                has_make = true
+            }
+            if d.kind == "cmake" {
+                has_cmake = true
+            }
+        }
+        let tool_label = if has_make && has_cmake {
+            "make/gmake and cmake --build"
+        } else if has_cmake {
+            "cmake --build"
+        } else {
+            "make/gmake"
+        }
+        let step = job.steps[first_index]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs $tool_label without visible parallel controls in $step_list.",
+            "No applicable command or environment parallel settings are visible for this build path. Make normally runs serially unless its build configuration supplies parallelism; CMake defaults depend on the native generator. Matching available CPUs can reduce wall time for independent build work.",
+            mmj_format_suggestion(delinquent.clone()),
+            "Compare build step duration before and after adding parallel flags.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and add parallelization flags to $tool_label commands.",
+            55,
+        )
+        let node: Option<yaml.NodeId> = match step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}
+
+fn delinquent_has(items: Vec<MmjDelinquent>, step_index: u64, kind: str) -> bool {
+    for item in items {
+        if item.step_index == step_index && item.kind == kind {
+            return true
+        }
+    }
+    false
+}

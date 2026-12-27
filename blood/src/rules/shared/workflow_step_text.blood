@@ -1,0 +1,57 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/workflow-step-text.ts.
+
+fn task_runner_names() -> Vec<str> {
+    "npm pnpm yarn bun pip pip3 pipenv poetry uv bundle bundler cargo go dotnet gradle gradlew mvn mvnw make just task mix docker nx turbo cmake bazel bazelisk node python python3 bash sh".split(" ")
+}
+
+fn non_work_command_names() -> Vec<str> {
+    "grep egrep fgrep [ [[ test true false exit fi then else do done } set".split(" ")
+}
+
+fn workflow_text_has_name(names: Vec<str>, name: str) -> bool {
+    for candidate in names {
+        if candidate == name {
+            return true
+        }
+    }
+    false
+}
+
+fn workflow_text_append(mut out: str, word: str) {
+    if word.len() == 0 {
+        return
+    }
+    if !out.is_empty() {
+        out.push(" ")
+    }
+    out.push(word)
+}
+
+/// Work identities, not arbitrary arguments (cat 'build notes' is only cat).
+pub fn workflow_command_work_text(text: str) -> str {
+    let out = ""
+    for words in tool_invocations(text) {
+        let head = repository_command_head(words)
+        let tool = if head.len() > 0 { head[0] } else { "" }
+        let action = if head.len() > 1 { head[1] } else { "" }
+        let task = if head.len() > 2 { head[2] } else { "" }
+        if workflow_text_has_name(non_work_command_names(), tool) {
+            continue
+        }
+        if !workflow_text_has_name(task_runner_names(), tool) {
+            workflow_text_append(mut out, tool)
+            continue
+        }
+        let count: u64 = if tool == "npm" && (action == "run" || action == "run-script") { 3 } else { 2 }
+        workflow_text_append(mut out, tool)
+        if count >= 2 {
+            workflow_text_append(mut out, action)
+        }
+        if count >= 3 {
+            workflow_text_append(mut out, task)
+        }
+    }
+    ascii_lower(out)
+}

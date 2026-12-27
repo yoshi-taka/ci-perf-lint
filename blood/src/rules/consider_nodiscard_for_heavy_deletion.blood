@@ -1,0 +1,275 @@
+namespace actions_performance_lint
+
+// Port of src/rules/consider-nodiscard-for-heavy-deletion.ts.
+
+pub fn consider_nodiscard_for_heavy_deletion_meta() -> RuleMeta {
+    RuleMeta.new(
+        "consider-nodiscard-for-heavy-deletion",
+        .Warning,
+        .Medium,
+        "docs/rules/consider-nodiscard-for-heavy-deletion.md",
+    )
+}
+
+fn nod_heavy_path_segments() -> Vec<str> {
+    ".bun .cache .cargo .gradle .m2 .next .npm .nuget .parcel-cache .pnpm-store .rustup .turbo .yarn hostedtoolcache node_modules"
+        .split(" ")
+}
+
+fn nod_docker_prune_scopes() -> Vec<str> {
+    "builder container image system volume".split(" ")
+}
+
+fn nod_heavy_clean_prefixes() -> Vec<str> {
+    "apt clean|apt-get autoclean|apt-get clean|bun pm cache rm|cargo clean|go clean -cache|npm cache clean|pip cache purge|pip3 cache purge|pnpm store prune|yarn cache clean"
+        .split("|")
+}
+
+fn nod_path_looks_heavy(argument: str) -> bool {
+    let segments = Vec.new()
+    let current = ""
+    let i: u64 = 0
+    while i < argument.len() {
+        let b = argument.byte(i)
+        if b == 47 || b == 92 {
+            if !current.is_empty() {
+                segments.push(current.clone())
+                current = ""
+            }
+        } else {
+            current.push(argument[i..i + 1])
+        }
+        i += 1
+    }
+    if !current.is_empty() {
+        segments.push(current)
+    }
+    for segment in segments {
+        let lowered = ascii_lower(segment)
+        if in_strs(nod_heavy_path_segments(), lowered) {
+            return true
+        }
+    }
+    false
+}
+
+fn nod_rm_deletes_heavy_path(words: Vec<str>) -> bool {
+    if words.len() == 0 || words[0] != "rm" {
+        return false
+    }
+    let recursive = false
+    let end_of_options = false
+    let operands = Vec.new()
+    for argument in words.slice(1, words.len()) {
+        if end_of_options {
+            operands.push(argument.clone())
+            continue
+        }
+        if argument == "--" {
+            end_of_options = true
+            continue
+        }
+        if argument.starts_with("--") {
+            if argument == "--recursive" {
+                recursive = true
+            }
+            continue
+        }
+        if argument.starts_with("-") && argument.len() > 1 {
+            let i: u64 = 1
+            while i < argument.len() {
+                let b = argument.byte(i)
+                if b == 114 || b == 82 {
+                    recursive = true
+                }
+                i += 1
+            }
+            continue
+        }
+        operands.push(argument.clone())
+    }
+    if !recursive {
+        return false
+    }
+    for operand in operands {
+        if nod_path_looks_heavy(operand) {
+            return true
+        }
+    }
+    false
+}
+
+fn nod_docker_prunes_data(words: Vec<str>) -> bool {
+    if words.len() == 0 || words[0] != "docker" {
+        return false
+    }
+    let prune_index = words.index_of("prune") ?? 0
+    if prune_index == 0 || prune_index >= words.len() {
+        return false
+    }
+    in_strs(nod_docker_prune_scopes(), words[prune_index - 1])
+}
+
+fn nod_command_deletes_heavy_data(words: Vec<str>) -> bool {
+    if nod_rm_deletes_heavy_path(words) || nod_docker_prunes_data(words) {
+        return true
+    }
+    let joined = wa_join(words, " ")
+    for prefix in nod_heavy_clean_prefixes() {
+        if joined == prefix || joined.starts_with("${prefix} ") {
+            return true
+        }
+    }
+    false
+}
+
+fn nod_step_heavy_deletion(d: YamlDoc, step: WorkflowStep) -> bool {
+    if step_is_statically_disabled(d, step) {
+        return false
+    }
+    match step.uses {
+        .Some(uses) => {
+            if contains_ci(uses, "free-disk-space") || contains_ci(uses, "maximize-build-space") {
+                return true
+            }
+        }
+        .None => {}
+    }
+    for words in shell_invocations(step.run ?? "", false) {
+        if nod_command_deletes_heavy_data(words) {
+            return true
+        }
+    }
+    false
+}
+
+fn nod_step_configures_nodiscard(d: YamlDoc, step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            if contains_ci(uses, "github-actions-hacks") {
+                if step.with_node is .Some(id) {
+                    match d.get(id, "nodiscard") {
+                        .Some(value_node) => match d.value(value_node) {
+                            .Bool(false) => return false,
+                            .Str(s) => {
+                                if s == "false" {
+                                    return false
+                                }
+                            }
+                            _ => {}
+                        },
+                        .None => {}
+                    }
+                }
+                return true
+            }
+            if contains_ci(uses, "nodiscard") {
+                return true
+            }
+        }
+        .None => {}
+    }
+    for words in shell_invocations(step.run ?? "", false) {
+        if words.len() == 0 || words[0] != "mount" {
+            continue
+        }
+        let has_remount = false
+        let has_nodiscard = false
+        for word in words {
+            if word.contains("remount") {
+                has_remount = true
+            }
+            if word.contains("nodiscard") {
+                has_nodiscard = true
+            }
+        }
+        if has_remount && has_nodiscard {
+            return true
+        }
+    }
+    false
+}
+
+fn nod_step_label(step: WorkflowStep, index: u64) -> str {
+    match step.name {
+        .Some(name) => "\"$name\"",
+        .None => "#${index + 1}"
+    }
+}
+
+pub fn check_consider_nodiscard_for_heavy_deletion(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let spec = get_runs_on_spec(workflow.doc, job)
+        if !spec.is_ubuntu || !spec.is_standard_hosted || spec.uses_container {
+            continue
+        }
+
+        let first_deletion: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if nod_step_heavy_deletion(workflow.doc, job.steps[i]) {
+                first_deletion = .Some(i)
+                i = job.steps.len()
+            } else {
+                i += 1
+            }
+        }
+        let .Some(first_index) = first_deletion else { continue }
+
+        let has_prior_nodiscard = false
+        let j: u64 = 0
+        while j < first_index {
+            if nod_step_configures_nodiscard(workflow.doc, job.steps[j]) {
+                has_prior_nodiscard = true
+            }
+            j += 1
+        }
+        if has_prior_nodiscard {
+            continue
+        }
+
+        let deleting_indices = Vec.new()
+        let k: u64 = 0
+        while k < job.steps.len() {
+            if nod_step_heavy_deletion(workflow.doc, job.steps[k]) {
+                deleting_indices.push(k)
+            }
+            k += 1
+        }
+        let labels = ""
+        for index in deleting_indices {
+            if !labels.is_empty() {
+                labels.push(", ")
+            }
+            labels.push(nod_step_label(job.steps[index], index))
+        }
+
+        let first_step = job.steps[first_index]
+        let node: Option<yaml.NodeId> = match first_step.run_node {
+            .Some(n) => .Some(n),
+            .None => match first_step.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(first_step.node)
+            }
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" deletes large caches or build output at steps $labels on a GitHub-hosted Ubuntu runner without disabling filesystem discard.",
+            "GitHub-hosted runners mount the filesystem with discard, so every deleted file sends a TRIM request to the disk. The runner is thrown away after the job, so TRIM has no value there, and network-backed runner disks handle it slowly. The same ubuntu label can land on different hardware, so the cost varies between runs.",
+            "Before the steps that delete large caches or build output, run `lockyer-labs/github-actions-hacks/nodiscard` (or `mount -o remount,nodiscard <mount>`) on GitHub-hosted Linux runners. Skip it for self-hosted runners or small deletions.",
+            "Compare the deletion steps' wall-clock time and total job duration before and after disabling discard. Expect little change on local-NVMe runners and the largest change on network-disk runners.",
+            "Add a nodiscard setup step at the start of job \"${job.id}\" in ${workflow.relative_path}, before steps $labels, unless the job targets a self-hosted runner or the deletion is small. Keep the existing cleanup steps unchanged.",
+            45,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            consider_nodiscard_for_heavy_deletion_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

@@ -1,0 +1,131 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/step-proximity.ts.
+
+pub struct StepPosition {
+    pub global_index: u64
+    pub job_id: str
+    pub job_step_index: u64
+}
+
+pub struct JobBoundary {
+    pub before_global_index: u64
+    pub left_job_id: str
+    pub right_job_id: str
+}
+
+pub struct WorkflowStepSequence {
+    pub positions: Vec<StepPosition>
+    pub boundaries: Vec<JobBoundary>
+    pub step_count: u64
+}
+
+pub fn build_step_sequence(workflow: WorkflowDocument) -> WorkflowStepSequence {
+    let positions: Vec<StepPosition> = Vec.new()
+    let boundaries: Vec<JobBoundary> = Vec.new()
+    let global_index: u64 = 0
+
+    let job_idx: u64 = 0
+    while job_idx < workflow.jobs.len() {
+        let job = workflow.jobs[job_idx]
+        let step_idx: u64 = 0
+        while step_idx < job.steps.len() {
+            positions.push(StepPosition {
+                global_index,
+                job_id: job.id.clone(),
+                job_step_index: step_idx,
+            })
+            global_index += 1
+            step_idx += 1
+        }
+        if job.steps.len() > 0 && job_idx + 1 < workflow.jobs.len() {
+            boundaries.push(JobBoundary {
+                before_global_index: global_index - 1,
+                left_job_id: job.id.clone(),
+                right_job_id: workflow.jobs[job_idx + 1].id.clone(),
+            })
+        }
+        job_idx += 1
+    }
+
+    WorkflowStepSequence {
+        positions,
+        boundaries,
+        step_count: global_index,
+    }
+}
+
+fn sp_proximity_window() -> u64 {
+    15
+}
+
+fn sp_boundary_window() -> u64 {
+    8
+}
+
+fn sp_cosine_proximity(n: u64, window_size: u64) -> f64 {
+    if n > window_size {
+        return 0.0
+    }
+    let angle = std.f64.PI * std.u64.to_f64(n) / std.u64.to_f64(window_size)
+    0.5 * (1.0 + std.f64.cos(angle))
+}
+
+fn sp_cross_job_attenuation(dist_to_boundary: u64, window_size: u64) -> f64 {
+    let half = window_size / 2
+    if dist_to_boundary > half {
+        return 1.0
+    }
+    if dist_to_boundary > window_size / 4 {
+        return 1.0
+    }
+    let angle = 4.0 * std.f64.PI * std.u64.to_f64(dist_to_boundary)
+        / std.u64.to_f64(window_size)
+    0.5 * (1.0 - std.f64.cos(angle))
+}
+
+pub fn compute_pair_proximity(
+    pos1: StepPosition,
+    pos2: StepPosition,
+    boundaries: Vec<JobBoundary>,
+    proximity_window: u64,
+    boundary_window: u64,
+) -> f64 {
+    let min_idx = if pos1.global_index < pos2.global_index {
+        pos1.global_index
+    } else {
+        pos2.global_index
+    }
+    let max_idx = if pos1.global_index > pos2.global_index {
+        pos1.global_index
+    } else {
+        pos2.global_index
+    }
+    let distance = max_idx - min_idx
+    let base_weight = sp_cosine_proximity(distance, proximity_window)
+    if base_weight == 0.0 {
+        return 0.0
+    }
+    if pos1.job_id == pos2.job_id {
+        return base_weight
+    }
+    for boundary in boundaries {
+        if boundary.before_global_index >= min_idx && boundary.before_global_index < max_idx {
+            let left_dist = boundary.before_global_index - min_idx + 1
+            let right_dist = max_idx - boundary.before_global_index
+            let min_dist = if left_dist < right_dist { left_dist } else { right_dist }
+            let attenuation = sp_cross_job_attenuation(min_dist, boundary_window)
+            return base_weight * attenuation
+        }
+    }
+    base_weight
+}
+
+/// Convenience wrapper matching the TS default windows.
+pub fn compute_pair_proximity_default(
+    pos1: StepPosition,
+    pos2: StepPosition,
+    boundaries: Vec<JobBoundary>,
+) -> f64 {
+    compute_pair_proximity(pos1, pos2, boundaries, sp_proximity_window(), sp_boundary_window())
+}

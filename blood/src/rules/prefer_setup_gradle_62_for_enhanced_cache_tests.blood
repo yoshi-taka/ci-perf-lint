@@ -1,0 +1,82 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-setup-gradle-6-2-for-enhanced-cache in the TS
+// suite (no dedicated TS test file exists).
+
+fn gradle_workflow(yaml: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", yaml)?
+}
+
+fn gradle_job(setup: str, task: str) -> WorkflowDocument fails { WorkflowParseError } {
+    gradle_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: gradle/actions/setup-gradle@$setup\n      - run: $task\n",
+    )?
+}
+
+test "prefer-setup-gradle-6-2 flags a v6.1 setup before a gradle task" {
+    let w = gradle_job("v6.1.0", "./gradlew build")?
+    let findings = check_prefer_setup_gradle_62_for_enhanced_cache(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-setup-gradle-6-2-for-enhanced-cache"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 50
+    assert findings[0].message.contains("gradle/actions/setup-gradle@v6.1.0")
+}
+
+test "prefer-setup-gradle-6-2 accepts v6.2 and non-v6 setup" {
+    let fixed = gradle_job("v6.2.0", "./gradlew build")?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(fixed).len() == 0
+
+    let old_major = gradle_job("v5.1.0", "./gradlew build")?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(old_major).len() == 0
+}
+
+test "prefer-setup-gradle-6-2 requires a later gradle task" {
+    let help = gradle_job("v6.1.0", "./gradlew --version")?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(help).len() == 0
+
+    let before = gradle_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./gradlew build\n      - uses: gradle/actions/setup-gradle@v6.1.0\n",
+    )?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(before).len() == 0
+}
+
+test "prefer-setup-gradle-6-2 respects cache read-only and provider inputs" {
+    let read_only = gradle_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: gradle/actions/setup-gradle@v6.1.0\n        with:\n          cache-read-only: true\n      - run: ./gradlew build\n",
+    )?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(read_only).len() == 0
+
+    let basic = gradle_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: gradle/actions/setup-gradle@v6.1.0\n        with:\n          cache-provider: basic\n      - run: ./gradlew build\n",
+    )?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(basic).len() == 0
+}
+
+test "prefer-setup-gradle-6-2 skips pull-request-only cache writers" {
+    let pr_only = gradle_workflow(
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: gradle/actions/setup-gradle@v6.1.0\n      - run: ./gradlew build\n",
+    )?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(pr_only).len() == 0
+
+    let pr_if = gradle_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    if: github.event_name == 'pull_request'\n    steps:\n      - uses: gradle/actions/setup-gradle@v6.1.0\n      - run: ./gradlew build\n",
+    )?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(pr_if).len() == 0
+
+    let write_only = gradle_workflow(
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: gradle/actions/setup-gradle@v6.1.0\n        with:\n          cache-write-only: true\n      - run: ./gradlew build\n",
+    )?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(write_only).len() == 1
+}
+
+test "prefer-setup-gradle-6-2 recognizes assignment prefixes and skips disabled steps" {
+    let assigned = gradle_job("v6.1.0", "GRADLE_OPTS=-Xmx2g gradle build")?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(assigned).len() == 1
+
+    let disabled = gradle_workflow(
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: gradle/actions/setup-gradle@v6.1.0\n      - run: ./gradlew build\n        if: false\n",
+    )?
+    assert check_prefer_setup_gradle_62_for_enhanced_cache(disabled).len() == 0
+}

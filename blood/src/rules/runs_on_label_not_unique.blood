@@ -1,0 +1,79 @@
+namespace actions_performance_lint
+
+// Port of src/rules/runs-on-label-not-unique.ts.
+
+pub fn runs_on_label_not_unique_meta() -> RuleMeta {
+    RuleMeta.new(
+        "runs-on-label-not-unique",
+        .Warning,
+        .Medium,
+        "docs/rules/runs-on-label-not-unique.md",
+    )
+}
+
+/// A matrix with a single combination cannot overlap with itself.
+fn matrix_can_run_entries_concurrently(d: YamlDoc, job: WorkflowJob) -> bool {
+    let _ = d
+    let strategy: YamlValue = job.raw_value.get("strategy") ?? .Null
+    let matrix_value = strategy.get("matrix") ?? .Null
+    match matrix_value {
+        .Map(pairs) => {
+            for p in pairs {
+                if p.key == "exclude" {
+                    continue
+                }
+                match p.value {
+                    .Seq(items) => {
+                        if items.len() > 1 {
+                            return true
+                        }
+                        if p.key == "include" && items.len() > 0 {
+                            return true
+                        }
+                    }
+                    _ => return true
+                }
+            }
+            false
+        }
+        _ => true
+    }
+}
+
+pub fn check_runs_on_label_not_unique(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let spec = get_runs_on_label_spec(workflow.doc, job)
+        if !spec.is_runs_on || spec.fleet {
+            continue
+        }
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        if should_flag_runs_on_matrix_label(RunsOnMatrixDecisionInput {
+            matrix: job_has_matrix(workflow, job),
+            multiple_entries: matrix_can_run_entries_concurrently(workflow.doc, job),
+            has_matrix_reference: spec.has_matrix_reference,
+        }) {
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" runs a matrix but every matrix entry requests the same RunsOn label.",
+                "GitHub matches runners by label. When all matrix entries ask for the same label, a runner launched for one entry can be handed to another entry, and the first one waits for a replacement launch.",
+                "Add a value unique to each matrix entry to the run ID, such as a matrix value or strategy.job-index, so every entry requests a different label.",
+                "Compare queue time and the number of replacement runner launches for the matrix before and after making the label unique.",
+                "Update the runs-on label of job \"${job.id}\" in ${workflow.relative_path} so every matrix entry gets a unique label, for example runs-on=$${{ github.run_id }}-$${{ matrix.<shard> }}. Keep the runner shape, matrix axes and steps unchanged.",
+                55,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                runs_on_label_not_unique_meta(),
+                node,
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}

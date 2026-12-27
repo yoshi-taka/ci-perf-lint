@@ -1,0 +1,523 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-native-arm-runner-over-qemu.ts.
+
+pub fn prefer_native_arm_runner_over_qemu_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-native-arm-runner-over-qemu",
+        .Suggestion,
+        .Medium,
+        "docs/rules/prefer-native-arm-runner-over-qemu.md",
+    )
+}
+
+fn pna_uses_qemu_setup(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "docker/setup-qemu-action@"),
+        .None => false
+    }
+}
+
+fn pna_uses_docker_build_push_action(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            starts_with_ci(uses, "docker/build-push-action@")
+                || starts_with_ci(uses, "useblacksmith/build-push-action@")
+        }
+        .None => false
+    }
+}
+
+fn pna_uses_depot_build_action(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            starts_with_ci(uses, "depot/build-push-action@")
+                || starts_with_ci(uses, "depot/bake-action@")
+        }
+        .None => false
+    }
+}
+
+fn pna_compose_value_flags() -> Vec<str> {
+    "-f --file -p --project-name --project-directory --env-file --profile".split(" ")
+}
+
+/// Compose flags may precede `build`; a flag value that happens to be "build"
+/// is not a build.
+fn pna_is_compose_build(words: Vec<str>) -> bool {
+    let args = Vec.new()
+    if words.len() >= 2 && words[0] == "docker" && words[1] == "compose" {
+        args = words.slice(2, words.len())
+    } else if words.len() >= 1 && words[0] == "docker-compose" {
+        args = words.slice(1, words.len())
+    } else {
+        return false
+    }
+    let index: u64 = 0
+    while index < args.len() {
+        let word = args[index]
+        if word == "build" {
+            return true
+        }
+        if in_strs(pna_compose_value_flags(), word) {
+            index += 2
+            continue
+        }
+        if word.starts_with("-") {
+            index += 1
+            continue
+        }
+        return false
+    }
+    false
+}
+
+fn pna_uses_non_depot_build(step: WorkflowStep) -> bool {
+    if pna_uses_docker_build_push_action(step) {
+        return true
+    }
+    match step.uses {
+        .Some(uses) => {
+            if starts_with_ci(uses, "docker/bake-action@") {
+                return true
+            }
+        }
+        .None => {}
+    }
+    for words in shell_invocations(step.run ?? "", true) {
+        if words.len() == 0 {
+            continue
+        }
+        let tool = words[0]
+        let action = if words.len() > 1 { words[1] } else { "" }
+        let subcommand = if words.len() > 2 { words[2] } else { "" }
+        if tool == "docker" {
+            if action == "build" {
+                return true
+            }
+            if action == "buildx" && (subcommand == "build" || subcommand == "bake") {
+                return true
+            }
+        }
+        if pna_is_compose_build(words) {
+            return true
+        }
+    }
+    false
+}
+
+/// All builds must route to Depot before QEMU setup can be called redundant.
+fn pna_job_uses_depot_build(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if pna_uses_non_depot_build(step) {
+            return false
+        }
+    }
+    let has_depot_build = false
+    for step in job.steps {
+        if pna_uses_depot_build_action(step) && depot_uses_persistent_builder(workflow, step) {
+            has_depot_build = true
+        }
+        if depot_command_arguments(step.run ?? "").len() > 0 {
+            has_depot_build = true
+        }
+    }
+    has_depot_build
+}
+
+fn pna_uses_setup_buildx(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "docker/setup-buildx-action@"),
+        .None => false
+    }
+}
+
+fn pna_selects_default_builder(step: WorkflowStep) -> bool {
+    for invocation in shell_invocations(step.run ?? "", true) {
+        if invocation.len() >= 4
+            && invocation[0] == "docker"
+            && invocation[1] == "buildx"
+            && invocation[2] == "use"
+            && invocation[3] == "default"
+        {
+            return true
+        }
+    }
+    false
+}
+
+/// QEMU used outside a Docker build means the setup step may be required.
+fn pna_uses_qemu_outside_build(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if pna_uses_qemu_setup(step) {
+            continue
+        }
+        let run = step.run ?? ""
+        if pna_run_has_qemu_word(run) || pna_docker_run_with_platform(run) {
+            return true
+        }
+        for invocation in shell_invocations(run, true) {
+            if invocation.len() > 0 && starts_with_ci(invocation[0], "qemu-") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn pna_run_has_qemu_word(run: str) -> bool {
+    let from: u64 = 0
+    while from < run.len() {
+        let idx = find_ci(run, "qemu-system-", from) ?? run.len()
+        if idx >= run.len() {
+            break
+        }
+        let after = idx + 12
+        if after < run.len() {
+            let b = run.byte(after)
+            if (b >= 48 && b <= 57) || (b >= 97 && b <= 122) {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    contains_ci(run, "qemu-img") || contains_ci(run, "qemu-ga") || contains_ci(run, ".qcow2")
+}
+
+fn pna_docker_run_with_platform(run: str) -> bool {
+    for line in run.lines() {
+        if wa_has_word(line, "docker") && wa_has_word(line, "run") && line.contains("--platform") {
+            return true
+        }
+    }
+    false
+}
+
+/// Namespace Remote Builders cover the same QEMU advice, but only while they
+/// still serve every build.
+fn pna_job_uses_namespace_remote_build(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if !job_runs_on_namespace_runner(workflow.doc, job) {
+        return false
+    }
+    if job_opts_out_of_namespace_remote_builders(workflow.doc, job) {
+        return false
+    }
+    if pna_job_uses_depot_build(workflow, job) {
+        return false
+    }
+    let has_non_depot = false
+    let has_local_builder_or_qemu = false
+    for step in job.steps {
+        if pna_uses_non_depot_build(step) {
+            has_non_depot = true
+        }
+        if pna_uses_setup_buildx(step) || pna_selects_default_builder(step) {
+            has_local_builder_or_qemu = true
+        }
+    }
+    if pna_uses_qemu_outside_build(job) {
+        has_local_builder_or_qemu = true
+    }
+    has_non_depot && !has_local_builder_or_qemu
+}
+
+fn pna_normalize_platforms(value: Option<YamlValue>) -> str {
+    match value {
+        .Some(.Str(s)) => s.clone(),
+        .Some(.Seq(items)) => {
+            let out = ""
+            for item in items {
+                if item is .Str(s) {
+                    if !out.is_empty() {
+                        out.push(",")
+                    }
+                    out.push(s.clone())
+                }
+            }
+            out
+        }
+        _ => "".clone()
+    }
+}
+
+fn pna_extract_platforms(raw: str) -> Vec<str> {
+    let out = Vec.new()
+    let token = ""
+    let i: u64 = 0
+    while i <= raw.len() {
+        let at_end = i == raw.len()
+        let b = if at_end { 32 } else { raw.byte(i) }
+        if at_end || b == 32 || b == 9 || b == 10 || b == 13 || b == 44 {
+            let trimmed = token.trim().clone()
+            if !trimmed.is_empty() {
+                let start: u64 = if trimmed.byte(0) == 39 || trimmed.byte(0) == 34 { 1 } else { 0 }
+                let end: u64 = if trimmed.len() > start
+                    && (trimmed.byte(trimmed.len() - 1) == 39 || trimmed.byte(trimmed.len() - 1) == 34)
+                {
+                    trimmed.len() - 1
+                } else {
+                    trimmed.len()
+                }
+                if end > start {
+                    out.push(ascii_lower(trimmed[start..end]))
+                }
+            }
+            token = ""
+        } else {
+            token.push(raw[i..i + 1])
+        }
+        i += 1
+    }
+    out
+}
+
+fn pna_collect_from_build_push(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
+    let mut_raw = ""
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == "platforms" {
+                    mut_raw = pna_normalize_platforms(.Some(YamlValue.dupe(pair.value)))
+                }
+            }
+        }
+        _ => {}
+    }
+    pna_extract_platforms(mut_raw)
+}
+
+fn pna_platform_value(text: str, option_start: u64) -> Option<str> {
+    let mut_k = option_start
+    if mut_k < text.len() && text.byte(mut_k) == 61 {
+        mut_k += 1
+    } else {
+        while mut_k < text.len() && wa_is_space(text.byte(mut_k)) {
+            mut_k += 1
+        }
+    }
+    let value_start = mut_k
+    while mut_k < text.len() {
+        let b = text.byte(mut_k)
+        if b == 10 || b == 92 || b == 124 || b == 59 || b == 38 {
+            break
+        }
+        mut_k += 1
+    }
+    if mut_k > value_start {
+        .Some(text[value_start..mut_k].clone())
+    } else {
+        .None
+    }
+}
+
+fn pna_collect_from_run(step: WorkflowStep) -> Vec<str> {
+    let out = Vec.new()
+    let run = step.run ?? ""
+    let from: u64 = 0
+    let i = from
+    while i < run.len() {
+        let idx = find_ci(run, "docker", i) ?? run.len()
+        if idx >= run.len() {
+            break
+        }
+        let before_ok = idx == 0 || wa_is_space(run.byte(idx - 1))
+        if before_ok {
+            let mut_k = idx + 6
+            while mut_k < run.len() && wa_is_space(run.byte(mut_k)) {
+                mut_k += 1
+            }
+            let mut_matched = false
+            let mut_end = mut_k
+            if run[mut_k..].starts_with("buildx") {
+                mut_k += 6
+                while mut_k < run.len() && wa_is_space(run.byte(mut_k)) {
+                    mut_k += 1
+                }
+                if run[mut_k..].starts_with("build") {
+                    mut_end = mut_k + 5
+                    mut_matched = true
+                }
+            } else if run[mut_k..].starts_with("build") {
+                mut_end = mut_k + 5
+                let after = mut_k + 5
+                if after >= run.len() || !wa_is_word_byte(run.byte(after)) {
+                    mut_matched = true
+                }
+            }
+            if mut_matched {
+                let rest = run[mut_end..]
+                let platform_idx = find_ci(rest, "--platform", 0) ?? rest.len()
+                if platform_idx < rest.len() {
+                    match pna_platform_value(rest, platform_idx + 10) {
+                        .Some(value) => {
+                            for platform in pna_extract_platforms(value) {
+                                out.push(platform.clone())
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+        i = idx + 1
+    }
+    for args in depot_command_arguments(run) {
+        for value in docker_build_option_values(args, "--platform") {
+            for platform in pna_extract_platforms(value) {
+                out.push(platform.clone())
+            }
+        }
+    }
+    out
+}
+
+fn pna_collect_platforms(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
+    let platforms: Set<str> = Set.new()
+    for step in job.steps {
+        if pna_uses_docker_build_push_action(step) || pna_uses_depot_build_action(step) {
+            for platform in pna_collect_from_build_push(workflow, step) {
+                let _ = platforms.insert(platform.clone())
+            }
+        }
+        for platform in pna_collect_from_run(step) {
+            let _ = platforms.insert(platform.clone())
+        }
+    }
+    let out = Vec.new()
+    platforms.for_each { platform =>
+        out.push(platform.clone())
+    }
+    out
+}
+
+fn pna_platform_has(platform: str, arch: str) -> bool {
+    let from: u64 = 0
+    while from < platform.len() {
+        let idx = find_ci(platform, arch, from) ?? platform.len()
+        if idx >= platform.len() {
+            return false
+        }
+        let before_ok = idx == 0 || platform.byte(idx - 1) == 47
+        let end = idx + arch.len()
+        let after_ok = end >= platform.len() || {
+            let b = platform.byte(end)
+            b == 47 || b == 44
+        }
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn pna_has_arm64(platforms: Vec<str>) -> bool {
+    for platform in platforms {
+        if pna_platform_has(platform, "arm64") {
+            return true
+        }
+    }
+    false
+}
+
+fn pna_is_arm64_only(platforms: Vec<str>) -> bool {
+    if platforms.len() == 0 {
+        return false
+    }
+    for platform in platforms {
+        if !pna_platform_has(platform, "arm64") {
+            return false
+        }
+    }
+    true
+}
+
+fn pna_has_amd64_and_arm64(platforms: Vec<str>) -> bool {
+    let has_amd64 = false
+    for platform in platforms {
+        if pna_platform_has(platform, "amd64") {
+            has_amd64 = true
+        }
+    }
+    has_amd64 && pna_has_arm64(platforms)
+}
+
+pub fn check_prefer_native_arm_runner_over_qemu(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        let qemu_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if pna_uses_qemu_setup(job.steps[i]) {
+                qemu_index = .Some(i)
+                i = job.steps.len()
+            } else {
+                i += 1
+            }
+        }
+        let .Some(index) = qemu_index else { continue }
+        if pna_job_uses_namespace_remote_build(workflow, job) {
+            continue
+        }
+
+        let platforms = pna_collect_platforms(workflow, job)
+        if !pna_has_arm64(platforms) {
+            continue
+        }
+        if job_runs_on_arm_like_runner(workflow.doc, job) {
+            continue
+        }
+
+        let rendered = wa_join(platforms, ", ")
+        let arm_only = pna_is_arm64_only(platforms)
+        let severity: Severity = if arm_only { .Warning } else { .Suggestion }
+        let depot_build = pna_job_uses_depot_build(workflow, job)
+        let why = if depot_build {
+            "Depot routes each requested platform ($rendered) to a native builder with a persistent layer cache, yet this job still sets up QEMU. Depot does not document the setup as unnecessary; the two build paths need separate verification."
+        } else if arm_only {
+            "This job builds ARM Docker images through QEMU emulation for $rendered, which is often slower and less reliable than using a native arm64 runner for the same target."
+        } else {
+            "This job builds multi-platform Docker images through QEMU emulation for $rendered. QEMU is convenient, but Docker recommends native nodes or cross-compilation when build time matters."
+        }
+        let suggestion = if depot_build {
+            "Depot builds each platform natively, so remove docker/setup-qemu-action if every build in this job goes through Depot. Keep it for any non-Depot or buildx-fallback build path."
+        } else if arm_only {
+            "If this job primarily targets linux/arm64, consider a native arm64 runner instead of QEMU emulation."
+        } else {
+            "If build time matters, consider native arm64 runners, multiple native Buildx nodes, or splitting builds per platform instead of relying on QEMU emulation."
+        }
+        let ai_handoff = if depot_build {
+            "Review ${workflow.relative_path} job \"${job.id}\" and confirm every build routes to Depot without buildx-fallback. If so, remove only docker/setup-qemu-action and preserve image tags, push settings and any non-Depot build path."
+        } else if pna_has_amd64_and_arm64(platforms) {
+            "Review ${workflow.relative_path} job \"${job.id}\" and, if the Docker build targets both amd64 and arm64 through QEMU, test native arm64 runners, multiple native Buildx nodes, or per-platform split builds before keeping emulation."
+        } else {
+            "Review ${workflow.relative_path} job \"${job.id}\" and, if it mainly builds linux/arm64 through QEMU, test a native arm64 runner instead of emulation."
+        }
+
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses QEMU for ARM Docker builds targeting $rendered.",
+            why,
+            suggestion,
+            "Compare wall-clock build time, cache reuse, and failure rate between the current QEMU path and a native arm64 or split-platform build path.",
+            ai_handoff,
+            if arm_only { 61 } else { 42 },
+        )
+        details.severity = .Some(severity)
+
+        let qemu_step = job.steps[index]
+        let node: Option<yaml.NodeId> = match qemu_step.with_node {
+            .Some(n) => .Some(n),
+            .None => match qemu_step.uses_node {
+                .Some(n) => .Some(n),
+                .None => .Some(qemu_step.node)
+            }
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_native_arm_runner_over_qemu_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

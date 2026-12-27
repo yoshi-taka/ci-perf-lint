@@ -1,0 +1,153 @@
+namespace actions_performance_lint
+
+fn fuzz_pick_part(mut t: std.Tape, parts: [str]) -> str {
+    parts[t.pick(parts.len())].clone()
+}
+
+fn fuzz_workflow_parse_trial(mut t: std.Tape) -> bool {
+    let parts: [str; 24] = [
+        "name: ci\n",
+        "on: push\n",
+        "on:\n",
+        "  pull_request:\n",
+        "jobs:\n",
+        "  build:\n",
+        "    runs-on: ubuntu-latest\n",
+        "    steps:\n",
+        "      - run: echo hi\n",
+        "- ",
+        "{",
+        "}",
+        "[",
+        "]",
+        "\"",
+        "'",
+        ":",
+        "\n",
+        "  ",
+        "日本語",
+        "😀",
+        "$${{ github.ref }}",
+        "   # comment\n",
+        "&anchor *alias",
+    ]
+    let text = ""
+    let count = t.pick(24) + 1
+    let i: u64 = 0
+    while i < count {
+        text.push(fuzz_pick_part(mut t, parts))
+        i += 1
+    }
+    let parsed = try parse_workflow(".github/workflows/fuzz.yml", "", text.clone())
+    match parsed {
+        .Ok(doc) => {
+            let _ = doc.jobs.len()
+        }
+        .Err(_) => {}
+    }
+    true
+}
+
+fn fuzz_source_audit_trial(mut t: std.Tape) -> bool {
+    let parts: [str; 23] = [
+        "import ",
+        "{ ",
+        "Button",
+        " as ",
+        " }",
+        " from ",
+        "\"antd\"",
+        ";",
+        "\n",
+        "// eslint-disable-next-line no-restricted-imports\n",
+        "/* ",
+        " */",
+        "<script lang=\"ts\">",
+        "</script>",
+        "<script setup lang=\"ts\">",
+        "<template>",
+        "</template>",
+        "日本語",
+        "😀",
+        "\"",
+        "'",
+        "`",
+        "./a?raw",
+    ]
+    let text = ""
+    let count = t.pick(28) + 1
+    let i: u64 = 0
+    while i < count {
+        text.push(fuzz_pick_part(mut t, parts))
+        i += 1
+    }
+    let name = if t.pick(3) == 0 {
+        "src/fuzz.vue".clone()
+    } else if t.pick(3) == 0 {
+        "src/fuzz.svelte".clone()
+    } else {
+        "src/fuzz.tsx".clone()
+    }
+    let audit = source_audit_parse(name, text.clone())
+    let _ = audit.imports.len()
+    let _ = audit.wildcard_exports.len()
+    true
+}
+
+fn fuzz_shell_scanner_trial(mut t: std.Tape) -> bool {
+    let parts: [str; 16] = [
+        "npm ",
+        "run ",
+        "lint ",
+        "&& ",
+        "|| ",
+        "; ",
+        "| ",
+        "> ",
+        ">&2 ",
+        "\"",
+        "'",
+        "$( ",
+        " )",
+        "\n",
+        "日本語",
+        "😀",
+    ]
+    let text = ""
+    let count = t.pick(24) + 1
+    let i: u64 = 0
+    while i < count {
+        text.push(fuzz_pick_part(mut t, parts))
+        i += 1
+    }
+    let _ = static_shell_words(text.clone())
+    let _ = shell_words_with_wrapper_unwrap(text.clone())
+    true
+}
+
+test "seeded property: workflow parser survives mixed YAML and Unicode tokens" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let i: u64 = 0
+    while i < 16 {
+        assert fuzz_workflow_parse_trial(mut t)
+        i += 1
+    }
+}
+
+test "seeded property: source audit survives mixed component and suppression tokens" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let i: u64 = 0
+    while i < 16 {
+        assert fuzz_source_audit_trial(mut t)
+        i += 1
+    }
+}
+
+test "seeded property: shell scanner survives mixed syntax and Unicode tokens" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let i: u64 = 0
+    while i < 16 {
+        assert fuzz_shell_scanner_trial(mut t)
+        i += 1
+    }
+}

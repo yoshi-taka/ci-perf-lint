@@ -1,0 +1,726 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/predicate.ts: the predicate AST, evaluator, DNF
+// analysis and decision-table generation. Names are prefixed `pred_` where a
+// bare name would collide with a language construct or a std helper.
+
+// ── Workflow facts (the subset of rules/shared/workflow-analysis.ts that the
+// predicate evaluator reads; the full facts struct grows with its port) ──
+
+pub struct WorkflowFacts {
+    pub is_heavy_workflow: bool
+    pub heavy_workflow_evidence: HeavyWorkflowEvidence
+    pub has_concurrency: bool
+    pub looks_meta_check_like: bool
+    pub looks_agentic_like: bool
+    pub looks_release_like: bool
+    pub release_like_job_ids: Set<str>
+    pub tool_presence: Map<str, bool>
+    pub lint_tools: Set<str>
+    pub python_tools: Set<str>
+    pub lowered_step_text_blob: str
+    pub checkout_depths_by_job: Map<str, Option<u64>>
+    pub docker_usage_by_job: Map<str, bool>
+    pub timeout_presence_by_job: Map<str, bool>
+    pub setup_actions_by_job: Map<str, Vec<SetupActionKind>>
+    pub install_families_by_job: Map<str, Vec<str>>
+    pub trigger_facts: TriggerFacts
+}
+
+pub fn WorkflowFacts.new() -> WorkflowFacts {
+    WorkflowFacts {
+        is_heavy_workflow: false,
+        heavy_workflow_evidence: HeavyWorkflowEvidence {
+            is_heavy: false,
+            strength: .Weak,
+            reasons: Vec.new(),
+            heavy_job_count: 0,
+            matched_job_names: Vec.new(),
+        },
+        has_concurrency: false,
+        looks_meta_check_like: false,
+        looks_agentic_like: false,
+        looks_release_like: false,
+        release_like_job_ids: Set.new(),
+        tool_presence: Map.new(),
+        lint_tools: Set.new(),
+        python_tools: Set.new(),
+        lowered_step_text_blob: "".clone(),
+        checkout_depths_by_job: Map.new(),
+        docker_usage_by_job: Map.new(),
+        timeout_presence_by_job: Map.new(),
+        setup_actions_by_job: Map.new(),
+        install_families_by_job: Map.new(),
+        trigger_facts: TriggerFacts.empty(),
+    }
+}
+
+pub fn WorkflowFacts.fact(f: WorkflowFacts, key: WorkflowFactKey) -> bool {
+    match key {
+        .IsHeavyWorkflow => f.is_heavy_workflow,
+        .HasConcurrency => f.has_concurrency,
+        .LooksMetaCheckLike => f.looks_meta_check_like,
+        .LooksAgenticLike => f.looks_agentic_like,
+        .LooksReleaseLike => f.looks_release_like
+    }
+}
+
+// ── Predicate AST ────────────────────────────
+
+@derive(Copy, Eq, Show)
+pub enum WorkflowNodeKind {
+    Trigger
+    Concurrency
+}
+
+pub fn WorkflowNodeKind.label(k: WorkflowNodeKind) -> str {
+    match k {
+        .Trigger => "trigger",
+        .Concurrency => "concurrency"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScopeKind {
+    GithubActions
+    Buildkite
+    GitlabCi
+    CircleCi
+    All
+}
+
+pub fn ScopeKind.label(k: ScopeKind) -> str {
+    match k {
+        .GithubActions => "github-actions",
+        .Buildkite => "buildkite",
+        .GitlabCi => "gitlab-ci",
+        .CircleCi => "circleci",
+        .All => "all"
+    }
+}
+
+// Recursive enum cells are headerless and uniquely owned, so no Box needed.
+pub enum Predicate {
+    True
+    False
+    Not(Predicate)
+    And(Vec<Predicate>)
+    Or(Vec<Predicate>)
+    WorkflowFact(WorkflowFactKey, bool)
+    ToolPresent(str)
+    ToolAbsent(str)
+    HasNodeType(WorkflowNodeKind)
+    ScopeIs(ScopeKind)
+    SourceContains(str)
+    AllWorkflows(Predicate)
+    AnyWorkflows(Predicate)
+}
+
+pub fn predicate_true() -> Predicate {
+    .True
+}
+
+pub fn predicate_false() -> Predicate {
+    .False
+}
+
+// ── Literal helpers ──────────────────────────
+
+pub fn pred_not(operand: Predicate) -> Predicate {
+    match operand {
+        .True => .False,
+        .False => .True,
+        .Not(inner) => dupe_predicate(inner),
+        other => .Not(dupe_predicate(other))
+    }
+}
+
+pub fn pred_and(operands: Vec<Predicate>) -> Predicate {
+    let flat = Vec.new()
+    for o in operands {
+        match o {
+            .True => {}
+            .False => return .False,
+            .And(inner) => {
+                for x in inner {
+                    flat.push(dupe_predicate(x))
+                }
+            }
+            other => flat.push(dupe_predicate(other))
+        }
+    }
+    if flat.len() == 0 {
+        return .True
+    }
+    if flat.len() == 1 {
+        return dupe_predicate(flat[0])
+    }
+    .And(flat)
+}
+
+pub fn pred_or(operands: Vec<Predicate>) -> Predicate {
+    let flat = Vec.new()
+    for o in operands {
+        match o {
+            .False => {}
+            .True => return .True,
+            .Or(inner) => {
+                for x in inner {
+                    flat.push(dupe_predicate(x))
+                }
+            }
+            other => flat.push(dupe_predicate(other))
+        }
+    }
+    if flat.len() == 0 {
+        return .False
+    }
+    if flat.len() == 1 {
+        return dupe_predicate(flat[0])
+    }
+    .Or(flat)
+}
+
+pub fn dupe_predicate(v: Predicate) -> Predicate {
+    match v {
+        .True => .True,
+        .False => .False,
+        .Not(o) => .Not(dupe_predicate(o)),
+        .And(xs) => {
+            let out = Vec.new()
+            for x in xs {
+                out.push(dupe_predicate(x))
+            }
+            .And(out)
+        }
+        .Or(xs) => {
+            let out = Vec.new()
+            for x in xs {
+                out.push(dupe_predicate(x))
+            }
+            .Or(out)
+        }
+        .WorkflowFact(k, e) => .WorkflowFact(k, e),
+        .ToolPresent(k) => .ToolPresent(k.clone()),
+        .ToolAbsent(k) => .ToolAbsent(k.clone()),
+        .HasNodeType(k) => .HasNodeType(k),
+        .ScopeIs(k) => .ScopeIs(k),
+        .SourceContains(p) => .SourceContains(p.clone()),
+        .AllWorkflows(o) => .AllWorkflows(dupe_predicate(o)),
+        .AnyWorkflows(o) => .AnyWorkflows(dupe_predicate(o))
+    }
+}
+
+pub fn workflow_fact(key: WorkflowFactKey, expected: bool) -> Predicate {
+    .WorkflowFact(key, expected)
+}
+
+pub fn tool_present(key: str) -> Predicate {
+    .ToolPresent(key.clone())
+}
+
+pub fn tool_absent(key: str) -> Predicate {
+    .ToolAbsent(key.clone())
+}
+
+pub fn has_node_type(node_type: WorkflowNodeKind) -> Predicate {
+    .HasNodeType(node_type)
+}
+
+pub fn scope_is(scope: ScopeKind) -> Predicate {
+    .ScopeIs(scope)
+}
+
+pub fn source_contains(pattern: str) -> Predicate {
+    .SourceContains(pattern.clone())
+}
+
+pub fn all_workflows(operand: Predicate) -> Predicate {
+    .AllWorkflows(dupe_predicate(operand))
+}
+
+pub fn any_workflows(operand: Predicate) -> Predicate {
+    .AnyWorkflows(dupe_predicate(operand))
+}
+
+// ── Evaluator ─────────────────────────────────
+
+pub struct EvalContext {
+    pub workflow: AnyWorkflowDocument
+    pub workflow_facts: WorkflowFacts
+    pub source: str
+    pub workflows: Vec<AnyWorkflowDocument>
+}
+
+pub fn evaluate(pred: Predicate, ctx: EvalContext) -> bool {
+    eval_with(pred, ctx.workflow, ctx.workflow_facts, ctx.source, ctx.workflows)
+}
+
+fn eval_with(
+    pred: Predicate,
+    workflow: AnyWorkflowDocument,
+    facts: WorkflowFacts,
+    source: str,
+    workflows: Vec<AnyWorkflowDocument>,
+) -> bool {
+    match pred {
+        .True => true,
+        .False => false,
+        .Not(operand) => !eval_with(operand, workflow, facts, source, workflows),
+        .And(operands) => {
+            let result = true
+            for o in operands {
+                if !eval_with(o, workflow, facts, source, workflows) {
+                    result = false
+                }
+            }
+            result
+        }
+        .Or(operands) => {
+            let result = false
+            for o in operands {
+                if eval_with(o, workflow, facts, source, workflows) {
+                    result = true
+                }
+            }
+            result
+        }
+        .WorkflowFact(key, expected) => facts.fact(key) == expected,
+        .ToolPresent(key) => facts.tool_presence.get(key) ?? false,
+        .ToolAbsent(key) => !(facts.tool_presence.get(key) ?? false),
+        .HasNodeType(node_type) => workflow_contains_node_type(workflow, node_type),
+        .ScopeIs(_) => true,
+        .SourceContains(pattern) => source.contains(pattern),
+        .AllWorkflows(operand) => {
+            if workflows.len() == 0 {
+                return false
+            }
+            let all = true
+            for w in workflows {
+                if !eval_with(operand, w, facts, source, workflows) {
+                    all = false
+                }
+            }
+            all
+        }
+        .AnyWorkflows(operand) => {
+            if workflows.len() == 0 {
+                return false
+            }
+            let any = false
+            for w in workflows {
+                if eval_with(operand, w, facts, source, workflows) {
+                    any = true
+                }
+            }
+            any
+        }
+    }
+}
+
+pub fn workflow_contains_node_type(workflow: AnyWorkflowDocument, node_type: WorkflowNodeKind) -> bool {
+    match workflow {
+        .GithubActions(w) => match node_type {
+            .Trigger => w.on_node.is_some(),
+            .Concurrency => w.concurrency_node.is_some()
+        }
+    }
+}
+
+// ── DNF (Disjunctive Normal Form) ─────────────
+
+pub struct DNF {
+    pub clauses: Vec<Set<str>>
+}
+
+fn lit(key: str, positive: bool) -> str {
+    if positive { key.clone() } else { "~$key" }
+}
+
+pub fn to_dnf(pred: Predicate) -> DNF {
+    DNF { clauses: collect_dnf_clauses(pred, false) }
+}
+
+fn collect_dnf_clauses(pred: Predicate, negated: bool) -> Vec<Set<str>> {
+    match pred {
+        .True => if negated { Vec.new() } else { one_empty_clause() },
+        .False => if negated { one_empty_clause() } else { Vec.new() },
+        .Not(operand) => collect_dnf_clauses(operand, !negated),
+        .And(operands) => dnf_combine(operands, negated, true),
+        .Or(operands) => dnf_combine(operands, negated, false),
+        .WorkflowFact(key, expected) => one_literal(lit("fact:${key.label()}=$expected", !negated)),
+        .ToolPresent(key) => one_literal(lit("tool:$key=present", !negated)),
+        .ToolAbsent(key) => one_literal(lit("tool:$key=absent", !negated)),
+        .HasNodeType(node_type) => one_literal(lit("node:${node_type.label()}", !negated)),
+        .ScopeIs(scope) => one_literal(lit("scope:${scope.label()}", !negated)),
+        .SourceContains(pattern) => one_literal(lit("source:$pattern", !negated)),
+        .AllWorkflows(_) => one_literal(lit("quantifier:all-workflows", !negated)),
+        .AnyWorkflows(_) => one_literal(lit("quantifier:any-workflows", !negated))
+    }
+}
+
+fn dnf_combine(operands: Vec<Predicate>, negated: bool, is_and: bool) -> Vec<Set<str>> {
+    let clause_sets = Vec.new()
+    for o in operands {
+        clause_sets.push(collect_dnf_clauses(o, negated))
+    }
+    // De Morgan: negation swaps conjunction and disjunction before expansion.
+    if is_and != negated {
+        cross_product(clause_sets)
+    } else {
+        flat_clauses(clause_sets)
+    }
+}
+
+fn one_empty_clause() -> Vec<Set<str>> {
+    let v = Vec.new()
+    v.push(Set.new())
+    v
+}
+
+fn one_literal(l: str) -> Vec<Set<str>> {
+    let s = Set.new()
+    let _ = s.insert(l.clone())
+    let v = Vec.new()
+    v.push(s)
+    v
+}
+
+fn flat_clauses(sets: Vec<Vec<Set<str>>>) -> Vec<Set<str>> {
+    let out = Vec.new()
+    for group in sets {
+        for c in group {
+            out.push(clone_clause(c))
+        }
+    }
+    out
+}
+
+fn clone_clause(c: Set<str>) -> Set<str> {
+    let out = Set.new()
+    c.for_each { s => let _ = out.insert(s.clone()) }
+    out
+}
+
+fn union_clause(a: Set<str>, b: Set<str>) -> Set<str> {
+    let out = clone_clause(a)
+    b.for_each { s => let _ = out.insert(s.clone()) }
+    out
+}
+
+fn cross_product(sets: Vec<Vec<Set<str>>>) -> Vec<Set<str>> {
+    if sets.len() == 0 {
+        return one_empty_clause()
+    }
+    if sets.len() == 1 {
+        return clone_clause_vec(sets[0])
+    }
+    let result = clone_clause_vec(sets[0])
+    let i: u64 = 1
+    while i < sets.len() {
+        let next = Vec.new()
+        for a in result {
+            for b in sets[i] {
+                let merged = union_clause(a, b)
+                if !has_contradiction(merged) {
+                    next.push(merged)
+                }
+            }
+        }
+        result = next
+        i += 1
+    }
+    result
+}
+
+fn clone_clause_vec(v: Vec<Set<str>>) -> Vec<Set<str>> {
+    let out = Vec.new()
+    for c in v {
+        out.push(clone_clause(c))
+    }
+    out
+}
+
+fn has_contradiction(clause: Set<str>) -> bool {
+    let found = false
+    clause.for_each { literal =>
+        let negated = if literal.starts_with("~") { literal[1..] } else { "~$literal" }
+        if clause.contains(negated) {
+            found = true
+        }
+    }
+    found
+}
+
+// ── Analysis ──────────────────────────────────
+
+pub struct ContradictionReport {
+    pub a: str
+    pub b: str
+}
+
+pub fn find_contradictions(dnf: DNF) -> Vec<ContradictionReport> {
+    let reports = Vec.new()
+    for clause in dnf.clauses {
+        clause.for_each { literal =>
+            let negated = if literal.starts_with("~") { literal[1..] } else { "~$literal" }
+            if clause.contains(negated) && literal < negated {
+                reports.push(ContradictionReport { a: literal.clone(), b: negated.clone() })
+            }
+        }
+    }
+    reports
+}
+
+pub struct ImplicationReport {
+    pub implies: Set<str>
+    pub implied: Set<str>
+}
+
+pub fn find_implications(dnf: DNF) -> Vec<ImplicationReport> {
+    let reports = Vec.new()
+    let i: u64 = 0
+    while i < dnf.clauses.len() {
+        let j: u64 = 0
+        while j < dnf.clauses.len() {
+            if i != j {
+                let superset = dnf.clauses[j]
+                let subset = dnf.clauses[i]
+                if superset.len() >= subset.len() && clause_is_subset(subset, superset) {
+                    reports.push(ImplicationReport {
+                        implies: clone_clause(subset),
+                        implied: clone_clause(superset),
+                    })
+                }
+            }
+            j += 1
+        }
+        i += 1
+    }
+    reports
+}
+
+pub struct OverlapReport {
+    pub clause_a: Set<str>
+    pub clause_b: Set<str>
+}
+
+pub fn find_overlaps(dnf: DNF) -> Vec<OverlapReport> {
+    let reports = Vec.new()
+    let i: u64 = 0
+    while i < dnf.clauses.len() {
+        let j = i + 1
+        while j < dnf.clauses.len() {
+            let combined = union_clause(dnf.clauses[i], dnf.clauses[j])
+            if !has_contradiction(combined) {
+                let a = dnf.clauses[i]
+                let b = dnf.clauses[j]
+                if !clause_is_subset(a, b) && !clause_is_subset(b, a) {
+                    reports.push(OverlapReport { clause_a: clone_clause(a), clause_b: clone_clause(b) })
+                }
+            }
+            j += 1
+        }
+        i += 1
+    }
+    reports
+}
+
+pub struct UnreachableReport {
+    pub clause: Set<str>
+    pub reason: str
+}
+
+pub fn find_unreachable(dnf: DNF) -> Vec<UnreachableReport> {
+    let reports = Vec.new()
+    for clause in dnf.clauses {
+        if has_contradiction(clause) {
+            reports.push(UnreachableReport {
+                clause: clone_clause(clause),
+                reason: "contradictory literals in clause",
+            })
+        }
+    }
+    if dnf.clauses.len() == 0 {
+        reports.push(UnreachableReport {
+            clause: Set.new(),
+            reason: "no satisfiable clauses (always false)",
+        })
+    }
+    reports
+}
+
+fn clause_is_subset(subset: Set<str>, superset: Set<str>) -> bool {
+    let ok = true
+    subset.for_each { literal =>
+        if !superset.contains(literal) {
+            ok = false
+        }
+    }
+    ok
+}
+
+// ── Decision Table ────────────────────────────
+
+pub struct DecisionTableRow {
+    pub condition_values: Vec<bool>
+    pub expected: bool
+    pub satisfiable: bool
+}
+
+pub struct DecisionTable {
+    pub condition_names: Vec<str>
+    pub rows: Vec<DecisionTableRow>
+}
+
+pub fn generate_decision_table(pred: Predicate) -> DecisionTable {
+    let condition_names = collect_condition_names(pred)
+    let rows = Vec.new()
+    let total_combos: u64 = 1u64 << condition_names.len()
+    let mask: u64 = 0
+    while mask < total_combos {
+        let assignments = Map.new()
+        let i: u64 = 0
+        while i < condition_names.len() {
+            let _ = assignments.insert(condition_names[i].clone(), (mask >> i) & 1u64 != 0)
+            i += 1
+        }
+        let condition_values = Vec.new()
+        for name in condition_names {
+            condition_values.push(assignments.get(name) ?? false)
+        }
+        let expected = evaluate_with_assignments(pred, assignments)
+        let satisfiable = !has_inherent_conflict(assignments)
+        rows.push(DecisionTableRow { condition_values, expected, satisfiable })
+        mask += 1
+    }
+    DecisionTable { condition_names, rows }
+}
+
+fn collect_condition_names(pred: Predicate) -> Vec<str> {
+    let names = Set.new()
+    collect_condition_names_into(pred, mut names)
+    let out = Vec.new()
+    names.for_each { n => out.push(n.clone()) }
+    out
+}
+
+fn collect_condition_names_into(pred: Predicate, mut names: Set<str>) {
+    match pred {
+        .True => {}
+        .False => {}
+        .Not(operand) => collect_condition_names_into(operand, mut names),
+        .And(operands) => {
+            for o in operands {
+                collect_condition_names_into(o, mut names)
+            }
+        }
+        .Or(operands) => {
+            for o in operands {
+                collect_condition_names_into(o, mut names)
+            }
+        }
+        .WorkflowFact(key, expected) => {
+            let _ = names.insert("wf:${key.label()}=$expected")
+        }
+        .ToolPresent(key) => {
+            let _ = names.insert("tool:$key")
+        }
+        .ToolAbsent(key) => {
+            let _ = names.insert("~tool:$key")
+        }
+        .HasNodeType(node_type) => {
+            let _ = names.insert("node:${node_type.label()}")
+        }
+        .ScopeIs(scope) => {
+            let _ = names.insert("scope:${scope.label()}")
+        }
+        .SourceContains(pattern) => {
+            let _ = names.insert("src:$pattern")
+        }
+        .AllWorkflows(operand) => {
+            let _ = names.insert("quantifier:all-workflows")
+            collect_condition_names_into(operand, mut names)
+        }
+        .AnyWorkflows(operand) => {
+            let _ = names.insert("quantifier:any-workflows")
+            collect_condition_names_into(operand, mut names)
+        }
+    }
+}
+
+fn evaluate_with_assignments(pred: Predicate, assignments: Map<str, bool>) -> bool {
+    match pred {
+        .True => true,
+        .False => false,
+        .Not(operand) => !evaluate_with_assignments(operand, assignments),
+        .And(operands) => {
+            let result = true
+            for o in operands {
+                if !evaluate_with_assignments(o, assignments) {
+                    result = false
+                }
+            }
+            result
+        }
+        .Or(operands) => {
+            let result = false
+            for o in operands {
+                if evaluate_with_assignments(o, assignments) {
+                    result = true
+                }
+            }
+            result
+        }
+        .WorkflowFact(key, expected) => lookup_assignment(assignments, "wf:${key.label()}=$expected"),
+        .ToolPresent(key) => lookup_assignment(assignments, "tool:$key"),
+        .ToolAbsent(key) => !lookup_assignment(assignments, "~tool:$key"),
+        .HasNodeType(node_type) => lookup_assignment(assignments, "node:${node_type.label()}"),
+        .ScopeIs(scope) => lookup_assignment(assignments, "scope:${scope.label()}"),
+        .SourceContains(pattern) => lookup_assignment(assignments, "src:$pattern"),
+        .AllWorkflows(_) => lookup_assignment(assignments, "quantifier:all-workflows"),
+        .AnyWorkflows(_) => lookup_assignment(assignments, "quantifier:any-workflows")
+    }
+}
+
+fn lookup_assignment(assignments: Map<str, bool>, key: str) -> bool {
+    assignments.get(key) ?? false
+}
+
+fn has_inherent_conflict(assignments: Map<str, bool>) -> bool {
+    let conflict = false
+    assignments.for_each { key, value =>
+        let neg_key = if key.starts_with("~tool:") { key[1..] } else { "~$key" }
+        if lookup_assignment(assignments, neg_key) == value {
+            conflict = true
+        }
+    }
+    conflict
+}
+
+// ── Simplification ────────────────────────────
+
+pub fn simplify(pred: Predicate) -> Predicate {
+    match pred {
+        .True => .True,
+        .False => .False,
+        .Not(operand) => pred_not(simplify(operand)),
+        .And(operands) => {
+            let out = Vec.new()
+            for o in operands {
+                out.push(simplify(o))
+            }
+            pred_and(out)
+        }
+        .Or(operands) => {
+            let out = Vec.new()
+            for o in operands {
+                out.push(simplify(o))
+            }
+            pred_or(out)
+        }
+        .AllWorkflows(operand) => .AllWorkflows(simplify(operand)),
+        .AnyWorkflows(operand) => .AnyWorkflows(simplify(operand)),
+        other => dupe_predicate(other)
+    }
+}

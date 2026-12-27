@@ -1,0 +1,45 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/runs-on-decisions.ts: the boolean decisions behind
+// the RunsOn workflow rules.
+
+pub struct RunsOnMatrixDecisionInput {
+    pub matrix: bool
+    pub multiple_entries: bool
+    pub has_matrix_reference: bool
+}
+
+pub fn should_flag_runs_on_matrix_label(input: RunsOnMatrixDecisionInput) -> bool {
+    input.matrix && input.multiple_entries && !input.has_matrix_reference
+}
+
+pub struct RunsOnStickyCacheDecisionInput {
+    pub sticky_cache: bool
+    pub sticky_disk: bool
+    pub custom_runner: bool
+    pub container: bool
+}
+
+pub struct RunsOnStickyCacheIssues {
+    pub missing_disk: bool
+    pub container: bool
+}
+
+pub fn runs_on_sticky_cache_issues(
+    input: RunsOnStickyCacheDecisionInput,
+) -> RunsOnStickyCacheIssues {
+    RunsOnStickyCacheIssues {
+        missing_disk: input.sticky_cache && !input.sticky_disk && !input.custom_runner,
+        container: input.sticky_cache && input.container,
+    }
+}
+
+pub struct RunsOnLabelValidityInput {
+    pub unknown_labels: bool
+    pub repeated_labels: bool
+    pub pool_and_fleet: bool
+}
+
+pub fn should_flag_runs_on_label(input: RunsOnLabelValidityInput) -> bool {
+    input.unknown_labels || input.repeated_labels || input.pool_and_fleet
+}

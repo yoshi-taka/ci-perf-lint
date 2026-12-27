@@ -1,0 +1,60 @@
+namespace actions_performance_lint
+
+test "db-io-decision detects database images" {
+    assert dbio_detect_db_type("postgres:17") == .Some(.Postgres)
+    assert dbio_detect_db_type("bitnami/mysql:8") == .Some(.Mysql)
+    assert dbio_detect_db_type("mongo:7") == .Some(.Mongodb)
+    assert dbio_detect_db_type("ghcr.io/org/app:latest") is .None
+    assert dbio_detect_db_type("bitnami/minio-client:latest") is .None
+    assert dbio_detect_db_type("bitnami/kafka-exporter:latest") is .None
+}
+
+test "db-io-decision resolves tmpfs paths and config flags" {
+    let mounts = dbio_tmpfs_mount_paths("--tmpfs /tmp --mount type=tmpfs,target=/data")
+    assert mounts.len() == 2
+    assert mounts[0] == "/tmp"
+    assert mounts[1] == "/data"
+    let postgres = dbio_default_data_dir(.Postgres, "postgres:17")
+    assert postgres == "/var/lib/postgresql/data"
+    assert dbio_default_data_dir(.Postgres, "postgres:18") == "/var/lib/postgresql/data"
+    assert dbio_postgres_tmpfs_path("postgres:18", .None) == .Some("/var/lib/postgresql")
+    assert dbio_default_data_dir(.Minio, "bitnami/minio:latest") == "/bitnami/minio/data"
+    assert dbio_text_has_flush_config(.Postgres, "-c fsync=off")
+    assert dbio_text_has_flush_config(.Mysql, "--innodb_flush_log_at_trx_commit=2")
+    assert !dbio_text_has_flush_config(.Mysql, "--innodb_flush_log_at_trx_commit=1")
+    assert !dbio_text_has_flush_config(.Postgres, "-c fsync=on")
+}
+
+test "db-io-decision checks service optimization" {
+    assert dbio_service_is_optimized(.Postgres, "postgres:17", "--tmpfs /var/lib/postgresql/data", .None)
+    assert !dbio_service_is_optimized(.Postgres, "postgres:17", "--tmpfs /tmp", .None)
+    let pairs: Vec<YamlPair> = Vec.new()
+    pairs.push(YamlPair { key: "PGOPTIONS".clone(), value: .Str("-c fsync=off".clone()) })
+    let env = YamlValue.Map(pairs)
+    assert !dbio_service_is_optimized(.Postgres, "postgres:17", "", .Some(env))
+}
+
+test "db-io-compose parses invocations and detects db hints" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd sub && docker compose -f compose.ci.yml --profile db up -d db\n",
+    )?
+    let invocations = parse_compose_invocations(w.jobs[0].steps[0])
+    assert invocations.len() == 1
+    assert invocations[0].command == "up"
+    assert invocations[0].files[0] == "compose.ci.yml"
+    assert invocations[0].profiles[0] == "db"
+    assert invocations[0].requested[0] == "db"
+    assert invocations[0].working_directory == "sub"
+    assert !compose_has_db_hint(w.jobs[0].steps[0], invocations[0])
+
+    let w2 = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose up -d postgres\n",
+    )?
+    let inv2 = parse_compose_invocations(w2.jobs[0].steps[0])
+    assert inv2.len() == 1
+    assert compose_has_db_hint(w2.jobs[0].steps[0], inv2[0])
+}

@@ -1,0 +1,394 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-tuist-test-over-xcodebuild.ts. path.posix helpers
+// are hand-written (Blood has no node:path).
+
+pub fn prefer_tuist_test_over_xcodebuild_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-tuist-test-over-xcodebuild",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-tuist-test-over-xcodebuild.md",
+    )
+}
+
+fn tu_mise_exec_value_options() -> Vec<str> {
+    "-C --cd -j --jobs --tool".split(" ")
+}
+
+fn tu_tuist_path_options() -> Vec<str> {
+    "--path".split(" ")
+}
+
+fn tu_xcodebuild_target_options() -> Vec<str> {
+    "-workspace -project".split(" ")
+}
+
+fn tu_xcodebuild_value_options() -> Vec<str> {
+    "-scheme -destination -workspace -project -configuration -sdk -arch -derivedDataPath -resultBundlePath -testPlan -only-testing -skip-testing -only-test-target -skip-test-target -xcconfig -toolchain -destination-timeout -parallel-testing-worker-count -maximum-concurrent-test-device-destinations"
+        .split(" ")
+}
+
+fn tu_equals_index(word: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < word.len() {
+        if word.byte(i) == 61 {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// `mise exec` / `mise x` prefix, so the wrapped tool is the invocation head.
+fn tu_unwrap_runner(words: Vec<str>) -> Vec<str> {
+    if words.len() < 2 || words[0] != "mise" || (words[1] != "exec" && words[1] != "x") {
+        let out = Vec.new()
+        for word in words {
+            out.push(word.clone())
+        }
+        return out
+    }
+    let index: u64 = 2
+    while index < words.len() && words[index].starts_with("-") {
+        let option = words[index]
+        index += 1
+        if option == "--" {
+            break
+        }
+        let name = match tu_equals_index(option) {
+            .Some(eq) => option[..eq].clone(),
+            .None => option.clone()
+        }
+        let has_inline_value = tu_equals_index(option) is .Some(_)
+        if in_strs(tu_mise_exec_value_options(), name) && !has_inline_value {
+            index += 1
+        }
+    }
+    let out = Vec.new()
+    for word in words.slice(index, words.len()) {
+        out.push(word.clone())
+    }
+    out
+}
+
+fn tu_invocations_of(step: WorkflowStep) -> Vec<Vec<str>> {
+    let out = Vec.new()
+    for words in shell_invocations(step.run ?? "", true) {
+        out.push(tu_unwrap_runner(words))
+    }
+    out
+}
+
+fn tu_is_tuist_generate(words: Vec<str>) -> bool {
+    words.len() >= 2 && words[0] == "tuist" && words[1] == "generate"
+}
+
+fn tu_xcodebuild_actions(words: Vec<str>) -> Vec<str> {
+    let actions = Vec.new()
+    let index: u64 = 0
+    while index < words.len() {
+        let word = words[index]
+        if word.starts_with("-") {
+            let name = match tu_equals_index(word) {
+                .Some(eq) => word[..eq].clone(),
+                .None => word.clone()
+            }
+            let has_inline_value = tu_equals_index(word) is .Some(_)
+            if in_strs(tu_xcodebuild_value_options(), name) && !has_inline_value {
+                index += 1
+            }
+        } else {
+            actions.push(word.clone())
+        }
+        index += 1
+    }
+    actions
+}
+
+fn tu_is_xcodebuild_test(words: Vec<str>) -> bool {
+    if words.len() == 0 || words[0] != "xcodebuild" {
+        return false
+    }
+    let actions = tu_xcodebuild_actions(words.slice(1, words.len()))
+    actions.contains("test")
+}
+
+fn tu_runs_tuist_test(words: Vec<str>) -> bool {
+    if words.len() == 0 || words[0] != "tuist" {
+        return false
+    }
+    if words.len() > 1 && words[1] == "test" {
+        return true
+    }
+    words.len() > 1 && words[1] == "xcodebuild" && tu_is_xcodebuild_test(words.slice(1, words.len()))
+}
+
+fn tu_runs_raw_xcodebuild_test(words: Vec<str>) -> bool {
+    tu_is_xcodebuild_test(words)
+}
+
+fn tu_option_value(words: Vec<str>, names: Vec<str>) -> Option<str> {
+    let index: u64 = 0
+    while index < words.len() {
+        let word = words[index]
+        let separator = tu_equals_index(word) ?? word.len()
+        let name = if separator == word.len() {
+            word.clone()
+        } else {
+            word[..separator].clone()
+        }
+        if in_strs(names, name) {
+            if separator != word.len() {
+                return .Some(word[separator + 1..].clone())
+            }
+            let next = index + 1
+            if next < words.len() && !words[next].starts_with("-") {
+                return .Some(words[next].clone())
+            }
+        }
+        index += 1
+    }
+    .None
+}
+
+fn tu_normalize(value: str) -> str {
+    let text = value.replace("\\", "/")
+    let absolute = text.starts_with("/")
+    let parts: Vec<str> = Vec.new()
+    for segment in text.split("/") {
+        if segment.len() == 0 || segment == "." {
+            continue
+        }
+        if segment == ".." {
+            let last = parts.len()
+            if last > 0 && parts[last - 1] != ".." {
+                let _ = parts.try_pop()
+            } else if !absolute {
+                parts.push("..".clone())
+            }
+        } else {
+            parts.push(segment.clone())
+        }
+    }
+    let joined = ""
+    for part in parts {
+        if !joined.is_empty() {
+            joined.push("/")
+        }
+        joined.push(part)
+    }
+    if absolute {
+        if joined.is_empty() {
+            "/".clone()
+        } else {
+            "/$joined"
+        }
+    } else if joined.is_empty() {
+        ".".clone()
+    } else {
+        joined
+    }
+}
+
+fn tu_dirname(value: str) -> str {
+    let normalized = tu_normalize(value)
+    let idx = normalized.rfind("/") ?? normalized.len()
+    if idx >= normalized.len() {
+        return ".".clone()
+    }
+    if idx == 0 {
+        return "/".clone()
+    }
+    normalized[..idx].clone()
+}
+
+fn tu_resolve_from(base: str, value: str) -> str {
+    if value.starts_with("/") {
+        return tu_normalize(value)
+    }
+    tu_normalize("$base/$value")
+}
+
+/// Directory whose workspace `tuist generate` writes.
+fn tu_generate_directory(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step_index: u64,
+    words: Vec<str>,
+) -> str {
+    let base = workflow_working_directory(workflow, job, job.steps[step_index])
+    match tu_option_value(words, tu_tuist_path_options()) {
+        .Some(target) => tu_resolve_from(base, target),
+        .None => tu_normalize(base)
+    }
+}
+
+/// Directory of the project or workspace that `xcodebuild test` targets.
+fn tu_test_directory(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step_index: u64,
+    words: Vec<str>,
+) -> str {
+    let base = workflow_working_directory(workflow, job, job.steps[step_index])
+    let target = match tu_option_value(words, tu_xcodebuild_target_options()) {
+        .Some(t) => t,
+        .None => return tu_normalize(base)
+    }
+    let normalized_target = target.replace("\\", "/")
+    let without_slash = if normalized_target.ends_with("/") {
+        normalized_target[..normalized_target.len() - 1].clone()
+    } else {
+        normalized_target
+    }
+    let directory = if without_slash.ends_with(".xcworkspace")
+        || without_slash.ends_with(".xcodeproj")
+    {
+        tu_dirname(without_slash)
+    } else {
+        without_slash
+    }
+    tu_resolve_from(base, directory)
+}
+
+fn tu_directory_contains(parent: str, child: str) -> bool {
+    if parent == child {
+        return true
+    }
+    if parent == "." {
+        return !child.starts_with("..")
+    }
+    child.starts_with("$parent/")
+}
+
+pub struct TuistInvocation {
+    pub step_index: u64
+    pub words: Vec<str>
+    pub order: u64
+}
+
+fn tu_job_invocations(job: WorkflowJob) -> Vec<TuistInvocation> {
+    let invocations = Vec.new()
+    let index: u64 = 0
+    while index < job.steps.len() {
+        for words in tu_invocations_of(job.steps[index]) {
+            let order = invocations.len()
+            invocations.push(TuistInvocation {
+                step_index: index,
+                words: words.clone(),
+                order,
+            })
+        }
+        index += 1
+    }
+    invocations
+}
+
+fn tu_step_label(step: WorkflowStep, index: u64) -> str {
+    match step.name {
+        .Some(name) => "\"$name\"",
+        .None => "#${index + 1}"
+    }
+}
+
+pub fn check_prefer_tuist_test_over_xcodebuild(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let invocations = tu_job_invocations(job)
+
+        let has_tuist_test = false
+        for invocation in invocations {
+            if tu_runs_tuist_test(invocation.words) {
+                has_tuist_test = true
+            }
+        }
+        if has_tuist_test {
+            continue
+        }
+
+        let generations = Vec.new()
+        let tests = Vec.new()
+        let count = invocations.len()
+        let i: u64 = 0
+        while i < count {
+            let invocation = invocations[i]
+            if tu_is_tuist_generate(invocation.words) {
+                generations.push(i)
+            }
+            if tu_runs_raw_xcodebuild_test(invocation.words) {
+                tests.push(i)
+            }
+            i += 1
+        }
+
+        let tested_generated = Vec.new()
+        for test_index in tests {
+            let test_invocation = invocations[test_index]
+            let test_dir = tu_test_directory(
+                workflow,
+                job,
+                test_invocation.step_index,
+                test_invocation.words,
+            )
+            for generation_index in generations {
+                let generation = invocations[generation_index]
+                if generation.order >= test_invocation.order {
+                    continue
+                }
+                let generate_dir = tu_generate_directory(
+                    workflow,
+                    job,
+                    generation.step_index,
+                    generation.words,
+                )
+                if tu_directory_contains(generate_dir, test_dir) {
+                    tested_generated.push(test_invocation.step_index)
+                }
+            }
+        }
+
+        let raw_test_indices = Vec.new()
+        for step_index in tested_generated {
+            if !raw_test_indices.contains(step_index) {
+                raw_test_indices.push(step_index)
+            }
+        }
+        raw_test_indices.sort()
+        if raw_test_indices.len() == 0 {
+            continue
+        }
+
+        let labels = ""
+        for index in raw_test_indices {
+            if !labels.is_empty() {
+                labels.push(", ")
+            }
+            labels.push(tu_step_label(job.steps[index], index))
+        }
+        let first_index = raw_test_indices[0]
+        let first_step = job.steps[first_index]
+        let node: Option<yaml.NodeId> = match first_step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(first_step.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" generates a Tuist workspace and then runs xcodebuild test at steps $labels.",
+            "Tuist's test command adds selective testing and test insights: it can skip tests whose targets a change cannot affect, while a raw xcodebuild test runs the full test plan every time. Regenerating the project also costs time, so compare the generation cost with the tests selective testing skips.",
+            "Replace xcodebuild test with tuist test, passing xcodebuild-specific flags after --. Keep the same scheme, destination, configuration, test selection, and result bundle paths.",
+            "Compare test wall-clock time and the number of executed tests on the same commit before and after, including project generation time and cache hits.",
+            "In ${workflow.relative_path} job \"${job.id}\", replace xcodebuild test in steps $labels with tuist test. Preserve the scheme, destination, configuration, test filters, and result bundle paths by passing them after --. Do not change sharding, simulator setup, or unrelated build steps.",
+            50,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            prefer_tuist_test_over_xcodebuild_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

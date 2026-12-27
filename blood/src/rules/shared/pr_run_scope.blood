@@ -1,0 +1,58 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/pr-run-scope.ts.
+//
+// Conditions that keep a step or job from ever executing on pull_request
+// runs. Expressions embedding these guards inside an input value count too.
+//
+// The TS regex allows `\s*` around the operator, so the port compacts spaces
+// and tabs out of the text and matches the literal spellings (case-sensitive,
+// like the original).
+
+fn compact(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b != 32 && b != 9 {
+            out.push(text[i..i + 1])
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn excludes_pull_request_runs(text: Option<str>) -> bool {
+    let .Some(raw) = text else { return false }
+    let t = compact(raw)
+    if t.contains("github.event_name=='push'")
+        || t.contains("github.event_name==\"push\"")
+        || t.contains("github.event_name=='workflow_dispatch'")
+        || t.contains("github.event_name==\"workflow_dispatch\"")
+        || t.contains("github.event_name=='schedule'")
+        || t.contains("github.event_name==\"schedule\"")
+        || t.contains("github.event_name!='pull_request'")
+        || t.contains("github.event_name!=\"pull_request\"")
+    {
+        return true
+    }
+    t.contains("github.ref=='refs/heads/")
+}
+
+pub fn step_enabled_on_pull_requests(d: YamlDoc, step: WorkflowStep) -> bool {
+    if step_is_statically_disabled(d, step) {
+        return false
+    }
+    match step.if_cond {
+        .Some(cond) => !excludes_pull_request_runs(.Some(cond.clone())),
+        .None => true
+    }
+}
+
+pub fn job_enabled_on_pull_requests(d: YamlDoc, job: WorkflowJob) -> bool {
+    let _ = d
+    match job.raw_value.get("if") ?? .Null {
+        .Str(job_if) => !excludes_pull_request_runs(.Some(job_if)),
+        _ => true
+    }
+}

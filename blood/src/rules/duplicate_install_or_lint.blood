@@ -1,0 +1,144 @@
+namespace actions_performance_lint
+
+// Port of src/rules/duplicate-install-or-lint.ts.
+
+pub fn duplicate_install_or_lint_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "duplicate-install-or-lint",
+        .Warning,
+        .Medium,
+        "docs/rules/duplicate-install-or-lint.md",
+    )
+    m.skip_if = .Some(workflow_fact(.LooksMetaCheckLike, true))
+    m
+}
+
+pub struct DuplicateLintPattern {
+    pub install_manager: str
+    pub tool: str
+    pub job_ids: Vec<str>
+    pub anchor: yaml.NodeId
+}
+
+fn duplicate_join(items: Vec<str>, sep: str) -> str {
+    let out = ""
+    for item in items {
+        if !out.is_empty() {
+            out.push(sep)
+        }
+        out.push(item)
+    }
+    out
+}
+
+fn duplicate_signature_run(run: str) -> str {
+    if !run.contains("\n") {
+        return run.clone()
+    }
+    for line in run.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            continue
+        }
+        if detect_install_command_from_text(trimmed).is_some() {
+            continue
+        }
+        return trimmed.clone()
+    }
+    run.clone()
+}
+
+pub fn check_duplicate_install_or_lint(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let patterns: Map<str, DuplicateLintPattern> = Map.new()
+    let signature_order = Vec.new()
+
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow || job_has_matrix(workflow, job) {
+            continue
+        }
+
+        let install_managers = Vec.new()
+        let lint_tools = Vec.new()
+        for step in job.steps {
+            if detect_install_command(workflow.doc, step) is .Some(family) {
+                let label = family.label()
+                if !install_managers.contains(label) {
+                    install_managers.push(label.clone())
+                }
+            }
+            if detect_lint_tool(workflow.doc, step) is .Some(tool) {
+                if !lint_tools.contains(tool) {
+                    lint_tools.push(tool.clone())
+                }
+            }
+        }
+
+        if install_managers.len() != 1 || lint_tools.len() == 0 {
+            continue
+        }
+        let install_manager = install_managers[0]
+
+        let seen_tools = Vec.new()
+        for step in job.steps {
+            let .Some(tool) = detect_lint_tool(workflow.doc, step) else { continue }
+            if seen_tools.contains(tool) {
+                continue
+            }
+            seen_tools.push(tool.clone())
+
+            let normalized = normalize_run_command(step.run)
+            let run = duplicate_signature_run(normalized)
+            let signature = if run.is_empty() {
+                "$install_manager:$tool"
+            } else {
+                "$install_manager:$tool::$run"
+            }
+            if !signature_order.contains(signature) {
+                signature_order.push(signature.clone())
+            }
+            let anchor = match step.run_node {
+                .Some(n) => n,
+                .None => step.node
+            }
+            let pattern: DuplicateLintPattern = patterns.get(signature) ?? DuplicateLintPattern {
+                install_manager: install_manager.clone(),
+                tool: tool.clone(),
+                job_ids: Vec.new(),
+                anchor,
+            }
+            pattern.job_ids.push(job.id.clone())
+            let _ = patterns.insert(signature.clone(), pattern)
+        }
+    }
+
+    let findings = Vec.new()
+    for signature in signature_order {
+        let pattern: DuplicateLintPattern = patterns.get(signature) ?? DuplicateLintPattern {
+            install_manager: "",
+            tool: "",
+            job_ids: Vec.new(),
+            anchor: workflow.root,
+        }
+        if pattern.job_ids.len() < 2 {
+            continue
+        }
+        let job_ids = pattern.job_ids.clone()
+        job_ids.sort()
+        let job_list = duplicate_join(job_ids, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Multiple jobs ($job_list) each run ${pattern.install_manager} install steps and ${pattern.tool}.",
+            "Install and lint steps are not shared across jobs: each runner repeats cache restore, dependency linking or install verification, lint config loading, file discovery, and tool startup. If the jobs lint the same target set, this multiplies runner time without producing a different check result.",
+            "Review whether the duplicated install and lint flow can be consolidated, or narrow each lint invocation so every job owns a distinct target set.",
+            "Compare total workflow runner minutes, install duration, and lint duration after consolidating or narrowing one duplicated install-plus-lint path.",
+            "Review ${workflow.relative_path} jobs $job_list for duplicated ${pattern.install_manager} install and ${pattern.tool} work, and only consolidate if the jobs are truly overlapping.",
+            58,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            duplicate_install_or_lint_meta(),
+            .Some(pattern.anchor),
+            .Legacy(details),
+        ))
+    }
+    findings
+}

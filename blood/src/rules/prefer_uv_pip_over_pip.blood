@@ -1,0 +1,61 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-uv-pip-over-pip.ts.
+
+pub fn prefer_uv_pip_over_pip_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-uv-pip-over-pip",
+        .Warning,
+        .High,
+        "docs/rules/prefer-uv-pip-over-pip.md",
+    )
+}
+
+pub fn check_prefer_uv_pip_over_pip(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        let setup_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            if job.steps[i].uses is .Some(uses) {
+                if ascii_lower(uses).starts_with("astral-sh/setup-uv@") && setup_index.is_none() {
+                    setup_index = .Some(i)
+                }
+            }
+            i += 1
+        }
+        let .Some(setup_at) = setup_index else { continue }
+
+        let j = setup_at + 1
+        while j < job.steps.len() {
+            let step = job.steps[j]
+            let installs = collect_plain_pip_installs(step.run ?? "")
+            if installs.len() == 0 {
+                j += 1
+                continue
+            }
+            let suggestions = Vec.new()
+            for install in installs {
+                suggestions.push(pip_install_suggestion(install))
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" uses pip install but setup-uv is available; prefer \"uv pip install\" for faster installs.",
+                "uv pip install can reduce dependency installation time, especially for projects with many dependencies. Verify the selected Python environment, option compatibility and resolved dependencies when migrating from pip.",
+                join_strs(suggestions, "\n"),
+                "Compare pip install vs uv pip install wall-clock time for the same package set.",
+                "Review ${workflow.relative_path} job \"${job.id}\" and migrate the identified pip install commands to uv where setup-uv is already available. Preserve surrounding commands, the Python environment and dependency selection; translate pip-specific options.",
+                56,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                prefer_uv_pip_over_pip_meta(),
+                .Some(step.run_node ?? step.node),
+                .Legacy(details),
+            ))
+            j += 1
+        }
+    }
+
+    findings
+}

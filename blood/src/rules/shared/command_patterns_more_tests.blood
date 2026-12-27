@@ -1,0 +1,61 @@
+namespace actions_performance_lint
+
+test "npm run detection" {
+    match detect_simple_npm_run_from_text("npm run build") {
+        .Some(d) => {
+            assert d.script == "build"
+            assert d.replacement == "node --run build"
+        }
+        .None => assert false
+    }
+    match detect_simple_npm_run_from_text("npm run-script test -- --watch") {
+        .Some(d) => {
+            assert d.script == "test"
+            assert d.replacement == "node --run test -- --watch"
+        }
+        .None => assert false
+    }
+    assert detect_simple_npm_run_from_text("npm ci").is_none()
+    assert detect_simple_npm_run_from_text("pnpm run build").is_none()
+    assert detect_simple_npm_run_from_text("npm run build\nnpm test").is_none()
+    assert detect_simple_npm_run_from_text("npm run build extra").is_none()
+}
+
+test "static shell words" {
+    match static_shell_words("a 'b c' d") {
+        .Some(words) => {
+            assert words.len() == 3
+            assert words[0] == "a"
+            assert words[1] == "b c"
+            assert words[2] == "d"
+        }
+        .None => assert false
+    }
+    assert static_shell_words("a $$b").is_none()
+    assert static_shell_words("a; b").is_none()
+    assert static_shell_words("a 'unterminated").is_none()
+    match static_shell_words("a # comment") {
+        .Some(words) => assert words.len() == 1 && words[0] == "a",
+        .None => assert false
+    }
+}
+
+test "shell command segments" {
+    let segments = shell_command_segments("a\nb; c && d")
+    assert segments == ["a", "b", "c", "d"]
+
+    let quoted = shell_command_segments("echo 'a;b' c")
+    assert quoted == ["echo 'a;b' c"]
+
+    let subshell = shell_command_segments("(a; b)")
+    assert subshell == ["(a", "b"]
+}
+
+test "line column for index" {
+    let text = "ab\ncd"
+    assert line_column_for_index(text, 0) == (1, 1)
+    assert line_column_for_index(text, 2) == (1, 3)
+    assert line_column_for_index(text, 3) == (2, 1)
+    assert line_column_for_index(text, 4) == (2, 2)
+    assert line_column_for_index(text, 99) == (2, 3)
+}

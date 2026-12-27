@@ -1,0 +1,76 @@
+namespace actions_performance_lint
+
+test "gitmodules count handles normal, comment, CRLF, duplicate and escaped entries" {
+    assert git_count_submodule_entries(
+        "[submodule \"a\"]\n\tpath = a\n\turl = https://example.com/a.git\n[submodule \"b\"]\n\tpath = b\n\turl = https://example.com/b.git\n",
+    ) == 2
+    assert git_count_submodule_entries(
+        "# [submodule \"a\"]\n; path = a\n[submodule \"b\"]\n\tpath = b\n",
+    ) == 1
+    assert git_count_submodule_entries(
+        "[Submodule \"a\"]\r\n\tPATH = a\r\n[submodule \"b\"]\r\n\tpath = b\r\n",
+    ) == 2
+    assert git_count_submodule_entries(
+        "[submodule \"a\"]\n\tpath = a\n[submodule \"a\"]\n\tpath = a2\n",
+    ) == 1
+    assert git_count_submodule_entries(
+        "[submodule \"a\"]\n\turl = https://example.com/a.git\n[submodule \"b\"]\n\tpath = b\n",
+    ) == 1
+    assert git_count_submodule_entries(
+        "[submodule \"a\\\"b\"]\n\tpath = a\n[submodule \"c\"]\n\tpath = c\n",
+    ) == 2
+    assert git_count_submodule_entries(
+        "[remote \"origin\"]\n\turl = x\n[submodule \"a\"]\n\tpath = a\n",
+    ) == 1
+    assert git_count_submodule_entries("[submodule]\n\tpath = a\n") == 0
+}
+
+test "parallel submodule decision requires every evidence gate" {
+    let base = ParallelSubmoduleFetchDecisionInput {
+        multiple_submodules: true,
+        job_enabled: true,
+        supported_hosted_runner: true,
+        checkout_fetches_submodules: true,
+        parallel_fetch_configured: false,
+    }
+    assert should_recommend_parallel_submodule_fetch(base)
+    assert !should_recommend_parallel_submodule_fetch(ParallelSubmoduleFetchDecisionInput {
+        multiple_submodules: true,
+        job_enabled: false,
+        supported_hosted_runner: true,
+        checkout_fetches_submodules: true,
+        parallel_fetch_configured: false,
+    })
+    assert !should_recommend_parallel_submodule_fetch(ParallelSubmoduleFetchDecisionInput {
+        multiple_submodules: true,
+        job_enabled: true,
+        supported_hosted_runner: true,
+        checkout_fetches_submodules: true,
+        parallel_fetch_configured: true,
+    })
+}
+
+test "parallel checkout decision requires every evidence gate" {
+    let base = ParallelCheckoutDecisionInput {
+        large_checkout: true,
+        hosted_linux_or_macos: true,
+        has_checkout: true,
+        parallel_checkout_configured: false,
+        sparse_checkout_configured: false,
+    }
+    assert should_recommend_parallel_checkout(base)
+    assert !should_recommend_parallel_checkout(ParallelCheckoutDecisionInput {
+        large_checkout: false,
+        hosted_linux_or_macos: true,
+        has_checkout: true,
+        parallel_checkout_configured: false,
+        sparse_checkout_configured: false,
+    })
+    assert !should_recommend_parallel_checkout(ParallelCheckoutDecisionInput {
+        large_checkout: true,
+        hosted_linux_or_macos: true,
+        has_checkout: true,
+        parallel_checkout_configured: true,
+        sparse_checkout_configured: false,
+    })
+}

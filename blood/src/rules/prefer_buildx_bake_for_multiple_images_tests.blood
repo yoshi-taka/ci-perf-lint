@@ -1,0 +1,35 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-buildx-bake-for-multiple-images in the TS suite.
+
+fn pbbm_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n    steps:\n$steps")?
+}
+
+test "prefer-buildx-bake flags two separate docker builds" {
+    let w = pbbm_wf("      - run: docker build -t a .\n      - run: docker build -t b .\n")?
+    let findings = check_prefer_buildx_bake_for_multiple_images(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-buildx-bake-for-multiple-images"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 71
+    assert findings[0].message.contains("builds 2 Docker images")
+}
+
+test "prefer-buildx-bake counts build-push actions too" {
+    let w = pbbm_wf(
+        "      - uses: docker/build-push-action@v6\n      - run: docker build -t b .\n",
+    )?
+    assert check_prefer_buildx_bake_for_multiple_images(w).len() == 1
+}
+
+test "prefer-buildx-bake needs two builds and no bake" {
+    let single = pbbm_wf("      - run: docker build -t a .\n")?
+    assert check_prefer_buildx_bake_for_multiple_images(single).len() == 0
+
+    let baked = pbbm_wf(
+        "      - run: docker buildx bake\n      - run: docker build -t a .\n      - run: docker build -t b .\n",
+    )?
+    assert check_prefer_buildx_bake_for_multiple_images(baked).len() == 0
+}

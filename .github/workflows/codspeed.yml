@@ -50,6 +50,8 @@ jobs:
       BENCH_SHARD: ${{ matrix.shard }}
 
     steps:
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
       - name: Checkout
         uses: actions/checkout@v7
 

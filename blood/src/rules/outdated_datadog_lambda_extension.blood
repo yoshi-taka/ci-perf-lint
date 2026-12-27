@@ -1,0 +1,78 @@
+namespace actions_performance_lint
+
+// Port of src/rules/outdated-datadog-lambda-extension.ts.
+
+fn minimum_datadog_major() -> u64 {
+    88
+}
+
+/// `^datadog/datadog-lambda-extension@v(\d+)(?:\.\d+)*$` case-insensitive,
+/// returning the major version.
+fn datadog_extension_major(uses: str) -> Option<u64> {
+    let s = ascii_lower(uses)
+    let prefix = "datadog/datadog-lambda-extension@v"
+    if !s.starts_with(prefix) {
+        return .None
+    }
+    let rest = s[prefix.len()..]
+    let i: u64 = 0
+    while i < rest.len() && rest.byte(i) >= 48 && rest.byte(i) <= 57 {
+        i += 1
+    }
+    if i == 0 {
+        return .None
+    }
+    let major = std.num.parse_u64(rest[..i]) ?? 0
+    while i < rest.len() {
+        if rest.byte(i) != 46 {
+            return .None
+        }
+        i += 1
+        let seg = i
+        while i < rest.len() && rest.byte(i) >= 48 && rest.byte(i) <= 57 {
+            i += 1
+        }
+        if i == seg {
+            return .None
+        }
+    }
+    .Some(major)
+}
+
+pub fn outdated_datadog_lambda_extension_meta() -> RuleMeta {
+    RuleMeta.new(
+        "outdated-datadog-lambda-extension",
+        .Warning,
+        .High,
+        "docs/rules/outdated-datadog-lambda-extension.md",
+    )
+}
+
+pub fn check_outdated_datadog_lambda_extension(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let minimum = minimum_datadog_major()
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        for step in job.steps {
+            let .Some(uses) = step.uses else { continue }
+            let .Some(version) = datadog_extension_major(uses) else { continue }
+            if version >= minimum {
+                continue
+            }
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Datadog Lambda Extension v$version is on the old Go-based compatibility track. v$minimum and later ship only the Rust-based Next Generation Extension.",
+                "v87 was the last release to bundle the legacy Go Agent for compatibility mode. Starting with v88, the extension contains only the Rust-based Next Generation Extension (Bottlecap), which reduces cold-start latency and memory overhead. The extension layer size drops by roughly 50% compared to earlier versions.",
+                "Upgrade to v$minimum or later by updating the workflow reference (for example, `uses: datadog/datadog-lambda-extension@v$minimum`). If you reference the Lambda Layer ARN directly, change the layer version to $minimum or higher.",
+                "After upgrading, verify the extension version in the Datadog Web UI (Serverless View or Lambda function details).",
+                "Review ${workflow.relative_path} and update `$uses` to target `datadog/datadog-lambda-extension@v$minimum` or higher. If the version is set via a Lambda Layer ARN, bump the layer version to $minimum+.",
+                80,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                outdated_datadog_lambda_extension_meta(),
+                .Some(step.uses_node ?? step.node),
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}

@@ -1,0 +1,52 @@
+namespace actions_performance_lint
+
+// Port of src/rules/redundant-npx-or-bootstrap.ts. The TS meta `precheck`
+// (source contains an x-runner) has no RuleMeta field in the Blood port.
+
+pub fn redundant_npx_or_bootstrap_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "redundant-npx-or-bootstrap",
+        .Warning,
+        .Medium,
+        "docs/rules/redundant-npx-or-bootstrap.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+pub fn check_redundant_npx_or_bootstrap(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let job_groups = group_steps_by_job(extract_semantic_steps(workflow))
+
+    job_groups.for_each { job_name, job_steps =>
+        let has_install = false
+        for step in job_steps {
+            if step.command_type == .Install || uses_language_install(step.text) {
+                has_install = true
+            }
+        }
+        if has_install {
+            for step in job_steps {
+                let .Some(tool) = detect_redundant_bootstrap_tool_from_text(step.text) else {
+                    continue
+                }
+                let details = LegacyWorkflowDiagnosticDetails.new(
+                    "Job \"$job_name\" installs dependencies and still invokes $tool through an x-runner such as npx, pnpx, pnpm dlx, bunx, yarn dlx, uvx, or uv tool run.",
+                    "After the job installs dependencies, local project CLIs are usually already available from node_modules, the package-manager exec path, or the Python environment. Running them through an x-runner can trigger another resolution path, temporary package lookup or install, and wrapper startup before the actual tool starts.",
+                    "If the tool is already available from the installed dependencies, run the local binary directly, use the package-manager exec command that reuses the install, or call an existing package script instead of bootstrapping it again.",
+                    "Compare the lint or check step startup time and total duration before and after removing the extra CLI bootstrap path.",
+                    "Review ${workflow.relative_path} job \"$job_name\" and replace x-runner based local CLI invocation with a direct command or package script where safe.",
+                    72,
+                )
+                findings.push(build_diagnostic(
+                    workflow,
+                    redundant_npx_or_bootstrap_meta(),
+                    step.node,
+                    .Legacy(details),
+                ))
+            }
+        }
+    }
+
+    findings
+}

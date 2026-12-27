@@ -1,0 +1,53 @@
+namespace actions_performance_lint
+
+test "GitLab CI missing timeout finds heavy jobs only" {
+    let source = "stages:\n  - test\nbuild:\n  script:\n    - npm ci\n    - npm run build\n"
+    let doc = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", source)?
+    assert doc.relative_path == ".gitlab-ci.yml"
+    assert doc.jobs.len() == 1
+    assert doc.jobs[0].name == "build"
+    assert doc.jobs[0].script.len() == 2
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_missing_timeout_gitlab_ci(docs)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-timeout-in-minutes-gitlab-ci"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 65
+    assert findings[0].workflow == ".gitlab-ci.yml"
+    assert findings[0].location.path == ".gitlab-ci.yml"
+    assert findings[0].location.line == 4
+    assert findings[0].location.column == 3
+    assert findings[0].message == "Job \"build\" does not define timeout."
+    assert findings[0].docs_path == "docs/rules/missing-timeout-in-minutes-gitlab-ci.md"
+
+    let with_timeout = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "build:\n  timeout: 30m\n  script:\n    - npm run build\n",
+    )?
+    let d2 = Vec.new()
+    d2.push(with_timeout)
+    assert collect_missing_timeout_gitlab_ci(d2).len() == 0
+
+    let hidden = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        ".build-template:\n  script:\n    - npm run build\ndocs:\n  script:\n    - echo hi\n",
+    )?
+    let d3 = Vec.new()
+    d3.push(hidden)
+    assert collect_missing_timeout_gitlab_ci(d3).len() == 0
+
+    let script_heavy = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "verify:\n  script:\n    - pytest -q\n",
+    )?
+    let d4 = Vec.new()
+    d4.push(script_heavy)
+    let f4 = collect_missing_timeout_gitlab_ci(d4)
+    assert f4.len() == 1
+    assert f4[0].message == "Job \"verify\" does not define timeout."
+}

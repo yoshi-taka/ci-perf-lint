@@ -1,0 +1,19 @@
+namespace actions_performance_lint
+
+// Tests for per-run-cache-key-decision.
+
+fn prc_input(dependency: bool, per_run: bool, restore: bool) -> PerRunCacheKeyDecisionInput {
+    PerRunCacheKeyDecisionInput {
+        dependency_cache: dependency,
+        per_run_key: per_run,
+        has_restore_keys: restore,
+    }
+}
+
+test "per-run cache key severity warns without fallback and suggests with restore keys" {
+    assert per_run_cache_key_severity(prc_input(true, true, false)) == .Warning
+    assert per_run_cache_key_severity(prc_input(true, true, true)) == .Suggestion
+    assert per_run_cache_key_severity(prc_input(true, false, false)) == .None
+    assert per_run_cache_key_severity(prc_input(false, true, false)) == .None
+    assert per_run_cache_key_severity(prc_input(false, false, true)) == .None
+}

@@ -1,0 +1,65 @@
+namespace actions_performance_lint
+
+// Port of src/rules/outdated-setup-action-without-cache.ts.
+// Repository setup-cache precedent enrichment is deferred with the repository
+// signals port.
+
+pub fn outdated_setup_action_without_cache_meta() -> RuleMeta {
+    RuleMeta.new(
+        "outdated-setup-action-without-cache",
+        .Warning,
+        .High,
+        "docs/rules/outdated-setup-action-without-cache.md",
+    )
+}
+
+pub fn check_outdated_setup_action_without_cache(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    check_outdated_setup_action_without_cache_inner(workflow, RuleContext.new())
+}
+
+pub fn check_outdated_setup_action_without_cache_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    check_outdated_setup_action_without_cache_inner(workflow, context)
+}
+
+fn check_outdated_setup_action_without_cache_inner(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if !job_allows_actions_cache_restore(workflow, job) || job_runs_on_avrea_runner(workflow, job) {
+            continue
+        }
+        for step in job.steps {
+            let .Some(uses) = step.uses else { continue }
+            if !is_outdated_setup_action(uses) || has_dependency_cache_config(workflow.doc, step) {
+                continue
+            }
+
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "$uses is old and no cache configuration is visible.",
+                "The performance win is not the version bump by itself; it is using a current setup action to enable the package-manager cache close to the language setup step. Without visible cache configuration, dependency downloads and installs are more likely to be paid again on each run.",
+                "Upgrade to a current setup action major and enable its built-in cache for the package manager or language dependency path used by this job.",
+                "Re-run the workflow after updating setup and compare setup, cache restore, and dependency install duration.",
+                "Review ${workflow.relative_path} and upgrade $uses to a current major version together with cache enablement.",
+                85,
+            )
+            let node = step.uses_node ?? step.node
+            let diagnostic = build_diagnostic(
+                workflow,
+                outdated_setup_action_without_cache_meta(),
+                .Some(node),
+                .Legacy(details),
+            )
+            findings.push(enrich_setup_cache_precedent(diagnostic, context, workflow, job))
+        }
+    }
+
+    findings
+}

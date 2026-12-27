@@ -1,0 +1,84 @@
+namespace actions_performance_lint
+
+// Mirrors the missing-paths-filter cases in the TS suite.
+
+test "missing-paths-filter flags heavy PR workflow without path filters" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non:\n  pull_request:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npm test\n      - run: npm run build\n",
+    )?
+    let findings = check_missing_paths_filter(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-paths-filter"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 95
+    assert findings[0].message.contains("push/pull_request do not narrow execution")
+    assert findings[0].location.path == "wf.yml"
+}
+
+test "missing-paths-filter accepts paths and paths-ignore filters" {
+    let paths = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  pull_request:\n    paths: [src/**]\njobs:\n  build:\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_missing_paths_filter(paths).len() == 0
+
+    let ignore = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    branches: [main]\n    paths-ignore: [docs/**]\njobs:\n  build:\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_missing_paths_filter(ignore).len() == 0
+}
+
+test "missing-paths-filter skips schedule-only, tag-only, and closed-only triggers" {
+    let schedule = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  schedule:\n    - cron: '0 0 * * *'\njobs: {}\n",
+    )?
+    assert check_missing_paths_filter(schedule).len() == 0
+
+    let tag_only = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    tags: [v*]\njobs: {}\n",
+    )?
+    assert check_missing_paths_filter(tag_only).len() == 0
+
+    let closed = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  pull_request:\n    types: [closed]\njobs: {}\n",
+    )?
+    assert check_missing_paths_filter(closed).len() == 0
+}
+
+test "missing-paths-filter flags tag push plus pull_request without filters" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on:\n  push:\n    tags: [v*]\n  pull_request:\njobs:\n  build:\n    steps:\n      - run: npm test\n",
+    )?
+    let findings = check_missing_paths_filter(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("its pull_request trigger does not narrow execution")
+}
+
+test "missing-paths-filter accepts change-based job selection producers" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: pull_request\njobs:\n  plan:\n    outputs:\n      run: steps.x.outputs.run\n    steps:\n      - run: echo hi\n  a:\n    needs: plan\n    if: needs.plan.outputs.run == 'true'\n    steps:\n      - run: npm test\n  b:\n    needs: plan\n    if: needs.plan.outputs.run != 'false'\n    steps:\n      - run: npm test\n  c:\n    needs: plan\n    if: contains(needs.plan.outputs.run, 'yes')\n    steps:\n      - run: npm test\n",
+    )?
+    assert check_missing_paths_filter(w).len() == 0
+}
+
+test "missing-paths-filter meta skips light and meta-check workflows" {
+    let m = missing_paths_filter_meta()
+    assert m.id == "missing-paths-filter"
+    assert m.skip_if.is_some()
+}

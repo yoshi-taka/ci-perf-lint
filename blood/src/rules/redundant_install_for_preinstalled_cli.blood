@@ -1,0 +1,205 @@
+namespace actions_performance_lint
+
+// Port of src/rules/redundant-install-for-preinstalled-cli.ts.
+
+pub fn redundant_install_for_preinstalled_cli_meta() -> RuleMeta {
+    RuleMeta.new(
+        "redundant-install-for-preinstalled-cli",
+        .Warning,
+        .Medium,
+        "docs/rules/redundant-install-for-preinstalled-cli.md",
+    )
+}
+
+fn pcli_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn pcli_has_word_case(text: str, word: str) -> bool {
+    let i: u64 = 0
+    while i + word.len() <= text.len() {
+        if text[i..].starts_with(word) {
+            let before_ok = i == 0 || !pcli_is_word_byte(text.byte(i - 1))
+            let after = i + word.len()
+            let after_ok = after >= text.len() || !pcli_is_word_byte(text.byte(after))
+            if before_ok && after_ok {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn pcli_step_pins_version(step: WorkflowStep, cli: PreinstalledCli) -> bool {
+    let text = step.run ?? ""
+    let variable = preinstalled_cli_version_env_var(cli)
+    let declared = declared_shell_environment_names(text)
+    if declared.contains(variable) {
+        return true
+    }
+    let commands = cli_installation_commands(text, cli)
+    for words in commands {
+        if command_pins_cli_version(words, cli) {
+            return true
+        }
+        for word in words {
+            if pcli_has_word_case(word, variable) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn pcli_job_pins_version(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    install_index: u64,
+    cli: PreinstalledCli,
+) -> bool {
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i <= install_index {
+        if pcli_step_pins_version(job.steps[mut_i], cli) {
+            return true
+        }
+        mut_i += 1
+    }
+    let variable = preinstalled_cli_version_env_var(cli)
+    let env = effective_step_environment(workflow, job, job.steps[install_index])
+    let sentinel = "__pcli_missing_env__"
+    let found: YamlValue = env.get(variable) ?? .Str(sentinel.clone())
+    match found {
+        .Str(s) => s != sentinel,
+        _ => true
+    }
+}
+
+fn pcli_get_first_install_step(job: WorkflowJob, cli: PreinstalledCli) -> Option<u64> {
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < job.steps.len() {
+        let commands = cli_installation_commands(job.steps[mut_i].run ?? "", cli)
+        if commands.len() > 0 {
+            return .Some(mut_i)
+        }
+        mut_i += 1
+    }
+    .None
+}
+
+fn pcli_tool_matches(tool: str, cli_name: str) -> bool {
+    let mut_i = tool.len()
+    while mut_i > 0 {
+        let b = tool.byte(mut_i - 1)
+        if b == 47 || b == 92 {
+            break
+        }
+        mut_i -= 1
+    }
+    let segment = tool[mut_i..].clone()
+    if segment.len() >= 4
+        && starts_with_ci(segment[segment.len() - 4..], ".exe")
+    {
+        segment = segment[..segment.len() - 4].clone()
+    }
+    ascii_lower(segment) == cli_name
+}
+
+fn pcli_job_uses_cli_after_install(
+    job: WorkflowJob,
+    cli: PreinstalledCli,
+    install_index: u64,
+) -> bool {
+    let cli_name = preinstalled_cli_command(cli)
+    let i = install_index + 1
+    let mut_i = i
+    while mut_i < job.steps.len() {
+        let invocations = shell_non_display_invocations(job.steps[mut_i].run ?? "", true)
+        for words in invocations {
+            let tool = if words.len() > 0 { words[0] } else { "" }
+            if pcli_tool_matches(tool, cli_name) {
+                return true
+            }
+        }
+        mut_i += 1
+    }
+    false
+}
+
+fn pcli_get_hosted_runner_os(workflow: WorkflowDocument, job: WorkflowJob) -> str {
+    if job_runs_on_hosted_ubuntu(workflow.doc, job) {
+        return "ubuntu".clone()
+    }
+    if job_runs_on_hosted_windows(workflow.doc, job) {
+        return "windows".clone()
+    }
+    if job_runs_on_hosted_macos(workflow.doc, job) {
+        return "macos".clone()
+    }
+    "".clone()
+}
+
+fn pcli_supported_on(cli: PreinstalledCli, runner_os: str) -> bool {
+    match cli {
+        .Azcopy => runner_os == "windows" || runner_os == "macos",
+        .Yq => runner_os == "ubuntu" || runner_os == "macos",
+        _ => true
+    }
+}
+
+pub fn check_redundant_install_for_preinstalled_cli(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        let runner_os = pcli_get_hosted_runner_os(workflow, job)
+        if runner_os.is_empty() || job_uses_container(workflow.doc, job) {
+            continue
+        }
+        for cli in preinstalled_clis() {
+            if !pcli_supported_on(cli, runner_os) {
+                continue
+            }
+            let .Some(install_index) = pcli_get_first_install_step(job, cli) else { continue }
+            if pcli_job_pins_version(workflow, job, install_index, cli) {
+                continue
+            }
+            if !pcli_job_uses_cli_after_install(job, cli, install_index) {
+                continue
+            }
+            let runner_label = if runner_os == "windows" {
+                "Windows".clone()
+            } else if runner_os == "macos" {
+                "macOS".clone()
+            } else {
+                "Ubuntu".clone()
+            }
+            let label = preinstalled_cli_label(cli)
+            let cli_name = preinstalled_cli_command(cli)
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" installs $label even though GitHub-hosted $runner_label runners already include it.",
+                "GitHub-hosted $runner_label images already ship with $label, so reinstalling it can add avoidable setup time when the job does not need a pinned version.",
+                "If this job does not require a pinned newer $label version, remove the extra install step and use the preinstalled $cli_name command.",
+                "Compare total job duration before and after removing the redundant CLI install step.",
+                "Review ${workflow.relative_path} job \"${job.id}\" and, if it runs on GitHub-hosted $runner_label without requiring a pinned $label version, remove the extra install step and use the preinstalled $cli_name command instead.",
+                55,
+            )
+            let anchor = job.steps[install_index]
+            let node: Option<yaml.NodeId> = match anchor.run_node {
+                .Some(n) => .Some(n),
+                .None => .Some(anchor.node)
+            }
+            findings.push(build_diagnostic(
+                workflow,
+                redundant_install_for_preinstalled_cli_meta(),
+                node,
+                .Legacy(details),
+            ))
+        }
+    }
+
+    findings
+}

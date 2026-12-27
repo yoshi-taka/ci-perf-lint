@@ -1,0 +1,81 @@
+namespace actions_performance_lint
+
+// Port of src/rules/missing-angular-cli-cache.ts.
+
+pub fn missing_angular_cli_cache_meta() -> RuleMeta {
+    RuleMeta.new(
+        "missing-angular-cli-cache",
+        .Warning,
+        .Medium,
+        "docs/rules/missing-angular-cli-cache.md",
+    )
+}
+
+fn job_runs_angular_tasks(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if text_runs_tool(step.run ?? "", "ng", "build test serve lint".split(" ")) {
+            return true
+        }
+    }
+    false
+}
+
+fn angular_cache_path_present(workflow: WorkflowDocument) -> bool {
+    workflow_has_cache_path_containing(workflow, ".angular/cache")
+        || workflow_has_cache_path_containing(workflow, ".cache/ng")
+}
+
+pub fn check_missing_angular_cli_cache(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    if !context.frameworks.uses_angular_cli {
+        return Vec.new()
+    }
+
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if !job_runs_angular_tasks(job) {
+            continue
+        }
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        if !context.frameworks.angular_cli_cache_enabled_for_ci {
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" runs Angular CLI tasks but the workspace does not visibly enable Angular CLI cache for CI.",
+                "Angular CLI cache defaults to local-only environments. No visible `cli.cache.environment` setting for `ci` or `all` was found in the Angular workspace config.",
+                "If this CI path repeats Angular CLI work, enable Angular CLI cache for `ci` or `all` in the workspace config and keep it only if total job time improves.",
+                "Compare Angular task duration and total job time before and after enabling Angular CLI cache for CI.",
+                "Review ${workflow.relative_path} job \"${job.id}\" together with the Angular workspace config. If this CI path repeats Angular CLI work, test enabling Angular CLI cache for CI and keep it only when total time improves.",
+                50,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                missing_angular_cli_cache_meta(),
+                node,
+                .Legacy(details),
+            ))
+            continue
+        }
+
+        if job_allows_actions_cache_restore(workflow, job) && !angular_cache_path_present(workflow) {
+            let details = LegacyWorkflowDiagnosticDetails.new(
+                "Job \"${job.id}\" runs Angular CLI tasks without visible persistence for .angular/cache.",
+                "Angular CLI can use disk cache in CI, but no visible cache path for `.angular/cache` or `.cache/ng` is configured in this workflow.",
+                "If this CI path repeats Angular CLI work, persist the Angular cache directory in CI and keep it only if total job time improves.",
+                "Compare cache restore time, Angular task duration, and cache save time before and after persisting the Angular cache directory.",
+                "Review ${workflow.relative_path} job \"${job.id}\" and test whether persisting .angular/cache improves total CI time for repeated Angular CLI tasks on this path.",
+                49,
+            )
+            findings.push(build_diagnostic(
+                workflow,
+                missing_angular_cli_cache_meta(),
+                node,
+                .Legacy(details),
+            ))
+        }
+    }
+    findings
+}

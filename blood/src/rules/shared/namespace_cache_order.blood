@@ -1,0 +1,498 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/namespace-cache-order.ts. The TS helpers take the
+// step alone; the port passes the WorkflowDocument because `with` access
+// goes through the document.
+
+pub fn uses_namespace_cache_action(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => starts_with_ci(uses, "namespacelabs/nscloud-cache-action@"),
+        .None => false
+    }
+}
+
+pub fn uses_checkout_action(step: WorkflowStep) -> bool {
+    match step.uses {
+        .Some(uses) => {
+            starts_with_ci(uses, "actions/checkout@")
+                || starts_with_ci(uses, "namespacelabs/nscloud-checkout-action@")
+                || starts_with_ci(uses, "namespace-actions/code-checkout@")
+        }
+        .None => false
+    }
+}
+
+fn nco_with_value(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> Option<YamlValue> {
+    match step.with_value(workflow) {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if pair.key == key {
+                    return .Some(YamlValue.dupe(pair.value))
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn nco_as_strings(value: Option<YamlValue>) -> Vec<str> {
+    let out = Vec.new()
+    match value {
+        .Some(.Str(s)) => {
+            let token = ""
+            let i: u64 = 0
+            while i <= s.len() {
+                let at_end = i == s.len()
+                let b = if at_end { 32 } else { s.byte(i) }
+                if at_end || b == 13 || b == 10 || b == 44 {
+                    let trimmed = token.trim().clone()
+                    if !trimmed.is_empty() {
+                        out.push(trimmed)
+                    }
+                    token = ""
+                } else {
+                    token.push(s[i..i + 1])
+                }
+                i += 1
+            }
+        }
+        .Some(.Seq(items)) => {
+            for item in items {
+                match item {
+                    .Str(s) => {
+                        if !s.trim().is_empty() {
+                            out.push(s.trim().clone())
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn nco_cache_presets(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
+    let out = Vec.new()
+    for entry in nco_as_strings(nco_with_value(workflow, step, "cache")) {
+        out.push(ascii_lower(entry))
+    }
+    out
+}
+
+fn nco_cache_paths(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
+    nco_as_strings(nco_with_value(workflow, step, "path"))
+}
+
+fn nco_strip_quotes(value: str) -> str {
+    let start: u64 = 0
+    let end = value.len()
+    while start < end {
+        let b = value.byte(start)
+        if b == 39 || b == 34 {
+            start += 1
+        } else {
+            break
+        }
+    }
+    while end > start {
+        let b = value.byte(end - 1)
+        if b == 39 || b == 34 {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    value[start..end].clone()
+}
+
+fn nco_normalize_path(value: str) -> str {
+    let text = nco_strip_quotes(value.trim())
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == 47 {
+        end -= 1
+    }
+    ascii_lower(text[..end].clone())
+}
+
+/// Strip a leading `${{ github.workspace }}`; returns (rest, matched).
+fn nco_strip_workspace_expression(path: str) -> (str, bool) {
+    if !path.starts_with("$${{") {
+        return (path.clone(), false)
+    }
+    let mut_k: u64 = 3
+    while mut_k < path.len() && wa_is_space(path.byte(mut_k)) {
+        mut_k += 1
+    }
+    if !starts_with_ci(path[mut_k..], "github.workspace") {
+        return (path.clone(), false)
+    }
+    mut_k += 16
+    while mut_k < path.len() && wa_is_space(path.byte(mut_k)) {
+        mut_k += 1
+    }
+    if mut_k + 1 < path.len() && path.byte(mut_k) == 125 && path.byte(mut_k + 1) == 125 {
+        return (path[mut_k + 2..].clone(), true)
+    }
+    (path.clone(), false)
+}
+
+/// Strip a leading `$GITHUB_WORKSPACE`; returns (rest, matched).
+fn nco_strip_github_workspace(path: str) -> (str, bool) {
+    let prefix = "$$GITHUB_WORKSPACE"
+    if !starts_with_ci(path, prefix) {
+        return (path.clone(), false)
+    }
+    let after = prefix.len()
+    if after < path.len() && wa_is_word_byte(path.byte(after)) {
+        return (path.clone(), false)
+    }
+    (path[after..].clone(), true)
+}
+
+fn nco_is_workspace_local_path(value: str) -> bool {
+    if value.contains("$${{") && !value.starts_with("$${{ github.workspace }}") {
+        return false
+    }
+    let path = nco_strip_quotes(value.trim())
+
+    let (expression_rest, from_expression) = nco_strip_workspace_expression(path)
+    let (github_rest, from_github) = nco_strip_github_workspace(expression_rest)
+    let mut_path = github_rest
+
+    if from_expression || from_github {
+        let k: u64 = 0
+        while k < mut_path.len() && mut_path.byte(k) == 47 {
+            k += 1
+        }
+        mut_path = mut_path[k..].clone()
+    }
+    if mut_path.starts_with("/") || mut_path.starts_with("~") || mut_path.starts_with("$$HOME") {
+        return false
+    }
+    mut_path.len() > 0
+}
+
+fn nco_preset_workspace_paths(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
+    let out = Vec.new()
+    for mode in nco_cache_presets(workflow, step) {
+        if mode == "cocoapods" {
+            out.push("./Pods".clone())
+        }
+        if mode == "swiftpm" {
+            out.push("./.build".clone())
+        }
+    }
+    out
+}
+
+/// Workspace-local paths a checkout step could wipe. Preset-only paths are excluded.
+pub fn workspace_local_cache_paths(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
+    let all = Vec.new()
+    for path in nco_cache_paths(workflow, step) {
+        all.push(path.clone())
+    }
+    for path in nco_preset_workspace_paths(workflow, step) {
+        all.push(path.clone())
+    }
+    let out = Vec.new()
+    for path in all {
+        if nco_is_workspace_local_path(path) {
+            out.push(path.clone())
+        }
+    }
+    out
+}
+
+/// A checkout with no path wipes the workspace root; an explicit path wipes
+/// only that subtree.
+pub fn checkout_wipes_path(
+    workflow: WorkflowDocument,
+    checkout: WorkflowStep,
+    cached_path: str,
+) -> bool {
+    let checkout_paths = nco_as_strings(nco_with_value(workflow, checkout, "path"))
+    let checkout_path = if checkout_paths.len() > 0 { checkout_paths[0] } else { "" }
+    if checkout_path.is_empty() {
+        return true
+    }
+    if checkout_path.contains("$${{") && checkout_path != "$${{ github.workspace }}" {
+        return false
+    }
+    let root = nco_normalize_path(nco_strip_workspace_expression(checkout_path).0)
+    if root == "." || root.is_empty() {
+        return true
+    }
+    let target = nco_normalize_path(nco_strip_workspace_expression(cached_path).0)
+    target == root || target.starts_with("$root/")
+}
+
+// ── toolchains ──────────────────────────────
+
+@derive(Copy, Eq, Show)
+pub enum NcoToolchain {
+    Node
+    Pnpm
+    Yarn
+    Bun
+    Go
+    Rust
+    Python
+    Poetry
+    Uv
+    Java
+    Ruby
+    Php
+    Deno
+    GolangciLint
+}
+
+fn nco_preset_toolchain(mode: str) -> Option<NcoToolchain> {
+    match mode {
+        "npm" => .Some(.Node),
+        "pnpm" => .Some(.Pnpm),
+        "yarn" => .Some(.Yarn),
+        "bun" => .Some(.Bun),
+        "go" => .Some(.Go),
+        "python" => .Some(.Python),
+        "poetry" => .Some(.Poetry),
+        "uv" => .Some(.Uv),
+        "gradle" => .Some(.Java),
+        "maven" => .Some(.Java),
+        "ruby" => .Some(.Ruby),
+        "composer" => .Some(.Php),
+        "deno" => .Some(.Deno),
+        "golangci-lint" => .Some(.GolangciLint),
+        _ => .None
+    }
+}
+
+fn nco_push_unique_toolchain(mut tools: Vec<NcoToolchain>, tool: NcoToolchain) {
+    if !tools.contains(tool) {
+        tools.push(tool)
+    }
+}
+
+/// Presets that require a toolchain before the cache action.
+pub fn required_toolchains(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<NcoToolchain> {
+    let tools = Vec.new()
+    for mode in nco_cache_presets(workflow, step) {
+        match nco_preset_toolchain(mode) {
+            .Some(tool) => nco_push_unique_toolchain(mut tools, tool),
+            .None => {}
+        }
+    }
+    tools
+}
+
+pub fn setup_toolchains(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<NcoToolchain> {
+    let tools = Vec.new()
+    let uses = ""
+    match step.uses {
+        .Some(u) => uses = u.clone(),
+        .None => {}
+    }
+    let actions = "actions/setup-node@|node|pnpm/action-setup@|pnpm|oven-sh/setup-bun@|bun|actions/setup-go@|go|actions-rust-lang/setup-rust-toolchain@|rust|dtolnay/rust-toolchain@|rust|actions/setup-python@|python|astral-sh/setup-uv@|uv|actions/setup-java@|java|gradle/actions/setup-gradle@|java|ruby/setup-ruby@|ruby|shivammathur/setup-php@|php|denoland/setup-deno@|deno|golangci/golangci-lint-action@|golangci-lint"
+        .split("|")
+    let i: u64 = 0
+    while i + 1 < actions.len() {
+        let prefix = actions[i]
+        let tool_name = actions[i + 1]
+        if starts_with_ci(uses, prefix) {
+            match nco_toolchain_named(tool_name) {
+                .Some(tool) => nco_push_unique_toolchain(mut tools, tool),
+                .None => {}
+            }
+        }
+        i += 2
+    }
+
+    for words in shell_invocations(step.run ?? "", true) {
+        if words.len() == 0 {
+            continue
+        }
+        let first = words[0]
+        let second = if words.len() > 1 { words[1] } else { "" }
+        if first == "corepack" && second == "enable" {
+            nco_push_unique_toolchain(mut tools, .Yarn)
+            nco_push_unique_toolchain(mut tools, .Pnpm)
+        }
+        if (first == "rustup"
+            && (second == "toolchain" || second == "default" || second == "init"))
+            || first == "rustup-init"
+            || (first == "curl" && second == "rustup")
+        {
+            nco_push_unique_toolchain(mut tools, .Rust)
+        }
+        if (first == "pipx" || first == "pip") && second == "install" {
+            for word in words {
+                if word == "poetry" {
+                    nco_push_unique_toolchain(mut tools, .Poetry)
+                }
+            }
+        }
+    }
+
+    if starts_with_ci(uses, "jdx/mise-action@") {
+        for tool in "node pnpm yarn go rust python uv".split(" ") {
+            match nco_toolchain_named(tool) {
+                .Some(t) => nco_push_unique_toolchain(mut tools, t),
+                .None => {}
+            }
+        }
+    }
+    tools
+}
+
+fn nco_toolchain_named(name: str) -> Option<NcoToolchain> {
+    match name {
+        "node" => .Some(.Node),
+        "pnpm" => .Some(.Pnpm),
+        "yarn" => .Some(.Yarn),
+        "bun" => .Some(.Bun),
+        "go" => .Some(.Go),
+        "rust" => .Some(.Rust),
+        "python" => .Some(.Python),
+        "poetry" => .Some(.Poetry),
+        "uv" => .Some(.Uv),
+        "java" => .Some(.Java),
+        "ruby" => .Some(.Ruby),
+        "php" => .Some(.Php),
+        "deno" => .Some(.Deno),
+        "golangci-lint" => .Some(.GolangciLint),
+        _ => .None
+    }
+}
+
+// ── dependency families ─────────────────────
+
+@derive(Copy, Eq, Show)
+pub enum NcoDependencyFamily {
+    Npm
+    Pnpm
+    Yarn
+    Bun
+    Go
+    Rust
+    Python
+    Java
+    Ruby
+    Php
+}
+
+fn nco_preset_family(mode: str) -> Option<NcoDependencyFamily> {
+    match mode {
+        "npm" => .Some(.Npm),
+        "pnpm" => .Some(.Pnpm),
+        "yarn" => .Some(.Yarn),
+        "bun" => .Some(.Bun),
+        "go" => .Some(.Go),
+        "rust" => .Some(.Rust),
+        "python" => .Some(.Python),
+        "poetry" => .Some(.Python),
+        "uv" => .Some(.Python),
+        "gradle" => .Some(.Java),
+        "maven" => .Some(.Java),
+        "ruby" => .Some(.Ruby),
+        "composer" => .Some(.Php),
+        _ => .None
+    }
+}
+
+fn nco_push_unique_family(mut families: Vec<NcoDependencyFamily>, family: NcoDependencyFamily) {
+    if !families.contains(family) {
+        families.push(family)
+    }
+}
+
+pub fn cache_families(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<NcoDependencyFamily> {
+    let families = Vec.new()
+    for mode in nco_cache_presets(workflow, step) {
+        match nco_preset_family(mode) {
+            .Some(family) => nco_push_unique_family(mut families, family),
+            .None => {}
+        }
+    }
+    families
+}
+
+fn nco_basename(word: str) -> str {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < word.len() {
+        if word.byte(i) == 47 {
+            start = i + 1
+        }
+        i += 1
+    }
+    word[start..].clone()
+}
+
+pub fn installed_families(step: WorkflowStep) -> Vec<NcoDependencyFamily> {
+    let families = Vec.new()
+    for words in shell_non_display_invocations(step.run ?? "", false) {
+        if words.len() == 0 {
+            continue
+        }
+        let first = nco_basename(words[0])
+        let second = if words.len() > 1 { words[1] } else { "" }
+        let args = words.slice(1, words.len())
+
+        if first == "npm" && in_strs("ci install i".split(" "), second) {
+            nco_push_unique_family(mut families, .Npm)
+        }
+        if first == "pnpm" && in_strs("install i add".split(" "), second) {
+            nco_push_unique_family(mut families, .Pnpm)
+        }
+        if first == "yarn" && in_strs("install add".split(" "), second) {
+            nco_push_unique_family(mut families, .Yarn)
+        }
+        if first == "bun" && in_strs("install add".split(" "), second) {
+            nco_push_unique_family(mut families, .Bun)
+        }
+        if first == "go"
+            && (second == "get"
+                || (second == "mod" && words.len() > 2 && words[2] == "download"))
+        {
+            nco_push_unique_family(mut families, .Go)
+        }
+        if first == "cargo" && second == "fetch" {
+            nco_push_unique_family(mut families, .Rust)
+        }
+        if (first == "pip" || first == "pip3") && second == "install" {
+            nco_push_unique_family(mut families, .Python)
+        }
+        if first == "poetry" && second == "install" {
+            nco_push_unique_family(mut families, .Python)
+        }
+        if first == "uv"
+            && (second == "sync"
+                || (second == "pip" && words.len() > 2 && words[2] == "install"))
+        {
+            nco_push_unique_family(mut families, .Python)
+        }
+        if (first == "bundle" || first == "bundler") && second == "install" {
+            nco_push_unique_family(mut families, .Ruby)
+        }
+        if first == "composer" && second == "install" {
+            nco_push_unique_family(mut families, .Php)
+        }
+        if (first == "gradle" || first == "gradlew") {
+            for arg in args {
+                if arg == "build" || arg == "assemble" {
+                    nco_push_unique_family(mut families, .Java)
+                }
+            }
+        }
+        if (first == "mvn" || first == "mvnw") {
+            for arg in args {
+                if arg == "dependency:go-offline" {
+                    nco_push_unique_family(mut families, .Java)
+                }
+            }
+        }
+    }
+    families
+}

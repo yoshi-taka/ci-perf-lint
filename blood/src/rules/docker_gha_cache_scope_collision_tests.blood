@@ -1,0 +1,277 @@
+namespace actions_performance_lint
+
+// Tests for docker-gha-cache-scope-collision.
+
+fn dgcc_build(
+    context: str,
+    cache_to: str,
+    file: str,
+    condition: str,
+    action: str,
+) -> str {
+    let action_text = if action.is_empty() {
+        "docker/build-push-action@v6"
+    } else {
+        action
+    }
+    let out = "      - uses: $action_text\n"
+    if !condition.is_empty() {
+        out.push("        if: $condition\n")
+    }
+    out.push("        with:\n")
+    out.push("          context: $context\n")
+    if !file.is_empty() {
+        out.push("          file: $file\n")
+    }
+    out.push("          cache-from: type=gha\n")
+    out.push("          cache-to: $cache_to\n")
+    out
+}
+
+fn dgcc_both(a: str, b: str) -> str {
+    let out = a.clone()
+    out.push(b)
+    out
+}
+
+fn dgcc_wf(steps: str, job_extra: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  images:\n    runs-on: ubuntu-latest\n$job_extra    steps:\n$steps",
+    )?
+}
+
+test "implicit scope collision warns and explicit per-image scopes are clean" {
+    let w = dgcc_wf(
+        dgcc_both(
+            dgcc_build("api", "type=gha,mode=max", "", "", ""),
+            dgcc_build("worker", "type=gha,mode=max", "", "", ""),
+        ),
+        "",
+    )?
+    let findings = check_docker_gha_cache_scope_collision(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "docker-gha-cache-scope-collision"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 65
+    assert findings[0].message.contains("\"buildkit\"")
+    assert findings[0].suggestion.contains("coordinated multi-target export")
+
+    let ok = dgcc_wf(
+        dgcc_both(
+            dgcc_build("api", "type=gha,scope=api,mode=max", "", "", ""),
+            dgcc_build("worker", "type=gha,scope=worker,mode=max", "", "", ""),
+        ),
+        "",
+    )?
+    assert check_docker_gha_cache_scope_collision(ok).len() == 0
+}
+
+test "explicit, Dockerfile, multiline and Blacksmith export collisions are detected" {
+    let explicit = dgcc_wf(
+        dgcc_both(
+            dgcc_build("api", "type=gha,scope=images", "", "", ""),
+            dgcc_build("worker", "type=gha,scope=images", "", "", ""),
+        ),
+        "",
+    )?
+    assert check_docker_gha_cache_scope_collision(explicit).len() == 1
+
+    let implicit_vs_explicit = dgcc_wf(
+        dgcc_both(
+            dgcc_build("api", "type=gha", "", "", ""),
+            dgcc_build("worker", "type=gha,scope=buildkit", "", "", ""),
+        ),
+        "",
+    )?
+    assert check_docker_gha_cache_scope_collision(implicit_vs_explicit).len() == 1
+
+    let different_files = dgcc_wf(
+        dgcc_both(
+            dgcc_build(".", "type=gha", "Dockerfile.api", "", ""),
+            dgcc_build(".", "type=gha", "Dockerfile.worker", "", ""),
+        ),
+        "",
+    )?
+    assert check_docker_gha_cache_scope_collision(different_files).len() == 1
+
+    let multiline = dgcc_wf(
+        dgcc_both(
+            dgcc_build(
+                "api",
+                "|\n            type=registry,ref=example/cache\n            type=gha,scope=images",
+                "",
+                "",
+                "",
+            ),
+            dgcc_build("worker", "type=gha,scope=images", "", "", ""),
+        ),
+        "",
+    )?
+    assert check_docker_gha_cache_scope_collision(multiline).len() == 1
+
+    let blacksmith = dgcc_wf(
+        dgcc_both(
+            dgcc_build(
+                "api",
+                "type=gha",
+                "",
+                "",
+                "useblacksmith/build-push-action@v2",
+            ),
+            dgcc_build("worker", "type=gha", "", "", ""),
+        ),
+        "",
+    )?
+    assert check_docker_gha_cache_scope_collision(blacksmith).len() == 1
+
+    let multiple_scopes = dgcc_wf(
+        dgcc_both(
+            dgcc_both(
+                dgcc_build("api", "type=gha", "", "", ""),
+                dgcc_build("worker", "type=gha", "", "", ""),
+            ),
+            dgcc_both(
+                dgcc_build("extra", "type=gha,scope=extra", "", "", ""),
+                dgcc_build("other", "type=gha,scope=extra", "", "", ""),
+            ),
+        ),
+        "",
+    )?
+    let multiple_findings = check_docker_gha_cache_scope_collision(multiple_scopes)
+    assert multiple_findings.len() == 1
+    assert multiple_findings[0].message.contains("buildkit")
+    assert multiple_findings[0].message.contains("extra")
+}
+
+test "equivalent definitions and distinct scopes or backend identities are clean" {
+    let clean_pairs: Vec<str> = Vec.new()
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build("./api/", "type=gha", "", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build("api", "type=gha", "api/Dockerfile", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha,scope=api", "", "", ""),
+        dgcc_build("worker", "type=gha,scope=worker", "", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build(
+            "worker",
+            "\"type=gha,scope=$${{ matrix.image }}\"",
+            "",
+            "",
+            "",
+        ),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build("worker", "type=gha", "\"$${{ inputs.file }}\"", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build("\"$${{ matrix.context }}\"", "type=gha", "", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build("'https://github.com/example/worker.git'", "type=gha", "", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha,repository=org/a", "", "", ""),
+        dgcc_build("worker", "type=gha,repository=org/b", "", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha,url=https://cache-a", "", "", ""),
+        dgcc_build("worker", "type=gha,url=https://cache-b", "", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha,version=1", "", "", ""),
+        dgcc_build("worker", "type=gha,version=2", "", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=registry,ref=org/cache", "", "", ""),
+        dgcc_build("worker", "type=registry,ref=org/cache", "", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build("worker", "\"\"", "", "", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build(
+            "worker",
+            "type=gha",
+            "",
+            "github.ref == 'refs/heads/main'",
+            "",
+        ),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build("worker", "type=gha", "", "false", ""),
+    ))
+    clean_pairs.push(dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build("worker", "type=gha,scope=buildkit,scope=other", "", "", ""),
+    ))
+    for steps in clean_pairs {
+        let w = dgcc_wf(steps, "")?
+        assert check_docker_gha_cache_scope_collision(w).len() == 0
+    }
+}
+
+test "cache-mode, job condition and custom cache backends abstain" {
+    let collision = dgcc_both(
+        dgcc_build("api", "type=gha", "", "", ""),
+        dgcc_build("worker", "type=gha", "", "", ""),
+    )
+
+    for mode in ["read", "none"] {
+        let w = dgcc_wf(collision, "    cache-mode: $mode\n")?
+        assert check_docker_gha_cache_scope_collision(w).len() == 0
+    }
+
+    let dynamic_mode = dgcc_wf(
+        dgcc_both(
+            dgcc_build("api", "type=gha", "", "", ""),
+            dgcc_build("worker", "type=gha", "", "", ""),
+        ),
+        "    cache-mode: '$${{ inputs.mode }}'\n",
+    )?
+    assert check_docker_gha_cache_scope_collision(dynamic_mode).len() == 0
+
+    let conditional_job = dgcc_wf(
+        dgcc_both(
+            dgcc_build("api", "type=gha", "", "", ""),
+            dgcc_build("worker", "type=gha", "", "", ""),
+        ),
+        "    if: github.event_name == 'push'\n",
+    )?
+    assert check_docker_gha_cache_scope_collision(conditional_job).len() == 0
+
+    let custom_backend = dgcc_wf(
+        dgcc_both(
+            dgcc_build("api", "type=gha", "", "", ""),
+            dgcc_build("worker", "type=gha", "", "", ""),
+        ),
+        "    env:\n      ACTIONS_CACHE_URL: https://custom-cache\n",
+    )?
+    assert check_docker_gha_cache_scope_collision(custom_backend).len() == 0
+}
+
+test "competing exports across jobs in one workflow are detected" {
+    let source = "on: push\njobs:\n  images:\n    runs-on: ubuntu-latest\n    steps:\n"
+    source.push(dgcc_build("api", "type=gha", "", "", ""))
+    source.push("  worker:\n    runs-on: ubuntu-latest\n    steps:\n")
+    source.push(dgcc_build("worker", "type=gha", "", "", ""))
+    let w = parse_workflow("ci.yml", "", source)?
+    let findings = check_docker_gha_cache_scope_collision(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("images, worker")
+}

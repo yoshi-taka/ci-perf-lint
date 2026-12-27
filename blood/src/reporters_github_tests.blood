@@ -1,0 +1,19 @@
+namespace actions_performance_lint
+
+test "github annotations escape properties and data" {
+    let w = parse_workflow("wf.yml", "", "name: CI\non:\n  pull_request:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm test\n")?
+    let findings = evaluate_all_workflow_rules(mut w)
+    let text = render_github_annotations(findings)
+    assert text.starts_with("::warning file=wf.yml,line=3,col=3,title=missing-concurrency::")
+    assert text.contains("The workflow has no workflow-level or job-level concurrency setting.")
+
+    let empty = render_github_annotations(Vec.new())
+    assert empty == ""
+}
+
+test "severity maps to annotation level" {
+    assert annotation_level(.Error) == "error"
+    assert annotation_level(.Warning) == "warning"
+    assert annotation_level(.Suggestion) == "notice"
+    assert escape_property("a:b,c%d\ne") == "a%3Ab%2Cc%25d%0Ae"
+}

@@ -1,0 +1,63 @@
+namespace actions_performance_lint
+
+// Tests for the rails-commands helper.
+
+test "rails-commands resolves binstubs, bundle exec and ruby prefixes" {
+    let direct = rails_commands("bin/rails test")
+    assert direct.len() == 1
+    assert direct[0].tool == .Rails
+    assert direct[0].args.len() == 1 && direct[0].args[0] == "test"
+    assert direct[0].prefix == "bin/rails"
+
+    let bundle = rails_commands("bundle exec rails test")
+    assert bundle.len() == 1
+    assert bundle[0].prefix == "bundle exec rails"
+
+    let ruby = rails_commands("ruby ./bin/rake db:migrate")
+    assert ruby.len() == 1
+    assert ruby[0].tool == .Rake
+
+    let rspec = rails_commands("bundle exec rspec spec/models")
+    assert rspec.len() == 1
+    assert rspec[0].tool == .RSpec
+}
+
+test "rails-commands ignores help requests and non-Rails tools" {
+    assert rails_commands("rails --version").len() == 0
+    assert rails_commands("echo rails test").len() == 0
+    assert rails_commands("rake -h").len() == 0
+}
+
+test "rails-commands classifies test work" {
+    let rspec = rails_commands("rspec spec")[0]
+    assert rails_command_runs_tests(rspec)
+
+    let unit = rails_commands("rails test:unit")[0]
+    assert rails_command_runs_tests(unit)
+
+    let migrate = rails_commands("rails db:migrate")[0]
+    assert !rails_command_runs_tests(migrate)
+}
+
+test "rails-commands provides Ruby workflow evidence" {
+    let setup = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - uses: ruby/setup-ruby@v1\n",
+    )?
+    assert step_has_ruby_workflow_evidence(setup.jobs[0].steps[0])
+
+    let install = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: bundle install\n",
+    )?
+    assert step_has_ruby_workflow_evidence(install.jobs[0].steps[0])
+
+    let plain = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: echo hi\n",
+    )?
+    assert !step_has_ruby_workflow_evidence(plain.jobs[0].steps[0])
+}

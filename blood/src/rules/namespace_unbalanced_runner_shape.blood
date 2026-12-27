@@ -1,0 +1,57 @@
+namespace actions_performance_lint
+
+// Port of src/rules/namespace-unbalanced-runner-shape.ts.
+
+pub fn namespace_unbalanced_runner_shape_meta() -> RuleMeta {
+    RuleMeta.new(
+        "namespace-unbalanced-runner-shape",
+        .Suggestion,
+        .High,
+        "docs/rules/namespace-unbalanced-runner-shape.md",
+    )
+}
+
+pub fn check_namespace_unbalanced_runner_shape(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let shape = match namespace_runner_shape(workflow.doc, job) {
+            .Some(s) => s,
+            .None => continue
+        }
+        let vcpu = shape.vcpu
+        let memory_gb = shape.memory_gb
+        let units = shape.units
+        let doubled = units * 2
+        let recommended = shape.recommended
+        let missing = if shape.shortfall == "vcpu" {
+            "only $vcpu vCPU instead of $units"
+        } else {
+            "only $memory_gb GB of memory instead of $doubled GB"
+        }
+        let missing_resource = if shape.shortfall == "vcpu" { "vCPU" } else { "memory" }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses a ${vcpu}x${memory_gb} Namespace runner that is billed as $recommended compute units without receiving its $missing_resource.",
+            "Linux and Windows Namespace shapes are billed in units of max(vCPU, RAM/2). A ${vcpu}x${memory_gb} shape consumes $units units, the same as the standard $recommended shape, but provides $missing. The current rate already includes the extra compute.",
+            "Use the standard $recommended shape for this job to get the vCPU already covered by the current rate. Keep the operating system, architecture, profile features and all other runner labels unchanged.",
+            "Compare job wall-clock time and unit minutes at the same concurrency setting before and after the change. Confirm the job still starts promptly and that platform limits and required checks are unchanged.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and change only the machine shape label from ${vcpu}x${memory_gb} to $recommended. Preserve the OS, architecture, suffix features, companion labels, cache settings and any workload-specific shape requirement.",
+            46,
+        )
+        let node: Option<yaml.NodeId> = match job.id_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            namespace_unbalanced_runner_shape_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+
+    findings
+}

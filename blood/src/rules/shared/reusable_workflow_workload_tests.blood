@@ -1,0 +1,115 @@
+namespace actions_performance_lint
+
+// Tests for reusable-workflow-workload.
+
+test "reusable workload: literal true only accepts complete forms" {
+    assert !is_literal_true(.None)
+    assert is_literal_true(.Some(.Bool(true)))
+    assert !is_literal_true(.Some(.Bool(false)))
+    assert is_literal_true(.Some(.Str("true".clone())))
+    assert is_literal_true(.Some(.Str("  true  ".clone())))
+    assert is_literal_true(.Some(.Str(" $${{ true }} ".clone())))
+    assert !is_literal_true(.Some(.Str("$${{ true".clone())))
+    assert !is_literal_true(.Some(.Str("true }}".clone())))
+    assert !is_literal_true(.Some(.Str("$${{ false }}".clone())))
+}
+
+test "reusable workload: has_needs follows presence semantics" {
+    assert !has_needs(.None)
+    assert !has_needs(.Some(.Null))
+    assert !has_needs(.Some(.Str("   ".clone())))
+    assert has_needs(.Some(.Str("setup".clone())))
+    let empty: Vec<YamlValue> = Vec.new()
+    assert !has_needs(.Some(.Seq(empty)))
+    let items: Vec<YamlValue> = Vec.new()
+    items.push(.Str("setup".clone()))
+    assert has_needs(.Some(.Seq(items)))
+}
+
+fn rww_test_parse(source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("callee.yml", "", source)?
+}
+
+test "reusable workload: qualifying heavy job ids require unconditional direct work" {
+    let base = rww_test_parse(
+        "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    let ids = qualifying_heavy_job_ids(base)
+    assert ids.len() == 1 && ids[0] == "build"
+
+    let echo_only = rww_test_parse(
+        "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Build and test\n        run: echo hello\n",
+    )?
+    assert qualifying_heavy_job_ids(echo_only).len() == 0
+
+    let printed = rww_test_parse(
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo npm run build\n",
+    )?
+    assert qualifying_heavy_job_ids(printed).len() == 0
+
+    let jest_ci = rww_test_parse(
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: jest --ci\n",
+    )?
+    assert qualifying_heavy_job_ids(jest_ci).len() == 1
+
+    let unstable = rww_test_parse(
+        "on: workflow_call\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm publish\n",
+    )?
+    assert qualifying_heavy_job_ids(unstable).len() == 0
+}
+
+test "reusable workload: conditional and guarded heavy jobs abstain" {
+    let conditional = rww_test_parse(
+        "on: workflow_call\njobs:\n  build:\n    if: $${{ github.event_name == 'push' }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    assert qualifying_heavy_job_ids(conditional).len() == 0
+
+    let matrix = rww_test_parse(
+        "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n    steps:\n      - run: npm test\n",
+    )?
+    assert qualifying_heavy_job_ids(matrix).len() == 0
+
+    let needs_job = rww_test_parse(
+        "on: workflow_call\njobs:\n  setup:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo setup\n  build:\n    needs: setup\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    assert qualifying_heavy_job_ids(needs_job).len() == 0
+
+    let conditional_step = rww_test_parse(
+        "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - if: $${{ github.ref == 'refs/heads/main' }}\n        run: npm test\n",
+    )?
+    assert qualifying_heavy_job_ids(conditional_step).len() == 0
+
+    let mixed = rww_test_parse(
+        "on: workflow_call\njobs:\n  comment:\n    if: $${{ github.event_name == 'pull_request' }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo comment\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    let ids = qualifying_heavy_job_ids(mixed)
+    assert ids.len() == 1 && ids[0] == "build"
+}
+
+test "reusable workload: identity-dependent configuration abstains" {
+    let top_env = rww_test_parse(
+        "on: workflow_call\nenv:\n  MODE: \"$${{ github.workflow }}\"\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    assert qualifying_heavy_job_ids(top_env).len() == 0
+
+    let step_identity = rww_test_parse(
+        "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run $${{ github.workflow }}\n",
+    )?
+    assert qualifying_heavy_job_ids(step_identity).len() == 0
+
+    let prior_step = rww_test_parse(
+        "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'echo \"MODE=$${{ github.workflow }}\" >> $$GITHUB_ENV'\n      - run: npm run build\n",
+    )?
+    assert qualifying_heavy_job_ids(prior_step).len() == 0
+
+    let event_name = rww_test_parse(
+        "on: workflow_call\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test # $${{ github.event_name }}\n",
+    )?
+    assert qualifying_heavy_job_ids(event_name).len() == 1
+
+    let unrelated = rww_test_parse(
+        "on: workflow_call\njobs:\n  comment:\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'echo \"$${{ github.workflow }}\"'\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run build\n",
+    )?
+    let ids = qualifying_heavy_job_ids(unrelated)
+    assert ids.len() == 1 && ids[0] == "build"
+}

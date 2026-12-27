@@ -1,0 +1,952 @@
+namespace actions_performance_lint
+
+// Port of the workflow/job similarity index in
+// src/repository-similar-workflows*.ts (features, peer matching, consensus).
+
+pub struct SimilarWorkflowConcurrencyEvidence {
+    pub workflow_path: str
+    pub peer_count: u64
+    pub peer_workflow_paths: Vec<str>
+}
+
+pub struct SimilarWorkflowJobEvidence {
+    pub workflow_path: str
+    pub job_id: str
+    pub peer_count: u64
+    pub peer_job_labels: Vec<str>
+}
+
+pub struct SimilarWorkflowIndex {
+    pub concurrency: Map<str, SimilarWorkflowConcurrencyEvidence>
+    pub timeout_minutes: Map<str, Map<str, SimilarWorkflowJobEvidence>>
+    pub dependency_cache: Map<str, Map<str, SimilarWorkflowJobEvidence>>
+    pub deep_checkout: Map<str, Map<str, SimilarWorkflowJobEvidence>>
+    pub paths_filter: Map<str, SimilarWorkflowConcurrencyEvidence>
+    pub non_code_ignore: Map<str, SimilarWorkflowConcurrencyEvidence>
+}
+
+pub fn SimilarWorkflowIndex.new() -> SimilarWorkflowIndex {
+    SimilarWorkflowIndex {
+        concurrency: Map.new(),
+        timeout_minutes: Map.new(),
+        dependency_cache: Map.new(),
+        deep_checkout: Map.new(),
+        paths_filter: Map.new(),
+        non_code_ignore: Map.new(),
+    }
+}
+
+pub struct SimilarWorkflowSignals {
+    pub concurrency: Vec<SimilarWorkflowConcurrencyEvidence>
+    pub timeout_minutes: Vec<SimilarWorkflowJobEvidence>
+    pub dependency_cache: Vec<SimilarWorkflowJobEvidence>
+    pub deep_checkout: Vec<SimilarWorkflowJobEvidence>
+    pub paths_filter: Vec<SimilarWorkflowConcurrencyEvidence>
+    pub non_code_ignore: Vec<SimilarWorkflowConcurrencyEvidence>
+    pub index: SimilarWorkflowIndex
+}
+
+pub fn SimilarWorkflowSignals.new() -> SimilarWorkflowSignals {
+    SimilarWorkflowSignals {
+        concurrency: Vec.new(),
+        timeout_minutes: Vec.new(),
+        dependency_cache: Vec.new(),
+        deep_checkout: Vec.new(),
+        paths_filter: Vec.new(),
+        non_code_ignore: Vec.new(),
+        index: SimilarWorkflowIndex.new(),
+    }
+}
+
+// ── feature sets ──────────────────────────────
+
+fn sw_lower_contains_word(text: str, word: str) -> bool {
+    wa_has_word(ascii_lower(text.clone()), word)
+}
+
+fn sw_text_mentions(text: str, needles: Vec<str>) -> bool {
+    let lower = ascii_lower(text.clone())
+    for n in needles {
+        if lower.contains(n) {
+            return true
+        }
+    }
+    false
+}
+
+fn sw_job_features(workflow: WorkflowDocument, job: WorkflowJob) -> Set<str> {
+    let features = Set.new()
+    let facts = get_job_facts(workflow, job)
+    let job_text = "${ascii_lower(job.id)} ${facts.lowered_step_text_blob}"
+    if workflow_has_pull_request_trigger(workflow) {
+        let _ = features.insert("trigger:pull_request".clone())
+    }
+    if workflow_has_push_trigger(workflow) {
+        let _ = features.insert("trigger:push".clone())
+    }
+    if workflow_has_schedule_trigger(workflow) {
+        let _ = features.insert("trigger:schedule".clone())
+    }
+    if workflow_has_branch_push_trigger(workflow) {
+        let _ = features.insert("push:branch".clone())
+    }
+    if workflow_has_trigger_path_filter(workflow) {
+        let _ = features.insert("filter:path".clone())
+    }
+    if workflow_or_job_looks_agentic_like(workflow, job) {
+        let _ = features.insert("shape:agentic".clone())
+    }
+    if job_fact_looks_release_like(workflow, job) {
+        let _ = features.insert("shape:release".clone())
+    }
+    if job_fact_is_heavy_job(workflow, job) {
+        let _ = features.insert("shape:heavy".clone())
+    }
+    if job_has_matrix(workflow, job) {
+        let _ = features.insert("job:matrix".clone())
+    }
+    if job_uses_container(workflow.doc, job) {
+        let _ = features.insert("job:container".clone())
+    }
+    if job_runs_on_hosted_ubuntu(workflow.doc, job) {
+        let _ = features.insert("runner:ubuntu".clone())
+    }
+    if job_runs_on_hosted_macos(workflow.doc, job) {
+        let _ = features.insert("runner:macos".clone())
+    }
+    if job_runs_on_hosted_windows(workflow.doc, job) {
+        let _ = features.insert("runner:windows".clone())
+    }
+    if job_text.contains("actions/setup-node@") || sw_lower_contains_word(job_text.clone(), "npm")
+        || sw_lower_contains_word(job_text.clone(), "pnpm")
+        || sw_lower_contains_word(job_text.clone(), "yarn")
+        || sw_lower_contains_word(job_text.clone(), "bun")
+    {
+        let _ = features.insert("runtime:node".clone())
+    }
+    if job_text.contains("actions/setup-python@") || sw_lower_contains_word(job_text.clone(), "pip")
+        || sw_lower_contains_word(job_text.clone(), "pytest")
+        || sw_lower_contains_word(job_text.clone(), "ruff")
+        || sw_lower_contains_word(job_text.clone(), "uv")
+    {
+        let _ = features.insert("runtime:python".clone())
+    }
+    if job_text.contains("actions/setup-java@") || sw_lower_contains_word(job_text.clone(), "gradle")
+        || sw_lower_contains_word(job_text.clone(), "maven")
+    {
+        let _ = features.insert("runtime:java".clone())
+    }
+    if sw_lower_contains_word(job_text.clone(), "cargo")
+        || sw_lower_contains_word(job_text.clone(), "rustup")
+        || sw_lower_contains_word(job_text.clone(), "nextest")
+    {
+        let _ = features.insert("runtime:rust".clone())
+    }
+    if job_text.contains("docker/build-push-action@") || job_text.contains("docker build")
+        || job_text.contains("docker buildx") || job_text.contains("docker compose")
+    {
+        let _ = features.insert("tool:docker".clone())
+    }
+    if sw_lower_contains_word(job_text.clone(), "lint") || sw_lower_contains_word(job_text.clone(), "eslint")
+        || sw_lower_contains_word(job_text.clone(), "oxlint") || job_text.contains("ruff check")
+    {
+        let _ = features.insert("kind:lint".clone())
+    }
+    if sw_lower_contains_word(job_text.clone(), "test") || sw_lower_contains_word(job_text.clone(), "jest")
+        || sw_lower_contains_word(job_text.clone(), "vitest") || sw_lower_contains_word(job_text.clone(), "pytest")
+        || sw_lower_contains_word(job_text.clone(), "nextest")
+    {
+        let _ = features.insert("kind:test".clone())
+    }
+    if sw_lower_contains_word(job_text.clone(), "build") || sw_lower_contains_word(job_text.clone(), "compile")
+        || sw_lower_contains_word(job_text.clone(), "bundle") || sw_lower_contains_word(job_text.clone(), "pack")
+    {
+        let _ = features.insert("kind:build".clone())
+    }
+    if sw_lower_contains_word(job_text.clone(), "release") || sw_lower_contains_word(job_text.clone(), "publish")
+        || sw_lower_contains_word(job_text.clone(), "deploy") || sw_lower_contains_word(job_text.clone(), "upload")
+    {
+        let _ = features.insert("kind:release".clone())
+    }
+    features
+}
+
+fn sw_workflow_features(workflow: WorkflowDocument) -> Set<str> {
+    let features = Set.new()
+    for job in workflow.jobs {
+        let jf = sw_job_features(workflow, job)
+        jf.for_each { f => let _ = features.insert(f.clone()) }
+    }
+    if workflow_has_tag_only_push_trigger(workflow) {
+        let _ = features.insert("push:tag_only".clone())
+    }
+    features
+}
+
+// ── summaries ─────────────────────────────────
+
+struct SwWorkflowSummary {
+    workflow_index: u64
+    workflow_path: str
+    features: Set<str>
+    feature_count: u64
+    eligible_for_concurrency: bool
+    has_concurrency: bool
+    has_path_filter: bool
+    has_non_code_ignore: bool
+}
+
+struct SwJobSummary {
+    workflow_index: u64
+    job_index: u64
+    workflow_path: str
+    job_id: str
+    features: Set<str>
+    feature_count: u64
+    is_timeout_candidate: bool
+    has_timeout: bool
+    is_cache_candidate: bool
+    has_dependency_cache: bool
+    is_deep_checkout_candidate: bool
+    uses_deep_checkout: bool
+}
+
+fn sw_concurrency_eligible(workflow: WorkflowDocument) -> bool {
+    if workflow_has_schedule_trigger(workflow) {
+        return false
+    }
+    workflow_fact_is_heavy_workflow(workflow)
+}
+
+fn sw_is_nx_shas_job(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        let uses = ascii_lower(step.uses ?? "")
+        if uses.starts_with("nrwl/nx-set-shas@") {
+            return true
+        }
+    }
+    false
+}
+
+fn sw_checkout_step(workflow: WorkflowDocument, job: WorkflowJob) -> Option<WorkflowStep> {
+    for step in job.steps {
+        if get_step_facts(workflow.doc, step).is_checkout {
+            return .Some(step.clone())
+        }
+    }
+    .None
+}
+
+fn sw_feature_count(features: Set<str>) -> u64 {
+    let count: u64 = 0
+    features.for_each { _ => count += 1 }
+    count
+}
+
+fn sw_collect_workflow_summaries(workflows: Vec<WorkflowDocument>) -> Vec<SwWorkflowSummary> {
+    let out: Vec<SwWorkflowSummary> = Vec.new()
+    let i: u64 = 0
+    while i < workflows.len() {
+        let wf = workflows[i]
+        let features = sw_workflow_features(wf)
+        out.push(SwWorkflowSummary {
+            workflow_index: i,
+            workflow_path: wf.relative_path.clone(),
+            feature_count: sw_feature_count(features.clone()),
+            features,
+            eligible_for_concurrency: sw_concurrency_eligible(wf),
+            has_concurrency: workflow_has_concurrency(wf),
+            has_path_filter: workflow_has_trigger_path_filter(wf),
+            has_non_code_ignore: workflow_has_non_code_ignore(wf),
+        })
+        i += 1
+    }
+    out
+}
+
+fn sw_collect_job_summaries(workflows: Vec<WorkflowDocument>) -> Vec<SwJobSummary> {
+    let out: Vec<SwJobSummary> = Vec.new()
+    let wi: u64 = 0
+    while wi < workflows.len() {
+        let workflow = workflows[wi]
+        let ji: u64 = 0
+        while ji < workflow.jobs.len() {
+            let job = workflow.jobs[ji]
+            let install_families: Vec<DependencyFamily> = Vec.new()
+            for step in job.steps {
+                match detect_install_command(workflow.doc, step) {
+                    .Some(family) => {
+                        if !install_families.contains(family) {
+                            install_families.push(family)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            // compute cleanly (Blood shadowing above doesn't mutate outer bool)
+            let mut_cache = false
+            for family in install_families.clone() {
+                for step in job.steps {
+                    if get_setup_action_kind(workflow.doc, step).is_some()
+                        && setup_action_has_built_in_cache_for_family(workflow.doc, step, family)
+                    {
+                        mut_cache = true
+                    }
+                    if manual_cache_step_matches_dependency_family(workflow.doc, step, family) {
+                        mut_cache = true
+                    }
+                }
+            }
+            let checkout = sw_checkout_step(workflow, job)
+            let uses_deep = false
+            match checkout.clone() {
+                .Some(step) => {
+                    match step.with_cache.get("fetch-depth") {
+                        .Some(.Int(0)) => uses_deep = true,
+                        .Some(.Str(s)) => {
+                            if s == "0" {
+                                uses_deep = true
+                            }
+                        }
+                        _ => {}
+                    }
+                    if uses_deep {
+                        match step.with_cache.get("fetch-tags") {
+                            .Some(.Bool(true)) => uses_deep = false,
+                            .Some(.Str(s)) => {
+                                if s == "true" {
+                                    uses_deep = false
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+            let jf = get_job_facts(workflow, job)
+            let timeout_candidate = !job.uses_reusable_workflow
+                && !job_is_statically_disabled(workflow, job)
+                && !job_has_matrix(workflow, job)
+                && ((jf.is_heavy_job
+                    && (jf.has_direct_heavy_signals || job_fact_looks_release_like(workflow, job)))
+                    || workflow_or_job_looks_agentic_like(workflow, job))
+            let deep_candidate = checkout.is_some()
+                && (!job_fact_has_history_dependent_command(workflow, job) || sw_is_nx_shas_job(job))
+                && !job_fact_has_opaque_repo_script_execution(workflow, job)
+                && !job_may_mutate_repository(workflow, job)
+                && !job_fact_looks_release_like(workflow, job)
+            let features = sw_job_features(workflow, job)
+            out.push(SwJobSummary {
+                workflow_index: wi,
+                job_index: ji,
+                workflow_path: workflow.relative_path.clone(),
+                job_id: job.id.clone(),
+                feature_count: sw_feature_count(features.clone()),
+                features,
+                is_timeout_candidate: timeout_candidate,
+                has_timeout: job_has_timeout(workflow, job),
+                is_cache_candidate: install_families.len() > 0,
+                has_dependency_cache: mut_cache,
+                is_deep_checkout_candidate: deep_candidate,
+                uses_deep_checkout: uses_deep,
+            })
+            ji += 1
+        }
+        wi += 1
+    }
+    out
+}
+
+fn sw_feature_band(feature: str) -> str {
+    let i: u64 = 0
+    while i < feature.len() {
+        if feature.byte(i) == 58 {
+            return feature[..i].clone()
+        }
+        i += 1
+    }
+    feature.clone()
+}
+
+fn sw_known_band(band: str) -> bool {
+    let bands = "trigger|push|filter|shape|job|runner|runtime|tool|kind".split("|")
+    bands.contains(band)
+}
+
+fn sw_band_count(shared_features: Vec<str>) -> u64 {
+    let bands: Vec<str> = Vec.new()
+    for f in shared_features {
+        let band = sw_feature_band(f)
+        if sw_known_band(band.clone()) && !bands.contains(band.clone()) {
+            bands.push(band)
+        }
+    }
+    bands.len()
+}
+
+fn sw_shared_features(a: Set<str>, b: Set<str>) -> Vec<str> {
+    let shared: Vec<str> = Vec.new()
+    a.for_each { f =>
+        if b.contains(f.clone()) {
+            shared.push(f.clone())
+        }
+    }
+    shared
+}
+
+fn sw_similarity_peers(
+    summaries_features: Vec<Set<str>>,
+    keys: Vec<str>,
+    same_key: bool,
+) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = Vec.new()
+    let i: u64 = 0
+    while i < summaries_features.len() {
+        let peers: Vec<u64> = Vec.new()
+        let j: u64 = 0
+        while j < summaries_features.len() {
+            if i != j {
+                if same_key && keys[i] == keys[j] {
+                    j += 1
+                    continue
+                }
+                let shared = sw_shared_features(summaries_features[i].clone(), summaries_features[j].clone())
+                let shared_count = shared.len()
+                let bands = sw_band_count(shared)
+                let a_count = sw_feature_count(summaries_features[i].clone())
+                let b_count = sw_feature_count(summaries_features[j].clone())
+                let union = a_count + b_count - shared_count
+                // shared >= 3, bands >= 2, jaccard >= 0.55
+                if shared_count >= 3 && bands >= 2 && union > 0 && shared_count * 100 >= union * 55 {
+                    peers.push(j)
+                }
+            }
+            j += 1
+        }
+        out.push(peers)
+        i += 1
+    }
+    out
+}
+
+fn sw_labels_sorted(mut labels: Vec<str>) -> Vec<str> {
+    labels.sort()
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < labels.len() && i < 5 {
+        out.push(labels[i].clone())
+        i += 1
+    }
+    out
+}
+
+fn sw_ratio_at_least(count: u64, total: u64) -> bool {
+    total > 0 && count * 100 >= total * 75
+}
+
+pub fn collect_similar_workflow_signals(
+    workflows: Vec<WorkflowDocument>,
+) -> SimilarWorkflowSignals {
+    let out = SimilarWorkflowSignals.new()
+    let wf_summaries = sw_collect_workflow_summaries(workflows)
+    let job_summaries = sw_collect_job_summaries(workflows)
+    let wf_features: Vec<Set<str>> = Vec.new()
+    let wf_keys: Vec<str> = Vec.new()
+    let wf_index: u64 = 0
+    while wf_index < wf_summaries.len() {
+        wf_features.push(wf_summaries[wf_index].features.clone())
+        wf_keys.push(wf_summaries[wf_index].workflow_path.clone())
+        wf_index += 1
+    }
+    let job_features: Vec<Set<str>> = Vec.new()
+    let job_keys: Vec<str> = Vec.new()
+    let ji: u64 = 0
+    while ji < job_summaries.len() {
+        job_features.push(job_summaries[ji].features.clone())
+        job_keys.push("${job_summaries[ji].workflow_path}:${job_summaries[ji].job_id}")
+        ji += 1
+    }
+    let wf_peers = sw_similarity_peers(wf_features, wf_keys, true)
+    let job_peers = sw_similarity_peers(job_features, job_keys, true)
+
+    // workflow consensuses
+    let wi: u64 = 0
+    while wi < wf_summaries.len() {
+        let summary = wf_summaries[wi].clone()
+        let peers = if wi < wf_peers.len() { wf_peers[wi].clone() } else { Vec.new() }
+        if peers.len() >= 3 {
+            if summary.eligible_for_concurrency && !summary.has_concurrency {
+                let with_c: u64 = 0
+                let eligible: u64 = 0
+                let labels: Vec<str> = Vec.new()
+                for p in peers.clone() {
+                    let peer = wf_summaries[p]
+                    if peer.eligible_for_concurrency {
+                        eligible += 1
+                        if peer.has_concurrency {
+                            with_c += 1
+                            labels.push(peer.workflow_path.clone())
+                        }
+                    }
+                }
+                if with_c >= 3 && sw_ratio_at_least(with_c, eligible) {
+                    let evidence = SimilarWorkflowConcurrencyEvidence {
+                        workflow_path: summary.workflow_path.clone(),
+                        peer_count: with_c,
+                        peer_workflow_paths: sw_labels_sorted(mut labels),
+                    }
+                    let _ = out.index.concurrency.insert(summary.workflow_path.clone(), evidence.clone())
+                    out.concurrency.push(evidence)
+                }
+            }
+            if !summary.has_non_code_ignore && !summary.has_path_filter
+                && workflow_fact_is_heavy_workflow(workflows[summary.workflow_index])
+                && !workflow_fact_looks_meta_check_like(workflows[summary.workflow_index])
+            {
+                let count: u64 = 0
+                let labels: Vec<str> = Vec.new()
+                for p in peers.clone() {
+                    let peer = wf_summaries[p]
+                    if peer.has_non_code_ignore {
+                        count += 1
+                        labels.push(peer.workflow_path.clone())
+                    }
+                }
+                if count >= 3 && sw_ratio_at_least(count, peers.len()) {
+                    let evidence = SimilarWorkflowConcurrencyEvidence {
+                        workflow_path: summary.workflow_path.clone(),
+                        peer_count: count,
+                        peer_workflow_paths: sw_labels_sorted(mut labels),
+                    }
+                    let _ = out.index.non_code_ignore.insert(summary.workflow_path.clone(), evidence.clone())
+                    out.non_code_ignore.push(evidence)
+                }
+            }
+            if !summary.has_path_filter && workflow_fact_is_heavy_workflow(workflows[summary.workflow_index]) {
+                let count: u64 = 0
+                let labels: Vec<str> = Vec.new()
+                for p in peers.clone() {
+                    let peer = wf_summaries[p]
+                    if peer.has_path_filter {
+                        count += 1
+                        labels.push(peer.workflow_path.clone())
+                    }
+                }
+                if count >= 3 && sw_ratio_at_least(count, peers.len()) {
+                    let evidence = SimilarWorkflowConcurrencyEvidence {
+                        workflow_path: summary.workflow_path.clone(),
+                        peer_count: count,
+                        peer_workflow_paths: sw_labels_sorted(mut labels),
+                    }
+                    let _ = out.index.paths_filter.insert(summary.workflow_path.clone(), evidence.clone())
+                    out.paths_filter.push(evidence)
+                }
+            }
+        }
+        wi += 1
+    }
+
+    // job consensuses
+    let jidx: u64 = 0
+    while jidx < job_summaries.len() {
+        let summary = job_summaries[jidx].clone()
+        let peers = if jidx < job_peers.len() { job_peers[jidx].clone() } else { Vec.new() }
+        if summary.is_timeout_candidate && !summary.has_timeout {
+            let candidate: u64 = 0
+            let with_timeout: u64 = 0
+            let labels: Vec<str> = Vec.new()
+            for p in peers.clone() {
+                let peer = job_summaries[p]
+                if peer.is_timeout_candidate {
+                    candidate += 1
+                    if peer.has_timeout {
+                        with_timeout += 1
+                        labels.push("${peer.workflow_path}:${peer.job_id}")
+                    }
+                }
+            }
+            if candidate >= 3 && sw_ratio_at_least(with_timeout, candidate) {
+                let evidence = SimilarWorkflowJobEvidence {
+                    workflow_path: summary.workflow_path.clone(),
+                    job_id: summary.job_id.clone(),
+                    peer_count: with_timeout,
+                    peer_job_labels: sw_labels_sorted(mut labels),
+                }
+                let inner = out.index.timeout_minutes.get(summary.workflow_path.clone()) ?? Map.new()
+                let _ = inner.insert(summary.job_id.clone(), evidence.clone())
+                let _ = out.index.timeout_minutes.insert(summary.workflow_path.clone(), inner)
+                out.timeout_minutes.push(evidence)
+            }
+        }
+        if summary.is_cache_candidate && !summary.has_dependency_cache {
+            let candidate: u64 = 0
+            let with_cache: u64 = 0
+            let labels: Vec<str> = Vec.new()
+            for p in peers.clone() {
+                let peer = job_summaries[p]
+                if peer.is_cache_candidate {
+                    candidate += 1
+                    if peer.has_dependency_cache {
+                        with_cache += 1
+                        labels.push("${peer.workflow_path}:${peer.job_id}")
+                    }
+                }
+            }
+            if candidate >= 3 && sw_ratio_at_least(with_cache, candidate) {
+                let evidence = SimilarWorkflowJobEvidence {
+                    workflow_path: summary.workflow_path.clone(),
+                    job_id: summary.job_id.clone(),
+                    peer_count: with_cache,
+                    peer_job_labels: sw_labels_sorted(mut labels),
+                }
+                let inner = out.index.dependency_cache.get(summary.workflow_path.clone()) ?? Map.new()
+                let _ = inner.insert(summary.job_id.clone(), evidence.clone())
+                let _ = out.index.dependency_cache.insert(summary.workflow_path.clone(), inner)
+                out.dependency_cache.push(evidence)
+            }
+        }
+        if summary.is_deep_checkout_candidate && summary.uses_deep_checkout {
+            let candidate: u64 = 0
+            let with_deep: u64 = 0
+            let labels: Vec<str> = Vec.new()
+            for p in peers.clone() {
+                let peer = job_summaries[p]
+                if peer.is_deep_checkout_candidate {
+                    candidate += 1
+                    if !peer.uses_deep_checkout {
+                        with_deep += 1
+                        labels.push("${peer.workflow_path}:${peer.job_id}")
+                    }
+                }
+            }
+            if candidate >= 3 && sw_ratio_at_least(with_deep, candidate) {
+                let evidence = SimilarWorkflowJobEvidence {
+                    workflow_path: summary.workflow_path.clone(),
+                    job_id: summary.job_id.clone(),
+                    peer_count: with_deep,
+                    peer_job_labels: sw_labels_sorted(mut labels),
+                }
+                let inner = out.index.deep_checkout.get(summary.workflow_path.clone()) ?? Map.new()
+                let _ = inner.insert(summary.job_id.clone(), evidence.clone())
+                let _ = out.index.deep_checkout.insert(summary.workflow_path.clone(), inner)
+                out.deep_checkout.push(evidence)
+            }
+        }
+        jidx += 1
+    }
+    out
+}
+
+// ── repository precedent signals ──────────────
+
+pub struct RepoJobPrecedent {
+    pub workflow_path: str
+    pub job_id: str
+}
+
+pub struct RepositoryPrecedentSignals {
+    pub concurrency: Vec<str>
+    pub timeout_minutes: Vec<RepoJobPrecedent>
+    pub dependency_cache: Vec<RepoJobPrecedent>
+    pub shallow_checkout: Vec<RepoJobPrecedent>
+    pub paths_filter: Vec<str>
+    pub non_code_ignore: Vec<str>
+    pub setup_cache: Vec<RepoJobPrecedent>
+    pub release_downstream_success_guard: Vec<RepoJobPrecedent>
+    pub blob_none_release_metadata: Vec<RepoJobPrecedent>
+    pub blob_none_checkouts: Vec<RepoJobPrecedent>
+    pub throttled_heavy_schedule: Vec<str>
+}
+
+pub fn RepositoryPrecedentSignals.new() -> RepositoryPrecedentSignals {
+    RepositoryPrecedentSignals {
+        concurrency: Vec.new(),
+        timeout_minutes: Vec.new(),
+        dependency_cache: Vec.new(),
+        shallow_checkout: Vec.new(),
+        paths_filter: Vec.new(),
+        non_code_ignore: Vec.new(),
+        setup_cache: Vec.new(),
+        release_downstream_success_guard: Vec.new(),
+        blob_none_release_metadata: Vec.new(),
+        blob_none_checkouts: Vec.new(),
+        throttled_heavy_schedule: Vec.new(),
+    }
+}
+
+fn rp_job_has_timeout(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if job.uses_reusable_workflow || job_is_statically_disabled(workflow, job)
+        || job_has_matrix(workflow, job)
+    {
+        return false
+    }
+    let jf = get_job_facts(workflow, job)
+    let candidate = (jf.is_heavy_job
+        && (jf.has_direct_heavy_signals || job_fact_looks_release_like(workflow, job)))
+        || workflow_or_job_looks_agentic_like(workflow, job)
+    candidate && job_has_timeout(workflow, job)
+}
+
+fn rp_job_has_dependency_cache(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let families: Vec<DependencyFamily> = Vec.new()
+    for step in job.steps {
+        match detect_install_command(workflow.doc, step) {
+            .Some(f) => {
+                if !families.contains(f) {
+                    families.push(f)
+                }
+            }
+            .None => {}
+        }
+    }
+    for family in families {
+        for step in job.steps {
+            if get_setup_action_kind(workflow.doc, step).is_some()
+                && setup_action_has_built_in_cache_for_family(workflow.doc, step, family)
+            {
+                return true
+            }
+            if manual_cache_step_matches_dependency_family(workflow.doc, step, family) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn rp_job_uses_shallow_checkout(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match sw_checkout_step(workflow, job) {
+        .Some(step) => {
+            if job_fact_has_history_dependent_command(workflow, job)
+                && !sw_is_nx_shas_job(job)
+            {
+                return false
+            }
+            if job_fact_has_opaque_repo_script_execution(workflow, job)
+                || job_may_mutate_repository(workflow, job)
+                || job_fact_looks_release_like(workflow, job)
+            {
+                return false
+            }
+            let deep = false
+            match step.with_cache.get("fetch-depth") {
+                .Some(.Int(0)) => deep = true,
+                .Some(.Str(s)) => {
+                    if s == "0" {
+                        deep = true
+                    }
+                }
+                _ => {}
+            }
+            if deep {
+                match step.with_cache.get("fetch-tags") {
+                    .Some(.Bool(true)) => deep = false,
+                    .Some(.Str(s)) => {
+                        if s == "true" {
+                            deep = false
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            !deep
+        }
+        .None => false
+    }
+}
+
+
+
+fn rp_job_has_blob_none_release_metadata(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if !cfb_job_looks_history_metadata_like(workflow.clone(), job.clone()) {
+        return false
+    }
+    let checkout = cfb_checkout_step(workflow.clone(), job.clone()) ?? return false
+    if !cfb_has_blob_none_filter(checkout.clone()) {
+        return false
+    }
+    if !cfb_has_deep_history(checkout.clone())
+        && !job_fact_has_history_dependent_command(workflow.clone(), job.clone())
+    {
+        return false
+    }
+    if cfb_job_has_wide_repo_access(job.clone())
+        || cfb_job_has_heavy_build_or_install(workflow.clone(), job.clone())
+        || cfb_step_blob_hungry_release_job(workflow.clone(), job.clone())
+        || cfb_job_is_repo_editing_agentic_docs(workflow.clone(), job.clone())
+    {
+        return false
+    }
+    let scope_prefixes = collect_scope_prefixes(workflow.clone(), job.clone())
+    let explicit_fetch = cfb_explicit_filtered_fetch_candidate(job.clone())
+    let scope_count = scope_prefixes.len()
+    if !cfb_job_looks_commit_metadata_like(workflow.clone(), job.clone())
+        && !cfb_job_has_strong_release_signal(workflow.clone(), job.clone())
+        && !explicit_fetch
+        && !cfb_has_sparse_checkout(checkout)
+        && (scope_count == 0 || scope_count > 3)
+    {
+        return false
+    }
+    true
+}
+
+fn rp_job_has_blob_none_checkout(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match sw_checkout_step(workflow, job) {
+        .Some(step) => match step.with_cache.get("filter") {
+            .Some(.Str(s)) => s.trim() == "blob:none",
+            _ => false
+        }
+        .None => false
+    }
+}
+
+fn rp_job_has_setup_cache(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        match get_setup_action_kind(workflow.doc, step) {
+            .Some(_) => {
+                let families = get_dependency_families_used_by_setup_action(get_setup_action_kind(workflow.doc, step) ?? .Node)
+                for family in families {
+                    if setup_action_has_built_in_cache_for_family(workflow.doc, step, family) {
+                        return true
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn rp_sort_workflows(items: Vec<str>) -> Vec<str> {
+    let out = items.clone()
+    out.sort_by { a, b =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    if out.len() > 10 {
+        out.slice(0, 10)
+    } else {
+        out
+    }
+}
+
+fn rp_compare_jobs(a: RepoJobPrecedent, b: RepoJobPrecedent) -> Ordering {
+    if a.workflow_path < b.workflow_path {
+        return .Less
+    }
+    if a.workflow_path > b.workflow_path {
+        return .Greater
+    }
+    if a.job_id < b.job_id {
+        return .Less
+    }
+    if a.job_id > b.job_id {
+        return .Greater
+    }
+    .Equal
+}
+
+fn rp_sort_jobs(items: Vec<RepoJobPrecedent>) -> Vec<RepoJobPrecedent> {
+    let out = items.clone()
+    out.sort_by { a, b => rp_compare_jobs(a, b) }
+    if out.len() > 10 {
+        out.slice(0, 10)
+    } else {
+        out
+    }
+}
+
+pub fn collect_repository_precedent_signals(
+    workflows: Vec<WorkflowDocument>,
+) -> RepositoryPrecedentSignals {
+    let out = RepositoryPrecedentSignals.new()
+    let wi: u64 = 0
+    while wi < workflows.len() {
+        let workflow = workflows[wi]
+        if workflow_has_concurrency(workflow) {
+            out.concurrency.push(workflow.relative_path.clone())
+        }
+        if workflow_has_trigger_path_filter(workflow) {
+            out.paths_filter.push(workflow.relative_path.clone())
+        }
+        if workflow_has_non_code_ignore(workflow) {
+            out.non_code_ignore.push(workflow.relative_path.clone())
+        }
+        if !workflow_has_manual_only_trigger(workflow)
+            && workflow_has_schedule_trigger(workflow)
+            && workflow_fact_is_heavy_workflow(workflow)
+        {
+            let min_interval: Option<u64> = .None
+            for cron in get_workflow_schedule_crons(workflow) {
+                match estimate_schedule_minutes(cron) {
+                    .Some(value) => {
+                        match min_interval {
+                            .Some(current) => {
+                                if value < current {
+                                    min_interval = .Some(value)
+                                }
+                            }
+                            .None => min_interval = .Some(value)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            match min_interval {
+                .Some(value) => {
+                    if value >= 180 {
+                        out.throttled_heavy_schedule.push(workflow.relative_path.clone())
+                    }
+                }
+                .None => {}
+            }
+        }
+        for job in workflow.jobs {
+            let precedent = RepoJobPrecedent {
+                workflow_path: workflow.relative_path.clone(),
+                job_id: job.id.clone(),
+            }
+            if rp_job_has_timeout(workflow, job) {
+                out.timeout_minutes.push(precedent.clone())
+            }
+            if rp_job_has_dependency_cache(workflow, job) {
+                out.dependency_cache.push(precedent.clone())
+            }
+            if rp_job_uses_shallow_checkout(workflow, job) {
+                out.shallow_checkout.push(precedent.clone())
+            }
+            if rp_job_has_dependency_cache(workflow, job) {
+                out.setup_cache.push(precedent.clone())
+            }
+            if mrdsg_workflow_looks_release_like(workflow, job)
+                && mrdsg_job_has_needs(workflow, job)
+                && mrdsg_has_status_function(mrdsg_get_job_if_text(workflow, job))
+                && !mrdsg_has_optional_skip_bypass(mrdsg_get_job_if_text(workflow, job))
+                && mrdsg_has_needs_success_guard(mrdsg_get_job_if_text(workflow, job))
+                && mrdsg_has_failure_cancelled_guard(mrdsg_get_job_if_text(workflow, job))
+            {
+                out.release_downstream_success_guard.push(precedent.clone())
+            }
+            if rp_job_has_blob_none_release_metadata(workflow, job) {
+                out.blob_none_release_metadata.push(precedent.clone())
+            }
+            if rp_job_has_blob_none_checkout(workflow, job) {
+                out.blob_none_checkouts.push(precedent.clone())
+            }
+        }
+        wi += 1
+    }
+    out.concurrency = rp_sort_workflows(out.concurrency)
+    out.timeout_minutes = rp_sort_jobs(out.timeout_minutes)
+    out.dependency_cache = rp_sort_jobs(out.dependency_cache)
+    out.shallow_checkout = rp_sort_jobs(out.shallow_checkout)
+    out.paths_filter = rp_sort_workflows(out.paths_filter)
+    out.non_code_ignore = rp_sort_workflows(out.non_code_ignore)
+    out.setup_cache = rp_sort_jobs(out.setup_cache)
+    out.release_downstream_success_guard = rp_sort_jobs(out.release_downstream_success_guard)
+    out.blob_none_release_metadata = rp_sort_jobs(out.blob_none_release_metadata)
+    out.blob_none_checkouts = rp_sort_jobs(out.blob_none_checkouts)
+    out.throttled_heavy_schedule = rp_sort_workflows(out.throttled_heavy_schedule)
+    out
+}

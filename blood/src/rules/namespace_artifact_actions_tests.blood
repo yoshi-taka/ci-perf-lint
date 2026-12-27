@@ -1,0 +1,98 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of namespace-artifact-actions in the TS suite.
+
+fn naa_wf(jobs: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "name: CI\non: push\njobs:\n$jobs")?
+}
+
+test "namespace-artifact-actions flags upload, download and combined jobs" {
+    let w = naa_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - run: mkdir -p dist && echo hi > dist/app.txt\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n          path: dist\n  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n          path: dist\n  both:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n          path: dist\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n          path: dist\n",
+    )?
+    let findings = check_namespace_artifact_actions(w)
+    assert findings.len() == 3
+    assert findings[0].rule_id == "namespace-artifact-actions"
+    assert findings[0].severity == .Suggestion
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 40
+    assert findings[0].message.contains("Job \"upload\"")
+    assert findings[0].suggestion.contains("namespace-actions/upload-artifact@v1")
+    assert findings[0].ai_handoff.contains("GitHub-hosted job")
+    assert findings[1].message.contains("Job \"download\"")
+    assert findings[1].message.contains("actions/download-artifact@v4")
+    assert findings[2].message.contains("actions/download-artifact@v4, actions/upload-artifact@v4")
+}
+
+test "namespace-artifact-actions suppresses hosted consumers, releases and mismatches" {
+    let hosted = naa_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n  hosted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert check_namespace_artifact_actions(hosted).len() == 0
+
+    let release = naa_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n  release:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n      - uses: softprops/action-gh-release@v2\n        with:\n          files: dist/app\n",
+    )?
+    assert check_namespace_artifact_actions(release).len() == 0
+
+    let mismatch = naa_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: other\n",
+    )?
+    assert check_namespace_artifact_actions(mismatch).len() == 0
+
+    let expression = naa_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: $${{ matrix.name }}\n  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: $${{ matrix.name }}\n",
+    )?
+    assert check_namespace_artifact_actions(expression).len() == 0
+}
+
+test "namespace-artifact-actions handles matrix runner variants" {
+    let hosted_leg = naa_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n  consumer:\n    runs-on: $${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [namespace-profile-builds, ubuntu-latest]\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert check_namespace_artifact_actions(hosted_leg).len() == 0
+
+    let namespace_only = naa_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n  consumer:\n    runs-on: $${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [namespace-profile-a, namespace-profile-b]\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert check_namespace_artifact_actions(namespace_only).len() == 1
+
+    let include_hosted = naa_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n  consumer:\n    runs-on: $${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [namespace-profile-builds]\n        include:\n          - os: macos-15\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert check_namespace_artifact_actions(include_hosted).len() == 0
+}
+
+test "namespace-artifact-actions skips existing Namespace actions and cross-run downloads" {
+    let already = naa_wf(
+        "  upload:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: namespace-actions/upload-artifact@v1\n        with:\n          name: app\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert check_namespace_artifact_actions(already).len() == 0
+
+    let cross_run = naa_wf(
+        "  download:\n    runs-on: namespace-profile-builds\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          name: app\n          run-id: 123\n          github-token: $${{ secrets.GITHUB_TOKEN }}\n",
+    )?
+    assert check_namespace_artifact_actions(cross_run).len() == 0
+}
+
+test "namespace-artifact-actions skips hosted, expression, container and reusable jobs" {
+    let hosted = naa_wf(
+        "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert check_namespace_artifact_actions(hosted).len() == 0
+
+    let expression = naa_wf(
+        "  build:\n    runs-on: $${{ matrix.runner }}\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert check_namespace_artifact_actions(expression).len() == 0
+
+    let container = naa_wf(
+        "  build:\n    runs-on: namespace-profile-builds\n    container:\n      image: node:22\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert check_namespace_artifact_actions(container).len() == 0
+
+    let reusable = naa_wf(
+        "  build:\n    uses: ./.github/workflows/reusable.yml\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: app\n",
+    )?
+    assert check_namespace_artifact_actions(reusable).len() == 0
+}

@@ -1,0 +1,79 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-bun-fmt-over-prettier.ts.
+
+pub fn prefer_bun_fmt_over_prettier_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-bun-fmt-over-prettier",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-bun-fmt-over-prettier.md",
+    )
+}
+
+pub fn check_prefer_bun_fmt_over_prettier(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let uses_prettier = context.prettier.uses_prettier
+    let uses_oxfmt = context.prettier.uses_oxfmt
+    let uses_bun_fmt = context.prettier.uses_bun_fmt
+    let package_manager = context.npm.package_manager ?? ""
+    if package_manager != "bun" || uses_oxfmt || uses_bun_fmt {
+        return Vec.new()
+    }
+    let workflow_uses_prettier = workflow_uses_lint_tool(workflow, "prettier")
+    let workflow_uses_bun_fmt = has_bun_fmt_phrase(workflow)
+    if !workflow_uses_prettier || workflow_uses_bun_fmt {
+        return Vec.new()
+    }
+    if uses_prettier {
+        return Vec.new()
+    }
+
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Workflow appears to use Prettier in a Bun repository without visible `bun fmt`.",
+        "Bun 1.4+ ships a built-in formatter with Prettier-compatible output that reads an existing `.prettierrc` or `.oxfmtrc.json`, so a Bun repository can format without installing Prettier or Oxfmt. `bun fmt --check` works in CI, and `bun fmt --staged` formats staged files without lint-staged.",
+        "Replace the Prettier entrypoint with `bun fmt` (or `bun fmt --check` in CI) after confirming output parity on the repository's files.",
+        "Compare formatter step duration and diff output on the same file set before changing CI defaults.",
+        "Review the formatter scripts, CI steps, and hooks together. Confirm the repository runs Bun 1.4 or newer, verify `bun fmt` output against Prettier on the repository's files, then replace the Prettier entrypoint. If package.json defines a `fmt` script, use `bun fmt --no-script` or rename that script so `bun fmt` runs the built-in formatter.",
+        46,
+    )
+    details.scope = .Some(.Workflow)
+    let findings = Vec.new()
+    findings.push(build_diagnostic(
+        workflow,
+        prefer_bun_fmt_over_prettier_meta(),
+        .Some(workflow.root),
+        .Legacy(details),
+    ))
+    findings
+}
+
+/// `\bbun\s+fmt\b` case-insensitive.
+fn contains_bun_fmt(blob: str) -> bool {
+    let from: u64 = 0
+    while from < blob.len() {
+        let idx = find_ci(blob, "bun", from) ?? blob.len()
+        if idx >= blob.len() {
+            return false
+        }
+        let prev_ok = idx == 0 || !is_word_byte(blob.byte(idx - 1))
+        let after = idx + 3
+        while after < blob.len() && (blob.byte(after) == 32 || blob.byte(after) == 9) {
+            after += 1
+        }
+        if prev_ok && after > idx + 3 && starts_with_ci(blob[after..], "fmt") {
+            let end = after + 3
+            if end >= blob.len() || !is_word_byte(blob.byte(end)) {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn has_bun_fmt_phrase(workflow: WorkflowDocument) -> bool {
+    contains_bun_fmt(workflow_fact_lowered_step_text(workflow))
+}

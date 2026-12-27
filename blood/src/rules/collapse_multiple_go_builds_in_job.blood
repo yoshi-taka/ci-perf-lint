@@ -1,0 +1,141 @@
+namespace actions_performance_lint
+
+// Port of src/rules/collapse-multiple-go-builds-in-job.ts.
+
+pub fn collapse_multiple_go_builds_in_job_meta() -> RuleMeta {
+    RuleMeta.new(
+        "collapse-multiple-go-builds-in-job",
+        .Warning,
+        .Medium,
+        "docs/rules/collapse-multiple-go-builds-in-job.md",
+    )
+}
+
+fn collapse_step_has_multi_package_go_build(step: WorkflowStep) -> bool {
+    for command in collect_go_build_commands(step.run ?? "") {
+        if command.targets.len() >= 2 {
+            return true
+        }
+    }
+    false
+}
+
+fn collapse_value_text(value: YamlValue) -> str {
+    match value {
+        .Null => "n".clone(),
+        .Bool(b) => if b { "b1".clone() } else { "b0".clone() },
+        .Int(i) => "i$i",
+        .Float(f) => "f$f",
+        .Str(s) => "s${s.len()}:$s",
+        .Seq(items) => {
+            let out = "[${items.len()}:"
+            for item in items {
+                let text = collapse_value_text(item)
+                out.push("${text.len()}:$text;")
+            }
+            out.push("]")
+            out
+        }
+        .Map(pairs) => {
+            let out = "{${pairs.len()}:"
+            for pair in pairs {
+                out.push("${pair.key.len()}:${pair.key}=")
+                let text = collapse_value_text(pair.value)
+                out.push("${text.len()}:$text;")
+            }
+            out.push("}")
+            out
+        }
+    }
+}
+
+fn collapse_env_key(env: Map<str, YamlValue>) -> str {
+    let keys: Vec<str> = Vec.new()
+    env.for_each { key, _ =>
+        keys.push(key.clone())
+    }
+    keys.sort()
+    let out = ""
+    for key in keys {
+        let value: YamlValue = env.get(key) ?? .Null
+        let text = collapse_value_text(value)
+        out.push("${key.len()}:$key=${text.len()}:$text;")
+    }
+    out
+}
+
+pub fn check_collapse_multiple_go_builds_in_job(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = collapse_multiple_go_builds_in_job_meta()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let analysis = get_job_step_analysis(job)
+        if analysis.go_build_occurrence_total < 2 {
+            continue
+        }
+        let has_multi = false
+        for step in job.steps {
+            if collapse_step_has_multi_package_go_build(step) {
+                has_multi = true
+            }
+        }
+        if has_multi {
+            continue
+        }
+
+        let groups: Map<str, Vec<u64>> = Map.new()
+        let order: Vec<str> = Vec.new()
+        let si: u64 = 0
+        while si < job.steps.len() {
+            let step = job.steps[si]
+            let env = workflow_step_env(workflow, job, step)
+            let env_key = collapse_env_key(env)
+            let working_directory = workflow_working_directory(workflow, job, step)
+            let condition = step.if_cond ?? ""
+            for command in collect_go_build_commands(step.run ?? "") {
+                let key = "${command.variant.len()}:${command.variant}|${working_directory.len()}:$working_directory|${env_key.len()}:$env_key|${condition.len()}:$condition"
+                if !groups.contains(key.clone()) {
+                    order.push(key.clone())
+                }
+                let group: Vec<u64> = groups.get(key.clone()) ?? Vec.new()
+                group.push(si)
+                let _ = groups.insert(key, group)
+            }
+            si += 1
+        }
+
+        let first_index: Option<u64> = .None
+        let compatible_count: u64 = 0
+        for key in order {
+            let group: Vec<u64> = groups.get(key) ?? Vec.new()
+            if group.len() >= 2 {
+                first_index = .Some(group[0])
+                compatible_count = group.len()
+                break
+            }
+        }
+        let .Some(step_index) = first_index else { continue }
+        let first_build_step = job.steps[step_index]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs $compatible_count separate `go build` commands.",
+            "These Go builds have matching visible compilation flags, environment, working directory and step conditions. Combining compatible targets may reduce invocation overhead; Go's build cache already reuses compiler results across separate processes, so repeated commands alone do not prove recompilation.",
+            "Collapse separate Go binary builds into one `go build` command where output layout allows it, or use one scripted build step that builds packages together before Docker packaging.",
+            "Compare Go build wall-clock time before and after replacing repeated go build commands with one multi-package build.",
+            "Review job \"${job.id}\" in ${workflow.relative_path} and combine repeated `go build` commands when they are building related packages for the same image or release set.",
+            66,
+        )
+        let node: Option<yaml.NodeId> = match first_build_step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(first_build_step.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            meta,
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

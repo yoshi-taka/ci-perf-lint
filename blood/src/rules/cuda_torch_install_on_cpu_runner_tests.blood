@@ -1,0 +1,135 @@
+namespace actions_performance_lint
+
+// Tests for cuda-torch-install-on-cpu-runner.
+
+test "cuda torch install on a standard Ubuntu x64 runner is flagged" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install torch torchvision\n      - run: pytest\n",
+    )?
+    let findings = check_cuda_torch_install_on_cpu_runner(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "cuda-torch-install-on-cpu-runner"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 48
+    assert findings[0].message.contains("Job \"test\"")
+    assert findings[0].message.contains("torch")
+    assert findings[0].message.contains("torchvision")
+}
+
+test "cuda torch rule skips CPU index and CPU backend installs" {
+    let option_cpu = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu\n      - run: pytest\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(option_cpu).len() == 0
+
+    let env_cpu = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    env:\n      PIP_INDEX_URL: https://download.pytorch.org/whl/cpu\n    steps:\n      - run: pip install torch\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(env_cpu).len() == 0
+
+    let uv_cpu = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv pip install torch\n        env:\n          UV_TORCH_BACKEND: cpu\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(uv_cpu).len() == 0
+
+    let pinned_cpu = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install torch==2.1.0+cpu\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(pinned_cpu).len() == 0
+}
+
+test "cuda torch rule skips visible CUDA intent" {
+    let env_intent = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\nenv:\n  TORCH_CUDA_ARCH_LIST: \"8.0\"\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install torch==2.1.0\n      - run: nvcc -V\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(env_intent).len() == 0
+
+    let cu_index = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install torch --extra-index-url https://download.pytorch.org/whl/cu121\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(cu_index).len() == 0
+
+    let uv_cu = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv pip install torch\n        env:\n          UV_TORCH_BACKEND: cu121\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(uv_cu).len() == 0
+
+    let toolkit_action = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install torch\n      - uses: Jimver/cuda-toolkit@v0.2.13\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(toolkit_action).len() == 0
+}
+
+test "cuda torch rule handles matrix labels, GPU runners and containers" {
+    let matrix_ubuntu = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: $${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        python-version: [\"3.8\", \"3.9\"]\n        include:\n          - os: ubuntu-20.04\n            python-version: \"3.8\"\n    steps:\n      - run: pip install torch\n      - run: pytest\n",
+    )?
+    let found = check_cuda_torch_install_on_cpu_runner(matrix_ubuntu)
+    assert found.len() == 1
+    assert found[0].message.contains("Job \"build\"")
+
+    let matrix_mixed = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: $${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n    steps:\n      - run: pip install torch\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(matrix_mixed).len() == 0
+
+    let gpu = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  train:\n    runs-on: [self-hosted, linux, x64, gpu]\n    steps:\n      - run: pip install torch\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(gpu).len() == 0
+
+    let container = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    container: python:3.11\n    steps:\n      - run: pip install torch\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(container).len() == 0
+}
+
+test "cuda torch rule ignores requirements files, exclusions and non-torch packages" {
+    let requirements = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install -r requirements.txt\n      - run: pytest\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(requirements).len() == 0
+
+    let excluded = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - if: runner.os == 'macOS'\n        run: pip install torch\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(excluded).len() == 0
+
+    let unrelated = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pip install pytest\n",
+    )?
+    assert check_cuda_torch_install_on_cpu_runner(unrelated).len() == 0
+}

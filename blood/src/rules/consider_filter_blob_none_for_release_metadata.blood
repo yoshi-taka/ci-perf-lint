@@ -1,0 +1,843 @@
+namespace actions_performance_lint
+
+// Port of src/rules/consider-filter-blob-none-for-release-metadata.ts.
+// The repository-precedent-gated diff-based branch and consensus enrichment
+// wait for repository signals; the metadata branch is ported.
+
+pub fn consider_filter_blob_none_for_release_metadata_meta() -> RuleMeta {
+    RuleMeta.new(
+        "consider-filter-blob-none-for-release-metadata",
+        .Warning,
+        .Medium,
+        "docs/rules/consider-filter-blob-none-for-release-metadata.md",
+    )
+}
+
+fn cfb_join_words(words: Vec<str>, start: u64, end: u64) -> str {
+    let out = ""
+    let i: u64 = start
+    while i < end && i < words.len() {
+        if i > start {
+            out.push(" ")
+        }
+        out.push(words[i].clone())
+        i += 1
+    }
+    out
+}
+
+fn cfb_words_has_help(words: Vec<str>) -> bool {
+    for w in words {
+        if w == "--help" || w == "-h" || w == "--version" {
+            return true
+        }
+    }
+    false
+}
+
+fn cfb_is_metadata_tool(tool: str) -> bool {
+    let prefixes = "commitlint|semantic-release|release-it|changeset|git-cliff|conventional-changelog|changelogithub|release-please"
+        .split("|")
+    for p in prefixes {
+        if tool.starts_with(p) {
+            let rest = tool[p.len()..]
+            if rest.len() == 0 || rest.starts_with(".") || rest.starts_with(":") || rest.starts_with("-") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn cfb_metadata_evidence(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
+    let evidence: Vec<str> = Vec.new()
+    let uses = step.uses ?? ""
+    evidence.push(ascii_lower(uses))
+    let value_flags = "-f|-F|--field|--raw-field|-H|--header|-X|--method|--input|--hostname|-q|--jq|-t|--template"
+        .split("|")
+    for words in shell_non_display_invocations(step.run ?? "", true) {
+        if cfb_words_has_help(words) {
+            continue
+        }
+        let tool = if words.len() > 0 { words[0].clone() } else { "".clone() }
+        let action = if words.len() > 1 { words[1].clone() } else { "".clone() }
+        let task = if words.len() > 2 { words[2].clone() } else { "".clone() }
+        let mut_tool = tool.clone()
+        if tool == "npm" && (action == "run" || action == "run-script") {
+            mut_tool = task.clone()
+        }
+        if mut_tool == "git" {
+            evidence.push(cfb_join_words(words, 0, 2))
+            continue
+        }
+        if mut_tool == "gh" && action == "release" {
+            evidence.push(cfb_join_words(words, 0, 3))
+            continue
+        }
+        if mut_tool == "gh" && action == "api" {
+            let arg = ""
+            let i: u64 = 2
+            let done = false
+            while i < words.len() && !done {
+                let a = words[i]
+                if value_flags.contains(a) {
+                    i += 2
+                    continue
+                }
+                if !a.starts_with("-") {
+                    arg = a.clone()
+                    done = true
+                }
+                i += 1
+            }
+            if arg.len() > 0 {
+                evidence.push("gh api $arg")
+            }
+            continue
+        }
+        if cfb_is_metadata_tool(mut_tool) {
+            evidence.push(mut_tool)
+        }
+        let _ = workflow
+    }
+    evidence
+}
+
+fn cfb_contains_any(text: str, items: Vec<str>) -> bool {
+    for item in items {
+        if text.contains(item) {
+            return true
+        }
+    }
+    false
+}
+
+fn cfb_history_metadata_text(text: str) -> bool {
+    cfb_contains_any(
+        text,
+        "gh release create|gh release view|gh release edit|gh release upload|/releases|git describe|git tag|git rev-list|git log|commitlint|release notes|changelog|previous tag|semantic-release|release-it|changeset|git-cliff|conventional-changelog|changelogithub|release-please|googleapis/release-please-action@|release-please-automation-action@|softprops/action-gh-release@|ncipollo/release-action@|release-drafter/release-drafter@|actions/create-release@|e18e/action-dependency-diff@"
+            .split("|"),
+    )
+}
+
+fn cfb_strong_release_text(text: str) -> bool {
+    cfb_contains_any(
+        text,
+        "gh release create|gh release view|gh release edit|gh release upload|/releases|git describe|git tag|git rev-list|git log|previous tag|release notes|changelog|git-cliff|conventional-changelog|changelogithub|release-please|googleapis/release-please-action@|release-please-automation-action@|softprops/action-gh-release@|ncipollo/release-action@|release-drafter/release-drafter@|actions/create-release@|e18e/action-dependency-diff@"
+            .split("|"),
+    )
+}
+
+fn cfb_job_looks_history_metadata_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let workflow_name = ascii_lower(workflow.name ?? "")
+    let job_id = ascii_lower(job.id)
+    let phrases = "release notes|changelog".split("|")
+    let words = "tag|version|release|commitlint".split("|")
+    for phrase in phrases {
+        if workflow_name.contains(phrase) || job_id.contains(phrase) || job_id.contains("release-notes")
+            || job_id.contains("release_notes")
+        {
+            return true
+        }
+    }
+    for word in words {
+        if wa_has_word(workflow_name, word) || wa_has_word(job_id, word) {
+            return true
+        }
+    }
+    for step in job.steps {
+        for text in cfb_metadata_evidence(workflow, step) {
+            if cfb_history_metadata_text(text) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn cfb_job_has_strong_release_signal(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for text in cfb_metadata_evidence(workflow, step) {
+            if cfb_strong_release_text(text) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn cfb_job_looks_commit_metadata_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if ascii_lower(job.id).contains("commitlint") {
+        return true
+    }
+    for step in job.steps {
+        for text in cfb_metadata_evidence(workflow, step) {
+            if text.contains("commitlint") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn cfb_words_have_any(words: Vec<str>, values: Vec<str>) -> bool {
+    for w in words {
+        if values.contains(w) {
+            return true
+        }
+    }
+    false
+}
+
+fn cfb_heavy_invocation(head: Vec<str>) -> bool {
+    if head.len() == 0 {
+        return false
+    }
+    let tool = head[0]
+    if tool == "npm" {
+        for i in 1..head.len() {
+            let w = head[i]
+            if w == "ci" || w == "install" {
+                return true
+            }
+            if w == "run" && i + 1 < head.len() && head[i + 1] == "build" {
+                return true
+            }
+        }
+        return false
+    }
+    if tool == "pnpm" || tool == "yarn" {
+        for w in head {
+            if w == "install" || w == "build" {
+                return true
+            }
+        }
+        return false
+    }
+    if tool == "bun" {
+        for i in 1..head.len() {
+            if head[i] == "install" {
+                return true
+            }
+            if head[i] == "run" && i + 1 < head.len() && head[i + 1] == "build" {
+                return true
+            }
+        }
+        return false
+    }
+    if tool == "pytest" || tool == "jest" || tool == "vitest" || tool == "gradle" || tool == "mvn"
+        || tool == "tauri" || tool == "electron-builder"
+    {
+        return true
+    }
+    if tool == "cargo" && head.len() > 1 {
+        return cfb_words_have_any(
+            head,
+            "build|check|clippy|test|bench|doc|package|publish|install|b|c|t|ck|br|cl|rr".split("|"),
+        )
+    }
+    if tool == "docker" && head.len() > 1 && head[1] == "build" {
+        return true
+    }
+    false
+}
+
+fn cfb_step_heavy_build_or_install(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let run = step.run ?? ""
+    if detect_install_command_from_text(run).is_some() {
+        return true
+    }
+    for words in repository_invocations(run) {
+        if cfb_heavy_invocation(repository_command_head(words)) {
+            return true
+        }
+    }
+    let uses = ascii_lower(step.uses ?? "")
+    cfb_contains_any(
+        uses,
+        "npm ci|npm install|npm run build|pnpm install|pnpm build|yarn install|yarn build|bun install|bun run build|pytest|jest|vitest|cargo build|cargo test|gradle|mvn|tauri|electron-builder|docker build"
+            .split("|"),
+    )
+}
+
+fn cfb_step_blob_hungry_release(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    let with_value: YamlValue = match step.with_value(workflow) {
+        .Some(v) => YamlValue.dupe(v),
+        .None => .Null
+    }
+    match with_value.get("install-code-deps") {
+        .Some(.Bool(true)) => {
+            if step.uses is .Some(_) {
+                return true
+            }
+        }
+        .Some(.Str(s)) => {
+            if s == "true" && step.uses is .Some(_) {
+                return true
+            }
+        }
+        _ => {}
+    }
+    for words in repository_invocations(step.run ?? "") {
+        let head = repository_command_head(words)
+        let first = if head.len() > 0 { head[0] } else { "" }
+        let action = if head.len() > 1 { head[1] } else { "" }
+        if invocation_work_name(head.clone()) == "release:publish" {
+            return true
+        }
+        let head_text = cfb_join_words(head.clone(), 0, head.len())
+        if cfb_starts_blob_hungry(head, head_text) {
+            return true
+        }
+        if first == "yarn" && action == "task" {
+            let i: u64 = 2
+            while i < words.len() {
+                let w = words[i]
+                if w == "compile" || w.ends_with("=compile") {
+                    return true
+                }
+                i += 1
+            }
+        }
+    }
+    false
+}
+
+fn cfb_starts_blob_hungry(head: Vec<str>, head_text: str) -> bool {
+    if head_text.starts_with("changeset version") || head_text.starts_with("release:publish") {
+        return true
+    }
+    if head.len() == 0 {
+        return false
+    }
+    let tool = head[0]
+    if tool == "npm" || tool == "pnpm" || tool == "yarn" || tool == "bun" {
+        for i in 1..head.len() {
+            let w = head[i]
+            if w == "build" || w == "bump" || w == "compile" || w == "pack" || w == "publish" {
+                return true
+            }
+            if w == "run" && i + 1 < head.len() {
+                let nx = head[i + 1]
+                if nx == "build" || nx == "bump" || nx == "compile" || nx == "pack" || nx == "publish" {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn cfb_job_has_unmodeled_work(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let allowed = "actions/checkout@|actions/upload-artifact@|actions/download-artifact@|actions/cache@"
+        .split("|")
+    for step in job.steps {
+        if workflow_has_unmodeled_shell(workflow, job, step)
+            || text_has_opaque_repository_execution(step.run ?? "")
+        {
+            return true
+        }
+        match step.uses {
+            .Some(u) => {
+                let lower = ascii_lower(u)
+                let allowed_use = false
+                for p in allowed {
+                    if lower.starts_with(p) {
+                        let found = true
+                        let _ = found
+                    }
+                }
+                if !(lower.starts_with("actions/checkout@")
+                    || lower.starts_with("actions/upload-artifact@")
+                    || lower.starts_with("actions/download-artifact@")
+                    || lower.starts_with("actions/cache@"))
+                    && !cfb_history_metadata_text(lower)
+                    && get_step_facts(workflow.doc, step).setup_action_kind.is_none()
+                {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn cfb_explicit_filtered_fetch_candidate(job: WorkflowJob) -> bool {
+    let ignored = "--upload-pack --server-option -o --refmap --shallow-since --shallow-exclude --negotiation-tip --recurse-submodules --jobs -j"
+        .split(" ")
+    for step in job.steps {
+        for words in shell_non_display_invocations(step.run ?? "", false) {
+            if words.len() < 2 {
+                continue
+            }
+            if words[0] != "git" || words[1] != "fetch" {
+                continue
+            }
+            let depth = ""
+            let has_depth = false
+            let filtered = false
+            let mut_skip_help = false
+            let i: u64 = 2
+            let mut_i = i
+            while mut_i < words.len() {
+                let arg = words[mut_i]
+                if arg == "--" {
+                    break
+                }
+                if arg == "--help" || arg == "-h" || arg == "--dry-run" || arg == "-n" {
+                    mut_skip_help = true
+                    break
+                }
+                if arg == "--depth" {
+                    if mut_i + 1 < words.len() {
+                        mut_i += 1
+                        depth = words[mut_i].clone()
+                        has_depth = true
+                    }
+                } else if arg.starts_with("--depth=") {
+                    depth = arg[8..].clone()
+                    has_depth = true
+                } else if arg == "--filter" || arg.starts_with("--filter=") {
+                    filtered = true
+                } else if ignored.contains(arg) {
+                    mut_i += 1
+                }
+                mut_i += 1
+            }
+            if mut_skip_help || filtered || !has_depth {
+                continue
+            }
+            let digits = depth.len() > 0 && all_digits(depth)
+            if digits {
+                let n = std.num.parse_u64(depth) ?? 0
+                if n > 1 {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn cfb_checkout_step(workflow: WorkflowDocument, job: WorkflowJob) -> Option<WorkflowStep> {
+    for step in job.steps {
+        if get_step_facts(workflow.doc, step).is_checkout {
+            return .Some(step.clone())
+        }
+    }
+    .None
+}
+
+fn cfb_checkout_input(step: WorkflowStep, key: str) -> Option<str> {
+    match step.with_cache.get(key) {
+        .Some(.Str(s)) => {
+            let trimmed = s.trim().clone()
+            if trimmed.len() > 0 {
+                .Some(trimmed)
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+}
+
+fn cfb_has_sparse_checkout(step: WorkflowStep) -> bool {
+    cfb_checkout_input(step, "sparse-checkout").is_some()
+}
+
+fn cfb_has_blob_none_filter(step: WorkflowStep) -> bool {
+    match cfb_checkout_input(step, "filter") {
+        .Some(v) => v == "blob:none",
+        .None => false
+    }
+}
+
+fn cfb_has_deep_history(step: WorkflowStep) -> bool {
+    match step.with_cache.get("fetch-depth") {
+        .Some(.Int(0)) => true,
+        .Some(.Str(s)) => {
+            if s == "0" {
+                true
+            } else if s.len() >= 4 && all_digits(s) {
+                let n = std.num.parse_u64(s) ?? 0
+                n > 1000
+            } else {
+                false
+            }
+        }
+        .Some(.Int(n)) => n > 1000,
+        _ => false
+    }
+}
+
+fn cfb_job_uses_local_action(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if (step.uses ?? "").starts_with("./") {
+            return true
+        }
+    }
+    false
+}
+
+fn cfb_job_has_wide_repo_access(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if text_has_wide_repository_access(step.run ?? "") {
+            return true
+        }
+    }
+    false
+}
+
+fn cfb_job_has_heavy_build_or_install(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if cfb_step_heavy_build_or_install(workflow, step) {
+            return true
+        }
+    }
+    false
+}
+
+fn cfb_job_is_repo_editing_agentic_docs(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        let uses = ascii_lower(step.uses ?? "")
+        let mut_agent = cfb_contains_any(
+            uses,
+            "sst/opencode/github@|claude|codex|openai|anthropic|gemini|ai agent|agentic|autofix|code review"
+                .split("|"),
+        )
+        if !mut_agent {
+            for words in repository_invocations(step.run ?? "") {
+                let tool = if words.len() > 0 { words[0] } else { "" }
+                if cfb_contains_any(
+                    tool,
+                    "sst/opencode/github@|claude|codex|openai|anthropic|gemini|ai agent|agentic|autofix|code review"
+                        .split("|"),
+                ) {
+                    mut_agent = true
+                }
+            }
+        }
+        if !mut_agent {
+            continue
+        }
+        let with_text = match step.with_value(workflow) {
+            .Some(v) => cfb_value_text(v),
+            .None => "".clone()
+        }
+        let text = ascii_lower("${step.name ?? ""} ${step.run ?? ""} $uses $with_text")
+        if cfb_contains_any(
+            text,
+            "content/docs|docs/|documentation|update docs|write docs|edit docs|changed files|modified files"
+                .split("|"),
+        ) {
+            return true
+        }
+    }
+    false
+}
+
+fn cfb_value_text(value: YamlValue) -> str {
+    match value {
+        .Str(s) => s.clone(),
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Int(i) => "$i",
+        .Float(f) => "$f",
+        .Seq(items) => {
+            let out = ""
+            for it in items {
+                out.push(cfb_value_text(it))
+                out.push(" ")
+            }
+            out
+        }
+        .Map(pairs) => {
+            let out = ""
+            for p in pairs {
+                out.push(p.key.clone())
+                out.push(":")
+                out.push(cfb_value_text(p.value))
+                out.push(" ")
+            }
+            out
+        }
+        .Null => "".clone()
+    }
+}
+
+fn cfb_step_has_history_metadata(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
+    for text in cfb_metadata_evidence(workflow, step) {
+        if cfb_history_metadata_text(text) {
+            return true
+        }
+    }
+    false
+}
+
+fn cfb_diff_based_job(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let reads_history = false
+    for step in job.steps {
+        for words in repository_invocations(step.run ?? "") {
+            let head = repository_command_head(words)
+            if head.len() >= 2 && head[0] == "git" {
+                let action = head[1]
+                if action == "diff" || action == "log" || action == "rev-list"
+                    || action == "merge-base" || action == "show" || action == "cat-file"
+                    || action == "describe"
+                {
+                    reads_history = true
+                }
+            }
+        }
+    }
+    reads_history || job_binds_diff_base_variable(workflow, job)
+}
+
+fn cfb_eagerly_reads_historical_blobs(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for words in repository_invocations(step.run ?? "") {
+            let head = repository_command_head(words)
+            if head.len() < 2 || head[0] != "git" {
+                continue
+            }
+            let action = head[1]
+            if action == "archive" {
+                return true
+            }
+            if action == "log" {
+                for word in words.clone() {
+                    if word == "-p" || word == "--p" || word == "-patch" || word == "--patch"
+                        || word == "-full-diff" || word == "--full-diff" || word == "-stat"
+                        || word == "--stat"
+                    {
+                        return true
+                    }
+                }
+            }
+            if action == "grep" {
+                let i: u64 = 2
+                while i < words.len() {
+                    let word = words[i]
+                    if !word.starts_with("-") && word.len() > 0 {
+                        return true
+                    }
+                    i += 1
+                }
+            }
+        }
+    }
+    false
+}
+
+fn cfb_evaluate_metadata_job(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    context: RuleContext,
+    meta: RuleMeta,
+) -> Option<Diagnostic> {
+    if !cfb_job_looks_history_metadata_like(workflow, job) {
+        return .None
+    }
+    let mut_has_metadata = false
+    for step in job.steps {
+        if cfb_step_has_history_metadata(workflow, step) {
+            mut_has_metadata = true
+        }
+    }
+    let explicit_fetch = cfb_explicit_filtered_fetch_candidate(job)
+    if !mut_has_metadata && !explicit_fetch {
+        return .None
+    }
+    let checkout = cfb_checkout_step(workflow, job) ?? return .None
+    if cfb_has_blob_none_filter(checkout) {
+        return .None
+    }
+    let depth_value = checkout.with_cache.get("fetch-depth") ?? .Int(1)
+    let has_historical_blobs = match depth_value {
+        .Int(n) => n == 0 || n > 1,
+        .Str(s) => {
+            if all_digits(s) {
+                let n = std.num.parse_u64(s) ?? 0
+                n == 0 || n > 1
+            } else {
+                false
+            }
+        }
+        _ => false
+    }
+    if !has_historical_blobs && !explicit_fetch {
+        return .None
+    }
+    if !cfb_has_deep_history(checkout)
+        && !job_fact_has_history_dependent_command(workflow, job)
+    {
+        return .None
+    }
+    if cfb_job_has_wide_repo_access(job)
+        || cfb_job_has_heavy_build_or_install(workflow, job)
+        || cfb_step_blob_hungry_release_job(workflow, job)
+        || cfb_job_is_repo_editing_agentic_docs(workflow, job)
+        || cfb_job_has_unmodeled_work(workflow, job)
+        || cfb_job_uses_local_action(job)
+    {
+        return .None
+    }
+    let scope_prefixes = collect_scope_prefixes(workflow, job)
+    let scope_count = scope_prefixes.len()
+    if !cfb_job_looks_commit_metadata_like(workflow, job)
+        && !cfb_job_has_strong_release_signal(workflow, job)
+        && !explicit_fetch
+        && !cfb_has_sparse_checkout(checkout)
+        && (scope_count == 0 || scope_count > 3)
+    {
+        return .None
+    }
+    let scope_text = if scope_count > 0 {
+        let quoted = ""
+        let i = 0
+        while i < scope_count {
+            if i > 0 {
+                quoted.push(", ")
+            }
+            quoted.push("\"")
+            quoted.push(scope_prefixes[i].clone())
+            quoted.push("\"")
+            i += 1
+        }
+        " while touching only $quoted"
+    } else {
+        ""
+    }
+    let why = "fetch-depth controls how many commits and trees are fetched; blobs are the file contents attached to those commits. This job appears to focus on commit, tag, version, or release metadata$scope_text, so `filter: blob:none` can keep the same history depth while avoiding most file-content transfer until a file is actually read."
+    let suggestion = if explicit_fetch {
+        "If this job mostly needs commit history, tags, and release metadata rather than repository file contents, keep the same depth and test checkout with `filter: blob:none`; if the later explicit `git fetch --depth` is the main history transfer, test adding `--filter=blob:none` there too."
+    } else {
+        "If this job mostly needs commit history, tags, and release metadata rather than repository file contents, keep the same depth and test checkout with `filter: blob:none`."
+    }
+    let measurement = if explicit_fetch {
+        "Compare checkout duration, explicit git fetch duration, transferred data, lazy blob fetches, and total job time before and after adding blob filtering with the same fetch depth."
+    } else {
+        "Compare checkout duration, transferred data, lazy blob fetches, and total job time before and after adding `filter: blob:none` with the same fetch depth."
+    }
+    let score: u64 = if cfb_has_sparse_checkout(checkout) { 74 } else { 68 }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Job \"${job.id}\" keeps enough git history for metadata work, but checkout still downloads file blobs eagerly.",
+        why,
+        suggestion,
+        measurement,
+        "Review ${workflow.relative_path} job \"${job.id}\" and test whether checkout can use filter: blob:none while preserving its commit, tag, release-notes, or versioning behavior.",
+        score,
+    )
+    let node: Option<yaml.NodeId> = match checkout.with_node {
+        .Some(n) => .Some(n),
+        .None => match checkout.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(checkout.node)
+        }
+    }
+    let built = build_diagnostic(workflow, meta, node, .Legacy(details))
+    .Some(enrich_blob_none_release_metadata(
+        built,
+        context,
+        workflow,
+        job,
+    ))
+}
+
+fn cfb_evaluate_diff_based_job(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    context: RuleContext,
+    meta: RuleMeta,
+) -> Option<Diagnostic> {
+    if !cfb_diff_based_job(workflow, job) {
+        return .None
+    }
+    if context.repository.repo_precedents.blob_none_checkouts.len() == 0 {
+        return .None
+    }
+    let checkout = cfb_checkout_step(workflow, job) ?? return .None
+    if cfb_has_blob_none_filter(checkout.clone()) {
+        return .None
+    }
+    if cfb_has_sparse_checkout(checkout.clone()) {
+        return .None
+    }
+    if !cfb_has_deep_history(checkout.clone()) {
+        return .None
+    }
+    if cfb_job_has_wide_repo_access(job)
+        || cfb_job_has_heavy_build_or_install(workflow, job)
+        || cfb_eagerly_reads_historical_blobs(job)
+    {
+        return .None
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Job \"${job.id}\" computes changes against git history, but its checkout downloads every historical file blob eagerly.",
+        "This job runs diff- or merge-base-style history work, which reads only the blobs its diff touches, yet the full-history checkout transfers every file version up front. `filter: blob:none` keeps the same commits and trees and fetches file contents only when something actually reads them (measured on agent-native: same-commit fetch dropped from ~43s to ~5s when sibling jobs already used it).",
+        "Keep the same fetch depth and test checkout with `filter: blob:none`. The diff still works: git fetches the few blobs it reads on demand.",
+        "Compare checkout fetch duration, transferred data, lazy blob fetches, and total job time before and after adding `filter: blob:none` at the same fetch depth.",
+        "Review ${workflow.relative_path} job \"${job.id}\" and test whether checkout can use filter: blob:none while preserving its diff or merge-base behavior.",
+        62,
+    )
+    let node: Option<yaml.NodeId> = match checkout.with_node {
+        .Some(n) => .Some(n),
+        .None => match checkout.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(checkout.node)
+        }
+    }
+    let built = build_diagnostic(workflow, meta, node, .Legacy(details))
+    .Some(enrich_blob_none_release_metadata(
+        built,
+        context,
+        workflow,
+        job,
+    ))
+}
+
+pub fn check_consider_filter_blob_none_for_release_metadata(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let context = RuleContext.new()
+    check_consider_filter_blob_none_for_release_metadata_with_context(workflow, context)
+}
+
+pub fn check_consider_filter_blob_none_for_release_metadata_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = consider_filter_blob_none_for_release_metadata_meta()
+    for job in workflow.jobs {
+        let metadata_opt = cfb_evaluate_metadata_job(
+            workflow,
+            job,
+            context,
+            meta.clone(),
+        )
+        match metadata_opt {
+            .Some(finding) => findings.push(finding),
+            .None => match cfb_evaluate_diff_based_job(
+                workflow,
+                job,
+                context,
+                meta.clone(),
+            ) {
+                .Some(finding) => findings.push(finding),
+                .None => {}
+            }
+        }
+    }
+    findings
+}
+
+fn cfb_step_blob_hungry_release_job(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    for step in job.steps {
+        if cfb_step_blob_hungry_release(workflow, step) {
+            return true
+        }
+    }
+    false
+}

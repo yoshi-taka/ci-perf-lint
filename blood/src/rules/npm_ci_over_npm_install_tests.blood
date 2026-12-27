@@ -1,0 +1,41 @@
+namespace actions_performance_lint
+
+// Mirrors the intent of prefer-npm-ci in the TS suite.
+
+fn npm_ci_workflow(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    steps:\n      - run: $run\n",
+    )?
+}
+
+test "prefer-npm-ci flags plain npm install forms" {
+    for run in ["npm install", "npm i --no-audit --no-fund", "npm install --omit=dev", "npm install --include=optional"] {
+        let w = npm_ci_workflow(run)?
+        let findings = check_prefer_npm_ci(w)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "prefer-npm-ci"
+        assert findings[0].severity == .Warning
+        assert findings[0].confidence == .High
+        assert findings[0].score == 60
+    }
+}
+
+test "prefer-npm-ci leaves npm ci, package adds and lockfile-only commands alone" {
+    for run in [
+        "npm ci",
+        "npm install lodash",
+        "npm install --package-lock-only",
+        "npm install --dry-run",
+        "echo npm install",
+    ] {
+        let w = npm_ci_workflow(run)?
+        assert check_prefer_npm_ci(w).len() == 0
+    }
+}
+
+test "prefer-npm-ci reports each plain install segment" {
+    let w = npm_ci_workflow("npm install --ignore-scripts && npm install")?
+    assert check_prefer_npm_ci(w).len() == 2
+}

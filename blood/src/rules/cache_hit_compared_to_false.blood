@@ -1,0 +1,152 @@
+namespace actions_performance_lint
+
+// Port of src/rules/cache-hit-compared-to-false.ts.
+
+pub fn cache_hit_compared_to_false_meta() -> RuleMeta {
+    RuleMeta.new(
+        "cache-hit-compared-to-false",
+        .Warning,
+        .High,
+        "docs/rules/cache-hit-compared-to-false.md",
+    )
+}
+
+pub struct CacheHitComparison {
+    pub reference: str
+    pub literal: str
+}
+
+fn literal_at(text: str, i: u64) -> Option<str> {
+    if starts_at(text, i, "'false'") {
+        return .Some("'false'".clone())
+    }
+    if starts_at(text, i, "\"false\"") {
+        return .Some("\"false\"".clone())
+    }
+    if starts_with_ci(text[i..], "false") {
+        let after = i + 5
+        if after >= text.len() || !is_word_byte(text.byte(after)) {
+            return .Some("false".clone())
+        }
+    }
+    .None
+}
+
+/// Every `<steps|needs>.<id>.outputs.cache-hit (==|!=) <false literal>`.
+fn cache_hit_comparisons(text: str) -> Vec<CacheHitComparison> {
+    let out = Vec.new()
+    let from: u64 = 0
+    let going = true
+    while going && from < text.len() {
+        let .Some(at) = find_ci(text, ".outputs.cache-hit", from) else {
+            going = false
+            continue
+        }
+        let hit_end = at + 18
+        match cache_hit_ref_start(text, at) {
+            .Some(ref_start) => {
+                let mut_i = hit_end
+                while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
+                    mut_i += 1
+                }
+                let has_op = starts_at(text, mut_i, "==") || starts_at(text, mut_i, "!=")
+                if !has_op {
+                    from = at + 1
+                    continue
+                }
+                mut_i += 2
+                while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
+                    mut_i += 1
+                }
+                match literal_at(text, mut_i) {
+                    .Some(literal) => {
+                        out.push(CacheHitComparison {
+                            reference: text[ref_start..hit_end].trim().clone(),
+                            literal: literal.clone(),
+                        })
+                        from = mut_i + literal.len()
+                    }
+                    .None => from = at + 1
+                }
+            }
+            .None => from = at + 1
+        }
+    }
+    out
+}
+
+pub struct CacheHitMatch {
+    pub reference: str
+    pub node: Option<yaml.NodeId>
+}
+
+pub fn check_cache_hit_compared_to_false(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+
+        let matches: Vec<CacheHitMatch> = Vec.new()
+        let sites: Vec<ConditionSite> = Vec.new()
+        if job_condition_site(workflow, job) is .Some(job_site) {
+            sites.push(job_site)
+        }
+        for site in condition_sites(job) {
+            sites.push(ConditionSite {
+                text: site.text.clone(),
+                node: site.node,
+                scope: site.scope,
+                label: site.label.clone(),
+            })
+        }
+        for site in sites {
+            for cmp in cache_hit_comparisons(site.text) {
+                if !cache_hit_comparison_is_broken(classify_comparison_literal(cmp.literal)) {
+                    continue
+                }
+                matches.push(CacheHitMatch { reference: cmp.reference.clone(), node: site.node })
+            }
+        }
+
+        if matches.len() == 0 {
+            continue
+        }
+
+        let references = Set.new()
+        for m in matches {
+            let _ = references.insert(m.reference.clone())
+        }
+        let references_text = ""
+        let first = true
+        references.for_each { r =>
+            if !first {
+                references_text.push(", ")
+            }
+            references_text.push("`")
+            references_text.push(r)
+            references_text.push("`")
+            first = false
+        }
+        let first_node: Option<yaml.NodeId> = if matches.len() > 0 { matches[0].node } else { .None }
+        let node: Option<yaml.NodeId> = match first_node {
+            .Some(n) => .Some(n),
+            .None => .Some(job.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" compares $references_text to the Boolean false, but cache-hit is a string.",
+            "actions/cache and the setup actions expose `cache-hit` as a string ('true' or 'false'). Comparing it with an unquoted `false` compares a string with a Boolean, so the condition is false even when the cache missed.",
+            "Quote the value: use `== 'false'` or `!= 'false'`, or `!= 'true'` / `== 'true'` as the intended branch requires.",
+            "Check whether the guarded step now runs on a cache miss and still skips on a hit; compare its duration and cache-hit logs.",
+            "Review ${workflow.relative_path} job \"${job.id}\" conditions. Quote the cache-hit Boolean comparison (for example == 'false'), or use != 'true' as intended. Do not change cache keys or paths.",
+            55,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            cache_hit_compared_to_false_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}

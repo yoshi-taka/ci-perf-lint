@@ -1,0 +1,148 @@
+namespace actions_performance_lint
+
+// Tests for matrix-shard-denominator-mismatch.
+
+test "matrix shard denominator larger than the matrix is flagged" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n    steps:\n      - run: npx jest --shard=$${{ matrix.shard }}/4\n",
+    )?
+    let findings = check_matrix_shard_denominator_mismatch(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "matrix-shard-denominator-mismatch"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .High
+    assert findings[0].score == 60
+    assert findings[0].message.contains("Job \"test\"")
+    assert findings[0].message.contains("\"shard\" has 3 values")
+    assert findings[0].message.contains("shards into 4")
+}
+
+test "matrix shard denominator matches the matrix and fixture baseline stays silent" {
+    let aligned = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  jest:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n    steps:\n      - run: npx jest --shard=$${{ matrix.shard }}/3\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(aligned).len() == 0
+
+    let dynamic = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  dynamic:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n    steps:\n      - run: npx playwright test --shard=$${{ matrix.shard }}/$${{ strategy.job-total }}\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(dynamic).len() == 0
+}
+
+test "pytest splits and group mismatches are detected in either order" {
+    let splits_first = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        group: [1, 2, 3]\n    steps:\n      - run: pytest --splits 4 --group $${{ matrix.group }}\n",
+    )?
+    let findings = check_matrix_shard_denominator_mismatch(splits_first)
+    assert findings.len() == 1
+    assert findings[0].message.contains("\"group\" has 3 values")
+    assert findings[0].message.contains("shards into 4")
+
+    let group_first = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        group: [1, 2, 3]\n    steps:\n      - run: pytest --group $${{ matrix.group }} --splits 4\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(group_first).len() == 1
+
+    let aligned = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        group: [1, 2, 3]\n    steps:\n      - run: pytest --splits 3 --group $${{ matrix.group }}\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(aligned).len() == 0
+}
+
+test "matrix include entries count toward shard axis size" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2]\n        include:\n          - shard: 3\n    steps:\n      - run: npx jest --shard=$${{ matrix.shard }}/3\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(w).len() == 0
+
+    let wrong = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2]\n        include:\n          - shard: 3\n    steps:\n      - run: npx jest --shard=$${{ matrix.shard }}/2\n",
+    )?
+    let findings = check_matrix_shard_denominator_mismatch(wrong)
+    assert findings.len() == 1
+    assert findings[0].message.contains("\"shard\" has 3 values")
+}
+
+test "matrix shard check runs after echo and normalizes context case" {
+    let echo_then = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n    steps:\n      - run: echo start && npx jest --shard=$${{ matrix.shard }}/4\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(echo_then).len() == 1
+
+    let upper = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n    steps:\n      - run: npx jest --shard=$${{ Matrix.SHARD }}/4\n",
+    )?
+    let findings = check_matrix_shard_denominator_mismatch(upper)
+    assert findings.len() == 1
+    assert findings[0].message.contains("\"shard\" has 3 values")
+}
+
+test "matrix shard check ignores dynamic, excluded, commented and echoed commands" {
+    let dynamic_matrix = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: '$${{ fromJSON(needs.plan.outputs.shards) }}'\n    steps:\n      - run: npx jest --shard=$${{ matrix.shard }}/4\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(dynamic_matrix).len() == 0
+
+    let excluded = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n        exclude:\n          - shard: 2\n    steps:\n      - run: npx jest --shard=$${{ matrix.shard }}/4\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(excluded).len() == 0
+
+    let commented = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n    steps:\n      - run: \"# npx jest --shard=$${{ matrix.shard }}/4\"\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(commented).len() == 0
+
+    let echoed = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n    steps:\n      - run: echo \"npx jest --shard=$${{ matrix.shard }}/4\"\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(echoed).len() == 0
+}
+
+test "matrix shard check emits one diagnostic with multiple mismatches and skips disabled" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n        group: [1, 2]\n    steps:\n      - run: npx jest --shard=$${{ matrix.shard }}/4\n      - run: pytest --splits 3 --group $${{ matrix.group }}\n",
+    )?
+    let findings = check_matrix_shard_denominator_mismatch(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("\"shard\" has 3 values")
+    assert findings[0].message.contains("\"group\" has 2 values")
+    assert findings[0].message.contains("; ")
+
+    let disabled = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    if: false\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n    steps:\n      - run: npx jest --shard=$${{ matrix.shard }}/4\n",
+    )?
+    assert check_matrix_shard_denominator_mismatch(disabled).len() == 0
+}

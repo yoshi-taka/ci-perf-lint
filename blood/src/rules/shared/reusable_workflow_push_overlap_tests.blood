@@ -1,0 +1,67 @@
+namespace actions_performance_lint
+
+// Tests for reusable-workflow-push-overlap.
+
+fn rwpo_test_parse(source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", source)?
+}
+
+test "reusable push overlap: unrestricted scalar and array push" {
+    let caller = rwpo_test_parse(
+        "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    let callee = rwpo_test_parse(
+        "on: [push, workflow_call]\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    assert find_reusable_workflow_push_overlap(caller, callee) == .Some("*")
+}
+
+test "reusable push overlap: literal lists return minimum intersection" {
+    let caller = rwpo_test_parse(
+        "on:\n  push:\n    branches: [zebra, dev, main]\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    let callee = rwpo_test_parse(
+        "on:\n  push:\n    branches: [main, zebra, release]\n  workflow_call:\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    assert find_reusable_workflow_push_overlap(caller, callee) == .Some("main")
+
+    let unrestricted_callee = rwpo_test_parse(
+        "on:\n  push:\n  workflow_call:\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    assert find_reusable_workflow_push_overlap(caller, unrestricted_callee) == .Some("dev")
+
+    let disjoint = rwpo_test_parse(
+        "on:\n  push:\n    branches: [release]\n  workflow_call:\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    assert find_reusable_workflow_push_overlap(caller, disjoint) is .None
+}
+
+test "reusable push overlap: filtered malformed and invalid refs abstain" {
+    let caller = rwpo_test_parse(
+        "on:\n  push:\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    let tagged = rwpo_test_parse(
+        "on:\n  push:\n    tags: [v1]\n  workflow_call:\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    assert find_reusable_workflow_push_overlap(caller, tagged) is .None
+
+    for invalid in ["a/foo.lock/b", "a/.hidden/b", "main.lock"] {
+        let invalid_ref = rwpo_test_parse(
+            "on:\n  push:\n    branches: [$invalid]\n  workflow_call:\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+        )?
+        assert find_reusable_workflow_push_overlap(caller, invalid_ref) is .None
+    }
+
+    let malformed = rwpo_test_parse(
+        "on:\n  push: oops\n  workflow_call:\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    assert find_reusable_workflow_push_overlap(caller, malformed) is .None
+
+    let paths_caller = rwpo_test_parse(
+        "on:\n  push:\n    branches: [main]\n    paths: [src/**]\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    let main_callee = rwpo_test_parse(
+        "on:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps: []\n",
+    )?
+    assert find_reusable_workflow_push_overlap(paths_caller, main_callee) is .None
+}

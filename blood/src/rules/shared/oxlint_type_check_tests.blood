@@ -1,0 +1,80 @@
+namespace actions_performance_lint
+
+// Tests for oxlint-type-check.
+
+fn oxl_eslint(
+    uses_oxlint: bool,
+    major: Option<u64>,
+    minor: Option<u64>,
+    backend: bool,
+) -> EslintSignals {
+    let e = EslintSignals {
+        has_config: false,
+        uses_eslint: false,
+        uses_oxlint,
+        oxlint_major: major,
+        oxlint_minor: minor,
+        has_oxlint_type_aware_backend: backend,
+        plugin_names: Vec.new(),
+        unsupported_plugin_names: Vec.new(),
+        uses_custom_extensions: false,
+        eslint_version_spec: .None,
+        eslint_major: .None,
+        eslint_minor: .None,
+        uses_no_barrel_files_plugin: false,
+        uses_barrel_files_plugin: false,
+    }
+    e
+}
+
+fn oxl_ts(major: Option<u64>) -> TypeScriptSignals {
+    TypeScriptSignals { version_spec: .None, major, minor: .None, manifest_path: .None }
+}
+
+test "tsc type-check detection requires explicit --noEmit semantics" {
+    assert text_runs_tsc_type_check("tsc --noEmit")
+    assert text_runs_tsc_type_check("tsc --noEmit true")
+    assert text_runs_tsc_type_check("tsc -b --noEmit")
+    assert text_runs_tsc_type_check("npx tsc --noEmit")
+    assert !text_runs_tsc_type_check("tsc -b")
+    assert !text_runs_tsc_type_check("tsc --build")
+    assert !text_runs_tsc_type_check("tsc --noEmit false")
+    assert !text_runs_tsc_type_check("tsc --noEmit true --noEmit false")
+    assert !text_runs_tsc_type_check("tsc --help --noEmit")
+    assert !text_runs_tsc_type_check("echo 'tsc --noEmit'")
+    assert !text_runs_tsc_type_check("tsc --outDir dist --noEmit=false")
+}
+
+test "oxlint suggestion combines prerequisites by scope" {
+    let all_ready = oxlint_type_check_suggestion(
+        oxl_eslint(true, .Some(1), .Some(51), true),
+        oxl_ts(.Some(7)),
+    )
+    assert all_ready.contains("The repository's oxlint and TypeScript already meet")
+    assert all_ready.contains("oxlint --type-aware --type-check")
+
+    let missing = oxlint_type_check_suggestion(
+        oxl_eslint(true, .Some(1), .Some(50), false),
+        oxl_ts(.Some(5)),
+    )
+    assert missing.contains("upgrade oxlint to a current release (>=1.51.0")
+    assert missing.contains("add `oxlint-tsgolint@7` or `tsrs`")
+    assert missing.contains("move to TypeScript 7.0+")
+    assert missing.contains(", and ")
+
+    let package = oxlint_type_check_suggestion_for_package(
+        false,
+        false,
+        false,
+        .Some("1.92.0".clone()),
+    )
+    assert package.contains("verify/upgrade oxlint to a current release (>=1.92.0")
+    assert package.contains("verify/install a current backend:")
+    assert package.contains("verify/move to TypeScript 7.0+")
+
+    let newer = oxlint_type_check_suggestion(
+        oxl_eslint(true, .Some(2), .Some(0), true),
+        oxl_ts(.Some(8)),
+    )
+    assert newer.contains("already meet")
+}

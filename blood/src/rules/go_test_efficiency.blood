@@ -1,0 +1,255 @@
+namespace actions_performance_lint
+
+// Port of src/rules/go-test-efficiency.ts. Makefile recipe expansion waits
+// for the Makefile parser port; direct step commands are handled.
+
+pub fn go_test_repeats_vet_after_go_vet_meta() -> RuleMeta {
+    RuleMeta.new(
+        "go-test-repeats-vet-after-go-vet",
+        .Warning,
+        .Medium,
+        "docs/rules/go-test-repeats-vet-after-go-vet.md",
+    )
+}
+pub fn go_build_before_race_test_meta() -> RuleMeta {
+    RuleMeta.new(
+        "go-build-before-race-test",
+        .Warning,
+        .Medium,
+        "docs/rules/go-build-before-race-test.md",
+    )
+}
+pub fn go_test_broad_package_serial_p_one_meta() -> RuleMeta {
+    RuleMeta.new(
+        "go-test-broad-package-serial-p-one",
+        .Warning,
+        .Medium,
+        "docs/rules/go-test-broad-package-serial-p-one.md",
+    )
+}
+pub fn go_test_install_flag_removed_meta() -> RuleMeta {
+    RuleMeta.new(
+        "go-test-install-flag-removed",
+        .Warning,
+        .Medium,
+        "docs/rules/go-test-install-flag-removed.md",
+    )
+}
+
+fn gte_runs_go_vet(text: str) -> bool {
+    for words in shell_words_with_wrapper_unwrap(text) {
+        if words.len() >= 2 {
+            let tool = words[0]
+            let base = if tool.contains("/") {
+                let slash = tool.rfind("/") ?? 0
+                tool[slash + 1..].clone()
+            } else {
+                tool.clone()
+            }
+            if base == "go" && words[1] == "vet" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn gte_runs_go_test_without_vet_off(text: str) -> bool {
+    for command in collect_go_test_commands(text) {
+        if (command.flags.get("-vet") ?? "") != "off" {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_go_test_repeats_vet_after_go_vet(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let context = RuleContext.new()
+    check_go_test_repeats_vet_after_go_vet_with_context(workflow, context)
+}
+
+pub fn check_go_test_repeats_vet_after_go_vet_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = go_test_repeats_vet_after_go_vet_meta()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let has_go_vet = false
+        let test_step_index: i64 = -1
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            let run = step.run ?? ""
+            let recipes = collect_step_makefile_recipes(
+                workflow,
+                job,
+                step,
+                context.scan_context,
+            )
+            let runs_vet = gte_runs_go_vet(run.clone())
+            let runs_test = gte_runs_go_test_without_vet_off(run.clone())
+            let recipes_vet = false
+            let recipes_test = false
+            for recipe in recipes.clone() {
+                if gte_runs_go_vet(recipe.clone()) {
+                    recipes_vet = true
+                }
+                if gte_runs_go_test_without_vet_off(recipe.clone()) {
+                    recipes_test = true
+                }
+            }
+            if !has_go_vet && (runs_vet || recipes_vet) {
+                has_go_vet = true
+            }
+            if test_step_index < 0 && (runs_test || recipes_test) {
+                test_step_index = i.to_i64()
+            }
+            i += 1
+        }
+        if !has_go_vet || test_step_index < 0 {
+            continue
+        }
+        let step = job.steps[test_step_index.to_u64()]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs both `go vet` and `go test` without `-vet=off`.",
+            "go test runs a vet subset by default. When the job also has a dedicated go vet, vet work runs twice and test compilation can spend extra CPU repeating it.",
+            "If the dedicated go vet provides the intended vet coverage, add `-vet=off` to the go test command.",
+            "Compare Go test CPU time and wall-clock time before and after adding -vet=off while keeping the separate go vet.",
+            "Review job \"${job.id}\" in ${workflow.relative_path}; if the explicit `go vet` is authoritative, add `-vet=off` to the `go test` command (directly or in the invoked Makefile target).",
+            67,
+        )
+        let node: Option<yaml.NodeId> = match step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}
+
+pub fn check_go_test_install_flag_removed(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let context = RuleContext.new()
+    check_go_test_install_flag_removed_with_context(workflow, context)
+}
+
+pub fn check_go_test_install_flag_removed_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = go_test_install_flag_removed_meta()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let offending_index: i64 = -1
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            let run = step.run ?? ""
+            if text_runs_go_test_with_install_flag(run) {
+                offending_index = i.to_i64()
+                break
+            }
+            let recipes = collect_step_makefile_recipes(
+                workflow,
+                job,
+                step,
+                context.scan_context,
+            )
+            let recipe_hit = false
+            for recipe in recipes {
+                if text_runs_go_test_with_install_flag(recipe) {
+                    recipe_hit = true
+                }
+            }
+            if recipe_hit {
+                offending_index = i.to_i64()
+                break
+            }
+            i += 1
+        }
+        if offending_index < 0 {
+            continue
+        }
+        let step = job.steps[offending_index.to_u64()]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs `go test -i`, using a flag removed from `go test`.",
+            "The `-i` flag no longer exists on current Go versions: it installs nothing, and package patterns after it are not processed as test targets, so the invocation can silently run only the default package while still paying process startup.",
+            "Remove the `-i` flag from go test invocations.",
+            "Run the go test command with and without `-i` and compare which packages are reported and how long startup takes.",
+            "Review job \"${job.id}\" step #${offending_index + 1} in ${workflow.relative_path} (and the Makefile target it invokes, if any); remove `-i` from the go test command without changing its package patterns.",
+            60,
+        )
+        let node: Option<yaml.NodeId> = match step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}
+
+pub fn check_go_build_before_race_test(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = go_build_before_race_test_meta()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let analysis = get_job_step_analysis(job)
+        if analysis.broad_go_build_step_index < 0
+            || analysis.first_race_go_test_after_build_index < 0
+        {
+            continue
+        }
+        let build_step = job.steps[analysis.broad_go_build_step_index.to_u64()]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs broad `go build ./...` before broad race-enabled `go test`.",
+            "Race-enabled tests rebuild with different instrumentation, so a prior broad non-race go build is much less likely to warm the useful build cache for the race test path.",
+            "Avoid using `go build ./...` as a cache warmer before `go test -race ./...`; keep it only if the job needs a separate compile or binary-size check.",
+            "Compare job runtime with and without the broad go build step before the race-enabled test run.",
+            "Review job \"${job.id}\" in ${workflow.relative_path} and remove or narrow the broad `go build ./...` before `go test -race ./...` unless that build has a separate required output or validation purpose.",
+            65,
+        )
+        let node: Option<yaml.NodeId> = match build_step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(build_step.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}
+
+pub fn check_go_test_broad_package_serial_p_one(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = go_test_broad_package_serial_p_one_meta()
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        let analysis = get_job_step_analysis(job)
+        if analysis.broad_serial_go_test_step_index < 0 {
+            continue
+        }
+        let step = job.steps[analysis.broad_serial_go_test_step_index.to_u64()]
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" runs broad `go test ./...` with `-p 1`.",
+            "`-p 1` serializes package-level Go test execution. On broad package patterns this can leave runner CPU idle and stretch both compile and test phases.",
+            "Remove `-p 1`, raise it to match the runner's practical CPU capacity, or split only the truly stateful integration packages into a separate serialized test step.",
+            "Compare Go test wall-clock time and flake rate before and after relaxing -p 1 on the broad package test run.",
+            "Review job \"${job.id}\" in ${workflow.relative_path} and avoid `go test -p 1 ./...` unless all packages must be serialized. Prefer serializing only the stateful subset.",
+            64,
+        )
+        let node: Option<yaml.NodeId> = match step.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(step.node)
+        }
+        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+    }
+    findings
+}

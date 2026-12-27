@@ -1,0 +1,596 @@
+namespace actions_performance_lint
+
+// Port of src/rules/cuda-torch-install-on-cpu-runner.ts.
+
+pub fn cuda_torch_install_on_cpu_runner_meta() -> RuleMeta {
+    RuleMeta.new(
+        "cuda-torch-install-on-cpu-runner",
+        .Warning,
+        .Medium,
+        "docs/rules/cuda-torch-install-on-cpu-runner.md",
+    )
+}
+
+fn ctc_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn ctc_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn ctc_contains_ci(text: str, needle: str) -> bool {
+    let idx = find_ci(text, needle, 0) ?? text.len()
+    idx < text.len()
+}
+
+fn ctc_has_word_ci(text: str, word: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, word, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !ctc_is_word_byte(text.byte(idx - 1))
+        let end = idx + word.len()
+        let after_ok = end >= text.len() || !ctc_is_word_byte(text.byte(end))
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn ctc_has_digit_after_needle(text: str, needle: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, needle, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let after = idx + needle.len()
+        if after < text.len() {
+            let b = text.byte(after)
+            if b >= 48 && b <= 57 {
+                return true
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn ctc_has_whl_cu_digits(text: str) -> bool {
+    ctc_has_digit_after_needle(text, "/whl/cu")
+}
+
+fn ctc_has_whl_cpu(text: str) -> bool {
+    ctc_contains_ci(text, "/whl/cpu")
+}
+
+fn ctc_has_cpu_option_value(value: str) -> bool {
+    if ctc_contains_ci(value, "/whl/cpu") {
+        return true
+    }
+    let needle = "/cpu"
+    let from: u64 = 0
+    while from < value.len() {
+        let idx = find_ci(value, needle, from) ?? value.len()
+        if idx >= value.len() {
+            return false
+        }
+        let end = idx + needle.len()
+        if end >= value.len() || !ctc_is_word_byte(value.byte(end)) {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn ctc_unresolved(value: str) -> bool {
+    value.contains("$")
+        || value.contains("`")
+        || value.contains("__shell_substitution__")
+}
+
+fn ctc_build_signal(text: str) -> bool {
+    ctc_has_word_ci(text, "TORCH_CUDA_ARCH_LIST")
+        || ctc_has_word_ci(text, "CUDA_HOME")
+        || ctc_has_word_ci(text, "CUDA_PATH")
+        || ctc_has_word_ci(text, "CUDA_COMPUTE_CAP")
+        || ctc_has_word_ci(text, "LIBTORCH_USE_PYTORCH")
+        || ctc_has_word_ci(text, "nvcc")
+        || ctc_contains_ci(text, "cuda-toolkit")
+        || ctc_contains_ci(text, "/whl/cu")
+        || ctc_contains_ci(text, "and-cuda")
+}
+
+fn ctc_cuda_env_key(name: str) -> bool {
+    name == "TORCH_CUDA_ARCH_LIST"
+        || name == "CUDA_HOME"
+        || name == "CUDA_PATH"
+        || name == "CUDA_COMPUTE_CAP"
+        || name == "LIBTORCH_USE_PYTORCH"
+}
+
+fn ctc_starts_cu_digits(value: str) -> bool {
+    if value.len() < 3 || !value.starts_with("cu") {
+        return false
+    }
+    let b = value.byte(2)
+    b >= 48 && b <= 57
+}
+
+fn ctc_env_has_cuda_intent(env: Map<str, str>) -> bool {
+    let intent = false
+    env.for_each { name, value =>
+        if ctc_cuda_env_key(name) {
+            intent = true
+        }
+        if (name == "PIP_INDEX_URL" || name == "PIP_EXTRA_INDEX_URL")
+            && ctc_has_whl_cu_digits(value)
+        {
+            intent = true
+        }
+        if name == "UV_TORCH_BACKEND" && ctc_starts_cu_digits(value) {
+            intent = true
+        }
+    }
+    intent
+}
+
+fn ctc_merge_env(base: Map<str, str>, extra: Map<str, str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    base.for_each { key, value =>
+        let _ = out.insert(key.clone(), value.clone())
+    }
+    extra.for_each { key, value =>
+        let _ = out.insert(key.clone(), value.clone())
+    }
+    out
+}
+
+fn ctc_yaml_env_string(value: YamlValue) -> str {
+    match value {
+        .Str(s) => s.clone(),
+        _ => "__ctc_non_string__".clone()
+    }
+}
+
+fn ctc_step_env_strings(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let env = effective_step_environment(workflow, job, step)
+    env.for_each { key, value =>
+        let _ = out.insert(key.clone(), ctc_yaml_env_string(value))
+    }
+    out
+}
+
+/// Parse `${{ matrix.<axis> }}` with the TS anchored/whitespace-insensitive
+/// regex. Returns the axis name as written.
+fn ctc_matrix_runs_on_axis(text: str) -> Option<str> {
+    let t = text.trim()
+    if !t.starts_with("$${{") {
+        return .None
+    }
+    let i: u64 = 3
+    let mut_i = i
+    while mut_i < t.len() && ctc_is_space(t.byte(mut_i)) {
+        mut_i += 1
+    }
+    if !starts_with_ci(t[mut_i..], "matrix.") {
+        return .None
+    }
+    mut_i += 7
+    let start = mut_i
+    while mut_i < t.len() {
+        let b = t.byte(mut_i)
+        let ok = (b >= 48 && b <= 57)
+            || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122)
+            || b == 95
+            || b == 45
+        if !ok {
+            break
+        }
+        mut_i += 1
+    }
+    if mut_i == start {
+        return .None
+    }
+    let axis = t[start..mut_i].clone()
+    while mut_i < t.len() && ctc_is_space(t.byte(mut_i)) {
+        mut_i += 1
+    }
+    if !t[mut_i..].starts_with("}}") {
+        return .None
+    }
+    if mut_i + 2 != t.len() {
+        return .None
+    }
+    .Some(axis)
+}
+
+fn ctc_matrix_axis_values(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    axis: str,
+) -> Option<Vec<str>> {
+    let strategy = job.raw(workflow).get("strategy") ?? .Null
+    let matrix = strategy.get("matrix") ?? .Null
+    let pairs = match matrix {
+        .Map(p) => p,
+        _ => return .None
+    }
+
+    let axis_value: Option<YamlValue> = .None
+    let include_value: Option<YamlValue> = .None
+    for pair in pairs {
+        if pair.key == axis {
+            axis_value = .Some(YamlValue.dupe(pair.value))
+        } else if pair.key == "include" {
+            include_value = .Some(YamlValue.dupe(pair.value))
+        }
+    }
+
+    let resolved: Vec<str> = Vec.new()
+    match axis_value {
+        .Some(.Seq(items)) => {
+            if items.len() == 0 {
+                return .None
+            }
+            for item in items {
+                match item {
+                    .Str(s) => resolved.push(s.clone()),
+                    _ => return .None
+                }
+            }
+        }
+        _ => return .None
+    }
+
+    match include_value {
+        .Some(.Seq(entries)) => {
+            for entry in entries {
+                match entry {
+                    .Map(epairs) => {
+                        let entry_value: Option<YamlValue> = .None
+                        for ep in epairs {
+                            if ep.key == axis {
+                                entry_value = .Some(YamlValue.dupe(ep.value))
+                            }
+                        }
+                        match entry_value {
+                            .Some(.Str(s)) => resolved.push(s.clone()),
+                            .Some(_) => return .None,
+                            .None => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+
+    .Some(resolved)
+}
+
+fn ctc_is_standard_ubuntu_x64_label(label: str) -> bool {
+    is_standard_ubuntu_x64_label(ascii_lower(label.trim()))
+}
+
+fn ctc_job_targets_standard_ubuntu_x64(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let runs_on = job.raw(workflow).get("runs-on") ?? .Null
+    match runs_on {
+        .Str(s) => match ctc_matrix_runs_on_axis(s) {
+            .Some(axis) => {
+                let .Some(values) = ctc_matrix_axis_values(workflow, job, axis) else {
+                    return false
+                }
+                if values.len() == 0 {
+                    return false
+                }
+                for value in values {
+                    if !ctc_is_standard_ubuntu_x64_label(value) {
+                        return false
+                    }
+                }
+                return true
+            }
+            .None => {}
+        }
+        _ => {}
+    }
+    job_runs_on_standard_x64_ubuntu(workflow.doc, job)
+}
+
+fn ctc_step_if_excludes_linux(step: WorkflowStep) -> bool {
+    let condition = match step.if_cond {
+        .Some(c) => ascii_lower(c),
+        .None => return false
+    }
+    if condition.is_empty() {
+        return false
+    }
+    let mentions_non_linux = ctc_contains_ci(condition, "macos")
+        || ctc_contains_ci(condition, "windows")
+    let mentions_linux = ctc_contains_ci(condition, "linux")
+        || ctc_contains_ci(condition, "ubuntu")
+    mentions_non_linux && !mentions_linux
+}
+
+fn ctc_valid_package_boundary(token: str, index: u64) -> bool {
+    if index >= token.len() {
+        return true
+    }
+    let b = token.byte(index)
+    b == 60 || b == 62 || b == 61 || b == 33 || b == 126 || b == 91
+}
+
+fn ctc_torch_package_name(token: str) -> Option<str> {
+    if token.len() < 5 || !starts_with_ci(token, "torch") {
+        return .None
+    }
+    if token.len() >= 11
+        && starts_with_ci(token[5..], "vision")
+        && ctc_valid_package_boundary(token, 11)
+    {
+        return .Some("torchvision".clone())
+    }
+    if token.len() >= 10
+        && starts_with_ci(token[5..], "audio")
+        && ctc_valid_package_boundary(token, 10)
+    {
+        return .Some("torchaudio".clone())
+    }
+    if ctc_valid_package_boundary(token, 5) {
+        return .Some("torch".clone())
+    }
+    .None
+}
+
+fn ctc_token_has_plus_cpu(token: str) -> bool {
+    let from: u64 = 0
+    while from < token.len() {
+        let idx = find_ci(token, "+cpu", from) ?? token.len()
+        if idx >= token.len() {
+            return false
+        }
+        let end = idx + 4
+        if end >= token.len() || !ctc_is_word_byte(token.byte(end)) {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn ctc_skip_command_for_torch(command: DependencyInstall) -> bool {
+    let unresolved_option = false
+    for option in command.options {
+        if in_strs(
+            ["--index-url", "--extra-index-url", "--find-links", "-f", "--torch-backend"],
+            option.name,
+        ) && ctc_unresolved(option.value ?? "")
+        {
+            unresolved_option = true
+        }
+    }
+    if unresolved_option {
+        return true
+    }
+
+    let env = command.environment
+    for key in "UV_TORCH_BACKEND PIP_INDEX_URL PIP_EXTRA_INDEX_URL".split(" ") {
+        if ctc_unresolved(env.get(key) ?? "") {
+            return true
+        }
+    }
+
+    let cpu_option = false
+    for option in command.options {
+        if in_strs(
+            ["--index-url", "--extra-index-url", "--find-links", "-f"],
+            option.name,
+        ) && ctc_has_cpu_option_value(option.value ?? "")
+        {
+            cpu_option = true
+        }
+        if option.name == "--torch-backend"
+            && in_strs(["cpu", "auto"], option.value ?? "")
+        {
+            cpu_option = true
+        }
+    }
+    if cpu_option {
+        return true
+    }
+
+    let uv = env.get("UV_TORCH_BACKEND") ?? ""
+    if in_strs(["cpu", "auto"], uv) {
+        return true
+    }
+    if ctc_has_whl_cpu(env.get("PIP_INDEX_URL") ?? "")
+        || ctc_has_whl_cpu(env.get("PIP_EXTRA_INDEX_URL") ?? "")
+    {
+        return true
+    }
+    false
+}
+
+fn ctc_collect_torch_packages(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    persisted: Map<str, str>,
+) -> Vec<str> {
+    let run = step.run ?? ""
+    if run.is_empty() || ctc_step_if_excludes_linux(step) {
+        return Vec.new()
+    }
+
+    let environment = ctc_merge_env(persisted, ctc_step_env_strings(workflow, job, step))
+    let packages: Vec<str> = Vec.new()
+    for command in dependency_install_commands(run, environment) {
+        if !command.python {
+            continue
+        }
+        if ctc_skip_command_for_torch(command) {
+            continue
+        }
+        for token in command.packages {
+            match ctc_torch_package_name(token) {
+                .Some(name) => {
+                    if !ctc_token_has_plus_cpu(token) && !packages.contains(name) {
+                        packages.push(name)
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    packages
+}
+
+fn ctc_dependency_has_cuda_intent(run: str, environment: Map<str, str>) -> bool {
+    for command in dependency_install_commands(run, environment) {
+        if ctc_env_has_cuda_intent(command.environment) {
+            return true
+        }
+        for pkg in command.packages {
+            if pkg.contains("and-cuda") {
+                return true
+            }
+        }
+        for option in command.options {
+            if in_strs(
+                ["--index-url", "--extra-index-url", "--find-links", "-f"],
+                option.name,
+            ) && ctc_has_whl_cu_digits(option.value ?? "")
+            {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn ctc_step_has_cuda_intent(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    cuda_environment: Map<str, str>,
+) -> bool {
+    let environment = ctc_merge_env(
+        cuda_environment,
+        ctc_step_env_strings(workflow, job, step),
+    )
+    let uses = step.uses ?? ""
+    let run = step.run ?? ""
+    if ctc_build_signal(uses) || ctc_env_has_cuda_intent(environment) {
+        return true
+    }
+    for name in declared_shell_environment_names(run) {
+        if ctc_build_signal(name) {
+            return true
+        }
+    }
+    for words in tool_invocations(run) {
+        let tool = if words.len() > 0 { words[0] } else { "" }
+        if tool == "nvcc" {
+            return true
+        }
+    }
+    ctc_dependency_has_cuda_intent(run, environment)
+}
+
+pub fn check_cuda_torch_install_on_cpu_runner(
+    workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+
+    for job in workflow.jobs {
+        if raw_truthy(workflow.doc, job, "container") {
+            continue
+        }
+        if !ctc_job_targets_standard_ubuntu_x64(workflow, job) {
+            continue
+        }
+
+        let cuda_environment: Map<str, str> = Map.new()
+        let has_cuda_work = false
+        for step in job.steps {
+            let has_intent = ctc_step_has_cuda_intent(workflow, job, step, cuda_environment)
+            let run = step.run ?? ""
+            cuda_environment = ctc_merge_env(cuda_environment, github_environment_values(run))
+            if has_intent {
+                has_cuda_work = true
+                break
+            }
+        }
+        if has_cuda_work {
+            continue
+        }
+
+        let packages: Vec<str> = Vec.new()
+        let persisted: Map<str, str> = Map.new()
+        let anchor_index: Option<u64> = .None
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            let step_packages = ctc_collect_torch_packages(workflow, job, step, persisted)
+            let run = step.run ?? ""
+            persisted = ctc_merge_env(persisted, github_environment_values(run))
+            if step_packages.len() == 0 {
+                i += 1
+                continue
+            }
+            for pkg in step_packages {
+                if !packages.contains(pkg) {
+                    packages.push(pkg.clone())
+                }
+            }
+            if anchor_index.is_none() {
+                anchor_index = .Some(i)
+            }
+            i += 1
+        }
+
+        let .Some(anchor_at) = anchor_index else { continue }
+        if packages.len() == 0 {
+            continue
+        }
+        let anchor = job.steps[anchor_at]
+        let package_list = join_strs(packages, ", ")
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" installs $package_list from the default PyPI build on a standard Ubuntu x64 runner, which pulls the CUDA build and its NVIDIA dependencies.",
+            "The default PyPI PyTorch build for Linux x64 bundles CUDA and installs multi-gigabyte NVIDIA packages. A standard Ubuntu x64 runner has no GPU, so that download, disk usage, and install time are paid on every run without being usable.",
+            "Install the CPU-only PyTorch build on CPU runners, for example with `--index-url https://download.pytorch.org/whl/cpu` or a matching CPU index or find-links for the pinned version. A `+cpu` version pin alone is not enough without the CPU index or find-links.",
+            "Compare dependency install time and cache or image size before and after switching to the CPU-only build on CPU runners.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and confirm it has no CUDA build or GPU runtime need. If it is CPU-only, switch $package_list to the CPU-only PyTorch build using a CPU index or find-links that matches the pinned version, and keep unrelated installs unchanged.",
+            48,
+        )
+        let node: Option<yaml.NodeId> = match anchor.run_node {
+            .Some(n) => .Some(n),
+            .None => .Some(anchor.node)
+        }
+        findings.push(build_diagnostic(
+            workflow,
+            cuda_torch_install_on_cpu_runner_meta(),
+            node,
+            .Legacy(details),
+        ))
+        if findings.len() >= 3 {
+            break
+        }
+    }
+
+    findings
+}

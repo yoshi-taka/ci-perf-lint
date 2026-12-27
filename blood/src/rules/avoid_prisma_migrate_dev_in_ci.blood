@@ -1,0 +1,115 @@
+namespace actions_performance_lint
+
+// Port of src/rules/avoid-prisma-migrate-dev-in-ci.ts. The GHA-only command
+// entry collector stands in for the multi-CI CIDocument.
+
+pub fn avoid_prisma_migrate_dev_in_ci_meta() -> RuleMeta {
+    let m = RuleMeta.new(
+        "avoid-prisma-migrate-dev-in-ci",
+        .Warning,
+        .High,
+        "docs/rules/avoid-prisma-migrate-dev-in-ci.md",
+    )
+    m.scope = .Some(.All)
+    m
+}
+
+fn printed_command(first: str) -> bool {
+    first == "echo" || first == "printf"
+}
+
+/// `prisma` or `prisma@<version>` (the CLI named with a version suffix).
+fn is_prisma_cli(token: str) -> bool {
+    let t = ascii_lower(token)
+    if !t.starts_with("prisma") {
+        return false
+    }
+    let rest = t[6..]
+    if rest.len() == 0 {
+        return true
+    }
+    if !rest.starts_with("@") {
+        return false
+    }
+    let body = rest[1..]
+    if body.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i < body.len() {
+        let b = body.byte(i)
+        if b == 64 || b == 32 || b == 9 || b == 10 || b == 13 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn command_uses_prisma_migrate_dev(tokens: Vec<str>) -> bool {
+    if tokens.len() == 0 {
+        return false
+    }
+    if printed_command(ascii_lower(tokens[0])) {
+        return false
+    }
+    if tokens.contains("--create-only") {
+        return false
+    }
+    let index: u64 = 0
+    while index + 2 < tokens.len() {
+        if is_prisma_cli(tokens[index])
+            && ascii_lower(tokens[index + 1]) == "migrate"
+            && ascii_lower(tokens[index + 2]) == "dev"
+        {
+            return true
+        }
+        index += 1
+    }
+    false
+}
+
+pub fn text_uses_prisma_migrate_dev(text: str) -> bool {
+    for command in shell_commands(text) {
+        if command_uses_prisma_migrate_dev(command) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn check_avoid_prisma_migrate_dev_in_ci(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    // One finding per job, anchored at the first offending command. Map
+    // iteration order is avoided by keeping encounter order in job_order.
+    let first_node = Map.new()
+    let job_order = Vec.new()
+    for entry in collect_command_entries(workflow) {
+        if !text_uses_prisma_migrate_dev(entry.text) {
+            continue
+        }
+        if !job_order.contains(entry.job_name) {
+            job_order.push(entry.job_name.clone())
+            let _ = first_node.insert(entry.job_name.clone(), entry.node)
+        }
+    }
+
+    let findings = Vec.new()
+    for job_name in job_order {
+        let node: Option<yaml.NodeId> = first_node.get(job_name) ?? .None
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"$job_name\" uses `prisma migrate dev` in CI.",
+            "`prisma migrate dev` is a development command: it creates a shadow database, runs drift detection, and can prompt for input. In CI it is slower and less predictable than applying already-reviewed migrations.",
+            "If migrations are committed, use `prisma migrate deploy` to apply them in CI. If no migrations are committed and CI creates a disposable test database from the schema, use `prisma db push` instead; `migrate deploy` alone will not create that schema. For verification only, consider `prisma migrate diff` / `prisma validate`. Reserve `prisma migrate dev` for local development.",
+            "Compare CI database setup time before and after the change, and confirm the expected schema exists and database tests still pass.",
+            "Review ${workflow.relative_path} job \"$job_name\" and check whether migrations are committed for the selected Prisma schema. Use `prisma migrate deploy` only with committed migrations; otherwise use `prisma db push` for a disposable CI test database, not as a production migration substitute. Use a verification-only command only when no database setup is needed. Keep `--create-only` only for migration-generation checks.",
+            60,
+        )
+        findings.push(build_diagnostic(
+            workflow,
+            avoid_prisma_migrate_dev_in_ci_meta(),
+            node,
+            .Legacy(details),
+        ))
+    }
+    findings
+}
