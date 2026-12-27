@@ -236,6 +236,10 @@ jobs:
       LLVM_WIN64_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
 
     steps:
+      - name: Allow sparse checkout past Windows-reserved repo paths
+        shell: pwsh
+        run: git config --global core.protectNTFS false
+
       - name: Checkout
         uses: actions/checkout@v6
         with:
