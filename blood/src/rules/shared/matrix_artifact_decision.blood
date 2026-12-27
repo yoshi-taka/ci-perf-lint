@@ -25,11 +25,6 @@ struct MacMatrixConstraint {
     value: str
 }
 
-struct MacAxis {
-    name: str
-    values: Vec<str>
-}
-
 fn mac_is_word_byte(b: u8) -> bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
 }
@@ -263,91 +258,52 @@ fn mac_scalar_text(value: YamlValue) -> Option<str> {
     }
 }
 
-fn mac_unique_values(values: Vec<str>) -> Vec<str> {
-    let out: Vec<str> = Vec.new()
-    for value in values {
-        if !out.contains(value) {
-            out.push(value.clone())
-        }
-    }
-    out
-}
-
 /// Whether the given conditions provably leave exactly one matrix leg.
 pub fn matrix_condition_narrows_to_one_leg(
     matrix: Option<YamlValue>,
     conditions: Vec<Option<str>>,
 ) -> bool {
-    let pairs = match matrix {
-        .Some(.Map(pairs)) => pairs,
-        _ => return false
+    if matrix_expansion_is_unresolved(matrix.clone()) {
+        return false
     }
-
-    let axes: Vec<MacAxis> = Vec.new()
-    let mut_include_len: u64 = 0
-    let mut_has_include = false
-    for pair in pairs {
-        if pair.key == "include" || pair.key == "exclude" {
-            continue
+    let combinations = match expand_matrix_combinations(matrix) {
+        .Some(c) => c,
+        .None => return false
+    }
+    if combinations.len() == 0 {
+        return false
+    }
+    let legs: Vec<Map<str, str>> = Vec.new()
+    for combination in combinations {
+        let leg: Map<str, str> = Map.new()
+        let invalid = false
+        combination.for_each { key, value =>
+            if !invalid {
+                match value {
+                    .Str(s) => {
+                        if s.contains("$${{") {
+                            invalid = true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !invalid {
+                match mac_scalar_text(YamlValue.dupe(value)) {
+                    .Some(text) => {
+                        let _ = leg.insert(ascii_lower(key), text)
+                    }
+                    .None => { invalid = true }
+                }
+            }
         }
-        let values = match pair.value {
-            .Seq(items) => items,
-            _ => return false
-        }
-        if values.len() == 0 {
+        if invalid {
             return false
         }
-        let texts: Vec<str> = Vec.new()
-        for item in values {
-            match mac_scalar_text(YamlValue.dupe(item)) {
-                .Some(text) => texts.push(text),
-                .None => return false
-            }
-        }
-        let low_name = ascii_lower(pair.key)
-        let found_index: Option<u64> = .None
-        let ai: u64 = 0
-        let mut_ai = ai
-        while mut_ai < axes.len() {
-            if axes[mut_ai].name == low_name {
-                found_index = .Some(mut_ai)
-                break
-            }
-            mut_ai += 1
-        }
-        match found_index {
-            .Some(idx) => {
-                axes[idx].values = texts
-            }
-            .None => {
-                axes.push(MacAxis { name: low_name, values: texts })
-            }
-        }
-    }
-    if axes.len() == 0 {
-        return false
+        legs.push(leg)
     }
 
-    for pair in pairs {
-        if pair.key == "include" {
-            mut_has_include = true
-            match pair.value {
-                .Seq(items) => {
-                    mut_include_len = items.len()
-                }
-                _ => return false
-            }
-        }
-    }
-    if mut_has_include && mut_include_len > 0 {
-        return false
-    }
-
-    let allowed: Vec<Vec<str>> = Vec.new()
-    for axis in axes {
-        allowed.push(mac_unique_values(axis.values))
-    }
-
+    let remaining = legs
     let saw_matrix_condition = false
     for condition_opt in conditions {
         let condition = match condition_opt {
@@ -363,41 +319,24 @@ pub fn matrix_condition_narrows_to_one_leg(
         }
         saw_matrix_condition = true
         for constraint in constraints {
-            let axis_index: Option<u64> = .None
-            let ai: u64 = 0
-            let mut_ai = ai
-            while mut_ai < axes.len() {
-                if axes[mut_ai].name == constraint.axis {
-                    axis_index = .Some(mut_ai)
-                    break
-                }
-                mut_ai += 1
-            }
-            let idx = match axis_index {
-                .Some(i) => i,
-                .None => return false
-            }
-            let filtered: Vec<str> = Vec.new()
-            for value in allowed[idx] {
-                let keep = if constraint.operator == "==" {
-                    value == constraint.value
+            let filtered: Vec<Map<str, str>> = Vec.new()
+            for leg in remaining {
+                let keep = if leg.contains(constraint.axis.clone()) {
+                    let current = leg.get(constraint.axis.clone()) ?? ""
+                    if constraint.operator == "==" {
+                        current == constraint.value
+                    } else {
+                        current != constraint.value
+                    }
                 } else {
-                    value != constraint.value
+                    false
                 }
                 if keep {
-                    filtered.push(value.clone())
+                    filtered.push(leg.clone())
                 }
             }
-            allowed[idx] = filtered
+            remaining = filtered
         }
     }
-    if !saw_matrix_condition {
-        return false
-    }
-    for values in allowed {
-        if values.len() != 1 {
-            return false
-        }
-    }
-    true
+    saw_matrix_condition && remaining.len() == 1
 }

@@ -174,3 +174,49 @@ pub fn expand_matrix_combinations(matrix: Option<YamlValue>) -> Option<Vec<Map<s
     expanded.append_move(standalone)
     .Some(expanded)
 }
+
+fn mx_list_has_expression(items: Vec<YamlValue>) -> bool {
+    for item in items {
+        match item {
+            .Str(s) => {
+                if s.contains("$${{") {
+                    return true
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a matrix has axes or lists whose shape cannot be known statically,
+/// so any leg count derived from `expand_matrix_combinations` would be a guess.
+/// Object-valued axis entries still have a known count; expression strings do not.
+pub fn matrix_expansion_is_unresolved(matrix: Option<YamlValue>) -> bool {
+    let pairs = match matrix {
+        .Some(.Map(pairs)) => pairs,
+        _ => return true
+    }
+    for pair in pairs {
+        if pair.key == "include" || pair.key == "exclude" {
+            match pair.value {
+                .Seq(items) => {
+                    if mx_list_has_expression(items) {
+                        return true
+                    }
+                }
+                _ => return true
+            }
+            continue
+        }
+        match pair.value {
+            .Seq(items) => {
+                if mx_list_has_expression(items) {
+                    return true
+                }
+            }
+            _ => return true
+        }
+    }
+    false
+}

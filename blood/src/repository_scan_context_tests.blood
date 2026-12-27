@@ -277,3 +277,24 @@ test "walk_files reuses precomputed inventory and filters subdirectories" {
         assert scan.cached_paths() == scan.sorted_paths
     }
 }
+
+test "reads an exact pnpm v13 specifier with peer bindings and no version" {
+    let text = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky:\n        specifier: 9.1.7\n        with:\n          peer: 1.0.0\n"
+    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text.clone())
+    assert rsc_pnpm_lock_version(scan.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    let .Some(fast) = rsc_pnpm_fast_versions(text) else { assert false; return }
+    assert fast.contains("husky".clone())
+    assert (fast.get("husky") ?? "") == "9.1.7".clone()
+}
+
+test "does not read a range pnpm v13 specifier without a version as a version" {
+    let text = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky:\n        specifier: ^9.0.0\n        with:\n          peer: 1.0.0\n"
+    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
+    assert rsc_pnpm_lock_version(scan, "husky".clone()).is_none()
+}
+
+test "ignores quotes inside pnpm v13 comments when normalizing tabs" {
+    let text = "# don't treat this apostrophe as a quoted scalar\n{\n\tlockfileVersion: '13.0',\n\tprojects: {\n\t\t'.': {\n\t\t\tdevDependencies: {\n\t\t\t\thusky: 9.1.7,\n\t\t\t},\n\t\t},\n\t},\n}\n"
+    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
+    assert rsc_pnpm_lock_version(scan, "husky".clone()) == .Some("9.1.7".clone())
+}

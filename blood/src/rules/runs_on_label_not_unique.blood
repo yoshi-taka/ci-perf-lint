@@ -15,28 +15,39 @@ pub fn runs_on_label_not_unique_meta() -> RuleMeta {
 fn matrix_can_run_entries_concurrently(d: YamlDoc, job: WorkflowJob) -> bool {
     let _ = d
     let strategy: YamlValue = job.raw_value.get("strategy") ?? .Null
-    let matrix_value = strategy.get("matrix") ?? .Null
-    match matrix_value {
-        .Map(pairs) => {
-            for p in pairs {
-                if p.key == "exclude" {
-                    continue
-                }
-                match p.value {
-                    .Seq(items) => {
-                        if items.len() > 1 {
-                            return true
-                        }
-                        if p.key == "include" && items.len() > 0 {
-                            return true
-                        }
-                    }
-                    _ => return true
-                }
+    let pairs = match strategy {
+        .Map(pairs) => pairs,
+        _ => return true
+    }
+    for pair in pairs {
+        if pair.key == "max-parallel" {
+            match pair.value {
+                .Int(1) => return false,
+                .Str(s) => { if s == "1" { return false } }
+                _ => {}
             }
-            false
         }
-        _ => true
+    }
+    let matrix_opt: Option<YamlValue> = .None
+    for pair in pairs {
+        if pair.key == "matrix" {
+            matrix_opt = .Some(pair.value.clone())
+        }
+    }
+    let matrix = match matrix_opt {
+        .Some(v) => v,
+        .None => return true
+    }
+    match matrix {
+        .Map(_) => {}
+        _ => return true
+    }
+    if matrix_expansion_is_unresolved(.Some(matrix.clone())) {
+        return true
+    }
+    match expand_matrix_combinations(.Some(matrix)) {
+        .Some(combinations) => combinations.len() > 1,
+        .None => true
     }
 }
 

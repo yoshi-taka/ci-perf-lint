@@ -57,3 +57,116 @@ test "jest 30.x below 30.5 is flagged and current is accepted" {
     assert check_prefer_jest_30_for_jest_29(w, pj30_ctx("30.5.1", .Some(30), .Some(5))).len() == 0
     assert check_prefer_jest_30_for_jest_29(w, RuleContext.new()).len() == 0
 }
+
+fn pj30_compat_scan_ctx(files: Vec<(str, str)>) -> RuleContext {
+    let ctx = pj30_ctx("29.7.0", .Some(29), .Some(7))
+    ctx.typescript.version_spec = .Some("5.4.5".clone())
+    ctx.typescript.major = .Some(5)
+    ctx.typescript.minor = .Some(4)
+    ctx.jest.jsdom_version_spec = .Some("26.0.0".clone())
+    ctx.jest.jsdom_major = .Some(26)
+    let scan = RepositoryScanContext.new(".")
+    for pair in files {
+        let pkg = parse_package_json_object_text(pair.1) ?? .Null
+        let _ = scan.package_json_values.insert(pair.0.clone(), pkg)
+        if pair.0 != "package.json" && !scan.workspace_manifests.contains(pair.0.clone()) {
+            scan.workspace_manifests.push(pair.0.clone())
+        }
+    }
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+fn pj30_split_files() -> Vec<(str, str)> {
+    let files: Vec<(str, str)> = Vec.new()
+    files.push((
+        "package.json".clone(),
+        "{\"private\":true,\"workspaces\":[\"packages/*\"],\"scripts\":{\"test\":\"node --test\"}}".clone(),
+    ))
+    files.push((
+        "packages/app/package.json".clone(),
+        "{\"name\":\"@scope/app\",\"scripts\":{\"test\":\"jest\"}}".clone(),
+    ))
+    files
+}
+
+test "package-manager workspace invocations select the workspace test script" {
+    let runs = [
+        "pnpm -r test",
+        "npm --workspaces test",
+        "yarn workspaces foreach -A run test",
+        "yarn workspaces foreach -A npm test",
+        "pnpm --filter app... test",
+        "pnpm --filter ./packages/* test",
+        "pnpm --filter @scope/* test",
+    ]
+    for run in runs {
+        let ctx = pj30_compat_scan_ctx(pj30_split_files())
+        let findings = check_prefer_jest_30_for_jest_29(pj30_test_wf(run)?, ctx)
+        assert findings.len() == 1
+    }
+}
+
+test "pnpm -w test parses test as the script" {
+    let ctx = pj30_compat_scan_ctx(pj30_split_files())
+    assert check_prefer_jest_30_for_jest_29(pj30_test_wf("pnpm -w test")?, ctx).len() == 0
+
+    let root_only: Vec<(str, str)> = Vec.new()
+    root_only.push((
+        "package.json".clone(),
+        "{\"private\":true,\"scripts\":{\"test\":\"jest --coverage\"}}".clone(),
+    ))
+    let ctx2 = pj30_compat_scan_ctx(root_only)
+    assert check_prefer_jest_30_for_jest_29(pj30_test_wf("pnpm -w test")?, ctx2).len() == 1
+}
+
+test "repeated workspace selectors are all considered" {
+    let files: Vec<(str, str)> = Vec.new()
+    files.push((
+        "package.json".clone(),
+        "{\"private\":true,\"workspaces\":[\"packages/*\"],\"scripts\":{\"test\":\"node --test\"}}".clone(),
+    ))
+    files.push((
+        "packages/other/package.json".clone(),
+        "{\"name\":\"other\",\"scripts\":{\"test\":\"node --test\"}}".clone(),
+    ))
+    files.push((
+        "packages/app/package.json".clone(),
+        "{\"name\":\"app\",\"scripts\":{\"test\":\"jest\"}}".clone(),
+    ))
+    let ctx = pj30_compat_scan_ctx(files)
+    let findings = check_prefer_jest_30_for_jest_29(pj30_test_wf("npm test -w other -w app")?, ctx)
+    assert findings.len() == 1
+}
+
+test "cd before the package-manager command selects the target manifest" {
+    for run in ["cd packages/app && npm test", "(cd packages/app && npm test)"] {
+        let ctx = pj30_compat_scan_ctx(pj30_split_files())
+        let findings = check_prefer_jest_30_for_jest_29(pj30_test_wf(run)?, ctx)
+        assert findings.len() == 1
+    }
+}
+
+test "does not resolve scripts after an absolute or dynamic cd" {
+    let files: Vec<(str, str)> = Vec.new()
+    files.push((
+        "package.json".clone(),
+        "{\"private\":true,\"scripts\":{\"test\":\"jest\"}}".clone(),
+    ))
+    for run in ["cd /tmp && npm test", "cd $$APP_DIR && npm test"] {
+        let ctx = pj30_compat_scan_ctx(files.clone())
+        let findings = check_prefer_jest_30_for_jest_29(pj30_test_wf(run)?, ctx)
+        assert findings.len() == 0
+    }
+}
+
+test "follows package script chains to test" {
+    for ci in ["npm test", "npm run test", "npm run lint && npm test"] {
+        let files: Vec<(str, str)> = Vec.new()
+        let pkg = "{\"scripts\":{\"test\":\"jest\",\"lint\":\"eslint .\",\"ci\":\"$ci\"}}"
+        files.push(("package.json".clone(), pkg))
+        let ctx = pj30_compat_scan_ctx(files)
+        let findings = check_prefer_jest_30_for_jest_29(pj30_test_wf("npm run ci")?, ctx)
+        assert findings.len() == 1
+    }
+}

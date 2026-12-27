@@ -37,3 +37,12 @@ test "matrix-expansion returns none for non-map matrices" {
     assert expand_matrix_combinations(.Some(.Str("$${{ fromJSON(inputs.matrix) }}"))) is .None
     assert expand_matrix_combinations(.None) is .None
 }
+
+test "matrix-expansion treats expression axes as unresolved" {
+    let doc = YamlDoc.parse("shard: $${{ fromJSON(needs.plan.outputs.shards) }}\n")?
+    let .Some(root) = doc.root() else { assert false; return }
+    assert matrix_expansion_is_unresolved(.Some(doc.value(root)))
+    let plain = YamlDoc.parse("shard: [1, 2]\n")?
+    let .Some(proot) = plain.root() else { assert false; return }
+    assert !matrix_expansion_is_unresolved(.Some(plain.value(proot)))
+}

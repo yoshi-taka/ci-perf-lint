@@ -46,7 +46,7 @@ test "db-io-compose parses invocations and detects db hints" {
     assert invocations[0].files[0] == "compose.ci.yml"
     assert invocations[0].profiles[0] == "db"
     assert invocations[0].requested[0] == "db"
-    assert invocations[0].working_directory == "sub"
+    assert invocations[0].working_directory == .Some("sub")
     assert !compose_has_db_hint(w.jobs[0].steps[0], invocations[0])
 
     let w2 = parse_workflow(

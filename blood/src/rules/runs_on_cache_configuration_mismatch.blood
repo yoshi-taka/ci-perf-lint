@@ -82,7 +82,9 @@ pub fn check_runs_on_cache_configuration_mismatch(workflow: WorkflowDocument) ->
         }
         let issues = runs_on_sticky_cache_issues(RunsOnStickyCacheDecisionInput {
             sticky_cache: sticky_count > 0,
-            sticky_disk: spec.sticky,
+            // A runtime-dynamic label can supply sticky= at run time; do not
+            // claim it is missing.
+            sticky_disk: spec.sticky || spec.runtime_dynamic,
             custom_runner,
             container: raw_truthy(workflow.doc, job, "container"),
         })

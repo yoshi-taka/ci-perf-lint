@@ -13,3 +13,70 @@ test "db-io-compose parses compose run with no-deps" {
     assert invocations[0].requested[0] == "db"
     assert !compose_has_db_hint(w.jobs[0].steps[0], invocations[0])
 }
+
+fn dio_parse_run(run: str) -> Vec<DbioComposeInvocation> fails { WorkflowParseError } {
+    let indented = run.replace("\n", "\n          ")
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          $indented\n",
+    )?
+    parse_compose_invocations(w.jobs[0].steps[0])
+}
+
+test "compose shell cwd scoping matches subshell, if, pushd/popd and unknown cd" {
+    let sub = dio_parse_run("(cd sub && docker compose up -d)\ndocker compose up -d")?
+    assert sub.len() == 2
+    assert sub[0].working_directory == .Some("sub")
+    assert sub[1].working_directory == .Some("")
+
+    let if_block = dio_parse_run("if [ -d sub ]; then cd sub; fi\ndocker compose up -d")?
+    assert if_block.len() == 1
+    assert if_block[0].working_directory == .Some("")
+
+    let pushed = dio_parse_run("pushd sub\npopd\ndocker compose up -d")?
+    assert pushed.len() == 1
+    assert pushed[0].working_directory == .Some("")
+
+    for cd in ["cd /tmp", "cd $$TARGET_DIR", "cd ~"] {
+        let unknown = dio_parse_run("$cd\ndocker compose up -d")?
+        assert unknown.len() == 1
+        assert unknown[0].working_directory is .None
+    }
+}
+
+test "compose file groups follow scoped cwd and fall back for unknown cd" {
+    let sub_wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cd ./sub//\n          docker compose up -d\n",
+    )?
+    let sub_invs = parse_compose_invocations(sub_wf.jobs[0].steps[0])
+    assert sub_invs.len() == 1
+    assert sub_invs[0].working_directory == .Some("sub")
+    let sub_groups = dbio_compose_file_groups(
+        sub_wf,
+        sub_wf.jobs[0],
+        sub_wf.jobs[0].steps[0],
+        sub_invs[0].clone(),
+    )
+    assert sub_groups.len() == 1
+    assert sub_groups[0][0] == "sub/compose.yml"
+
+    let unknown_wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cd /tmp\n          docker compose up -d\n",
+    )?
+    let unknown_invs = parse_compose_invocations(unknown_wf.jobs[0].steps[0])
+    assert unknown_invs.len() == 1
+    assert unknown_invs[0].working_directory is .None
+    let unknown_groups = dbio_compose_file_groups(
+        unknown_wf,
+        unknown_wf.jobs[0],
+        unknown_wf.jobs[0].steps[0],
+        unknown_invs[0].clone(),
+    )
+    assert unknown_groups.len() == 1
+    assert unknown_groups[0][0] == "compose.yml"
+}

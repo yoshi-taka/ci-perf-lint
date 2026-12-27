@@ -40,3 +40,27 @@ test "pool jobs are skipped" {
     )?
     assert check_runs_on_cache_configuration_mismatch(w).len() == 0
 }
+
+test "runtime-dynamic labels do not claim sticky is missing" {
+    for runs_on in [
+        "runs-on=$${{ github.run_id }}/runner=$${{ inputs.runner }}",
+        "runs-on=$${{ github.run_id }}/$${{ inputs.label }}",
+    ] {
+        let w = parse_workflow(
+            "wf.yml",
+            "",
+            "on: push\njobs:\n  a:\n    runs-on: $runs_on\n    steps:\n      - uses: runs-on/action@v2\n        with:\n          sticky_cache: /mnt/cache\n",
+        )?
+        assert check_runs_on_cache_configuration_mismatch(w).len() == 0
+    }
+
+    let container = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=$${{ github.run_id }}/runner=$${{ inputs.runner }}\n    container: node:24\n    steps:\n      - uses: runs-on/action@v2\n        with:\n          sticky_cache: /mnt/cache\n",
+    )?
+    let findings = check_runs_on_cache_configuration_mismatch(container)
+    assert findings.len() == 1
+    assert findings[0].message.contains("container")
+    assert !findings[0].message.contains("sticky=")
+}

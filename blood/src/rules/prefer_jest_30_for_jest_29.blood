@@ -11,21 +11,501 @@ pub fn prefer_jest_30_for_jest_29_meta() -> RuleMeta {
     )
 }
 
-fn pj30_package_manager_work_name(words: Vec<str>) -> str {
-    if words.len() >= 2 && words[0] == "yarn" && words[1] == "workspace" {
-        if words.len() > 3 {
-            let rest0 = words[3]
-            if rest0 == "run" {
-                if words.len() > 4 {
-                    return words[4].clone()
-                }
-                return "".clone()
-            }
-            return rest0.clone()
-        }
-        return "".clone()
+struct Pj30OptionRule {
+    kind: str
+    selector: Option<str>
+    directory: bool
+    workspace_root: bool
+    workspace_all: bool
+    include_workspace_root: bool
+}
+
+fn pj30_rule_flags(workspace_root: bool, workspace_all: bool, include_workspace_root: bool) -> Pj30OptionRule {
+    Pj30OptionRule {
+        kind: "flag".clone(),
+        selector: .None,
+        directory: false,
+        workspace_root,
+        workspace_all,
+        include_workspace_root,
     }
-    invocation_work_name(repository_command_head(words))
+}
+
+fn pj30_rule_flag() -> Pj30OptionRule {
+    pj30_rule_flags(false, false, false)
+}
+
+fn pj30_rule_value() -> Pj30OptionRule {
+    Pj30OptionRule {
+        kind: "value".clone(),
+        selector: .None,
+        directory: false,
+        workspace_root: false,
+        workspace_all: false,
+        include_workspace_root: false,
+    }
+}
+
+fn pj30_rule_dir() -> Pj30OptionRule {
+    Pj30OptionRule {
+        kind: "value".clone(),
+        selector: .None,
+        directory: true,
+        workspace_root: false,
+        workspace_all: false,
+        include_workspace_root: false,
+    }
+}
+
+fn pj30_rule_selector(selector: str) -> Pj30OptionRule {
+    Pj30OptionRule {
+        kind: "value".clone(),
+        selector: .Some(selector.clone()),
+        directory: false,
+        workspace_root: false,
+        workspace_all: false,
+        include_workspace_root: false,
+    }
+}
+
+fn pj30_common_boolean_flag(name: str) -> bool {
+    in_strs(
+        ["--silent", "-s", "--quiet", "-q", "--verbose", "-v", "--if-present", "--no-bail", "--ignore-scripts", "--no-fund", "--no-audit", "--json"],
+        name,
+    )
+}
+
+fn pj30_common_value_flag(name: str) -> bool {
+    in_strs(
+        ["--registry", "--cache", "--cache-dir", "--loglevel", "--tag", "--omit", "--userconfig", "--globalconfig", "--config"],
+        name,
+    )
+}
+
+fn pj30_option_rule(manager: str, name: str) -> Option<Pj30OptionRule> {
+    if name == "-C" || name == "--cwd" || name == "--dir" {
+        return .Some(pj30_rule_dir())
+    }
+    if manager == "npm" {
+        if name == "-w" || name == "--workspace" {
+            return .Some(pj30_rule_selector("workspace".clone()))
+        }
+        if name == "--workspaces" {
+            return .Some(pj30_rule_flags(false, true, false))
+        }
+        if name == "--include-workspace-root" {
+            return .Some(pj30_rule_flags(false, false, true))
+        }
+        if name == "--prefix" {
+            return .Some(pj30_rule_dir())
+        }
+        if pj30_common_boolean_flag(name)
+            || in_strs(["--global", "-g", "--force", "--dry-run", "--foreground-scripts", "--workspaces-update"], name)
+        {
+            return .Some(pj30_rule_flag())
+        }
+        if pj30_common_value_flag(name) || in_strs(["--include", "--save-prefix", "--scope"], name) {
+            return .Some(pj30_rule_value())
+        }
+        return .None
+    }
+    if manager == "pnpm" {
+        if name == "-w" || name == "--workspace-root" {
+            return .Some(pj30_rule_flags(true, false, false))
+        }
+        if name == "-r" || name == "--recursive" {
+            return .Some(pj30_rule_flags(false, true, false))
+        }
+        if name == "--include-workspace-root" {
+            return .Some(pj30_rule_flags(false, false, true))
+        }
+        if name == "--filter" || name == "-F" {
+            return .Some(pj30_rule_selector("filter".clone()))
+        }
+        if pj30_common_boolean_flag(name)
+            || in_strs(
+                ["--parallel", "--stream", "--aggregate-output", "--bail", "--offline", "--prefer-offline", "--frozen-lockfile", "--no-frozen-lockfile", "--lockfile-only", "--force", "--global", "-g", "--reporter"],
+                name,
+            )
+        {
+            if name == "--reporter" {
+                return .Some(pj30_rule_value())
+            }
+            return .Some(pj30_rule_flag())
+        }
+        if pj30_common_value_flag(name)
+            || in_strs(
+                ["--store-dir", "--virtual-store-dir", "--modules-dir", "--package-manager", "--workspace-concurrency", "--config-dir", "--global-dir", "--state-dir", "--scope"],
+                name,
+            )
+        {
+            return .Some(pj30_rule_value())
+        }
+        return .None
+    }
+    if manager == "yarn" {
+        if name == "--filter" || name == "-F" {
+            return .Some(pj30_rule_selector("filter".clone()))
+        }
+        if name == "-A" || name == "--all" {
+            return .Some(pj30_rule_flags(false, true, false))
+        }
+        if name == "--from" || name == "--include" {
+            return .Some(pj30_rule_selector("filter".clone()))
+        }
+        if name == "--exclude" {
+            return .Some(pj30_rule_selector("exclude".clone()))
+        }
+        if in_strs(
+            ["--silent", "--verbose", "--json", "--immutable", "--inline-builds", "--no-immutable", "--check-cache", "--no-progress", "--offline", "--prefer-offline", "--immutable-cache", "--no-immutable-cache", "--recursive", "-R", "--parallel", "-p", "--topological", "-t", "--interactive", "-i"],
+            name,
+        ) {
+            return .Some(pj30_rule_flag())
+        }
+        if pj30_common_boolean_flag(name) || pj30_common_value_flag(name) || in_strs(["--mode", "--jobs", "-j"], name) {
+            if pj30_common_boolean_flag(name) {
+                return .Some(pj30_rule_flag())
+            }
+            return .Some(pj30_rule_value())
+        }
+        return .None
+    }
+    if manager == "bun" {
+        if name == "--filter" || name == "-F" {
+            return .Some(pj30_rule_selector("filter".clone()))
+        }
+        if in_strs(
+            ["--silent", "--bail", "--watch", "--smol", "--hot", "--dry-run", "--no-install", "--frozen-lockfile", "--yarn", "--production"],
+            name,
+        ) {
+            return .Some(pj30_rule_flag())
+        }
+        if pj30_common_boolean_flag(name) {
+            return .Some(pj30_rule_flag())
+        }
+        if pj30_common_value_flag(name) || name == "--config" {
+            return .Some(pj30_rule_value())
+        }
+        return .None
+    }
+    .None
+}
+
+struct Pj30CommandState {
+    workspace_selectors: Vec<str>
+    exclude_selectors: Vec<str>
+    workspace_root: bool
+    workspace_all: bool
+    include_workspace_root: bool
+    directory: Option<str>
+}
+
+pub struct Pj30ParsedCommand {
+    pub manager: str
+    pub script: Option<str>
+    pub workspace_selectors: Vec<str>
+    pub exclude_selectors: Vec<str>
+    pub workspace_root: bool
+    pub workspace_all: bool
+    pub include_workspace_root: bool
+    pub directory: Option<str>
+}
+
+fn pj30_initial_state() -> Pj30CommandState {
+    Pj30CommandState {
+        workspace_selectors: Vec.new(),
+        exclude_selectors: Vec.new(),
+        workspace_root: false,
+        workspace_all: false,
+        include_workspace_root: false,
+        directory: .None,
+    }
+}
+
+fn pj30_apply_option_value(rule: Pj30OptionRule, value: str, mut state: Pj30CommandState) {
+    if rule.directory {
+        state.directory = .Some(value.clone())
+        return
+    }
+    match rule.selector {
+        .Some(selector) => {
+            if selector == "exclude" {
+                state.exclude_selectors.push(value.clone())
+            } else {
+                state.workspace_selectors.push(value.clone())
+            }
+        }
+        .None => {}
+    }
+}
+
+fn pj30_apply_option_flag(rule: Pj30OptionRule, mut state: Pj30CommandState) {
+    if rule.workspace_root {
+        state.workspace_root = true
+    }
+    if rule.workspace_all {
+        state.workspace_all = true
+    }
+    if rule.include_workspace_root {
+        state.include_workspace_root = true
+    }
+}
+
+fn pj30_parse_option_token(
+    manager: str,
+    words: Vec<str>,
+    index: u64,
+    mut state: Pj30CommandState,
+) -> Option<u64> {
+    let word = words[index]
+    let name = word.clone()
+    let inline: Option<str> = .None
+    if word.starts_with("--") {
+        if word.contains("=") {
+            let eq = word.find("=") ?? 0
+            name = word[..eq].clone()
+            inline = .Some(word[eq + 1..].clone())
+        }
+    } else if word.starts_with("-") && word.len() > 2 {
+        if word.byte(2) == 61 {
+            name = word[..2].clone()
+            inline = .Some(word[3..].clone())
+        } else {
+            let short_name = word[..2].clone()
+            match pj30_option_rule(manager, short_name) {
+                .Some(short) => {
+                    if short.kind == "value" {
+                        name = word[..2].clone()
+                        inline = .Some(word[2..].clone())
+                    } else if short.kind == "flag" {
+                        let k: u64 = 1
+                        while k < word.len() {
+                            let ch = word[k..k + 1].clone()
+                            let flag_name = "-$ch"
+                            match pj30_option_rule(manager, flag_name) {
+                                .Some(rule) => {
+                                    if rule.kind != "flag" {
+                                        return .None
+                                    }
+                                    pj30_apply_option_flag(rule, mut state)
+                                }
+                                .None => return .None
+                            }
+                            k += 1
+                        }
+                        return .Some(index + 1)
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    let rule = match pj30_option_rule(manager, name) {
+        .Some(r) => r,
+        .None => return .None
+    }
+    if rule.kind == "value" {
+        let has_inline = inline.is_some()
+        let value = if has_inline {
+            match inline {
+                .Some(v) => v,
+                .None => "".clone()
+            }
+        } else {
+            if index + 1 >= words.len() {
+                return .None
+            }
+            words[index + 1].clone()
+        }
+        pj30_apply_option_value(rule, value, mut state)
+        if has_inline {
+            return .Some(index + 1)
+        }
+        return .Some(index + 2)
+    }
+    let inline_false = match inline {
+        .Some(v) => v == "false" || v == "0",
+        .None => false
+    }
+    if inline_false {
+        return .Some(index + 1)
+    }
+    pj30_apply_option_flag(rule, mut state)
+    .Some(index + 1)
+}
+
+fn pj30_is_package_manager(value: str) -> bool {
+    value == "npm" || value == "pnpm" || value == "yarn" || value == "bun"
+}
+
+fn pj30_script_for_action(manager: str, action: str, explicit_run: bool) -> Option<str> {
+    if action == "test" || (manager == "npm" && action == "t") {
+        if manager == "bun" && !explicit_run {
+            return .None
+        }
+        return .Some("test".clone())
+    }
+    if action == "start" || action == "stop" || action == "restart" {
+        return .Some(action.clone())
+    }
+    if manager == "npm" {
+        return .None
+    }
+    if is_package_manager_builtin(manager, action) {
+        return .None
+    }
+    .Some(action.clone())
+}
+
+fn pj30_build_command(
+    manager: str,
+    script_opt: Option<str>,
+    state: Pj30CommandState,
+) -> Pj30ParsedCommand {
+    Pj30ParsedCommand {
+        manager: manager.clone(),
+        script: script_opt.clone(),
+        workspace_selectors: state.workspace_selectors.clone(),
+        exclude_selectors: state.exclude_selectors.clone(),
+        workspace_root: state.workspace_root,
+        workspace_all: state.workspace_all,
+        include_workspace_root: state.include_workspace_root,
+        directory: state.directory.clone(),
+    }
+}
+
+pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedCommand> {
+    if words.len() == 0 {
+        return .None
+    }
+    let manager = ascii_lower(words[0])
+    if !pj30_is_package_manager(manager.clone()) {
+        return .None
+    }
+    let state = pj30_initial_state()
+
+    if manager == "yarn" && words.len() >= 3 && words[1] == "workspace" && words[2].len() > 0 {
+        state.workspace_selectors.push(words[2].clone())
+        let index = 3
+        while index < words.len() && words[index].starts_with("-") {
+            match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+                .Some(next) => index = next,
+                .None => return .None
+            }
+        }
+        if index >= words.len() {
+            return .None
+        }
+        let action = words[index]
+        index += 1
+        let script_opt: Option<str> = .None
+        if action == "run" || action == "run-script" {
+            while index < words.len() && words[index].starts_with("-") {
+                match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+                    .Some(next) => index = next,
+                    .None => return .None
+                }
+            }
+            if index < words.len() {
+                script_opt = .Some(words[index].clone())
+            }
+        } else {
+            script_opt = pj30_script_for_action(manager.clone(), action.clone(), false)
+        }
+        return .Some(pj30_build_command(manager, script_opt, state))
+    }
+
+    if manager == "yarn"
+        && words.len() >= 3
+        && words[1] == "workspaces"
+        && words[2] == "foreach"
+    {
+        state.workspace_all = true
+        let index = 3
+        while index < words.len() && words[index].starts_with("-") {
+            match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+                .Some(next) => index = next,
+                .None => return .None
+            }
+        }
+        if index >= words.len() {
+            return .None
+        }
+        let action = words[index]
+        let script_opt: Option<str> = .None
+        if action == "run" || action == "run-script" {
+            if index + 1 < words.len() {
+                script_opt = .Some(words[index + 1].clone())
+            }
+        } else if pj30_is_package_manager(ascii_lower(action.clone())) {
+            let nested_words: Vec<str> = Vec.new()
+            let wi = index
+            while wi < words.len() {
+                nested_words.push(words[wi].clone())
+                wi += 1
+            }
+            match parse_package_manager_command(nested_words) {
+                .Some(nested) => script_opt = nested.script.clone(),
+                .None => {}
+            }
+        } else {
+            script_opt = pj30_script_for_action(manager.clone(), action.clone(), false)
+        }
+        return .Some(pj30_build_command(manager, script_opt, state))
+    }
+
+    let index = 1
+    while index < words.len() {
+        let word = words[index]
+        if word == "--" {
+            index += 1
+            break
+        }
+        if !word.starts_with("-") || word == "-" {
+            break
+        }
+        match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+            .Some(next) => index = next,
+            .None => return .None
+        }
+    }
+    if index >= words.len() {
+        return .None
+    }
+    let action = words[index]
+    index += 1
+    let script_opt: Option<str> = .None
+    let explicit_run = false
+    if action == "run" || action == "run-script" {
+        explicit_run = true
+        while index < words.len() && words[index].starts_with("-") {
+            match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+                .Some(next) => index = next,
+                .None => return .None
+            }
+        }
+        if index < words.len() {
+            script_opt = .Some(words[index].clone())
+            index += 1
+        }
+    } else {
+        script_opt = pj30_script_for_action(manager.clone(), action.clone(), false)
+    }
+    while index < words.len() {
+        let word = words[index]
+        if word == "--" {
+            break
+        }
+        if word.starts_with("-") && word != "-" {
+            match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+                .Some(next) => index = next,
+                .None => index += 1
+            }
+            continue
+        }
+        index += 1
+    }
+    .Some(pj30_build_command(manager, script_opt, state))
 }
 
 fn pj30_normalize_relative_directory(value: Option<str>) -> str {
@@ -61,177 +541,329 @@ fn pj30_manifest_directory(manifest_path: str) -> str {
     }
 }
 
-fn pj30_workspace_selector(words: Vec<str>) -> Option<str> {
-    if words.len() >= 3 && words[0] == "yarn" && words[1] == "workspace" {
-        return .Some(words[2].clone())
-    }
-    let i: u64 = 0
-    while i < words.len() {
-        let word = words[i]
-        if word.starts_with("--workspace=") {
-            let v = word[12..].clone()
-            if v.len() > 0 {
-                return .Some(v)
-            }
-        }
-        if word.starts_with("--filter=") {
-            let v = word[9..].clone()
-            if v.len() > 0 {
-                return .Some(v)
-            }
-        }
-        if word.starts_with("-w=") {
-            let v = word[3..].clone()
-            if v.len() > 0 {
-                return .Some(v)
-            }
-        }
-        if word == "--workspace" || word == "-w" || word == "--filter" {
-            if i + 1 < words.len() && !words[i + 1].starts_with("-") {
-                return .Some(words[i + 1].clone())
-            }
-        }
-        i += 1
-    }
-    .None
+struct Pj30ManifestEntry {
+    manifest_path: str
+    directory: str
+    package_json: Option<YamlValue>
 }
 
-fn pj30_directory_selector(words: Vec<str>) -> Option<str> {
-    let i: u64 = 0
-    while i < words.len() {
-        let word = words[i]
-        if word.starts_with("--prefix=") {
-            let v = word[9..].clone()
-            if v.len() > 0 {
-                return .Some(v)
-            }
-        }
-        if word.starts_with("--cwd=") {
-            let v = word[6..].clone()
-            if v.len() > 0 {
-                return .Some(v)
-            }
-        }
-        if word.starts_with("--dir=") {
-            let v = word[6..].clone()
-            if v.len() > 0 {
-                return .Some(v)
-            }
-        }
-        if word.starts_with("-C=") {
-            let v = word[3..].clone()
-            if v.len() > 0 {
-                return .Some(v)
-            }
-        }
-        if word == "--prefix" || word == "--cwd" || word == "--dir" || word == "-C" {
-            if i + 1 < words.len() && !words[i + 1].starts_with("-") {
-                return .Some(words[i + 1].clone())
-            }
-        }
-        i += 1
+fn pj30_normalize_workspace_selector(raw: str) -> str {
+    let text = raw.trim().clone()
+    let mut_out = text.clone()
+    if mut_out.starts_with("{") && mut_out.ends_with("}") && mut_out.len() >= 2 {
+        mut_out = mut_out[1..mut_out.len() - 1].clone()
     }
-    .None
+    if mut_out.starts_with("^...") {
+        mut_out = mut_out[4..].clone()
+    } else if mut_out.starts_with("...") {
+        mut_out = mut_out[3..].clone()
+    }
+    if mut_out.ends_with("^...") {
+        mut_out = mut_out[..mut_out.len() - 4].clone()
+    } else if mut_out.ends_with("...") {
+        mut_out = mut_out[..mut_out.len() - 3].clone()
+    }
+    mut_out = mut_out.replace("\\", "/")
+    if mut_out.starts_with("./") {
+        mut_out = mut_out[2..].clone()
+    }
+    let end = mut_out.len()
+    let mut_end = end
+    while mut_end > 0 && mut_out.byte(mut_end - 1) == 47 {
+        mut_end -= 1
+    }
+    mut_out[..mut_end].clone()
 }
 
-fn pj30_select_test_manifest(
-    context: RuleContext,
-    manifest_paths: Vec<str>,
-    words: Vec<str>,
-    working_directory: str,
-) -> str {
-    let scan_opt = context.scan_context
-    match pj30_workspace_selector(words.clone()) {
-        .Some(workspace) => {
-            let wanted = pj30_normalize_relative_directory(.Some(workspace.clone()))
-            let mut_i: u64 = 0
-            while mut_i < manifest_paths.len() {
-                let mp = manifest_paths[mut_i]
-                let directory = pj30_manifest_directory(mp.clone())
-                let name_matches = match scan_opt.clone() {
-                    .Some(scan) => {
-                        match scan.cached_package_json(mp.clone()) {
-                            .Some(pkg) => match pkg.get("name") {
-                                .Some(.Str(s)) => s == workspace,
-                                _ => false
-                            },
-                            .None => false
-                        }
-                    }
-                    .None => false
-                }
-                let dir_matches = directory == wanted
-                    || (wanted.len() > 0 && directory.ends_with("/$wanted"))
-                if name_matches || dir_matches {
-                    return mp.clone()
-                }
-                mut_i += 1
+fn pj30_glob_match_from(value: str, vi: u64, pattern: str, pi: u64) -> bool {
+    if pi >= pattern.len() {
+        return vi >= value.len()
+    }
+    let pb = pattern.byte(pi)
+    if pb == 42 {
+        let double_star = pi + 1 < pattern.len() && pattern.byte(pi + 1) == 42
+        let next_pi = if double_star { pi + 2 } else { pi + 1 }
+        let cur = vi
+        while cur <= value.len() {
+            if pj30_glob_match_from(value.clone(), cur, pattern.clone(), next_pi) {
+                return true
             }
+            if cur >= value.len() {
+                break
+            }
+            if !double_star && value.byte(cur) == 47 {
+                break
+            }
+            cur = utf8_char_end(value.clone(), cur)
         }
+        return false
+    }
+    if vi >= value.len() {
+        return false
+    }
+    if pb == 63 {
+        if value.byte(vi) == 47 {
+            return false
+        }
+        return pj30_glob_match_from(value.clone(), utf8_char_end(value.clone(), vi), pattern.clone(), pi + 1)
+    }
+    let vend = utf8_char_end(value.clone(), vi)
+    let pend = utf8_char_end(pattern.clone(), pi)
+    if value[vi..vend] == pattern[pi..pend] {
+        pj30_glob_match_from(value.clone(), vend, pattern.clone(), pend)
+    } else {
+        false
+    }
+}
+
+fn pj30_matches_selector_pattern(value: str, pattern: str) -> bool {
+    if value.is_empty() {
+        return false
+    }
+    if pattern.contains("*") || pattern.contains("?") {
+        return pj30_glob_match_from(value, 0, pattern, 0)
+    }
+    value == pattern
+}
+
+fn pj30_selector_matches_entry(entry: Pj30ManifestEntry, raw: str) -> bool {
+    let pattern = pj30_normalize_workspace_selector(raw)
+    if pattern.is_empty() {
+        return false
+    }
+    match entry.package_json {
+        .Some(pkg) => match pkg.get("name") {
+            .Some(.Str(name)) => {
+                if name.len() > 0 && pj30_matches_selector_pattern(name.clone(), pattern.clone()) {
+                    return true
+                }
+            }
+            _ => {}
+        },
         .None => {}
     }
-    let selected_dir = match pj30_directory_selector(words) {
-        .Some(dir) => pj30_normalize_relative_directory(.Some(dir)),
-        .None => pj30_normalize_relative_directory(.Some(working_directory.clone()))
-    }
-    let selected = ""
-    let has_selected = false
-    let mut_i: u64 = 0
-    while mut_i < manifest_paths.len() {
-        let mp = manifest_paths[mut_i]
-        let manifest_dir = pj30_manifest_directory(mp.clone())
-        let in_scope = selected_dir == manifest_dir
-            || (if manifest_dir.len() == 0 {
-                true
-            } else {
-                selected_dir.starts_with("$manifest_dir/")
-            })
-        if in_scope {
-            if !has_selected || manifest_dir.len() > pj30_manifest_directory(selected.clone()).len() {
-                selected = mp.clone()
-                has_selected = true
-            }
+    if entry.directory.len() > 0 {
+        if entry.directory == pattern
+            || entry.directory.ends_with("/$pattern")
+            || pj30_matches_selector_pattern(entry.directory.clone(), pattern)
+        {
+            return true
         }
-        mut_i += 1
     }
-    if has_selected {
-        selected
-    } else {
-        "package.json".clone()
-    }
+    false
 }
 
-fn pj30_test_script_runs_jest(
-    context: RuleContext,
-    words: Vec<str>,
-    working_directory: str,
-) -> bool {
-    let manifests: Vec<str> = Vec.new()
-    manifests.push("package.json".clone())
+fn pj30_combine_working_directory(base: str, relative_opt: Option<str>) -> Option<str> {
+    let relative = match relative_opt {
+        .Some(v) => v,
+        .None => return .None
+    }
+    let normalized_base = pj30_normalize_relative_directory(.Some(base.clone()))
+    let base_part = if normalized_base.is_empty() { ".".clone() } else { normalized_base }
+    let rel_part = if relative.is_empty() { ".".clone() } else { relative.clone() }
+    let joined = mbc_posix_normalize("$base_part/$rel_part")
+    if !relative.is_empty()
+        && (joined == ".." || joined.starts_with("../") || joined.starts_with("/"))
+    {
+        return .None
+    }
+    .Some(pj30_normalize_relative_directory(.Some(joined)))
+}
+
+fn pj30_load_manifest_entries(context: RuleContext) -> Vec<Pj30ManifestEntry> {
+    let paths: Vec<str> = Vec.new()
+    paths.push("package.json".clone())
     match context.scan_context {
         .Some(scan) => {
             for mp in scan.cached_workspace_package_json_paths() {
-                if !manifests.contains(mp.clone()) {
-                    manifests.push(mp.clone())
+                if !paths.contains(mp.clone()) {
+                    paths.push(mp.clone())
                 }
             }
         }
         .None => {}
     }
-    let manifest_path = pj30_select_test_manifest(context, manifests, words, working_directory)
-    let package_json: Option<YamlValue> = match context.scan_context {
-        .Some(scan) => scan.cached_package_json(manifest_path),
-        .None => .None
+    let entries: Vec<Pj30ManifestEntry> = Vec.new()
+    for mp in paths {
+        let pkg: Option<YamlValue> = match context.scan_context {
+            .Some(scan) => scan.cached_package_json(mp.clone()),
+            .None => .None
+        }
+        entries.push(Pj30ManifestEntry {
+            manifest_path: mp.clone(),
+            directory: pj30_manifest_directory(mp),
+            package_json: pkg,
+        })
     }
-    let .Some(pkg) = package_json else { return false }
-    let scripts = package_script_map(pkg)
-    let test_script = scripts.get("test") ?? ""
-    if test_script.len() == 0 {
+    entries
+}
+
+fn pj30_select_manifests(
+    entries: Vec<Pj30ManifestEntry>,
+    command: Pj30ParsedCommand,
+    working_directory: str,
+) -> Vec<Pj30ManifestEntry> {
+    let root_index: Option<u64> = .None
+    let ri: u64 = 0
+    while ri < entries.len() {
+        if entries[ri].manifest_path == "package.json" {
+            root_index = .Some(ri)
+        }
+        ri += 1
+    }
+    if command.workspace_root {
+        let result: Vec<Pj30ManifestEntry> = Vec.new()
+        match root_index {
+            .Some(i) => result.push(entries[i].clone()),
+            .None => {}
+        }
+        return result
+    }
+    let workspaces: Vec<Pj30ManifestEntry> = Vec.new()
+    for entry in entries.clone() {
+        if entry.directory.len() > 0 {
+            workspaces.push(entry.clone())
+        }
+    }
+    let base: Vec<Pj30ManifestEntry> = if command.workspace_all {
+        if workspaces.len() > 0 { workspaces.clone() } else { entries.clone() }
+    } else {
+        entries.clone()
+    }
+    let mut_base = base
+    if command.workspace_all && command.include_workspace_root {
+        mut_base = entries.clone()
+    }
+    let positives: Vec<str> = Vec.new()
+    let negatives: Vec<str> = Vec.new()
+    for selector in command.exclude_selectors {
+        negatives.push(selector.clone())
+    }
+    for selector in command.workspace_selectors {
+        if selector.starts_with("!") {
+            negatives.push(selector[1..].clone())
+        } else {
+            positives.push(selector.clone())
+        }
+    }
+    if positives.len() > 0 || negatives.len() > 0 {
+        let filtered: Vec<Pj30ManifestEntry> = Vec.new()
+        for entry in mut_base {
+            let pos_ok = if positives.len() == 0 {
+                true
+            } else {
+                let matched = false
+                for selector in positives.clone() {
+                    if pj30_selector_matches_entry(entry.clone(), selector) {
+                        matched = true
+                    }
+                }
+                matched
+            }
+            let mut_negative = false
+            if pos_ok {
+                for selector in negatives.clone() {
+                    if pj30_selector_matches_entry(entry.clone(), selector) {
+                        mut_negative = true
+                    }
+                }
+            }
+            if pos_ok && !mut_negative {
+                filtered.push(entry.clone())
+            }
+        }
+        return filtered
+    }
+    if command.workspace_all {
+        return mut_base
+    }
+    let dir_raw = match command.directory {
+        .Some(d) => d.clone(),
+        .None => working_directory.clone()
+    }
+    let directory = pj30_normalize_relative_directory(.Some(dir_raw))
+    let selected_index: Option<u64> = .None
+    let i: u64 = 0
+    while i < entries.len() {
+        let entry = entries[i]
+        let in_scope = directory == entry.directory
+            || (if entry.directory.len() == 0 {
+                true
+            } else {
+                directory.starts_with("${entry.directory}/")
+            })
+        if in_scope {
+            let better = match selected_index {
+                .None => true,
+                .Some(si) => entry.directory.len() > entries[si].directory.len()
+            }
+            if better {
+                selected_index = .Some(i)
+            }
+        }
+        i += 1
+    }
+    let selected: Vec<Pj30ManifestEntry> = Vec.new()
+    match selected_index {
+        .Some(i) => selected.push(entries[i].clone()),
+        .None => match root_index {
+            .Some(i) => selected.push(entries[i].clone()),
+            .None => {}
+        }
+    }
+    selected
+}
+
+fn pj30_clone_set(source: Set<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    source.for_each { item => let _ = out.insert(item.clone()) }
+    out
+}
+
+fn pj30_script_chain_runs_jest(
+    scripts: Map<str, str>,
+    script_name: Option<str>,
+    stack: Set<str>,
+    depth: u64,
+) -> bool {
+    let name = match script_name {
+        .Some(n) => n,
+        .None => return false
+    }
+    if name.is_empty() || depth > 16 || stack.contains(name.clone()) {
         return false
     }
-    for segment in expand_package_script_segments(test_script, scripts, 4) {
-        if text_runs_tool(segment, "jest", Vec.new()) {
+    if !scripts.contains(name.clone()) {
+        return false
+    }
+    let command = scripts.get(name.clone()) ?? ""
+    if command.is_empty() {
+        return false
+    }
+    let next_stack = pj30_clone_set(stack)
+    let _ = next_stack.insert(name.clone())
+    for segment in shell_command_segments(command) {
+        if text_runs_tool(segment.clone(), "jest", Vec.new()) {
             return true
+        }
+        for scoped in shell_invocations_with_working_directory(segment, "") {
+            let parsed = parse_package_manager_command(scoped.words.clone())
+            match parsed {
+                .Some(parsed_cmd) => match parsed_cmd.script {
+                    .Some(next_script) => {
+                        if pj30_script_chain_runs_jest(
+                            scripts.clone(),
+                            .Some(next_script.clone()),
+                            pj30_clone_set(next_stack),
+                            depth + 1,
+                        ) {
+                            return true
+                        }
+                    }
+                    .None => {}
+                },
+                .None => {}
+            }
         }
     }
     false
@@ -244,28 +876,42 @@ fn pj30_job_runs_jest(
 ) -> bool {
     for step in job.steps {
         let run = step.run ?? ""
-        if text_runs_tool(run, "jest", Vec.new()) {
+        if text_runs_tool(run.clone(), "jest", Vec.new()) {
             return true
         }
-        for words in tool_invocations(run) {
-            let head = repository_command_head(words.clone())
-            let first = if head.len() > 0 { head[0] } else { "" }
-            let second = if head.len() > 1 { head[1] } else { "" }
-            if first != "npm" && first != "pnpm" && first != "yarn" && first != "bun" {
-                continue
+        let base_directory = workflow_working_directory(workflow, job, step)
+        for scoped in shell_invocations_with_working_directory(run, "") {
+            let parsed = match parse_package_manager_command(scoped.words.clone()) {
+                .Some(p) => p,
+                .None => continue
             }
-            if pj30_package_manager_work_name(words.clone()) != "test" {
-                continue
+            let script = match parsed.script.clone() {
+                .Some(s) => s,
+                .None => continue
             }
-            if first == "bun" && second == "test" && !head.contains("run") {
-                continue
-            }
-            if pj30_test_script_runs_jest(
-                context,
-                words,
-                workflow_working_directory(workflow, job, step),
+            let directory = match pj30_combine_working_directory(
+                base_directory.clone(),
+                scoped.working_directory.clone(),
             ) {
-                return true
+                .Some(d) => d,
+                .None => continue
+            }
+            let entries = pj30_load_manifest_entries(context)
+            for entry in pj30_select_manifests(entries, parsed.clone(), directory) {
+                match entry.package_json {
+                    .Some(pkg) => {
+                        let scripts = package_script_map(pkg)
+                        if pj30_script_chain_runs_jest(
+                            scripts,
+                            .Some(script.clone()),
+                            Set.new(),
+                            0,
+                        ) {
+                            return true
+                        }
+                    }
+                    .None => {}
+                }
             }
         }
     }

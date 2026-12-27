@@ -161,14 +161,120 @@ pub struct RunsOnLabelSpec {
     pub pool: bool
     pub runner: Option<str>
     pub sticky: bool
+    pub runtime_dynamic: bool
     pub has_matrix_reference: bool
     pub unknown_keys: Vec<str>
     pub repeated_keys: Vec<str>
 }
 
+fn rof_has_bounded_ci(text: str, token: str) -> bool {
+    let from: u64 = 0
+    while from < text.len() {
+        let idx = find_ci(text, token, from) ?? text.len()
+        if idx >= text.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !arch_word_byte(text.byte(idx - 1))
+        let end = idx + token.len()
+        let after_ok = end >= text.len() || !arch_word_byte(text.byte(end))
+        if before_ok && after_ok {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn rof_label_has_matrix_reference(label: str) -> bool {
+    let lower = ascii_lower(label)
+    if rof_has_bounded_ci(lower.clone(), "strategy.job-index")
+        || rof_has_bounded_ci(lower.clone(), "strategy.job_index")
+    {
+        return true
+    }
+    let from: u64 = 0
+    while from < lower.len() {
+        let idx = find_ci(lower, "matrix", from) ?? lower.len()
+        if idx >= lower.len() {
+            return false
+        }
+        let before_ok = idx == 0 || !arch_word_byte(lower.byte(idx - 1))
+        if before_ok {
+            let after = idx + 6
+            if after < lower.len() && lower.byte(after) == 46 {
+                if after + 1 < lower.len() {
+                    let b = lower.byte(after + 1)
+                    let ident = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+                    if ident {
+                        return true
+                    }
+                }
+            }
+            let mut_pos = after
+            while mut_pos < lower.len() {
+                let b = lower.byte(mut_pos)
+                if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
+                    mut_pos += 1
+                } else {
+                    break
+                }
+            }
+            if mut_pos < lower.len() && lower.byte(mut_pos) == 91 {
+                if lower[mut_pos + 1..].contains("]") {
+                    let tail = lower[mut_pos + 1..]
+                    let off = tail.find("]") ?? 0
+                    if off > 0 {
+                        return true
+                    }
+                }
+            }
+        }
+        from = idx + 1
+    }
+    false
+}
+
 fn has_matrix_reference(labels: Vec<str>) -> bool {
     for label in labels {
-        if contains_ci(label, "matrix.") || contains_ci(label, "strategy.job-index") || contains_ci(label, "strategy.job_index") {
+        if rof_label_has_matrix_reference(label) {
+            return true
+        }
+    }
+    false
+}
+
+fn rof_deterministic_label_expression(expr: str) -> bool {
+    let e = ascii_lower(expr.trim())
+    e == "github.run_id"
+        || e == "github.run_number"
+        || e == "github.run_attempt"
+        || e == "github.job"
+        || e == "github.action"
+        || e == "strategy.job-index"
+        || e == "strategy.job_index"
+}
+
+fn rof_has_runtime_dynamic_label(labels: Vec<str>) -> bool {
+    for label in labels {
+        let count: u64 = 0
+        let index: u64 = 0
+        while index < label.len() {
+            let open = find_ci(label, "$${{", index) ?? label.len()
+            if open >= label.len() {
+                break
+            }
+            if !label[open + 3..].contains("}}") {
+                return true
+            }
+            let tail = label[open + 3..]
+            let c = open + 3 + (tail.find("}}") ?? 0)
+            count += 1
+            if !rof_deterministic_label_expression(label[open + 3..c].clone()) {
+                return true
+            }
+            index = c + 2
+        }
+        if count == 0 && label.contains("$${{") {
             return true
         }
     }
@@ -207,6 +313,7 @@ pub fn get_runs_on_label_spec(d: YamlDoc, job: WorkflowJob) -> RunsOnLabelSpec {
         pool: key_counts.contains("pool"),
         runner,
         sticky: key_counts.contains("sticky"),
+        runtime_dynamic: rof_has_runtime_dynamic_label(labels.clone()),
         has_matrix_reference: has_matrix_reference(labels),
         unknown_keys,
         repeated_keys,

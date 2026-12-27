@@ -58,3 +58,28 @@ test "matrix condition narrows only when every axis is pinned" {
     bare.push(.Some("matrix.os"))
     assert !matrix_condition_narrows_to_one_leg(.Some(macd_matrix()), bare)
 }
+
+test "accepts an axis gate when include only augments existing legs" {
+    let os_axis = Vec.new()
+    os_axis.push(YamlValue.Str("ubuntu-latest".clone()))
+    os_axis.push(YamlValue.Str("windows-latest".clone()))
+    let inc_pairs = Vec.new()
+    inc_pairs.push(YamlPair {
+        key: "node".clone(),
+        value: YamlValue.Int(20),
+    })
+    let include = Vec.new()
+    include.push(YamlValue.Map(inc_pairs))
+    let pairs = Vec.new()
+    pairs.push(YamlPair {
+        key: "os".clone(),
+        value: YamlValue.Seq(os_axis),
+    })
+    pairs.push(YamlPair {
+        key: "include".clone(),
+        value: YamlValue.Seq(include),
+    })
+    let conditions: Vec<Option<str>> = Vec.new()
+    conditions.push(.Some("matrix.os == 'ubuntu-latest'"))
+    assert matrix_condition_narrows_to_one_leg(.Some(YamlValue.Map(pairs)), conditions)
+}

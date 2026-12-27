@@ -11,11 +11,6 @@ pub fn reusable_workflow_redundant_matrix_meta() -> RuleMeta {
     )
 }
 
-struct RwrmAxis {
-    name: str
-    values: Vec<str>
-}
-
 fn rwrm_yaml_get(value: YamlValue, key: str) -> Option<YamlValue> {
     match value {
         .Map(pairs) => {
@@ -28,176 +23,6 @@ fn rwrm_yaml_get(value: YamlValue, key: str) -> Option<YamlValue> {
         }
         _ => .None
     }
-}
-
-fn rwrm_scalar_key(value: YamlValue) -> Option<str> {
-    match value {
-        .Str(s) => .Some("s${s.len()}:$s"),
-        .Int(v) => .Some("i$v"),
-        .Float(v) => .Some("f$v"),
-        .Bool(b) => .Some(if b { "b:true".clone() } else { "b:false".clone() }),
-        _ => .None
-    }
-}
-
-fn rwrm_parse_entries(value: YamlValue) -> Option<Vec<Map<str, str>>> {
-    let items = match value {
-        .Seq(items) => items,
-        _ => return .None
-    }
-    let entries: Vec<Map<str, str>> = Vec.new()
-    for item in items {
-        match item {
-            .Map(pairs) => {
-                let map: Map<str, str> = Map.new()
-                for pair in pairs {
-                    let key = rwrm_scalar_key(YamlValue.dupe(pair.value)) ?? return .None
-                    let _ = map.insert(pair.key.clone(), key)
-                }
-                entries.push(map)
-            }
-            _ => return .None
-        }
-    }
-    .Some(entries)
-}
-
-fn rwrm_entry_matches(entry: Map<str, str>, combination: Map<str, str>) -> bool {
-    let matches = true
-    entry.for_each { key, value =>
-        if matches {
-            if !combination.contains(key.clone()) {
-                matches = false
-            } else if (combination.get(key.clone()) ?? "") != value {
-                matches = false
-            }
-        }
-    }
-    matches
-}
-
-fn rwrm_merges(entry: Map<str, str>, target: Map<str, str>) -> bool {
-    let merges = true
-    entry.for_each { key, value =>
-        if merges && target.contains(key.clone()) {
-            if (target.get(key.clone()) ?? "") != value {
-                merges = false
-            }
-        }
-    }
-    merges
-}
-
-fn rwrm_copy_map(source: Map<str, str>) -> Map<str, str> {
-    let out: Map<str, str> = Map.new()
-    source.for_each { key, value =>
-        let _ = out.insert(key.clone(), value.clone())
-    }
-    out
-}
-
-fn rwrm_literal_leg_count(matrix: Option<YamlValue>) -> Option<u64> {
-    let pairs = match matrix {
-        .Some(.Map(pairs)) => pairs,
-        _ => return .None
-    }
-
-    let axes: Vec<RwrmAxis> = Vec.new()
-    let include_entries: Option<Vec<Map<str, str>>> = .None
-    let exclude_entries: Option<Vec<Map<str, str>>> = .None
-
-    for pair in pairs {
-        if pair.key == "include" {
-            match rwrm_parse_entries(YamlValue.dupe(pair.value)) {
-                .Some(entries) => include_entries = .Some(entries),
-                .None => return .None
-            }
-            continue
-        }
-        if pair.key == "exclude" {
-            match rwrm_parse_entries(YamlValue.dupe(pair.value)) {
-                .Some(entries) => exclude_entries = .Some(entries),
-                .None => return .None
-            }
-            continue
-        }
-        let items = match pair.value {
-            .Seq(items) => items,
-            _ => return .None
-        }
-        let values: Vec<str> = Vec.new()
-        for item in items {
-            match rwrm_scalar_key(YamlValue.dupe(item)) {
-                .Some(key) => values.push(key),
-                .None => return .None
-            }
-        }
-        axes.push(RwrmAxis {
-            name: pair.key.clone(),
-            values,
-        })
-    }
-
-    let combinations: Vec<Map<str, str>> = Vec.new()
-    if axes.len() > 0 {
-        combinations.push(Map.new())
-    }
-    for axis in axes {
-        if combinations.len() * axis.values.len() > 4096 {
-            return .None
-        }
-        let next: Vec<Map<str, str>> = Vec.new()
-        for combo in combinations {
-            for value in axis.values {
-                let merged = rwrm_copy_map(combo)
-                let _ = merged.insert(axis.name.clone(), value.clone())
-                next.push(merged)
-            }
-        }
-        combinations = next
-    }
-
-    match exclude_entries {
-        .Some(entries) => {
-            for entry in entries {
-                let filtered: Vec<Map<str, str>> = Vec.new()
-                for combo in combinations {
-                    if !rwrm_entry_matches(entry, combo) {
-                        filtered.push(combo.clone())
-                    }
-                }
-                combinations = filtered
-            }
-        }
-        .None => {}
-    }
-
-    let merged_entries: Vec<Map<str, str>> = Vec.new()
-    match include_entries {
-        .Some(entries) => {
-            for entry in entries {
-                let matched = false
-                for combo in combinations {
-                    if rwrm_merges(entry, combo) {
-                        matched = true
-                    }
-                }
-                if !matched {
-                    for prior in merged_entries {
-                        if rwrm_merges(entry, prior) {
-                            matched = true
-                        }
-                    }
-                }
-                if !matched {
-                    merged_entries.push(rwrm_copy_map(entry))
-                }
-            }
-        }
-        .None => {}
-    }
-
-    .Some(combinations.len() + merged_entries.len())
 }
 
 fn rwrm_repetition_axis(name: str) -> bool {
@@ -337,14 +162,30 @@ pub fn check_reusable_workflow_redundant_matrix(
         }
 
         let matrix_record = rwrm_job_matrix(workflow, job)
-        let literal_legs = rwrm_literal_leg_count(matrix_record)
         let matrix_kind: u64 = match matrix_record {
             .Some(.Str(_)) => 1,
             .Some(.Map(_)) => 2,
             .Some(_) => 3,
             .None => 0
         }
-        let multi_leg = if matrix_kind == 1 {
+        let dynamic_matrix = matrix_kind == 1
+            || (matrix_kind == 2
+                && matrix_expansion_is_unresolved(matrix_record.clone()))
+        let combinations: Option<Vec<Map<str, YamlValue>>> = if matrix_kind == 2
+            && !dynamic_matrix
+        {
+            expand_matrix_combinations(matrix_record.clone())
+        } else {
+            Option<Vec<Map<str, YamlValue>>>.None
+        }
+        let literal_legs: Option<u64> = match combinations {
+            .Some(v) => .Some(v.len()),
+            .None => .None
+        }
+        // A dynamic matrix is still assumed multi-leg. A literal matrix uses
+        // its actual leg count, including include-only matrices and
+        // object-valued axes.
+        let multi_leg = if dynamic_matrix {
             true
         } else if literal_legs is .Some(_) {
             let legs = match literal_legs {

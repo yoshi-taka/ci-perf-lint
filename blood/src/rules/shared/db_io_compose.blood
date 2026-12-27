@@ -11,7 +11,7 @@ pub struct DbioComposeInvocation {
     pub requested: Vec<str>
     pub profiles: Vec<str>
     pub no_deps: bool
-    pub working_directory: str
+    pub working_directory: Option<str>
 }
 
 fn dbio_compose_value_flags() -> Vec<str> {
@@ -96,7 +96,7 @@ fn dbio_compose_parse_args(args: Vec<str>) -> Option<DbioComposeInvocation> {
         requested,
         profiles,
         no_deps,
-        working_directory: "".clone(),
+        working_directory: .None,
     })
 }
 
@@ -142,35 +142,31 @@ fn dbio_posix_join(base: str, next: str) -> str {
 
 pub fn parse_compose_invocations(step: WorkflowStep) -> Vec<DbioComposeInvocation> {
     let invocations: Vec<DbioComposeInvocation> = Vec.new()
-    let working_directory = "".clone()
-    for segment in shell_command_segments(step.run ?? "") {
-        for words in shell_invocations(segment, false) {
-            if words.len() == 0 {
-                continue
+    // Walk commands in order so cd/pushd/popd and subshell/if scopes apply
+    // only where the shell applies them.
+    for scoped in shell_invocations_with_working_directory(step.run ?? "", "") {
+        let words = scoped.words
+        if words.len() == 0 {
+            continue
+        }
+        let tool = words[0]
+        let action = if words.len() > 1 { words[1] } else { "" }
+        if tool != "docker" || action != "compose" {
+            continue
+        }
+        let args: Vec<str> = Vec.new()
+        let arg_i: u64 = 2
+        while arg_i < words.len() {
+            args.push(words[arg_i].clone())
+            arg_i += 1
+        }
+        match dbio_compose_parse_args(args) {
+            .Some(invocation) => {
+                let mut_inv = invocation
+                mut_inv.working_directory = scoped.working_directory.clone()
+                invocations.push(mut_inv)
             }
-            let tool = words[0]
-            let action = if words.len() > 1 { words[1] } else { "" }
-            if (tool == "cd" || tool == "pushd") && !action.is_empty() && !action.starts_with("-") {
-                working_directory = dbio_posix_normalize(dbio_posix_join(working_directory, action))
-                continue
-            }
-            if tool != "docker" || action != "compose" {
-                continue
-            }
-            let args: Vec<str> = Vec.new()
-            let arg_i: u64 = 2
-            while arg_i < words.len() {
-                args.push(words[arg_i].clone())
-                arg_i += 1
-            }
-            match dbio_compose_parse_args(args) {
-                .Some(invocation) => {
-                    let mut_inv = invocation
-                    mut_inv.working_directory = working_directory.clone()
-                    invocations.push(mut_inv)
-                }
-                .None => {}
-            }
+            .None => {}
         }
     }
     invocations
@@ -558,10 +554,13 @@ pub fn dbio_compose_file_groups(
         }
     }
     let base = workflow_working_directory(workflow, job, step)
-    let dir = if invocation.working_directory.len() == 0 {
-        dbio_posix_normalize(base)
-    } else {
-        dbio_posix_normalize(dbio_posix_join(base, invocation.working_directory.clone()))
+    let dir = match invocation.working_directory {
+        .None => dbio_posix_normalize(base),
+        .Some(wd) => if wd.len() == 0 {
+            dbio_posix_normalize(base)
+        } else {
+            dbio_posix_normalize(dbio_posix_join(base, wd))
+        }
     }
     let resolved: Vec<str> = Vec.new()
     for name in mut_names {

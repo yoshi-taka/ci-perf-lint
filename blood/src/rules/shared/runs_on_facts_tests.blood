@@ -1,0 +1,23 @@
+namespace actions_performance_lint
+
+fn rof_test_spec(runs_on: str) -> RunsOnLabelSpec fails { WorkflowParseError } {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: $runs_on\n    steps: []\n",
+    )?
+    get_runs_on_label_spec(w.doc, w.jobs[0])
+}
+
+test "detects matrix and job-index references" {
+    assert rof_test_spec("runs-on=$${{ github.run_id }}-$${{ strategy.job-index }}/cpu=4")?.has_matrix_reference
+    assert !rof_test_spec("runs-on=$${{ github.run_id }}/cpu=4")?.has_matrix_reference
+    assert rof_test_spec("runs-on=$${{ github.run_id }}-$${{ matrix['shard'] }}/cpu=4")?.has_matrix_reference
+    assert rof_test_spec("runs-on=$${{ github.run_id }}-$${{ matrix[\"shard\"] }}/cpu=4")?.has_matrix_reference
+}
+
+test "distinguishes runtime-dynamic label expressions from fixed run identifiers" {
+    assert !rof_test_spec("runs-on=$${{ github.run_id }}/runner=2cpu-linux-x64")?.runtime_dynamic
+    assert rof_test_spec("runs-on=$${{ github.run_id }}/runner=$${{ inputs.runner }}")?.runtime_dynamic
+    assert rof_test_spec("runs-on=$${{ github.run_id }}/$${{ inputs.label }}")?.runtime_dynamic
+}

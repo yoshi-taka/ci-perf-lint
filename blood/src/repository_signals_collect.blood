@@ -377,6 +377,18 @@ fn rsc_pnpm_project_text(text: str) -> str {
             if c == 34 {
                 quote = 0
             }
+        } else if c == 35
+            && (j == 0 || source.byte(j - 1) == 32 || source.byte(j - 1) == 9
+                || source.byte(j - 1) == 10 || source.byte(j - 1) == 13
+                || source.byte(j - 1) == 11 || source.byte(j - 1) == 12)
+        {
+            while j + 1 < source.len()
+                && source.byte(j + 1) != 10 && source.byte(j + 1) != 13
+            {
+                j += 1
+            }
+            j += 1
+            continue
         } else if c == 39 || c == 34 {
             quote = c
         } else if c == 9 {
@@ -462,16 +474,36 @@ fn rsc_pnpm_version_from_text(raw: str) -> Option<str> {
     .Some(prefix)
 }
 
-fn rsc_pnpm_version_value(value: YamlValue) -> Option<str> {
-    let raw = match value {
-        .Str(s) => s.clone(),
-        .Map(_) => match value.get("version") {
-            .Some(.Str(s)) => s.clone(),
-            _ => return .None
-        },
-        _ => return .None
+fn rsc_pnpm_specifier_version(specifier: str) -> Option<str> {
+    let direct = rsc_pnpm_version_from_text(specifier.clone())
+    if direct.is_some() {
+        return direct
     }
-    rsc_pnpm_version_from_text(raw)
+    if specifier.starts_with("npm:") {
+        let target = specifier[4..].clone()
+        if target.contains("@") {
+            let separator = target.rfind("@") ?? 0
+            if separator > 0 {
+                return rsc_pnpm_version_from_text(target[separator + 1..].clone())
+            }
+        }
+    }
+    .None
+}
+
+fn rsc_pnpm_version_value(value: YamlValue) -> Option<str> {
+    match value {
+        .Str(s) => rsc_pnpm_specifier_version(s.clone()),
+        .Map(_) => match value.get("version") {
+            .Some(.Str(s)) => rsc_pnpm_version_from_text(s.clone()),
+            .Some(_) => .None,
+            .None => match value.get("specifier") {
+                .Some(.Str(s)) => rsc_pnpm_specifier_version(s.clone()),
+                _ => .None
+            }
+        },
+        _ => .None
+    }
 }
 
 fn rsc_pnpm_line_trimmed(raw: str) -> (u64, str) {
@@ -678,9 +710,11 @@ fn rsc_pnpm_fast_versions(text: str) -> Option<Map<str, str>> {
                 return .None
             }
             let raw_val = rsc_pnpm_fast_scalar(value) ?? return .None
-            version_opt = rsc_pnpm_version_from_text(raw_val)
+            version_opt = rsc_pnpm_specifier_version(raw_val)
         } else {
             let j: u64 = mut_pos + 1
+            let has_version = false
+            let specifier_opt: Option<str> = .None
             while j < n {
                 let (jind, jtrim) = rsc_pnpm_line_trimmed(lines[j])
                 if jtrim.len() == 0 || jtrim.starts_with("#") {
@@ -699,8 +733,21 @@ fn rsc_pnpm_fast_versions(text: str) -> Option<Map<str, str>> {
                     }
                     let raw_val = rsc_pnpm_fast_scalar(cval) ?? return .None
                     version_opt = rsc_pnpm_version_from_text(raw_val)
+                    has_version = true
+                } else if child_key == "specifier" {
+                    let cval = jtrim[jcolon + 1..].trim().clone()
+                    if cval.starts_with("{") {
+                        return .None
+                    }
+                    specifier_opt = .Some(rsc_pnpm_fast_scalar(cval) ?? return .None)
                 }
                 j += 1
+            }
+            if !has_version {
+                match specifier_opt {
+                    .Some(spec) => version_opt = rsc_pnpm_specifier_version(spec)
+                    .None => {}
+                }
             }
             mut_next = j
         }

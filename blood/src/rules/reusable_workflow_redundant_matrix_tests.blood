@@ -115,3 +115,26 @@ test "ignores workflows without a reusable workflow graph" {
     )?
     assert check_reusable_workflow_redundant_matrix(w, RuleContext.new()).len() == 0
 }
+
+test "flags an include-only matrix with multiple entries" {
+    let findings = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        include:\n          - node: 20\n          - os: ubuntu-latest\n    uses: ./.github/workflows/test.yml\n",
+    )?
+    assert findings.len() == 1
+    assert findings[0].message.contains("2 matrix legs")
+}
+
+test "flags object-valued matrix axes" {
+    let findings = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        target:\n          - name: api\n            shard: 1\n          - name: web\n            shard: 2\n    uses: ./.github/workflows/test.yml\n",
+    )?
+    assert findings.len() == 1
+    assert findings[0].message.contains("2 matrix legs")
+}
+
+test "flags a fromJSON axis expression" {
+    let findings = rwrm_check(
+        "  test:\n    strategy:\n      matrix:\n        shard: $${{ fromJSON(needs.plan.outputs.shards) }}\n    uses: ./.github/workflows/test.yml\n",
+    )?
+    assert findings.len() == 1
+}

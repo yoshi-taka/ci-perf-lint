@@ -37,3 +37,35 @@ test "non RunsOn labels are ignored" {
     )?
     assert check_runs_on_label_not_unique(w).len() == 0
 }
+
+test "accepts bracket matrix syntax in the label" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=$${{ github.run_id }}-$${{ matrix['shard'] }}/runner=2cpu-linux-x64\n    strategy:\n      matrix:\n        shard: [api, web]\n    steps:\n      - uses: actions/checkout@v4\n",
+    )?
+    assert check_runs_on_label_not_unique(w).len() == 0
+}
+
+test "include-only matrices and max-parallel 1 in label-not-unique" {
+    let single = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=$${{ github.run_id }}/runner=2cpu-linux-x64\n    strategy:\n      matrix:\n        include:\n          - shard: api\n    steps:\n      - uses: actions/checkout@v4\n",
+    )?
+    assert check_runs_on_label_not_unique(single).len() == 0
+
+    let multiple = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=$${{ github.run_id }}/runner=2cpu-linux-x64\n    strategy:\n      matrix:\n        include:\n          - shard: api\n          - os: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
+    )?
+    assert check_runs_on_label_not_unique(multiple).len() == 1
+
+    let max_parallel = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    runs-on: runs-on=$${{ github.run_id }}/runner=2cpu-linux-x64\n    strategy:\n      max-parallel: 1\n      matrix:\n        shard: [api, web]\n    steps:\n      - uses: actions/checkout@v4\n",
+    )?
+    assert check_runs_on_label_not_unique(max_parallel).len() == 0
+}

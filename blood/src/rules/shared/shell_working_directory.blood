@@ -1,0 +1,435 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/shell-working-directory.ts.
+
+pub struct SwdInvocation {
+    pub words: Vec<str>
+    /// Directory relative to the step working directory; None when unknown.
+    pub working_directory: Option<str>
+}
+
+struct SwdState {
+    cwd: Option<str>
+    previous: Option<str>
+    directories: Vec<Option<str>>
+}
+
+struct SwdScope {
+    kind: str
+    state: SwdState
+}
+
+fn swd_clone_state(state: SwdState) -> SwdState {
+    let dirs: Vec<Option<str>> = Vec.new()
+    for d in state.directories {
+        dirs.push(d.clone())
+    }
+    SwdState {
+        cwd: state.cwd.clone(),
+        previous: state.previous.clone(),
+        directories: dirs,
+    }
+}
+
+fn swd_normalize_relative(value: str) -> str {
+    let normalized = mbc_posix_normalize(value)
+    if normalized == "." {
+        return "".clone()
+    }
+    let end = normalized.len()
+    let mut_end = end
+    while mut_end > 0 && normalized.byte(mut_end - 1) == 47 {
+        mut_end -= 1
+    }
+    if mut_end == 0 {
+        return "".clone()
+    }
+    normalized[..mut_end].clone()
+}
+
+fn swd_static_directory_target(raw: Option<str>) -> Option<str> {
+    let value = match raw {
+        .Some(v) => v,
+        .None => return .None
+    }
+    let target = value.trim().clone()
+    if target.is_empty()
+        || target.starts_with("/")
+        || target.starts_with("~")
+        || target.contains("$")
+        || target.contains("`")
+    {
+        return .None
+    }
+    let i: u64 = 0
+    while i < target.len() {
+        let b = target.byte(i)
+        if b == 42 || b == 63 || b == 91 || b == 93 || b == 123 || b == 125 {
+            return .None
+        }
+        i += 1
+    }
+    .Some(target)
+}
+
+fn swd_resolve_directory_target(
+    current: Option<str>,
+    target: Option<str>,
+) -> Option<str> {
+    let static_target = swd_static_directory_target(target)
+    let current_dir = match current {
+        .Some(v) => v,
+        .None => return .None
+    }
+    let next = match static_target {
+        .Some(v) => v,
+        .None => return .None
+    }
+    let base = if current_dir.is_empty() { ".".clone() } else { current_dir }
+    let joined = "$base/$next".clone()
+    .Some(swd_normalize_relative(joined))
+}
+
+fn swd_directory_target(words: Vec<str>, start: u64) -> Option<str> {
+    let index = start
+    while index < words.len() {
+        let word = words[index]
+        if word == "--" {
+            if index + 1 < words.len() {
+                return .Some(words[index + 1].clone())
+            }
+            return .None
+        }
+        if word.starts_with("-") && word != "-" {
+            index += 1
+            continue
+        }
+        return .Some(word.clone())
+    }
+    .None
+}
+
+fn swd_apply_directory_command(words: Vec<str>, mut state: SwdState) {
+    if words.len() == 0 {
+        return
+    }
+    let tool = words[0]
+    if tool == "cd" {
+        let target = swd_directory_target(words.clone(), 1)
+        let previous = state.cwd.clone()
+        match target {
+            .Some(t) => {
+                if t == "-" {
+                    let cwd_ok = state.cwd.is_some() && state.previous.is_some()
+                    if cwd_ok {
+                        let prior = state.previous.clone()
+                        state.cwd = prior
+                        state.previous = previous
+                    } else {
+                        state.cwd = .None
+                        state.previous = previous
+                    }
+                    return
+                }
+                state.previous = previous.clone()
+                state.cwd = swd_resolve_directory_target(previous, .Some(t))
+                return
+            }
+            .None => {
+                state.previous = previous
+                state.cwd = .None
+                return
+            }
+        }
+    }
+    if tool == "pushd" {
+        let target = swd_directory_target(words.clone(), 1)
+        let t = match target {
+            .Some(v) => v,
+            .None => return
+        }
+        let previous = state.cwd.clone()
+        state.directories.push(previous.clone())
+        state.previous = previous.clone()
+        if t == "-" {
+            if state.directories.len() > 0 {
+                state.cwd = state.directories[state.directories.len() - 1].clone()
+            } else {
+                state.cwd = .None
+            }
+        } else {
+            state.cwd = swd_resolve_directory_target(previous, .Some(t))
+        }
+        return
+    }
+    if tool == "popd" {
+        let has_index = false
+        let ai: u64 = 1
+        while ai < words.len() {
+            let arg = words[ai]
+            if arg.len() >= 2 && (arg.byte(0) == 43 || arg.byte(0) == 45) {
+                let mut_all_digits = true
+                let k: u64 = 1
+                while k < arg.len() {
+                    let b = arg.byte(k)
+                    if b < 48 || b > 57 {
+                        mut_all_digits = false
+                    }
+                    k += 1
+                }
+                if mut_all_digits {
+                    has_index = true
+                }
+            }
+            ai += 1
+        }
+        if has_index || state.directories.len() == 0 {
+            return
+        }
+        let previous = state.cwd.clone()
+        state.previous = previous
+        match state.directories.try_pop() {
+            .Some(v) => { state.cwd = v }
+            .None => { state.cwd = .None }
+        }
+    }
+}
+
+fn swd_control_word(words: Vec<str>) -> Option<str> {
+    for word in words {
+        if word == "!" || word == "{" {
+            continue
+        }
+        return .Some(word.clone())
+    }
+    .None
+}
+
+fn swd_restore_state(mut state: SwdState, saved: SwdState) {
+    state.cwd = saved.cwd.clone()
+    state.previous = saved.previous.clone()
+    state.directories = saved.directories.clone()
+}
+
+fn swd_pop_scope(mut scopes: Vec<SwdScope>) {
+    let _ = scopes.try_pop()
+}
+
+fn swd_process_chunk(
+    chunk: str,
+    mut state: SwdState,
+    mut scopes: Vec<SwdScope>,
+    mut result: Vec<SwdInvocation>,
+) {
+    let commands = shell_commands(chunk)
+    let raw_words: Vec<str> = if commands.len() > 0 {
+        commands[0].clone()
+    } else {
+        Vec.new()
+    }
+    let control = match swd_control_word(raw_words) {
+        .Some(c) => c,
+        .None => "".clone()
+    }
+    if control == "if" {
+        scopes.push(SwdScope {
+            kind: "if".clone(),
+            state: swd_clone_state(state.clone()),
+        })
+    } else if control == "case" {
+        scopes.push(SwdScope {
+            kind: "case".clone(),
+            state: swd_clone_state(state.clone()),
+        })
+    } else if control == "for" || control == "while" || control == "until" {
+        scopes.push(SwdScope {
+            kind: "loop".clone(),
+            state: swd_clone_state(state.clone()),
+        })
+    } else if control == "elif" || control == "else" {
+        if scopes.len() > 0 {
+            let idx = scopes.len() - 1
+            let kind = scopes[idx].kind
+            if kind == "if" {
+                let saved = swd_clone_state(scopes[idx].state.clone())
+                swd_restore_state(mut state, saved)
+            }
+        }
+    } else if control == "fi" {
+        if scopes.len() > 0 {
+            let idx = scopes.len() - 1
+            let kind = scopes[idx].kind
+            if kind == "if" {
+                let saved = swd_clone_state(scopes[idx].state.clone())
+                swd_restore_state(mut state, saved)
+                swd_pop_scope(mut scopes)
+            }
+        }
+        return
+    } else if control == "done" {
+        if scopes.len() > 0 {
+            let idx = scopes.len() - 1
+            let kind = scopes[idx].kind
+            if kind == "loop" {
+                let saved = swd_clone_state(scopes[idx].state.clone())
+                swd_restore_state(mut state, saved)
+                swd_pop_scope(mut scopes)
+            }
+        }
+        return
+    } else if control == "esac" {
+        if scopes.len() > 0 {
+            let idx = scopes.len() - 1
+            let kind = scopes[idx].kind
+            if kind == "case" {
+                let saved = swd_clone_state(scopes[idx].state.clone())
+                swd_restore_state(mut state, saved)
+                swd_pop_scope(mut scopes)
+            }
+        }
+        return
+    }
+
+    for words in shell_invocations(chunk, false) {
+        if words.len() == 0 {
+            continue
+        }
+        let owned: Vec<str> = Vec.new()
+        let wi: u64 = 0
+        while wi < words.len() {
+            owned.push(words[wi].clone())
+            wi += 1
+        }
+        result.push(SwdInvocation {
+            words: owned.clone(),
+            working_directory: state.cwd.clone(),
+        })
+        swd_apply_directory_command(owned, mut state)
+    }
+}
+
+fn swd_flush(
+    buffer: str,
+    mut state: SwdState,
+    mut scopes: Vec<SwdScope>,
+    mut result: Vec<SwdInvocation>,
+) {
+    let chunk = buffer.trim().clone()
+    if chunk.len() > 0 {
+        swd_process_chunk(chunk, mut state, mut scopes, mut result)
+    }
+}
+
+fn swd_ends_with_space(text: str) -> bool {
+    if text.len() == 0 {
+        return false
+    }
+    let b = text.byte(text.len() - 1)
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+/// Shell command invocations paired with the working directory in effect at
+/// each command. Subshells, `if`/`fi` and loops restore their entry directory;
+/// `pushd`/`popd` update the directory stack.
+pub fn shell_invocations_with_working_directory(
+    text: str,
+    initial_directory: str,
+) -> Vec<SwdInvocation> {
+    let initial_raw: Option<str> = if initial_directory.len() == 0 {
+        .None
+    } else {
+        .Some(initial_directory.clone())
+    }
+    let initial = swd_static_directory_target(initial_raw)
+    let initial_cwd: Option<str> = match initial {
+        .Some(v) => .Some(v),
+        .None => if initial_directory.len() == 0 { .Some("".clone()) } else { .None }
+    }
+    let state = SwdState {
+        cwd: initial_cwd,
+        previous: .None,
+        directories: Vec.new(),
+    }
+    let scopes: Vec<SwdScope> = Vec.new()
+    let result: Vec<SwdInvocation> = Vec.new()
+    let buffer = ""
+    let quote: u8 = 0
+    let index: u64 = 0
+    while index < text.len() {
+        let b = text.byte(index)
+        if b == 92 && quote != 39 {
+            if index + 1 >= text.len() {
+                buffer.push("\\")
+                index += 1
+            } else {
+                let next_index = index + 1
+                let next_b = text.byte(next_index)
+                let end = utf8_char_end(text, next_index)
+                if next_b != 10 {
+                    buffer.push(text[index..end].clone())
+                }
+                index = end
+            }
+            continue
+        }
+        if quote != 0 {
+            let end = utf8_char_end(text, index)
+            buffer.push(text[index..end].clone())
+            if b == quote {
+                quote = 0
+            }
+            index = end
+            continue
+        }
+        if b == 39 || b == 34 || b == 96 {
+            quote = b
+            let end = utf8_char_end(text, index)
+            buffer.push(text[index..end].clone())
+            index = end
+            continue
+        }
+        if b == 35 && (buffer.is_empty() || swd_ends_with_space(buffer.clone())) {
+            while index + 1 < text.len() && text.byte(index + 1) != 10 {
+                index += 1
+            }
+            index += 1
+            continue
+        }
+        if b == 10 || b == 59 || b == 38 || b == 124 {
+            swd_flush(buffer.clone(), mut state, mut scopes, mut result)
+            buffer = "".clone()
+            index += 1
+            continue
+        }
+        if b == 40 {
+            swd_flush(buffer.clone(), mut state, mut scopes, mut result)
+            buffer = "".clone()
+            scopes.push(SwdScope {
+                kind: "subshell".clone(),
+                state: swd_clone_state(state.clone()),
+            })
+            index += 1
+            continue
+        }
+        if b == 41 {
+            swd_flush(buffer.clone(), mut state, mut scopes, mut result)
+            buffer = "".clone()
+            if scopes.len() > 0 {
+                let idx = scopes.len() - 1
+                let kind = scopes[idx].kind
+                if kind == "subshell" {
+                    let saved = swd_clone_state(scopes[idx].state.clone())
+                    swd_restore_state(mut state, saved)
+                    swd_pop_scope(mut scopes)
+                }
+            }
+            index += 1
+            continue
+        }
+        let end = utf8_char_end(text, index)
+        buffer.push(text[index..end].clone())
+        index = end
+    }
+    swd_flush(buffer, mut state, mut scopes, mut result)
+    result
+}

@@ -106,6 +106,14 @@ fn package_manager_builtins(manager: str) -> Vec<str> {
     Vec.new()
 }
 
+/// Subcommands that name package-manager operations, not package scripts.
+pub fn is_package_manager_builtin(manager: str, name: str) -> bool {
+    if manager != "bun" && manager != "pnpm" && manager != "yarn" {
+        return false
+    }
+    package_manager_builtins(manager).contains(name.clone())
+}
+
 /// package.json `scripts` as a name -> command map.
 pub fn package_script_map(package_json: YamlValue) -> Map<str, str> {
     let result = Map.new()
