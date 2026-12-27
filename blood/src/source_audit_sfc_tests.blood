@@ -53,7 +53,7 @@ fn sfc_test_snapshot_json() -> str {
     out
 }
 
-fn sfc_test_collect(files: Vec<(str, str)>) -> (SourceAuditResult, RepositoryScanContext) {
+fn sfc_test_collect(files: Vec<(str, str)>) -> (SourceAuditResult, RepositoryScanContext) needs { std.sys.Fs } {
     let scan = RepositoryScanContext.new(".")
     for entry in files {
         let _ = scan.known_paths.insert(entry.0.clone())
@@ -596,24 +596,26 @@ test "sfc shared captures keep absolute offsets" {
 }
 
 test "sfc external local script contributes barrel graph edge" {
-    let external = ""
-    let i: u64 = 0
-    while i < 100 {
-        if i > 0 {
-            external.push("\n")
+    provide { std.sys.SystemFs } {
+        let external = ""
+        let i: u64 = 0
+        while i < 100 {
+            if i > 0 {
+                external.push("\n")
+            }
+            external.push("import \"external-$i\";")
+            i += 1
         }
-        external.push("import \"external-$i\";")
-        i += 1
+        let files: Vec<(str, str)> = Vec.new()
+        files.push(("Component.vue".clone(), "<script src=\"./external.ts\"></script>".clone()))
+        files.push(("external.ts".clone(), external))
+        files.push(("index.ts".clone(), "export * from \"./Component.vue\";".clone()))
+        let collected = sfc_test_collect(files)
+        let result = collected.0
+        assert result.barrels.len() == 1
+        assert result.barrels[0].relative_path == "index.ts"
+        assert result.barrels[0].source_count == 101
     }
-    let files: Vec<(str, str)> = Vec.new()
-    files.push(("Component.vue".clone(), "<script src=\"./external.ts\"></script>".clone()))
-    files.push(("external.ts".clone(), external))
-    files.push(("index.ts".clone(), "export * from \"./Component.vue\";".clone()))
-    let collected = sfc_test_collect(files)
-    let result = collected.0
-    assert result.barrels.len() == 1
-    assert result.barrels[0].relative_path == "index.ts"
-    assert result.barrels[0].source_count == 101
 }
 
 test "sfc module snapshot scope matches reference semantics" {
@@ -644,81 +646,87 @@ test "sfc vue parallel script blocks keep independent collection order" {
 }
 
 test "sfc collect emits source-audit warnings for partial and malformed components" {
-    let cases: [str; 5] = [
-        "<script lang=\"coffee\">import {x} from \"date-fns\";</script>",
-        "<template><p></template><script>import {x} from \"date-fns\";</script>",
-        "<script>import {broken</script>",
-        "---\nimport {broken\n",
-        "<script type=\"application/ld+json\">{\"fake\":\"import {x}\"}</script><script src=\"https://example.com/a.js\"></script>",
-    ]
-    let exts: [str; 5] = ["vue", "vue", "svelte", "astro", "astro"]
-    let expected: [u64; 5] = [0, 0, 0, 0, 1]
-    let i: u64 = 0
-    while i < 5 {
-        let files: Vec<(str, str)> = Vec.new()
-        files.push(("Component.${exts[i]}".clone(), cases[i].clone()))
-        let collected = sfc_test_collect(files)
-        let result = collected.0
-        let scan = collected.1
-        assert result.imports.len() == expected[i]
-        let mut_found = false
-        for warning in scan.warnings {
-            if warning.source == "source-audit" {
-                mut_found = true
+    provide { std.sys.SystemFs } {
+        let cases: [str; 5] = [
+            "<script lang=\"coffee\">import {x} from \"date-fns\";</script>",
+            "<template><p></template><script>import {x} from \"date-fns\";</script>",
+            "<script>import {broken</script>",
+            "---\nimport {broken\n",
+            "<script type=\"application/ld+json\">{\"fake\":\"import {x}\"}</script><script src=\"https://example.com/a.js\"></script>",
+        ]
+        let exts: [str; 5] = ["vue", "vue", "svelte", "astro", "astro"]
+        let expected: [u64; 5] = [0, 0, 0, 0, 1]
+        let i: u64 = 0
+        while i < 5 {
+            let files: Vec<(str, str)> = Vec.new()
+            files.push(("Component.${exts[i]}".clone(), cases[i].clone()))
+            let collected = sfc_test_collect(files)
+            let result = collected.0
+            let scan = collected.1
+            assert result.imports.len() == expected[i]
+            let mut_found = false
+            for warning in scan.warnings {
+                if warning.source == "source-audit" {
+                    mut_found = true
+                }
             }
+            assert mut_found
+            i += 1
         }
-        assert mut_found
-        i += 1
     }
 }
 
 test "sfc collect warns for byte budget and script region budget" {
-    let huge = " ".repeat(4 * 1024 * 1024 + 1)
-    let files: Vec<(str, str)> = Vec.new()
-    files.push(("Huge.vue".clone(), huge))
-    let collected = sfc_test_collect(files)
-    assert collected.0.imports.len() == 0
-    let mut_huge_warn = false
-    for warning in collected.1.warnings {
-        if warning.message.contains("component exceeds 4 MiB") {
-            mut_huge_warn = true
+    provide { std.sys.SystemFs } {
+        let huge = " ".repeat(4 * 1024 * 1024 + 1)
+        let files: Vec<(str, str)> = Vec.new()
+        files.push(("Huge.vue".clone(), huge))
+        let collected = sfc_test_collect(files)
+        assert collected.0.imports.len() == 0
+        let mut_huge_warn = false
+        for warning in collected.1.warnings {
+            if warning.message.contains("component exceeds 4 MiB") {
+                mut_huge_warn = true
+            }
         }
-    }
-    assert mut_huge_warn
-    let many = ""
-    let i: u64 = 0
-    while i < 17 {
-        many.push("<script>import(\"module-$i\");</script>")
-        if i + 1 < 17 {
-            many.push("\n")
+        assert mut_huge_warn
+        let many = ""
+        let i: u64 = 0
+        while i < 17 {
+            many.push("<script>import(\"module-$i\");</script>")
+            if i + 1 < 17 {
+                many.push("\n")
+            }
+            i += 1
         }
-        i += 1
-    }
-    let files2: Vec<(str, str)> = Vec.new()
-    files2.push(("Many.astro".clone(), many))
-    let collected2 = sfc_test_collect(files2)
-    assert collected2.0.imports.len() == 16
-    let mut_many_warn = false
-    for warning in collected2.1.warnings {
-        if warning.message.contains("more than 16 script regions") {
-            mut_many_warn = true
+        let files2: Vec<(str, str)> = Vec.new()
+        files2.push(("Many.astro".clone(), many))
+        let collected2 = sfc_test_collect(files2)
+        assert collected2.0.imports.len() == 16
+        let mut_many_warn = false
+        for warning in collected2.1.warnings {
+            if warning.message.contains("more than 16 script regions") {
+                mut_many_warn = true
+            }
         }
+        assert mut_many_warn
     }
-    assert mut_many_warn
 }
 
 test "sfc collect does not warn for explicit typescript astro scripts" {
-    let files: Vec<(str, str)> = Vec.new()
-    files.push(("Inline.astro".clone(), "<script lang=\"ts\">import {format} from \"date-fns\";</script>".clone()))
-    let collected = sfc_test_collect(files)
-    assert collected.0.imports.len() == 1
-    let mut_has_warning = false
-    for warning in collected.1.warnings {
-        if warning.source == "source-audit" {
-            mut_has_warning = true
+    provide { std.sys.SystemFs } {
+        let files: Vec<(str, str)> = Vec.new()
+        files.push(("Inline.astro".clone(), "<script lang=\"ts\">import {format} from \"date-fns\";</script>".clone()))
+        let collected = sfc_test_collect(files)
+        assert collected.0.imports.len() == 1
+        let mut_has_warning = false
+        for warning in collected.1.warnings {
+            if warning.source == "source-audit" {
+                mut_has_warning = true
+            }
         }
+        assert !mut_has_warning
     }
-    assert !mut_has_warning
 }
 
 test "sfc quoted fake markup across pieces never becomes script facts" {

@@ -387,9 +387,8 @@ pub fn source_audit_find_large_barrels(
     )
 }
 
-pub fn collect_source_audit(scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs } {
-    let owned = scan.clone()
-    collect_source_audit_with_warnings(mut owned)
+pub fn collect_source_audit(mut scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs } {
+    collect_source_audit_with_warnings(mut scan)
 }
 
 pub fn collect_source_audit_with_warnings(mut scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs } {
