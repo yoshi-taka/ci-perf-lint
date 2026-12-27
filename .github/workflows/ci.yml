@@ -301,6 +301,14 @@ jobs:
           file "$RUNNER_TEMP/ci-perf-lint-macos"
           file "$RUNNER_TEMP/ci-perf-lint-macos" | grep -q "Mach-O 64-bit arm64"
 
+      - name: Upload macOS arm64 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-perf-lint-macos-arm64
+          path: ${{ runner.temp }}/ci-perf-lint-macos
+          if-no-files-found: error
+          retention-days: 1
+
   blood-windows:
     name: Blood (windows-x86_64)
     runs-on: windows-2025
