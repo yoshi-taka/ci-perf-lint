@@ -231,8 +231,6 @@ jobs:
     timeout-minutes: 30
     env:
       BLOOD_VERSION: "0.0.24"
-      ZIG_BIN: ${{ runner.temp }}/zig/zig
-      BLOOD_CC: ${{ runner.temp }}/zig-cc/clang
 
     steps:
       - name: Checkout
@@ -268,7 +266,7 @@ jobs:
           echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $archive" | sha256sum --check
           mkdir -p "$RUNNER_TEMP/zig"
           tar -xJf "$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
-          "$ZIG_BIN" version
+          "$RUNNER_TEMP/zig/zig" version
 
       - name: Create Zig clang wrapper
         run: |
@@ -289,7 +287,7 @@ jobs:
               *) args+=("$arg") ;;
             esac
           done
-          exec "$ZIG_BIN" cc -target aarch64-macos -mmacosx-version-min=15.0 "${args[@]}"
+          exec "$RUNNER_TEMP/zig/zig" cc -target aarch64-macos -mmacosx-version-min=15.0 "${args[@]}"
           EOF
           chmod +x "$RUNNER_TEMP/zig-cc/clang"
           "$RUNNER_TEMP/zig-cc/clang" --version | head -n 3
@@ -297,7 +295,7 @@ jobs:
       - name: Cross-build macOS arm64
         working-directory: blood
         run: |
-          blood build --release --target macos-arm64 -o "$RUNNER_TEMP/ci-perf-lint-macos"
+          BLOOD_CC="$RUNNER_TEMP/zig-cc/clang" blood build --release --target macos-arm64 -o "$RUNNER_TEMP/ci-perf-lint-macos"
           file "$RUNNER_TEMP/ci-perf-lint-macos"
           file "$RUNNER_TEMP/ci-perf-lint-macos" | grep -q "Mach-O 64-bit arm64"
 
