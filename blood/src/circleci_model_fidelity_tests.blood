@@ -70,3 +70,88 @@ test "CircleCI when and unless conditions expand or mark conditional steps" {
     assert findings.len() == 1
     assert findings[0].confidence == .Low
 }
+
+test "CircleCI legacy images resolve job parameters and executor parameters" {
+    let source = "version: 2.1\nexecutors:\n  node:\n    parameters:\n      version:\n        type: string\n        default: \"14\"\n    docker:\n      - image: circleci/node:<< parameters.version >>\njobs:\n  direct:\n    parameters:\n      image:\n        type: string\n        default: circleci/python:3.9\n    docker:\n      - image: << parameters.image >>\n    steps:\n      - checkout\n  via-executor:\n    parameters:\n      node_version:\n        type: string\n        default: \"18\"\n    executor:\n      name: node\n      version: << parameters.node_version >>\n    steps:\n      - checkout\nworkflows:\n  ci:\n    jobs: [direct, via-executor]\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert doc.executors.len() == 1
+    assert doc.executors[0].parameters.lookup("version") == .Some("14".clone())
+    assert doc.jobs[0].docker_images.len() == 1
+    assert doc.jobs[1].docker_images.len() == 0
+    assert doc.jobs[1].executor_name == "node"
+    assert doc.jobs[1].executor_arguments.lookup("version") == .Some("<< parameters.node_version >>".clone())
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_circleci_legacy_convenience_image(docs)
+    assert findings.len() == 2
+    let messages = ""
+    for f in findings.clone() {
+        messages.push(f.message.clone())
+        messages.push("\n")
+    }
+    assert messages.contains("circleci/python:3.9")
+    assert messages.contains("cimg/python:3.9")
+    assert messages.contains("circleci/node:18")
+    assert messages.contains("cimg/node:18.20")
+}
+
+test "CircleCI conditions evaluate matches and resolved value types" {
+    let source = "version: 2.1\njobs:\n  build:\n    parameters:\n      branch:\n        type: string\n        default: \"release-1\"\n      version:\n        type: string\n        default: \"21\"\n    docker: [{image: cimg/node:20.20}]\n    steps:\n      - when:\n          condition:\n            matches:\n              value: << parameters.branch >>\n              pattern: \"^release-[0-9]+$\"\n          steps:\n            - run: echo release\n      - when:\n          condition:\n            matches: [<< parameters.branch >>, \"^feature/\"]\n          steps:\n            - run: echo feature\n      - when:\n          condition:\n            equal: [<< parameters.version >>, 21]\n          steps:\n            - run: echo equal-num\n      - run: echo always\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert doc.jobs[0].steps.len() == 2
+    assert doc.jobs[0].steps[0].command == "echo release"
+    assert doc.jobs[0].steps[1].command == "echo always"
+    assert !doc.jobs[0].steps[0].conditional
+}
+
+test "CircleCI duplicate tests distinguish machine and macOS runtimes" {
+    let machine = "version: 2.1\njobs:\n  a:\n    machine:\n      image: ubuntu-2004:202201-02\n    steps:\n      - run: pytest tests/unit\n  b:\n    machine:\n      image: ubuntu-2004:202010-01\n    steps:\n      - run: pytest tests/unit\nworkflows:\n  ci:\n    jobs: [a, b]\n"
+    let machine_doc = parse_circleci("/repo/.circleci/config.yml", "/repo", machine)?
+    assert machine_doc.jobs[0].machine_image == "ubuntu-2004:202201-02"
+    let machine_docs = Vec.new()
+    machine_docs.push(machine_doc)
+    assert collect_circleci_duplicate_test_across_jobs(machine_docs).len() == 0
+
+    let executor_machine = "version: 2.1\nexecutors:\n  e1:\n    machine:\n      image: ubuntu-2004:202201-02\n  e2:\n    machine:\n      image: ubuntu-2004:202010-01\njobs:\n  a:\n    executor: e1\n    steps:\n      - run: pytest tests/unit\n  b:\n    executor: e2\n    steps:\n      - run: pytest tests/unit\nworkflows:\n  ci:\n    jobs: [a, b]\n"
+    let em_doc = parse_circleci("/repo/.circleci/config.yml", "/repo", executor_machine)?
+    assert em_doc.executors[0].machine_image == "ubuntu-2004:202201-02"
+    let em_docs = Vec.new()
+    em_docs.push(em_doc)
+    assert collect_circleci_duplicate_test_across_jobs(em_docs).len() == 0
+
+    let macos = "version: 2.1\nexecutors:\n  mac:\n    macos:\n      xcode: 14.2.0\njobs:\n  a:\n    executor: mac\n    steps:\n      - run: pytest tests/unit\n  b:\n    executor: mac\n    steps:\n      - run: pytest tests/unit\nworkflows:\n  ci:\n    jobs: [a, b]\n"
+    let mac_doc = parse_circleci("/repo/.circleci/config.yml", "/repo", macos)?
+    assert mac_doc.executors[0].macos_xcode == "14.2.0"
+    let mac_docs = Vec.new()
+    mac_docs.push(mac_doc)
+    let findings = collect_circleci_duplicate_test_across_jobs(mac_docs)
+    assert findings.len() == 1
+    assert findings[0].ai_handoff.contains("runtime=xcode:14.2.0")
+}
+
+test "CircleCI jest sees executor images and raw reusable commands gate full clone" {
+    let jest_src = "version: 2.1\nexecutors:\n  node:\n    docker:\n      - image: cimg/node:20.20\njobs:\n  test:\n    executor: node\n    steps:\n      - run: npx jest\nworkflows:\n  ci:\n    jobs: [test]\n"
+    let jest_doc = parse_circleci("/repo/.circleci/config.yml", "/repo", jest_src)?
+    assert jest_doc.jobs[0].docker_images.len() == 0
+    let jest_docs = Vec.new()
+    jest_docs.push(jest_doc)
+    let jest_findings = collect_circleci_jest_without_max_workers(jest_docs, .None)
+    assert jest_findings.len() == 1
+
+    let full_src = "version: 2.1\ncommands:\n  test:\n    steps:\n      - run: npm ci\njobs:\n  build:\n    docker: [{image: cimg/node:20.20}]\n    steps:\n      - checkout:\n          method: full\n      - test\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let full_doc = parse_circleci("/repo/.circleci/config.yml", "/repo", full_src)?
+    assert full_doc.jobs[0].raw_step_types.len() == 2
+    assert full_doc.jobs[0].raw_step_types[1] == "test"
+    let full_docs = Vec.new()
+    full_docs.push(full_doc)
+    assert collect_circleci_checkout_uses_full_clone(full_docs).len() == 0
+}
+
+test "CircleCI unresolved orb references track used non-special orbs deterministically" {
+    let source = "version: 2.1\norbs:\n  acme: acme/private-orb@1\n  unused: foo/bar@2\n  resume: circleci/continuation@1\n  gradle: circleci/gradle@3.0.0\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - checkout\n      - acme/build\n      - gradle/test\nworkflows:\n  ci:\n    jobs: [build]\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert doc.unresolved_orbs.len() == 2
+    assert doc.unresolved_orbs[0] == "acme/private-orb@1"
+    assert doc.unresolved_orbs[1] == "circleci/gradle@3.0.0"
+    assert doc.unresolved_orbs.contains("unused".clone()) == false
+}

@@ -369,12 +369,35 @@ fn rde_circleci_elixir_docs(scan: RepositoryScanContext) -> Vec<RdeCircleDoc> {
     out
 }
 
+fn rde_orb_type_word_boundary(lower: str, needle: str) -> bool {
+    let from: u64 = 0
+    while from < lower.len() {
+        let rel = lower[from..].find(needle.clone()) ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let after = from + rel + needle.len()
+        if after >= lower.len() {
+            return true
+        }
+        let b = lower.byte(after)
+        let word = (b >= 48 && b <= 57) || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122) || b == 95
+        if !word {
+            return true
+        }
+        from = from + rel + 1
+    }
+    false
+}
+
 fn rde_circleci_elixir_orb_compiles_deps(doc: CircleCiDocument) -> bool {
     for job in doc.jobs {
         for step in job.steps {
             let lower = ascii_lower(step.step_type.clone())
             let has_compile = lower.contains("mix_get_and_compile_deps")
-                || lower.contains("/compile") || lower.contains("/test")
+                || rde_orb_type_word_boundary(lower.clone(), "/compile")
+                || rde_orb_type_word_boundary(lower.clone(), "/test")
             let has_elixir = lower.contains("elixir") || lower.contains("mix")
                 || lower.contains("beam")
             if has_compile && has_elixir {

@@ -30,6 +30,7 @@ pub struct BuildkiteStep {
     pub plugins: Vec<BuildkitePlugin>
     pub parallelism: u64
     pub has_parallelism: bool
+    pub parallelism_number: bool
     pub parallelism_line: u64
     pub parallelism_column: u64
     pub command_line: u64
@@ -80,6 +81,38 @@ fn bk_option_or(first: Option<str>, fallback: Option<str>) -> Option<str> {
     match first {
         .Some(v) => .Some(v.clone()),
         .None => fallback
+    }
+}
+
+fn bk_parse_int_prefix(text: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 9) {
+        i += 1
+    }
+    if i < text.len() && text.byte(i) == 43 {
+        i += 1
+    }
+    let start = i
+    while i < text.len() && text.byte(i) >= 48 && text.byte(i) <= 57 {
+        i += 1
+    }
+    if i == start {
+        return .None
+    }
+    let digits = text[start..i].clone()
+    let v = std.num.parse_u64(digits) catch { _ => return .None }
+    .Some(v)
+}
+
+fn bk_scalar_is_number(doc: YamlDoc, node: Option<yaml.NodeId>) -> bool {
+    let .Some(id) = node else { return false }
+    if doc.kind(id) != .Scalar {
+        return false
+    }
+    match doc.scalar_value(id) {
+        .Int(_) => true,
+        .Float(_) => true,
+        _ => false
     }
 }
 
@@ -375,7 +408,10 @@ fn bk_matrix_count(doc: YamlDoc, node: yaml.NodeId) -> u64 {
                     match doc.at(adj, i) {
                         .Some(item) => {
                             if doc.kind(item) == .Map {
-                                let has_with = doc.get(item, "with").is_some()
+                                let has_with = match doc.get(item, "with") {
+                                    .Some(w) => doc.kind(w) == .Map,
+                                    .None => false
+                                }
                                 let has_skip = doc.get(item, "skip").is_some()
                                 if has_with && !has_skip {
                                     combinations += 1
@@ -448,7 +484,6 @@ fn bk_parse_step(
             }
             let command_node = doc.get(node, "command")
             let commands_node = doc.get(node, "commands")
-            let has_command_field = command_node.is_some() || commands_node.is_some()
             let checkout_present = doc.get(node, "checkout").is_some()
             let branches_present = doc.get(node, "branches").is_some()
             let branches_text = bk_map_scalar_text(doc, node, "branches")
@@ -468,26 +503,58 @@ fn bk_parse_step(
                 }
                 .None => false
             }
+            let command_present = match command_node {
+                .Some(cid) => {
+                    if doc.kind(cid) == .Scalar {
+                        match doc.scalar_value(cid) {
+                            .Str(_) => true,
+                            _ => false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                .None => false
+            }
             let command = match command_node {
-                .Some(cid) => match doc.kind(cid) {
-                    .Scalar => match bk_scalar_text(doc, .Some(cid)) {
-                        .Some(v) => v,
-                        .None => "".clone()
-                    },
-                    _ => "".clone()
-                },
+                .Some(cid) => {
+                    if doc.kind(cid) == .Scalar {
+                        match doc.scalar_value(cid) {
+                            .Str(v) => v,
+                            _ => "".clone()
+                        }
+                    } else {
+                        "".clone()
+                    }
+                }
                 .None => "".clone()
             }
-            let commands = match command_node {
-                .Some(cid) => match doc.kind(cid) {
-                    .Seq => bk_collect_strings(doc.value(cid)),
-                    _ => Vec.new()
+            let command_array: Option<Vec<str>> = match command_node {
+                .Some(cid) => if doc.kind(cid) == .Seq {
+                    let vals = bk_collect_strings(doc.value(cid))
+                    if vals.len() > 0 { .Some(vals) } else { .None }
+                } else {
+                    .None
                 },
-                .None => match doc.get(node, "commands") {
-                    .Some(cid) => bk_collect_strings(doc.value(cid)),
-                    .None => Vec.new()
+                .None => .None
+            }
+            let commands_array: Option<Vec<str>> = match command_array.clone() {
+                .Some(vals) => .Some(vals),
+                .None => match commands_node {
+                    .Some(cn) => if doc.kind(cn) == .Seq {
+                        let vals = bk_collect_strings(doc.value(cn))
+                        if vals.len() > 0 { .Some(vals) } else { .None }
+                    } else {
+                        .None
+                    },
+                    .None => .None
                 }
             }
+            let commands = match commands_array.clone() {
+                .Some(vals) => vals,
+                .None => Vec.new()
+            }
+            let has_command_field = command_present || commands_array.is_some()
             let key_opt = bk_option_or(
                 bk_scalar_text(doc, doc.get(node, "key")),
                 bk_option_or(
@@ -517,12 +584,13 @@ fn bk_parse_step(
                 .Some(v) => v,
                 .None => "".clone()
             }
-            let has_parallelism = parallelism_text.len() > 0
-            let parallelism: u64 = if has_parallelism {
-                std.num.parse_u64(parallelism_text) catch { _ => 0 }
-            } else {
-                0
+            let parallelism_opt = bk_parse_int_prefix(parallelism_text)
+            let has_parallelism = parallelism_opt.is_some()
+            let parallelism: u64 = match parallelism_opt {
+                .Some(v) => v,
+                .None => 0
             }
+            let parallelism_number = bk_scalar_is_number(doc, parallelism_node.clone())
             let pos = bk_node_position(doc, relative_path.clone(), node)
             let mut_parallelism_line = pos.0
             let mut_parallelism_column = pos.1
@@ -630,6 +698,7 @@ fn bk_parse_step(
                 plugins,
                 parallelism,
                 has_parallelism,
+                parallelism_number,
                 parallelism_line: mut_parallelism_line,
                 parallelism_column: mut_parallelism_column,
                 command_line: mut_command_line,
@@ -688,6 +757,7 @@ fn bk_parse_step(
                 plugins: Vec.new(),
                 parallelism: 0,
                 has_parallelism: false,
+                parallelism_number: false,
                 parallelism_line: pos.0,
                 parallelism_column: pos.1,
                 command_line: 0,

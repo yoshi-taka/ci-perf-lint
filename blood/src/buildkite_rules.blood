@@ -535,7 +535,7 @@ fn br_env_compose_files(raw: str) -> Vec<str> {
 }
 
 fn br_step_execution_count(step: BuildkiteStep) -> u64 {
-    let parallel: u64 = if step.has_parallelism && step.parallelism > 0 {
+    let parallel: u64 = if step.parallelism_number && step.has_parallelism && step.parallelism > 0 {
         step.parallelism
     } else {
         1

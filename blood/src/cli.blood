@@ -289,7 +289,20 @@ fn cli_scan_circleci_paths(
         let parsed = try parse_circleci(path, repo_root.clone(), source)
         parse_ms += timer.elapsed_ms()
         match parsed {
-            .Ok(doc) => docs.push(doc),
+            .Ok(doc) => {
+                if doc.unresolved_orbs.len() > 0 {
+                    let refs = "".clone()
+                    let ri: u64 = 0
+                    while ri < doc.unresolved_orbs.len() {
+                        if ri > 0 { refs.push(", ") }
+                        refs.push(doc.unresolved_orbs[ri].clone())
+                        ri += 1
+                    }
+                    let plural = if doc.unresolved_orbs.len() == 1 { "".clone() } else { "s".clone() }
+                    std.sys.Stdio.eprintln("Warning: CircleCI orb source was not fetched; ${doc.unresolved_orbs.len()} orb reference${plural} remain opaque (${refs}). Docker and Gradle findings may be incomplete.")
+                }
+                docs.push(doc)
+            }
             .Err(e) => std.sys.Stdio.eprintln(e.message)
         }
     }

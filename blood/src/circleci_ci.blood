@@ -38,6 +38,9 @@ pub struct CircleCiExecutor {
     pub name: str
     pub docker_images: Vec<CircleCiImageRef>
     pub working_directory: str
+    pub machine_image: str
+    pub macos_xcode: str
+    pub parameters: Map<str, str>
 }
 
 pub struct CircleCiJob {
@@ -45,6 +48,12 @@ pub struct CircleCiJob {
     pub steps: Vec<CircleCiStep>
     pub docker_images: Vec<CircleCiImageRef>
     pub executor_name: str
+    pub has_executor: bool
+    pub executor_arguments: Map<str, str>
+    pub parameters: Map<str, str>
+    pub machine_image: str
+    pub macos_xcode: str
+    pub raw_step_types: Vec<str>
     pub shell: str
     pub resource_class: str
     pub working_directory: str
@@ -90,8 +99,10 @@ pub struct CircleCiDocument {
     pub relative_path: str
     pub version: str
     pub jobs: Vec<CircleCiJob>
+    pub executors: Vec<CircleCiExecutor>
     pub invocations: Vec<CircleCiInvocation>
     pub orbs: Map<str, str>
+    pub unresolved_orbs: Vec<str>
     pub workflow_orb_refs: Vec<CircleCiOrbRef>
 }
 
@@ -418,6 +429,22 @@ fn cc_parse_executors(doc: YamlDoc, relative_path: str, node: Option<yaml.NodeId
                             match doc.pair_value(id, i) {
                                 .Some(val) => {
                                     if name.len() > 0 && doc.kind(val) == .Map {
+                                        let machine_image = match doc.get(val, "machine") {
+                                            .Some(machine) => if doc.kind(machine) == .Map {
+                                                cc_map_scalar(doc, machine, "image")
+                                            } else {
+                                                "".clone()
+                                            },
+                                            .None => "".clone()
+                                        }
+                                        let macos_xcode = match doc.get(val, "macos") {
+                                            .Some(macos) => if doc.kind(macos) == .Map {
+                                                cc_map_scalar(doc, macos, "xcode")
+                                            } else {
+                                                "".clone()
+                                            },
+                                            .None => "".clone()
+                                        }
                                         out.push(CircleCiExecutor {
                                             name,
                                             docker_images: cc_collect_docker_images(
@@ -426,6 +453,9 @@ fn cc_parse_executors(doc: YamlDoc, relative_path: str, node: Option<yaml.NodeId
                                                 doc.get(val, "docker"),
                                             ),
                                             working_directory: cc_map_scalar(doc, val, "working_directory"),
+                                            machine_image,
+                                            macos_xcode,
+                                            parameters: cc_string_defaults(doc, doc.get(val, "parameters")),
                                         })
                                     }
                                 }
@@ -569,78 +599,534 @@ fn cc_substitute_parameters(text: str, params: Map<str, str>) -> Option<str> {
     .Some(out)
 }
 
-fn cc_cond_scalar_text(value: YamlValue, params: Map<str, str>) -> Option<str> {
-    match value {
-        .Str(s) => cc_substitute_parameters(s, params),
-        .Bool(b) => .Some(if b { "true".clone() } else { "false".clone() }),
-        .Int(v) => .Some("$v".clone()),
-        .Float(v) => .Some("$v".clone()),
-        _ => .None
+fn cc_has_unresolved_parameter_placeholder(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let rel = text[i..].find("<<".clone()) ?? text.len()
+        if rel >= text.len() {
+            return false
+        }
+        let open = i + rel
+        let mut_j = open + 2
+        while mut_j < text.len() && (text.byte(mut_j) == 32 || text.byte(mut_j) == 9) {
+            mut_j += 1
+        }
+        if mut_j + 11 <= text.len() && text[mut_j..mut_j + 11] == "parameters." {
+            return true
+        }
+        i = open + 2
+    }
+    false
+}
+
+fn cc_resolve_template(text: str, params: Map<str, str>) -> Option<str> {
+    let out = cc_substitute_parameters(text.clone(), params)?;
+    if cc_has_unresolved_parameter_placeholder(out.clone()) {
+        return .None
+    }
+    .Some(out)
+}
+
+fn cc_resolve_expression(text: str, params: Map<str, str>) -> Option<str> {
+    let out = cc_resolve_template(text.clone(), params)?;
+    if out.contains("<<") || out.contains("$(") || out.contains("$${") {
+        return .None
+    }
+    .Some(out)
+}
+
+struct CcReAtom {
+    kind: u8
+    ch: u8
+    class_text: str
+    negated: bool
+    min: u64
+    max: u64
+}
+
+fn cc_re_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn cc_re_is_word(b: u8) -> bool {
+    cc_re_is_digit(b) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn cc_re_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn cc_re_class_matches_raw(text: str, b: u8) -> bool {
+    let i: u64 = 0
+    let matched = false
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 92 && i + 1 < text.len() {
+            let spec = text.byte(i + 1)
+            let m = if spec == 100 { cc_re_is_digit(b) }
+                else if spec == 68 { !cc_re_is_digit(b) }
+                else if spec == 119 { cc_re_is_word(b) }
+                else if spec == 87 { !cc_re_is_word(b) }
+                else if spec == 115 { cc_re_is_space(b) }
+                else if spec == 83 { !cc_re_is_space(b) }
+                else if spec == 110 { b == 10 }
+                else if spec == 116 { b == 9 }
+                else if spec == 114 { b == 13 }
+                else { b == spec }
+            if m { matched = true }
+            i += 2
+            continue
+        }
+        if i + 2 < text.len() && text.byte(i + 1) == 45 {
+            let hi = text.byte(i + 2)
+            if b >= c && b <= hi { matched = true }
+            i += 3
+            continue
+        }
+        if b == c { matched = true }
+        i += 1
+    }
+    matched
+}
+
+fn cc_re_atom_matches(atom: CcReAtom, b: u8) -> bool {
+    match atom.kind {
+        0 => b == atom.ch,
+        1 => b != 10,
+        2 => {
+            let raw = cc_re_class_matches_raw(atom.class_text.clone(), b)
+            if atom.negated { !raw } else { raw }
+        }
+        _ => false
     }
 }
 
-fn cc_eval_condition_value(value: YamlValue, params: Map<str, str>) -> Option<bool> {
+fn cc_re_parse_class(pat: str, start: u64) -> Option<(CcReAtom, u64)> {
+    let mut_i = start + 1
+    let negated = false
+    if mut_i < pat.len() && pat.byte(mut_i) == 94 {
+        negated = true
+        mut_i += 1
+    }
+    let text_start = mut_i
+    let in_first = true
+    while mut_i < pat.len() {
+        let b = pat.byte(mut_i)
+        if b == 92 {
+            if mut_i + 1 >= pat.len() {
+                return .None
+            }
+            mut_i += 2
+            in_first = false
+            continue
+        }
+        if b == 93 && !in_first {
+            let class_text = pat[text_start..mut_i].clone()
+            return .Some((CcReAtom {
+                kind: 2,
+                ch: 0,
+                class_text,
+                negated,
+                min: 1,
+                max: 1,
+            }, mut_i + 1))
+        }
+        in_first = false
+        mut_i += 1
+    }
+    .None
+}
+
+fn cc_re_parse_atom(pat: str, pi: u64) -> Option<(CcReAtom, u64)> {
+    let b = pat.byte(pi)
+    if b == 46 {
+        return .Some((CcReAtom { kind: 1, ch: 0, class_text: "".clone(), negated: false, min: 1, max: 1 }, pi + 1))
+    }
+    if b == 91 {
+        return cc_re_parse_class(pat, pi)
+    }
+    if b == 92 {
+        if pi + 1 >= pat.len() {
+            return .None
+        }
+        let spec = pat.byte(pi + 1)
+        if spec == 100 || spec == 68 || spec == 119 || spec == 87 || spec == 115 || spec == 83 {
+            let class_text = pat[pi..pi + 2].clone()
+            return .Some((CcReAtom { kind: 2, ch: 0, class_text, negated: false, min: 1, max: 1 }, pi + 2))
+        }
+        let ch = if spec == 110 { 10 }
+            else if spec == 116 { 9 }
+            else if spec == 114 { 13 }
+            else { spec }
+        return .Some((CcReAtom { kind: 0, ch, class_text: "".clone(), negated: false, min: 1, max: 1 }, pi + 2))
+    }
+    if b == 40 || b == 41 || b == 123 || b == 125 || b == 42 || b == 43 || b == 63 || b == 124 {
+        return .None
+    }
+    .Some((CcReAtom { kind: 0, ch: b, class_text: "".clone(), negated: false, min: 1, max: 1 }, pi + 1))
+}
+
+fn cc_re_split_alternatives(pat: str) -> Option<Vec<str>> {
+    let parts: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    let in_class = false
+    let class_first = false
+    while i < pat.len() {
+        let b = pat.byte(i)
+        if b == 92 {
+            if i + 1 >= pat.len() {
+                return .None
+            }
+            i += 2
+            continue
+        }
+        if in_class {
+            if b == 93 && !class_first {
+                in_class = false
+            } else if !(b == 94 && class_first) {
+                class_first = false
+            }
+            i += 1
+            continue
+        }
+        if b == 40 || b == 41 || b == 123 || b == 125 {
+            return .None
+        }
+        if b == 91 {
+            in_class = true
+            class_first = true
+            i += 1
+            continue
+        }
+        if b == 124 {
+            parts.push(pat[start..i].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    if in_class {
+        return .None
+    }
+    parts.push(pat[start..].clone())
+    .Some(parts)
+}
+
+fn cc_re_parse_pattern(pat: str) -> Option<Vec<CcReAtom>> {
+    let atoms: Vec<CcReAtom> = Vec.new()
+    let i: u64 = 0
+    while i < pat.len() {
+        let b = pat.byte(i)
+        if b == 94 {
+            atoms.push(CcReAtom { kind: 4, ch: 0, class_text: "".clone(), negated: false, min: 1, max: 1 })
+            i += 1
+            continue
+        }
+        if b == 36 {
+            atoms.push(CcReAtom { kind: 3, ch: 0, class_text: "".clone(), negated: false, min: 1, max: 1 })
+            i += 1
+            continue
+        }
+        let parsed = cc_re_parse_atom(pat, i)?
+        let atom = parsed.0
+        let mut_i = parsed.1
+        if mut_i < pat.len() {
+            let q = pat.byte(mut_i)
+            if q == 42 {
+                atom.min = 0
+                atom.max = 0
+                mut_i += 1
+            } else if q == 43 {
+                atom.min = 1
+                atom.max = 0
+                mut_i += 1
+            } else if q == 63 {
+                atom.min = 0
+                atom.max = 1
+                mut_i += 1
+            }
+            if q == 42 || q == 43 || q == 63 {
+                if mut_i < pat.len() && pat.byte(mut_i) == 63 {
+                    mut_i += 1
+                }
+                if mut_i < pat.len() {
+                    let next = pat.byte(mut_i)
+                    if next == 42 || next == 43 || next == 63 {
+                        return .None
+                    }
+                }
+            }
+        }
+        atoms.push(atom)
+        i = mut_i
+    }
+    .Some(atoms)
+}
+
+fn cc_re_match_atoms(
+    atoms: Vec<CcReAtom>,
+    ai: u64,
+    text: str,
+    ti: u64,
+) -> bool {
+    if ai >= atoms.len() {
+        return true
+    }
+    let atom = atoms[ai].clone()
+    if atom.kind == 3 {
+        if ti == text.len() {
+            return cc_re_match_atoms(atoms, ai + 1, text.clone(), ti)
+        }
+        return false
+    }
+    if atom.kind == 4 {
+        if ti == 0 {
+            return cc_re_match_atoms(atoms, ai + 1, text.clone(), ti)
+        }
+        return false
+    }
+    let positions: Vec<u64> = Vec.new()
+    positions.push(ti)
+    let pos = ti
+    let count: u64 = 0
+    while (atom.max == 0 || count < atom.max) && pos < text.len()
+        && cc_re_atom_matches(atom.clone(), text.byte(pos))
+    {
+        pos += 1
+        count += 1
+        positions.push(pos)
+    }
+    if count < atom.min {
+        return false
+    }
+    let use_count = count
+    loop {
+        if cc_re_match_atoms(atoms.clone(), ai + 1, text.clone(), positions[use_count]) {
+            return true
+        }
+        if use_count == 0 || use_count <= atom.min {
+            break
+        }
+        use_count -= 1
+    }
+    false
+}
+
+fn cc_regex_test(pattern: str, value: str) -> Option<bool> {
+    let parts = cc_re_split_alternatives(pattern.clone())?
+    for part in parts {
+        let atoms = cc_re_parse_pattern(part.clone())?
+        let start: u64 = 0
+        while start <= value.len() {
+            if cc_re_match_atoms(atoms.clone(), 0, value.clone(), start) {
+                return .Some(true)
+            }
+            start += 1
+        }
+    }
+    .Some(false)
+}
+
+fn cc_resolve_yaml_value(value: YamlValue, params: Map<str, str>) -> Option<YamlValue> {
+    match value {
+        .Null => .Some(.Null),
+        .Bool(b) => .Some(.Bool(b)),
+        .Int(i) => .Some(.Int(i)),
+        .Float(f) => .Some(.Float(f)),
+        .Str(s) => match cc_substitute_parameters(s, params) {
+            .Some(v) => .Some(.Str(v)),
+            .None => .None
+        },
+        .Seq(items) => {
+            let out: Vec<YamlValue> = Vec.new()
+            for item in items {
+                match cc_resolve_yaml_value(item, params.clone()) {
+                    .Some(v) => out.push(v),
+                    .None => return .None
+                }
+            }
+            .Some(.Seq(out))
+        }
+        .Map(pairs) => {
+            let out: Vec<YamlPair> = Vec.new()
+            for p in pairs {
+                match cc_resolve_yaml_value(p.value, params.clone()) {
+                    .Some(v) => out.push(YamlPair { key: p.key.clone(), value: v }),
+                    .None => return .None
+                }
+            }
+            .Some(.Map(out))
+        }
+    }
+}
+
+fn cc_yaml_json_equal(a: YamlValue, b: YamlValue) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool(x) => match b {
+            .Bool(y) => x == y,
+            _ => false
+        },
+        .Int(x) => match b {
+            .Int(y) => x == y,
+            _ => false
+        },
+        .Float(x) => match b {
+            .Float(y) => x == y,
+            _ => false
+        },
+        .Str(x) => match b {
+            .Str(y) => x == y,
+            _ => false
+        },
+        .Seq(xs) => match b {
+            .Seq(ys) => {
+                if xs.len() != ys.len() {
+                    return false
+                }
+                let equal = true
+                let i: u64 = 0
+                while i < xs.len() {
+                    if !cc_yaml_json_equal(xs[i].clone(), ys[i].clone()) {
+                        equal = false
+                        break
+                    }
+                    i += 1
+                }
+                equal
+            }
+            _ => false
+        },
+        .Map(xs) => match b {
+            .Map(ys) => {
+                if xs.len() != ys.len() {
+                    return false
+                }
+                let equal = true
+                let i: u64 = 0
+                while i < xs.len() {
+                    if xs[i].key != ys[i].key
+                        || !cc_yaml_json_equal(xs[i].value.clone(), ys[i].value.clone())
+                    {
+                        equal = false
+                        break
+                    }
+                    i += 1
+                }
+                equal
+            }
+            _ => false
+        }
+    }
+}
+
+fn cc_eval_resolved_value(value: YamlValue) -> Option<bool> {
     match value {
         .Bool(b) => .Some(b),
-        .Str(s) => {
-            let resolved = cc_substitute_parameters(s, params)?;
-            .Some(resolved.len() > 0)
-        }
+        .Str(s) => .Some(s.len() > 0),
         .Int(_) => .Some(true),
         .Float(_) => .Some(true),
         .Null => .None,
         .Seq(_) => .None,
-        .Map(_) => {
-            match value.get("and") {
-                .Some(.Seq(items)) => {
-                    let mut_any_none = false
-                    for item in items {
-                        match cc_eval_condition_value(item, params.clone()) {
-                            .Some(false) => return .Some(false),
-                            .None => mut_any_none = true,
-                            .Some(true) => {}
+        .Map(pairs) => {
+            if pairs.len() == 0 {
+                return .None
+            }
+            let operator = pairs[0].key.clone()
+            let operand = pairs[0].value.clone()
+            if operator == "and" {
+                match operand {
+                    .Seq(items) => {
+                        let mut_any_none = false
+                        for item in items {
+                            match cc_eval_resolved_value(item) {
+                                .Some(false) => return .Some(false),
+                                .None => mut_any_none = true,
+                                .Some(true) => {}
+                            }
+                        }
+                        if mut_any_none { return .None }
+                        return .Some(true)
+                    }
+                    _ => return .None
+                }
+            }
+            if operator == "or" {
+                match operand {
+                    .Seq(items) => {
+                        let mut_any_none = false
+                        for item in items {
+                            match cc_eval_resolved_value(item) {
+                                .Some(true) => return .Some(true),
+                                .None => mut_any_none = true,
+                                .Some(false) => {}
+                            }
+                        }
+                        if mut_any_none { return .None }
+                        return .Some(false)
+                    }
+                    _ => return .None
+                }
+            }
+            if operator == "not" {
+                match cc_eval_resolved_value(operand) {
+                    .Some(v) => return .Some(!v),
+                    .None => return .None
+                }
+            }
+            if operator == "equal" {
+                match operand {
+                    .Seq(items) => {
+                        if items.len() == 2 {
+                            return .Some(cc_yaml_json_equal(items[0].clone(), items[1].clone()))
                         }
                     }
-                    if mut_any_none { return .None }
-                    return .Some(true)
+                    _ => {}
                 }
-                _ => {}
+                return .None
             }
-            match value.get("or") {
-                .Some(.Seq(items)) => {
-                    let mut_any_none = false
-                    for item in items {
-                        match cc_eval_condition_value(item, params.clone()) {
-                            .Some(true) => return .Some(true),
-                            .None => mut_any_none = true,
-                            .Some(false) => {}
+            if operator == "matches" {
+                match operand {
+                    .Seq(items) => {
+                        if items.len() == 2 {
+                            match items[0].clone() {
+                                .Str(value) => match items[1].clone() {
+                                    .Str(pattern) => return cc_regex_test(pattern, value),
+                                    _ => return .None
+                                },
+                                _ => return .None
+                            }
                         }
                     }
-                    if mut_any_none { return .None }
-                    return .Some(false)
-                }
-                _ => {}
-            }
-            match value.get("not") {
-                .Some(operand) => {
-                    let res = cc_eval_condition_value(operand, params)?;
-                    return .Some(!res)
-                }
-                _ => {}
-            }
-            match value.get("equal") {
-                .Some(.Seq(items)) => {
-                    if items.len() == 2 {
-                        let left = cc_cond_scalar_text(items[0].clone(), params.clone())?;
-                        let right = cc_cond_scalar_text(items[1].clone(), params)?;
-                        return .Some(left == right)
+                    .Map(_) => {
+                        let value_opt = operand.get("value")
+                        let pattern_opt = operand.get("pattern")
+                        match value_opt {
+                            .Some(v) => match pattern_opt {
+                                .Some(p) => match v {
+                                    .Str(value) => match p {
+                                        .Str(pattern) => return cc_regex_test(pattern, value),
+                                        _ => return .None
+                                    },
+                                    _ => return .None
+                                },
+                                .None => return .None
+                            },
+                            .None => return .None
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
+                return .None
             }
             .None
         }
     }
+}
+
+fn cc_eval_condition_value(value: YamlValue, params: Map<str, str>) -> Option<bool> {
+    let resolved = cc_resolve_yaml_value(value, params)?
+    cc_eval_resolved_value(resolved)
 }
 
 fn cc_eval_condition_node(
@@ -1454,7 +1940,7 @@ fn cc_parse_orbs(doc: YamlDoc, root: yaml.NodeId) -> Map<str, str> {
                         if doc.kind(val_node) == .Scalar {
                             let reference = cc_scalar_text(doc, .Some(val_node))
                             if alias.len() > 0 && reference.len() > 0 {
-                                let at = reference.find("@") ?? reference.len()
+                                let at = reference.rfind("@") ?? reference.len()
                                 let path_part = if at > 0 && at < reference.len() {
                                     reference[..at].clone()
                                 } else {
@@ -1479,6 +1965,83 @@ fn cc_parse_orbs(doc: YamlDoc, root: yaml.NodeId) -> Map<str, str> {
         i += 1
     }
     aliases
+}
+
+fn cc_alias_used(alias: str, source: str) -> bool {
+    if alias.len() == 0 {
+        return false
+    }
+    let from: u64 = 0
+    while from < source.len() {
+        let rel = source[from..].find(alias.clone()) ?? source.len()
+        if rel >= source.len() {
+            return false
+        }
+        let idx = from + rel
+        let before_ok = idx == 0 || {
+            let b = source.byte(idx - 1)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+                || b == 95 || b == 45)
+        }
+        let after = idx + alias.len()
+        if before_ok && after < source.len() && source.byte(after) == 47 {
+            return true
+        }
+        from = idx + 1
+    }
+    false
+}
+
+fn cc_parse_unresolved_orbs(
+    doc: YamlDoc,
+    root: yaml.NodeId,
+    source: str,
+) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let .Some(orbs) = doc.get(root, "orbs") else { return out }
+    if doc.kind(orbs) != .Map {
+        return out
+    }
+    let count = doc.len(orbs)
+    let i: u64 = 0
+    while i < count {
+        match doc.pair_key(orbs, i) {
+            .Some(key_node) => {
+                let alias = cc_scalar_text(doc, .Some(key_node))
+                match doc.pair_value(orbs, i) {
+                    .Some(val_node) => {
+                        if doc.kind(val_node) == .Scalar && alias.len() > 0
+                            && cc_alias_used(alias.clone(), source.clone())
+                        {
+                            match doc.scalar_value(val_node) {
+                                .Str(reference) => {
+                                    if reference.len() > 0 {
+                                        let at = reference.rfind("@") ?? reference.len()
+                                        let path_part = if at > 0 && at < reference.len() {
+                                            reference[..at].clone()
+                                        } else {
+                                            reference.clone()
+                                        }
+                                        let special = path_part == "circleci/continuation"
+                                            || path_part == "circleci/path-filtering"
+                                        if !special && !out.contains(reference.clone()) {
+                                            out.push(reference)
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    out.sort()
+    out
 }
 
 fn cc_parse_workflow_orb_refs(
@@ -1600,6 +2163,7 @@ pub fn parse_circleci(
                                         let loc = doc.location(relative_path.clone(), key_node)
                                         let nloc = doc.location(relative_path.clone(), job_node)
                                         let executor_node = doc.get(job_node, "executor")
+                                        let has_executor = executor_node.is_some()
                                         let executor_name = match executor_node {
                                             .Some(eid) => {
                                                 match doc.kind(eid) {
@@ -1610,6 +2174,38 @@ pub fn parse_circleci(
                                             }
                                             .None => "".clone()
                                         }
+                                        let executor_arguments: Map<str, str> = Map.new()
+                                        match executor_node {
+                                            .Some(eid) => {
+                                                if doc.kind(eid) == .Map {
+                                                    let ecount = doc.len(eid)
+                                                    let ei: u64 = 0
+                                                    while ei < ecount {
+                                                        let key = match doc.pair_key(eid, ei) {
+                                                            .Some(k) => cc_scalar_text(doc, .Some(k)),
+                                                            .None => "".clone()
+                                                        }
+                                                        if key.len() > 0 && key != "name" {
+                                                            match doc.pair_value(eid, ei) {
+                                                                .Some(v) => {
+                                                                    if doc.kind(v) == .Scalar {
+                                                                        match doc.scalar_value(v) {
+                                                                            .Str(s) => {
+                                                                                let _ = executor_arguments.insert(key.clone(), s)
+                                                                            }
+                                                                            _ => {}
+                                                                        }
+                                                                    }
+                                                                }
+                                                                .None => {}
+                                                            }
+                                                        }
+                                                        ei += 1
+                                                    }
+                                                }
+                                            }
+                                            .None => {}
+                                        }
                                         let images = cc_collect_docker_images(
                                             doc,
                                             relative_path.clone(),
@@ -1619,16 +2215,28 @@ pub fn parse_circleci(
                                         if executor_name.len() > 0 {
                                             match cc_find_executor(executors.clone(), executor_name.clone()) {
                                                 .Some(ex) => {
-                                                    if images.len() == 0 {
-                                                        for img in ex.docker_images.clone() {
-                                                            images.push(img.clone())
-                                                        }
-                                                    }
                                                     executor_wd = ex.working_directory.clone()
                                                 }
                                                 .None => {}
                                             }
                                         }
+                                        let machine_image = match doc.get(job_node, "machine") {
+                                            .Some(machine) => if doc.kind(machine) == .Map {
+                                                cc_map_scalar(doc, machine, "image")
+                                            } else {
+                                                "".clone()
+                                            },
+                                            .None => "".clone()
+                                        }
+                                        let macos_xcode = match doc.get(job_node, "macos") {
+                                            .Some(macos) => if doc.kind(macos) == .Map {
+                                                cc_map_scalar(doc, macos, "xcode")
+                                            } else {
+                                                "".clone()
+                                            },
+                                            .None => "".clone()
+                                        }
+                                        let job_parameters = cc_string_defaults(doc, doc.get(job_node, "parameters"))
                                         let direct_wd = cc_map_scalar(doc, job_node, "working_directory")
                                         let working_directory = if direct_wd.len() > 0 {
                                             direct_wd
@@ -1659,13 +2267,31 @@ pub fn parse_circleci(
                                             }
                                         }
                                         let steps_node = doc.get(job_node, "steps")
-                                        let job_defaults = cc_string_defaults(doc, doc.get(job_node, "parameters"))
+                                        let raw_step_types: Vec<str> = Vec.new()
+                                        match steps_node {
+                                            .Some(sn) => {
+                                                if doc.kind(sn) == .Seq {
+                                                    let rcount = doc.len(sn)
+                                                    let ri: u64 = 0
+                                                    while ri < rcount {
+                                                        match doc.at(sn, ri) {
+                                                            .Some(item) => {
+                                                                raw_step_types.push(cc_step_sequence_type(doc, item))
+                                                            }
+                                                            .None => {}
+                                                        }
+                                                        ri += 1
+                                                    }
+                                                }
+                                            }
+                                            .None => {}
+                                        }
                                         let expanded_steps = cc_expand_steps(
                                             doc,
                                             relative_path.clone(),
                                             steps_node,
                                             commands.clone(),
-                                            job_defaults,
+                                            job_parameters.clone(),
                                             Vec.new(),
                                             0,
                                             false,
@@ -1681,6 +2307,12 @@ pub fn parse_circleci(
                                             steps: expanded_steps,
                                             docker_images: images,
                                             executor_name,
+                                            has_executor,
+                                            executor_arguments,
+                                            parameters: job_parameters,
+                                            machine_image,
+                                            macos_xcode,
+                                            raw_step_types,
                                             shell: cc_map_scalar(doc, job_node, "shell"),
                                             resource_class: cc_map_scalar(doc, job_node, "resource_class"),
                                             working_directory,
@@ -1714,14 +2346,17 @@ pub fn parse_circleci(
         job_steps_nodes,
     )
     let orbs = cc_parse_orbs(doc, root)
+    let unresolved_orbs = cc_parse_unresolved_orbs(doc, root, source.clone())
     let workflow_orb_refs = cc_parse_workflow_orb_refs(doc, relative_path.clone(), root)
     CircleCiDocument {
         path: full_path.clone(),
         relative_path,
         version,
         jobs,
+        executors,
         invocations,
         orbs,
+        unresolved_orbs,
         workflow_orb_refs,
     }
 }
@@ -2028,11 +2663,48 @@ pub fn collect_circleci_legacy_convenience_image(docs: Vec<CircleCiDocument>) ->
     for doc in docs {
         let groups: Vec<CcImageGroup> = Vec.new()
         for job in doc.jobs.clone() {
-            for image_ref in job.docker_images.clone() {
+            let executor_opt: Option<CircleCiExecutor> = if job.has_executor {
+                if job.executor_name.len() == 0 {
+                    .None
+                } else {
+                    cc_find_executor(doc.executors.clone(), job.executor_name.clone())
+                }
+            } else {
+                .None
+            }
+            if job.has_executor && executor_opt.is_none() {
+                continue
+            }
+            let mut_params = match executor_opt.clone() {
+                .Some(ex) => ex.parameters.clone(),
+                .None => job.parameters.clone()
+            }
+            if job.has_executor {
+                if executor_opt.is_some() {
+                    job.executor_arguments.for_each { key, raw =>
+                        match cc_resolve_template(raw.clone(), job.parameters.clone()) {
+                            .Some(v) => {
+                                let _ = mut_params.insert(key.clone(), v)
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+            }
+            let images: Vec<CircleCiImageRef> = match executor_opt {
+                .Some(ex) => ex.docker_images.clone(),
+                .None => job.docker_images.clone()
+            }
+            for image_ref in images {
+                let image_opt = cc_resolve_template(image_ref.image.clone(), mut_params.clone())
+                let .Some(image) = image_opt else { continue }
+                if image.len() == 0 {
+                    continue
+                }
                 let found = false
                 let gi: u64 = 0
                 while gi < groups.len() {
-                    if groups[gi].image == image_ref.image
+                    if groups[gi].image == image
                         && groups[gi].line == image_ref.line
                         && groups[gi].column == image_ref.column
                     {
@@ -2048,7 +2720,7 @@ pub fn collect_circleci_legacy_convenience_image(docs: Vec<CircleCiDocument>) ->
                     let names: Vec<str> = Vec.new()
                     names.push(job.name.clone())
                     groups.push(CcImageGroup {
-                        image: image_ref.image.clone(),
+                        image,
                         line: image_ref.line,
                         column: image_ref.column,
                         jobs: names,
@@ -2139,7 +2811,7 @@ fn cc_is_modeled_shell(shell: str) -> bool {
 }
 
 fn cc_job_has_unresolved_checkout_needs(job: CircleCiJob) -> bool {
-    if job.executor_name.len() > 0 {
+    if job.has_executor {
         return true
     }
     if job.shell.len() > 0 && !cc_is_modeled_shell(job.shell.clone()) {
@@ -2147,6 +2819,11 @@ fn cc_job_has_unresolved_checkout_needs(job: CircleCiJob) -> bool {
     }
     let modeled = "checkout run save_cache restore_cache store_artifacts store_test_results persist_to_workspace attach_workspace add_ssh_keys setup_remote_docker"
         .split(" ")
+    for raw_type in job.raw_step_types.clone() {
+        if !modeled.contains(raw_type.clone()) {
+            return true
+        }
+    }
     for step in job.steps.clone() {
         if !modeled.contains(step.step_type.clone()) {
             return true

@@ -1,7 +1,6 @@
 namespace actions_performance_lint
 
-// CircleCI duplicate-test-across-jobs rule (partial: no filters/parameters/
-// script-reference tracing/conditional steps yet).
+// CircleCI duplicate-test-across-jobs rule.
 
 fn cd_find_job(doc: CircleCiDocument, name: str) -> Option<CircleCiJob> {
     for job in doc.jobs.clone() {
@@ -267,18 +266,7 @@ fn cd_params_key(params: Map<str, str>) -> str {
 }
 
 fn cd_resolve_expression(text: str, params: Map<str, str>) -> Option<str> {
-    let resolved = if text.contains("<<") {
-        match cc_substitute_parameters(text.clone(), params) {
-            .Some(v) => v,
-            .None => return .None
-        }
-    } else {
-        text.clone()
-    }
-    if resolved.contains("<<") || resolved.contains("$(") || resolved.contains("$${") {
-        return .None
-    }
-    .Some(resolved)
+    cc_resolve_expression(text, params)
 }
 
 fn cd_strip_quotes(text: str) -> str {
@@ -422,19 +410,59 @@ fn cd_command_flag_directory(
     .Some(cd_normalize_directory(resolved, current_directory))
 }
 
-fn cd_runtime_identity(job: CircleCiJob, params: Map<str, str>) -> str {
-    if job.docker_images.len() > 0 {
-        let images: Vec<str> = Vec.new()
-        for image_ref in job.docker_images.clone() {
+fn cd_runtime_identity(doc: CircleCiDocument, job: CircleCiJob, params: Map<str, str>) -> str {
+    let executor_opt: Option<CircleCiExecutor> = if job.executor_name.len() > 0 {
+        cc_find_executor(doc.executors.clone(), job.executor_name.clone())
+    } else {
+        .None
+    }
+    let images: Vec<CircleCiImageRef> = if job.docker_images.len() > 0 {
+        job.docker_images.clone()
+    } else {
+        match executor_opt.clone() {
+            .Some(ex) => ex.docker_images.clone(),
+            .None => Vec.new()
+        }
+    }
+    if images.len() > 0 {
+        let resolved_images: Vec<str> = Vec.new()
+        for image_ref in images {
             match cd_resolve_expression(image_ref.image.clone(), params.clone()) {
-                .Some(img) => images.push(img),
+                .Some(img) => resolved_images.push(img),
                 .None => return "unresolved:${cd_params_key(params)}".clone()
             }
         }
-        let joined = cd_join(images, "|".clone())
+        let joined = cd_join(resolved_images, "|".clone())
         return "docker:${joined}".clone()
     }
-    "default".clone()
+    let raw_opt: Option<str> = if job.machine_image.len() > 0 {
+        .Some(job.machine_image.clone())
+    } else {
+        match executor_opt.clone() {
+            .Some(ex) => if ex.machine_image.len() > 0 {
+                .Some(ex.machine_image.clone())
+            } else if job.macos_xcode.len() > 0 {
+                .Some("xcode:${job.macos_xcode}".clone())
+            } else if ex.macos_xcode.len() > 0 {
+                .Some("xcode:${ex.macos_xcode}".clone())
+            } else {
+                .None
+            },
+            .None => if job.macos_xcode.len() > 0 {
+                .Some("xcode:${job.macos_xcode}".clone())
+            } else {
+                .None
+            }
+        }
+    }
+    let raw = match raw_opt {
+        .Some(v) => v,
+        .None => return "default".clone()
+    }
+    match cd_resolve_expression(raw, params.clone()) {
+        .Some(v) => v,
+        .None => "unresolved:${cd_params_key(params)}".clone()
+    }
 }
 
 struct CdJobSignature {
@@ -445,6 +473,7 @@ struct CdJobSignature {
 }
 
 fn cd_job_signatures(
+    doc: CircleCiDocument,
     steps: Vec<CircleCiStep>,
     job: CircleCiJob,
     params: Map<str, str>,
@@ -460,7 +489,7 @@ fn cd_job_signatures(
         .Some(raw) => cd_resolve_expression(raw, params.clone()),
         .None => .None
     }
-    let runtime = cd_runtime_identity(job.clone(), params.clone())
+    let runtime = cd_runtime_identity(doc.clone(), job.clone(), params.clone())
     for step in steps {
         if step.step_type != "run" {
             continue
@@ -497,19 +526,27 @@ fn cd_job_signatures(
                 .None => "unresolved:${cd_params_key(params.clone())}".clone()
             }
             let key = "${sig.key}|dir=${scope}|runtime=${runtime}".clone()
-            let exists = false
-            for existing in out.clone() {
-                if existing.key == key {
-                    exists = true
+            let mut_found_idx: Option<u64> = .None
+            let ei: u64 = 0
+            while ei < out.len() {
+                if out[ei].key == key {
+                    mut_found_idx = .Some(ei)
+                    break
                 }
+                ei += 1
             }
-            if !exists {
-                out.push(CdJobSignature {
-                    key,
-                    implied: sig.implied,
-                    has_clean: sig.has_clean,
-                    conditional: step.conditional || sig.conditional,
-                })
+            match mut_found_idx {
+                .Some(idx) => {
+                    out[idx].conditional = step.conditional || sig.conditional
+                }
+                .None => {
+                    out.push(CdJobSignature {
+                        key,
+                        implied: sig.implied,
+                        has_clean: sig.has_clean,
+                        conditional: step.conditional || sig.conditional,
+                    })
+                }
             }
         }
     }
@@ -711,6 +748,7 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
             let param_key = cd_params_key(inv.parameters.clone())
             let signature_scope = "${job.name}:${param_key}".clone()
             let sigs = cd_job_signatures(
+                doc.clone(),
                 effective,
                 job.clone(),
                 inv.parameters.clone(),

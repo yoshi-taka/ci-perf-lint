@@ -446,6 +446,19 @@ fn cj_vcpus(resource_class: str) -> Option<u64> {
     }
 }
 
+fn cj_job_docker_images(doc: CircleCiDocument, job: CircleCiJob) -> Vec<CircleCiImageRef> {
+    if job.docker_images.len() > 0 {
+        return job.docker_images.clone()
+    }
+    if job.executor_name.len() > 0 {
+        match cc_find_executor(doc.executors.clone(), job.executor_name.clone()) {
+            .Some(ex) => return ex.docker_images.clone(),
+            .None => {}
+        }
+    }
+    Vec.new()
+}
+
 fn cj_step_working_directory(job: CircleCiJob, step: CircleCiStep) -> str {
     let raw = if step.working_directory.len() > 0 {
         step.working_directory.clone()
@@ -518,7 +531,7 @@ pub fn collect_circleci_jest_without_max_workers(
                 .Some(j) => j,
                 .None => continue
             }
-            if job.docker_images.len() == 0 {
+            if cj_job_docker_images(doc.clone(), job.clone()).len() == 0 {
                 continue
             }
             let resource_class = job.resource_class.clone()

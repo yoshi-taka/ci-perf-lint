@@ -47,3 +47,50 @@ test "Buildkite docker-compose prebuild reads plugin config file" {
     assert findings[0].message.contains("Service \"agent\"")
     assert findings[0].message.contains("3 step executions")
 }
+
+test "Buildkite matrix adjustments require a map with body and command fallback works" {
+    let source = "steps:\n  - label: Test\n    command: echo one\n    commands:\n      - echo two\n    parallelism: \"2\"\n    matrix:\n      setup:\n        os: [linux, mac]\n      adjustments:\n        - with: []\n        - with:\n            os: windows\n          skip: true\n        - with:\n            os: windows\n"
+    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+    let step = doc.steps[0].clone()
+    assert step.command == "echo one"
+    assert step.commands.len() == 1
+    assert step.commands[0] == "echo two"
+    assert step.has_command_field
+    assert step.parallelism == 2
+    assert !step.parallelism_number
+    assert step.matrix_count == 3
+
+    let only_commands = "steps:\n  - label: Test\n    commands:\n      - echo two\n"
+    let only_doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", only_commands)?
+    assert only_doc.steps[0].command == ""
+    assert only_doc.steps[0].commands.len() == 1
+    assert only_doc.steps[0].has_command_field
+}
+
+test "Buildkite docker-compose execution count uses numeric parallelism only" {
+    let string_parallel = "steps:\n  - label: One\n    parallelism: \"2\"\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n  - label: Two\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n"
+    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", string_parallel)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "docker-compose.yml".clone(),
+        "services:\n  app:\n    build: .\n".clone(),
+    )
+    let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
+    assert findings.len() == 1
+    assert findings[0].message.contains("2 step executions")
+
+    let numeric_parallel = "steps:\n  - label: One\n    parallelism: 2\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n  - label: Two\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n"
+    let numeric_doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", numeric_parallel)?
+    let numeric_docs = Vec.new()
+    numeric_docs.push(numeric_doc)
+    let scan2 = RepositoryScanContext.new(".")
+    let _ = scan2.text_cache.insert(
+        "docker-compose.yml".clone(),
+        "services:\n  app:\n    build: .\n".clone(),
+    )
+    let numeric_findings = collect_buildkite_docker_compose_run_without_prebuild(numeric_docs, .Some(scan2))
+    assert numeric_findings.len() == 1
+    assert numeric_findings[0].message.contains("3 step executions")
+}
