@@ -343,7 +343,7 @@ jobs:
 
       - name: Install xwin and download MSVC CRT / Windows SDK
         env:
-          XWIN_ACCEPT_LICENSE: "1"
+          XWIN_ACCEPT_LICENSE: "true"
         run: |
           archive="$RUNNER_TEMP/xwin.tar.gz"
           curl --fail --location --silent --show-error \
