@@ -928,6 +928,10 @@ fn da_extraction_run(entry: DrsEntry, archive: str) -> Option<DaRunResult> {
     let directories: Vec<str> = Vec.new()
     for tokens in commands {
         let extracted_this = da_extraction(tokens.clone(), entry.clone())
+        let pending_directory = match mut_extracted.clone() {
+            .Some(prior) => prior.directory.clone(),
+            .None => "".clone()
+        }
         if extracted_this.is_some() {
             let .Some(extract) = extracted_this else { return .None }
             match mut_extracted.clone() {
@@ -939,7 +943,7 @@ fn da_extraction_run(entry: DrsEntry, archive: str) -> Option<DaRunResult> {
             }
             mut_extracted = .Some(extract)
         } else if mut_extracted.is_some() && !mut_cleaned
-            && da_output_verification(tokens.clone(), (mut_extracted ?? DaExtraction { archive: "", directory: "" }).directory.clone(), entry.clone())
+            && da_output_verification(tokens.clone(), pending_directory.clone(), entry.clone())
         {
             mut_verified = true
         } else if mut_extracted.is_some() && da_removes_archive(tokens.clone(), archive.clone(), entry.clone()) {

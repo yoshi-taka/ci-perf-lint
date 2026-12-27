@@ -71,8 +71,15 @@ TypeScript CLI. Do not commit generated `dist/` artifacts.
 ## CI build verification
 
 `.github/workflows/ci.yml` has a `blood` matrix job that installs the pinned
-Blood `0.0.23` toolchain and runs native checks on macOS arm64 (`macos-latest`),
-Linux x86_64 (`ubuntu-24.04`), and Linux arm64 (`ubuntu-24.04-arm`):
+Blood `0.0.24` toolchain and runs native checks on Linux x86_64
+(`ubuntu-24.04`) and Linux arm64 (`ubuntu-24.04-arm`), plus a Windows x86_64
+job on `windows-2025` (pinned LLVM 21.1.8, PowerShell installer). Both run
 `blood check`, `blood test`, `blood build --release`, then `--version` and a
-workflow-only self-audit smoke run. The toolchain is cached under `~/.blood`
-per OS/architecture/version.
+workflow-only self-audit smoke run.
+
+The macOS arm64 job (`macos-latest`) is build-test only and opt-in via
+`workflow_dispatch` input `macos=true`: GitHub-hosted macOS arm64 standard
+runners are capacity-constrained and repeatedly cancel after the 15-minute
+queue wait. Run the macOS verification locally or enable that input when a
+runner is available. The Linux toolchain is cached under `~/.blood`, the
+Windows toolchain under `C:\blood-toolchain`.

@@ -385,8 +385,21 @@ file. `blood check` and `blood test` must stay green after every slice.
   are ported; full-mode fixture parity across all 612 fixtures now matches the
   TS CLI on normalized finding fields. Remaining port work is residual
   CI-model edge cases and cross-target builds.
-- Tests: `blood check` ok; `blood test` 1300 passed / 0 failed; release build
+- Tests: `blood check` ok; `blood test` 1303 passed / 0 failed; release build
   ok.
+
+## Verification snapshot (2026-12-27)
+
+- Toolchain: Blood 0.0.24 (upgraded from 0.0.23).
+- `blood check` ok; `blood test` 1303 passed / 0 failed; `blood build --release`
+  ok; workflow-only self-audit exits 0 with 0 findings.
+- 0.0.24 ownership tightening required cloning the pending archive extraction
+  directory in `repository_diagnostics_docker_archive.blood`.
+- CI adds Windows x86_64 (`windows-2025`, LLVM 21.1.8) alongside Linux x86_64
+  and arm64. macOS arm64 build-only verification is opt-in via
+  `workflow_dispatch` input `macos=true` because GitHub-hosted arm64 standard
+  runners repeatedly cancel at the 15-minute queue limit; local macOS build
+  passed with 0.0.24.
 
 ## Verification snapshot (2026-12-26)
 
@@ -506,6 +519,6 @@ the ported section.
   `prefer-frozen-lockfile` Yarn scan suppressions, `prefer-setup-uv-v9`
   workspace-default manifest, rust nightly `.cargo` scan, `prefer-nextest`
   scan, Makefile recipe chains, etc.
-- Toolchain is 0.0.23; workspace caches live in the user cache
+- Toolchain is 0.0.24; workspace caches live in the user cache
   (`<cache>/v1/ws/`). The old repo-local `blood/.blood` from <=0.0.22 (~6GB) was
   removed; `blood cache prune [--dry-run] [--max-gb N]` is available if needed.

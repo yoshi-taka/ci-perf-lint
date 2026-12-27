@@ -12,6 +12,12 @@ on:
       - "docs/**"
       - "**/*.md"
   workflow_dispatch:
+    inputs:
+      macos:
+        description: "Also run the best-effort macOS arm64 job"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -123,6 +129,7 @@ jobs:
 
   blood:
     name: Blood (${{ matrix.platform }})
+    if: ${{ !matrix.optional_macos || inputs.macos }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -131,12 +138,13 @@ jobs:
         include:
           - runner: macos-latest
             platform: macos-arm64
+            optional_macos: true
           - runner: ubuntu-24.04
             platform: linux-x86_64
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
     env:
-      BLOOD_VERSION: "0.0.23"
+      BLOOD_VERSION: "0.0.24"
 
     steps:
       - name: Checkout
@@ -166,10 +174,12 @@ jobs:
           "$HOME/.blood/bin/blood" --version
 
       - name: Blood check
+        if: matrix.platform != 'macos-arm64'
         working-directory: blood
         run: blood check
 
       - name: Blood test
+        if: matrix.platform != 'macos-arm64'
         working-directory: blood
         run: blood test
 
@@ -181,3 +191,89 @@ jobs:
         run: |
           "$RUNNER_TEMP/ci-perf-lint" --version
           "$RUNNER_TEMP/ci-perf-lint" . --workflow-only --format text > /dev/null
+
+  blood-windows:
+    name: Blood (windows-x86_64)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      BLOOD_VERSION: "0.0.24"
+      LLVM_VERSION: "21.1.8"
+      LLVM_WIN64_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+      LLVM_WIN64_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Cache LLVM
+        uses: actions/cache@v5
+        with:
+          path: C:\blood-ci-tools\llvm-${{ env.LLVM_VERSION }}
+          key: win-llvm-${{ env.LLVM_VERSION }}-x64-${{ env.LLVM_WIN64_SHA256 }}
+
+      - name: Provision LLVM
+        shell: pwsh
+        run: |
+          $llvmRoot = "C:\blood-ci-tools\llvm-$($env:LLVM_VERSION)"
+          $llvmBin = Join-Path $llvmRoot "bin"
+          if (-not (Test-Path -LiteralPath (Join-Path $llvmBin "clang.exe"))) {
+            New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
+            $archive = Join-Path $env:RUNNER_TEMP $env:LLVM_WIN64_ARCHIVE
+            $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$($env:LLVM_VERSION)/$($env:LLVM_WIN64_ARCHIVE)"
+            curl.exe -fsSL --retry 3 --retry-delay 5 -o $archive $url
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM $($env:LLVM_VERSION)" }
+            $actualSha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha -ne $env:LLVM_WIN64_SHA256.ToLowerInvariant()) {
+              throw "LLVM SHA-256 mismatch: expected $($env:LLVM_WIN64_SHA256), got $actualSha"
+            }
+            tar.exe -xf $archive --strip-components=1 -C $llvmRoot
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract LLVM" }
+            Remove-Item -LiteralPath $archive -Force
+          }
+          foreach ($req in @("clang.exe", "lld-link.exe", "llvm-objdump.exe", "LLVM-C.dll")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $llvmBin $req))) {
+              throw "Missing required LLVM component: $req"
+            }
+          }
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "BLOOD_LLVM_DLL=$(Join-Path $llvmBin 'LLVM-C.dll')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BLOOD_LIBLLVM=$(Join-Path $llvmBin 'LLVM-C.dll')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & (Join-Path $llvmBin "clang.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "clang.exe --version failed" }
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v5
+        with:
+          path: C:\blood-toolchain
+          key: blood-win-x64-${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $bin = "C:\blood-toolchain\bin"
+          if (-not (Test-Path -LiteralPath (Join-Path $bin "blood.exe"))) {
+            $installer = Join-Path $env:RUNNER_TEMP "install-blood.ps1"
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $installer
+            pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot "C:\blood-toolchain" -NoPathUpdate -SkipDoctor
+            if ($LASTEXITCODE -ne 0) { throw "Blood installer failed ($LASTEXITCODE)" }
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin "blood.exe") --version
+
+      - name: Blood check
+        working-directory: blood
+        run: blood check
+
+      - name: Blood test
+        working-directory: blood
+        run: blood test
+
+      - name: Blood release build
+        working-directory: blood
+        run: blood build --release -o "$env:RUNNER_TEMP\ci-perf-lint.exe"
+
+      - name: Smoke test release binary
+        run: |
+          & "$env:RUNNER_TEMP\ci-perf-lint.exe" --version
+          & "$env:RUNNER_TEMP\ci-perf-lint.exe" . --workflow-only --format text | Out-Null

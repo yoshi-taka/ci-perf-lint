@@ -1,6 +1,6 @@
 # Blood 言語メモ (port 中に学んだこと / 不具合 / 要望)
 
-actions-performance-lint の Blood port で実際に踏んだものだけ。現在の toolchain は 0.0.23 (移行前は 0.0.19)。
+actions-performance-lint の Blood port で実際に踏んだものだけ。現在の toolchain は 0.0.24 (移行前は 0.0.19)。
 
 ## 学んだこと: 言語仕様の罠
 
@@ -8,8 +8,9 @@ actions-performance-lint の Blood port で実際に踏んだものだけ。現�
 
 - `str` は owner。`s[a..b]` は `view str` で、ローカルを越えて保持・返却・フィールド保存できない。
   エラーは `view_escapes` / `unsupported ownership`。`.clone()` で所有に戻す (view の場合もテキストごと複製)。
-- `for x in owned_vec` は要素を **view** で渡す。Vec を for で消費することはできない。
-  消費したい場合は `try_pop()` ループ、`append_move(v)`、`drain_with(...)` を使う。
+- `for x in owned_vec` は要素を **view** で渡す。Vec を消費したい場合は
+  `for x in move v` が使える (0.0.24 で確認済み。`for move x in v` は syntax_error)。
+  `try_pop()` ループ、`append_move(v)`、`drain_with(...)` も使える。
 - read パラメータはローカルに代入しただけでは「保持」とみなされない。
   `let s = image` → 後で再代入すると `unsupported ownership`。最初から `image.clone()`。
 - パラメータのフィールドを戻り値に移すと `moved_read_param`。`.clone()` か `move` パラメータ。
@@ -76,29 +77,39 @@ actions-performance-lint の Blood port で実際に踏んだものだけ。現�
   0.0.23 では通るようになった (旧ツールチェインでの経験)。
 - パラメータの型注釈に角括弧を混ぜると `expected '=', found '['` という分かりにくいエラーになる。
 
-## 0.0.23 時点の issue 候補 (実測確認済み)
+## issue 候補の現状 (0.0.24 時点)
 
 強い候補 (既存 open issue 検索で一致なし):
 
 1. `yaml` パッケージがノードのソース位置を公開していない (内部 `RawNode.start/len` には有る)。
    位置付き診断のため vendored コピーに `Doc.source_start` / `source_len` を足した。
+   0.0.24 でも未公開、#7190 open。
 2. `yaml` パッケージがコメントを公開していない (pin/ratchet 注記の port ができない)。
    `emit` がコメントを落とす #446 とは別に、パーサ API から取得不能。
-3. `for move x in v` / `Vec.into_iter()` のような by-value 反復ができない
-   (0.0.23 でも `for move x in v` は syntax_error)。#2491/#4513 は近いが別件。
+   0.0.24 でも未公開。
+3. ~~`for move x in v` / `Vec.into_iter()` のような by-value 反復ができない~~
+   → **`for x in move v` は既存対応** (0.0.24 で確認、maintainer comment 済み)。
+   `for move x in v` は syntax_error のままで、#7193 は parser hint 改善に限定する必要あり。
 4. `yaml.NodeId` が `Hash` を derive していない (`Copy, Eq, Show` のみ)。
    `Set<NodeId>` / `Map<NodeId, _>` のキーにできず、`node.idx` (u32) へ回避。
+   0.0.24 でも未対応、#7196 open。
 5. メソッドのレシーバに `self` を書けない (`fn Foo.get(self: Foo)` は
    `self` is a keyword の syntax_error)。移植では全メソッドを第一引数化した。
+   0.0.24 でも同じ。`r#self` で回避可能。
 
 弱め・要検討:
 
 - `Map.get(K)` が `V fails { NotFound }` で、欠落を `Option<V>` で扱えない。
-  0.0.23 には `get_cloned` / `lookup` / `get_view` があり、API 設計の好みに近い。
-- `str` に `bytes()` が無く `std.text.byte(s, i)` を回す。`std.text.split_whitespace` と
-  `ascii_lower_str` は 0.0.23 で追加済み。
+  0.0.24 でも同じ。`get_cloned` / `lookup` / `get_view` があり、API 設計の好みに近い。
+- ~~`str` に `bytes()` が無く `std.text.byte(s, i)` を回す~~
+  → **`str` は `[u8]` スロットへ自動借用される** (`let bytes: [u8] = s`、
+  `[u8]` 引数/return/struct field で copy なし。#7201 の前提は誤りで maintainer comment 済み)。
+  0.0.24 で `std.text.into_bytes(move s: str) -> std.bytes.Bytes` も追加されたが、
+  これは move 消費で borrowed view を返す helper ではない。明示的な
+  `std.text.bytes` / `view_of_str` の需要は discoverability 程度。
 - ジェネリック構造体フィールドの `Option[str]` が `expected comma, newline or }` に
   なる (角括弧を使うべき旨が出ない)。#5817 の裸 parse error 改善と近い。
+  0.0.24 でも同じ (#7204 open)。
 
 解消・除外:
 
@@ -108,6 +119,18 @@ actions-performance-lint の Blood port で実際に踏んだものだけ。現�
 - ドキュメントコメント中の `\\d` は 0.0.23 で check 通過。
 - キャプチャするクロージャ / second-class は既存 issue 多数 (#2185, #2534, #2632 など)。
 - `_test.blood` のローダ除外は再現条件が未確定のため候補から外す。
+
+## 0.0.24 更新時のメモ
+
+- `blood update` で 0.0.23 から 0.0.24 へ更新した。`blood --version` は
+  `blood 0.0.24 (store vintage #e480e909)`。
+- 0.0.24 の ownership 強化で `(opt ?? default).field.clone()` のような
+  一時値からの借用が `view_escapes` になった。`repository_diagnostics_docker_archive`
+  の pending directory はローカルへ clone して回避。
+- `blood check` 成功、`blood test` 1303 passed、release build 成功。
+- `std.text.into_bytes(move s: str) -> std.bytes.Bytes` が追加された。
+  `str` を move 消費して `Bytes` にする API。`str` は元々 `[u8]` スロットへ
+  自動借用され、借用 view の明示 helper は別件 (#7201 の主要前提は誤り)。
 
 ## 0.0.23 更新時のメモ
 
@@ -119,7 +142,8 @@ actions-performance-lint の Blood port で実際に踏んだものだけ。現�
 - `std.Map.lookup` / `get_cloned` / `get_view` が Option を返す API として整理されている
   (`Map.get` は従来どおり `V fails { NotFound }` のまま)。
 - `std.text.split_whitespace` / `std.text.ascii_lower_str` が追加された。
-  `str` の `bytes()` はまだ無い。
+  `std.text.bytes()` のような名前の helper は無い (ただし `str` は `[u8]`
+  スロットへ自動借用される)。
 - 0.0.23 でも `let x: Option<u64> = map.get(k) ?? .None` の型推論は
   Map の値型が Option の場合通る。旧メモの失敗例は Map 値型と fallback の型が
   不一致だったケース。
