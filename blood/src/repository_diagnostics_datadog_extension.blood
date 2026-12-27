@@ -212,7 +212,7 @@ fn rdd_push_finding(
     findings.push(diagnostic)
 }
 
-pub fn collect_outdated_datadog_lambda_extension_repository(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_outdated_datadog_lambda_extension_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -263,7 +263,7 @@ pub fn collect_outdated_datadog_lambda_extension_repository(context: RuleContext
         if !rdd_is_config_file(path.clone(), uses_datadog_package) {
             continue
         }
-        let text = scan.cached_text(path.clone()) ?? continue
+        let text = scan.lazy_text_read(path.clone()) ?? continue
         let line_no: u64 = 0
         for line in text.split("\n") {
             line_no += 1

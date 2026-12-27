@@ -1133,10 +1133,16 @@ pub fn check_hatch_without_uv_installer(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return Vec.new()
+    match context.scan_context {
+        .Some(scan) => hp_check_hatch_without_uv_installer_scan(workflow, scan),
+        .None => Vec.new()
     }
+}
+
+fn hp_check_hatch_without_uv_installer_scan(
+    workflow: WorkflowDocument,
+    scan: RepositoryScanContext,
+) -> Vec<Diagnostic> {
     let mut_found_hatch = false
     for job in workflow.jobs {
         for step in job.steps {
@@ -1213,10 +1219,16 @@ pub fn check_pdm_without_use_uv(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return Vec.new()
+    match context.scan_context {
+        .Some(scan) => hp_check_pdm_without_use_uv_scan(workflow, scan),
+        .None => Vec.new()
     }
+}
+
+fn hp_check_pdm_without_use_uv_scan(
+    workflow: WorkflowDocument,
+    scan: RepositoryScanContext,
+) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let meta = pdm_without_use_uv_meta()
     let mut_job: u64 = 0

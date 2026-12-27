@@ -436,7 +436,7 @@ fn pw_resolve_local_import(
     let suffixes = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]
     for suffix in suffixes {
         let candidate = "${base}${suffix}".clone()
-        if scan.cached_has_text(candidate.clone()) {
+        if scan.lazy_has_text(candidate.clone()) {
             return .Some(candidate)
         }
     }
@@ -454,22 +454,22 @@ fn pw_resolve_local_import(
     if mut_replaced != base {
         for suffix in suffixes {
             let candidate = "${mut_replaced}${suffix}".clone()
-            if scan.cached_has_text(candidate.clone()) {
+            if scan.lazy_has_text(candidate.clone()) {
                 return .Some(candidate)
             }
         }
     }
     for suffix in suffixes {
         let candidate = pw_posix_join(base.clone(), "index${suffix}".clone())
-        if scan.cached_has_text(candidate.clone()) {
+        if scan.lazy_has_text(candidate.clone()) {
             return .Some(candidate)
         }
     }
     .None
 }
 
-fn pw_module_facts_for(scan: RepositoryScanContext, path: str) -> Option<PwModuleFacts> {
-    let text = scan.cached_text(path.clone()) ?? return .None
+fn pw_module_facts_for(scan: RepositoryScanContext, path: str) -> Option<PwModuleFacts> needs { std.sys.Fs } {
+    let text = scan.lazy_text_read(path.clone()) ?? return .None
     .Some(pw_scan_module_facts(text))
 }
 
@@ -478,7 +478,7 @@ fn pw_is_fixture_module(
     module_path: str,
     require_test_export: bool,
     seen: Vec<str>,
-) -> bool {
+) -> bool needs { std.sys.Fs } {
     if seen.contains(module_path.clone()) {
         return false
     }
@@ -716,7 +716,7 @@ fn pw_has_playwright_evidence(scan: RepositoryScanContext) -> bool {
     false
 }
 
-pub fn collect_playwright_route_disables_http_cache_repository(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_playwright_route_disables_http_cache_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -730,7 +730,7 @@ pub fn collect_playwright_route_disables_http_cache_repository(context: RuleCont
         if !pw_should_scan_path(path.clone()) {
             continue
         }
-        let source = scan.cached_text(path.clone()) ?? continue
+        let source = scan.lazy_text_read(path.clone()) ?? continue
         if !pw_has_route_call_pattern(source.clone()) {
             continue
         }

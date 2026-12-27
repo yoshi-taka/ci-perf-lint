@@ -21,7 +21,7 @@ struct RptcCiCandidate {
 fn rptc_ci_evaluate(
     context: RuleContext,
     entries: Vec<RptcCiEntry>,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let candidates: Vec<RptcCiCandidate> = Vec.new()
     for entry in entries {
@@ -159,7 +159,7 @@ fn rptc_ci_evaluate(
 pub fn collect_consider_faster_python_type_checker_circleci(
     docs: Vec<CircleCiDocument>,
     context: RuleContext,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let entries: Vec<RptcCiEntry> = Vec.new()
     for doc in docs {
         for job in doc.jobs {
@@ -188,7 +188,7 @@ pub fn collect_consider_faster_python_type_checker_circleci(
 pub fn collect_consider_faster_python_type_checker_gitlab(
     docs: Vec<GitlabCiDocument>,
     context: RuleContext,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let entries: Vec<RptcCiEntry> = Vec.new()
     for doc in docs {
         for job in doc.jobs {
@@ -209,7 +209,7 @@ pub fn collect_consider_faster_python_type_checker_gitlab(
 pub fn collect_consider_faster_python_type_checker_buildkite(
     docs: Vec<BuildkitePipeline>,
     context: RuleContext,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let entries: Vec<RptcCiEntry> = Vec.new()
     for doc in docs {
         for step in doc.steps {

@@ -631,11 +631,229 @@ pub fn RepositoryScanContext.cached_text(
     relative: str,
 ) -> Option<str> {
     let key = rsc_cache_key(relative)
+    match scan.text_cache.get_view(key) {
+        .Some(v) => .Some(v.to_owned()),
+        .None => .None
+    }
+}
+
+fn rsc_text_basename(path: str) -> str {
+    if path.contains("/") {
+        let slash = path.rfind("/") ?? 0
+        path[slash + 1..].clone()
+    } else {
+        path.clone()
+    }
+}
+
+// The set of text paths the eager preload used to read. Lazy reads keep the
+// same eligibility so callers observe the same presence/absence semantics
+// without loading the source tree up front.
+fn rsc_text_preload_candidate(rel: str, base: str) -> bool {
+    base == "package.json" || base == "Cargo.toml" || base == "pyproject.toml"
+        || base == "setup.py" || base == "hatch.toml" || base == "pdm.toml"
+        || base == ".pdm.toml" || base == "pdm.lock" || base == ".node-version"
+        || base == "requirements.txt" || base == "requirements-dev.txt"
+        || base == "dev-requirements.txt" || base == "poetry.lock"
+        || base == "Pipfile" || base == "Pipfile.lock"
+        || base == "uv.lock" || base == "requirements-test.txt"
+        || base == "uv.toml" || base == ".uv-version"
+        || base == "pom.xml" || rel == ".mvn/maven.config"
+        || base == "cdk.json"
+        || base == ".eslintrc" || base == ".eslintrc.json"
+        || base.ends_with(".py")
+        || base == "serverless.yml" || base == "serverless.yaml"
+        || base == "template.yml" || base == "template.yaml"
+        || base == "samconfig.toml" || rel == "cdk.out/manifest.json"
+        || base == ".tool-versions" || base == ".asdfrc"
+        || base == "mise.toml" || base == ".mise.toml" || base == "mise.lock"
+        || rel == ".config/mise/config.toml"
+        || base == "AGENTS.md" || base == "CLAUDE.md"
+        || rel == ".claude/CLAUDE.md" || rel == ".github/copilot-instructions.md"
+        || rel == ".claude/settings.json"
+        || ((rel.starts_with(".agents/skills/") || rel.starts_with(".claude/skills/"))
+            && base == "SKILL.md")
+        || base == "README.md" || base == "DEVELOPMENT.md"
+        || base == "CONTRIBUTING.md" || base == "SETUP.md"
+        || base == "GETTING_STARTED.md"
+        || base == ".oxlintrc.json" || base == ".oxlintrc.jsonc"
+        || base == "oxlint.config.ts" || base == "oxlint.config.mts"
+        || base == "oxlint.config.js" || base == "oxlint.config.mjs"
+        || base == "noxfile.py" || base == "tox.toml"
+        || base == ".python-version" || base == "runtime.txt"
+        || base == "renovate.json" || base == ".renovaterc.json" || base == ".renovaterc"
+        || rel == ".github/renovate.json"
+        || base == "vercel.json" || base == "wrangler.toml"
+        || base == "docker-compose.yml" || base == "docker-compose.yaml"
+        || base == "compose.yml" || base == "compose.yaml"
+        || base.ends_with(".sh") || base.ends_with(".bash")
+        || base == "amplify.yml" || base == "amplify.yaml"
+        || rel == ".circleci/config.yml" || rel == ".circleci/config.yaml"
+        || base == "Makefile" || base == "makefile" || base == "GNUmakefile" || base.ends_with(".mk")
+        || base.ends_with(".json") || base.ends_with(".tfvars")
+        || base == "go.mod" || base.ends_with(".go")
+        || base == "webpack.config.js" || base == "webpack.config.ts"
+        || base == "webpack.config.mjs" || base == "webpack.config.cjs"
+        || base == "tailwind.config.js" || base == "tailwind.config.cjs"
+        || base == "tailwind.config.mjs" || base == "tailwind.config.ts"
+        || base == "tailwind.config.cts" || base == "tailwind.config.mts"
+        || base == ".storybook/preview.js" || base == ".storybook/preview.ts"
+        || base == ".storybook/preview.tsx"
+        || base == "babel.config.json" || base == ".babelrc"
+        || base == ".babelrc.json" || base == "babel.config.cjs"
+        || base == "babel.config.mjs" || base == "babel.config.ts"
+        || base == ".eslintrc.jsonc" || base == ".eslintrc.yaml"
+        || base == ".eslintrc.yml"
+        || base == "Dockerfile" || base.starts_with("Dockerfile.")
+        || base.ends_with(".Dockerfile") || base.ends_with(".dockerfile")
+        || base == ".dockerignore" || base.ends_with(".dockerignore")
+        || (base.ends_with(".java") && (rel.starts_with("src/test/java/")
+            || rel.contains("/src/test/java/") || rel.starts_with("src/integrationTest/java/")
+            || rel.contains("/src/integrationTest/java/")))
+        || base == "main.tf" || base.ends_with(".tf")
+        || ((base.starts_with("requirements") || base.starts_with("dev-requirements")
+            || base.starts_with("constraints"))
+            && (base.ends_with(".txt") || base.ends_with(".in") || base.ends_with(".lock")))
+        || ((rel.contains("/requirements/") || rel.contains("/req/") || rel.contains("/reqs/"))
+            && (rel.ends_with(".txt") || rel.ends_with(".in") || rel.ends_with(".lock")))
+        || base == ".nvmrc" || base == "settings.gradle" || base == "settings.gradle.kts"
+        || base == "build.gradle" || base == "build.gradle.kts" || base == "gradle.properties"
+        || base == "jest.config.js" || base == "jest.config.cjs" || base == "jest.config.mjs"
+        || base == "jest.config.ts" || base == "jest.config.json"
+        || base == "vitest.config.js" || base == "vitest.config.ts"
+        || base == "vitest.config.mjs" || base == "vitest.config.mts"
+        || base == "vite.config.js" || base == "vite.config.ts"
+        || base == "vite.config.mjs" || base == "vite.config.mts"
+        || base == "vite.config.cjs" || base == "vite.config.cts"
+        || base == "playwright.config.js" || base == "playwright.config.ts"
+        || base == "playwright.config.mjs" || base == "playwright.config.mts"
+        || base == "pytest.ini" || base == "setup.cfg" || base == "tox.ini"
+        || base == "nextest.toml" || base == ".npmrc"
+        || base == "package-lock.json" || base == "pnpm-lock.yaml"
+        || base == "pnpm-workspace.yaml"
+        || base == "yarn.lock" || base == "bun.lock"
+        || base == "pull_request_template.md" || base == "PULL_REQUEST_TEMPLATE.md"
+        || base.ends_with(".ts") || base.ends_with(".tsx") || base.ends_with(".mts")
+        || base.ends_with(".cts") || base.ends_with(".js") || base.ends_with(".jsx")
+        || base.ends_with(".mjs") || base.ends_with(".cjs")
+        || base.ends_with(".vue") || base.ends_with(".svelte")
+        || base.ends_with(".astro")
+        || base.ends_with(".snap")
+        || rel.ends_with("/.config/nextest.toml")
+        || rel == ".gitmodules"
+}
+
+fn rsc_text_is_named_source_config(rel: str, base: str) -> bool {
+    if base == "setup.py" || base == "noxfile.py" || base == "package.json"
+        || base == "package-lock.json" || base == "cdk.json" || base == "renovate.json"
+        || base == "vercel.json"
+    {
+        return true
+    }
+    if base.contains(".config.") {
+        return true
+    }
+    if base.ends_with(".config.json") || base == "jest.config.json" {
+        return true
+    }
+    if base.starts_with("tsconfig") || base.starts_with("jsconfig") {
+        return true
+    }
+    if base.starts_with(".babelrc") || base.starts_with(".eslintrc")
+        || base.starts_with(".oxlintrc") || base.starts_with(".renovaterc")
+        || base.starts_with(".prettierrc")
+    {
+        return true
+    }
+    rel == "cdk.out/manifest.json" || rel == ".claude/settings.json"
+        || rel == ".github/renovate.json" || rel == ".storybook/preview.js"
+        || rel == ".storybook/preview.ts" || rel == ".storybook/preview.tsx"
+}
+
+fn rsc_text_deferred_source(rel: str, base: str) -> bool {
+    if rsc_text_is_named_source_config(rel, base) {
+        return false
+    }
+    base.ends_with(".py") || base.ends_with(".sh") || base.ends_with(".bash")
+        || base.ends_with(".json") || base.ends_with(".tfvars")
+        || base.ends_with(".go") || base.ends_with(".java")
+        || base.ends_with(".ts") || base.ends_with(".tsx") || base.ends_with(".mts")
+        || base.ends_with(".cts") || base.ends_with(".js") || base.ends_with(".jsx")
+        || base.ends_with(".mjs") || base.ends_with(".cjs")
+        || base.ends_with(".vue") || base.ends_with(".svelte") || base.ends_with(".astro")
+        || base.ends_with(".snap") || base.ends_with(".tf")
+}
+
+/// Whether the old eager preload would have indexed this repository path.
+pub fn rsc_text_preload_matches(rel: str) -> bool {
+    let base = rsc_text_basename(rel.clone())
+    rsc_text_preload_candidate(rel, base)
+}
+
+/// Small config files keep the eager cache so rules and signal collection stay
+/// sync-capability-free. Source trees and other bulk files load lazily.
+pub fn rsc_text_preload_eager_matches(rel: str, base: str) -> bool {
+    rsc_text_preload_candidate(rel.clone(), base.clone())
+        && !rsc_text_deferred_source(rel, base)
+}
+
+/// Cache a file's text on first access. Synthetic test scans with text_cache
+/// entries hit the cache immediately; synthetic known_paths entries with no
+/// disk file fail softly to None.
+pub fn RepositoryScanContext.ensure_text(
+    mut scan: RepositoryScanContext,
+    relative: str,
+) -> bool needs { std.sys.Fs } {
+    let key = rsc_cache_key(relative)
     if scan.text_cache.contains(key.clone()) {
-        let v = scan.text_cache.get(key) ?? ""
-        return .Some(v.clone())
+        return true
+    }
+    if !scan.known_paths.contains(key.clone()) {
+        return false
+    }
+    if !rsc_text_preload_matches(key.clone()) {
+        return false
+    }
+    let text = std.sys.Fs.read_text(scan.resolve(key.clone())) catch { _ => return false }
+    let _ = scan.text_cache.insert(key, text)
+    true
+}
+
+pub fn RepositoryScanContext.lazy_text(
+    mut scan: RepositoryScanContext,
+    relative: str,
+) -> Option<str> needs { std.sys.Fs } {
+    let key = rsc_cache_key(relative)
+    if scan.ensure_text(key.clone()) {
+        return scan.cached_text(key)
     }
     .None
+}
+
+pub fn RepositoryScanContext.lazy_text_read(
+    scan: RepositoryScanContext,
+    relative: str,
+) -> Option<str> needs { std.sys.Fs } {
+    let key = rsc_cache_key(relative)
+    if scan.text_cache.contains(key.clone()) {
+        return scan.cached_text(key)
+    }
+    if !scan.known_paths.contains(key.clone()) {
+        return .None
+    }
+    if !rsc_text_preload_matches(key.clone()) {
+        return .None
+    }
+    let text = std.sys.Fs.read_text(scan.resolve(key)) catch { _ => return .None }
+    .Some(text)
+}
+
+/// Existence check matching the old preloaded text cache: cached entries and
+/// candidate files present in the inventory both count, without reading bytes.
+pub fn RepositoryScanContext.lazy_has_text(scan: RepositoryScanContext, relative: str) -> bool {
+    let key = rsc_cache_key(relative)
+    scan.text_cache.contains(key.clone())
+        || (scan.known_paths.contains(key.clone()) && rsc_text_preload_matches(key))
 }
 
 pub fn RepositoryScanContext.cached_has(scan: RepositoryScanContext, relative: str) -> bool {

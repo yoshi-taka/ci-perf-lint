@@ -1189,7 +1189,7 @@ fn drs_strip_leading_comments(content: str) -> str {
     content[i..].clone()
 }
 
-fn drs_go_main_module(scan: RepositoryScanContext, context_rel: str) -> Option<str> {
+fn drs_go_main_module(scan: RepositoryScanContext, context_rel: str) -> Option<str> needs { std.sys.Fs } {
     let go_mod_path = if context_rel == "." || context_rel.len() == 0 {
         "go.mod".clone()
     } else {
@@ -1245,7 +1245,7 @@ fn drs_go_main_module(scan: RepositoryScanContext, context_rel: str) -> Option<s
         if mut_count >= 32 {
             break
         }
-        let content = scan.cached_text(path.clone()) ?? continue
+        let content = scan.lazy_text_read(path.clone()) ?? continue
         mut_count += 1
         let stripped = drs_strip_leading_comments(content)
         if stripped.starts_with("package") {
@@ -1724,7 +1724,7 @@ fn drs_meta() -> RuleMeta {
 pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,

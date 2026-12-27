@@ -221,11 +221,17 @@ pub fn check_prefer_reftable_checkout_for_many_refs(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-        .Some(scan) => scan,
-        .None => return findings
+    match context.scan_context {
+        .Some(scan) => rrc_check_prefer_reftable_checkout_for_many_refs_scan(workflow, scan),
+        .None => Vec.new()
     }
+}
+
+fn rrc_check_prefer_reftable_checkout_for_many_refs_scan(
+    workflow: WorkflowDocument,
+    scan: RepositoryScanContext,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
     let ref_count = match scan.estimated_ref_count() {
         .Some(count) => count,
         .None => return findings

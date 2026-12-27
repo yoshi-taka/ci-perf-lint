@@ -554,10 +554,6 @@ fn pnx_read_project(
     args: Vec<str>,
     context: RuleContext,
 ) -> Option<RustProject> {
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return .None
-    }
     // Target/runner customization abstains.
     let env = workflow_step_env(workflow, job, step)
     let mut_target_sensitive = false
@@ -650,7 +646,10 @@ fn pnx_read_project(
     } else {
         target.clone()
     }
-    pnx_resolve_project(scan, start_dir, false)
+    match context.scan_context {
+        .Some(scan) => pnx_resolve_project(scan, start_dir, false),
+        .None => .None
+    }
 }
 
 fn pnx_job_looks_heavy(

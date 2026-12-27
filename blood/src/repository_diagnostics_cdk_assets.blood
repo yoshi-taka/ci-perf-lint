@@ -449,7 +449,7 @@ fn rdc2_extract_call_body(content: str, open_paren: u64) -> Option<str> {
     .Some(content[open_paren..mut_pos].clone())
 }
 
-pub fn collect_cdk_bucket_deployment_memory_repository(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_cdk_bucket_deployment_memory_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -485,7 +485,7 @@ pub fn collect_cdk_bucket_deployment_memory_repository(context: RuleContext) -> 
         if !rdc2_source_file(path.clone()) || rdc2_ignored_source_path(path.clone()) {
             continue
         }
-        let content = scan.cached_text(path.clone()) ?? continue
+        let content = scan.lazy_text_read(path.clone()) ?? continue
         if !content.contains("BucketDeployment") {
             continue
         }

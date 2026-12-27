@@ -1460,7 +1460,7 @@ fn sal_path_shape(source: str) -> (bool, bool, bool) {
     (relative, mut_has_extension, has_query)
 }
 
-fn sal_omitted_extension_resolves(filename: str, request: str, files: Vec<str>) -> bool {
+fn sal_omitted_extension_resolves(filename: str, request: str, files: Set<str>) -> bool {
     let dir = sa_posix_dirname(filename)
     let target = sa_posix_join(dir, request)
     if files.contains(target.clone()) {
@@ -1481,7 +1481,7 @@ fn sal_make_import(
     source_text: str,
     line_starts: Vec<u64>,
     directives: Vec<SalDirective>,
-    files: Vec<str>,
+    files: Set<str>,
     move ref: SaaRef,
     dynamic: bool,
     position_offset: u64,
@@ -1726,7 +1726,7 @@ fn sal_collect_template_expr_imports(
 fn sal_parse_unit_core(
     filename: str,
     parse_content: str,
-    files: Vec<str>,
+    files: Set<str>,
     position_source: str,
     position_offset: u64,
     position_line_starts: Vec<u64>,
@@ -1809,7 +1809,7 @@ fn sal_parse_unit_core(
                                     position_source.clone(),
                                     line_starts.clone(),
                                     directives.clone(),
-                                    files.clone(),
+                                    files,
                                     move ref,
                                     true,
                                     position_offset,
@@ -1832,7 +1832,7 @@ fn sal_parse_unit_core(
                                 position_source.clone(),
                                 line_starts.clone(),
                                 directives.clone(),
-                                files.clone(),
+                                files,
                                 move ref,
                                 false,
                                 position_offset,
@@ -1855,7 +1855,7 @@ fn sal_parse_unit_core(
                                     position_source.clone(),
                                     line_starts.clone(),
                                     directives.clone(),
-                                    files.clone(),
+                                    files,
                                     move ref,
                                     false,
                                     position_offset,
@@ -1882,7 +1882,7 @@ fn sal_parse_unit_core(
                             position_source.clone(),
                             line_starts.clone(),
                             directives.clone(),
-                            files.clone(),
+                            files,
                             move ref,
                             false,
                             position_offset,
@@ -1946,7 +1946,7 @@ fn sal_parse_unit_core(
             position_source.clone(),
             line_starts.clone(),
             directives.clone(),
-            files.clone(),
+            files,
             move related,
             true,
             position_offset,
@@ -2178,7 +2178,7 @@ fn sal_component_shared_snapshots(
 fn sal_parse_component_audit(
     filename: str,
     source_text: str,
-    files: Vec<str>,
+    files: Set<str>,
 ) -> SourceFileAudit {
     let audit = SourceFileAudit {
         imports: Vec.new(),
@@ -2220,7 +2220,7 @@ fn sal_parse_component_audit(
         let parsed = sal_parse_unit_core(
             filename.clone(),
             unit.source.clone(),
-            files.clone(),
+            files,
             source_text.clone(),
             unit.position_offset,
             source_line_starts.clone(),
@@ -2316,16 +2316,20 @@ fn sal_parse_component_audit(
 }
 
 pub fn source_audit_parse_with_files(filename: str, source_text: str, files: Vec<str>) -> SourceFileAudit {
+    let file_set: Set<str> = Set.new()
+    for file in files {
+        let _ = file_set.insert(file.clone())
+    }
     let lower = ascii_lower(filename.clone())
     if lower.ends_with(".vue") || lower.ends_with(".svelte") || lower.ends_with(".astro") {
-        return sal_parse_component_audit(filename, source_text, files)
+        return sal_parse_component_audit(filename, source_text, file_set)
     }
     let line_starts = sal_build_line_starts(source_text.clone())
     let jsx = lower.ends_with(".tsx") || lower.ends_with(".jsx")
     sal_parse_unit_core(
         filename,
         source_text.clone(),
-        files,
+        file_set,
         source_text,
         0,
         line_starts,

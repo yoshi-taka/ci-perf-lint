@@ -55,14 +55,12 @@ fn mtw_has_applicable_config(command: TestWorkerCommand, context: RuleContext) -
         }
         .Inline => {}
     }
-    let scan_opt = context.scan_context
     if command.tool != "playwright" && command.tool != "playwright" {
         return false
     }
     if command.tool != "playwright" || directory.starts_with("/") {
         return false
     }
-    let .Some(scan) = scan_opt else { return false }
     let candidates: Vec<str> = match command.config.clone() {
         .File(cfg) => {
             let v: Vec<str> = Vec.new()
@@ -73,19 +71,24 @@ fn mtw_has_applicable_config(command: TestWorkerCommand, context: RuleContext) -
             .split("|"),
         .Inline => Vec.new()
     }
-    for candidate in candidates {
-        let relative_path = mbc_posix_normalize(mbc_posix_join(directory.clone(), candidate))
-        if relative_path == ".." || relative_path.starts_with("../") {
-            continue
-        }
-        if scan.cached_has_text(relative_path.clone()) {
-            match scan.cached_text(relative_path) {
-                .Some(text) => return playwright_config_tunes_workers(text),
-                .None => return false
+    match context.scan_context {
+        .Some(scan) => {
+            for candidate in candidates {
+                let relative_path = mbc_posix_normalize(mbc_posix_join(directory.clone(), candidate))
+                if relative_path == ".." || relative_path.starts_with("../") {
+                    continue
+                }
+                if scan.cached_has_text(relative_path.clone()) {
+                    match scan.cached_text(relative_path) {
+                        .Some(text) => return playwright_config_tunes_workers(text),
+                        .None => return false
+                    }
+                }
             }
+            false
         }
+        .None => false
     }
-    false
 }
 
 struct MtwUntuned {

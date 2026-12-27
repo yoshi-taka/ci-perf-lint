@@ -29,19 +29,21 @@ test "package.json node run repository diagnostic reports script delegation" {
 }
 
 test "CircleCI consider-faster-python-type-checker cross-CI diagnostic" {
-    let source = "version: 2.1\njobs:\n  lint:\n    docker: [{image: cimg/python:3.12}]\n    steps:\n      - checkout\n      - run: mypy .\nworkflows:\n  ci:\n    jobs: [lint]\n"
-    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
-    let docs = Vec.new()
-    docs.push(doc)
-    let ctx = RuleContext.new()
-    ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
-    ctx.scan_context = .Some(RepositoryScanContext.new("."))
-    let findings = collect_consider_faster_python_type_checker_circleci(docs, ctx)
-    assert findings.len() == 1
-    assert findings[0].rule_id == "consider-faster-python-type-checker"
-    assert findings[0].scope == .Some(.Repository)
-    assert findings[0].location.path == ".circleci/config.yml"
-    assert findings[0].location.line == 7
-    assert findings[0].location.column == 14
-    assert findings[0].score == 35
+    provide { std.sys.SystemFs } {
+        let source = "version: 2.1\njobs:\n  lint:\n    docker: [{image: cimg/python:3.12}]\n    steps:\n      - checkout\n      - run: mypy .\nworkflows:\n  ci:\n    jobs: [lint]\n"
+        let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+        let docs = Vec.new()
+        docs.push(doc)
+        let ctx = RuleContext.new()
+        ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
+        ctx.scan_context = .Some(RepositoryScanContext.new("."))
+        let findings = collect_consider_faster_python_type_checker_circleci(docs, ctx)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "consider-faster-python-type-checker"
+        assert findings[0].scope == .Some(.Repository)
+        assert findings[0].location.path == ".circleci/config.yml"
+        assert findings[0].location.line == 7
+        assert findings[0].location.column == 14
+        assert findings[0].score == 35
+    }
 }

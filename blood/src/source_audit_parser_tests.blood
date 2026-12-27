@@ -130,6 +130,67 @@ test "source audit skips unsupported component scripts and commented scripts" {
     assert audit.imports[0].line == 8
 }
 
+test "source audit omitted extension resolution distinguishes exact ambiguous and asset targets" {
+    let files: Vec<str> = Vec.new()
+    files.push("src/exact.controller.ts".clone())
+    files.push("src/exact.controller.js".clone())
+    files.push("src/amb.controller.ts".clone())
+    files.push("src/amb.controller.js".clone())
+    files.push("src/unique.controller.ts".clone())
+    files.push("src/logo.svg".clone())
+    files.push("src/logo.svg.ts".clone())
+    files.push("src/two.ts".clone())
+    files.push("src/two.tsx".clone())
+    let source = "import \"./exact.controller\";\nimport \"./amb.controller\";\nimport \"./unique.controller\";\nimport \"./missing.controller\";\nimport \"./logo.svg\";\nimport \"./logo.svg?raw\";\nimport \"./two\";\nimport \"./two.ts\";"
+    let audit = source_audit_parse_with_files("src/a.ts", source, files)
+    assert audit.imports.len() == 8
+    assert !audit.imports[0].extensions
+    assert !audit.imports[1].extensions
+    assert audit.imports[2].extensions
+    assert !audit.imports[3].extensions
+    assert !audit.imports[4].extensions
+    assert !audit.imports[4].restricted
+    assert !audit.imports[5].extensions
+    assert !audit.imports[5].restricted
+    assert audit.imports[6].extensions
+    assert !audit.imports[7].extensions
+}
+
+test "source audit omitted extension lookup is stable across large unordered file lists" {
+    let files: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < 1500 {
+        files.push("src/gen/$i.ts".clone())
+        files.push("assets/$i.svg".clone())
+        i += 1
+    }
+    files.push("src/exact.controller.ts".clone())
+    files.push("src/exact.controller.js".clone())
+    files.push("src/amb.controller.ts".clone())
+    files.push("src/amb.controller.js".clone())
+    files.push("src/only.controller.ts".clone())
+    files.push("src/only.controller.ts".clone())
+    files.push("assets/logo.svg".clone())
+    files.push("assets/logo.svg.ts".clone())
+    let scripts = "import \"./exact.controller\";\nimport \"./amb.controller\";\nimport \"./only.controller\";\nimport \"./absent.controller\";\nimport \"../assets/logo.svg\";\nimport \"../assets/logo.svg?url\";"
+    let audit = source_audit_parse_with_files("src/main.ts", scripts, files.clone())
+    assert audit.imports.len() == 6
+    assert !audit.imports[0].extensions
+    assert !audit.imports[1].extensions
+    assert audit.imports[2].extensions
+    assert !audit.imports[3].extensions
+    assert !audit.imports[4].extensions
+    assert !audit.imports[5].extensions
+    let component = source_audit_parse_with_files(
+        "src/View.vue",
+        "<script setup lang=\"ts\">\nimport { a } from \"./only.controller\";\nimport { b } from \"./amb.controller\";\n</script>",
+        files,
+    )
+    assert component.imports.len() == 2
+    assert component.imports[0].extensions
+    assert !component.imports[1].extensions
+}
+
 test "source audit marks SVG component imports used with JSX props" {
     let used = source_audit_parse(
         "src/App.tsx",

@@ -535,8 +535,7 @@ fn psf_job_runs_on_supported_hosted_runner(
     false
 }
 
-fn psf_load_submodule_count(scan_context: Option<RepositoryScanContext>) -> u64 {
-    let .Some(scan) = scan_context else { return 0 }
+fn psf_load_submodule_count(scan: RepositoryScanContext) -> u64 {
     match scan.cached_text(".gitmodules".clone()) {
         .Some(text) => git_count_submodule_entries(text),
         .None => 0
@@ -547,7 +546,10 @@ pub fn check_prefer_parallel_submodule_fetch(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let submodule_count = psf_load_submodule_count(context.scan_context.clone())
+    let submodule_count = match context.scan_context {
+        .Some(scan) => psf_load_submodule_count(scan),
+        .None => 0
+    }
     let multiple_submodules = submodule_count >= 2
     if !multiple_submodules {
         return Vec.new()

@@ -9,49 +9,53 @@ test "playwright module scanner handles multibyte source and re-exports" {
 }
 
 test "playwright route disables http cache repository diagnostic" {
-    let ctx = rd_test_ctx([
-        ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
-        ("e2e/api.spec.ts".clone(), "import { test } from '@playwright/test';\ntest('api', async ({ page, context }) => {\n  await page.route('**/api/never', r => r.fulfill({ body: '{}' }));\n  await context.route('**/*', r => r.continue());\n});".clone()),
-    ])
-    let f = collect_playwright_route_disables_http_cache_repository(ctx.clone())
-    assert f.len() == 2
-    assert f[0].rule_id == "playwright-route-disables-http-cache"
-    assert f[0].scope == .Some(.Repository)
-    assert f[0].severity == .Warning
-    assert f[0].confidence == .High
-    assert f[0].score == 45
-    assert f[0].location.path == "e2e/api.spec.ts"
-    assert f[0].location.line == 3
-    assert f[0].location.column == 9
-    assert f[0].message == "Playwright route registration disables the browser HTTP cache, even for a narrow API URL pattern."
-    assert f[0].suggestion.contains("await page.unroute()")
-    assert f[0].suggestion.contains("addInitScript")
-    assert f[0].measurement_hint.contains("same context")
-    assert f[0].docs_path == "docs/rules/playwright-route-disables-http-cache.md"
-    assert f[1].location.line == 4
-    assert f[1].location.column == 9
+    provide { std.sys.SystemFs } {
+        let ctx = rd_test_ctx([
+            ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
+            ("e2e/api.spec.ts".clone(), "import { test } from '@playwright/test';\ntest('api', async ({ page, context }) => {\n  await page.route('**/api/never', r => r.fulfill({ body: '{}' }));\n  await context.route('**/*', r => r.continue());\n});".clone()),
+        ])
+        let f = collect_playwright_route_disables_http_cache_repository(ctx.clone())
+        assert f.len() == 2
+        assert f[0].rule_id == "playwright-route-disables-http-cache"
+        assert f[0].scope == .Some(.Repository)
+        assert f[0].severity == .Warning
+        assert f[0].confidence == .High
+        assert f[0].score == 45
+        assert f[0].location.path == "e2e/api.spec.ts"
+        assert f[0].location.line == 3
+        assert f[0].location.column == 9
+        assert f[0].message == "Playwright route registration disables the browser HTTP cache, even for a narrow API URL pattern."
+        assert f[0].suggestion.contains("await page.unroute()")
+        assert f[0].suggestion.contains("addInitScript")
+        assert f[0].measurement_hint.contains("same context")
+        assert f[0].docs_path == "docs/rules/playwright-route-disables-http-cache.md"
+        assert f[1].location.line == 4
+        assert f[1].location.column == 9
 
-    let no_gate_ctx = rd_test_ctx([
-        ("package.json".clone(), "{\"devDependencies\": {\"typescript\": \"^5.0.0\"}}".clone()),
-        ("e2e/api.spec.ts".clone(), "import { test } from '@playwright/test';\ntest('api', async ({ page }) => { await page.route('/api', r => r.fulfill({ body: '{}' })); });".clone()),
-    ])
-    assert collect_playwright_route_disables_http_cache_repository(no_gate_ctx).len() == 0
+        let no_gate_ctx = rd_test_ctx([
+            ("package.json".clone(), "{\"devDependencies\": {\"typescript\": \"^5.0.0\"}}".clone()),
+            ("e2e/api.spec.ts".clone(), "import { test } from '@playwright/test';\ntest('api', async ({ page }) => { await page.route('/api', r => r.fulfill({ body: '{}' })); });".clone()),
+        ])
+        assert collect_playwright_route_disables_http_cache_repository(no_gate_ctx).len() == 0
+    }
 }
 
 test "playwright route diagnostic handles computed route calls and local page bindings" {
-    let bracket_ctx = rd_test_ctx([
-        ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
-        ("tests/a.spec.ts".clone(), "import { test } from \"@playwright/test\";\ntest(\"x\", async ({ page }) => {\n  await page[\"route\"](\"**/api\", async (route) => route.fulfill({ body: \"{}\" }));\n});\n".clone()),
-    ])
-    let bracket = collect_playwright_route_disables_http_cache_repository(bracket_ctx)
-    assert bracket.len() == 1
-    assert bracket[0].location.path == "tests/a.spec.ts"
-    assert bracket[0].location.line == 3
-    assert bracket[0].location.column == 9
+    provide { std.sys.SystemFs } {
+        let bracket_ctx = rd_test_ctx([
+            ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
+            ("tests/a.spec.ts".clone(), "import { test } from \"@playwright/test\";\ntest(\"x\", async ({ page }) => {\n  await page[\"route\"](\"**/api\", async (route) => route.fulfill({ body: \"{}\" }));\n});\n".clone()),
+        ])
+        let bracket = collect_playwright_route_disables_http_cache_repository(bracket_ctx)
+        assert bracket.len() == 1
+        assert bracket[0].location.path == "tests/a.spec.ts"
+        assert bracket[0].location.line == 3
+        assert bracket[0].location.column == 9
 
-    let fake_ctx = rd_test_ctx([
-        ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
-        ("tests/a.spec.ts".clone(), "import { test } from \"@playwright/test\";\nconst page = { route(a: string, b: Function) { return [a, b]; } };\ntest(\"x\", () => {\n  page.route(\"x\", () => {});\n});\n".clone()),
-    ])
-    assert collect_playwright_route_disables_http_cache_repository(fake_ctx).len() == 0
+        let fake_ctx = rd_test_ctx([
+            ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
+            ("tests/a.spec.ts".clone(), "import { test } from \"@playwright/test\";\nconst page = { route(a: string, b: Function) { return [a, b]; } };\ntest(\"x\", () => {\n  page.route(\"x\", () => {});\n});\n".clone()),
+        ])
+        assert collect_playwright_route_disables_http_cache_repository(fake_ctx).len() == 0
+    }
 }

@@ -355,26 +355,28 @@ test "external snapshot extractor rejects non-generated assignment shapes" {
 }
 
 test "external snapshot parser reports parse failures and checked syntax" {
-    let broken = "exports[`bad`] = `unterminated"
-    assert source_audit_parse_external_snapshots_checked(
-        "__snapshots__/bad.snap".clone(),
-        broken.clone(),
-    ).is_none()
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("__snapshots__/bad.snap".clone())
-    let _ = scan.text_cache.insert("__snapshots__/bad.snap".clone(), broken.clone())
-    let snaps = collect_external_jest_snapshots_with_warnings(mut scan)
-    assert snaps.len() == 0
-    let mut_found = false
-    for warning in scan.warnings {
-        if warning.source == "source-audit"
-            && warning.message.contains("bad.snap")
-            && warning.message.contains("could not parse")
-        {
-            mut_found = true
+    provide { std.sys.SystemFs } {
+        let broken = "exports[`bad`] = `unterminated"
+        assert source_audit_parse_external_snapshots_checked(
+            "__snapshots__/bad.snap".clone(),
+            broken.clone(),
+        ).is_none()
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("__snapshots__/bad.snap".clone())
+        let _ = scan.text_cache.insert("__snapshots__/bad.snap".clone(), broken.clone())
+        let snaps = collect_external_jest_snapshots_with_warnings(mut scan)
+        assert snaps.len() == 0
+        let mut_found = false
+        for warning in scan.warnings {
+            if warning.source == "source-audit"
+                && warning.message.contains("bad.snap")
+                && warning.message.contains("could not parse")
+            {
+                mut_found = true
+            }
         }
+        assert mut_found
     }
-    assert mut_found
 }
 
 test "source audit read failures warn and keep scanning other files" {

@@ -407,6 +407,17 @@ fn cli_scan_circleci_docs(
             let _ = scan.text_cache.insert(rel.clone(), text)
         }
     }
+    for rel in scan.walk_files(".") {
+        if rel.ends_with(".sh") || rel.ends_with(".bash") {
+            let candidate = if repo_root.len() == 0 || repo_root == "." {
+                rel.clone()
+            } else {
+                cli_join(repo_root.clone(), rel.clone())
+            }
+            let text = std.sys.Fs.read_text(candidate) catch { _ => continue }
+            let _ = scan.text_cache.insert(rel.clone(), text)
+        }
+    }
     let findings: Vec<Diagnostic> = Vec.new()
     for f in collect_circleci_unnecessary_setup_remote_docker_with_scan(docs.clone(), .Some(scan.clone())) {
         findings.push(f.clone())

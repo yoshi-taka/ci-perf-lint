@@ -319,7 +319,7 @@ fn rd_script_candidate(words: Vec<str>) -> Option<str> {
 pub fn collect_gradle_build_cache_not_configured(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     if !context.frameworks.uses_gradle {
         return Vec.new()
     }
@@ -351,7 +351,7 @@ pub fn collect_gradle_build_cache_not_configured(
                     if !scan.cached_has(candidate.clone()) {
                         continue
                     }
-                    let script = scan.cached_text(candidate) ?? ""
+                    let script = scan.lazy_text_read(candidate) ?? ""
                     if script.len() == 0 {
                         continue
                     }
@@ -738,7 +738,7 @@ fn collect_detected_large_barrel_file_with_audit(
     context: RuleContext,
     scan: RepositoryScanContext,
     audit: SourceAuditResult,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     if !rd_source_context_present(scan) {
         return findings
@@ -749,7 +749,7 @@ fn collect_detected_large_barrel_file_with_audit(
         return findings
     }
     for barrel in audit.barrels {
-        let content = scan.cached_text(barrel.relative_path.clone()) ?? ""
+        let content = scan.lazy_text_read(barrel.relative_path.clone()) ?? ""
         let generated = rd_large_barrel_generated(content)
         let advisory = generated || barrel.relative_path.ends_with(".d.ts")
         let meta = RuleMeta.new(
@@ -1525,7 +1525,7 @@ fn collect_large_jest_snapshot_with_audit(
     context: RuleContext,
     mut scan: RepositoryScanContext,
     audit: SourceAuditResult,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     if rd_is_jest_own_repo(scan) {
         return findings
@@ -4963,7 +4963,7 @@ fn rd_msw_is_source(path: str) -> bool {
         || lower.ends_with(".mts") || lower.ends_with(".cts")
 }
 
-pub fn collect_prefer_msw_2_memory_fixes(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_prefer_msw_2_memory_fixes(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -4994,7 +4994,7 @@ pub fn collect_prefer_msw_2_memory_fixes(context: RuleContext) -> Vec<Diagnostic
             break
         }
         mut_count += 1
-        let text = scan.cached_text(path.clone()) ?? continue
+        let text = scan.lazy_text_read(path.clone()) ?? continue
         if text.len() > 500000 || !text.contains("msw/node") {
             continue
         }
@@ -6118,7 +6118,7 @@ fn rd_tf_github_provider_blocks(content: str) -> Vec<(u64, str)> {
     out
 }
 
-pub fn collect_terraform_github_app_auth(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_terraform_github_app_auth(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -6131,7 +6131,7 @@ pub fn collect_terraform_github_app_auth(context: RuleContext) -> Vec<Diagnostic
         "docs/rules/terraform-github-app-auth.md",
     )
     for tf_path in rd_tf_files(scan) {
-        let content = scan.cached_text(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
         for entry in rd_tf_github_provider_blocks(content) {
             if entry.1.contains("app_auth") {
                 continue
@@ -6157,7 +6157,7 @@ pub fn collect_terraform_github_app_auth(context: RuleContext) -> Vec<Diagnostic
     findings
 }
 
-pub fn collect_terraform_github_parallel_requests(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_terraform_github_parallel_requests(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -6170,7 +6170,7 @@ pub fn collect_terraform_github_parallel_requests(context: RuleContext) -> Vec<D
         "docs/rules/terraform-github-parallel-requests.md",
     )
     for tf_path in rd_tf_files(scan) {
-        let content = scan.cached_text(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
         for entry in rd_tf_github_provider_blocks(content) {
             let body = entry.1
             if !body.contains("base_url") {
@@ -6206,7 +6206,7 @@ fn rd_tf_uses_github_provider(content: str) -> bool {
         || (content.contains("required_providers") && content.contains("github"))
 }
 
-pub fn collect_terraform_github_slow_resources(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_terraform_github_slow_resources(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -6215,7 +6215,7 @@ pub fn collect_terraform_github_slow_resources(context: RuleContext) -> Vec<Diag
     let files = rd_tf_files(scan)
     let mut_uses_provider = false
     for tf_path in files.clone() {
-        let content = scan.cached_text(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
         if rd_tf_uses_github_provider(content) {
             mut_uses_provider = true
         }
@@ -6230,7 +6230,7 @@ pub fn collect_terraform_github_slow_resources(context: RuleContext) -> Vec<Diag
         "docs/rules/terraform-github-slow-resources.md",
     )
     for tf_path in files {
-        let content = scan.cached_text(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
         for resource_type in ["github_branch_protection", "github_repository_environment", "github_actions_secret"] {
             let needle = "resource \"${resource_type}\""
             let pos: u64 = 0
@@ -6420,7 +6420,7 @@ fn rd_tf_pagerduty_provider_blocks(content: str) -> Vec<(u64, str)> {
     out
 }
 
-pub fn collect_terraform_pagerduty_team_membership_version(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_terraform_pagerduty_team_membership_version(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -6431,7 +6431,7 @@ pub fn collect_terraform_pagerduty_team_membership_version(context: RuleContext)
     let uses_membership = false
     let version_ok = false
     for tf_path in files.clone() {
-        let content = scan.cached_text(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
         if content.contains("provider \"pagerduty\"") || content.contains("resource \"pagerduty_")
             || content.contains("data \"pagerduty_")
             || (content.contains("required_providers") && content.contains("pagerduty"))
@@ -6457,7 +6457,7 @@ pub fn collect_terraform_pagerduty_team_membership_version(context: RuleContext)
         "docs/rules/terraform-pagerduty-team-membership-version.md",
     )
     for tf_path in files {
-        let content = scan.cached_text(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
         let needle = "resource \"pagerduty_team_membership\""
         let pos: u64 = 0
         while pos < content.len() {
@@ -6953,7 +6953,7 @@ fn rd_count_substring(text: str, needle: str) -> u64 {
 pub fn collect_prefer_cdk_asset_build_concurrency(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -7005,7 +7005,7 @@ pub fn collect_prefer_cdk_asset_build_concurrency(
         if mut_ignored {
             continue
         }
-        let text = scan.cached_text(path.clone()) ?? continue
+        let text = scan.lazy_text_read(path.clone()) ?? continue
         asset_count += rd_count_substring(text.clone(), ".fromImageAsset(")
         asset_count += rd_count_substring(text.clone(), "new DockerImageAsset(")
     }
@@ -7156,7 +7156,7 @@ fn rd_tc_find_awaited_sleeps(text: str) -> Vec<(u64, u64)> {
     out
 }
 
-pub fn collect_testcontainers_node_fixed_sleep_after_start(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_testcontainers_node_fixed_sleep_after_start(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -7181,7 +7181,7 @@ pub fn collect_testcontainers_node_fixed_sleep_after_start(context: RuleContext)
             break
         }
         mut_count += 1
-        let source = scan.cached_text(file.clone()) ?? continue
+        let source = scan.lazy_text_read(file.clone()) ?? continue
         if source.len() > 500000 || !source.contains("testcontainers") || !source.contains("start") {
             continue
         }
@@ -7363,7 +7363,7 @@ fn rd_java_thread_shadowed(code: str) -> bool {
     false
 }
 
-pub fn collect_testcontainers_fixed_sleep(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_testcontainers_fixed_sleep(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -7376,7 +7376,7 @@ pub fn collect_testcontainers_fixed_sleep(context: RuleContext) -> Vec<Diagnosti
         "docs/rules/testcontainers-fixed-sleep-after-start.md",
     )
     for file in rd_java_test_files(scan) {
-        let text = scan.cached_text(file.clone()) ?? continue
+        let text = scan.lazy_text_read(file.clone()) ?? continue
         if text.len() > 500000 || !text.contains("org.testcontainers.") {
             continue
         }
@@ -7513,7 +7513,7 @@ fn rd_java_prefix_has_container_annotation(code: str, offset: u64) -> bool {
     mut_trim.ends_with("@Container")
 }
 
-pub fn collect_consider_testcontainers_shared_lifecycle(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_consider_testcontainers_shared_lifecycle(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -7526,7 +7526,7 @@ pub fn collect_consider_testcontainers_shared_lifecycle(context: RuleContext) ->
         "docs/rules/consider-testcontainers-shared-lifecycle.md",
     )
     for file in rd_java_test_files(scan) {
-        let text = scan.cached_text(file.clone()) ?? continue
+        let text = scan.lazy_text_read(file.clone()) ?? continue
         if text.len() > 500000 || !text.contains("org.testcontainers.") {
             continue
         }
@@ -11443,7 +11443,7 @@ fn rd_indent_width(line: str) -> u64 {
     i
 }
 
-pub fn collect_async_test_uses_sync_testclient(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_async_test_uses_sync_testclient(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -11459,7 +11459,7 @@ pub fn collect_async_test_uses_sync_testclient(context: RuleContext) -> Vec<Diag
         let lower_path = ascii_lower(path.clone())
         if !lower_path.ends_with(".py") { continue }
         if !(lower_path.starts_with("tests/") || lower_path.contains("/tests/")) { continue }
-        let text = scan.cached_text(path.clone()) ?? continue
+        let text = scan.lazy_text_read(path.clone()) ?? continue
         if !text.contains("TestClient(") { continue }
         let lines = text.split("\n")
         let idx: u64 = 0

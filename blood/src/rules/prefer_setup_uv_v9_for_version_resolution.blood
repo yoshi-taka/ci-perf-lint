@@ -274,10 +274,6 @@ fn uv_resolves_latest_by_default(
     step: WorkflowStep,
     context: RuleContext,
 ) -> bool {
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return false
-    }
     let env = workflow_step_env(workflow, job, step)
     match uv_literal_input(uv_with_value(workflow, step, "version-file"), env.clone()) {
         .Some(v) => {
@@ -303,22 +299,27 @@ fn uv_resolves_latest_by_default(
     if relative_dir.starts_with("/") || uv_dir_has_parent_segment(relative_dir.clone()) {
         return false
     }
-    for file in ["uv.toml", "pyproject.toml"] {
-        let rel = if relative_dir == "." {
-            file.clone()
-        } else {
-            mbc_posix_join(relative_dir.clone(), file.clone())
-        };
-        if !(scan.cached_has(rel.clone()) || scan.cached_has_text(rel.clone())) {
-            continue
+    match context.scan_context {
+        .Some(scan) => {
+            for file in ["uv.toml", "pyproject.toml"] {
+                let rel = if relative_dir == "." {
+                    file.clone()
+                } else {
+                    mbc_posix_join(relative_dir.clone(), file.clone())
+                };
+                if !(scan.cached_has(rel.clone()) || scan.cached_has_text(rel.clone())) {
+                    continue
+                }
+                let text_opt = scan.cached_text(rel)
+                let .Some(text) = text_opt else { return false }
+                if uv_manifest_selects_version(text) {
+                    return false
+                }
+            }
+            true
         }
-        let text_opt = scan.cached_text(rel)
-        let .Some(text) = text_opt else { return false }
-        if uv_manifest_selects_version(text) {
-            return false
-        }
+        .None => false
     }
-    true
 }
 
 fn uv_resolution_evidence(

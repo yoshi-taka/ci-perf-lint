@@ -312,7 +312,7 @@ fn rptc_manifest_has_alternative(file_name: str, text: str) -> bool {
     false
 }
 
-fn rptc_has_blocker(scan: RepositoryScanContext) -> bool {
+fn rptc_has_blocker(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
     for path in scan.cached_paths() {
         let slash = path.rfind("/") ?? path.len()
         let base = if slash < path.len() { path[slash + 1..].clone() } else { path.clone() }
@@ -328,7 +328,7 @@ fn rptc_has_blocker(scan: RepositoryScanContext) -> bool {
             || base == "requirements.txt" || base == "requirements-dev.txt" || base == "dev-requirements.txt"
             || base == "requirements-test.txt"
         if is_mypy_config || is_manifest {
-            match scan.cached_text(path.clone()) {
+            match scan.lazy_text_read(path.clone()) {
                 .Some(text) => {
                     if is_mypy_config && rptc_has_mypy_plugins(text.clone()) {
                         return true
@@ -352,7 +352,7 @@ fn rptc_custom_config_blocks(
     scan: RepositoryScanContext,
     cwd: str,
     config: str,
-) -> bool {
+) -> bool needs { std.sys.Fs } {
     if config.starts_with("/") || cwd.starts_with("/") {
         return true
     }
@@ -366,7 +366,7 @@ fn rptc_custom_config_blocks(
     } else {
         "${cwd}/${config}".clone()
     }
-    match scan.cached_text(path) {
+    match scan.lazy_text_read(path) {
         .Some(text) => {
             if rptc_has_mypy_plugins(text) {
                 return true
@@ -386,7 +386,7 @@ struct RptcCandidate {
 pub fn collect_consider_faster_python_type_checker_repository(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let candidates: Vec<RptcCandidate> = Vec.new()
     for workflow in workflows {

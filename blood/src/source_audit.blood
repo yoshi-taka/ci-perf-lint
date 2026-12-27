@@ -421,50 +421,48 @@ pub fn collect_source_audit_with_warnings(mut scan: RepositoryScanContext) -> So
     let unsupported: u64 = 0
     let first_failure = ""
     for path in files.clone() {
-        match scan.cached_text(path.clone()) {
-            .Some(text) => {
-                let audit = source_audit_parse_with_files(path.clone(), text, known_list.clone())
-                if audit.notes.len() > 0 {
-                    let msg = "SFC audit partial in $path: "
-                    let ni: u64 = 0
-                    while ni < audit.notes.len() {
-                        if ni > 0 {
-                            msg.push("; ")
-                        }
-                        msg.push(audit.notes[ni].clone())
-                        ni += 1
-                    }
-                    msg.push(". Only supported script/template regions and static references were audited.")
-                    scan.warnings.push(AnalysisWarning.new(
-                        .ScanWarning,
-                        "source-audit".clone(),
-                        msg,
-                    ))
-                }
-                if audit.failed {
-                    failed += 1
-                    if first_failure.is_empty() {
-                        first_failure = path.clone()
-                    }
-                    continue
-                }
-                let _ = source_files.insert(path.clone())
-                for imp in audit.imports {
-                    imports.push(imp.clone())
-                }
-                for ex in audit.wildcard_exports {
-                    wildcards.push(ex.clone())
-                }
-                for snap in audit.snapshots {
-                    snapshots.push(snap.clone())
-                }
+        if !scan.ensure_text(path.clone()) {
+            failed += 1
+            if first_failure.is_empty() {
+                first_failure = path.clone()
             }
-            .None => {
-                failed += 1
-                if first_failure.is_empty() {
-                    first_failure = path.clone()
+            continue
+        }
+        let text = scan.cached_text(path.clone()) ?? ""
+        let audit = source_audit_parse_with_files(path.clone(), text, known_list.clone())
+        if audit.notes.len() > 0 {
+            let msg = "SFC audit partial in $path: "
+            let ni: u64 = 0
+            while ni < audit.notes.len() {
+                if ni > 0 {
+                    msg.push("; ")
                 }
+                msg.push(audit.notes[ni].clone())
+                ni += 1
             }
+            msg.push(". Only supported script/template regions and static references were audited.")
+            scan.warnings.push(AnalysisWarning.new(
+                .ScanWarning,
+                "source-audit".clone(),
+                msg,
+            ))
+        }
+        if audit.failed {
+            failed += 1
+            if first_failure.is_empty() {
+                first_failure = path.clone()
+            }
+            continue
+        }
+        let _ = source_files.insert(path.clone())
+        for imp in audit.imports {
+            imports.push(imp.clone())
+        }
+        for ex in audit.wildcard_exports {
+            wildcards.push(ex.clone())
+        }
+        for snap in audit.snapshots {
+            snapshots.push(snap.clone())
         }
     }
     if failed > 0 || unsupported > 0 {
@@ -502,39 +500,37 @@ pub fn collect_source_audit_with_warnings(mut scan: RepositoryScanContext) -> So
     SourceAuditResult { imports, wildcard_exports: wildcards, barrels, snapshots }
 }
 
-pub fn collect_external_jest_snapshots(scan: RepositoryScanContext) -> Vec<SourceExternalSnapshot> {
+pub fn collect_external_jest_snapshots(scan: RepositoryScanContext) -> Vec<SourceExternalSnapshot> needs { std.sys.Fs } {
     let owned = scan.clone()
     collect_external_jest_snapshots_with_warnings(mut owned)
 }
 
-pub fn collect_external_jest_snapshots_with_warnings(mut scan: RepositoryScanContext) -> Vec<SourceExternalSnapshot> {
+pub fn collect_external_jest_snapshots_with_warnings(mut scan: RepositoryScanContext) -> Vec<SourceExternalSnapshot> needs { std.sys.Fs } {
     let out: Vec<SourceExternalSnapshot> = Vec.new()
     for path in scan.cached_paths() {
         if !sa_is_snapshot_file(path.clone()) || sa_external_ignored(path.clone()) {
             continue
         }
-        match scan.cached_text(path.clone()) {
-            .Some(text) => {
-                match source_audit_parse_external_snapshots_checked(path.clone(), text) {
-                    .Some(snaps) => {
-                        for snap in snaps {
-                            out.push(snap.clone())
-                        }
-                    }
-                    .None => {
-                        scan.warnings.push(AnalysisWarning.new(
-                            .ScanWarning,
-                            "source-audit".clone(),
-                            "External snapshot audit incomplete: could not parse $path.".clone(),
-                        ))
-                    }
+        if !scan.ensure_text(path.clone()) {
+            scan.warnings.push(AnalysisWarning.new(
+                .ScanWarning,
+                "source-audit".clone(),
+                "External snapshot audit incomplete: could not read $path.".clone(),
+            ))
+            continue
+        }
+        let text = scan.cached_text(path.clone()) ?? ""
+        match source_audit_parse_external_snapshots_checked(path.clone(), text) {
+            .Some(snaps) => {
+                for snap in snaps {
+                    out.push(snap.clone())
                 }
             }
             .None => {
                 scan.warnings.push(AnalysisWarning.new(
                     .ScanWarning,
                     "source-audit".clone(),
-                    "External snapshot audit incomplete: could not read $path.".clone(),
+                    "External snapshot audit incomplete: could not parse $path.".clone(),
                 ))
             }
         }

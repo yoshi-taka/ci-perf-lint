@@ -964,6 +964,7 @@ test "uv and pyright repository diagnostics detect old pins" {
 }
 
 test "webpack latest patch and MSW 2 memory-fix diagnostics" {
+    provide { std.sys.SystemFs } {
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
     let wp4 = RepositoryScanContext.new(".")
@@ -1029,6 +1030,7 @@ test "webpack latest patch and MSW 2 memory-fix diagnostics" {
     )
     ctx.scan_context = .Some(msw_modern)
     assert collect_prefer_msw_2_memory_fixes(ctx).len() == 0
+    }
 }
 
 test "Prisma minor performance milestones report the newest major line only" {
@@ -1257,6 +1259,7 @@ test "pnpm packageManager, npm workspaces, and tsrs backend diagnostics" {
 }
 
 test "Terraform GitHub provider and PagerDuty team membership diagnostics" {
+    provide { std.sys.SystemFs } {
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
 
@@ -1356,9 +1359,11 @@ test "Terraform GitHub provider and PagerDuty team membership diagnostics" {
     )
     ctx.scan_context = .Some(tf_pd_ok)
     assert collect_terraform_pagerduty_team_membership_version(ctx).len() == 0
+    }
 }
 
 test "AWS CDK package scripts, version policy, and asset concurrency diagnostics" {
+    provide { std.sys.SystemFs } {
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
 
@@ -1475,9 +1480,11 @@ test "AWS CDK package scripts, version policy, and asset concurrency diagnostics
     let tuned = Vec.new()
     tuned.push(rd_test_wf("cdk deploy --asset-build-concurrency 4")?)
     assert collect_prefer_cdk_asset_build_concurrency(asset_ctx, tuned).len() == 0
+    }
 }
 
 test "Testcontainers Node fixed sleep diagnostic detects awaited padding" {
+    provide { std.sys.SystemFs } {
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
     let scan = RepositoryScanContext.new(".")
@@ -1506,9 +1513,11 @@ test "Testcontainers Node fixed sleep diagnostic detects awaited padding" {
     )
     ctx.scan_context = .Some(clean)
     assert collect_testcontainers_node_fixed_sleep_after_start(ctx).len() == 0
+    }
 }
 
 test "Testcontainers Java fixed sleep and shared lifecycle diagnostics" {
+    provide { std.sys.SystemFs } {
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
     let sleep_scan = RepositoryScanContext.new(".")
@@ -1554,6 +1563,7 @@ test "Testcontainers Java fixed sleep and shared lifecycle diagnostics" {
     )
     ctx.scan_context = .Some(static_scan)
     assert collect_consider_testcontainers_shared_lifecycle(ctx).len() == 0
+    }
 }
 
 test "dockerfile diagnostics skip test, fixture, and example paths" {
@@ -2549,6 +2559,7 @@ test "Docker cache copy path mismatch diagnostic" {
 }
 
 test "Python mypy production dependency and async TestClient diagnostics" {
+    provide { std.sys.SystemFs } {
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
     let mypy = RepositoryScanContext.new(".")
@@ -2611,6 +2622,7 @@ test "Python mypy production dependency and async TestClient diagnostics" {
     )
     ctx.scan_context = .Some(async_clean)
     assert collect_async_test_uses_sync_testclient(ctx).len() == 0
+    }
 }
 
 test "Dockerfile unused build stage diagnostic" {
@@ -2829,6 +2841,7 @@ test "Python mypy num workers repository diagnostic" {
 }
 
 test "Python top-level heavy client init repository diagnostic" {
+    provide { std.sys.SystemFs } {
     let ctx = rd_test_ctx([
         ("pyproject.toml".clone(), "dependencies = [\"fastapi\"]\n".clone()),
         ("src/app/db.py".clone(), "engine = create_engine(\"sqlite://\")\n".clone()),
@@ -2857,9 +2870,11 @@ test "Python top-level heavy client init repository diagnostic" {
         ("src/app/db.py".clone(), "engine = create_engine(\"sqlite://\")\n".clone()),
     ])
     assert collect_python_top_level_heavy_client_init_repository(no_framework).len() == 0
+    }
 }
 
 test "Pyramid config scan unrestricted repository diagnostic" {
+    provide { std.sys.SystemFs } {
     let ctx = rd_test_ctx([
         ("src/app/__init__.py".clone(), "config.scan()\n".clone()),
         ("src/app/tests/test_app.py".clone(), "def test_ok():\n    pass\n".clone()),
@@ -2886,6 +2901,7 @@ test "Pyramid config scan unrestricted repository diagnostic" {
         ("src/app/views.py".clone(), "def view():\n    pass\n".clone()),
     ])
     assert collect_pyramid_config_scan_unrestricted_repository(no_unwanted).len() == 0
+    }
 }
 
 test "prefer mise over asdf repository diagnostic" {
@@ -3669,6 +3685,7 @@ test "cdk duplicate asset hash repository diagnostic" {
 }
 
 test "consider faster python type checker repository diagnostic" {
+    provide { std.sys.SystemFs } {
     let ctx = rd_test_ctx([
         ("pyproject.toml".clone(), "[project]\nname = \"demo\"\n".clone()),
     ])
@@ -3710,6 +3727,7 @@ test "consider faster python type checker repository diagnostic" {
     let wfs_alt = Vec.new()
     wfs_alt.push(alt_wf)
     assert collect_consider_faster_python_type_checker_repository(ctx, wfs_alt).len() == 0
+    }
 }
 
 test "consider eslint warning rules off in ci repository diagnostic" {
@@ -4112,6 +4130,7 @@ test "elixir parallel deps compile repository diagnostic from CircleCI orb" {
 }
 
 test "bundler external subpath leak repository diagnostic" {
+    provide { std.sys.SystemFs } {
     let ctx = rd_test_ctx([
         ("package.json".clone(), "{\n  \"dependencies\": {\n    \"react\": \"^18.2.0\",\n    \"react-dom\": \"^18.2.0\"\n  }\n}\n".clone()),
         ("vite.config.js".clone(), "export default {\n  external: [\"react\", \"react-dom\"],\n  build: { target: \"es2020\" },\n};\n".clone()),
@@ -4157,6 +4176,7 @@ test "bundler external subpath leak repository diagnostic" {
     assert fw[0].location.path == "webpack.config.js"
     assert fw[0].message.contains("\"lodash\"")
     assert fw[0].message.contains("\"lodash/chunk\"")
+    }
 }
 
 test "setup-node cache dependency path unset repository diagnostic" {
@@ -4259,6 +4279,7 @@ test "prefer nextest repository diagnostic for heavy cargo workspace" {
 }
 
 test "outdated datadog lambda extension repository diagnostic" {
+    provide { std.sys.SystemFs } {
     let wf = parse_workflow(
         ".github/workflows/deploy.yml",
         "",
@@ -4296,6 +4317,7 @@ test "outdated datadog lambda extension repository diagnostic" {
         ("main.tf".clone(), "layers = [\"arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension:88\"]\n".clone()),
     ])
     assert collect_outdated_datadog_lambda_extension_repository(ok_ctx).len() == 0
+    }
 }
 
 test "cdk asset waste files repository diagnostic" {
@@ -4336,6 +4358,7 @@ test "cdk asset waste files repository diagnostic" {
 }
 
 test "cdk bucket deployment memory repository diagnostic" {
+    provide { std.sys.SystemFs } {
     let ctx = rd_test_ctx([
         ("package.json".clone(), "{\"name\": \"test-cdk\", \"dependencies\": {\"aws-cdk-lib\": \"2.260.0\"}}\n".clone()),
         ("lib/deployment-stack.ts".clone(), "export class DeploymentStack {\n  constructor() {\n    new BucketDeployment(this, \"WebsiteDeployment\", {\n      sources: [],\n    });\n  }\n}\n".clone()),
@@ -4366,6 +4389,7 @@ test "cdk bucket deployment memory repository diagnostic" {
         ("lib/deployment-stack.ts".clone(), "new BucketDeployment(this, \"x\", {});\n".clone()),
     ])
     assert collect_cdk_bucket_deployment_memory_repository(newer).len() == 0
+    }
 }
 
 test "jvm production image JDK runtime repository diagnostic" {
@@ -4521,6 +4545,7 @@ test "jvm cds opportunity repository diagnostic" {
 }
 
 test "dockerfile runtime copies builder rootfs repository diagnostic" {
+    provide { std.sys.SystemFs } {
     let wf = parse_workflow(
         ".github/workflows/build.yml",
         "",
@@ -4552,6 +4577,7 @@ test "dockerfile runtime copies builder rootfs repository diagnostic" {
         ("main.go".clone(), "package main\nfunc main() {}\n".clone()),
     ])
     assert collect_dockerfile_runtime_copies_builder_rootfs_repository(ok_ctx, wfs).len() == 0
+    }
 }
 
 test "direct import diagnostics identify literal dynamic imports with lazy advice" {

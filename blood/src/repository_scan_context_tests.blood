@@ -330,3 +330,74 @@ test "workspace manifests feed the TypeScript version signal and TS7 diagnostic"
         assert findings[0].location.path == "packages/app/package.json"
     }
 }
+
+test "lazy text reads on demand caches first access and preserves synthetic caches" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-lazy-text")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.write_text("$root/src/a.ts", "first")?
+        std.sys.write_text("$root/src/b.ts", "bee")?
+        let scan = RepositoryScanContext.new(root.clone())
+        let _ = scan.known_paths.insert("src/a.ts".clone())
+        let _ = scan.known_paths.insert("src/b.ts".clone())
+        let _ = scan.known_paths.insert("src/missing.ts".clone())
+        assert scan.cached_text("src/a.ts".clone()).is_none()
+        assert !scan.cached_has_text("src/a.ts".clone())
+        assert scan.lazy_has_text("src/a.ts".clone())
+        assert (scan.lazy_text("src/a.ts".clone()) ?? "") == "first".clone()
+        assert scan.cached_has_text("src/a.ts".clone())
+        assert scan.text_cache.len() == 1
+        std.sys.write_text("$root/src/a.ts", "changed")?
+        assert (scan.lazy_text("src/a.ts".clone()) ?? "") == "first".clone()
+        assert (scan.cached_text("src/a.ts".clone()) ?? "") == "first".clone()
+        let read_only = scan.lazy_text_read("src/b.ts".clone()) ?? ""
+        assert read_only == "bee".clone()
+        assert !scan.cached_has_text("src/b.ts".clone())
+        assert scan.ensure_text("src/b.ts".clone())
+        assert (scan.cached_text("src/b.ts".clone()) ?? "") == "bee".clone()
+        assert scan.text_cache.len() == 2
+        assert scan.lazy_text("src/missing.ts".clone()).is_none()
+        assert !scan.cached_has_text("src/missing.ts".clone())
+
+        let synthetic = RepositoryScanContext.new(".")
+        let _ = synthetic.known_paths.insert("src/synthetic.ts".clone())
+        let _ = synthetic.text_cache.insert("src/synthetic.ts".clone(), "from cache".clone())
+        assert synthetic.lazy_has_text("src/synthetic.ts".clone())
+        assert (synthetic.lazy_text("src/synthetic.ts".clone()) ?? "") == "from cache".clone()
+        assert synthetic.ensure_text("src/synthetic.ts".clone())
+        assert synthetic.lazy_text_read("src/synthetic.ts".clone()) == .Some("from cache".clone())
+
+        let legacy = RepositoryScanContext.new(".")
+        let _ = legacy.known_paths.insert("src/legacy.ts".clone())
+        assert legacy.lazy_text("src/legacy.ts".clone()).is_none()
+        assert legacy.lazy_text_read("src/legacy.ts".clone()).is_none()
+        assert legacy.lazy_has_text("src/legacy.ts".clone())
+        let _ = legacy.known_paths.insert("src/not-preloaded.xyz".clone())
+        assert !legacy.lazy_has_text("src/not-preloaded.xyz".clone())
+    }
+}
+
+test "repository context preloads configs and defers source file reads" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-lazy-context")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.write_text("$root/package.json", "{\"scripts\":{\"test\":\"bun test\"}}")?
+        std.sys.write_text("$root/src/app.ts", "export const app = 1")?
+        let ctx = build_repository_context(root.clone(), 1, 0, 0, .None)
+        let scan = match ctx.scan_context {
+            .Some(s) => s,
+            .None => RepositoryScanContext.new(".")
+        }
+        assert scan.cached_has("src/app.ts".clone())
+        assert !scan.cached_has_text("src/app.ts".clone())
+        assert scan.cached_text("src/app.ts".clone()).is_none()
+        assert scan.cached_has_text("package.json".clone())
+        assert scan.ensure_text("src/app.ts".clone())
+        assert (scan.cached_text("src/app.ts".clone()) ?? "") == "export const app = 1"
+        assert scan.cached_has_text("src/app.ts".clone())
+    }
+}
