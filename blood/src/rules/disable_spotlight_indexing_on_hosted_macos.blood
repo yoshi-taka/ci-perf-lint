@@ -120,8 +120,7 @@ pub fn check_disable_spotlight_indexing_on_hosted_macos(
         if job.uses_reusable_workflow {
             continue
         }
-        if !job_runs_on_hosted_macos(workflow.doc, job)
-            || !job_runs_on_standard_hosted_runner(workflow.doc, job)
+        if !job_runs_on_standard_hosted_macos(workflow.doc, job)
             || job_uses_container(workflow.doc, job)
         {
             continue

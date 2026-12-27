@@ -12,6 +12,17 @@ test "macos work without spotlight disable is flagged" {
     assert findings[0].message.contains("#1")
 }
 
+test "matrix-expanded hosted macos runner is flagged" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    strategy:\n      matrix:\n        include:\n          - runner: ubuntu-latest\n          - runner: macos-latest\n    runs-on: $${{ matrix.runner }}\n    steps:\n      - run: swift build\n  disabled:\n    strategy:\n      matrix:\n        include:\n          - runner: macos-latest\n          - runner: ubuntu-latest\n    runs-on: $${{ matrix.runner }}\n    steps:\n      - run: sudo mdutil -a -i off\n      - run: swift build\n",
+    )?
+    let findings = check_disable_spotlight_indexing_on_hosted_macos(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("Job \"build\"")
+}
+
 test "spotlight disable before work is respected" {
     let w = parse_workflow(
         "wf.yml",

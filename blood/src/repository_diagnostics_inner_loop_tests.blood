@@ -135,6 +135,11 @@ test "prefer inner loop checks evidence and visibility gates" {
     ).len() == 0
 }
 
+test "prefer inner loop checks handles multibyte policy text" {
+    assert il_strip_html_comments("日本語 <!-- 日本 --> 🙂".clone()) == "日本語  🙂"
+    assert il_has_timing("before commit 日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語".clone())
+}
+
 test "prefer inner loop checks check-only job gating" {
     let ctx = il_test_context(il_test_files(), .Some("private".clone()))
     let activity = il_test_activity(200, 60, false)

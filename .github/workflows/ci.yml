@@ -142,6 +142,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Disable Spotlight indexing (macOS)
+        if: runner.os == 'macOS'
+        run: sudo mdutil -a -i off
+
       - name: Cache Blood toolchain
         uses: actions/cache@v5
         with:

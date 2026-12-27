@@ -318,6 +318,84 @@ pub fn is_standard_hosted_label_list(labels: Vec<str>) -> bool {
     is_standard_hosted(lowered)
 }
 
+fn rof_matrix_values(job: WorkflowJob, key: str) -> Vec<str> {
+    let matrix: Option<YamlValue> = match job.raw_value.get("strategy") {
+        .Some(strategy) => strategy.get("matrix"),
+        .None => .None
+    };
+    let combos = match expand_matrix_combinations(matrix) {
+        .Some(c) => c,
+        .None => return Vec.new()
+    };
+    let lower_key = ascii_lower(key)
+    let values: Vec<str> = Vec.new()
+    for combo in combos {
+        combo.for_each { candidate, value =>
+            if ascii_lower(candidate) == lower_key {
+                match ron_scalar_text(value) {
+                    .Some(text) => values.push(text),
+                    .None => {}
+                }
+            }
+        }
+    }
+    let unique: Vec<str> = Vec.new()
+    for value in values {
+        if !unique.contains(value) {
+            unique.push(value.clone())
+        }
+    }
+    unique
+}
+
+fn rof_expand_label(job: WorkflowJob, label: str) -> Vec<str> {
+    let out = Vec.new()
+    match ron_matrix_ref(label) {
+        .Some((start, end, key)) => {
+            let values = rof_matrix_values(job, key)
+            if values.len() == 0 {
+                out.push(label.clone())
+                return out
+            }
+            let prefix = label[..start].clone()
+            let suffix = label[end..].clone()
+            for value in values {
+                let replaced = "$prefix$value$suffix"
+                for expanded in rof_expand_label(job, replaced) {
+                    out.push(expanded.clone())
+                }
+            }
+        }
+        .None => out.push(label.clone())
+    }
+    out
+}
+
+fn rof_label_variants(d: YamlDoc, job: WorkflowJob) -> Vec<Vec<str>> {
+    let raw = extract_labels(d, job)
+    if raw.len() == 0 {
+        return Vec.new()
+    }
+    let variants: Vec<Vec<str>> = Vec.new()
+    variants.push(Vec.new())
+    for label in raw {
+        let expanded = rof_expand_label(job, label)
+        let next: Vec<Vec<str>> = Vec.new()
+        for prefix in variants {
+            for value in expanded {
+                let item = Vec.new()
+                for part in prefix {
+                    item.push(part.clone())
+                }
+                item.push(value.clone())
+                next.push(item)
+            }
+        }
+        variants = next
+    }
+    variants
+}
+
 pub fn get_runs_on_spec(d: YamlDoc, job: WorkflowJob) -> RunsOnSpec {
     let labels = extract_labels(d, job)
     let lowered_labels = Vec.new()
@@ -326,6 +404,16 @@ pub fn get_runs_on_spec(d: YamlDoc, job: WorkflowJob) -> RunsOnSpec {
     }
     let os = detect_os(lowered_labels)
     let arch = detect_arch(lowered_labels)
+    let is_macos = os == .Macos
+    for variant in rof_label_variants(d, job) {
+        let lowered = Vec.new()
+        for l in variant {
+            lowered.push(ascii_lower(l))
+        }
+        if detect_os(lowered) == .Macos {
+            is_macos = true
+        }
+    }
     let uses_container = match job.raw_value.get("container") {
         .Some(v) => value_truthy(v),
         .None => false
@@ -338,8 +426,22 @@ pub fn get_runs_on_spec(d: YamlDoc, job: WorkflowJob) -> RunsOnSpec {
         uses_container,
         is_ubuntu: os == .Ubuntu,
         is_windows: os == .Windows,
-        is_macos: os == .Macos,
+        is_macos: is_macos,
     }
+}
+
+/// A job with a statically resolved standard GitHub-hosted macOS matrix leg.
+pub fn job_runs_on_standard_hosted_macos(d: YamlDoc, job: WorkflowJob) -> bool {
+    for variant in rof_label_variants(d, job) {
+        let lowered = Vec.new()
+        for l in variant {
+            lowered.push(ascii_lower(l))
+        }
+        if is_standard_hosted(lowered.clone()) && detect_os(lowered) == .Macos {
+            return true
+        }
+    }
+    false
 }
 
 pub fn job_runs_on_standard_x64_ubuntu(d: YamlDoc, job: WorkflowJob) -> bool {

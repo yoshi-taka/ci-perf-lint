@@ -260,8 +260,9 @@ fn pw_mask_source(source: str) -> str {
             }
             continue
         }
-        out.push(source[i..i + 1].clone())
-        i += 1
+        let end = utf8_char_end(source, i)
+        out.push(source[i..end].clone())
+        i = end
     }
     out
 }
@@ -319,7 +320,7 @@ fn pw_scan_module_facts(source: str) -> PwModuleFacts {
                 if mut_j < source.len() {
                     let spec = source[mut_k + 1..mut_j].clone()
                     // Find nearest `import` before idx in the same statement.
-                    let mut_start: i64 = idx.to_i64()
+                    let mut_start: i64 = -1
                     let mut_s = mut_pos
                     while mut_s < idx {
                         let r2 = source[mut_s..idx].find("import".clone()) ?? (idx - mut_s)
