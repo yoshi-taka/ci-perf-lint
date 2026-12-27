@@ -1,0 +1,847 @@
+namespace actions_performance_lint
+
+// Port of src/repository-diagnostics/source-package-references.ts: declared
+// local workspace packages and literal imports/exports maps only.
+
+pub struct SourcePackageManifest {
+    pub directory: str
+    pub value: std.json.Value
+}
+
+pub struct SourcePackageResolver {
+    pub disabled: bool
+    pub manifests: Map<str, SourcePackageManifest>
+    pub packages: Map<str, Vec<SourcePackageManifest>>
+    pub sources: Set<str>
+}
+
+fn source_package_read_text(
+    loader: SourceConfigLoader,
+    filename: str,
+) -> Option<str> needs { std.sys.Fs } {
+    match loader.scan.cached_text(filename.clone()) {
+        .Some(cached) => .Some(cached),
+        .None => {
+            let abs = loader.scan.resolve(filename)
+            let text = std.sys.Fs.read_text(abs) catch { _ => return .None }
+            .Some(text)
+        }
+    }
+}
+
+fn source_package_expand_braces(pattern: str) -> Option<Vec<str>> {
+    let pending: Vec<str> = Vec.new()
+    pending.push(pattern.clone())
+    let result: Vec<str> = Vec.new()
+    while pending.len() > 0 {
+        let value = pending.pop() catch { _ => return .None }
+        let open_opt: Option<u64> = if value.contains("{") {
+            .Some(value.find("{") ?? 0)
+        } else {
+            .None
+        }
+        match open_opt {
+            .None => {
+                if value.contains("}") {
+                    return .None
+                }
+                result.push(value.clone())
+            }
+            .Some(open) => {
+                let depth: u64 = 0
+                let start = open + 1
+                let mut_close: Option<u64> = .None
+                let alternatives: Vec<str> = Vec.new()
+                let mut_index = open + 1
+                while mut_index < value.len() {
+                    let b = value.byte(mut_index)
+                    if b == 123 {
+                        depth += 1
+                    }
+                    if b == 125 {
+                        if depth == 0 {
+                            alternatives.push(value[start..mut_index].clone())
+                            mut_close = .Some(mut_index)
+                            break
+                        }
+                        depth -= 1
+                    }
+                    if b == 44 && depth == 0 {
+                        alternatives.push(value[start..mut_index].clone())
+                        start = mut_index + 1
+                    }
+                    mut_index += 1
+                }
+                let close = match mut_close {
+                    .Some(found) => found,
+                    .None => return .None
+                }
+                if alternatives.len() < 2 {
+                    return .None
+                }
+                for part in alternatives.clone() {
+                    if part.len() == 0 {
+                        return .None
+                    }
+                }
+                let prefix = value[..open].clone()
+                let suffix = value[close + 1..].clone()
+                for part in alternatives {
+                    pending.push("$prefix$part$suffix")
+                }
+                if pending.len() + result.len() > 512 {
+                    return .None
+                }
+            }
+        }
+    }
+    .Some(result)
+}
+
+fn source_package_dir_only(pattern: str) -> bool {
+    if pattern.len() < 3 || pattern.byte(0) != 47 || pattern.byte(pattern.len() - 1) != 47 {
+        return false
+    }
+    let middle = pattern[1..pattern.len() - 1].clone()
+    middle.len() > 0 && !middle.contains("/")
+}
+
+fn source_package_workspace_pattern_valid(value: str) -> bool {
+    if value.len() == 0 || value.len() > 4096 || value.starts_with("/") || value.contains("!") {
+        return false
+    }
+    if value.len() >= 2 && value.byte(1) == 58 {
+        let first = value.byte(0)
+        if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) {
+            return false
+        }
+    }
+    source_config_glob_valid(value)
+}
+
+fn source_package_pattern_root(pattern: str) -> str {
+    let parts = pattern.split("/")
+    let wildcard_index: Option<u64> = {
+        let mut_found: Option<u64> = .None
+        let i: u64 = 0
+        while i < parts.len() {
+            if parts[i].contains("*") {
+                mut_found = .Some(i)
+                break
+            }
+            i += 1
+        }
+        mut_found
+    }
+    let end = match wildcard_index {
+        .Some(index) => index,
+        .None => parts.len()
+    }
+    let root = source_config_join_parts(parts, 0, end)
+    if root.len() == 0 {
+        ".".clone()
+    } else {
+        root
+    }
+}
+
+fn source_package_workspace_pattern_matches(pattern: str, directory: str) -> bool {
+    if source_config_glob_match(pattern.clone(), directory.clone()) {
+        return true
+    }
+    if pattern.ends_with("**") {
+        return source_config_glob_match(pattern, "$directory/")
+    }
+    false
+}
+
+fn source_package_broad_ignored_segment(segment: str) -> bool {
+    let ignored = "fixtures|__fixtures__|generated|__generated__|out|.output|.cache|.yarn|.pnpm|vendor|dist|build|.next|.turbo|coverage|.nuxt|target|.gradle|__pycache__|.venv|venv|.tox|.terraform"
+        .split("|")
+    for item in ignored {
+        if segment == item {
+            return true
+        }
+    }
+    false
+}
+
+fn source_package_always_ignored_segment(segment: str) -> bool {
+    segment == "node_modules" || segment == ".git"
+}
+
+fn source_package_discover_workspace_paths(
+    mut loader: SourceConfigLoader,
+    manifests: Map<str, SourcePackageManifest>,
+) -> Vec<str> needs { std.sys.Fs } {
+    let result: Vec<str> = Vec.new()
+    if manifests.contains(".".clone()) {
+        result.push("package.json".clone())
+    }
+    let patterns: Vec<str> = Vec.new()
+    let mut_non_string = false
+    if manifests.contains(".".clone()) {
+        let root = manifests.get(".".clone()) ?? SourcePackageManifest {
+            directory: ".".clone(),
+            value: source_config_empty_object(),
+        }
+        if source_config_obj_has(root.value.clone(), "workspaces") {
+            let workspaces = source_config_obj_get(root.value.clone(), "workspaces") ?? .Null
+            match workspaces.clone() {
+                .List { items } => {
+                    for item in std.buf.view_of(items) {
+                        match item {
+                            .Str { value } => patterns.push(value.clone()),
+                            _ => {
+                                mut_non_string = true
+                            }
+                        }
+                    }
+                }
+                .Object { .. } => {
+                    let packages_value = source_config_obj_get(workspaces.clone(), "packages")
+                    match packages_value {
+                        .Some(value) => match source_config_list_items(value) {
+                            .Some(items) => {
+                                for item in items {
+                                    match source_config_is_str(item.clone()) {
+                                        .Some(text) => patterns.push(text),
+                                        .None => {
+                                            mut_non_string = true
+                                        }
+                                    }
+                                }
+                            }
+                            .None => {
+                                loader.warn(
+                                    "Workspace discovery incomplete: invalid workspaces declaration.",
+                                )
+                                return result
+                            }
+                        },
+                        .None => {
+                            loader.warn(
+                                "Workspace discovery incomplete: invalid workspaces declaration.",
+                            )
+                            return result
+                        }
+                    }
+                }
+                _ => {
+                    loader.warn(
+                        "Workspace discovery incomplete: invalid workspaces declaration.",
+                    )
+                    return result
+                }
+            }
+        }
+    }
+    match source_package_read_text(loader, "pnpm-workspace.yaml".clone()) {
+        .Some(text) => {
+            if text.len() > 262144 {
+                loader.warn(
+                    "Workspace discovery incomplete: invalid, unreadable or unsupported workspace file.",
+                )
+                return result
+            }
+            let parsed = parse_package_json_object_text(text)
+            match parsed {
+                .None => {
+                    loader.warn(
+                        "Workspace discovery incomplete: invalid, unreadable or unsupported workspace file.",
+                    )
+                    return result
+                }
+                .Some(value) => {
+                    match value.get("packages") {
+                        .Some(.Seq(items)) => {
+                            for item in items {
+                                match item {
+                                    .Str(text) => patterns.push(text.clone()),
+                                    _ => {
+                                        mut_non_string = true
+                                    }
+                                }
+                            }
+                        }
+                        .Some(_) => {
+                            loader.warn(
+                                "Workspace discovery incomplete: invalid, unreadable or unsupported workspace file.",
+                            )
+                            return result
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+    if patterns.len() > 512 || mut_non_string {
+        loader.warn(
+            "Workspace discovery incomplete: unsupported workspace patterns (expected strings; at most 512 patterns).",
+        )
+        return result
+    }
+    let positive: Vec<str> = Vec.new()
+    let negative: Vec<str> = Vec.new()
+    for pattern in patterns {
+        let excluded = pattern.starts_with("!")
+        let raw = if excluded { pattern[1..].clone() } else { pattern.clone() }
+        let normalized = if excluded && source_package_dir_only(raw.clone()) {
+            "**$raw**"
+        } else {
+            raw.clone()
+        }
+        let expanded_opt = source_package_expand_braces(normalized)
+        let expanded = match expanded_opt {
+            .Some(values) => values,
+            .None => {
+                loader.warn(
+                    "Workspace discovery incomplete: unsupported workspace pattern or expansion limit (expected literal paths, *, ** or brace alternatives).",
+                )
+                if excluded {
+                    return result
+                }
+                continue
+            }
+        }
+        let mut_valid = true
+        for value in expanded.clone() {
+            if !source_package_workspace_pattern_valid(value.clone()) {
+                mut_valid = false
+            }
+        }
+        if !mut_valid || positive.len() + negative.len() + expanded.len() > 512 {
+            loader.warn(
+                "Workspace discovery incomplete: unsupported workspace pattern or expansion limit (expected literal paths, *, ** or brace alternatives).",
+            )
+            if excluded {
+                return result
+            }
+            continue
+        }
+        for value in expanded {
+            if excluded {
+                negative.push(value.clone())
+            } else {
+                positive.push(value.clone())
+            }
+        }
+    }
+    if positive.len() == 0 {
+        return result
+    }
+    let mut_broad_ignore = false
+    for pattern in positive.clone() {
+        if source_package_pattern_root(pattern) == "." {
+            mut_broad_ignore = true
+        }
+    }
+    let candidates: Vec<str> = Vec.new()
+    let manifest_dirs: Vec<str> = Vec.new()
+    manifests.for_each { directory, _manifest =>
+        manifest_dirs.push(directory.clone())
+    }
+    for manifest_dir in manifest_dirs {
+        if manifest_dir == "." {
+            continue
+        }
+        let segments = manifest_dir.split("/")
+        let mut_skip = false
+        for segment in segments.clone() {
+            if source_package_always_ignored_segment(segment.clone()) {
+                mut_skip = true
+                break
+            }
+            if mut_broad_ignore && source_package_broad_ignored_segment(segment.clone()) {
+                mut_skip = true
+                break
+            }
+        }
+        if mut_skip {
+            continue
+        }
+        let mut_matched = false
+        for pattern in positive.clone() {
+            if source_package_workspace_pattern_matches(pattern, manifest_dir.clone()) {
+                mut_matched = true
+                break
+            }
+        }
+        if !mut_matched {
+            continue
+        }
+        let mut_excluded = false
+        for pattern in negative.clone() {
+            if source_package_workspace_pattern_matches(pattern, manifest_dir.clone()) {
+                mut_excluded = true
+                break
+            }
+        }
+        if mut_excluded {
+            continue
+        }
+        candidates.push("$manifest_dir/package.json")
+    }
+    candidates.sort()
+    for candidate in candidates {
+        if !result.contains(candidate.clone()) {
+            result.push(candidate.clone())
+        }
+    }
+    result
+}
+
+fn source_package_target_reference(
+    manifest: SourcePackageManifest,
+    value: std.json.Value,
+    star: Option<str>,
+    sources: Set<str>,
+) -> Option<str> {
+    let text = match source_config_is_str(value) {
+        .Some(found) => found,
+        .None => return .None
+    }
+    if !text.starts_with("./") || text.split("*").len() > 2 {
+        return .None
+    }
+    let star_text = match star {
+        .Some(found) => found,
+        .None => {
+            if text.contains("*") {
+                return .None
+            }
+            "".clone()
+        }
+    }
+    let replaced = source_config_replace_first_star(text, star_text)
+    let target = source_config_path(manifest.directory.clone(), replaced) ?? return .None
+    if manifest.directory != "." && !target.starts_with("${manifest.directory}/") {
+        return .None
+    }
+    let resolved = source_audit_resolve_reference_in(
+        "__root__.ts".clone(),
+        "./$target",
+        sources,
+    )
+    if resolved.starts_with("file:") {
+        .Some(resolved)
+    } else {
+        .None
+    }
+}
+
+fn source_package_agreed_target(
+    manifest: SourcePackageManifest,
+    value: std.json.Value,
+    star: Option<str>,
+    depth: u64,
+    sources: Set<str>,
+) -> Option<str> {
+    match value.clone() {
+        .Str { .. } => {
+            return source_package_target_reference(manifest, value, star, sources)
+        }
+        _ => {}
+    }
+    if depth >= 8 {
+        return .None
+    }
+    let alternatives: Vec<std.json.Value> = Vec.new()
+    match value.clone() {
+        .List { items } => {
+            for item in std.buf.view_of(items) {
+                alternatives.push(item.clone())
+            }
+        }
+        .Object { keys, values } => {
+            let mut_all_conditional = true
+            for key in std.buf.view_of(keys) {
+                if key.starts_with(".") {
+                    mut_all_conditional = false
+                    break
+                }
+            }
+            if mut_all_conditional {
+                for item in std.buf.view_of(values) {
+                    alternatives.push(item.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    if alternatives.len() == 0 || alternatives.len() > 32 {
+        return .None
+    }
+    let resolved: Vec<Option<str>> = Vec.new()
+    for alternative in alternatives {
+        resolved.push(source_package_agreed_target(
+            manifest.clone(),
+            alternative,
+            star.clone(),
+            depth + 1,
+            sources.clone(),
+        ))
+    }
+    let first_opt = resolved[0].clone()
+    let first = match first_opt {
+        .Some(found) => found,
+        .None => return .None
+    }
+    for item in resolved {
+        match item {
+            .Some(found) => {
+                if found != first {
+                    return .None
+                }
+            }
+            .None => return .None
+        }
+    }
+    .Some(first)
+}
+
+fn source_package_nearest_manifest(
+    resolver: SourcePackageResolver,
+    filename: str,
+) -> Option<SourcePackageManifest> {
+    let current = source_config_dirname(filename.clone())
+    let mut_current = current.clone()
+    while true {
+        if resolver.manifests.contains(mut_current.clone()) {
+            let found = resolver.manifests.get(mut_current.clone()) ?? SourcePackageManifest {
+                directory: ".".clone(),
+                value: source_config_empty_object(),
+            }
+            return .Some(found)
+        }
+        if mut_current == "." {
+            break
+        }
+        mut_current = source_config_dirname(mut_current.clone())
+    }
+    .None
+}
+
+fn source_package_resolve_request(
+    resolver: SourcePackageResolver,
+    own: Option<SourcePackageManifest>,
+    request: str,
+) -> Option<str> {
+    if request.starts_with("#") {
+        let own_manifest = match own {
+            .Some(found) => found,
+            .None => return .None
+        }
+        if !source_config_obj_has(own_manifest.value.clone(), "imports") {
+            return .None
+        }
+        let imports = source_config_obj_get(own_manifest.value.clone(), "imports") ?? .Null
+        if !imports.is_object() {
+            return .None
+        }
+        let matched = source_config_map_match(imports.clone(), request.clone(), false)
+        match matched {
+            .Some(found) => match found.value {
+                .Some(value) => source_package_agreed_target(
+                    own_manifest,
+                    value,
+                    found.star,
+                    0,
+                    resolver.sources.clone(),
+                ),
+                .None => .None
+            },
+            .None => .None
+        }
+    } else {
+        let parts = request.split("/")
+        for part in parts.clone() {
+            if part.len() == 0 || part == "." || part == ".." {
+                return .None
+            }
+        }
+        let count: u64 = if request.starts_with("@") { 2 } else { 1 }
+        let name = source_config_join_parts(parts.clone(), 0, count)
+        let mut_candidates: Vec<SourcePackageManifest> = Vec.new()
+        let mut_self_export = false
+        match own.clone() {
+            .Some(own_manifest) => {
+                let own_name: Option<str> = match source_config_obj_get(own_manifest.value.clone(), "name") {
+                    .Some(value) => source_config_is_str(value),
+                    .None => .None
+                }
+                match own_name {
+                    .Some(text) => {
+                        if text == name
+                            && source_config_obj_has(own_manifest.value.clone(), "exports")
+                        {
+                            mut_self_export = true
+                            mut_candidates.push(own_manifest)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+        if !mut_self_export {
+            if resolver.packages.contains(name.clone()) {
+                let list = resolver.packages.get(name.clone()) ?? Vec.new()
+                for item in list {
+                    mut_candidates.push(item.clone())
+                }
+            }
+        }
+        if mut_candidates.len() != 1 {
+            return .None
+        }
+        let manifest = mut_candidates[0].clone()
+        let subpath = if request.len() >= name.len() {
+            request[name.len()..].clone()
+        } else {
+            "".clone()
+        }
+        if source_config_obj_has(manifest.value.clone(), "exports") {
+            let exports = source_config_obj_get(manifest.value.clone(), "exports") ?? .Null
+            match exports.clone() {
+                .Str { .. } => {
+                    if subpath.len() > 0 {
+                        return .None
+                    }
+                    return source_package_agreed_target(
+                        manifest,
+                        exports,
+                        .None,
+                        0,
+                        resolver.sources.clone(),
+                    )
+                }
+                .List { .. } => {
+                    if subpath.len() > 0 {
+                        return .None
+                    }
+                    return source_package_agreed_target(
+                        manifest,
+                        exports,
+                        .None,
+                        0,
+                        resolver.sources.clone(),
+                    )
+                }
+                .Object { keys, .. } => {
+                    let mut_all_conditional = true
+                    for key in std.buf.view_of(keys) {
+                        if key.starts_with(".") {
+                            mut_all_conditional = false
+                        }
+                    }
+                    if mut_all_conditional {
+                        if subpath.len() > 0 {
+                            return .None
+                        }
+                        return source_package_agreed_target(
+                            manifest,
+                            exports,
+                            .None,
+                            0,
+                            resolver.sources.clone(),
+                        )
+                    }
+                    for key in std.buf.view_of(keys) {
+                        if key != "." && !key.starts_with("./") {
+                            return .None
+                        }
+                    }
+                    let key_request = if subpath.len() > 0 { ".$subpath" } else { ".".clone() }
+                    let matched = source_config_map_match(exports.clone(), key_request, false)
+                    match matched {
+                        .Some(found) => match found.value {
+                            .Some(value) => {
+                                return source_package_agreed_target(
+                                    manifest,
+                                    value,
+                                    found.star,
+                                    0,
+                                    resolver.sources.clone(),
+                                )
+                            }
+                            .None => return .None
+                        },
+                        .None => return .None
+                    }
+                }
+                _ => return .None
+            }
+        }
+        if subpath.len() > 0 {
+            let value = std.json.Value.Str { value: ".$subpath" }
+            return source_package_target_reference(
+                manifest,
+                value,
+                .None,
+                resolver.sources.clone(),
+            )
+        }
+        let entries: Vec<Option<std.json.Value>> = Vec.new()
+        let main_value = match source_config_obj_get(manifest.value.clone(), "main") {
+            .Some(value) => {
+                if value.is_null() {
+                    std.json.Value.Str { value: "./index".clone() }
+                } else {
+                    value
+                }
+            }
+            .None => std.json.Value.Str { value: "./index".clone() }
+        }
+        entries.push(.Some(main_value))
+        if source_config_obj_has(manifest.value.clone(), "module") {
+            entries.push(source_config_obj_get(manifest.value.clone(), "module"))
+        }
+        let resolved: Vec<Option<str>> = Vec.new()
+        for entry in entries {
+            match entry {
+                .Some(value) => match source_config_is_str(value.clone()) {
+                    .Some(text) => {
+                        let normalized = if text.starts_with("./") {
+                            text
+                        } else {
+                            "./$text"
+                        }
+                        let target_value = std.json.Value.Str { value: normalized }
+                        resolved.push(source_package_target_reference(
+                            manifest.clone(),
+                            target_value,
+                            .None,
+                            resolver.sources.clone(),
+                        ))
+                    }
+                    .None => resolved.push(.None)
+                },
+                .None => resolved.push(.None)
+            }
+        }
+        if resolved.len() == 0 {
+            return .None
+        }
+        let first_opt = resolved[0].clone()
+        let first = match first_opt {
+            .Some(found) => found,
+            .None => return .None
+        }
+        for item in resolved {
+            match item {
+                .Some(found) => {
+                    if found != first {
+                        return .None
+                    }
+                }
+                .None => return .None
+            }
+        }
+        .Some(first)
+    }
+}
+
+pub fn source_package_resolver_disabled(sources: Set<str>) -> SourcePackageResolver {
+    SourcePackageResolver {
+        disabled: true,
+        manifests: Map.new(),
+        packages: Map.new(),
+        sources: sources.clone(),
+    }
+}
+
+pub fn SourcePackageResolver.resolve(
+    resolver: SourcePackageResolver,
+    from: str,
+    request: str,
+) -> Option<str> {
+    if resolver.disabled {
+        return .None
+    }
+    let own = source_package_nearest_manifest(resolver.clone(), from.clone())
+    source_package_resolve_request(resolver, own, request)
+}
+
+fn source_package_flush_warnings(loader: SourceConfigLoader, mut scan: RepositoryScanContext) {
+    for warning in loader.warnings {
+        scan.warnings.push(warning.clone())
+    }
+}
+
+pub fn source_package_references_new(
+    mut scan: RepositoryScanContext,
+    inventory: Set<str>,
+    sources: Set<str>,
+) -> SourcePackageResolver needs { std.sys.Fs } {
+    let mut_loader = source_config_loader_new(scan.clone(), inventory.clone())
+    let filenames: Vec<str> = Vec.new()
+    for file in inventory.items_view() {
+        if source_config_basename(file.clone()) == "package.json" {
+            filenames.push(file.clone())
+        }
+    }
+    filenames.sort()
+    if filenames.len() > 2048 {
+        mut_loader.warn(
+            "Source resolution incomplete: more than 2048 package manifests; workspace traversal disabled.",
+        )
+        source_package_flush_warnings(mut_loader, mut scan)
+        return SourcePackageResolver {
+            disabled: true,
+            manifests: Map.new(),
+            packages: Map.new(),
+            sources: sources.clone(),
+        }
+    }
+    let manifests: Map<str, SourcePackageManifest> = Map.new()
+    for filename in filenames {
+        let value = match mut_loader.read_config(filename.clone(), false) {
+            .Some(found) => found,
+            .None => source_config_empty_object()
+        }
+        let directory = source_config_dirname(filename.clone())
+        let _ = manifests.insert(directory.clone(), SourcePackageManifest {
+            directory: directory.clone(),
+            value,
+        })
+    }
+    let mut_workspace_paths = source_package_discover_workspace_paths(mut mut_loader, manifests.clone())
+    if mut_workspace_paths.len() <= 1 && scan.workspace_manifests.len() > 0 {
+        mut_workspace_paths = scan.workspace_manifests.clone()
+    }
+    let workspace_paths = mut_workspace_paths
+    let workspace_set: Set<str> = Set.new()
+    for path in workspace_paths {
+        let _ = workspace_set.insert(path.clone())
+    }
+    let packages: Map<str, Vec<SourcePackageManifest>> = Map.new()
+    manifests.for_each { directory, manifest =>
+        if directory != "." {
+            let name_opt: Option<str> = match source_config_obj_get(manifest.value.clone(), "name") {
+                .Some(value) => source_config_is_str(value),
+                .None => .None
+            }
+            match name_opt {
+                .Some(name) => {
+                    let manifest_path = "$directory/package.json"
+                    if workspace_set.contains(manifest_path) {
+                        let entries = packages.get(name.clone()) ?? Vec.new()
+                        entries.push(manifest.clone())
+                        let _ = packages.insert(name.clone(), entries)
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    source_package_flush_warnings(mut_loader, mut scan)
+    SourcePackageResolver {
+        disabled: false,
+        manifests,
+        packages,
+        sources: sources.clone(),
+    }
+}

@@ -34,18 +34,20 @@ fn sa_test_barrel_text(prefix: str, count: u64) -> str {
 }
 
 test "source audit detects large wildcard barrel files" {
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("src/index.ts".clone())
-    let _ = scan.text_cache.insert("src/index.ts".clone(), sa_test_barrel_text("", 101))
-    let audit = collect_source_audit(scan)
-    assert audit.wildcard_exports.len() == 101
-    assert audit.barrels.len() == 1
-    assert audit.barrels[0].relative_path == "src/index.ts"
-    assert audit.barrels[0].source_count == 101
-    let small = RepositoryScanContext.new(".")
-    let _ = small.known_paths.insert("src/index.ts".clone())
-    let _ = small.text_cache.insert("src/index.ts".clone(), sa_test_barrel_text("", 100))
-    assert collect_source_audit(small).barrels.len() == 0
+    provide { std.sys.SystemFs } {
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("src/index.ts".clone())
+        let _ = scan.text_cache.insert("src/index.ts".clone(), sa_test_barrel_text("", 101))
+        let audit = collect_source_audit(mut scan)
+        assert audit.wildcard_exports.len() == 101
+        assert audit.barrels.len() == 1
+        assert audit.barrels[0].relative_path == "src/index.ts"
+        assert audit.barrels[0].source_count == 101
+        let small = RepositoryScanContext.new(".")
+        let _ = small.known_paths.insert("src/index.ts".clone())
+        let _ = small.text_cache.insert("src/index.ts".clone(), sa_test_barrel_text("", 100))
+        assert collect_source_audit(mut small).barrels.len() == 0
+    }
 }
 
 test "source audit distinguishes extensionless from explicit relative imports" {
@@ -253,29 +255,31 @@ test "source audit preserves indented import columns and ignores template text" 
 }
 
 test "source audit detects dynamic imports and skips them in barrel graphs" {
-    let audit = source_audit_parse(
-        "src/a.ts",
-        "// import(\"ignored\");\nexport async function load() { return import(\"antd\"); }\n",
-    )
-    assert audit.imports.len() == 1
-    assert audit.imports[0].source == "antd"
-    assert audit.imports[0].dynamic
-    assert audit.imports[0].restricted
+    provide { std.sys.SystemFs } {
+        let audit = source_audit_parse(
+            "src/a.ts",
+            "// import(\"ignored\");\nexport async function load() { return import(\"antd\"); }\n",
+        )
+        assert audit.imports.len() == 1
+        assert audit.imports[0].source == "antd"
+        assert audit.imports[0].dynamic
+        assert audit.imports[0].restricted
 
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("src/index.ts".clone())
-    let _ = scan.text_cache.insert("src/index.ts".clone(), "export * from \"./leaf.ts\";\n".clone())
-    let leaf = "import \"./static\";\n"
-    let i: u64 = 1
-    while i <= 105 {
-        leaf.push("import(\"./d$i\");\n")
-        i += 1
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("src/index.ts".clone())
+        let _ = scan.text_cache.insert("src/index.ts".clone(), "export * from \"./leaf.ts\";\n".clone())
+        let leaf = "import \"./static\";\n"
+        let i: u64 = 1
+        while i <= 105 {
+            leaf.push("import(\"./d$i\");\n")
+            i += 1
+        }
+        let _ = scan.known_paths.insert("src/leaf.ts".clone())
+        let _ = scan.text_cache.insert("src/leaf.ts".clone(), leaf)
+        let result = collect_source_audit(mut scan)
+        assert result.imports.len() == 107
+        assert result.barrels.len() == 0
     }
-    let _ = scan.known_paths.insert("src/leaf.ts".clone())
-    let _ = scan.text_cache.insert("src/leaf.ts".clone(), leaf)
-    let result = collect_source_audit(scan)
-    assert result.imports.len() == 107
-    assert result.barrels.len() == 0
 }
 
 test "source audit extracts component script regions with original lines" {

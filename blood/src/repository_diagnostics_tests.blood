@@ -22,64 +22,70 @@ fn rd_test_ctx(files: Vec<(str, str)>) -> RuleContext {
 }
 
 test "gradle parallel repository diagnostic flags multi-module build" {
-    let ctx = rd_test_ctx([
-        ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
-    ])
-    let wfs = Vec.new()
-    wfs.push(rd_test_wf("./gradlew build")?)
-    let findings = collect_repository_diagnostics(ctx, wfs)
-    assert findings.len() == 1
-    assert findings[0].rule_id == "gradle-parallel-not-enabled"
-    assert findings[0].scope == .Some(.Repository)
-    assert findings[0].score == 55
-    assert findings[0].location.path == "gradle.properties"
-    assert findings[0].message.contains("Gradle parallel build is not enabled")
+    provide { std.sys.SystemFs } {
+        let ctx = rd_test_ctx([
+            ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
+        ])
+        let wfs = Vec.new()
+        wfs.push(rd_test_wf("./gradlew build")?)
+        let findings = collect_repository_diagnostics(ctx, wfs)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "gradle-parallel-not-enabled"
+        assert findings[0].scope == .Some(.Repository)
+        assert findings[0].score == 55
+        assert findings[0].location.path == "gradle.properties"
+        assert findings[0].message.contains("Gradle parallel build is not enabled")
+    }
 }
 
 test "gradle parallel repository diagnostic respects property and parallel flag" {
-    let configured = rd_test_ctx([
-        ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
-        ("gradle.properties".clone(), "org.gradle.parallel=true\n".clone()),
-    ])
-    let wfs = Vec.new()
-    wfs.push(rd_test_wf("./gradlew build")?)
-    assert collect_repository_diagnostics(configured, wfs).len() == 0
+    provide { std.sys.SystemFs } {
+        let configured = rd_test_ctx([
+            ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
+            ("gradle.properties".clone(), "org.gradle.parallel=true\n".clone()),
+        ])
+        let wfs = Vec.new()
+        wfs.push(rd_test_wf("./gradlew build")?)
+        assert collect_repository_diagnostics(configured, wfs).len() == 0
 
-    let single = rd_test_ctx([
-        ("settings.gradle".clone(), "rootProject.name = 'single'\n".clone()),
-    ])
-    let wfs2 = Vec.new()
-    wfs2.push(rd_test_wf("./gradlew build")?)
-    assert collect_repository_diagnostics(single, wfs2).len() == 0
+        let single = rd_test_ctx([
+            ("settings.gradle".clone(), "rootProject.name = 'single'\n".clone()),
+        ])
+        let wfs2 = Vec.new()
+        wfs2.push(rd_test_wf("./gradlew build")?)
+        assert collect_repository_diagnostics(single, wfs2).len() == 0
 
-    let flag = rd_test_ctx([
-        ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
-    ])
-    let wfs3 = Vec.new()
-    wfs3.push(rd_test_wf("./gradlew --parallel build")?)
-    assert collect_repository_diagnostics(flag, wfs3).len() == 0
+        let flag = rd_test_ctx([
+            ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
+        ])
+        let wfs3 = Vec.new()
+        wfs3.push(rd_test_wf("./gradlew --parallel build")?)
+        assert collect_repository_diagnostics(flag, wfs3).len() == 0
+    }
 }
 
 test "gradle build cache repository diagnostic flags hidden scripts" {
-    let ctx = rd_test_ctx([
-        ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
-        ("scripts/build.sh".clone(), "./gradlew build\n".clone()),
-    ])
-    let wfs = Vec.new()
-    wfs.push(rd_test_wf("bash scripts/build.sh")?)
-    let findings = collect_repository_diagnostics(ctx, wfs)
-    assert findings.len() == 1
-    assert findings[0].rule_id == "missing-gradle-build-cache"
-    assert findings[0].score == 48
-    assert findings[0].scope == .Some(.Repository)
+    provide { std.sys.SystemFs } {
+        let ctx = rd_test_ctx([
+            ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
+            ("scripts/build.sh".clone(), "./gradlew build\n".clone()),
+        ])
+        let wfs = Vec.new()
+        wfs.push(rd_test_wf("bash scripts/build.sh")?)
+        let findings = collect_repository_diagnostics(ctx, wfs)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "missing-gradle-build-cache"
+        assert findings[0].score == 48
+        assert findings[0].scope == .Some(.Repository)
 
-    let configured = rd_test_ctx([
-        ("settings.gradle".clone(), "buildCache { local { enabled = true } }\ninclude 'a'\ninclude 'b'\n".clone()),
-        ("scripts/build.sh".clone(), "./gradlew build\n".clone()),
-    ])
-    let wfs2 = Vec.new()
-    wfs2.push(rd_test_wf("bash scripts/build.sh")?)
-    assert collect_repository_diagnostics(configured, wfs2).len() == 0
+        let configured = rd_test_ctx([
+            ("settings.gradle".clone(), "buildCache { local { enabled = true } }\ninclude 'a'\ninclude 'b'\n".clone()),
+            ("scripts/build.sh".clone(), "./gradlew build\n".clone()),
+        ])
+        let wfs2 = Vec.new()
+        wfs2.push(rd_test_wf("bash scripts/build.sh")?)
+        assert collect_repository_diagnostics(configured, wfs2).len() == 0
+    }
 }
 
 test "typescript 7 and 5 milestone repository diagnostics use cached package json" {
@@ -106,139 +112,147 @@ test "typescript 7 and 5 milestone repository diagnostics use cached package jso
 }
 
 test "large barrel repository diagnostic flags generated and declaration advisories" {
-    let ctx = RuleContext.new()
-    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("package.json".clone())
-    let _ = scan.text_cache.insert("package.json".clone(), "{}".clone())
-    let _ = scan.known_paths.insert("src/index.ts".clone())
-    let text = "export * from \"./mod0\";\n"
-    let i: u64 = 1
-    while i < 101 {
-        text.push("export * from \"./mod$i\";\n")
-        i += 1
+    provide { std.sys.SystemFs } {
+        let ctx = RuleContext.new()
+        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("package.json".clone())
+        let _ = scan.text_cache.insert("package.json".clone(), "{}".clone())
+        let _ = scan.known_paths.insert("src/index.ts".clone())
+        let text = "export * from \"./mod0\";\n"
+        let i: u64 = 1
+        while i < 101 {
+            text.push("export * from \"./mod$i\";\n")
+            i += 1
+        }
+        let _ = scan.text_cache.insert("src/index.ts".clone(), text.clone())
+        ctx.scan_context = .Some(scan)
+        let findings = collect_detected_large_barrel_file(ctx.clone())
+        assert findings.len() == 1
+        assert findings[0].rule_id == "detected-large-barrel-file"
+        assert findings[0].scope == .Some(.Repository)
+        assert findings[0].severity == .Warning
+        assert findings[0].score == 92
+        assert findings[0].message.contains("at least 101 distinct module references")
+
+        let generated_ctx = RuleContext.new()
+        generated_ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        let gscan = RepositoryScanContext.new(".")
+        let _ = gscan.known_paths.insert("package.json".clone())
+        let _ = gscan.text_cache.insert("package.json".clone(), "{}".clone())
+        let _ = gscan.known_paths.insert("src/index.ts".clone())
+        let _ = gscan.text_cache.insert("src/index.ts".clone(), "// generated file\n$text".clone())
+        generated_ctx.scan_context = .Some(gscan)
+        let gf = collect_detected_large_barrel_file(generated_ctx)
+        assert gf.len() == 1
+        assert gf[0].severity == .Suggestion
+        assert gf[0].score == 36
+
+        let oxlint = RuleContext.new()
+        oxlint.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        oxlint.eslint.uses_oxlint = true
+        oxlint.scan_context = .Some(RepositoryScanContext.new("."))
+        assert collect_detected_large_barrel_file(oxlint).len() == 0
     }
-    let _ = scan.text_cache.insert("src/index.ts".clone(), text.clone())
-    ctx.scan_context = .Some(scan)
-    let findings = collect_detected_large_barrel_file(ctx.clone())
-    assert findings.len() == 1
-    assert findings[0].rule_id == "detected-large-barrel-file"
-    assert findings[0].scope == .Some(.Repository)
-    assert findings[0].severity == .Warning
-    assert findings[0].score == 92
-    assert findings[0].message.contains("at least 101 distinct module references")
-
-    let generated_ctx = RuleContext.new()
-    generated_ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    let gscan = RepositoryScanContext.new(".")
-    let _ = gscan.known_paths.insert("package.json".clone())
-    let _ = gscan.text_cache.insert("package.json".clone(), "{}".clone())
-    let _ = gscan.known_paths.insert("src/index.ts".clone())
-    let _ = gscan.text_cache.insert("src/index.ts".clone(), "// generated file\n$text".clone())
-    generated_ctx.scan_context = .Some(gscan)
-    let gf = collect_detected_large_barrel_file(generated_ctx)
-    assert gf.len() == 1
-    assert gf[0].severity == .Suggestion
-    assert gf[0].score == 36
-
-    let oxlint = RuleContext.new()
-    oxlint.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    oxlint.eslint.uses_oxlint = true
-    oxlint.scan_context = .Some(RepositoryScanContext.new("."))
-    assert collect_detected_large_barrel_file(oxlint).len() == 0
 }
 
 test "explicit import extension diagnostic flags extensionless relative imports" {
-    let ctx = RuleContext.new()
-    ctx.repository.looks_large_or_complex = true
-    ctx.frameworks.uses_vite = true
-    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("package.json".clone())
-    let _ = scan.text_cache.insert("package.json".clone(), "{}".clone())
-    let _ = scan.known_paths.insert("src/a.ts".clone())
-    let _ = scan.text_cache.insert(
-        "src/a.ts".clone(),
-        "import { x } from \"./foo\";\nimport y from \"./bar.ts\";\n".clone(),
-    )
-    ctx.scan_context = .Some(scan)
-    let findings = collect_prefer_explicit_import_extensions(ctx.clone())
-    assert findings.len() == 1
-    assert findings[0].rule_id == "prefer-explicit-import-extensions"
-    assert findings[0].scope == .Some(.Repository)
-    assert findings[0].score == 84
-    assert findings[0].message.contains("./foo")
-    assert findings[0].location.path == "src/a.ts"
+    provide { std.sys.SystemFs } {
+        let ctx = RuleContext.new()
+        ctx.repository.looks_large_or_complex = true
+        ctx.frameworks.uses_vite = true
+        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("package.json".clone())
+        let _ = scan.text_cache.insert("package.json".clone(), "{}".clone())
+        let _ = scan.known_paths.insert("src/a.ts".clone())
+        let _ = scan.text_cache.insert(
+            "src/a.ts".clone(),
+            "import { x } from \"./foo\";\nimport y from \"./bar.ts\";\n".clone(),
+        )
+        ctx.scan_context = .Some(scan)
+        let findings = collect_prefer_explicit_import_extensions(ctx.clone())
+        assert findings.len() == 1
+        assert findings[0].rule_id == "prefer-explicit-import-extensions"
+        assert findings[0].scope == .Some(.Repository)
+        assert findings[0].score == 84
+        assert findings[0].message.contains("./foo")
+        assert findings[0].location.path == "src/a.ts"
 
-    let small = RuleContext.new()
-    small.frameworks.uses_vite = true
-    small.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    small.scan_context = .Some(RepositoryScanContext.new("."))
-    assert collect_prefer_explicit_import_extensions(small).len() == 0
+        let small = RuleContext.new()
+        small.frameworks.uses_vite = true
+        small.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        small.scan_context = .Some(RepositoryScanContext.new("."))
+        assert collect_prefer_explicit_import_extensions(small).len() == 0
+    }
 }
 
 test "direct import repository diagnostics match installed package root imports" {
-    let ctx = RuleContext.new()
-    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("package.json".clone())
-    let _ = scan.text_cache.insert(
-        "package.json".clone(),
-        "{\"devDependencies\":{\"date-fns\":\"^4.0.0\",\"lodash-es\":\"^4.17.21\"}}".clone(),
-    )
-    let _ = scan.known_paths.insert("src/a.ts".clone())
-    let _ = scan.text_cache.insert(
-        "src/a.ts".clone(),
-        "import { format } from \"date-fns\";\nimport debounce from \"lodash-es/debounce\";\n".clone(),
-    )
-    ctx.scan_context = .Some(scan)
-    let findings = collect_direct_import_repository_diagnostics(ctx.clone())
-    assert findings.len() == 1
-    assert findings[0].rule_id == "prefer-direct-date-fns-imports"
-    assert findings[0].score == 74
-    assert findings[0].scope == .Some(.Repository)
-    assert findings[0].location.path == "src/a.ts"
-    assert findings[0].message.contains("top-level date-fns import")
+    provide { std.sys.SystemFs } {
+        let ctx = RuleContext.new()
+        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("package.json".clone())
+        let _ = scan.text_cache.insert(
+            "package.json".clone(),
+            "{\"devDependencies\":{\"date-fns\":\"^4.0.0\",\"lodash-es\":\"^4.17.21\"}}".clone(),
+        )
+        let _ = scan.known_paths.insert("src/a.ts".clone())
+        let _ = scan.text_cache.insert(
+            "src/a.ts".clone(),
+            "import { format } from \"date-fns\";\nimport debounce from \"lodash-es/debounce\";\n".clone(),
+        )
+        ctx.scan_context = .Some(scan)
+        let findings = collect_direct_import_repository_diagnostics(ctx.clone())
+        assert findings.len() == 1
+        assert findings[0].rule_id == "prefer-direct-date-fns-imports"
+        assert findings[0].score == 74
+        assert findings[0].scope == .Some(.Repository)
+        assert findings[0].location.path == "src/a.ts"
+        assert findings[0].message.contains("top-level date-fns import")
 
-    let lodash_ctx = RuleContext.new()
-    lodash_ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    let lscan = RepositoryScanContext.new(".")
-    let _ = lscan.known_paths.insert("package.json".clone())
-    let _ = lscan.text_cache.insert("package.json".clone(), "{\"dependencies\":{\"lodash-es\":\"4.17.21\"}}".clone())
-    let _ = lscan.known_paths.insert("src/a.ts".clone())
-    let _ = lscan.text_cache.insert("src/a.ts".clone(), "import { debounce } from \"lodash-es\";\n".clone())
-    lodash_ctx.scan_context = .Some(lscan)
-    let lf = collect_direct_import_repository_diagnostics(lodash_ctx)
-    assert lf.len() == 1
-    assert lf[0].rule_id == "prefer-direct-lodash-es-imports"
-    assert lf[0].score == 76
+        let lodash_ctx = RuleContext.new()
+        lodash_ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        let lscan = RepositoryScanContext.new(".")
+        let _ = lscan.known_paths.insert("package.json".clone())
+        let _ = lscan.text_cache.insert("package.json".clone(), "{\"dependencies\":{\"lodash-es\":\"4.17.21\"}}".clone())
+        let _ = lscan.known_paths.insert("src/a.ts".clone())
+        let _ = lscan.text_cache.insert("src/a.ts".clone(), "import { debounce } from \"lodash-es\";\n".clone())
+        lodash_ctx.scan_context = .Some(lscan)
+        let lf = collect_direct_import_repository_diagnostics(lodash_ctx)
+        assert lf.len() == 1
+        assert lf[0].rule_id == "prefer-direct-lodash-es-imports"
+        assert lf[0].score == 76
+    }
 }
 
 test "direct import diagnostics cover UI and icon package patterns" {
-    let ctx = RuleContext.new()
-    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("package.json".clone())
-    let _ = scan.text_cache.insert(
-        "package.json".clone(),
-        "{\"dependencies\":{\"antd\":\"^5.0.0\",\"lucide-react\":\"^0.400.0\",\"react-icons\":\"^5.0.0\"}}".clone(),
-    )
-    let _ = scan.known_paths.insert("src/a.tsx".clone())
-    let _ = scan.text_cache.insert(
-        "src/a.tsx".clone(),
-        "import { Button } from \"antd\";\nimport { DynamicIcon } from \"lucide-react/dynamic\";\nimport { FaBeer } from \"react-icons/fa\";\n".clone(),
-    )
-    ctx.scan_context = .Some(scan)
-    let findings = collect_direct_import_repository_diagnostics(ctx)
-    assert findings.len() == 3
-    let ids: Vec<str> = Vec.new()
-    for f in findings {
-        ids.push(f.rule_id.clone())
-        assert f.scope == .Some(.Repository)
+    provide { std.sys.SystemFs } {
+        let ctx = RuleContext.new()
+        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("package.json".clone())
+        let _ = scan.text_cache.insert(
+            "package.json".clone(),
+            "{\"dependencies\":{\"antd\":\"^5.0.0\",\"lucide-react\":\"^0.400.0\",\"react-icons\":\"^5.0.0\"}}".clone(),
+        )
+        let _ = scan.known_paths.insert("src/a.tsx".clone())
+        let _ = scan.text_cache.insert(
+            "src/a.tsx".clone(),
+            "import { Button } from \"antd\";\nimport { DynamicIcon } from \"lucide-react/dynamic\";\nimport { FaBeer } from \"react-icons/fa\";\n".clone(),
+        )
+        ctx.scan_context = .Some(scan)
+        let findings = collect_direct_import_repository_diagnostics(ctx)
+        assert findings.len() == 3
+        let ids: Vec<str> = Vec.new()
+        for f in findings {
+            ids.push(f.rule_id.clone())
+            assert f.scope == .Some(.Repository)
+        }
+        assert ids.contains("prefer-direct-antd-imports".clone())
+        assert ids.contains("avoid-lucide-dynamic-icon".clone())
+        assert ids.contains("prefer-direct-react-icons-imports".clone())
     }
-    assert ids.contains("prefer-direct-antd-imports".clone())
-    assert ids.contains("avoid-lucide-dynamic-icon".clone())
-    assert ids.contains("prefer-direct-react-icons-imports".clone())
 }
 
 test "large file repository diagnostic aggregates data and binaries with score tiers" {
@@ -286,67 +300,69 @@ test "large file repository diagnostic aggregates data and binaries with score t
 }
 
 test "large Jest snapshot diagnostics cover inline and external snapshots with gates" {
-    let ctx = RuleContext.new()
-    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("package.json".clone())
-    let _ = scan.text_cache.insert(
-        "package.json".clone(),
-        "{\"devDependencies\":{\"jest\":\"^29.0.0\"}}".clone(),
-    )
-    let inline = "expect(value).toMatchInlineSnapshot(\"line"
-    let i: u64 = 0
-    while i < 60 {
-        inline.push("\\nline")
-        i += 1
-    }
-    inline.push("\");")
-    let _ = scan.known_paths.insert("src/a.test.js".clone())
-    let _ = scan.text_cache.insert("src/a.test.js".clone(), inline.clone())
-    let external = "exports[`large external snapshot 1`] = `\n"
-    let j: u64 = 0
-    while j < 305 {
-        external.push("line$j\n")
-        j += 1
-    }
-    external.push("`;")
-    let _ = scan.known_paths.insert("__snapshots__/a.test.js.snap".clone())
-    let _ = scan.text_cache.insert("__snapshots__/a.test.js.snap".clone(), external.clone())
-    ctx.scan_context = .Some(scan)
-    let findings = collect_large_jest_snapshot(ctx.clone())
-    assert findings.len() == 2
-    let mut_inline = false
-    let mut_external = false
-    for f in findings {
-        assert f.rule_id == "large-jest-snapshot"
-        assert f.scope == .Some(.Repository)
-        assert f.severity == .Warning
-        assert f.confidence == .High
-        assert f.score == 78
-        assert f.docs_path == "docs/rules/large-jest-snapshot.md"
-        if f.location.path == "src/a.test.js" {
-            mut_inline = true
-            assert f.message.contains("inline snapshot is 61 lines long")
-            assert f.location.line == 1
+    provide { std.sys.SystemFs } {
+        let ctx = RuleContext.new()
+        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("package.json".clone())
+        let _ = scan.text_cache.insert(
+            "package.json".clone(),
+            "{\"devDependencies\":{\"jest\":\"^29.0.0\"}}".clone(),
+        )
+        let inline = "expect(value).toMatchInlineSnapshot(\"line"
+        let i: u64 = 0
+        while i < 60 {
+            inline.push("\\nline")
+            i += 1
         }
-        if f.location.path == "__snapshots__/a.test.js.snap" {
-            mut_external = true
-            assert f.message.contains("large external snapshot 1")
-            assert f.message.contains("307 lines long")
-            assert f.location.line == 1
+        inline.push("\");")
+        let _ = scan.known_paths.insert("src/a.test.js".clone())
+        let _ = scan.text_cache.insert("src/a.test.js".clone(), inline.clone())
+        let external = "exports[`large external snapshot 1`] = `\n"
+        let j: u64 = 0
+        while j < 305 {
+            external.push("line$j\n")
+            j += 1
         }
-    }
-    assert mut_inline
-    assert mut_external
+        external.push("`;")
+        let _ = scan.known_paths.insert("__snapshots__/a.test.js.snap".clone())
+        let _ = scan.text_cache.insert("__snapshots__/a.test.js.snap".clone(), external.clone())
+        ctx.scan_context = .Some(scan)
+        let findings = collect_large_jest_snapshot(ctx.clone())
+        assert findings.len() == 2
+        let mut_inline = false
+        let mut_external = false
+        for f in findings {
+            assert f.rule_id == "large-jest-snapshot"
+            assert f.scope == .Some(.Repository)
+            assert f.severity == .Warning
+            assert f.confidence == .High
+            assert f.score == 78
+            assert f.docs_path == "docs/rules/large-jest-snapshot.md"
+            if f.location.path == "src/a.test.js" {
+                mut_inline = true
+                assert f.message.contains("inline snapshot is 61 lines long")
+                assert f.location.line == 1
+            }
+            if f.location.path == "__snapshots__/a.test.js.snap" {
+                mut_external = true
+                assert f.message.contains("large external snapshot 1")
+                assert f.message.contains("307 lines long")
+                assert f.location.line == 1
+            }
+        }
+        assert mut_inline
+        assert mut_external
 
-    let jest_repo = RepositoryScanContext.new("/tmp/jest")
-    let _ = jest_repo.known_paths.insert("package.json".clone())
-    let _ = jest_repo.text_cache.insert(
-        "package.json".clone(),
-        "{\"devDependencies\":{\"jest\":\"^29.0.0\"}}".clone(),
-    )
-    ctx.scan_context = .Some(jest_repo)
-    assert collect_large_jest_snapshot(ctx).len() == 0
+        let jest_repo = RepositoryScanContext.new("/tmp/jest")
+        let _ = jest_repo.known_paths.insert("package.json".clone())
+        let _ = jest_repo.text_cache.insert(
+            "package.json".clone(),
+            "{\"devDependencies\":{\"jest\":\"^29.0.0\"}}".clone(),
+        )
+        ctx.scan_context = .Some(jest_repo)
+        assert collect_large_jest_snapshot(ctx).len() == 0
+    }
 }
 
 test "pydantic v1 pin and outdated v2 constraints are reported" {
@@ -421,84 +437,86 @@ test "pydantic v1 pin and outdated v2 constraints are reported" {
 }
 
 test "extra direct import diagnostics cover UI, icon, effect, MUI, and SVG rules" {
-    let ctx = RuleContext.new()
-    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("package.json".clone())
-    let _ = scan.text_cache.insert(
-        "package.json".clone(),
-        "{\"dependencies\":{\"@mui/material\":\"^5.0.0\",\"react-bootstrap\":\"^2.0.0\",\"@headlessui/react\":\"^1.7.0\",\"lucide-angular\":\"^0.400.0\",\"@tabler/icons-react\":\"^3.0.0\",\"@heroicons/react\":\"^2.0.0\",\"@fortawesome/free-solid-svg-icons\":\"^6.0.0\",\"effect\":\"^3.0.0\",\"@effect/platform\":\"^0.50.0\",\"react-icons\":\"^5.0.0\"}}".clone(),
-    )
-    let _ = scan.known_paths.insert("src/ui.tsx".clone())
-    let _ = scan.text_cache.insert(
-        "src/ui.tsx".clone(),
-        "import { Button } from \"@mui/material\";\nimport { Button as B } from \"react-bootstrap\";\nimport { Dialog } from \"@headlessui/react\";\nimport { icons } from \"lucide-angular\";\nimport { IconSearch } from \"@tabler/icons-react\";\nimport { CheckIcon } from \"@heroicons/react/24/solid\";\nimport { faCoffee } from \"@fortawesome/free-solid-svg-icons\";\nimport { FaBeer } from \"react-icons/fa\";\nimport { FaBeer as DirectBeer } from \"react-icons/fa/FaBeer\";\n".clone(),
-    )
-    let _ = scan.known_paths.insert("src/effect.ts".clone())
-    let _ = scan.text_cache.insert(
-        "src/effect.ts".clone(),
-        "import { Effect } from \"effect\";\nimport { X } from \"@effect/platform\";\nimport { Y } from \"@effect/platform/stream\";\n".clone(),
-    )
-    let _ = scan.known_paths.insert("src/logo.tsx".clone())
-    let _ = scan.text_cache.insert(
-        "src/logo.tsx".clone(),
-        "import { ReactComponent as Logo } from \"./logo.svg\";\nimport logoUrl from \"./asset.svg\";\nimport logoReact from \"./icon.svg?react\";\n".clone(),
-    )
-    let _ = scan.known_paths.insert("src/icons/Icon.tsx".clone())
-    let _ = scan.text_cache.insert(
-        "src/icons/Icon.tsx".clone(),
-        "import logoReact from \"./icon.svg?react\";\n".clone(),
-    )
-    ctx.scan_context = .Some(scan)
-    let findings = collect_extra_direct_import_repository_diagnostics(ctx.clone())
-    let ids: Vec<str> = Vec.new()
-    for f in findings.clone() {
-        ids.push(f.rule_id.clone())
-        assert f.scope == .Some(.Repository)
-        if f.rule_id == "avoid-mui-barrel-imports" {
-            assert f.severity == .Suggestion
-            assert f.confidence == .High
-        } else {
-            assert f.severity == .Warning
+    provide { std.sys.SystemFs } {
+        let ctx = RuleContext.new()
+        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("package.json".clone())
+        let _ = scan.text_cache.insert(
+            "package.json".clone(),
+            "{\"dependencies\":{\"@mui/material\":\"^5.0.0\",\"react-bootstrap\":\"^2.0.0\",\"@headlessui/react\":\"^1.7.0\",\"lucide-angular\":\"^0.400.0\",\"@tabler/icons-react\":\"^3.0.0\",\"@heroicons/react\":\"^2.0.0\",\"@fortawesome/free-solid-svg-icons\":\"^6.0.0\",\"effect\":\"^3.0.0\",\"@effect/platform\":\"^0.50.0\",\"react-icons\":\"^5.0.0\"}}".clone(),
+        )
+        let _ = scan.known_paths.insert("src/ui.tsx".clone())
+        let _ = scan.text_cache.insert(
+            "src/ui.tsx".clone(),
+            "import { Button } from \"@mui/material\";\nimport { Button as B } from \"react-bootstrap\";\nimport { Dialog } from \"@headlessui/react\";\nimport { icons } from \"lucide-angular\";\nimport { IconSearch } from \"@tabler/icons-react\";\nimport { CheckIcon } from \"@heroicons/react/24/solid\";\nimport { faCoffee } from \"@fortawesome/free-solid-svg-icons\";\nimport { FaBeer } from \"react-icons/fa\";\nimport { FaBeer as DirectBeer } from \"react-icons/fa/FaBeer\";\n".clone(),
+        )
+        let _ = scan.known_paths.insert("src/effect.ts".clone())
+        let _ = scan.text_cache.insert(
+            "src/effect.ts".clone(),
+            "import { Effect } from \"effect\";\nimport { X } from \"@effect/platform\";\nimport { Y } from \"@effect/platform/stream\";\n".clone(),
+        )
+        let _ = scan.known_paths.insert("src/logo.tsx".clone())
+        let _ = scan.text_cache.insert(
+            "src/logo.tsx".clone(),
+            "import { ReactComponent as Logo } from \"./logo.svg\";\nimport logoUrl from \"./asset.svg\";\nimport logoReact from \"./icon.svg?react\";\n".clone(),
+        )
+        let _ = scan.known_paths.insert("src/icons/Icon.tsx".clone())
+        let _ = scan.text_cache.insert(
+            "src/icons/Icon.tsx".clone(),
+            "import logoReact from \"./icon.svg?react\";\n".clone(),
+        )
+        ctx.scan_context = .Some(scan)
+        let findings = collect_extra_direct_import_repository_diagnostics(ctx.clone())
+        let ids: Vec<str> = Vec.new()
+        for f in findings.clone() {
+            ids.push(f.rule_id.clone())
+            assert f.scope == .Some(.Repository)
+            if f.rule_id == "avoid-mui-barrel-imports" {
+                assert f.severity == .Suggestion
+                assert f.confidence == .High
+            } else {
+                assert f.severity == .Warning
+            }
         }
-    }
-    assert ids.contains("avoid-mui-barrel-imports".clone())
-    assert ids.contains("prefer-direct-react-bootstrap-imports".clone())
-    assert ids.contains("prefer-direct-headlessui-react-imports".clone())
-    assert ids.contains("avoid-lucide-angular-icons-registry".clone())
-    assert ids.contains("prefer-direct-tabler-icons-imports".clone())
-    assert ids.contains("prefer-direct-heroicons-imports".clone())
-    assert ids.contains("prefer-direct-font-awesome-imports".clone())
-    assert ids.contains("prefer-direct-effect-imports".clone())
-    assert ids.contains("avoid-svg-component-imports".clone())
-    // react-icons is handled by the original direct-import collector, not this pass.
-    assert !ids.contains("prefer-direct-react-icons-imports".clone())
-    let effect_count: u64 = 0
-    let svg_paths: Vec<str> = Vec.new()
-    for f in findings.clone() {
-        if f.rule_id == "prefer-direct-effect-imports" {
-            effect_count += 1
-            assert f.location.path == "src/effect.ts"
-            assert !f.message.contains("@effect/platform/stream")
+        assert ids.contains("avoid-mui-barrel-imports".clone())
+        assert ids.contains("prefer-direct-react-bootstrap-imports".clone())
+        assert ids.contains("prefer-direct-headlessui-react-imports".clone())
+        assert ids.contains("avoid-lucide-angular-icons-registry".clone())
+        assert ids.contains("prefer-direct-tabler-icons-imports".clone())
+        assert ids.contains("prefer-direct-heroicons-imports".clone())
+        assert ids.contains("prefer-direct-font-awesome-imports".clone())
+        assert ids.contains("prefer-direct-effect-imports".clone())
+        assert ids.contains("avoid-svg-component-imports".clone())
+        // react-icons is handled by the original direct-import collector, not this pass.
+        assert !ids.contains("prefer-direct-react-icons-imports".clone())
+        let effect_count: u64 = 0
+        let svg_paths: Vec<str> = Vec.new()
+        for f in findings.clone() {
+            if f.rule_id == "prefer-direct-effect-imports" {
+                effect_count += 1
+                assert f.location.path == "src/effect.ts"
+                assert !f.message.contains("@effect/platform/stream")
+            }
+            if f.rule_id == "avoid-svg-component-imports" {
+                svg_paths.push(f.location.path.clone())
+            }
         }
-        if f.rule_id == "avoid-svg-component-imports" {
-            svg_paths.push(f.location.path.clone())
-        }
-    }
-    assert effect_count == 2
-    assert svg_paths.len() == 2
-    assert svg_paths.contains("src/logo.tsx".clone())
+        assert effect_count == 2
+        assert svg_paths.len() == 2
+        assert svg_paths.contains("src/logo.tsx".clone())
 
-    let direct = collect_direct_import_repository_diagnostics(ctx)
-    let mut_react_icons: u64 = 0
-    for f in direct.clone() {
-        if f.rule_id == "prefer-direct-react-icons-imports" {
-            mut_react_icons += 1
-            assert f.message.contains("react-icons/fa")
-            assert !f.message.contains("react-icons/fa/FaBeer")
+        let direct = collect_direct_import_repository_diagnostics(ctx)
+        let mut_react_icons: u64 = 0
+        for f in direct.clone() {
+            if f.rule_id == "prefer-direct-react-icons-imports" {
+                mut_react_icons += 1
+                assert f.message.contains("react-icons/fa")
+                assert !f.message.contains("react-icons/fa/FaBeer")
+            }
         }
+        assert mut_react_icons == 1
     }
-    assert mut_react_icons == 1
 }
 
 test "outdated Husky and redundant bootstrap diagnostics use repository hook signals" {
@@ -2809,26 +2827,28 @@ test "pytest testpaths and norecursedirs repository diagnostics" {
 }
 
 test "pytest repo diagnostics through dispatch" {
-    let ctx = rd_test_ctx([
-        ("pyproject.toml".clone(), "[tool.pytest.ini_options]\nnorecursedirs = \"tests\"\n".clone()),
-        (".git/config".clone(), "[core]\n".clone()),
-        ("node_modules/pkg/index.js".clone(), "module.exports = {};\n".clone()),
-    ])
-    let wf = parse_workflow(
-        ".github/workflows/ci.yml",
-        "",
-        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pytest tests/\n",
-    )?
-    let wfs = Vec.new()
-    wfs.push(wf)
-    let all = collect_repository_diagnostics(ctx, wfs)
-    let matched = Vec.new()
-    for f in all {
-        if f.rule_id == "pytest-norecursedirs-override" {
-            matched.push(f.clone())
+    provide { std.sys.SystemFs } {
+        let ctx = rd_test_ctx([
+            ("pyproject.toml".clone(), "[tool.pytest.ini_options]\nnorecursedirs = \"tests\"\n".clone()),
+            (".git/config".clone(), "[core]\n".clone()),
+            ("node_modules/pkg/index.js".clone(), "module.exports = {};\n".clone()),
+        ])
+        let wf = parse_workflow(
+            ".github/workflows/ci.yml",
+            "",
+            "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pytest tests/\n",
+        )?
+        let wfs = Vec.new()
+        wfs.push(wf)
+        let all = collect_repository_diagnostics(ctx, wfs)
+        let matched = Vec.new()
+        for f in all {
+            if f.rule_id == "pytest-norecursedirs-override" {
+                matched.push(f.clone())
+            }
         }
+        assert matched.len() == 1
     }
-    assert matched.len() == 1
 }
 
 test "Prettier and ESLint repository diagnostics" {
@@ -3873,67 +3893,71 @@ test "prefer oxlint type check over tsc repository diagnostic" {
 }
 
 test "elixir repository diagnostics (.tool-versions and Dockerfile)" {
-    let ctx = rd_test_ctx([
-        ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
-        (".tool-versions".clone(), "erlang 25.3.2\nelixir 1.14.5\n".clone()),
-        ("Dockerfile".clone(), "FROM elixir:1.15.7-otp-25.3.2\nWORKDIR /app\n".clone()),
-    ])
-    let wfs = Vec.new()
-    wfs.push(rd_test_wf("mix test")?)
-    let findings = collect_repository_diagnostics(ctx, wfs)
-    let otp = findings.filter({ f => f.rule_id == "elixir-otp-version-performance" })
-    assert otp.len() == 4
-    assert otp[0].location.path == "Dockerfile"
-    assert otp[0].location.line == 1
-    assert otp[0].score == 58
-    assert otp[0].message == "OTP 25 may impact CI test/runtime performance."
-    assert otp[0].measurement_hint == "Check the elixir version used in your CI pipeline."
-    assert otp[0].ai_handoff == "Review Dockerfile:1 for OTP version."
-    assert otp[1].message.contains("Elixir 1.15.7")
-    assert otp[1].ai_handoff == "Review Dockerfile:1 for Elixir version."
-    assert otp[2].location.path == ".tool-versions"
-    assert otp[2].location.line == 1
-    assert otp[2].score == 48
-    assert otp[2].message == "OTP 25 may impact CI test/runtime performance."
-    assert otp[2].measurement_hint == "Check the erlang version in .tool-versions."
-    assert otp[3].message.contains("Elixir 1.14.5")
-    assert otp[3].location.line == 1
-    assert otp[3].measurement_hint == "Check the elixir version in .tool-versions."
+    provide { std.sys.SystemFs } {
+        let ctx = rd_test_ctx([
+            ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
+            (".tool-versions".clone(), "erlang 25.3.2\nelixir 1.14.5\n".clone()),
+            ("Dockerfile".clone(), "FROM elixir:1.15.7-otp-25.3.2\nWORKDIR /app\n".clone()),
+        ])
+        let wfs = Vec.new()
+        wfs.push(rd_test_wf("mix test")?)
+        let findings = collect_repository_diagnostics(ctx, wfs)
+        let otp = findings.filter({ f => f.rule_id == "elixir-otp-version-performance" })
+        assert otp.len() == 4
+        assert otp[0].location.path == "Dockerfile"
+        assert otp[0].location.line == 1
+        assert otp[0].score == 58
+        assert otp[0].message == "OTP 25 may impact CI test/runtime performance."
+        assert otp[0].measurement_hint == "Check the elixir version used in your CI pipeline."
+        assert otp[0].ai_handoff == "Review Dockerfile:1 for OTP version."
+        assert otp[1].message.contains("Elixir 1.15.7")
+        assert otp[1].ai_handoff == "Review Dockerfile:1 for Elixir version."
+        assert otp[2].location.path == ".tool-versions"
+        assert otp[2].location.line == 1
+        assert otp[2].score == 48
+        assert otp[2].message == "OTP 25 may impact CI test/runtime performance."
+        assert otp[2].measurement_hint == "Check the erlang version in .tool-versions."
+        assert otp[3].message.contains("Elixir 1.14.5")
+        assert otp[3].location.line == 1
+        assert otp[3].measurement_hint == "Check the elixir version in .tool-versions."
+    }
 }
 
 test "elixir parallel deps compile repository diagnostic from CircleCI orb" {
-    let circle = "version: 2.1\norbs:\n  elixir: erlef/elixir@1.0\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - checkout\n      - run: make test\nworkflows:\n  ci:\n    jobs: [build]\n".clone()
-    let ctx = rd_test_ctx([
-        ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
-        (".tool-versions".clone(), "erlang 27.0\nelixir 1.19.4\n".clone()),
-        (".circleci/config.yml".clone(), circle),
-        ("Makefile".clone(), "test:\n\tmix test\n".clone()),
-    ])
-    let wfs = Vec.new()
-    let f = collect_repository_diagnostics(ctx, wfs)
-    let hit = f.filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" })
-    assert hit.len() == 1
-    assert hit[0].location.path == ".tool-versions"
-    assert hit[0].location.line == 2
-    assert hit[0].score == 50
-    assert hit[0].confidence == .Medium
-    assert hit[0].message == ".tool-versions declares Elixir 1.19.4 but MIX_OS_DEPS_COMPILE_PARTITION_COUNT is not visible in the CircleCI Elixir compile path."
-    assert hit[0].why.contains("CircleCI orb may configure it internally")
-    assert hit[0].ai_handoff.contains(".circleci/config.yml")
+    provide { std.sys.SystemFs } {
+        let circle = "version: 2.1\norbs:\n  elixir: erlef/elixir@1.0\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - checkout\n      - run: make test\nworkflows:\n  ci:\n    jobs: [build]\n".clone()
+        let ctx = rd_test_ctx([
+            ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
+            (".tool-versions".clone(), "erlang 27.0\nelixir 1.19.4\n".clone()),
+            (".circleci/config.yml".clone(), circle),
+            ("Makefile".clone(), "test:\n\tmix test\n".clone()),
+        ])
+        let wfs = Vec.new()
+        let f = collect_repository_diagnostics(ctx, wfs)
+        let hit = f.filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" })
+        assert hit.len() == 1
+        assert hit[0].location.path == ".tool-versions"
+        assert hit[0].location.line == 2
+        assert hit[0].score == 50
+        assert hit[0].confidence == .Medium
+        assert hit[0].message == ".tool-versions declares Elixir 1.19.4 but MIX_OS_DEPS_COMPILE_PARTITION_COUNT is not visible in the CircleCI Elixir compile path."
+        assert hit[0].why.contains("CircleCI orb may configure it internally")
+        assert hit[0].ai_handoff.contains(".circleci/config.yml")
 
-    let configured = rd_test_ctx([
-        ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
-        (".tool-versions".clone(), "erlang 27.0\nelixir 1.19.4\n".clone()),
-        (".circleci/config.yml".clone(), "version: 2.1\norbs:\n  elixir: erlef/elixir@1.0\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    environment:\n      MIX_OS_DEPS_COMPILE_PARTITION_COUNT: 4\n    steps:\n      - run: mix deps.compile\nworkflows:\n  ci:\n    jobs: [build]\n".clone()),
-    ])
-    assert collect_repository_diagnostics(configured, Vec.new()).filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" }).len() == 0
+        let configured = rd_test_ctx([
+            ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
+            (".tool-versions".clone(), "erlang 27.0\nelixir 1.19.4\n".clone()),
+            (".circleci/config.yml".clone(), "version: 2.1\norbs:\n  elixir: erlef/elixir@1.0\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    environment:\n      MIX_OS_DEPS_COMPILE_PARTITION_COUNT: 4\n    steps:\n      - run: mix deps.compile\nworkflows:\n  ci:\n    jobs: [build]\n".clone()),
+        ])
+        assert collect_repository_diagnostics(configured, Vec.new()).filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" }).len() == 0
 
-    let no_orb = rd_test_ctx([
-        ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
-        (".tool-versions".clone(), "erlang 27.0\nelixir 1.19.4\n".clone()),
-        (".circleci/config.yml".clone(), "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - run: mix deps.compile\nworkflows:\n  ci:\n    jobs: [build]\n".clone()),
-    ])
-    assert collect_repository_diagnostics(no_orb, Vec.new()).filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" }).len() == 0
+        let no_orb = rd_test_ctx([
+            ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
+            (".tool-versions".clone(), "erlang 27.0\nelixir 1.19.4\n".clone()),
+            (".circleci/config.yml".clone(), "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - run: mix deps.compile\nworkflows:\n  ci:\n    jobs: [build]\n".clone()),
+        ])
+        assert collect_repository_diagnostics(no_orb, Vec.new()).filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" }).len() == 0
+    }
 }
 
 test "bundler external subpath leak repository diagnostic" {

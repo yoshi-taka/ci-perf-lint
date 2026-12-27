@@ -1,0 +1,1400 @@
+namespace actions_performance_lint
+
+// Ports of the TypeScript source-resolution tests (boundary-source-reference-
+// resolver, boundary-source-resolution-safety, boundary-source-packed-graph
+// and related repository-workspace cases), using cached scan fixtures for most
+// cases and real temp files for disk/symlink/installed-package paths.
+
+struct SrFixture {
+    pub scan: RepositoryScanContext
+    pub inventory: Set<str>
+    pub sources: Set<str>
+}
+
+fn sr_fixture() -> SrFixture {
+    SrFixture {
+        scan: RepositoryScanContext.new("."),
+        inventory: Set.new(),
+        sources: Set.new(),
+    }
+}
+
+fn sr_is_source_path(path: str) -> bool {
+    let lower = ascii_lower(path.clone())
+    lower.ends_with(".ts") || lower.ends_with(".tsx") || lower.ends_with(".mts")
+        || lower.ends_with(".cts") || lower.ends_with(".js") || lower.ends_with(".jsx")
+        || lower.ends_with(".mjs") || lower.ends_with(".cjs")
+}
+
+fn SrFixture.add(mut f: SrFixture, path: str, text: str) {
+    let _ = f.scan.known_paths.insert(path.clone())
+    let _ = f.scan.text_cache.insert(path.clone(), text.clone())
+    let _ = f.inventory.insert(path.clone())
+    if sr_is_source_path(path) {
+        let _ = f.sources.insert(path.clone())
+    }
+}
+
+fn SrFixture.ts_new(mut f: SrFixture) -> SourceTsconfigResolver needs { std.sys.Fs } {
+    source_tsconfig_references_new(mut f.scan, f.inventory.clone(), f.sources.clone())
+}
+
+fn SrFixture.packages_new(mut f: SrFixture) -> SourcePackageResolver needs { std.sys.Fs } {
+    source_package_references_new(mut f.scan, f.inventory.clone(), f.sources.clone())
+}
+
+fn sr_warning_has(warnings: Vec<AnalysisWarning>, needle: str) -> bool {
+    for warning in warnings {
+        if warning.message.contains(needle.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn sr_warning_source_has(warnings: Vec<AnalysisWarning>, source: str) -> bool {
+    for warning in warnings {
+        if warning.source == source {
+            return true
+        }
+    }
+    false
+}
+
+test "source resolution jsonc strips comments and trailing commas only outside strings" {
+    let parsed = source_config_parse(
+        "{/* comment */ \"compilerOptions\": {\"baseUrl\":\".\",}, \"strings\":[\"http://a/*b*/\", \"\\\"\\\\,}\",], // tail\n}",
+    )
+    assert parsed.is_some()
+    let value = parsed ?? .Null
+    let options = source_config_obj_get(value.clone(), "compilerOptions") ?? .Null
+    assert source_config_is_str(source_config_obj_get(options.clone(), "baseUrl") ?? .Null) == .Some(".".clone())
+    let strings = source_config_list_items(source_config_obj_get(value.clone(), "strings") ?? .Null) ?? Vec.new()
+    assert strings.len() == 2
+    assert source_config_is_str(strings[0].clone()) == .Some("http://a/*b*/".clone())
+    assert source_config_is_str(strings[1].clone()) == .Some("\"\\,}".clone())
+    for invalid in [
+        "{\"a\":1/* unfinished".clone(),
+        "{\"a\":1,,}".clone(),
+        "{unquoted:1}".clone(),
+        "{\"a\": (()=>1)()}".clone(),
+        "[]".clone(),
+        "null".clone(),
+        "{\"a\":\"unterminated}".clone(),
+    ] {
+        assert source_config_parse(invalid).is_none()
+    }
+}
+
+fn sr_json_escape_ascii(text: str) -> str {
+    let out = "\""
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 34 {
+            out.push("\\\"")
+            i += 1
+        } else if b == 92 {
+            out.push("\\\\")
+            i += 1
+        } else if b == 10 {
+            out.push("\\n")
+            i += 1
+        } else if b == 13 {
+            out.push("\\r")
+            i += 1
+        } else if b == 9 {
+            out.push("\\t")
+            i += 1
+        } else if b < 32 {
+            out.push("?")
+            i += 1
+        } else {
+            let end = utf8_char_end(text, i)
+            out.push(text[i..end])
+            i = end
+        }
+    }
+    out.push("\"")
+    out
+}
+
+test "source resolution jsonc property-style delimiter safety" {
+    let pieces = [
+        "plain",
+        "a/*b*/c",
+        "a//b",
+        "comma,}",
+        "quote\"slash\\",
+        "line\nbreak",
+        "trail,",
+        "bracket]",
+        "",
+        "日本語",
+        "🌟",
+        "{brace}",
+    ]
+    let state = 7u64
+    let i: u64 = 0
+    while i < 120 {
+        state = (state * 1103515245u64 + 12345u64) % 2147483648u64
+        let a = pieces[state % pieces.len()]
+        state = (state * 1103515245u64 + 12345u64) % 2147483648u64
+        let b = pieces[state % pieces.len()]
+        let source = "{/* before */\"values\":[${sr_json_escape_ascii(a.clone())},${sr_json_escape_ascii(b.clone())},],// tail\r\n}"
+        let parsed = source_config_parse(source)
+        assert parsed.is_some()
+        let items = source_config_list_items(
+            source_config_obj_get(parsed ?? .Null, "values") ?? .Null,
+        ) ?? Vec.new()
+        assert items.len() == 2
+        assert source_config_is_str(items[0].clone()) == .Some(a.clone())
+        assert source_config_is_str(items[1].clone()) == .Some(b.clone())
+        i += 1
+    }
+    let own = source_config_parse("{/* head */\"__proto__\":null,}") ?? .Null
+    assert source_config_obj_has(own.clone(), "__proto__")
+    assert (source_config_obj_get(own, "__proto__") ?? .Null).is_null()
+}
+
+test "source resolution path containment and map matching keep literal keys" {
+    assert source_config_path("packages/a", "../../outside") == .Some("outside".clone())
+    assert source_config_path(".", "../outside").is_none()
+    assert source_config_path(".", "/absolute").is_none()
+    assert source_config_path(".", "a?raw").is_none()
+    let proto = source_config_parse("{\"__proto__\":[\"a\"]}") ?? .Null
+    let matched = source_config_map_match(proto, "__proto__", false)
+    assert matched.is_some()
+    let value = (matched ?? SourceMapMatch { value: .None, star: .None }).value ?? .Null
+    let items = source_config_list_items(value) ?? Vec.new()
+    assert source_config_is_str(items[0].clone()) == .Some("a".clone())
+    let map = source_config_parse(
+        "{\"@/*\":[\"broad\"],\"@/long/*\":[\"specific\"],\"@/long/exact\":[\"exact\"]}",
+    ) ?? .Null
+    let exact = source_config_map_match(map.clone(), "@/long/exact", false)
+    let exact_value = (exact ?? SourceMapMatch { value: .None, star: .None }).value ?? .Null
+    let exact_items = source_config_list_items(exact_value) ?? Vec.new()
+    assert source_config_is_str(exact_items[0].clone()) == .Some("exact".clone())
+    let long = source_config_map_match(map.clone(), "@/long/other", false)
+    let long_match = long ?? SourceMapMatch { value: .None, star: .None }
+    assert long_match.star == .Some("other".clone())
+    let tie = source_config_parse("{\"a*\":[\"one\"],\"a*b\":[\"two\"]}") ?? .Null
+    let rejected = source_config_map_match(tie, "ab", true) ?? SourceMapMatch { value: .None, star: .None }
+    assert rejected.value.is_none()
+}
+
+test "source resolution glob subset validates and matches literal components" {
+    assert source_config_glob_valid("src/**/*.ts".clone())
+    assert !source_config_glob_valid("src/{a,b}.ts".clone())
+    assert !source_config_glob_valid("src/?*.ts".clone())
+    assert !source_config_glob_valid("src/../outside/*".clone())
+    assert source_config_glob_match("src/**/*.ts".clone(), "src/a.ts".clone())
+    assert source_config_glob_match("src/**/*.ts".clone(), "src/deep/a.ts".clone())
+    assert !source_config_glob_match("src/**/*.ts".clone(), "src/a.js".clone())
+    assert source_config_glob_match("src/*".clone(), "src/a.ts".clone())
+    assert !source_config_glob_match("src/*".clone(), "src/deep/a.ts".clone())
+    assert source_config_glob_match("**".clone(), "anything/at/all.ts".clone())
+    assert source_config_glob_match("./src/a.ts/".clone(), "src/a.ts".clone())
+    assert !source_config_glob_match("src/**".clone(), "other/a.ts".clone())
+}
+
+test "source resolution tsconfig exact wildcard paths fallback and baseUrl stay repo-local" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("tsconfig.json", "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@/*\":[\"missing/*\",\"src/*\"],\"exact\":[\"src/exact\"]}}}".clone())
+        fx.add("src/a.ts", "".clone())
+        fx.add("src/exact.ts", "".clone())
+        fx.add("plain.ts", "".clone())
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "src/from.ts", "@/a") == .Some("file:src/a.ts".clone())
+        assert resolver.resolve(mut fx.scan, "src/from.ts", "exact") == .Some("file:src/exact.ts".clone())
+        assert resolver.resolve(mut fx.scan, "src/from.ts", "plain") == .Some("file:plain.ts".clone())
+        assert resolver.resolve(mut fx.scan, "src/from.ts", "../outside").is_none()
+        assert fx.scan.warnings.len() == 0
+    }
+}
+
+test "source resolution local tsconfig inheritance keeps origins and nearest overrides" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("config/base.json", "{/* JSONC */\"compilerOptions\":{\"paths\":{\"@/*\":[\"../shared/*\"],},},}".clone())
+        fx.add("tsconfig.json", "{\"extends\":\"./config/base\"}".clone())
+        fx.add("nested/tsconfig.json", "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@/*\":[\"local/*\"]}}}".clone())
+        fx.add("shared/a.ts", "".clone())
+        fx.add("nested/local/a.ts", "".clone())
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "src/from.ts", "@/a") == .Some("file:shared/a.ts".clone())
+        assert resolver.resolve(mut fx.scan, "nested/from.ts", "@/a") == .Some("file:nested/local/a.ts".clone())
+    }
+}
+
+test "source resolution inherited paths use child baseUrl and ownership gates" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("base.json", "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"*\"]}}}".clone())
+        fx.add("tsconfig.json", "{\"extends\":\"./base.json\",\"compilerOptions\":{\"baseUrl\":\"lib\"},\"include\":[\"src/**/*\"],\"exclude\":[\"src/excluded/**\"]}".clone())
+        fx.add("lib/a.ts", "".clone())
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "src/from.ts", "@/a") == .Some("file:lib/a.ts".clone())
+        assert resolver.resolve(mut fx.scan, "src/excluded/from.ts", "@/a").is_none()
+        assert resolver.resolve(mut fx.scan, "outside/from.ts", "@/a").is_none()
+    }
+}
+
+test "source resolution repeated ownership checks separate sibling files and audits" {
+    provide { std.sys.SystemFs } {
+        let first = sr_fixture()
+        first.add("tsconfig.json", "{\"include\":[\"src/**\"],\"exclude\":[\"src/excluded.ts\"],\"compilerOptions\":{\"paths\":{\"@/*\":[\"lib/*\"]}}}".clone())
+        first.add("lib/a.ts", "".clone())
+        first.add("lib/b.ts", "".clone())
+        let first_resolver = first.ts_new()
+        let round: u64 = 0
+        while round < 4 {
+            assert first_resolver.resolve(mut first.scan, "src/excluded.ts", "@/a").is_none()
+            assert first_resolver.resolve(mut first.scan, "src/included.ts", "@/a") == .Some("file:lib/a.ts".clone())
+            assert first_resolver.resolve(mut first.scan, "src/included.ts", "@/b") == .Some("file:lib/b.ts".clone())
+            assert first_resolver.resolve(mut first.scan, "src/excluded.ts", "@/b").is_none()
+            assert first_resolver.resolve(mut first.scan, "outside/from.ts", "@/a").is_none()
+            round += 1
+        }
+        let second = sr_fixture()
+        second.add("tsconfig.json", "{\"include\":[\"src/excluded.ts\"],\"compilerOptions\":{\"paths\":{\"@/*\":[\"other/*\"]}}}".clone())
+        second.add("other/a.ts", "".clone())
+        let second_resolver = second.ts_new()
+        assert second_resolver.resolve(mut second.scan, "src/excluded.ts", "@/a") == .Some("file:other/a.ts".clone())
+        assert second_resolver.resolve(mut second.scan, "src/included.ts", "@/a").is_none()
+        assert first_resolver.resolve(mut first.scan, "src/included.ts", "@/a") == .Some("file:lib/a.ts".clone())
+        assert first.scan.warnings.len() == 0
+        assert second.scan.warnings.len() == 0
+    }
+}
+
+test "source resolution ambiguous escaping and unsupported tsconfig mappings stay leaves" {
+    provide { std.sys.SystemFs } {
+        let configs = [
+            "{\"compilerOptions\":{\"paths\":{\"a\":[\"one\",\"two\"]}}}".clone(),
+            "{\"compilerOptions\":{\"paths\":{\"a*\":[\"one\"],\"a*b\":[\"two\"]}}}".clone(),
+            "{\"compilerOptions\":{\"paths\":{\"a\":[\"../outside\"]}}}".clone(),
+        ]
+        let requests = ["a".clone(), "ab".clone(), "a".clone()]
+        for index in 0..3 {
+            let fx = sr_fixture()
+            fx.add("tsconfig.json", configs[index].clone())
+            fx.add("one.ts", "".clone())
+            fx.add("two.ts", "".clone())
+            fx.add("outside.ts", "".clone())
+            let resolver = fx.ts_new()
+            let request = requests[index].clone()
+            assert resolver.resolve(mut fx.scan, "from.ts", request.clone()) == .Some("package:$request".clone())
+        }
+    }
+}
+
+test "source resolution unsupported cyclic and invalid tsconfigs warn without inheriting" {
+    provide { std.sys.SystemFs } {
+        let configs = [
+            "{\"extends\":\"@vendor/config\",\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone(),
+            "{\"extends\":\"./other.json\"}".clone(),
+            "{not JSON or JSONC}".clone(),
+        ]
+        for index in 0..3 {
+            let fx = sr_fixture()
+            fx.add("tsconfig.json", configs[index].clone())
+            if index == 1 {
+                fx.add("other.json", "{\"extends\":\"./tsconfig.json\"}".clone())
+            }
+            fx.add("leaf.ts", "".clone())
+            let resolver = fx.ts_new()
+            assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()).is_none()
+            assert sr_warning_source_has(fx.scan.warnings.clone(), "source-audit".clone())
+        }
+    }
+}
+
+test "source resolution jsconfig applies while invalid nearer config never leaks parent aliases" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("jsconfig.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+        fx.add("leaf.ts", "".clone())
+        fx.add("nested/tsconfig.json", "not JSON".clone())
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "from.js", "alias".clone()) == .Some("file:leaf.ts".clone())
+        assert resolver.resolve(mut fx.scan, "nested/from.ts", "alias".clone()).is_none()
+        assert sr_warning_has(fx.scan.warnings.clone(), "nested/tsconfig.json".clone())
+    }
+}
+
+test "source resolution explicit files ownership is exact not directory prefix" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("tsconfig.json", "{\"files\":[\"src/a.ts\"],\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+        fx.add("leaf.ts", "".clone())
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "src/a.ts", "alias".clone()) == .Some("file:leaf.ts".clone())
+        assert resolver.resolve(mut fx.scan, "src/other.ts", "alias".clone()).is_none()
+        assert resolver.resolve(mut fx.scan, "src/a.ts/nested.ts", "alias".clone()).is_none()
+    }
+}
+
+fn sr_join_comma(items: Vec<str>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(items[i].clone())
+        i += 1
+    }
+    out
+}
+
+fn sr_repeat(unit: str, count: u64, separator: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < count {
+        if i > 0 {
+            out.push(separator.clone())
+        }
+        out.push(unit.clone())
+        i += 1
+    }
+    out
+}
+
+test "source resolution oversized invalid and prototype paths are visibly unsupported" {
+    provide { std.sys.SystemFs } {
+        let paths_cases = [
+            "{\"alias\":[${sr_repeat("\"leaf\"".clone(), 17, ",".clone())}]}".clone(),
+            "{\"alias\":[\"leaf/*\"]}".clone(),
+            "{${sr_repeat("\"k\":[\"leaf\"]".clone(), 1025, ",".clone())}}".clone(),
+            "{\"__proto__\":[\"leaf\"]}".clone(),
+        ]
+        for paths in paths_cases {
+            let fx = sr_fixture()
+            fx.add("tsconfig.json", "{\"compilerOptions\":{\"paths\":$paths}}".clone())
+            fx.add("leaf.ts", "".clone())
+            let resolver = fx.ts_new()
+            assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()).is_none()
+            assert sr_warning_has(fx.scan.warnings.clone(), "unsupported tsconfig paths".clone())
+        }
+    }
+}
+
+test "source resolution conditional array package maps agree and exports keys validate" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"workspaces\":[\"packages/*\"],\"imports\":{\"#same\":{\"node\":\"./leaf.ts\",\"default\":\"./leaf.ts\"}}}".clone())
+        fx.add("leaf.ts", "".clone())
+        fx.add("packages/a/package.json", "{\"name\":\"a\",\"exports\":{\".\":{\"import\":\"./index.js\",\"require\":[\"./index.ts\",\"./index.js\"]},\"./blocked\":{\"node\":\"./index.ts\",\"default\":null}}}".clone())
+        fx.add("packages/a/index.ts", "".clone())
+        let resolver = fx.packages_new()
+        assert resolver.resolve("from.ts", "a".clone()) == .Some("file:packages/a/index.ts".clone())
+        assert resolver.resolve("from.ts", "#same".clone()) == .Some("file:leaf.ts".clone())
+        assert resolver.resolve("from.ts", "a/blocked".clone()).is_none()
+    }
+}
+
+test "source resolution extends arrays merge left-to-right with inherited origins" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("a.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]},\"baseUrl\":\"one\"}}".clone())
+        fx.add("b.json", "{\"compilerOptions\":{\"baseUrl\":\"two\"}}".clone())
+        fx.add("tsconfig.json", "{\"extends\":[\"./a.json\",\"./b.json\"]}".clone())
+        fx.add("one/leaf.ts", "".clone())
+        fx.add("two/leaf.ts", "".clone())
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()) == .Some("file:two/leaf.ts".clone())
+        assert fx.scan.warnings.len() == 0
+    }
+}
+
+test "source resolution installed external extends reads static JSON including relative inheritance" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("tsconfig.json", "{\"extends\":\"@configs/base\"}".clone())
+        fx.add("leaf.ts", "".clone())
+        fx.add("node_modules/@configs/base/package.json", "{\"name\":\"@configs/base\",\"tsconfig\":\"config.json\",\"scripts\":{\"postinstall\":\"throw new Error('never execute')\"}}".clone())
+        fx.add("node_modules/@configs/base/config.json", "{\"extends\":\"./shared.json\"}".clone())
+        fx.add("node_modules/@configs/base/shared.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"../../../leaf\"]}}}".clone())
+        // Installed package config files are not part of the repo inventory.
+        let inventory = fx.inventory.clone()
+        let _ = inventory.remove("node_modules/@configs/base/package.json".clone())
+        let _ = inventory.remove("node_modules/@configs/base/config.json".clone())
+        let _ = inventory.remove("node_modules/@configs/base/shared.json".clone())
+        let resolver = source_tsconfig_references_new(mut fx.scan, inventory, fx.sources.clone())
+        assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()) == .Some("file:leaf.ts".clone())
+        assert fx.scan.warnings.len() == 0
+    }
+}
+
+test "source resolution referenced custom configs own matching files and ambiguous owners warn" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("tsconfig.json", "{\"files\":[],\"references\":[{\"path\":\"./project/a.json\"},{\"path\":\"./project/b.json\"}]}".clone())
+        fx.add("project/a.json", "{\"files\":[\"a.ts\",\"both.ts\"],\"compilerOptions\":{\"paths\":{\"alias\":[\"one\"]}}}".clone())
+        fx.add("project/b.json", "{\"files\":[\"b.ts\",\"both.ts\"],\"compilerOptions\":{\"paths\":{\"alias\":[\"two\"]}}}".clone())
+        fx.add("project/one.ts", "".clone())
+        fx.add("project/two.ts", "".clone())
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "project/a.ts", "alias".clone()) == .Some("file:project/one.ts".clone())
+        assert resolver.resolve(mut fx.scan, "project/b.ts", "alias".clone()) == .Some("file:project/two.ts".clone())
+        assert resolver.resolve(mut fx.scan, "project/both.ts", "alias".clone()).is_none()
+        assert sr_warning_has(fx.scan.warnings.clone(), "ambiguous project ownership".clone())
+    }
+}
+
+test "source resolution workspace main subpath and static exports map to source files" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"workspaces\":{\"packages\":[\"packages/*\"]}}".clone())
+        fx.add("packages/a/package.json", "{\"name\":\"@scope/a\",\"main\":\"index.js\"}".clone())
+        fx.add("packages/a/index.ts", "".clone())
+        fx.add("packages/a/deep/index.ts", "".clone())
+        fx.add("packages/b/package.json", "{\"name\":\"b\",\"exports\":{\".\":\"./src/index.ts\",\"./feature/*\":\"./src/*.ts\"}}".clone())
+        fx.add("packages/b/src/index.ts", "".clone())
+        fx.add("packages/b/src/x.ts", "".clone())
+        let resolver = fx.packages_new()
+        assert resolver.resolve("from.ts", "@scope/a".clone()) == .Some("file:packages/a/index.ts".clone())
+        assert resolver.resolve("from.ts", "@scope/a/deep".clone()) == .Some("file:packages/a/deep/index.ts".clone())
+        assert resolver.resolve("from.ts", "b".clone()) == .Some("file:packages/b/src/index.ts".clone())
+        assert resolver.resolve("from.ts", "b/feature/x".clone()) == .Some("file:packages/b/src/x.ts".clone())
+        assert resolver.resolve("from.ts", "b/src/x".clone()).is_none()
+        assert fx.scan.warnings.len() == 0
+    }
+}
+
+test "source resolution pnpm workspace patterns include recursion and exclusions" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{}".clone())
+        fx.add("pnpm-workspace.yaml", "packages:\n - packages/**\n - '!packages/excluded'\n".clone())
+        fx.add("packages/nested/a/package.json", "{\"name\":\"a\"}".clone())
+        fx.add("packages/nested/a/index.ts", "".clone())
+        fx.add("packages/excluded/package.json", "{\"name\":\"excluded\"}".clone())
+        fx.add("packages/excluded/index.ts", "".clone())
+        fx.add("other/package.json", "{\"name\":\"undeclared\"}".clone())
+        fx.add("other/index.ts", "".clone())
+        let resolver = fx.packages_new()
+        assert resolver.resolve("from.ts", "a".clone()) == .Some("file:packages/nested/a/index.ts".clone())
+        assert resolver.resolve("from.ts", "excluded".clone()).is_none()
+        assert resolver.resolve("from.ts", "undeclared".clone()).is_none()
+    }
+}
+
+test "source resolution pnpm exclusion directory-only pattern covers the directory itself" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{}".clone())
+        fx.add("pnpm-workspace.yaml", "packages:\n  - packages/**\n  - '!**/test/**'\n".clone())
+        fx.add("packages/app/package.json", "{\"name\":\"app\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("packages/app/index.ts", "".clone())
+        fx.add("packages/test/package.json", "{\"name\":\"testpkg\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("packages/test/index.ts", "".clone())
+        fx.add("packages/test/nested/package.json", "{\"name\":\"nested\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("packages/test/nested/index.ts", "".clone())
+        let resolver = fx.packages_new()
+        assert resolver.resolve("from.ts", "app".clone()) == .Some("file:packages/app/index.ts".clone())
+        assert resolver.resolve("from.ts", "testpkg".clone()).is_none()
+        assert resolver.resolve("from.ts", "nested".clone()).is_none()
+    }
+}
+
+test "source resolution nearest package imports and self exports respect boundaries" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"name\":\"root\",\"imports\":{\"#local\":\"./root.ts\"},\"exports\":\"./root.ts\"}".clone())
+        fx.add("root.ts", "".clone())
+        fx.add("nested/package.json", "{\"name\":\"nested\",\"imports\":{\"#local\":\"./child.ts\"}}".clone())
+        fx.add("nested/child.ts", "".clone())
+        let resolver = fx.packages_new()
+        assert resolver.resolve("from.ts", "#local".clone()) == .Some("file:root.ts".clone())
+        assert resolver.resolve("nested/from.ts", "#local".clone()) == .Some("file:nested/child.ts".clone())
+        assert resolver.resolve("from.ts", "root".clone()) == .Some("file:root.ts".clone())
+        assert resolver.resolve("nested/from.ts", "root".clone()).is_none()
+    }
+}
+
+test "source resolution unsupported package targets remain leaves" {
+    provide { std.sys.SystemFs } {
+        let manifests = [
+            "{\"name\":\"a\",\"exports\":{\"import\":\"./index.ts\",\"require\":\"./other.ts\"}}".clone(),
+            "{\"name\":\"a\",\"exports\":{\".\":\"./index.ts\",\"default\":\"./other.ts\"}}".clone(),
+            "{\"name\":\"a\",\"exports\":null}".clone(),
+            "{\"name\":\"a\",\"exports\":\"./../outside.ts\"}".clone(),
+            "{\"name\":\"a\",\"main\":\"index.ts\",\"module\":\"other.ts\"}".clone(),
+            "{\"name\":\"a\",\"module\":\"other.ts\"}".clone(),
+        ]
+        for manifest in manifests {
+            let fx = sr_fixture()
+            fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+            fx.add("packages/a/package.json", manifest)
+            fx.add("packages/a/index.ts", "".clone())
+            fx.add("packages/a/other.ts", "".clone())
+            fx.add("packages/outside.ts", "".clone())
+            let resolver = fx.packages_new()
+            assert resolver.resolve("from.ts", "a".clone()).is_none()
+        }
+    }
+}
+
+test "source resolution duplicate workspace names do not select arbitrary package" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+        for name in ["one".clone(), "two".clone()] {
+            fx.add("packages/$name/package.json", "{\"name\":\"same\"}".clone())
+            fx.add("packages/$name/index.ts", "".clone())
+        }
+        let resolver = fx.packages_new()
+        assert resolver.resolve("from.ts", "same".clone()).is_none()
+    }
+}
+
+test "source resolution package memoization separates nearest manifests misses and fresh audits" {
+    provide { std.sys.SystemFs } {
+        let first = sr_fixture()
+        first.add("package.json", "{\"private\":true,\"workspaces\":[\"packages/*\"]}".clone())
+        first.add("packages/a/package.json", "{\"name\":\"@local/a\",\"imports\":{\"#entry\":\"./one.ts\",\"#missing\":\"./absent.ts\"},\"exports\":\"./one.ts\"}".clone())
+        first.add("packages/b/package.json", "{\"name\":\"@local/b\",\"imports\":{\"#entry\":\"./two.ts\",\"#missing\":\"./two.ts\"},\"exports\":\"./two.ts\"}".clone())
+        first.add("packages/a/one.ts", "".clone())
+        first.add("packages/b/two.ts", "".clone())
+        let resolver = first.packages_new()
+        let round: u64 = 0
+        while round < 4 {
+            assert resolver.resolve("packages/a/from.ts", "#missing".clone()).is_none()
+            assert resolver.resolve("packages/b/from.ts", "#missing".clone()) == .Some("file:packages/b/two.ts".clone())
+            assert resolver.resolve("packages/a/from.ts", "#entry".clone()) == .Some("file:packages/a/one.ts".clone())
+            assert resolver.resolve("packages/a/sibling.ts", "#entry".clone()) == .Some("file:packages/a/one.ts".clone())
+            assert resolver.resolve("packages/b/from.ts", "#entry".clone()) == .Some("file:packages/b/two.ts".clone())
+            assert resolver.resolve("packages/b/from.ts", "@local/a".clone()) == .Some("file:packages/a/one.ts".clone())
+            assert resolver.resolve("packages/a/from.ts", "@local/b".clone()) == .Some("file:packages/b/two.ts".clone())
+            assert resolver.resolve("from.ts", "#entry".clone()).is_none()
+            round += 1
+        }
+        let second = sr_fixture()
+        second.add("package.json", "{\"private\":true,\"workspaces\":[\"packages/*\"]}".clone())
+        second.add("packages/a/package.json", "{\"name\":\"@local/a\",\"imports\":{\"#entry\":\"./one.ts\",\"#missing\":\"./absent.ts\"},\"exports\":\"./one.ts\"}".clone())
+        second.add("packages/b/package.json", "{\"name\":\"@local/b\",\"imports\":{\"#entry\":\"./two.ts\",\"#missing\":\"./two.ts\"},\"exports\":\"./two.ts\"}".clone())
+        second.add("packages/a/one.ts", "".clone())
+        second.add("packages/b/two.ts", "".clone())
+        second.add("packages/a/absent.ts", "".clone())
+        let second_resolver = second.packages_new()
+        assert second_resolver.resolve("packages/a/from.ts", "#missing".clone()) == .Some("file:packages/a/absent.ts".clone())
+        assert resolver.resolve("packages/a/from.ts", "#missing".clone()).is_none()
+        assert first.scan.warnings.len() == 0
+        assert second.scan.warnings.len() == 0
+    }
+}
+
+test "source resolution module-only workspace packages cannot create false barrel findings" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+        fx.add("packages/a/package.json", "{\"name\":\"a\",\"module\":\"heavy.ts\"}".clone())
+        fx.add("packages/a/index.ts", "".clone())
+        fx.add("packages/a/heavy.ts", sr_test_imports(100))
+        fx.add("index.ts", "export * from \"a\";".clone())
+        let audit = collect_source_audit(mut fx.scan)
+        assert audit.barrels.len() == 0
+    }
+}
+
+fn sr_test_imports(count: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < count {
+        if i > 0 {
+            out.push("\n")
+        }
+        out.push("import \"external-$i\";")
+        i += 1
+    }
+    out
+}
+
+test "source resolution analyzer graph canonicalizes aliases packages and relative duplicates" {
+    provide { std.sys.SystemFs } {
+        let counts = [99u64, 100u64]
+        for count in counts {
+            let fx = sr_fixture()
+            fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+            fx.add("tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"packages/a/index.ts\"]}}}".clone())
+            fx.add("packages/a/package.json", "{\"name\":\"a\",\"main\":\"index.js\"}".clone())
+            fx.add("packages/a/index.ts", sr_test_imports(count))
+            fx.add("index.ts", "export * from \"alias\"; export * from \"a\"; export * from \"./packages/a/index\";".clone())
+            let audit = collect_source_audit(mut fx.scan)
+            if count == 100 {
+                assert audit.barrels.len() == 1
+                assert audit.barrels[0].relative_path == "index.ts"
+                assert audit.barrels[0].source_count == 101
+            } else {
+                assert audit.barrels.len() == 0
+            }
+        }
+    }
+}
+
+test "source resolution local inheritance permits 16 configs not 17" {
+    provide { std.sys.SystemFs } {
+        let counts = [16u64, 17u64]
+        for count in counts {
+            let fx = sr_fixture()
+            fx.add("leaf.ts", "".clone())
+            let i: u64 = 0
+            while i < count {
+                let filename = if i == 0 { "tsconfig.json".clone() } else { "base$i.json".clone() }
+                let content = if i + 1 == count {
+                    "{\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone()
+                } else {
+                    "{\"extends\":\"./base${i + 1}.json\"}".clone()
+                }
+                fx.add(filename, content)
+                i += 1
+            }
+            let resolver = fx.ts_new()
+            let result = resolver.resolve(mut fx.scan, "from.ts", "alias".clone())
+            if count == 16 {
+                assert result == .Some("file:leaf.ts".clone())
+                assert !sr_warning_has(fx.scan.warnings.clone(), "over-budget tsconfig inheritance".clone())
+            } else {
+                assert result.is_none()
+                assert sr_warning_has(fx.scan.warnings.clone(), "over-budget tsconfig inheritance".clone())
+            }
+        }
+    }
+}
+
+test "source resolution inherited configs count toward the 512 config read budget" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("leaf.ts", "".clone())
+        let p_exts: Vec<str> = Vec.new()
+        let mut_p: u64 = 0
+        while mut_p < 16 {
+            p_exts.push("\"./p$mut_p.json\"".clone())
+            mut_p += 1
+        }
+        fx.add("tsconfig.json", "{\"extends\":[${sr_join_comma(p_exts.clone())}]}".clone())
+        let mut_p: u64 = 0
+        while mut_p < 16 {
+            let q_exts: Vec<str> = Vec.new()
+            let mut_q: u64 = 0
+            while mut_q < 16 {
+                let index = mut_p * 16 + mut_q
+                q_exts.push("\"./q$index.json\"".clone())
+                mut_q += 1
+            }
+            fx.add("p$mut_p.json", "{\"extends\":[${sr_join_comma(q_exts.clone())}]}".clone())
+            mut_p += 1
+        }
+        let mut_q: u64 = 0
+        while mut_q < 256 {
+            if mut_q < 240 {
+                fx.add("q$mut_q.json", "{\"extends\":\"./r$mut_q.json\"}".clone())
+                fx.add("r$mut_q.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+            } else {
+                fx.add("q$mut_q.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+            }
+            mut_q += 1
+        }
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()).is_none()
+        assert sr_warning_has(fx.scan.warnings.clone(), "over-budget tsconfig inheritance".clone())
+    }
+}
+
+test "source resolution extends and path-target arrays accept exact 16 bound" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        let extends = sr_repeat("\"./base.json\"".clone(), 16, ",".clone())
+        let targets = sr_repeat("\"leaf\"".clone(), 16, ",".clone())
+        fx.add("tsconfig.json", "{\"extends\":[$extends],\"compilerOptions\":{\"paths\":{\"alias\":[$targets]}}}".clone())
+        fx.add("base.json", "{}".clone())
+        fx.add("leaf.ts", "".clone())
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()) == .Some("file:leaf.ts".clone())
+        assert fx.scan.warnings.len() == 0
+    }
+}
+
+test "source resolution mixed invalid extends arrays cannot inherit aliases" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("tsconfig.json", "{\"extends\":[\"./base.json\",false]}".clone())
+        fx.add("base.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+        fx.add("leaf.ts", "".clone())
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()).is_none()
+        assert sr_warning_has(fx.scan.warnings.clone(), "extends".clone())
+    }
+}
+
+test "source resolution unsupported modifiers and extends shapes block guessed aliases" {
+    provide { std.sys.SystemFs } {
+        let modifiers = ["moduleSuffixes".clone(), "rootDirs".clone(), "customConditions".clone()]
+        for key in modifiers {
+            let fx = sr_fixture()
+            fx.add("tsconfig.json", "{\"compilerOptions\":{\"$key\":[],\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+            fx.add("leaf.ts", "".clone())
+            let resolver = fx.ts_new()
+            assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()).is_none()
+            assert sr_warning_has(fx.scan.warnings.clone(), "unsupported tsconfig resolution modifiers".clone())
+        }
+        let extends_values = [
+            "[${sr_repeat("\"./base.json\"".clone(), 17, ",".clone())}]".clone(),
+            "\"invalid\"".clone(),
+            "[false]".clone(),
+        ]
+        for extends in extends_values {
+            let fx = sr_fixture()
+            fx.add("tsconfig.json", "{\"extends\":$extends,\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+            fx.add("base.json", "{}".clone())
+            fx.add("leaf.ts", "".clone())
+            let resolver = fx.ts_new()
+            assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()).is_none()
+            assert sr_warning_has(fx.scan.warnings.clone(), "extends".clone())
+        }
+    }
+}
+
+test "source resolution installed unscoped config subpath resolves from an ancestor" {
+    provide { std.sys.SystemFs } {
+        let requests = ["config/base.jsonc".clone(), "config/base".clone()]
+        for request in requests {
+            let fx = sr_fixture()
+            fx.add("project/tsconfig.json", "{\"extends\":\"$request\"}".clone())
+            fx.add("node_modules/config/base.jsonc", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"../../leaf\"]}}}".clone())
+            fx.add("node_modules/config/base.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"../../leaf\"]}}}".clone())
+            fx.add("leaf.ts", "".clone())
+            let inventory = fx.inventory.clone()
+            let _ = inventory.remove("node_modules/config/base.jsonc".clone())
+            let _ = inventory.remove("node_modules/config/base.json".clone())
+            let resolver = source_tsconfig_references_new(mut fx.scan, inventory, fx.sources.clone())
+            assert resolver.resolve(mut fx.scan, "project/from.ts", "alias".clone()) == .Some("file:leaf.ts".clone())
+            assert fx.scan.warnings.len() == 0
+        }
+    }
+}
+
+test "source resolution installed package default tsconfig is data only" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("tsconfig.json", "{\"extends\":\"config\"}".clone())
+        fx.add("node_modules/config/package.json", "{\"name\":\"config\",\"main\":\"never-run.js\"}".clone())
+        fx.add("node_modules/config/tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"../../leaf\"]}}}".clone())
+        fx.add("node_modules/config/never-run.js", "throw Error('must not execute')".clone())
+        fx.add("leaf.ts", "".clone())
+        let inventory = fx.inventory.clone()
+        let _ = inventory.remove("node_modules/config/package.json".clone())
+        let _ = inventory.remove("node_modules/config/tsconfig.json".clone())
+        let _ = inventory.remove("node_modules/config/never-run.js".clone())
+        let resolver = source_tsconfig_references_new(mut fx.scan, inventory, fx.sources.clone())
+        assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()) == .Some("file:leaf.ts".clone())
+        assert fx.scan.warnings.len() == 0
+    }
+}
+
+test "source resolution global config and manifest budgets stop before guessed traversal" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{}".clone())
+        let configs: Set<str> = Set.new()
+        let i: u64 = 0
+        while i < 513 {
+            let _ = configs.insert("p$i/tsconfig.json".clone())
+            i += 1
+        }
+        let resolver = source_tsconfig_references_new(mut fx.scan, configs, fx.sources.clone())
+        assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()).is_none()
+        assert sr_warning_has(fx.scan.warnings.clone(), "more than 512".clone())
+        let manifests: Set<str> = Set.new()
+        let j: u64 = 0
+        while j < 2049 {
+            let _ = manifests.insert("p$j/package.json".clone())
+            j += 1
+        }
+        let packages = source_package_references_new(mut fx.scan, manifests, fx.sources.clone())
+        assert packages.resolve("from.ts", "a".clone()).is_none()
+        assert sr_warning_has(fx.scan.warnings.clone(), "more than 2048".clone())
+    }
+}
+
+test "source resolution exact global config and manifest budgets still permit known sources" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+        fx.add("leaf.ts", "".clone())
+        let configs: Set<str> = Set.new()
+        let _ = configs.insert("tsconfig.json".clone())
+        let i: u64 = 0
+        while i < 511 {
+            let path = "missing$i/tsconfig.json".clone()
+            fx.add(path.clone(), "{}".clone())
+            let _ = configs.insert(path)
+            i += 1
+        }
+        let resolver = source_tsconfig_references_new(mut fx.scan, configs, fx.sources.clone())
+        assert resolver.resolve(mut fx.scan, "from.ts", "alias".clone()) == .Some("file:leaf.ts".clone())
+        let fx2 = sr_fixture()
+        fx2.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+        fx2.add("packages/a/package.json", "{\"name\":\"a\",\"exports\":\"./index.ts\"}".clone())
+        fx2.add("packages/a/index.ts", "".clone())
+        let manifests: Set<str> = Set.new()
+        let _ = manifests.insert("package.json".clone())
+        let _ = manifests.insert("packages/a/package.json".clone())
+        let j: u64 = 0
+        while j < 2046 {
+            let path = "missing$j/package.json".clone()
+            fx2.add(path.clone(), "{}".clone())
+            let _ = manifests.insert(path)
+            j += 1
+        }
+        let packages = source_package_references_new(mut fx2.scan, manifests, fx2.sources.clone())
+        assert packages.resolve("from.ts", "a".clone()) == .Some("file:packages/a/index.ts".clone())
+    }
+}
+
+test "source resolution missing baseUrl targets stay unresolved while existing targets resolve" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("tsconfig.json", "{\"compilerOptions\":{\"baseUrl\":\"src\"}}".clone())
+        fx.add("src/leaf.ts", "".clone())
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "from.ts", "missing".clone()).is_none()
+        assert resolver.resolve(mut fx.scan, "from.ts", "leaf".clone()) == .Some("file:src/leaf.ts".clone())
+    }
+}
+
+test "source resolution project ownership budget includes root config" {
+    provide { std.sys.SystemFs } {
+        let counts = [512u64, 513u64]
+        for count in counts {
+            let fx = sr_fixture()
+            fx.add("leaf.ts", "".clone())
+            let refs: Vec<str> = Vec.new()
+            let i: u64 = 0
+            while i + 1 < count {
+                refs.push("{\"path\":\"./p$i.json\"}".clone())
+                fx.add("p$i.json", "{\"files\":[\"from.ts\"],\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+                i += 1
+            }
+            fx.add("tsconfig.json", "{\"files\":[],\"references\":[${sr_join_comma(refs.clone())}]}".clone())
+            let resolver = fx.ts_new()
+            let result = resolver.resolve(mut fx.scan, "from.ts", "alias".clone())
+            if count == 512 {
+                assert result == .Some("file:leaf.ts".clone())
+            } else {
+                assert result.is_none()
+                assert sr_warning_has(fx.scan.warnings.clone(), "project-reference budget exhausted".clone())
+            }
+        }
+    }
+}
+
+test "source resolution reference array budget is separate from unique project budget" {
+    provide { std.sys.SystemFs } {
+        let counts = [512u64, 513u64]
+        for count in counts {
+            let fx = sr_fixture()
+            fx.add("leaf.ts", "".clone())
+            fx.add("project.json", "{\"files\":[\"from.ts\"],\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+            let refs = sr_repeat("{\"path\":\"./project.json\"}".clone(), count, ",".clone())
+            fx.add("tsconfig.json", "{\"files\":[],\"references\":[$refs]}".clone())
+            let resolver = fx.ts_new()
+            let result = resolver.resolve(mut fx.scan, "from.ts", "alias".clone())
+            if count == 512 {
+                assert result == .Some("file:leaf.ts".clone())
+            } else {
+                assert result.is_none()
+                assert sr_warning_has(fx.scan.warnings.clone(), "unsupported project references".clone())
+            }
+        }
+    }
+}
+
+test "source resolution package branch budget accepts exactly 32 alternatives" {
+    provide { std.sys.SystemFs } {
+        let counts = [32u64, 33u64]
+        for count in counts {
+            let fx = sr_fixture()
+            fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+            let targets = sr_repeat("\"./index.ts\"".clone(), count, ",".clone())
+            fx.add("packages/a/package.json", "{\"name\":\"a\",\"exports\":[$targets]}".clone())
+            fx.add("packages/a/index.ts", "".clone())
+            let resolver = fx.packages_new()
+            let result = resolver.resolve("from.ts", "a".clone())
+            if count == 32 {
+                assert result == .Some("file:packages/a/index.ts".clone())
+            } else {
+                assert result.is_none()
+            }
+        }
+    }
+}
+
+test "source resolution package condition depth is bounded at 8" {
+    provide { std.sys.SystemFs } {
+        let depths = [8u64, 9u64]
+        for depth in depths {
+            let fx = sr_fixture()
+            fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+            let target = "\"./index.ts\""
+            let i: u64 = 0
+            while i < depth {
+                target = "{\"default\":$target}"
+                i += 1
+            }
+            fx.add("packages/a/package.json", "{\"name\":\"a\",\"exports\":{\".\":$target}}".clone())
+            fx.add("packages/a/index.ts", "".clone())
+            let resolver = fx.packages_new()
+            let result = resolver.resolve("from.ts", "a".clone())
+            if depth == 8 {
+                assert result == .Some("file:packages/a/index.ts".clone())
+            } else {
+                assert result.is_none()
+            }
+        }
+    }
+}
+
+test "source resolution workspace pattern budget boundary" {
+    provide { std.sys.SystemFs } {
+        let counts = [512u64, 513u64]
+        for count in counts {
+            let fx = sr_fixture()
+            let missing = sr_repeat("\"missing/*\"".clone(), count - 1, ",".clone())
+            fx.add("package.json", "{\"workspaces\":[$missing,\"packages/*\"]}".clone())
+            fx.add("packages/a/package.json", "{\"name\":\"a\",\"exports\":\"./index.ts\"}".clone())
+            fx.add("packages/a/index.ts", "".clone())
+            let resolver = fx.packages_new()
+            let result = resolver.resolve("from.ts", "a".clone())
+            if count == 512 {
+                assert result == .Some("file:packages/a/index.ts".clone())
+                assert !sr_warning_has(fx.scan.warnings.clone(), "unsupported workspace patterns".clone())
+            } else {
+                assert result.is_none()
+                assert sr_warning_has(fx.scan.warnings.clone(), "unsupported workspace patterns".clone())
+            }
+        }
+    }
+}
+
+test "source resolution URI query and fragment imports never traverse alias maps" {
+    provide { std.sys.SystemFs } {
+        let requests = [
+            "node:fs".clone(),
+            "https://example.com/module".clone(),
+            "aliased?raw".clone(),
+            "aliased#fragment".clone(),
+        ]
+        for request in requests {
+            let fx = sr_fixture()
+            fx.add("tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"$request\":[\"leaf\"]}}}".clone())
+            fx.add("index.ts", "export * from \"$request\";".clone())
+            fx.add("leaf.ts", sr_test_imports(101))
+            let audit = collect_source_audit(mut fx.scan)
+            assert audit.barrels.len() == 0
+        }
+    }
+}
+
+test "source resolution collect audit detects alias barrel and warns on invalid tsconfig" {
+    provide { std.sys.SystemFs } {
+        let alias_fx = sr_fixture()
+        alias_fx.add("package.json", "{}".clone())
+        alias_fx.add("tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"src/*\"]}}}".clone())
+        alias_fx.add("src/index.ts", "export * from \"@/leaf\";".clone())
+        alias_fx.add("src/leaf.ts", sr_test_imports(100))
+        let alias_audit = collect_source_audit(mut alias_fx.scan)
+        assert alias_audit.barrels.len() == 1
+        assert alias_audit.barrels[0].relative_path == "src/index.ts"
+        assert alias_audit.barrels[0].source_count == 101
+
+        let bad_fx = sr_fixture()
+        bad_fx.add("package.json", "{}".clone())
+        bad_fx.add("tsconfig.json", "{bad".clone())
+        bad_fx.add("index.ts", "export * from \"./leaf\";".clone())
+        bad_fx.add("leaf.ts", sr_test_imports(101))
+        let bad_audit = collect_source_audit(mut bad_fx.scan)
+        assert bad_audit.barrels.len() == 1
+        assert sr_warning_source_has(bad_fx.scan.warnings.clone(), "source-audit".clone())
+        assert sr_warning_has(bad_fx.scan.warnings.clone(), "tsconfig.json".clone())
+    }
+}
+
+test "source resolution collect audit excludes pnpm workspace packages" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{}".clone())
+        fx.add("pnpm-workspace.yaml", "packages:\n - packages/**\n - '!packages/excluded'\n".clone())
+        fx.add("packages/excluded/package.json", "{\"name\":\"excluded\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("packages/excluded/index.ts", sr_test_imports(101))
+        fx.add("index.ts", "export * from \"excluded\";".clone())
+        let audit = collect_source_audit(mut fx.scan)
+        assert audit.barrels.len() == 0
+    }
+}
+
+test "source resolution workspace discovery does not promote fixtures" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"workspaces\":[\"**\"]}".clone())
+        fx.add("packages/app/package.json", "{\"name\":\"app\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("packages/app/index.ts", "".clone())
+        fx.add("test/fixtures/example/package.json", "{\"name\":\"fixture\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("test/fixtures/example/index.ts", "".clone())
+        let resolver = fx.packages_new()
+        assert resolver.resolve("src/main.ts", "app".clone()) == .Some("file:packages/app/index.ts".clone())
+        assert resolver.resolve("src/main.ts", "fixture".clone()).is_none()
+    }
+}
+
+test "source resolution workspace declarations and pnpm invalid cases warn without broadening" {
+    provide { std.sys.SystemFs } {
+        let invalid_pnpm = ["packages: [".clone(), "packages: wrong".clone(), "packages:\n  - packages/*\n  - 5\n".clone()]
+        for yaml in invalid_pnpm {
+            let fx = sr_fixture()
+            fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+            fx.add("pnpm-workspace.yaml", yaml)
+            fx.add("packages/app/package.json", "{\"name\":\"app\",\"exports\":\"./index.ts\"}".clone())
+            fx.add("packages/app/index.ts", "".clone())
+            let resolver = fx.packages_new()
+            assert resolver.resolve("from.ts", "app".clone()).is_none()
+            assert fx.scan.warnings.len() == 1
+        }
+        let unsupported_workspaces = [
+            "{\"workspaces\":\"packages/*\"}".clone(),
+            "{\"workspaces\":{\"packages\":\"packages/*\"}}".clone(),
+            "{\"workspaces\":[\"packages/*\",42]}".clone(),
+            "{\"workspaces\":[\"../outside/*\"]}".clone(),
+            "{\"workspaces\":[\"/absolute/*\"]}".clone(),
+            "{\"workspaces\":[\"C:/outside/*\"]}".clone(),
+            "{\"workspaces\":[\"\"]}".clone(),
+            "{\"workspaces\":[\"!\"]}".clone(),
+        ]
+        for workspaces in unsupported_workspaces {
+            let fx = sr_fixture()
+            fx.add("package.json", workspaces)
+            fx.add("packages/app/package.json", "{\"name\":\"app\",\"exports\":\"./index.ts\"}".clone())
+            fx.add("packages/app/index.ts", "".clone())
+            let resolver = fx.packages_new()
+            assert resolver.resolve("from.ts", "app".clone()).is_none()
+            assert fx.scan.warnings.len() == 1
+        }
+    }
+}
+
+test "source resolution workspace discovery combines pnpm declarations deduplicates and excludes" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"workspaces\":[\"./packages/*/\",\"packages/a\"]}".clone())
+        fx.add("pnpm-workspace.yaml", "packages:\n  - apps/**\n  - packages/*\n  - '!packages/excluded'\n".clone())
+        fx.add("packages/a/package.json", "{\"name\":\"a\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("packages/a/index.ts", "".clone())
+        fx.add("packages/excluded/package.json", "{\"name\":\"excluded\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("packages/excluded/index.ts", "".clone())
+        fx.add("apps/web/package.json", "{\"name\":\"web\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("apps/web/index.ts", "".clone())
+        fx.add("unrelated/package.json", "{\"name\":\"unrelated\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("unrelated/index.ts", "".clone())
+        let resolver = fx.packages_new()
+        assert resolver.resolve("from.ts", "a".clone()) == .Some("file:packages/a/index.ts".clone())
+        assert resolver.resolve("from.ts", "web".clone()) == .Some("file:apps/web/index.ts".clone())
+        assert resolver.resolve("from.ts", "excluded".clone()).is_none()
+        assert resolver.resolve("from.ts", "unrelated".clone()).is_none()
+    }
+}
+
+test "source resolution workspace discovery does not infer undeclared packages" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"name\":\"root\"}".clone())
+        fx.add("packages/app/package.json", "{\"name\":\"app\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("packages/app/index.ts", "".clone())
+        let resolver = fx.packages_new()
+        assert resolver.resolve("from.ts", "app".clone()).is_none()
+    }
+}
+
+test "source resolution relative resolver preserves ambiguity exact and runtime substitutions" {
+    let empty: Set<str> = Set.new()
+    assert source_audit_resolve_reference_in("src/a.ts", "pkg", empty.clone()) == "package:pkg".clone()
+    let ambiguous: Set<str> = Set.new()
+    let _ = ambiguous.insert("src/b.ts".clone())
+    let _ = ambiguous.insert("src/b.tsx".clone())
+    assert source_audit_resolve_reference_in("src/a.ts", "./b", ambiguous.clone()) == "relative:src/b".clone()
+    let exact: Set<str> = Set.new()
+    let _ = exact.insert("src/b".clone())
+    let _ = exact.insert("src/b.ts".clone())
+    let _ = exact.insert("src/b/index.ts".clone())
+    assert source_audit_resolve_reference_in("src/a.ts", "./b", exact.clone()) == "file:src/b".clone()
+    let runtime: Set<str> = Set.new()
+    let _ = runtime.insert("src/b.ts".clone())
+    let _ = runtime.insert("src/b.tsx".clone())
+    let _ = runtime.insert("src/b.mts".clone())
+    let _ = runtime.insert("src/b.cts".clone())
+    assert source_audit_resolve_reference_in("src/a.ts", "./b.js", runtime.clone()) == "relative:src/b.js".clone()
+    assert source_audit_resolve_reference_in("src/a.ts", "./b.jsx", runtime.clone()) == "relative:src/b.jsx".clone()
+    assert source_audit_resolve_reference_in("src/a.ts", "./b.mjs", runtime.clone()) == "file:src/b.mts".clone()
+    assert source_audit_resolve_reference_in("src/a.ts", "./b.cjs", runtime.clone()) == "file:src/b.cts".clone()
+    let single_ts: Set<str> = Set.new()
+    let _ = single_ts.insert("src/b.ts".clone())
+    assert source_audit_resolve_reference_in("src/a.ts", "./b.js", single_ts.clone()) == "file:src/b.ts".clone()
+    let single_tsx: Set<str> = Set.new()
+    let _ = single_tsx.insert("src/b.tsx".clone())
+    assert source_audit_resolve_reference_in("src/a.ts", "./b.jsx", single_tsx.clone()) == "file:src/b.tsx".clone()
+    let index: Set<str> = Set.new()
+    let _ = index.insert("src/b/index.ts".clone())
+    assert source_audit_resolve_reference_in("src/a.ts", "./b", index.clone()) == "file:src/b/index.ts".clone()
+}
+
+fn sr_previous_relative(from: str, source: str, files: Set<str>) -> str {
+    if !(source.starts_with("./") || source.starts_with("../") || source == "."
+        || source == "..")
+    {
+        return "package:$source"
+    }
+    let target = mbc_posix_normalize(mbc_posix_join(sa_posix_dirname(from), source.clone()))
+    if files.contains(target.clone()) {
+        return "file:$target"
+    }
+    let extensions = ".ts|.tsx|.mts|.cts|.js|.jsx|.mjs|.cjs".split("|")
+    let candidates: Vec<str> = Vec.new()
+    for ext in extensions.clone() {
+        candidates.push("$target$ext")
+    }
+    for ext in extensions.clone() {
+        candidates.push("$target/index$ext")
+    }
+    let exts = ".mjs|.cjs|.js|.jsx".split("|")
+    for ext in exts {
+        if target.ends_with(ext.clone()) {
+            let stem = target[..target.len() - ext.len()].clone()
+            let replacement = if ext == ".mjs" { ".mts" } else if ext == ".cjs" { ".cts" } else { ".ts" }
+            candidates.push("$stem$replacement")
+            if ext == ".js" || ext == ".jsx" {
+                candidates.push("$stem.tsx")
+            }
+        }
+    }
+    let matches: Set<str> = Set.new()
+    for candidate in candidates {
+        if files.contains(candidate.clone()) {
+            let _ = matches.insert(candidate.clone())
+        }
+    }
+    if matches.len() == 1 {
+        for candidate in matches.items_view() {
+            return "file:${candidate.clone()}"
+        }
+    }
+    "relative:$target".clone()
+}
+
+test "source resolution relative resolver property-style matrix preserves previous behavior" {
+    let requests = ["./stem".clone(), "./stem.js".clone(), "./stem.jsx".clone(), "./stem.mjs".clone(), "./stem.cjs".clone(), "./stem.ts".clone()]
+    let extensions = ".ts|.tsx|.mts|.cts|.js|.jsx|.mjs|.cjs".split("|")
+    for request in requests {
+        let target = mbc_posix_join("src".clone(), request.clone())
+        let stem = if target.ends_with(".mjs") || target.ends_with(".cjs")
+            || target.ends_with(".js") || target.ends_with(".jsx")
+        {
+            target[..target.len() - 3].clone()
+        } else {
+            target.clone()
+        }
+        let candidates: Vec<str> = Vec.new()
+        candidates.push(target.clone())
+        for ext in extensions.clone() {
+            candidates.push("$target$ext")
+        }
+        for ext in extensions.clone() {
+            candidates.push("$target/index$ext")
+        }
+        for ext in extensions.clone() {
+            candidates.push("$stem$ext")
+        }
+        let empty: Set<str> = Set.new()
+        assert source_audit_resolve_reference_in("src/from.ts", request.clone(), empty.clone())
+            == sr_previous_relative("src/from.ts", request.clone(), empty)
+        for candidate in candidates.clone() {
+            let files: Set<str> = Set.new()
+            let _ = files.insert(candidate.clone())
+            assert source_audit_resolve_reference_in("src/from.ts", request.clone(), files.clone())
+                == sr_previous_relative("src/from.ts", request.clone(), files)
+        }
+        let i: u64 = 0
+        while i < candidates.len() {
+            let j = i + 1
+            while j < candidates.len() {
+                let files: Set<str> = Set.new()
+                let _ = files.insert(candidates[i].clone())
+                let _ = files.insert(candidates[j].clone())
+                assert source_audit_resolve_reference_in("src/from.ts", request.clone(), files.clone())
+                    == sr_previous_relative("src/from.ts", request.clone(), files)
+                j += 1
+            }
+            i += 1
+        }
+        let all: Set<str> = Set.new()
+        for candidate in candidates {
+            let _ = all.insert(candidate.clone())
+        }
+        assert source_audit_resolve_reference_in("src/from.ts", request.clone(), all.clone())
+            == sr_previous_relative("src/from.ts", request.clone(), all)
+    }
+}
+
+test "source resolution packed barrel graph handles root target counts and dynamic imports" {
+    let counts = [0u64, 1u64, 99u64, 100u64, 101u64, 160u64]
+    for count in counts {
+        let exports: Vec<SourceWildcardExport> = Vec.new()
+        let i: u64 = 0
+        while i < count {
+            exports.push(SourceWildcardExport {
+                relative_path: "root.ts".clone(),
+                line: 7,
+                column: 3,
+                source: "package:p$i".clone(),
+            })
+            i += 1
+        }
+        let findings = source_audit_find_large_barrels(Vec.new(), exports, Vec.new())
+        if count > 100 {
+            assert findings.len() == 1
+            assert findings[0].relative_path == "root.ts"
+            assert findings[0].source_count == 101
+        } else {
+            assert findings.len() == 0
+        }
+    }
+    let imports: Vec<SourceImport> = Vec.new()
+    let i: u64 = 0
+    while i < 110 {
+        imports.push(SourceImport {
+            relative_path: "child.ts".clone(),
+            source: "package:p$i".clone(),
+            line: 1,
+            column: 1,
+            names: Vec.new(),
+            is_namespace: true,
+            restricted: true,
+            extensions: true,
+            locals: Vec.new(),
+            jsx_props_used: false,
+            dynamic: true,
+        })
+        i += 1
+    }
+    let exports: Vec<SourceWildcardExport> = Vec.new()
+    exports.push(SourceWildcardExport {
+        relative_path: "root.ts".clone(),
+        line: 1,
+        column: 1,
+        source: "file:child.ts".clone(),
+    })
+    assert source_audit_find_large_barrels(imports, exports, Vec.new()).len() == 0
+}
+
+fn sr_write_disk(root: str, rel: str, text: str) needs { std.sys.Fs } {
+    let dir = source_config_dirname(rel.clone())
+    if dir != "." {
+        let _ = std.sys.Fs.make_dir_all("$root/$dir") catch { _ => () }
+    }
+    let _ = std.sys.write_text("$root/$rel", text) catch { _ => () }
+}
+
+test "source resolution installed extends reads disk JSON without executing target code" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-sr-installed")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        sr_write_disk(root.clone(), "tsconfig.json", "{\"extends\":\"@configs/base\"}".clone())
+        sr_write_disk(root.clone(), "leaf.ts", "".clone())
+        sr_write_disk(root.clone(), "node_modules/@configs/base/package.json", "{\"name\":\"@configs/base\",\"tsconfig\":\"config.json\",\"scripts\":{\"postinstall\":\"throw new Error('never execute')\"}}".clone())
+        sr_write_disk(root.clone(), "node_modules/@configs/base/config.json", "{\"extends\":\"./shared.json\"}".clone())
+        sr_write_disk(root.clone(), "node_modules/@configs/base/shared.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"../../../leaf\"]}}}".clone())
+        let scan = RepositoryScanContext.new(root.clone())
+        let inventory: Set<str> = Set.new()
+        let _ = inventory.insert("tsconfig.json".clone())
+        let _ = inventory.insert("leaf.ts".clone())
+        let sources: Set<str> = Set.new()
+        let _ = sources.insert("leaf.ts".clone())
+        let resolver = source_tsconfig_references_new(mut scan, inventory, sources)
+        assert resolver.resolve(mut scan, "from.ts", "alias".clone()) == .Some("file:leaf.ts".clone())
+        assert scan.warnings.len() == 0
+    }
+}
+
+test "source resolution external config symlinks cannot escape repository" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let outside = std.r#test.TempDir.with_prefix("apl-sr-outside")?
+        defer std.r#test.TempDir.close_quiet(move outside)
+        let setup = std.r#test.TempDir.with_prefix("apl-sr-symlink")?
+        defer std.r#test.TempDir.close_quiet(move setup)
+        let outside_root = std.r#test.TempDir.path(outside)
+        let setup_root = std.r#test.TempDir.path(setup)
+        sr_write_disk(outside_root.clone(), "config.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}".clone())
+        sr_write_disk(setup_root.clone(), "tsconfig.json", "{\"extends\":\"./linked.json\"}".clone())
+        sr_write_disk(setup_root.clone(), "leaf.ts", "".clone())
+        let _ = std.sys.Fs.symlink("$outside_root/config.json", "$setup_root/linked.json") catch { _ => () }
+        let scan = RepositoryScanContext.new(setup_root.clone())
+        let inventory: Set<str> = Set.new()
+        let _ = inventory.insert("tsconfig.json".clone())
+        let _ = inventory.insert("linked.json".clone())
+        let _ = inventory.insert("leaf.ts".clone())
+        let sources: Set<str> = Set.new()
+        let _ = sources.insert("leaf.ts".clone())
+        let resolver = source_tsconfig_references_new(mut scan, inventory, sources)
+        assert resolver.resolve(mut scan, "from.ts", "alias".clone()).is_none()
+        assert sr_warning_has(scan.warnings.clone(), "extends".clone())
+    }
+}
+
+test "source resolution pnpm directory-only exclusion slash form and settings-only workspace file" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+        fx.add("pnpm-workspace.yaml", "packages:\n  - packages/**\n  - '!/test/'\nonlyBuiltDependencies: []\n".clone())
+        fx.add("packages/app/package.json", "{\"name\":\"app\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("packages/app/index.ts", "".clone())
+        fx.add("packages/test/package.json", "{\"name\":\"testpkg\",\"exports\":\"./index.ts\"}".clone())
+        fx.add("packages/test/index.ts", "".clone())
+        let resolver = fx.packages_new()
+        assert resolver.resolve("from.ts", "app".clone()) == .Some("file:packages/app/index.ts".clone())
+        assert resolver.resolve("from.ts", "testpkg".clone()).is_none()
+
+        let settings = sr_fixture()
+        settings.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+        settings.add("pnpm-workspace.yaml", "onlyBuiltDependencies: []\n".clone())
+        settings.add("packages/app/package.json", "{\"name\":\"app\",\"exports\":\"./index.ts\"}".clone())
+        settings.add("packages/app/index.ts", "".clone())
+        let settings_resolver = settings.packages_new()
+        assert settings_resolver.resolve("from.ts", "app".clone()) == .Some("file:packages/app/index.ts".clone())
+    }
+}
+
+test "source resolution packed graph file IDs do not alias leaf targets" {
+    let filenames = ["package:p".clone(), "relative:p".clone(), "file:p".clone(), "".clone(), "a|b.ts".clone()]
+    for filename in filenames {
+        let exports: Vec<SourceWildcardExport> = Vec.new()
+        exports.push(SourceWildcardExport {
+            relative_path: filename.clone(),
+            line: 7,
+            column: 3,
+            source: filename.clone(),
+        })
+        let i: u64 = 0
+        while i < 100 {
+            exports.push(SourceWildcardExport {
+                relative_path: filename.clone(),
+                line: i + 8,
+                column: 1,
+                source: "package:leaf$i".clone(),
+            })
+            i += 1
+        }
+        assert source_audit_find_large_barrels(Vec.new(), exports, Vec.new()).len() == 1
+    }
+}

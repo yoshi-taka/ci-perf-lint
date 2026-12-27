@@ -1,0 +1,199 @@
+namespace actions_performance_lint
+
+// Port of src/repository-diagnostics/source-config-extends.ts: read static
+// config data only, never require/import target code.
+
+pub struct SourceConfigLoader {
+    pub scan: RepositoryScanContext
+    pub inventory: Set<str>
+    pub warnings: Vec<AnalysisWarning>
+    pub base_cache: Map<str, Option<str>>
+    pub base_reads: u64
+    pub root_canonical: Option<str>
+}
+
+pub fn source_config_loader_new(
+    scan: RepositoryScanContext,
+    inventory: Set<str>,
+) -> SourceConfigLoader needs { std.sys.Fs } {
+    let canonical = std.path.resolve(scan.repo_root.clone()) catch { _ => "".clone() }
+    let root_opt: Option<str> = if canonical.len() > 0 { .Some(canonical) } else { .None }
+    SourceConfigLoader {
+        scan: scan.clone(),
+        inventory: inventory.clone(),
+        warnings: Vec.new(),
+        base_cache: Map.new(),
+        base_reads: 0,
+        root_canonical: root_opt,
+    }
+}
+
+pub fn SourceConfigLoader.warn(mut loader: SourceConfigLoader, message: str) {
+    loader.warnings.push(AnalysisWarning.new(.ScanWarning, "source-audit", message))
+}
+
+pub fn SourceConfigLoader.read_config(
+    mut loader: SourceConfigLoader,
+    filename: str,
+    jsonc: bool,
+) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let text = match loader.scan.cached_text(filename.clone()) {
+        .Some(cached) => cached,
+        .None => {
+            let abs = loader.scan.resolve(filename.clone())
+            let read = std.sys.Fs.read_text(abs) catch {
+                _ => {
+                    loader.warn("Source resolution incomplete: invalid, unreadable or oversized static config $filename.")
+                    return .None
+                }
+            }
+            read
+        }
+    }
+    if text.len() > 262144 {
+        loader.warn("Source resolution incomplete: invalid, unreadable or oversized static config $filename.")
+        return .None
+    }
+    let parsed = if jsonc {
+        source_config_parse(text)
+    } else {
+        source_config_parse_strict(text)
+    }
+    match parsed {
+        .Some(value) => .Some(value),
+        .None => {
+            loader.warn("Source resolution incomplete: invalid, unreadable or oversized static config $filename.")
+            .None
+        }
+    }
+}
+
+pub fn SourceConfigLoader.safe_file(
+    mut loader: SourceConfigLoader,
+    candidate: str,
+) -> Option<str> needs { std.sys.Fs } {
+    if !(candidate.ends_with(".json") || candidate.ends_with(".jsonc")) {
+        return .None
+    }
+    let abs = loader.scan.resolve(candidate.clone())
+    let stat_result = std.sys.Fs.stat(abs.clone()) catch { _ => return source_config_loader_virtual_file(loader, candidate) }
+    if stat_result.kind != .File {
+        return .None
+    }
+    let canonical = std.path.resolve(abs) catch { _ => return .None }
+    let root = match loader.root_canonical {
+        .Some(value) => value,
+        .None => return .None
+    }
+    if !canonical.starts_with("$root/") {
+        return .None
+    }
+    .Some(candidate.clone())
+}
+
+fn source_config_loader_virtual_file(loader: SourceConfigLoader, candidate: str) -> Option<str> {
+    if loader.scan.cached_has_text(candidate.clone()) || loader.scan.cached_has(candidate.clone()) {
+        .Some(candidate.clone())
+    } else {
+        .None
+    }
+}
+
+fn SourceConfigLoader.base_uncached(
+    mut loader: SourceConfigLoader,
+    directory: str,
+    request: str,
+) -> Option<str> needs { std.sys.Fs } {
+    if request.starts_with(".") {
+        let base = source_config_path(directory, request) ?? return .None
+        if loader.inventory.contains(base.clone()) {
+            return loader.safe_file(base)
+        }
+        let direct = loader.safe_file(base.clone())
+        if direct is .Some(found) {
+            return .Some(found.clone())
+        }
+        return loader.safe_file("$base.json")
+    }
+    if request.len() == 0 || source_config_has_uri_scheme(request.clone())
+        || request.contains("\\")
+    {
+        return .None
+    }
+    let parts = request.split("/")
+    for part in parts.clone() {
+        if part.len() == 0 || part == "." || part == ".." {
+            return .None
+        }
+    }
+    let count: u64 = if request.starts_with("@") { 2 } else { 1 }
+    if parts.len() < count {
+        return .None
+    }
+    let current = directory.clone()
+    while true {
+        let pkg_name = source_config_join_parts(parts.clone(), 0, count)
+        let package_dir = source_config_path(current.clone(), "node_modules/$pkg_name") ?? return .None
+        if parts.len() > count {
+            let sub = source_config_join_parts(parts.clone(), count, parts.len())
+            let target = source_config_path(package_dir.clone(), sub)
+            if target is .Some(t) {
+                let file = loader.safe_file(t.clone())
+                if file is .Some(found) {
+                    return .Some(found.clone())
+                }
+                let with_ext = loader.safe_file("$t.json")
+                if with_ext is .Some(found) {
+                    return .Some(found.clone())
+                }
+            }
+        } else {
+            let manifest_file = loader.safe_file("$package_dir/package.json")
+            if manifest_file is .Some(mf) {
+                if loader.base_reads < 512 {
+                    loader.base_reads += 1
+                    let manifest = loader.read_config(mf.clone(), false)
+                    let tsconfig_name = match manifest {
+                        .Some(value) => match source_config_obj_get(value, "tsconfig") {
+                            .Some(setting) => match source_config_is_str(setting) {
+                                .Some(text) => text,
+                                .None => "tsconfig.json".clone()
+                            },
+                            .None => "tsconfig.json".clone()
+                        },
+                        .None => "tsconfig.json".clone()
+                    }
+                    let target = source_config_path(package_dir.clone(), tsconfig_name)
+                    if target is .Some(t) {
+                        let file = loader.safe_file(t.clone())
+                        if file is .Some(found) {
+                            return .Some(found.clone())
+                        }
+                        return loader.safe_file("$t.json")
+                    }
+                    return .None
+                }
+            }
+        }
+        if current == "." {
+            return .None
+        }
+        current = source_config_dirname(current)
+    }
+    .None
+}
+
+pub fn SourceConfigLoader.base_resolve(
+    mut loader: SourceConfigLoader,
+    directory: str,
+    request: str,
+) -> Option<str> needs { std.sys.Fs } {
+    let key = "$directory\0$request"
+    if loader.base_cache.contains(key.clone()) {
+        let cached: Option<str> = loader.base_cache.get(key) ?? .None
+        return cached
+    }
+    let result = loader.base_uncached(directory, request)
+    let _ = loader.base_cache.insert(key, result.clone())
+    result
+}

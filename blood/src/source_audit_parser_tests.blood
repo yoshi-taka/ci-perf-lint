@@ -95,16 +95,18 @@ test "source audit external snapshots require exact top-level syntax and parse e
 }
 
 test "source audit resolves dotted omitted extensions through repository files" {
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("src/app.controller.ts".clone())
-    let _ = scan.known_paths.insert("src/a.ts".clone())
-    let _ = scan.text_cache.insert(
-        "src/a.ts".clone(),
-        "import { x } from \"./app.controller\";\n".clone(),
-    )
-    let audit = collect_source_audit(scan)
-    assert audit.imports.len() == 1
-    assert audit.imports[0].extensions
+    provide { std.sys.SystemFs } {
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("src/app.controller.ts".clone())
+        let _ = scan.known_paths.insert("src/a.ts".clone())
+        let _ = scan.text_cache.insert(
+            "src/a.ts".clone(),
+            "import { x } from \"./app.controller\";\n".clone(),
+        )
+        let audit = collect_source_audit(mut scan)
+        assert audit.imports.len() == 1
+        assert audit.imports[0].extensions
+    }
 }
 
 test "source audit extracts Astro frontmatter and body scripts" {

@@ -598,15 +598,15 @@ fn rd_source_context_present(scan: RepositoryScanContext) -> bool {
         || scan.cached_has("jsconfig.json".clone())
 }
 
-pub fn collect_detected_large_barrel_file(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_detected_large_barrel_file(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let scan = match context.scan_context {
-        .Some(scan) => scan,
+        .Some(scan) => scan.clone(),
         .None => return Vec.new()
     }
     if !rd_source_context_present(scan) {
         return Vec.new()
     }
-    let audit = collect_source_audit(scan)
+    let audit = collect_source_audit(mut scan)
     collect_detected_large_barrel_file_with_audit(context, scan, audit)
 }
 
@@ -663,20 +663,20 @@ fn rd_explicit_import_extensions_meta() -> RuleMeta {
     )
 }
 
-pub fn collect_prefer_explicit_import_extensions(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_prefer_explicit_import_extensions(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     if !context.repository.looks_large_or_complex || !context.frameworks.uses_vite
         || context.primary_workflow_path.is_none()
     {
         return Vec.new()
     }
     let scan = match context.scan_context {
-        .Some(scan) => scan,
+        .Some(scan) => scan.clone(),
         .None => return Vec.new()
     }
     if !rd_source_context_present(scan) {
         return Vec.new()
     }
-    let audit = collect_source_audit(scan)
+    let audit = collect_source_audit(mut scan)
     collect_prefer_explicit_import_extensions_with_audit(context, scan, audit)
 }
 
@@ -1152,15 +1152,15 @@ fn rd_dependency_has(scan: RepositoryScanContext, dep: str) -> bool {
     false
 }
 
-pub fn collect_direct_import_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_direct_import_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let scan = match context.scan_context {
-        .Some(scan) => scan,
+        .Some(scan) => scan.clone(),
         .None => return Vec.new()
     }
     if !rd_source_context_present(scan) {
         return Vec.new()
     }
-    let audit = collect_source_audit(scan)
+    let audit = collect_source_audit(mut scan)
     collect_direct_import_repository_diagnostics_with_audit(context, scan, audit)
 }
 
@@ -1237,10 +1237,10 @@ fn rd_is_jest_own_repo(scan: RepositoryScanContext) -> bool {
     name == "jest" || name.starts_with("jest-") || name.ends_with("-jest")
 }
 
-pub fn collect_large_jest_snapshot(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_large_jest_snapshot(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
-        .Some(scan) => scan,
+        .Some(scan) => scan.clone(),
         .None => return findings
     }
     if rd_is_jest_own_repo(scan) {
@@ -1254,7 +1254,7 @@ pub fn collect_large_jest_snapshot(context: RuleContext) -> Vec<Diagnostic> {
     {
         return findings
     }
-    let audit = collect_source_audit(scan)
+    let audit = collect_source_audit(mut scan)
     collect_large_jest_snapshot_with_audit(context, scan, audit)
 }
 
@@ -2369,15 +2369,15 @@ fn rd_extra_rule_matches(rule: RdExtraDirectImportRule, entry: SourceImport) -> 
     rule.exact_sources.contains(source)
 }
 
-pub fn collect_extra_direct_import_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> {
+pub fn collect_extra_direct_import_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let scan = match context.scan_context {
-        .Some(scan) => scan,
+        .Some(scan) => scan.clone(),
         .None => return Vec.new()
     }
     if !rd_source_context_present(scan) {
         return Vec.new()
     }
-    let audit = collect_source_audit(scan)
+    let audit = collect_source_audit(mut scan)
     collect_extra_direct_import_repository_diagnostics_with_audit(context, scan, audit)
 }
 
@@ -11341,7 +11341,7 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
 pub fn collect_repository_diagnostics(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let has_js_ecosystem = {
         let found = false
@@ -11399,13 +11399,14 @@ pub fn collect_repository_diagnostics(
     }
     findings.append_move(collect_prefer_typescript_5_performance_milestone(context))
     match context.scan_context {
-        .Some(scan) => {
-            if rd_source_context_present(scan) {
-                let audit = collect_source_audit(scan)
-                findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan, audit))
-                findings.append_move(collect_prefer_explicit_import_extensions_with_audit(context, scan, audit))
-                findings.append_move(collect_direct_import_repository_diagnostics_with_audit(context, scan, audit))
-                findings.append_move(collect_extra_direct_import_repository_diagnostics_with_audit(context, scan, audit))
+        .Some(scan_value) => {
+            let scan = scan_value.clone()
+            if rd_source_context_present(scan.clone()) {
+                let audit = collect_source_audit(mut scan)
+                findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan.clone(), audit.clone()))
+                findings.append_move(collect_prefer_explicit_import_extensions_with_audit(context, scan.clone(), audit.clone()))
+                findings.append_move(collect_direct_import_repository_diagnostics_with_audit(context, scan.clone(), audit.clone()))
+                findings.append_move(collect_extra_direct_import_repository_diagnostics_with_audit(context, scan.clone(), audit.clone()))
                 findings.append_move(collect_large_jest_snapshot_with_audit(context, scan, audit))
             }
         }

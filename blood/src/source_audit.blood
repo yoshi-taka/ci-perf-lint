@@ -152,12 +152,12 @@ fn sa_starts_relative(source: str) -> bool {
     source.starts_with("./") || source.starts_with("../") || source == "." || source == ".."
 }
 
-pub fn source_audit_resolve_reference(
+pub fn source_audit_resolve_reference_in(
     from: str,
     source: str,
-    files: Vec<str>,
+    files: Set<str>,
 ) -> str {
-    if !sa_starts_relative(source) {
+    if !sa_starts_relative(source.clone()) {
         return "package:$source"
     }
     let target = mbc_posix_normalize(mbc_posix_join(sa_posix_dirname(from), source.clone()))
@@ -213,10 +213,69 @@ pub fn source_audit_resolve_reference(
     }
 }
 
-pub fn source_audit_find_large_barrels(
+pub fn source_audit_resolve_reference(
+    from: str,
+    source: str,
+    files: Vec<str>,
+) -> str {
+    let set: Set<str> = Set.new()
+    for file in files {
+        let _ = set.insert(file.clone())
+    }
+    source_audit_resolve_reference_in(from, source, set)
+}
+
+pub struct SourceAuditResolver {
+    pub sources: Set<str>
+    pub tsconfig: SourceTsconfigResolver
+    pub packages: SourcePackageResolver
+}
+
+fn source_audit_has_query_or_fragment(request: str) -> bool {
+    let start = if request.starts_with("#") { 1 } else { 0 }
+    let i = start
+    while i < request.len() {
+        let b = request.byte(i)
+        if b == 63 || b == 35 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn source_audit_resolver_resolve(
+    mut resolver: SourceAuditResolver,
+    mut scan: RepositoryScanContext,
+    from: str,
+    request: str,
+) -> str {
+    if sa_starts_relative(request.clone()) || request.starts_with("/")
+        || source_config_has_uri_scheme(request.clone())
+        || source_audit_has_query_or_fragment(request.clone())
+    {
+        return source_audit_resolve_reference_in(from, request, resolver.sources.clone())
+    }
+    if !resolver.tsconfig.disabled {
+        match resolver.tsconfig.resolve(mut scan, from.clone(), request.clone()) {
+            .Some(found) => return found,
+            .None => {}
+        }
+    }
+    if !resolver.packages.disabled {
+        match resolver.packages.resolve(from.clone(), request.clone()) {
+            .Some(found) => return found,
+            .None => {}
+        }
+    }
+    source_audit_resolve_reference_in(from, request, resolver.sources.clone())
+}
+
+pub fn source_audit_find_large_barrels_with_resolver(
     imports: Vec<SourceImport>,
     wildcard_exports: Vec<SourceWildcardExport>,
-    files: Vec<str>,
+    mut resolver: SourceAuditResolver,
+    mut scan: RepositoryScanContext,
 ) -> Vec<SourceBarrel> {
     let barrels: Vec<SourceBarrel> = Vec.new()
     if wildcard_exports.len() == 0 {
@@ -229,7 +288,12 @@ pub fn source_audit_find_large_barrels(
             continue
         }
         let from = "file:${entry.relative_path}"
-        let target = source_audit_resolve_reference(entry.relative_path.clone(), entry.source.clone(), files.clone())
+        let target = source_audit_resolver_resolve(
+            mut resolver,
+            mut scan,
+            entry.relative_path.clone(),
+            entry.source.clone(),
+        )
         let list = adjacency.get(from.clone()) ?? Vec.new()
         list.push(target)
         let _ = adjacency.insert(from, list)
@@ -257,7 +321,12 @@ pub fn source_audit_find_large_barrels(
         seen.push(root_id.clone())
         let stack: Vec<str> = Vec.new()
         for ex in exports {
-            let target = source_audit_resolve_reference(root_file.clone(), ex.source.clone(), files.clone())
+            let target = source_audit_resolver_resolve(
+                mut resolver,
+                mut scan,
+                root_file.clone(),
+                ex.source.clone(),
+            )
             if !seen.contains(target.clone()) {
                 seen.push(target.clone())
                 stack.push(target)
@@ -294,19 +363,48 @@ pub fn source_audit_find_large_barrels(
     barrels
 }
 
-pub fn collect_source_audit(scan: RepositoryScanContext) -> SourceAuditResult {
+pub fn source_audit_find_large_barrels(
+    imports: Vec<SourceImport>,
+    wildcard_exports: Vec<SourceWildcardExport>,
+    files: Vec<str>,
+) -> Vec<SourceBarrel> {
+    let sources: Set<str> = Set.new()
+    for file in files {
+        let _ = sources.insert(file.clone())
+    }
+    let resolver = SourceAuditResolver {
+        sources: sources.clone(),
+        tsconfig: source_tsconfig_resolver_disabled(sources.clone()),
+        packages: source_package_resolver_disabled(sources),
+    }
+    let mut_scan = RepositoryScanContext.new(".")
+    source_audit_find_large_barrels_with_resolver(
+        imports,
+        wildcard_exports,
+        mut resolver,
+        mut mut_scan,
+    )
+}
+
+pub fn collect_source_audit(mut scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs } {
     let imports: Vec<SourceImport> = Vec.new()
     let wildcards: Vec<SourceWildcardExport> = Vec.new()
     let snapshots: Vec<SourceSnapshot> = Vec.new()
+    let known_files: Set<str> = Set.new()
+    let known_list: Vec<str> = Vec.new()
+    for path in scan.cached_paths() {
+        if !sa_ignored_path(path.clone()) {
+            let _ = known_files.insert(path.clone())
+            known_list.push(path.clone())
+        }
+    }
     let files: Vec<str> = Vec.new()
-    let all = scan.cached_paths()
-    for path in all.clone() {
-        if (sa_is_js_source(path.clone()) || sa_is_component_source(path.clone()))
-            && !sa_ignored_path(path.clone())
-        {
+    for path in known_list.clone() {
+        if sa_is_js_source(path.clone()) || sa_is_component_source(path.clone()) {
             files.push(path.clone())
         }
     }
+    let source_files: Set<str> = Set.new()
     for path in files.clone() {
         match scan.cached_text(path.clone()) {
             .Some(text) => {
@@ -314,6 +412,7 @@ pub fn collect_source_audit(scan: RepositoryScanContext) -> SourceAuditResult {
                 if audit.failed {
                     continue
                 }
+                let _ = source_files.insert(path.clone())
                 for imp in audit.imports {
                     imports.push(imp.clone())
                 }
@@ -327,7 +426,30 @@ pub fn collect_source_audit(scan: RepositoryScanContext) -> SourceAuditResult {
             .None => {}
         }
     }
-    let barrels = source_audit_find_large_barrels(imports.clone(), wildcards.clone(), files)
+    let barrels: Vec<SourceBarrel> = Vec.new()
+    if wildcards.len() > 0 {
+        let tsconfig = source_tsconfig_references_new(
+            mut scan,
+            known_files.clone(),
+            source_files.clone(),
+        )
+        let packages = source_package_references_new(
+            mut scan,
+            known_files.clone(),
+            source_files.clone(),
+        )
+        let resolver = SourceAuditResolver {
+            sources: source_files.clone(),
+            tsconfig,
+            packages,
+        }
+        barrels = source_audit_find_large_barrels_with_resolver(
+            imports.clone(),
+            wildcards.clone(),
+            mut resolver,
+            mut scan,
+        )
+    }
     SourceAuditResult { imports, wildcard_exports: wildcards, barrels, snapshots }
 }
 

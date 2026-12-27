@@ -1,0 +1,550 @@
+namespace actions_performance_lint
+
+// Port of src/repository-diagnostics/source-config.ts and source-config-json.ts:
+// bounded JSONC parsing, repository-local path joins, exact/wildcard map
+// matching, and the deliberately small glob subset used by static configs.
+
+/// Strip comments and trailing commas outside strings; strict JSON is left to
+/// std.json (no expression evaluation).
+fn source_config_strip_comments(text: str) -> Option<str> {
+    let start: u64 = 0
+    if text.len() >= 3 && text.byte(0) == 0xEF && text.byte(1) == 0xBB && text.byte(2) == 0xBF {
+        start = 3
+    }
+    let out = ""
+    let quoted = false
+    let i = start
+    while i < text.len() {
+        let b = text.byte(i)
+        if quoted {
+            if b == 92 {
+                let next = i + 1
+                if next < text.len() {
+                    let end = utf8_char_end(text, next)
+                    out.push(text[i..end])
+                    i = end
+                } else {
+                    out.push(text[i..i + 1])
+                    i += 1
+                }
+                continue
+            }
+            let end = utf8_char_end(text, i)
+            out.push(text[i..end])
+            if b == 34 {
+                quoted = false
+            }
+            i = end
+            continue
+        }
+        if b == 34 {
+            quoted = true
+            out.push("\"")
+            i += 1
+            continue
+        }
+        if b == 47 && i + 1 < text.len() && text.byte(i + 1) == 47 {
+            out.push(" ")
+            i += 2
+            while i < text.len() && text.byte(i) != 10 && text.byte(i) != 13 {
+                i += 1
+            }
+            continue
+        }
+        if b == 47 && i + 1 < text.len() && text.byte(i + 1) == 42 {
+            let mut_end = i + 2
+            let found = false
+            while mut_end + 1 < text.len() {
+                if text.byte(mut_end) == 42 && text.byte(mut_end + 1) == 47 {
+                    found = true
+                    break
+                }
+                mut_end += 1
+            }
+            if !found {
+                return .None
+            }
+            out.push(" ")
+            i = mut_end + 2
+            continue
+        }
+        let end = utf8_char_end(text, i)
+        out.push(text[i..end])
+        i = end
+    }
+    .Some(out)
+}
+
+fn source_config_strip_trailing_commas(clean: str) -> str {
+    let out = ""
+    let quoted = false
+    let i: u64 = 0
+    while i < clean.len() {
+        let b = clean.byte(i)
+        if quoted {
+            if b == 92 {
+                let next = i + 1
+                if next < clean.len() {
+                    let end = utf8_char_end(clean, next)
+                    out.push(clean[i..end])
+                    i = end
+                } else {
+                    out.push(clean[i..i + 1])
+                    i += 1
+                }
+                continue
+            }
+            let end = utf8_char_end(clean, i)
+            out.push(clean[i..end])
+            if b == 34 {
+                quoted = false
+            }
+            i = end
+            continue
+        }
+        if b == 34 {
+            quoted = true
+            out.push("\"")
+            i += 1
+            continue
+        }
+        if b == 44 {
+            let next = i + 1
+            while next < clean.len() {
+                let c = clean.byte(next)
+                if c == 32 || c == 9 || c == 10 || c == 13 {
+                    next += 1
+                } else {
+                    break
+                }
+            }
+            if next < clean.len() && (clean.byte(next) == 125 || clean.byte(next) == 93) {
+                i += 1
+                continue
+            }
+            out.push(",")
+            i += 1
+            continue
+        }
+        let end = utf8_char_end(clean, i)
+        out.push(clean[i..end])
+        i = end
+    }
+    out
+}
+
+/// JSONC object parse. Returns only object roots; malformed input is None.
+pub fn source_config_parse(text: str) -> Option<std.json.Value> {
+    let clean = source_config_strip_comments(text) ?? return .None
+    let json = source_config_strip_trailing_commas(clean)
+    let value = std.json.Value.parse(json) catch { _ => return .None }
+    if !value.is_object() {
+        return .None
+    }
+    .Some(value)
+}
+
+/// Strict JSON object parse (package.json uses JSON.parse semantics).
+pub fn source_config_parse_strict(text: str) -> Option<std.json.Value> {
+    let value = std.json.Value.parse(text) catch { _ => return .None }
+    if !value.is_object() {
+        return .None
+    }
+    .Some(value)
+}
+
+pub fn source_config_empty_object() -> std.json.Value {
+    std.json.Value.parse("{}") ?? .Null
+}
+
+pub fn source_config_record(value: std.json.Value) -> Option<std.json.Value> {
+    if value.is_object() {
+        .Some(value.clone())
+    } else {
+        .None
+    }
+}
+
+pub fn source_config_obj_has(value: std.json.Value, key: str) -> bool {
+    match value {
+        .Object { keys, .. } => {
+            for candidate in std.buf.view_of(keys) {
+                if candidate == key {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+pub fn source_config_obj_get(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    match value.get_view(key) {
+        .Some(found) => .Some(found.to_owned()),
+        .None => .None
+    }
+}
+
+pub fn source_config_obj_keys(value: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match value {
+        .Object { keys, .. } => {
+            for key in std.buf.view_of(keys) {
+                out.push(key.clone())
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn source_config_obj_len(value: std.json.Value) -> u64 {
+    match value {
+        .Object { keys, .. } => std.buf.len(keys),
+        _ => 0
+    }
+}
+
+pub fn source_config_obj_entries(value: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = Vec.new()
+    match value {
+        .Object { keys, values } => {
+            let ks = std.buf.view_of(keys)
+            let vs = std.buf.view_of(values)
+            let i: u64 = 0
+            while i < ks.len() && i < vs.len() {
+                out.push((ks[i].clone(), vs[i].clone()))
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn source_config_is_str(value: std.json.Value) -> Option<str> {
+    match value {
+        .Str { value: text } => .Some(text.clone()),
+        _ => .None
+    }
+}
+
+pub fn source_config_list_items(value: std.json.Value) -> Option<Vec<std.json.Value>> {
+    match value {
+        .List { items } => {
+            let out: Vec<std.json.Value> = Vec.new()
+            for item in std.buf.view_of(items) {
+                out.push(item.clone())
+            }
+            .Some(out)
+        }
+        _ => .None
+    }
+}
+
+pub fn source_config_join_parts(parts: Vec<str>, start: u64, end: u64) -> str {
+    let out = ""
+    let i = start
+    let stop = if end > parts.len() { parts.len() } else { end }
+    while i < stop {
+        if i > start {
+            out.push("/")
+        }
+        out.push(parts[i].clone())
+        i += 1
+    }
+    out
+}
+
+/// Mirror path.posix.join + containment guard from sourcePath.
+pub fn source_config_path(directory: str, target: str) -> Option<str> {
+    if target.starts_with("/") || target.contains("\\") || target.contains("?")
+        || target.contains("#") || target.contains("\0")
+    {
+        return .None
+    }
+    let joined = if directory == "." || directory.len() == 0 {
+        mbc_posix_normalize(target.clone())
+    } else {
+        mbc_posix_normalize("$directory/$target")
+    }
+    if joined == ".." || joined.starts_with("../") {
+        return .None
+    }
+    .Some(joined)
+}
+
+pub struct SourceMapMatch {
+    pub value: Option<std.json.Value>
+    pub star: Option<str>
+}
+
+struct SourceMapCandidate {
+    prefix_len: u64
+    suffix_len: u64
+    index: u64
+    star: str
+    value: std.json.Value
+}
+
+fn source_map_candidate_order(a: SourceMapCandidate, b: SourceMapCandidate) -> Ordering {
+    if a.prefix_len > b.prefix_len {
+        return .Less
+    }
+    if a.prefix_len < b.prefix_len {
+        return .Greater
+    }
+    if a.suffix_len > b.suffix_len {
+        return .Less
+    }
+    if a.suffix_len < b.suffix_len {
+        return .Greater
+    }
+    if a.index < b.index {
+        return .Less
+    }
+    if a.index > b.index {
+        return .Greater
+    }
+    .Equal
+}
+
+/// Exact keys win; one-star patterns use longest prefix, then longest suffix.
+pub fn source_config_map_match(
+    map: std.json.Value,
+    request: str,
+    reject_prefix_ties: bool,
+) -> Option<SourceMapMatch> {
+    let entries = source_config_obj_entries(map)
+    if entries.len() > 1024 {
+        return .Some(SourceMapMatch { value: .None, star: .None })
+    }
+    let i: u64 = 0
+    while i < entries.len() {
+        let entry = entries[i].clone()
+        if entry.0 == request {
+            return .Some(SourceMapMatch { value: .Some(entry.1), star: .None })
+        }
+        i += 1
+    }
+    let matches: Vec<SourceMapCandidate> = Vec.new()
+    let j: u64 = 0
+    while j < entries.len() {
+        let entry = entries[j].clone()
+        let key = entry.0.clone()
+        let parts = key.split("*")
+        if parts.len() == 2 {
+            let prefix = parts[0].clone()
+            let suffix = parts[1].clone()
+            if request.starts_with(prefix.clone()) && request.ends_with(suffix.clone())
+                && request.len() >= key.len() - 1
+            {
+                let start = prefix.len()
+                let end = request.len() - suffix.len()
+                matches.push(SourceMapCandidate {
+                    prefix_len: prefix.len(),
+                    suffix_len: suffix.len(),
+                    index: j,
+                    star: request[start..end].clone(),
+                    value: entry.1.clone(),
+                })
+            }
+        }
+        j += 1
+    }
+    if matches.len() == 0 {
+        return .None
+    }
+    matches.sort_by { a, b => source_map_candidate_order(a, b) }
+    let first = matches[0].clone()
+    if reject_prefix_ties && matches.len() > 1 && matches[1].prefix_len == first.prefix_len {
+        return .Some(SourceMapMatch { value: .None, star: .None })
+    }
+    .Some(SourceMapMatch {
+        value: .Some(first.value),
+        star: .Some(first.star),
+    })
+}
+
+/// Deliberately small glob subset: *, ** and literal path components.
+pub fn source_config_glob_valid(pattern: str) -> bool {
+    let i: u64 = 0
+    while i < pattern.len() {
+        let b = pattern.byte(i)
+        if b == 63 || b == 123 || b == 125 || b == 91 || b == 93 || b == 92 || b == 0 {
+            return false
+        }
+        i += 1
+    }
+    for part in pattern.split("/") {
+        if part == ".." {
+            return false
+        }
+    }
+    true
+}
+
+fn source_config_find_slash(path: str, from: u64) -> Option<u64> {
+    let i = from
+    while i < path.len() {
+        if path.byte(i) == 47 {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn source_config_wildcard_segment(pattern: str, segment: str) -> bool {
+    let p: u64 = 0
+    let s: u64 = 0
+    let mut_star: Option<u64> = .None
+    let mut_match: u64 = 0
+    while s < segment.len() {
+        if p < pattern.len() && pattern.byte(p) == 42 {
+            mut_star = .Some(p)
+            mut_match = s
+            p += 1
+        } else if p < pattern.len() && pattern.byte(p) == segment.byte(s) {
+            p += 1
+            s += 1
+        } else if mut_star is .Some(star_pos) {
+            p = star_pos + 1
+            mut_match += 1
+            s = mut_match
+        } else {
+            return false
+        }
+    }
+    while p < pattern.len() && pattern.byte(p) == 42 {
+        p += 1
+    }
+    p == pattern.len()
+}
+
+fn source_config_glob_match_from(
+    parts: Vec<str>,
+    pi: u64,
+    path: str,
+    pos: u64,
+) -> bool {
+    if pi >= parts.len() {
+        return pos == path.len()
+    }
+    let part = parts[pi].clone()
+    if part == "**" {
+        if pi + 1 == parts.len() {
+            return true
+        }
+        let p = pos
+        while true {
+            if source_config_glob_match_from(parts.clone(), pi + 1, path.clone(), p) {
+                return true
+            }
+            match source_config_find_slash(path.clone(), p) {
+                .Some(slash) => {
+                    if slash == p {
+                        return false
+                    }
+                    p = slash + 1
+                }
+                .None => return false
+            }
+        }
+    }
+    let next_slash = source_config_find_slash(path.clone(), pos)
+    let last = pi + 1 == parts.len()
+    if last {
+        if next_slash is .Some(_) {
+            return false
+        }
+        let segment = if pos <= path.len() { path[pos..].clone() } else { "".clone() }
+        return source_config_wildcard_segment(part, segment)
+    }
+    let slash = match next_slash {
+        .Some(value) => value,
+        .None => return false
+    }
+    let segment = if pos <= slash { path[pos..slash].clone() } else { "".clone() }
+    if !source_config_wildcard_segment(part, segment) {
+        return false
+    }
+    source_config_glob_match_from(parts, pi + 1, path, slash + 1)
+}
+
+pub fn source_config_glob_match(pattern: str, filename: str) -> bool {
+    if !source_config_glob_valid(pattern.clone()) {
+        return false
+    }
+    let mut_pattern = pattern.clone()
+    if mut_pattern.starts_with("./") {
+        mut_pattern = mut_pattern[2..].clone()
+    }
+    if mut_pattern.ends_with("/") && mut_pattern.len() > 0 {
+        mut_pattern = mut_pattern[..mut_pattern.len() - 1].clone()
+    }
+    let parts = mut_pattern.split("/")
+    source_config_glob_match_from(parts, 0, filename.clone(), 0)
+}
+
+pub fn source_config_glob_matches_directory_itself(pattern: str) -> bool {
+    pattern.ends_with("**")
+}
+
+pub fn source_config_dirname(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    if slash >= path.len() {
+        ".".clone()
+    } else if slash == 0 {
+        "/".clone()
+    } else {
+        path[..slash].clone()
+    }
+}
+
+pub fn source_config_basename(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    if slash >= path.len() {
+        path.clone()
+    } else {
+        path[slash + 1..].clone()
+    }
+}
+
+pub fn source_config_has_uri_scheme(request: str) -> bool {
+    if request.len() == 0 {
+        return false
+    }
+    let first = request.byte(0)
+    let is_alpha = (first >= 65 && first <= 90) || (first >= 97 && first <= 122)
+    if !is_alpha {
+        return false
+    }
+    let i: u64 = 1
+    while i < request.len() {
+        let b = request.byte(i)
+        if b == 58 {
+            return true
+        }
+        let allowed = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || (b >= 48 && b <= 57) || b == 95 || b == 43 || b == 45 || b == 46
+        if !allowed {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn source_config_replace_first_star(value: str, replacement: str) -> str {
+    if !value.contains("*") {
+        return value.clone()
+    }
+    let idx = value.find("*") ?? value.len()
+    let out = ""
+    out.push(value[..idx])
+    out.push(replacement)
+    out.push(value[idx + 1..])
+    out
+}

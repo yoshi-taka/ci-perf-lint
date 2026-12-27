@@ -1,0 +1,726 @@
+namespace actions_performance_lint
+
+// Port of src/repository-diagnostics/source-tsconfig.ts: nearest static
+// config, extends (local/installed JSON/JSONC), paths/baseUrl and simple
+// include/exclude/files project ownership; no config execution.
+
+pub struct SourceTsconfigSelection {
+    pub directory: str
+    pub values: Vec<str>
+}
+
+pub struct SourceTsconfigConfig {
+    pub base_url: Option<str>
+    pub paths: Option<std.json.Value>
+    pub paths_base: Option<str>
+    pub include: Option<SourceTsconfigSelection>
+    pub exclude: Option<SourceTsconfigSelection>
+    pub files: Option<SourceTsconfigSelection>
+    pub blocked: bool
+}
+
+pub fn SourceTsconfigConfig.new() -> SourceTsconfigConfig {
+    SourceTsconfigConfig {
+        base_url: .None,
+        paths: .None,
+        paths_base: .None,
+        include: .None,
+        exclude: .None,
+        files: .None,
+        blocked: false,
+    }
+}
+
+fn source_tsconfig_blocked() -> SourceTsconfigConfig {
+    let config = SourceTsconfigConfig.new()
+    config.blocked = true
+    config
+}
+
+fn source_tsconfig_merge(base: SourceTsconfigConfig, child: SourceTsconfigConfig) -> SourceTsconfigConfig {
+    let out = child.clone()
+    let base_url = base.base_url.clone()
+    let paths = base.paths.clone()
+    let paths_base = base.paths_base.clone()
+    let include = base.include.clone()
+    let exclude = base.exclude.clone()
+    let files = base.files.clone()
+    if base.blocked {
+        out.blocked = true
+    }
+    match base_url {
+        .Some(value) => out.base_url = .Some(value),
+        .None => {}
+    }
+    match paths {
+        .Some(value) => out.paths = .Some(value),
+        .None => {}
+    }
+    match paths_base {
+        .Some(value) => out.paths_base = .Some(value),
+        .None => {}
+    }
+    match include {
+        .Some(value) => out.include = .Some(value),
+        .None => {}
+    }
+    match exclude {
+        .Some(value) => out.exclude = .Some(value),
+        .None => {}
+    }
+    match files {
+        .Some(value) => out.files = .Some(value),
+        .None => {}
+    }
+    out
+}
+
+struct SourceTsconfigBuilder {
+    loader: SourceConfigLoader
+    sources: Set<str>
+    cache: Map<str, SourceTsconfigConfig>
+    raw_configs: Map<str, std.json.Value>
+    config_reads: u64
+}
+
+fn source_tsconfig_validate_paths(
+    mut builder: SourceTsconfigBuilder,
+    filename: str,
+    paths_value: std.json.Value,
+) -> (Option<std.json.Value>, bool) {
+    let record = source_config_record(paths_value.clone())
+    let mut_bad = false
+    match record {
+        .None => {
+            mut_bad = true
+        }
+        .Some(map) => {
+            if source_config_obj_has(map.clone(), "__proto__") {
+                mut_bad = true
+            }
+            let entries = source_config_obj_entries(map.clone())
+            if entries.len() > 1024 {
+                mut_bad = true
+            }
+            for entry in entries {
+                let key = entry.0.clone()
+                let value = entry.1.clone()
+                if key.split("*").len() > 2 {
+                    mut_bad = true
+                }
+                match source_config_list_items(value.clone()) {
+                    .None => {
+                        mut_bad = true
+                    }
+                    .Some(items) => {
+                        if items.len() == 0 || items.len() > 16 {
+                            mut_bad = true
+                        }
+                        for item in items {
+                            match source_config_is_str(item.clone()) {
+                                .None => {
+                                    mut_bad = true
+                                }
+                                .Some(target) => {
+                                    if target.split("*").len() > 2 {
+                                        mut_bad = true
+                                    }
+                                    if target.contains("*") && !key.contains("*") {
+                                        mut_bad = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if mut_bad {
+        builder.loader.warn(
+            "Source resolution incomplete: unsupported tsconfig paths in $filename.",
+        )
+    }
+    (record, mut_bad)
+}
+
+fn SourceTsconfigBuilder.load(
+    mut builder: SourceTsconfigBuilder,
+    filename: str,
+    ancestors: Vec<str>,
+) -> SourceTsconfigConfig needs { std.sys.Fs } {
+    if builder.cache.contains(filename.clone()) {
+        return builder.cache.get(filename.clone()) ?? SourceTsconfigConfig.new()
+    }
+    if ancestors.contains(filename.clone()) || ancestors.len() >= 16 || builder.config_reads >= 512 {
+        builder.loader.warn(
+            "Source resolution incomplete: cyclic or over-budget tsconfig inheritance at $filename.",
+        )
+        return source_tsconfig_blocked()
+    }
+    builder.config_reads += 1
+    let raw_opt = builder.loader.read_config(filename.clone(), true)
+    match raw_opt.clone() {
+        .Some(raw) => {
+            let _ = builder.raw_configs.insert(filename.clone(), raw.clone())
+        }
+        .None => {}
+    }
+    let directory = source_config_dirname(filename.clone())
+    let config = SourceTsconfigConfig.new()
+    match raw_opt {
+        .None => {
+            config.blocked = true
+        }
+        .Some(raw) => {
+            if source_config_obj_has(raw.clone(), "extends") {
+                let ext = source_config_obj_get(raw.clone(), "extends") ?? .Null
+                let bases: Vec<str> = Vec.new()
+                let mut_valid = true
+                match ext {
+                    .Str { value } => {
+                        bases.push(value.clone())
+                    }
+                    .List { items } => {
+                        if std.buf.len(items) > 16 {
+                            mut_valid = false
+                        } else {
+                            for item in std.buf.view_of(items) {
+                                match item {
+                                    .Str { value } => bases.push(value.clone()),
+                                    _ => {
+                                        mut_valid = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        mut_valid = false
+                    }
+                }
+                if !mut_valid {
+                    config.blocked = true
+                    builder.loader.warn(
+                        "Source resolution incomplete: unsupported or missing tsconfig extends in $filename.",
+                    )
+                } else {
+                    for base in bases {
+                        let target = builder.loader.base_resolve(directory.clone(), base.clone())
+                        match target {
+                            .Some(base_file) => {
+                                let mut_anc = ancestors.clone()
+                                mut_anc.push(filename.clone())
+                                let inherited = builder.load(base_file, mut_anc)
+                                config = source_tsconfig_merge(inherited, config.clone())
+                            }
+                            .None => {
+                                config.blocked = true
+                                builder.loader.warn(
+                                    "Source resolution incomplete: unsupported or missing tsconfig extends in $filename.",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            match source_config_obj_get(raw.clone(), "compilerOptions") {
+                .Some(options) => {
+                    if options.is_object() {
+                        if source_config_obj_has(options.clone(), "moduleSuffixes")
+                            || source_config_obj_has(options.clone(), "rootDirs")
+                            || source_config_obj_has(options.clone(), "customConditions")
+                        {
+                            config.blocked = true
+                            builder.loader.warn(
+                                "Source resolution incomplete: unsupported tsconfig resolution modifiers in $filename.",
+                            )
+                        }
+                        if source_config_obj_has(options.clone(), "baseUrl") {
+                            let base_value = source_config_obj_get(options.clone(), "baseUrl") ?? .Null
+                            match source_config_is_str(base_value) {
+                                .Some(text) => {
+                                    match source_config_path(directory.clone(), text) {
+                                        .Some(path) => {
+                                            config.base_url = .Some(path)
+                                        }
+                                        .None => {
+                                            config.base_url = .None
+                                            config.blocked = true
+                                        }
+                                    }
+                                }
+                                .None => {
+                                    config.base_url = .None
+                                    config.blocked = true
+                                }
+                            }
+                        }
+                        if source_config_obj_has(options.clone(), "paths") {
+                            let paths_value = source_config_obj_get(options.clone(), "paths") ?? .Null
+                            let checked = source_tsconfig_validate_paths(
+                                mut builder,
+                                filename.clone(),
+                                paths_value,
+                            )
+                            config.paths = checked.0
+                            config.paths_base = .Some(directory.clone())
+                            if checked.1 {
+                                config.blocked = true
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+            for key in ["include", "exclude", "files"] {
+                if !source_config_obj_has(raw.clone(), key.clone()) {
+                    continue
+                }
+                let value = source_config_obj_get(raw.clone(), key.clone()) ?? .Null
+                match source_config_list_items(value.clone()) {
+                    .Some(items) => {
+                        let values: Vec<str> = Vec.new()
+                        let mut_valid = true
+                        for item in items {
+                            match source_config_is_str(item.clone()) {
+                                .Some(text) => {
+                                    if !source_config_glob_valid(text.clone()) {
+                                        mut_valid = false
+                                    } else {
+                                        values.push(text)
+                                    }
+                                }
+                                .None => {
+                                    mut_valid = false
+                                }
+                            }
+                        }
+                        if !mut_valid {
+                            config.blocked = true
+                            builder.loader.warn(
+                                "Source resolution incomplete: unsupported tsconfig $key in $filename.",
+                            )
+                        } else {
+                            let selection = SourceTsconfigSelection {
+                                directory: directory.clone(),
+                                values,
+                            }
+                            if key == "include" {
+                                config.include = .Some(selection)
+                            } else if key == "exclude" {
+                                config.exclude = .Some(selection)
+                            } else {
+                                config.files = .Some(selection)
+                            }
+                        }
+                    }
+                    .None => {
+                        config.blocked = true
+                        builder.loader.warn(
+                            "Source resolution incomplete: unsupported tsconfig $key in $filename.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+    let _ = builder.cache.insert(filename.clone(), config.clone())
+    config
+}
+
+fn source_tsconfig_selection_matches(selection: SourceTsconfigSelection, filename: str) -> bool {
+    for value in selection.values {
+        match source_config_path(selection.directory.clone(), value.clone()) {
+            .Some(target) => {
+                if target == filename {
+                    return true
+                }
+                if filename.starts_with("$target/") {
+                    return true
+                }
+                if source_config_glob_match(target.clone(), filename.clone()) {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn source_tsconfig_owns(config: SourceTsconfigConfig, filename: str) -> bool {
+    match config.exclude {
+        .Some(exclude) => {
+            if source_tsconfig_selection_matches(exclude, filename.clone()) {
+                return false
+            }
+        }
+        .None => {}
+    }
+    if config.files is .Some(_) || config.include is .Some(_) {
+        let files_match = match config.files {
+            .Some(files) => {
+                let mut_matched = false
+                for value in files.values {
+                    match source_config_path(files.directory.clone(), value.clone()) {
+                        .Some(target) => {
+                            if target == filename {
+                                mut_matched = true
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                mut_matched
+            }
+            .None => false
+        }
+        if files_match {
+            return true
+        }
+        match config.include {
+            .Some(include) => {
+                return source_tsconfig_selection_matches(include, filename)
+            }
+            .None => {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn source_tsconfig_opt_str_same(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x == y,
+            .None => false
+        },
+        .None => b.is_none()
+    }
+}
+
+fn source_tsconfig_opt_value_same(a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x.encode() == y.encode(),
+            .None => false
+        },
+        .None => b.is_none()
+    }
+}
+
+fn source_tsconfig_config_same(a: SourceTsconfigConfig, b: SourceTsconfigConfig) -> bool {
+    if a.blocked != b.blocked {
+        return false
+    }
+    if !source_tsconfig_opt_str_same(a.base_url, b.base_url) {
+        return false
+    }
+    if !source_tsconfig_opt_str_same(a.paths_base, b.paths_base) {
+        return false
+    }
+    source_tsconfig_opt_value_same(a.paths, b.paths)
+}
+
+pub struct SourceTsconfigResolver {
+    pub disabled: bool
+    pub by_directory: Map<str, Vec<SourceTsconfigConfig>>
+    pub sources: Set<str>
+    pub warned_ownership: Vec<str>
+}
+
+pub fn source_tsconfig_resolver_disabled(sources: Set<str>) -> SourceTsconfigResolver {
+    SourceTsconfigResolver {
+        disabled: true,
+        by_directory: Map.new(),
+        sources: sources.clone(),
+        warned_ownership: Vec.new(),
+    }
+}
+
+fn source_tsconfig_flush_warnings(loader: SourceConfigLoader, mut scan: RepositoryScanContext) {
+    for warning in loader.warnings {
+        scan.warnings.push(warning.clone())
+    }
+}
+
+pub fn source_tsconfig_references_new(
+    mut scan: RepositoryScanContext,
+    inventory: Set<str>,
+    sources: Set<str>,
+) -> SourceTsconfigResolver needs { std.sys.Fs } {
+    let loader = source_config_loader_new(scan.clone(), inventory.clone())
+    let mut_builder = SourceTsconfigBuilder {
+        loader,
+        sources: sources.clone(),
+        cache: Map.new(),
+        raw_configs: Map.new(),
+        config_reads: 0,
+    }
+    let configs: Vec<str> = Vec.new()
+    for file in inventory.items_view() {
+        let base = source_config_basename(file.clone())
+        if base == "tsconfig.json" || base == "jsconfig.json" {
+            configs.push(file.clone())
+        }
+    }
+    configs.sort()
+    if configs.len() > 512 {
+        mut_builder.loader.warn(
+            "Source resolution incomplete: more than 512 nearest tsconfig/jsconfig files; alias traversal disabled.",
+        )
+        source_tsconfig_flush_warnings(mut_builder.loader, mut scan)
+        return source_tsconfig_resolver_disabled(sources)
+    }
+    let projects = configs.clone()
+    let idx: u64 = 0
+    while idx < projects.len() {
+        if projects.len() > 512 {
+            mut_builder.loader.warn(
+                "Source resolution incomplete: project-reference budget exhausted.",
+            )
+            source_tsconfig_flush_warnings(mut_builder.loader, mut scan)
+            return source_tsconfig_resolver_disabled(sources)
+        }
+        let filename = projects[idx].clone()
+        idx += 1
+        let _ = mut_builder.load(filename.clone(), Vec.new())
+        if !mut_builder.raw_configs.contains(filename.clone()) {
+            continue
+        }
+        let raw = mut_builder.raw_configs.get(filename.clone()) ?? .Null
+        if !source_config_obj_has(raw.clone(), "references") {
+            continue
+        }
+        let references = source_config_obj_get(raw.clone(), "references") ?? .Null
+        match source_config_list_items(references.clone()) {
+            .Some(items) => {
+                if items.len() > 512 {
+                    mut_builder.loader.warn(
+                        "Source resolution incomplete: unsupported project references in $filename.",
+                    )
+                } else {
+                    for reference in items {
+                        let rec = source_config_record(reference.clone())
+                        let path_text: Option<str> = match rec {
+                            .Some(record) => match source_config_obj_get(record, "path") {
+                                .Some(value) => source_config_is_str(value),
+                                .None => .None
+                            },
+                            .None => .None
+                        }
+                        let base: Option<str> = match path_text {
+                            .Some(text) => {
+                                source_config_path(
+                                    source_config_dirname(filename.clone()),
+                                    text,
+                                )
+                            }
+                            .None => .None
+                        }
+                        let target: Option<str> = match base {
+                            .Some(b) => {
+                                let candidate_json = "$b.json"
+                                let candidate_tsconfig = mbc_posix_join(b.clone(), "tsconfig.json")
+                                if inventory.contains(b.clone()) {
+                                    .Some(b.clone())
+                                } else if inventory.contains(candidate_json.clone()) {
+                                    .Some(candidate_json)
+                                } else if inventory.contains(candidate_tsconfig.clone()) {
+                                    .Some(candidate_tsconfig)
+                                } else {
+                                    .None
+                                }
+                            }
+                            .None => .None
+                        }
+                        match target {
+                            .Some(found) => {
+                                if !projects.contains(found.clone()) {
+                                    projects.push(found)
+                                }
+                            }
+                            .None => {
+                                mut_builder.loader.warn(
+                                    "Source resolution incomplete: missing project reference in $filename.",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            .None => {
+                mut_builder.loader.warn(
+                    "Source resolution incomplete: unsupported project references in $filename.",
+                )
+            }
+        }
+    }
+    let by_directory: Map<str, Vec<SourceTsconfigConfig>> = Map.new()
+    for filename in projects {
+        let directory = source_config_dirname(filename.clone())
+        if mut_builder.cache.contains(filename.clone()) {
+            let config = mut_builder.cache.get(filename.clone()) ?? SourceTsconfigConfig.new()
+            let list = by_directory.get(directory.clone()) ?? Vec.new()
+            list.push(config)
+            let _ = by_directory.insert(directory, list)
+        }
+    }
+    source_tsconfig_flush_warnings(mut_builder.loader, mut scan)
+    SourceTsconfigResolver {
+        disabled: false,
+        by_directory,
+        sources: sources.clone(),
+        warned_ownership: Vec.new(),
+    }
+}
+
+fn SourceTsconfigResolver.for_file(
+    mut resolver: SourceTsconfigResolver,
+    mut scan: RepositoryScanContext,
+    filename: str,
+) -> Option<SourceTsconfigConfig> {
+    if resolver.disabled {
+        return .None
+    }
+    let current = source_config_dirname(filename.clone())
+    let mut_current = current.clone()
+    while true {
+        if resolver.by_directory.contains(mut_current.clone()) {
+            let entries = resolver.by_directory.get(mut_current.clone()) ?? Vec.new()
+            let matching: Vec<SourceTsconfigConfig> = Vec.new()
+            for config in entries {
+                if config.blocked || source_tsconfig_owns(config.clone(), filename.clone()) {
+                    matching.push(config.clone())
+                }
+            }
+            if matching.len() == 0 {
+                return .None
+            }
+            let mut_ambiguous = false
+            let first = matching[0].clone()
+            let i: u64 = 1
+            while i < matching.len() {
+                if !source_tsconfig_config_same(first.clone(), matching[i].clone()) {
+                    mut_ambiguous = true
+                    break
+                }
+                i += 1
+            }
+            if mut_ambiguous {
+                if !resolver.warned_ownership.contains(mut_current.clone()) {
+                    resolver.warned_ownership.push(mut_current.clone())
+                    scan.warnings.push(AnalysisWarning.new(
+                        .ScanWarning,
+                        "source-audit",
+                        "Source resolution incomplete: ambiguous project ownership in $mut_current.",
+                    ))
+                }
+                return .Some(source_tsconfig_blocked())
+            }
+            return .Some(first)
+        }
+        if mut_current == "." {
+            break
+        }
+        mut_current = source_config_dirname(mut_current.clone())
+    }
+    .None
+}
+
+pub fn SourceTsconfigResolver.resolve(
+    mut resolver: SourceTsconfigResolver,
+    mut scan: RepositoryScanContext,
+    from: str,
+    request: str,
+) -> Option<str> {
+    let config = match resolver.for_file(mut scan, from.clone()) {
+        .Some(found) => found,
+        .None => return .None
+    }
+    if config.blocked {
+        return .None
+    }
+    if config.paths is .Some(paths_map) {
+        let mapping = source_config_map_match(paths_map.clone(), request.clone(), true)
+        match mapping {
+            .Some(matched) => {
+                let star_opt = matched.star.clone()
+                let value_opt = matched.value.clone()
+                let value = match value_opt {
+                    .Some(found) => found,
+                    .None => return .Some("package:$request")
+                }
+                let items = match source_config_list_items(value.clone()) {
+                    .Some(found) => found,
+                    .None => return .Some("package:$request")
+                }
+                if items.len() == 0 {
+                    return .Some("package:$request")
+                }
+                let star_text = match star_opt {
+                    .Some(text) => text,
+                    .None => "".clone()
+                }
+                let candidates: Set<str> = Set.new()
+                for item in items {
+                    let text = match source_config_is_str(item.clone()) {
+                        .Some(found) => found,
+                        .None => return .Some("package:$request")
+                    }
+                    if text.split("*").len() > 2 {
+                        return .Some("package:$request")
+                    }
+                    let replaced = source_config_replace_first_star(text, star_text.clone())
+                    let origin = match config.base_url {
+                        .Some(base) => base,
+                        .None => match config.paths_base {
+                            .Some(base) => base,
+                            .None => ".".clone()
+                        }
+                    }
+                    let target = match source_config_path(origin, replaced) {
+                        .Some(found) => found,
+                        .None => return .Some("package:$request")
+                    }
+                    let resolved = source_audit_resolve_reference_in(
+                        "__root__.ts".clone(),
+                        "./$target",
+                        resolver.sources.clone(),
+                    )
+                    if resolved.starts_with("file:") {
+                        let _ = candidates.insert(resolved)
+                    }
+                }
+                if candidates.len() == 1 {
+                    for candidate in candidates.items_view() {
+                        return .Some(candidate.clone())
+                    }
+                }
+                return .Some("package:$request")
+            }
+            .None => {}
+        }
+    }
+    match config.base_url {
+        .Some(base) => {
+            match source_config_path(base.clone(), request.clone()) {
+                .Some(target) => {
+                    let resolved = source_audit_resolve_reference_in(
+                        "__root__.ts".clone(),
+                        "./$target",
+                        resolver.sources.clone(),
+                    )
+                    if resolved.starts_with("file:") {
+                        return .Some(resolved)
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    .None
+}
