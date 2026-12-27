@@ -4,6 +4,9 @@ import { getScalarValue, getMapValue, getNode } from "../../workflow.ts";
 import { getJobFacts, getWorkflowFacts } from "./workflow-analysis.ts";
 import { stepConditionIsStaticallyDisabled } from "./step-disabled-decision.ts";
 import { jobIsKnownLightweightCheckOnly } from "./lightweight-checks.ts";
+import { jobRunsOnStandardHostedMacos } from "./runs-on-facts.ts";
+
+export { jobRunsOnStandardHostedMacos };
 
 export function isHeavyWorkflow(workflow: WorkflowDocument): boolean {
   return getWorkflowFacts(workflow).isHeavyWorkflow;

@@ -2,6 +2,7 @@ import type { WorkflowJob } from "../../workflow.ts";
 import type { YAMLMap } from "../../yaml/index.ts";
 import { getNode, getStringOrArrayValue } from "../../workflow.ts";
 import { matchesRunnerProvider } from "./runner-provider-registry.ts";
+import { runsOnForms } from "./runs-on-forms.ts";
 
 type RunsOnOs = "ubuntu" | "windows" | "macos" | "unknown";
 type RunsOnArch = "x64" | "arm" | "unknown";
@@ -235,6 +236,15 @@ export function isStandardHostedLabelList(labels: readonly string[]): boolean {
   return isStandardHosted(labels.map((label) => label.toLowerCase()));
 }
 
+/** Matrix-expanded, lowercased runner label variants; non-string/array forms stay unresolved. */
+function matrixExpandedLabelVariants(job: WorkflowJob): string[][] {
+  const runsOn = job.raw["runs-on"];
+  if (typeof runsOn !== "string" && !Array.isArray(runsOn)) {
+    return [];
+  }
+  return runsOnForms(job).map((form) => form.labels.map((label) => label.toLowerCase()));
+}
+
 export function getRunsOnSpec(job: WorkflowJob): RunsOnSpec {
   const cached = runsOnSpecCache.get(job);
   if (cached) {
@@ -245,6 +255,11 @@ export function getRunsOnSpec(job: WorkflowJob): RunsOnSpec {
   const loweredLabels = labels.map((l) => l.toLowerCase());
   const os = detectOs(loweredLabels);
   const arch = detectArch(loweredLabels);
+  const variants = matrixExpandedLabelVariants(job);
+  const isMacos =
+    variants.length > 0
+      ? variants.some((variant) => detectOs(variant) === "macos")
+      : os === "macos";
 
   let usesContainer = false;
   if (!isYamlMap(job.node)) {
@@ -261,11 +276,18 @@ export function getRunsOnSpec(job: WorkflowJob): RunsOnSpec {
     usesContainer,
     isUbuntu: os === "ubuntu",
     isWindows: os === "windows",
-    isMacos: os === "macos",
+    isMacos,
   };
 
   runsOnSpecCache.set(job, spec);
   return spec;
+}
+
+/** A job with a statically resolved standard GitHub-hosted macOS matrix leg. */
+export function jobRunsOnStandardHostedMacos(job: WorkflowJob): boolean {
+  return matrixExpandedLabelVariants(job).some(
+    (labels) => isStandardHosted(labels) && detectOs(labels) === "macos",
+  );
 }
 
 export function jobRunsOnStandardX64Ubuntu(job: WorkflowJob): boolean {
