@@ -355,7 +355,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/xwin-bin"
           tar -xzf "$archive" -C "$RUNNER_TEMP/xwin-bin" --strip-components=1
           "$RUNNER_TEMP/xwin-bin/xwin" --version
-          "$RUNNER_TEMP/xwin-bin/xwin" splat --arch x86_64 --cache-dir "$RUNNER_TEMP/xwin-cache" --output "$RUNNER_TEMP/xwin"
+          "$RUNNER_TEMP/xwin-bin/xwin" --arch x86_64 --cache-dir "$RUNNER_TEMP/xwin-cache" splat --output "$RUNNER_TEMP/xwin"
           find "$RUNNER_TEMP/xwin" -maxdepth 3 -type d | head -30
 
       - name: Install Zig
