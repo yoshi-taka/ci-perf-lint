@@ -358,7 +358,6 @@ jobs:
           cat > "$RUNNER_TEMP/zig-cc-win/clang" <<'EOF'
           #!/usr/bin/env bash
           set -euo pipefail
-          printf '%s\n' "$*" >> "$RUNNER_TEMP/zig-args.log"
           args=()
           skip_next=0
           for arg in "$@"; do
@@ -370,6 +369,8 @@ jobs:
               --target=*windows*|-target=*windows*) ;;
               --target|-target) skip_next=1 ;;
               -fms-runtime-lib=*) ;;
+              -fuse-ld=lld) ;;
+              -Wl,/*) ;;
               -march=x86-*)
                 march="${arg#-march=}"
                 args+=("-march=${march//-/_}")
@@ -386,7 +387,7 @@ jobs:
       - name: Cross-build Windows x86_64
         working-directory: blood
         run: |
-          BLOOD_CC="$RUNNER_TEMP/zig-cc-win/clang" blood build --release --target windows-x64 -o "$RUNNER_TEMP/ci-perf-lint.exe" || { cat "$RUNNER_TEMP/zig-args.log"; exit 1; }
+          BLOOD_CC="$RUNNER_TEMP/zig-cc-win/clang" blood build --release --target windows-x64 -o "$RUNNER_TEMP/ci-perf-lint.exe"
           file "$RUNNER_TEMP/ci-perf-lint.exe"
           file "$RUNNER_TEMP/ci-perf-lint.exe" | grep -qi "PE32+ executable"
 
