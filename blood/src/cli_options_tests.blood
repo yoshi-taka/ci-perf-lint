@@ -37,7 +37,6 @@ test "cli parses major options and defaults" {
     args.push("warning".clone())
     args.push("--workflow-only".clone())
     args.push("--findings-only".clone())
-    args.push("--timings".clone())
     let parsed = cli_opts(args)
     assert parsed.target_path == "repo"
     assert parsed.format == "sarif"
@@ -47,7 +46,36 @@ test "cli parses major options and defaults" {
     assert parsed.fail_on == "warning"
     assert parsed.workflow_only
     assert parsed.findings_only
-    assert parsed.timings
+}
+
+test "cli rejects removed/unknown flags with TS resolver messages" {
+    let timings: Vec<str> = Vec.new()
+    timings.push("--timings".clone())
+    match parse_cli_args(timings) {
+        .Error(message) => {
+            assert message.contains("unknown option: --timings")
+            assert message.contains("--findings-only")
+        }
+        _ => assert false
+    }
+    let list_rules: Vec<str> = Vec.new()
+    list_rules.push("--list-rules".clone())
+    match parse_cli_args(list_rules) {
+        .Error(message) => assert message == "unknown option: --list-rules"
+        _ => assert false
+    }
+    let ambiguous: Vec<str> = Vec.new()
+    ambiguous.push("--show".clone())
+    match parse_cli_args(ambiguous) {
+        .Error(message) => assert message == "ambiguous option: --show (could be --show-workflows, --show-all-locations)"
+        _ => assert false
+    }
+    let missing_top: Vec<str> = Vec.new()
+    missing_top.push("--top".clone())
+    match parse_cli_args(missing_top) {
+        .Error(message) => assert message == "Invalid --top value: undefined"
+        _ => assert false
+    }
 }
 
 test "cli validates mutually exclusive flags and values" {

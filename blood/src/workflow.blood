@@ -24,6 +24,7 @@ pub struct WorkflowStep {
     pub working_directory_node: Option<yaml.NodeId>
     pub with_cache: YamlValue
     pub facts_cache: Option<StepFacts>
+    pub env_cache: Option<Map<str, YamlValue>>
     pub disabled_cache: Option<bool>
 }
 
@@ -54,6 +55,9 @@ pub struct WorkflowDocument {
     pub jobs: Vec<WorkflowJob>
     pub facts_cache: Option<WorkflowFacts>
     pub trigger_facts_cache: Option<TriggerFacts>
+    /// Expanded local composite action steps by action path for caller-specific
+    /// side-effect checks (without re-reading files in rules).
+    pub local_action_steps: Map<str, Vec<WorkflowStep>>
 }
 
 pub struct WorkflowParseError {
@@ -66,8 +70,15 @@ pub fn WorkflowParseError.new(message: str) -> WorkflowParseError {
 
 /// path.relative(repoRoot, fullPath) with basename fallback.
 pub fn relative_workflow_path(full_path: str, repo_root: str) -> str {
-    if full_path.starts_with(repo_root) {
-        let rel = full_path[repo_root.len()..]
+    let root = repo_root.trim().clone()
+    if root.len() == 0 || root == "." {
+        if full_path.starts_with("./") {
+            return full_path[2..].clone()
+        }
+        return full_path.clone()
+    }
+    if full_path.starts_with(root) {
+        let rel = full_path[root.len()..]
         if rel.starts_with("/") {
             let rel2 = rel[1..]
             if !rel2.is_empty() {
@@ -139,6 +150,7 @@ fn parse_steps(d: YamlDoc, node: Option<yaml.NodeId>) -> Vec<WorkflowStep> {
                         .None => .Null
                     },
                     facts_cache: .None,
+                    env_cache: .None,
                     disabled_cache: .None,
                 })
             }
@@ -243,6 +255,7 @@ pub fn parse_workflow(
         jobs,
         facts_cache: .None,
         trigger_facts_cache: .None,
+        local_action_steps: Map.new(),
     }
 }
 

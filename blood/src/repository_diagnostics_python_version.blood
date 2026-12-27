@@ -535,19 +535,21 @@ fn pv_version_file_occurrence(text: str, relative: str) -> Option<PvOccurrence> 
 
 pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "prefer-python-3-11",
         .Warning,
         .Medium,
         "docs/rules/prefer-python-3-11.md",
     )
-    for dir in pv_project_dirs(scan.clone()) {
+    for dir in pv_project_dirs(scan) {
         let mut_occ: Option<PvOccurrence> = .None
         let pyproject_rel = pv_join(dir.clone(), "pyproject.toml".clone())
-        if pv_has(scan.clone(), pyproject_rel.clone()) {
-            match pv_cached(scan.clone(), pyproject_rel.clone()) {
+        if pv_has(scan, pyproject_rel.clone()) {
+            match pv_cached(scan, pyproject_rel.clone()) {
                 .Some(text) => {
                     match pv_pyproject_occurrence(text, pyproject_rel.clone()) {
                         .Some(o) => mut_occ = .Some(o),
@@ -559,8 +561,8 @@ pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagn
         }
         if mut_occ.is_none() {
             let setup_rel = pv_join(dir.clone(), "setup.cfg".clone())
-            if pv_has(scan.clone(), setup_rel.clone()) {
-                match pv_cached(scan.clone(), setup_rel.clone()) {
+            if pv_has(scan, setup_rel.clone()) {
+                match pv_cached(scan, setup_rel.clone()) {
                     .Some(text) => {
                         match pv_setup_cfg_occurrence(text, setup_rel.clone()) {
                             .Some(o) => mut_occ = .Some(o),
@@ -573,8 +575,8 @@ pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagn
         }
         if mut_occ.is_none() {
             let tox_rel = pv_join(dir.clone(), "tox.ini".clone())
-            if pv_has(scan.clone(), tox_rel.clone()) {
-                match pv_cached(scan.clone(), tox_rel.clone()) {
+            if pv_has(scan, tox_rel.clone()) {
+                match pv_cached(scan, tox_rel.clone()) {
                     .Some(text) => {
                         match pv_extract_basepython(text) {
                             .Some((major, minor, line)) => {
@@ -594,8 +596,8 @@ pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagn
         if mut_occ.is_none() {
             for name in [".python-version", "runtime.txt"] {
                 let rel = pv_join(dir.clone(), name.clone())
-                if pv_has(scan.clone(), rel.clone()) {
-                    match pv_cached(scan.clone(), rel.clone()) {
+                if pv_has(scan, rel.clone()) {
+                    match pv_cached(scan, rel.clone()) {
                         .Some(text) => {
                             match pv_version_file_occurrence(text, rel.clone()) {
                                 .Some(o) => {
@@ -618,7 +620,7 @@ pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagn
         let message = "${dir_label} has Python configuration below 3.11 (${occ.version_spec}) in ${occ.path}.".clone()
         let ai = "Review ${occ.path} at ${occ.line}:1 for project \"${dir}\". This is local configuration evidence, not proof of the CI runtime or wasted work. Consider Python 3.11+ only for tooling that does not require an older runtime. Preserve supported-version matrices, requires-python/package support declarations and intentional compatibility environments; do not raise a support floor or remove an old-version test solely for speed. Verify the actual command/cwd and dependency compatibility, then measure total job time. Do not infer another project's version or upgrade all workspace members.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             occ.path.clone(),
             message,

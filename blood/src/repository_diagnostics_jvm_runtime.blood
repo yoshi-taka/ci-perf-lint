@@ -262,10 +262,12 @@ fn rdj_meta() -> RuleMeta {
 
 pub fn collect_jvm_production_image_uses_jdk_runtime_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = rdj_meta()
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         if rdj_is_non_production_path(path.clone()) {
             continue
         }
@@ -349,7 +351,7 @@ pub fn collect_jvm_production_image_uses_jdk_runtime_repository(context: RuleCon
         let measurement = "Compare final image size, image push/pull time, vulnerability scanner findings, and deployment startup time before and after switching the final stage from a JDK image to a runtime/JRE image.".clone()
         let ai = "Review the final stage of ${path}. If it only runs a Java application, replace the final JDK base image with a compatible JRE/runtime image or custom jlink runtime. Keep compilation and packaging in an earlier JDK builder stage. Measure image size, push/pull time, and vulnerability scan results before adopting the change.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             path.clone(),
             message,

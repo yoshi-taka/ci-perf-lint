@@ -4,7 +4,7 @@ namespace actions_performance_lint
 // workflows). Full CI document/repository scan modes are still deferred.
 
 pub fn cli_usage() -> str {
-    "ci-perf-lint\n\nUsage:\n  apl [path] [--format handoff|text|json|markdown|sarif|github|gitlab] [--mode strict|exploratory] [--top N] [--fail-on error|warning|suggestion|none] [--exit-zero] [--workflow-only|--repository-only] [--findings-only] [--show-workflows] [--show-all-locations] [--timings]"
+    "ci-perf-lint\n\nUsage:\n  bunx ci-perf-lint [path] [--format handoff|text|json|markdown|sarif|github|gitlab] [--mode strict|exploratory] [--top N] [--fail-on error|warning|suggestion|none] [--exit-zero] [--fix|--diff] [--workflow-only|--repository-only] [--findings-only] [--show-workflows] [--show-all-locations]\n\nOptions:\n  --format              Output format: handoff (default), text, json, markdown, sarif,\n                        github or gitlab. sarif emits one result per finding for GitHub\n                        code scanning; github prints Actions annotations and gitlab\n                        prints a GitLab Code Quality JSON report.\n  --top N               Limit output to the top N findings. N counts rule groups\n                        (aggregated findings); with --findings-only it counts flat findings.\n  --mode                strict (default) or exploratory (includes suggestions).\n  --fail-on             Minimum severity that exits non-zero: suggestion (default),\n                        warning, error or none.\n  --exit-zero           Always exit 0 for findings (same as --fail-on none; takes precedence).\n  --fix                 Apply machine-safe suggested edits to the repository.\n  --diff                Print the suggested edits as a diff without writing files.\n  --workflow-only       Only workflow-scoped findings.\n  --repository-only     Only repository-wide source/tooling findings.\n  --assume-visibility private|public\n                        Assert target repository visibility (default: unknown).\n                        Inner-loop advice still requires private API verification.\n  --findings-only       Emit a flat finding list with no aggregation or handoff guidance.\n                        --format json becomes a raw finding array. --top N limits the list\n                        only when explicitly passed; otherwise the full list is emitted.\n  --show-workflows      List selected workflow files without auditing.\n  --show-all-locations  Show all affected locations instead of a truncated list.\n\nExamples:\n  bunx ci-perf-lint .\n  bunx ci-perf-lint . --format handoff\n  bunx ci-perf-lint . --mode exploratory\n  bunx ci-perf-lint . --workflow-only\n  bunx ci-perf-lint . --repository-only\n  bunx ci-perf-lint . --findings-only\n  bunx ci-perf-lint . --findings-only --format json --top 20\n  bunx ci-perf-lint . --fail-on warning\n  bunx ci-perf-lint . --exit-zero\n  bunx ci-perf-lint . --diff\n  bunx ci-perf-lint . --show-workflows\n  bunx ci-perf-lint . --show-all-locations\n  bunx ci-perf-lint /path/to/repo --format markdown\n  bunx ci-perf-lint . --format sarif > ci-perf-lint.sarif\n  bunx ci-perf-lint . --format github\n  bunx ci-perf-lint . --format json --top 5"
 }
 
 fn cli_version() -> str {
@@ -425,7 +425,7 @@ fn cli_scan_buildkite_paths(
     repo_root: str,
     has_bake_file: bool,
     repo_ctx: RuleContext,
-) -> CliBuildkiteScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+) -> CliBuildkiteScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
     let docs: Vec<BuildkitePipeline> = Vec.new()
     let parse_ms: u64 = 0
     for path in paths {
@@ -643,11 +643,18 @@ fn cli_scan_paths(
             }
         }
     }
+    let action_root = if repo_root.trim().len() == 0 { ".".clone() } else { repo_root.clone() }
+    let expanded_workflows = expand_composite_action_steps(move workflows, action_root.clone())
+    let recorded_workflows: Vec<WorkflowDocument> = Vec.new()
+    for wf in move expanded_workflows {
+        let mut_wf = wf
+        attach_local_composite_action_steps(mut mut_wf, action_root.clone())
+        recorded_workflows.push(mut_wf)
+    }
+    workflows = recorded_workflows
     let fill_i: u64 = 0
     while fill_i < workflows.len() {
-        let mut_wf = workflows[fill_i].clone()
-        fill_workflow_fact_caches(mut mut_wf)
-        workflows[fill_i] = mut_wf
+        fill_workflow_fact_caches(mut workflows[fill_i])
         fill_i += 1
     }
     let heavy_count: u64 = 0
@@ -678,22 +685,24 @@ fn cli_scan_paths(
     )
     context.repository_visibility = visibility.clone()
     if !workflow_only {
-        context.inner_loop_activity = .Some(collect_prefer_inner_loop_activity(context.clone(), workflows.clone()))
+        let activity = collect_prefer_inner_loop_activity(context, workflows)
+        context.inner_loop_activity = .Some(activity)
     }
     let graph_workflows = workflows.clone()
     context.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move graph_workflows))
-    context.repository.similar_workflows = collect_similar_workflow_signals(workflows.clone())
-    context.repository.repo_precedents = collect_repository_precedent_signals(workflows.clone())
+    context.repository.similar_workflows = collect_similar_workflow_signals(workflows)
+    context.repository.repo_precedents = collect_repository_precedent_signals(workflows)
+    context.all_workflows = workflows.clone()
     let repo_diagnostics: Vec<Diagnostic> = if workflow_only {
         Vec.new()
     } else {
-        collect_repository_diagnostics(context.clone(), workflows)
+        collect_repository_diagnostics(context, workflows)
     }
     for workflow in mut workflows {
         let eval_timer = std.time.Timer.start()
         let workflow_findings = evaluate_all_workflow_rules_with_context(
             mut workflow,
-            mut context.clone(),
+            mut context,
         )
         eval_ms += eval_timer.elapsed_ms()
         findings.append_move(workflow_findings)
@@ -754,12 +763,12 @@ fn cli_render_report(
         }
         return render_sarif(target)
     }
-    if format == "markdown" || format == "handoff" {
+    if format == "markdown" || format == "handoff" || format == "text" {
         let report = cli_build_report_data(
             options.target_path.clone(),
             workflow_count,
             filtered.clone(),
-            display_findings,
+            display_findings.clone(),
             options.mode.clone(),
             options.show_all_locations,
         )
@@ -775,35 +784,31 @@ fn cli_render_report(
             }
             return render_markdown(report, render_options)
         }
-        if options.findings_only {
-            return render_findings_only_handoff(report, render_options)
+        if format == "handoff" {
+            if options.findings_only {
+                return render_findings_only_handoff(report, render_options)
+            }
+            return render_handoff(report, render_options)
         }
-        return render_handoff(report, render_options)
+        if options.findings_only {
+            return render_findings_only_text(report, render_options)
+        }
     }
     render_text(display_findings, workflow_count)
 }
 
 fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env } {
-    if options.list_rules {
-        for id in registered_workflow_rule_ids() {
-            std.sys.Stdio.write_out("$id\n") catch {
-                _ => return 2
-            }
-        }
-        return 0
-    }
     if options.version {
         std.sys.Stdio.write_out("${cli_version()}\n") catch {
             _ => return 2
         }
         return 0
     }
-    if options.fix || options.diff {
-        std.sys.Stdio.eprintln("--fix and --diff are not yet supported by the Blood CLI; run the TypeScript CLI for automated edits.")
-        return 2
+    for alias in options.resolved_aliases.clone() {
+        std.sys.Stdio.eprintln("Resolved option ${alias.input} as ${alias.resolved}")
     }
     if !cli_target_exists(options.target_path) {
-        std.sys.Stdio.eprintln("cannot read ${options.target_path}")
+        std.sys.Stdio.eprintln("Target path not found: ${cli_display_target_path(options.target_path)}")
         return 2
     }
 
@@ -895,14 +900,6 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         combined_findings = kept
     }
     let combined_count = scan.workflow_count + gitlab_scan.workflow_count + buildkite_scan.workflow_count + circleci_scan.workflow_count
-    let combined_parse_ms = scan.parse_ms + gitlab_scan.parse_ms + buildkite_scan.parse_ms + circleci_scan.parse_ms
-    let combined_eval_ms = scan.eval_ms + gitlab_scan.eval_ms + buildkite_scan.eval_ms + circleci_scan.eval_ms
-    let combined_total_ms = scan.total_ms + gitlab_scan.parse_ms + gitlab_scan.eval_ms + buildkite_scan.parse_ms + buildkite_scan.eval_ms + circleci_scan.parse_ms + circleci_scan.eval_ms
-    if options.timings {
-        std.sys.Stdio.eprintln(
-            "[timing] workflows=${combined_count} parse_ms=${combined_parse_ms} evaluate_ms=${combined_eval_ms} total_ms=${combined_total_ms} findings=${combined_findings.len()}",
-        )
-    }
     let promoted = cli_apply_severity_promotion(combined_findings, options.mode.clone())
     let filtered_unsorted = cli_filter_findings(
         promoted,
@@ -912,12 +909,56 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     )
     let prioritized = cli_apply_limited_actions_priority(filtered_unsorted)
     let filtered = cli_sort_findings(mut prioritized)
+    if options.fix || options.diff {
+        let fix_root = if repo_root.trim().len() == 0 || repo_root == "." {
+            ".".clone()
+        } else {
+            repo_root.clone()
+        }
+        let outcome = apply_suggested_edits(filtered.clone(), fix_root, options.fix)
+        if options.diff {
+            let diff_text = if outcome.diff.is_empty() {
+                "No fixable findings.".clone()
+            } else {
+                outcome.diff.clone()
+            }
+            std.sys.Stdio.write_out("$diff_text\n") catch {
+                _ => return 2
+            }
+            let diff_should_fail = cli_fails_on_findings(filtered.clone(), options.fail_on.clone())
+            return if diff_should_fail { 1 } else { 0 }
+        }
+        if outcome.applied > 0 {
+            let rerun = options.clone()
+            rerun.fix = false
+            rerun.diff = false
+            return cli_run_options(rerun)
+        }
+    }
     let should_fail = cli_fails_on_findings(filtered.clone(), options.fail_on.clone())
     let output = cli_render_report(options, combined_count, filtered)
     std.sys.Stdio.write_out(output) catch {
         _ => return 2
     }
     if should_fail { 1 } else { 0 }
+}
+
+fn cli_display_target_path(target: str) -> str needs { std.sys.Env } {
+    if target.starts_with("/") {
+        return target.clone()
+    }
+    match std.sys.Env.var("PWD") {
+        .Some(dir) => {
+            if target == "." {
+                dir.clone()
+            } else if dir.ends_with("/") {
+                "$dir$target"
+            } else {
+                "$dir/$target"
+            }
+        }
+        .None => target.clone()
+    }
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {

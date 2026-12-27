@@ -266,8 +266,10 @@ fn rrw_has_deep_customization(content: str) -> bool {
 
 pub fn collect_recommend_rspack_over_webpack_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text.clone())
     let pkg = match pkg_opt {
@@ -289,7 +291,7 @@ pub fn collect_recommend_rspack_over_webpack_repository(context: RuleContext) ->
             let measurement = "Compare dev server startup time, hot update latency, production build time, and bundle size before and after migrating off Create React App.".clone()
             let ai = "Review the ${cra} setup (including CRACO or rescripts overrides) and migrate to Vite or Rsbuild with the published Create React App guide. Preserve build output behavior and required checks.".clone()
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 "package.json".clone(),
                 message,

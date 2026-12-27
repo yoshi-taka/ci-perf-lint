@@ -13,7 +13,8 @@ What is checked:
 - `run:` commands containing `make`, `gmake`, or `cmake --build`
 - each actual command is checked separately, including chained and multiline commands; echoed text, comments and heredoc bodies do not establish builds or flags
 - Make's `-j`/`--jobs` and CMake's `-j`/`--parallel` are read as arguments, not substrings of filenames, targets, variable assignments or another command
-- workflow, job and step `env:` are merged in that override order, then command-local assignments and visible literal exports are applied. `MAKEFLAGS` applies to Make; `CMAKE_BUILD_PARALLEL_LEVEL` applies to CMake. Empty overrides clear inherited settings. Existing explicit job-count choices are respected
+- workflow, job and step `env:` are merged in that override order, then command-local assignments and visible literal exports are applied. `MAKEFLAGS` and `GNUMAKEFLAGS` apply to Make (`-sjN`, `sjN`, `-jN`, `--jobs=N` and jobserver-style forms); `CMAKE_BUILD_PARALLEL_LEVEL` applies to CMake. Empty overrides clear inherited settings. Existing explicit job-count choices are respected
+- direct `echo`/`printf` writes to `GITHUB_ENV` from earlier steps are applied to later steps in the same job, including steps from expanded local composite actions (`./.github/actions/...` and `$/.github/actions/...`). Later step `env:` still overrides them; statically disabled steps and printed/commented examples do not establish flags. Each job is isolated
 - a CMake build is exempt for Ninja only when a preceding literal configure command selected Ninja or Ninja Multi-Config for the same resolved build directory in the same job; mentions in logs, unrelated directories and later configure commands do not establish this
 
 CMake presets, Make eval expressions, command substitutions and unresolved argument lists are not treated as proven untuned commands. Simple `cd`, `-C`, workflow/job `defaults.run.working-directory`, and step `working-directory` are resolved when literal; opaque shell control flow and directory changes are not used for Makefile inspection. Help/version and Make dry-run/question/touch modes are excluded.
@@ -66,7 +67,7 @@ Only tools actually invoked by selected recipes establish internal parallelism. 
 Typical remediation:
 
 - add `-j$(nproc)` to the `make` / `gmake` / `cmake --build` invocation
-- or set `MAKEFLAGS: -j$(nproc)` in workflow, job, or step env
+- or set `MAKEFLAGS: -j$(nproc)` (or `GNUMAKEFLAGS` on GNU Make) in workflow, job, or step env
 - or set `CMAKE_BUILD_PARALLEL_LEVEL: $(nproc)` for cmake-based builds
 - or switch to Ninja as the CMake generator, which parallelizes by default
 

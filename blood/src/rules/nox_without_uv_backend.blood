@@ -31,8 +31,8 @@ pub fn check_nox_without_uv_backend(
             let untuned = false
             for command in commands {
                 if command.needs_uv {
-                    let wd = workflow_working_directory(workflow.clone(), job.clone(), step.clone())
-                    let configured = match context.scan_context.clone() {
+                    let wd = workflow_working_directory(workflow, job, step)
+                    let configured = match context.scan_context {
                         .Some(scan) => nox_has_backend_choice(scan, command.noxfile.clone(), wd),
                         .None => false
                     };

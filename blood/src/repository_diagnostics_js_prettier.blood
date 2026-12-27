@@ -47,6 +47,14 @@ fn jsp_find_word_ci(text: str, word: str, start: u64) -> Option<u64> {
     .None
 }
 
+fn jsp_push_spaces(mut out: str, count: u64) {
+    let i: u64 = 0
+    while i < count {
+        out.push(" ")
+        i += 1
+    }
+}
+
 fn jsp_blank_comments(text: str) -> str {
     let out = "".clone()
     let i: u64 = 0
@@ -56,6 +64,7 @@ fn jsp_blank_comments(text: str) -> str {
     let quote: u8 = 0
     while i < n {
         let b = text.byte(i)
+        let char_end = utf8_char_end(text, i)
         if in_block {
             if b == 42 && i + 1 < n && text.byte(i + 1) == 47 {
                 out.push("  ")
@@ -63,33 +72,36 @@ fn jsp_blank_comments(text: str) -> str {
                 in_block = false
             } else {
                 if b == 10 || b == 13 {
-                    out.push(text[i..i + 1].clone())
+                    out.push(text[i..char_end].clone())
                 } else {
-                    out.push(" ")
+                    jsp_push_spaces(mut out, char_end - i)
                 }
-                i += 1
+                i = char_end
             }
             continue
         }
         if in_line {
             if b == 10 || b == 13 {
-                out.push(text[i..i + 1].clone())
+                out.push(text[i..char_end].clone())
                 in_line = false
             } else {
-                out.push(" ")
+                jsp_push_spaces(mut out, char_end - i)
             }
-            i += 1
+            i = char_end
             continue
         }
         if quote != 0 {
-            out.push(text[i..i + 1].clone())
+            out.push(text[i..char_end].clone())
             if b == 92 && i + 1 < n {
-                i += 1
-                out.push(text[i..i + 1].clone())
-            } else if b == quote {
-                quote = 0
+                let next_end = utf8_char_end(text, i + 1)
+                out.push(text[i + 1..next_end].clone())
+                i = next_end
+            } else {
+                if b == quote {
+                    quote = 0
+                }
+                i = char_end
             }
-            i += 1
             continue
         }
         if b == 47 && i + 1 < n && text.byte(i + 1) == 47 {
@@ -107,8 +119,8 @@ fn jsp_blank_comments(text: str) -> str {
         if b == 34 || b == 39 || b == 96 {
             quote = b
         }
-        out.push(text[i..i + 1].clone())
-        i += 1
+        out.push(text[i..char_end].clone())
+        i = char_end
     }
     out
 }
@@ -192,12 +204,14 @@ fn jsp_prettier_config_files() -> Vec<str> {
 
 pub fn collect_avoid_eslint_plugin_prettier_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let evidence_checks: Vec<(str, str)> = Vec.new()
     let tested_files: Vec<str> = Vec.new()
     for name in jsp_eslint_config_files() {
-        if jsp_has(scan.clone(), name.clone()) {
+        if jsp_has(scan, name.clone()) {
             tested_files.push(name.clone())
         }
     }
@@ -210,7 +224,7 @@ pub fn collect_avoid_eslint_plugin_prettier_repository(context: RuleContext) -> 
     let mut_index: u64 = 0
     while mut_index < tested_files.len() {
         let name = tested_files[mut_index].clone()
-        match jsp_cached(scan.clone(), name.clone()) {
+        match jsp_cached(scan, name.clone()) {
             .Some(text) => {
                 let blanked = jsp_blank_comments(text);
                 let rec_idx: Option<u64> = {
@@ -235,7 +249,7 @@ pub fn collect_avoid_eslint_plugin_prettier_repository(context: RuleContext) -> 
         let loc_index: u64 = 0
         while loc_index < tested_files.len() {
             let name = tested_files[loc_index].clone()
-            match jsp_cached(scan.clone(), name.clone()) {
+            match jsp_cached(scan, name.clone()) {
                 .Some(text) => {
                     let blanked = jsp_blank_comments(text);
                     let located = false
@@ -306,7 +320,7 @@ pub fn collect_avoid_eslint_plugin_prettier_repository(context: RuleContext) -> 
     )
     let why = "eslint-plugin-prettier style integration runs Prettier through ESLint, which mixes formatting work into the lint path. That usually increases lint runtime and CI noise compared with running Prettier as a separate formatter step. Visible repo evidence: ${evidence_text}.".clone()
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         path.clone(),
         "Repository config shows Prettier being wired into ESLint through eslint-plugin-prettier style integration.".clone(),
@@ -329,15 +343,17 @@ pub fn collect_avoid_prettier_eslint_repository(context: RuleContext) -> Vec<Dia
     if !context.prettier.uses_prettier_eslint {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let found_path = "".clone()
     let found_line: u64 = 0
     let found_column: u64 = 0
     let mut_found = false
     for name in jsp_prettier_config_files() {
         if mut_found { break }
-        match jsp_cached(scan.clone(), name.clone()) {
+        match jsp_cached(scan, name.clone()) {
             .Some(text) => {
                 match jsp_find_literal_ci(text.clone(), "prettier-eslint".clone()) {
                     .Some(idx) => {
@@ -354,7 +370,7 @@ pub fn collect_avoid_prettier_eslint_repository(context: RuleContext) -> Vec<Dia
         }
     }
     if !mut_found {
-        match jsp_cached(scan.clone(), "package.json".clone()) {
+        match jsp_cached(scan, "package.json".clone()) {
             .Some(text) => {
                 match jsp_find_literal_ci(text.clone(), "prettier-eslint".clone()) {
                     .Some(idx) => {
@@ -378,7 +394,7 @@ pub fn collect_avoid_prettier_eslint_repository(context: RuleContext) -> Vec<Dia
         "docs/rules/avoid-prettier-eslint.md",
     )
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         path.clone(),
         "Repository config or dependencies indicate prettier-eslint is still part of the formatting or linting path.".clone(),
@@ -404,13 +420,15 @@ pub fn collect_prefer_bun_fmt_over_prettier_repository(context: RuleContext) -> 
     {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let found_path = "package.json".clone()
     let found_line: u64 = 1
     let found_column: u64 = 1
     let mut_found = false
-    match jsp_cached(scan.clone(), "package.json".clone()) {
+    match jsp_cached(scan, "package.json".clone()) {
         .Some(text) => {
             let lower = ascii_lower(text.clone())
             let mut_pos: u64 = 0
@@ -437,7 +455,7 @@ pub fn collect_prefer_bun_fmt_over_prettier_repository(context: RuleContext) -> 
     }
     if !mut_found {
         for name in [".prettierrc", ".prettierrc.json", ".prettierrc.json5", ".prettierrc.yaml", ".prettierrc.yml", ".prettierrc.js", ".prettierrc.cjs", ".prettierrc.mjs", ".prettierrc.toml"] {
-            if jsp_has(scan.clone(), name.clone()) {
+            if jsp_has(scan, name.clone()) {
                 found_path = name.clone()
                 found_line = 1
                 found_column = 1
@@ -470,7 +488,7 @@ pub fn collect_prefer_bun_fmt_over_prettier_repository(context: RuleContext) -> 
     )
     let why = "Bun 1.4+ ships a built-in formatter with Prettier-compatible output that reads an existing `.prettierrc` or `.oxfmtrc.json`, so a Bun repository can format without installing Prettier or Oxfmt. `bun fmt --check` works in CI, and `bun fmt --staged` formats staged files without lint-staged.${plugin_note}".clone()
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         found_path.clone(),
         "Repository uses Bun and Prettier without visible `bun fmt` adoption.".clone(),
@@ -522,9 +540,11 @@ pub fn collect_prefer_unused_code_check_in_ci_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg_text = jsp_cached(scan.clone(), "package.json".clone()) ?? return findings
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg_text = jsp_cached(scan, "package.json".clone()) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text.clone())
     let pkg = match pkg_opt {
         .Some(v) => v,
@@ -581,7 +601,7 @@ pub fn collect_prefer_unused_code_check_in_ci_repository(
         }
     }
     for name in ["knip.json", "knip.jsonc", ".knip.json", ".knip.jsonc", "knip.config.ts", "knip.config.js", "knip.config.mjs", "knip.config.cjs", "knip.ts", "knip.js", ".fallowrc.json", ".fallowrc.jsonc", "fallow.toml", ".fallow.toml"] {
-        if jsp_has(scan.clone(), name.clone()) {
+        if jsp_has(scan, name.clone()) {
             return findings
         }
     }
@@ -592,7 +612,7 @@ pub fn collect_prefer_unused_code_check_in_ci_repository(
         "docs/rules/prefer-unused-code-check-in-ci.md",
     )
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         "package.json".clone(),
         "Repository has no visible knip or fallow unused-code/dependency check anywhere.".clone(),

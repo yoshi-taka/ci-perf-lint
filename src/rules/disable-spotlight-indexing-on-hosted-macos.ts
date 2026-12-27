@@ -4,8 +4,7 @@ import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { shellNonDisplayInvocations } from "./shared/shell-invocations.ts";
 import {
-  jobRunsOnHostedMacos,
-  jobRunsOnStandardHostedRunner,
+  jobRunsOnStandardHostedMacos,
   jobUsesContainer,
   stepIsStaticallyDisabled,
 } from "./shared/workflow-jobs.ts";
@@ -91,11 +90,7 @@ export const disableSpotlightIndexingOnHostedMacosRule = {
       if (job.usesReusableWorkflow) {
         continue;
       }
-      if (
-        !jobRunsOnHostedMacos(job) ||
-        !jobRunsOnStandardHostedRunner(job) ||
-        jobUsesContainer(job)
-      ) {
+      if (!jobRunsOnStandardHostedMacos(job) || jobUsesContainer(job)) {
         continue;
       }
 

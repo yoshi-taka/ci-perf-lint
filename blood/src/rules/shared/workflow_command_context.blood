@@ -66,10 +66,27 @@ pub fn workflow_step_env(
     job: WorkflowJob,
     step: WorkflowStep,
 ) -> Map<str, YamlValue> {
+    match step.env_cache {
+        .Some(cached) => return cached.clone(),
+        .None => {}
+    }
     let env = Map.new()
     merge_env(mut env, .Some(workflow.root), workflow.doc)
     merge_env(mut env, .Some(job.node), workflow.doc)
     merge_env(mut env, .Some(step.node), workflow.doc)
+    env
+}
+
+pub fn compute_workflow_step_env_nodes(
+    root_node: yaml.NodeId,
+    job_node: yaml.NodeId,
+    step_node: yaml.NodeId,
+    doc: YamlDoc,
+) -> Map<str, YamlValue> {
+    let env = Map.new()
+    merge_env(mut env, .Some(root_node), doc)
+    merge_env(mut env, .Some(job_node), doc)
+    merge_env(mut env, .Some(step_node), doc)
     env
 }
 

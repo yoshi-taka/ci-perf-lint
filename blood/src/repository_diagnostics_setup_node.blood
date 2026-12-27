@@ -166,7 +166,7 @@ fn rds_step_has_nested_install_lock(
         {
             continue
         }
-        if rds_has_lock_in_dir(scan.clone(), install_cwd, names.clone()) {
+        if rds_has_lock_in_dir(scan, install_cwd, names.clone()) {
             return true
         }
     }
@@ -189,9 +189,11 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let lock_info = rds_lock_file_info(scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let lock_info = rds_lock_file_info(scan)
     let has_outside = lock_info.0
     let lock_types = lock_info.1
     let meta = RuleMeta.new(
@@ -202,16 +204,16 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
     )
     for workflow in workflows {
         for job in workflow.jobs.clone() {
-            if job.uses_reusable_workflow || !job_allows_actions_cache_restore(workflow.clone(), job.clone()) {
+            if job.uses_reusable_workflow || !job_allows_actions_cache_restore(workflow, job) {
                 continue
             }
             for step in job.steps.clone() {
-                if get_setup_action_kind(workflow.doc, step.clone()) != .Some(.Node) {
+                if get_setup_action_kind(workflow.doc, step) != .Some(.Node) {
                     continue
                 }
-                let manager_opt = rds_with_string(workflow.clone(), step.clone(), "cache".clone())
+                let manager_opt = rds_with_string(workflow, step, "cache".clone())
                 let .Some(manager) = manager_opt else { continue }
-                if rds_with_string(workflow.clone(), step.clone(), "cache-dependency-path".clone()).is_some() {
+                if rds_with_string(workflow, step, "cache-dependency-path".clone()).is_some() {
                     continue
                 }
                 let matching_names = rds_matching_names(manager.clone())
@@ -224,7 +226,7 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                     for candidate in job.steps.clone() {
                         let uses = candidate.uses ?? "".clone()
                         if uses.starts_with("actions/checkout@") {
-                            result = rds_checkout_path(workflow.clone(), candidate.clone())
+                            result = rds_checkout_path(workflow, candidate.clone())
                             break
                         }
                     }
@@ -250,9 +252,9 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                         continue
                     }
                     if rds_step_has_nested_install_lock(
-                        scan.clone(),
-                        workflow.clone(),
-                        job.clone(),
+                        scan,
+                        workflow,
+                        job,
                         candidate.clone(),
                         manager.clone(),
                         matching_names.clone(),
@@ -304,7 +306,7 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                 } else {
                     "even though checkout places the lock file outside the workspace root".clone()
                 };
-                let loc = get_location(workflow.clone(), step.uses_node);
+                let loc = get_location(workflow, step.uses_node);
                 let location_path = if loc.path.len() > 0 { loc.path.clone() } else { workflow.relative_path.clone() };
                 let job_id = job.id.clone()
                 let quoted_job = "\"${job_id}\"".clone()
@@ -315,7 +317,7 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                 let measurement = "Compare cache hit rate before and after adding cache-dependency-path in CI job metrics.".clone()
                 let ai = "Review ${workflow.relative_path} job ${quoted_job} and add the appropriate cache-dependency-path value to the actions/setup-node step so the cache key includes the correct lock file(s).".clone()
                 let diagnostic = rd_build_diagnostic(
-                    context.clone(),
+                    context,
                     meta.clone(),
                     location_path,
                     message,

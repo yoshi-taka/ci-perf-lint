@@ -86,7 +86,10 @@ function computeStepFacts(step: WorkflowStep): StepFacts {
   const isManualCacheStep =
     uses.startsWith("actions/cache@") ||
     uses.startsWith("actions/cache/restore@") ||
-    uses.startsWith("actions/cache/save@");
+    uses.startsWith("actions/cache/save@") ||
+    uses.startsWith("yoshi-taka/fast-cache-action@") ||
+    uses.startsWith("yoshi-taka/fast-cache-action/restore@") ||
+    uses.startsWith("yoshi-taka/fast-cache-action/save@");
 
   let hasDependencyCacheConfig = false;
   let setupCacheParam: string | undefined;

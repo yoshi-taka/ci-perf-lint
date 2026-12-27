@@ -91,7 +91,7 @@ pub fn collect_cypress_github_action_uses_npm_run_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let manager = rcp_non_npm_manager(context.clone())
+    let manager = rcp_non_npm_manager(context)
     if manager.len() == 0 {
         return findings
     }
@@ -109,7 +109,7 @@ pub fn collect_cypress_github_action_uses_npm_run_repository(
                     continue
                 }
                 let invs: Vec<str> = Vec.new()
-                match step.with_value(workflow.clone()) {
+                match step.with_value(workflow) {
                     .Some(with_value) => {
                         for key in ["build", "start", "start-windows", "command"] {
                             match with_value.get(key) ?? .Null {
@@ -136,7 +136,7 @@ pub fn collect_cypress_github_action_uses_npm_run_repository(
                         .None => .Some(step.node)
                     }
                 }
-                let loc = get_location(workflow.clone(), node)
+                let loc = get_location(workflow, node)
                 let inv_text = {
                     let out = "".clone()
                     let i: u64 = 0
@@ -157,7 +157,7 @@ pub fn collect_cypress_github_action_uses_npm_run_repository(
                 let measurement = "Confirm the Cypress job installs and starts the app in an environment where only the repository's package manager is installed.".clone()
                 let ai = "Review the cypress-io/github-action step in ${workflow.relative_path} and replace npm invocations in its build/start inputs with the repository's package manager (${manager}) or node --run, keeping script names and arguments unchanged.".clone()
                 let diagnostic = rd_build_diagnostic(
-                    context.clone(),
+                    context,
                     meta.clone(),
                     loc.path.clone(),
                     message,
@@ -445,12 +445,14 @@ fn rcw_extract_web_server_commands(config_text: str) -> Vec<RcwWebServerCommand>
 
 pub fn collect_playwright_config_uses_npm_run_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let manager = rcp_non_npm_manager(context.clone())
+    let manager = rcp_non_npm_manager(context)
     if manager.len() == 0 {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let names = "playwright.config.ts|playwright.config.js|playwright.config.mts|playwright.config.cts|playwright.config.mjs|playwright.config.cjs"
         .split("|")
     let configs: Vec<str> = Vec.new()
@@ -471,7 +473,7 @@ pub fn collect_playwright_config_uses_npm_run_repository(context: RuleContext) -
         "docs/rules/playwright-config-uses-npm-run.md",
     )
     for config_path in configs {
-        let text = match context.scan_context.clone() {
+        let text = match context.scan_context {
             .Some(s) => match s.cached_text(config_path.clone()) {
                 .Some(t) => t,
                 .None => continue
@@ -511,7 +513,7 @@ pub fn collect_playwright_config_uses_npm_run_repository(context: RuleContext) -
         let measurement = "Confirm the web server starts in an environment where only the repository's package manager is installed, and compare startup time.".clone()
         let ai = "Review ${config_path} webServer.command and replace npm invocations with the repository's package manager (${manager}) or node --run, keeping script names and arguments unchanged.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             config_path.clone(),
             message,

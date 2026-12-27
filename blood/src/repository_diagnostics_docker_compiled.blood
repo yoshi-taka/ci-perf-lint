@@ -39,14 +39,14 @@ fn dcmp_has_in_dir(scan: RepositoryScanContext, context: str, name: str) -> bool
 }
 
 fn dcmp_probes(scan: RepositoryScanContext, context: str) -> DcmpProbes {
-    let gradle = dcmp_has_in_dir(scan.clone(), context.clone(), "build.gradle".clone())
-        || dcmp_has_in_dir(scan.clone(), context.clone(), "build.gradle.kts".clone())
-        || dcmp_has_in_dir(scan.clone(), context.clone(), "settings.gradle".clone())
-        || dcmp_has_in_dir(scan.clone(), context.clone(), "settings.gradle.kts".clone())
+    let gradle = dcmp_has_in_dir(scan, context, "build.gradle".clone())
+        || dcmp_has_in_dir(scan, context, "build.gradle.kts".clone())
+        || dcmp_has_in_dir(scan, context, "settings.gradle".clone())
+        || dcmp_has_in_dir(scan, context, "settings.gradle.kts".clone())
     DcmpProbes {
-        has_cargo_manifest: dcmp_has_in_dir(scan.clone(), context.clone(), "Cargo.toml".clone()),
-        has_go_mod: dcmp_has_in_dir(scan.clone(), context.clone(), "go.mod".clone()),
-        has_maven_pom: dcmp_has_in_dir(scan.clone(), context.clone(), "pom.xml".clone()),
+        has_cargo_manifest: dcmp_has_in_dir(scan, context, "Cargo.toml".clone()),
+        has_go_mod: dcmp_has_in_dir(scan, context, "go.mod".clone()),
+        has_maven_pom: dcmp_has_in_dir(scan, context, "pom.xml".clone()),
         has_gradle_build: gradle,
     }
 }
@@ -828,9 +828,11 @@ pub fn collect_dockerfile_compiled_build_copies_source_layer_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let targets = rdcx_collect_targets(workflows, scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let targets = rdcx_collect_targets(workflows, scan)
     let seen: Vec<str> = Vec.new()
     let meta = RuleMeta.new(
         "dockerfile-compiled-build-copies-source-layer",
@@ -843,7 +845,7 @@ pub fn collect_dockerfile_compiled_build_copies_source_layer_repository(
             continue
         }
         seen.push(target.dockerfile.clone())
-        let probes = dcmp_probes(scan.clone(), target.context.clone())
+        let probes = dcmp_probes(scan, target.context)
         if !probes.has_cargo_manifest && !probes.has_go_mod && !probes.has_maven_pom
             && !probes.has_gradle_build
         {
@@ -864,7 +866,7 @@ pub fn collect_dockerfile_compiled_build_copies_source_layer_repository(
         let measurement = "Compare intermediate build-cache size, export bytes and duration, and cold/warm rebuild time. Verify read-only source compatibility, generated/embedded assets, and artifact equivalence; do not assume fewer invalidations or a smaller final image.".clone()
         let ai = "Review ${file}, COPY at line ${copy_line} and build at line ${build_line}. Consider --mount=type=bind,source=${candidate.source},target=${candidate.destination}. Keep outputs outside the mount, preserve metadata/ownership and generated inputs, and test that compilation and Java build plugins do not write into the source subtree. Preserve existing final-stage artifact copies.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             file,
             message,

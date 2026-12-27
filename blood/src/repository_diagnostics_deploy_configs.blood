@@ -340,8 +340,10 @@ fn rdy_extract_amplify_commands(text: str) -> Vec<RdyAmplifyPhase> {
 
 pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
 
     // ── vercel.json ────────────────────────────────
     match scan.cached_text("vercel.json".clone()) {
@@ -376,7 +378,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                                         let suggestion = "If the tool is already available from the installed dependencies, run the local binary directly, use the package-manager exec command that reuses the install, or call an existing package script instead of bootstrapping it again.".clone()
                                         let measurement = "Compare the Vercel build step startup time and total duration before and after removing the extra CLI bootstrap path.".clone()
                                         let ai = "Review vercel.json buildCommand \"${build_cmd}\" and replace the x-runner-based tool invocation with a direct command if the tool is already installed by installCommand.".clone()
-                                        rdy_push_finding(mut findings, context.clone(), "redundant-npx-or-bootstrap".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 72);
+                                        rdy_push_finding(mut findings, context, "redundant-npx-or-bootstrap".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 72);
                                     }
                                     .None => {}
                                 }
@@ -393,7 +395,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                                             let suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed.".clone()
                                             let measurement = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs.".clone()
                                             let ai = "Review vercel.json ${pair.0} \"${command}\". Only replace it with `${det.replacement}` after checking npm compatibility.".clone()
-                                            rdy_push_finding(mut findings, context.clone(), "prefer-node-run-over-npm-run".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 30);
+                                            rdy_push_finding(mut findings, context, "prefer-node-run-over-npm-run".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 30);
                                         }
                                         .None => {}
                                     }
@@ -412,7 +414,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                                             let suggestion = pip_install_suggestion(pip_install)
                                             let measurement = "Compare pip install vs uv pip install wall-clock time for the same package set.".clone()
                                             let ai = "Review vercel.json ${pair.0} \"${command}\" and migrate the identified pip install command to uv. Preserve surrounding commands and the Python environment, translate pip-specific options and ensure uv is available.".clone()
-                                            rdy_push_finding(mut findings, context.clone(), "prefer-uv-pip-over-pip".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 56);
+                                            rdy_push_finding(mut findings, context, "prefer-uv-pip-over-pip".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 56);
                                         }
                                         .None => {}
                                     }
@@ -423,7 +425,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                                         let suggestion = "Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in the command.".clone()
                                         let measurement = "Compare build step duration before and after adding parallel flags.".clone()
                                         let ai = "Review vercel.json ${pair.0} \"${command}\" and add -j$(nproc) to the make/gmake command.".clone()
-                                        rdy_push_finding(mut findings, context.clone(), "missing-make-j-flag".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 55);
+                                        rdy_push_finding(mut findings, context, "missing-make-j-flag".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 55);
                                     }
                                 }
                                 .None => {}
@@ -451,7 +453,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                                 let suggestion = "If the tool is already available from the installed dependencies, run the local binary directly or call an existing package script instead of bootstrapping it again.".clone()
                                 let measurement = "Compare the build step startup time and total duration before and after removing the extra CLI bootstrap path.".clone()
                                 let ai = "Review wrangler.toml [build] command \"${command}\" and replace the x-runner-based tool invocation with a direct command.".clone()
-                                rdy_push_finding(mut findings, context.clone(), "redundant-npx-or-bootstrap".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 72);
+                                rdy_push_finding(mut findings, context, "redundant-npx-or-bootstrap".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 72);
                             }
                             .None => {}
                         }
@@ -463,7 +465,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                             let suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed.".clone()
                             let measurement = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs.".clone()
                             let ai = "Review wrangler.toml [build] command \"${command}\". Only replace it with `${det.replacement}` after checking npm compatibility.".clone()
-                            rdy_push_finding(mut findings, context.clone(), "prefer-node-run-over-npm-run".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 30);
+                            rdy_push_finding(mut findings, context, "prefer-node-run-over-npm-run".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 30);
                         }
                         .None => {}
                     }
@@ -474,7 +476,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                             let suggestion = pip_install_suggestion(pip_install)
                             let measurement = "Compare pip install vs uv pip install wall-clock time for the same package set.".clone()
                             let ai = "Review wrangler.toml [build] command \"${command}\" and migrate the identified pip install command to uv. Preserve surrounding commands and the Python environment, translate pip-specific options and ensure uv is available.".clone()
-                            rdy_push_finding(mut findings, context.clone(), "prefer-uv-pip-over-pip".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 56);
+                            rdy_push_finding(mut findings, context, "prefer-uv-pip-over-pip".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 56);
                         }
                         .None => {}
                     }
@@ -484,7 +486,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                         let suggestion = "Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in the command.".clone()
                         let measurement = "Compare build step duration before and after adding parallel flags.".clone()
                         let ai = "Review wrangler.toml [build] command \"${command}\" and add -j$(nproc) to the make/gmake command.".clone()
-                        rdy_push_finding(mut findings, context.clone(), "missing-make-j-flag".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 55);
+                        rdy_push_finding(mut findings, context, "missing-make-j-flag".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 55);
                     }
                 }
                 .None => {}
@@ -528,7 +530,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                                 let suggestion = "If the tool is already available from the installed dependencies, run the local binary directly or call an existing package script instead of bootstrapping it again.".clone()
                                 let measurement = "Compare the build step startup time and total duration before and after removing the extra CLI bootstrap path.".clone()
                                 let ai = "Review amplify.yml ${phase.phase} phase command \"${cmd}\" and replace x-runner-based tool invocation with a direct command.".clone()
-                                rdy_push_finding(mut findings, context.clone(), "redundant-npx-or-bootstrap".clone(), relative_path.clone(), line, 1, message, why, suggestion, measurement, ai, 72);
+                                rdy_push_finding(mut findings, context, "redundant-npx-or-bootstrap".clone(), relative_path.clone(), line, 1, message, why, suggestion, measurement, ai, 72);
                             }
                             .None => {}
                         }
@@ -542,7 +544,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                             let suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed.".clone()
                             let measurement = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs.".clone()
                             let ai = "Review amplify.yml ${phase.phase} phase command \"${cmd}\". Only replace it with `${det.replacement}` after checking npm compatibility.".clone()
-                            rdy_push_finding(mut findings, context.clone(), "prefer-node-run-over-npm-run".clone(), relative_path.clone(), line, 1, message, why, suggestion, measurement, ai, 30);
+                            rdy_push_finding(mut findings, context, "prefer-node-run-over-npm-run".clone(), relative_path.clone(), line, 1, message, why, suggestion, measurement, ai, 30);
                         }
                         .None => {}
                     }
@@ -554,7 +556,7 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                         let suggestion = "Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in the command.".clone()
                         let measurement = "Compare build step duration before and after adding parallel flags.".clone()
                         let ai = "Review amplify.yml ${phase.phase} phase command \"${cmd}\" and add -j$(nproc) to the make/gmake command.".clone()
-                        rdy_push_finding(mut findings, context.clone(), "missing-make-j-flag".clone(), relative_path.clone(), line, 1, message, why, suggestion, measurement, ai, 55);
+                        rdy_push_finding(mut findings, context, "missing-make-j-flag".clone(), relative_path.clone(), line, 1, message, why, suggestion, measurement, ai, 55);
                     }
                 }
             }

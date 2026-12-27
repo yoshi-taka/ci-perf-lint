@@ -75,7 +75,7 @@ pub fn check_prefer_npm_ci_with_context(workflow: WorkflowDocument, context: Rul
     let findings = Vec.new()
     for job in workflow.jobs.clone() {
         for step in job.steps.clone() {
-            let mut_cwd: Option<str> = .Some(workflow_working_directory(workflow.clone(), job.clone(), step.clone()))
+            let mut_cwd: Option<str> = .Some(workflow_working_directory(workflow, job, step))
             for command in shell_command_segments(step.run ?? "") {
                 let .Some(words) = static_shell_words(command) else {
                     mut_cwd = .None
@@ -97,7 +97,7 @@ pub fn check_prefer_npm_ci_with_context(workflow: WorkflowDocument, context: Rul
                 if !npm_ci_plain_install(command) {
                     continue
                 }
-                match context.scan_context.clone() {
+                match context.scan_context {
                     .Some(scan) => {
                         let cwd = match mut_cwd.clone() {
                             .Some(c) => c,

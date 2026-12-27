@@ -21,7 +21,7 @@ fn pxx_has(scan: RepositoryScanContext, relative: str) -> bool {
 }
 
 fn pxx_has_xdist_deps(scan: RepositoryScanContext) -> bool {
-    match pxx_cached(scan.clone(), "pyproject.toml".clone()) {
+    match pxx_cached(scan, "pyproject.toml".clone()) {
         .Some(text) => {
             if text.contains("pytest-xdist") {
                 return true
@@ -30,7 +30,7 @@ fn pxx_has_xdist_deps(scan: RepositoryScanContext) -> bool {
         .None => {}
     }
     for file in ["requirements.txt", "requirements-dev.txt", "requirements-test.txt"] {
-        match pxx_cached(scan.clone(), file.clone()) {
+        match pxx_cached(scan, file.clone()) {
             .Some(text) => {
                 for line in text.split("\n") {
                     if line.starts_with("pytest-xdist") {
@@ -42,7 +42,7 @@ fn pxx_has_xdist_deps(scan: RepositoryScanContext) -> bool {
         }
     }
     for file in ["Pipfile.lock", "poetry.lock", "uv.lock"] {
-        match pxx_cached(scan.clone(), file.clone()) {
+        match pxx_cached(scan, file.clone()) {
             .Some(text) => {
                 if text.contains("pytest-xdist") {
                     return true
@@ -91,7 +91,7 @@ fn pxx_line_addopts_enables(line: str) -> bool {
 
 fn pxx_config_enables_xdist(scan: RepositoryScanContext) -> bool {
     for file in ["pytest.ini", "setup.cfg", "tox.ini"] {
-        match pxx_cached(scan.clone(), file.clone()) {
+        match pxx_cached(scan, file.clone()) {
             .Some(text) => {
                 for line in text.split("\n") {
                     if line.starts_with("addopts") && pxx_line_addopts_enables(line) {
@@ -102,7 +102,7 @@ fn pxx_config_enables_xdist(scan: RepositoryScanContext) -> bool {
             .None => {}
         }
     }
-    match pxx_cached(scan.clone(), "pyproject.toml".clone()) {
+    match pxx_cached(scan, "pyproject.toml".clone()) {
         .Some(text) => {
             let mut_pos: u64 = 0
             while mut_pos < text.len() {
@@ -217,12 +217,14 @@ pub fn collect_pytest_xdist_installed_but_not_used_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !pxx_has_xdist_deps(scan.clone()) || pxx_config_enables_xdist(scan.clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    if !pxx_has_xdist_deps(scan) || pxx_config_enables_xdist(scan) {
         return findings
     }
-    let large = pxx_suite_looks_large(scan.clone());
+    let large = pxx_suite_looks_large(scan);
     if !large {
         return findings
     }
@@ -376,7 +378,7 @@ pub fn collect_pytest_xdist_installed_but_not_used_repository(
                     let measurement = "Compare test job duration with and without -n auto. The speedup depends on CPU count and test isolation compatibility.".clone()
                     let ai = "Review ${workflow.relative_path} and add -n auto to the pytest command. If the test suite has interdependency issues, consider the --dist worksteal scheduler instead of the default load scope.".clone()
                     let diagnostic = rd_build_diagnostic(
-                        context.clone(),
+                        context,
                         meta.clone(),
                         workflow.relative_path.clone(),
                         message,

@@ -4,6 +4,7 @@ import type { WorkflowDocument, WorkflowJob, WorkflowStep } from "../workflow.ts
 import { buildDiagnostic } from "./shared/diagnostics.ts";
 import { shellInvocations } from "./shared/shell-invocations.ts";
 import { stepIsStaticallyDisabled } from "./shared/workflow-jobs.ts";
+import { githubEnvironmentDeclarations } from "./shared/shell-environment-evidence.ts";
 import { workflowStepEnv } from "./shared/workflow-command-context.ts";
 
 const meta = {
@@ -62,20 +63,55 @@ function stepCachesVcpkg(step: WorkflowStep): boolean {
 
 type InstallEntry = { step: WorkflowStep; index: number; args: string[] };
 
+function stepWritesVcpkgBinarySource(step: WorkflowStep): string | undefined {
+  for (const [name, value] of githubEnvironmentDeclarations(step.run ?? "")) {
+    if (name.toUpperCase() === "VCPKG_BINARY_SOURCES") {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 function jobFindings(
   workflow: WorkflowDocument,
   job: WorkflowJob,
   entries: InstallEntry[],
 ): Diagnostic[] {
-  const uncached = entries.filter(({ step, args }) => {
-    const env = workflowStepEnv(workflow, job, step);
-    return !hasBinarySourceEnv(env) && !hasBinarySourceArg(args);
-  });
+  const entriesByIndex = new Map<number, InstallEntry[]>();
+  for (const entry of entries) {
+    const list = entriesByIndex.get(entry.index) ?? [];
+    list.push(entry);
+    entriesByIndex.set(entry.index, list);
+  }
+  const uncached: InstallEntry[] = [];
+  let persistedBinarySource = false;
+  for (const [index, step] of job.steps.entries()) {
+    const stepEntries = entriesByIndex.get(index);
+    if (stepEntries) {
+      const env = workflowStepEnv(workflow, job, step);
+      const hasSource = hasBinarySourceEnv(env) || persistedBinarySource;
+      for (const entry of stepEntries) {
+        if (!hasSource && !hasBinarySourceArg(entry.args)) {
+          uncached.push(entry);
+        }
+      }
+    }
+    if (!stepIsStaticallyDisabled(step)) {
+      const declaration = stepWritesVcpkgBinarySource(step);
+      if (declaration !== undefined) {
+        persistedBinarySource = declaration.trim().length > 0;
+      }
+    }
+  }
   const first = uncached[0];
   if (!first) {
     return [];
   }
-  if (job.steps.slice(0, first.index).some(stepCachesVcpkg)) {
+  if (
+    job.steps
+      .slice(0, first.index)
+      .some((step) => !stepIsStaticallyDisabled(step) && stepCachesVcpkg(step))
+  ) {
     return [];
   }
 

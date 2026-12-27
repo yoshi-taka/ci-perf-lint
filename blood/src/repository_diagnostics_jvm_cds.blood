@@ -272,7 +272,7 @@ fn jcd_run_value_column(src: str, start_line: u64) -> (u64, u64) {
 }
 
 fn jcd_resolved_location(workflow: WorkflowDocument, step: WorkflowStep) -> SourceLocation {
-    let loc = get_location(workflow.clone(), step.run_node)
+    let loc = get_location(workflow, step.run_node)
     if loc.line > 1 {
         if loc.column > 1 {
             let prev = bk_source_char_before(workflow.doc, loc.line, loc.column)
@@ -282,7 +282,7 @@ fn jcd_resolved_location(workflow: WorkflowDocument, step: WorkflowStep) -> Sour
         }
         return loc
     }
-    let step_loc = get_location(workflow.clone(), .Some(step.node))
+    let step_loc = get_location(workflow, .Some(step.node))
     let (line, col) = jcd_run_value_column(workflow.doc.src, step_loc.line)
     SourceLocation.new(workflow.relative_path.clone(), line, col)
 }
@@ -351,9 +351,9 @@ pub fn collect_jvm_cds_opportunity_repository(
                     let job_id = ascii_lower(job.id.clone())
                     let combined = "${step_name} ${run} ${job_id}".clone()
                     let env = effective_step_environment(
-                        workflow.clone(),
-                        job.clone(),
-                        step.clone(),
+                        workflow,
+                        job,
+                        step,
                     )
                     let java_tool_options = jcd_env_string(env.clone(), "JAVA_TOOL_OPTIONS".clone())
                     let jdk_java_options = jcd_env_string(env.clone(), "JDK_JAVA_OPTIONS".clone())
@@ -375,7 +375,7 @@ pub fn collect_jvm_cds_opportunity_repository(
                         mut_native_steps += 1
                     }
                     mut_jvm_steps += 1
-                    if job_has_matrix(workflow.clone(), job.clone()) {
+                    if job_has_matrix(workflow, job) {
                         mut_has_matrix = true
                     }
                     if jcd_is_jvm_test(combined.clone()) {

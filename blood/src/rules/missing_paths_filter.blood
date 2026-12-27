@@ -255,7 +255,7 @@ pub fn check_missing_paths_filter_with_context(
     let base = check_missing_paths_filter(workflow)
     let out: Vec<Diagnostic> = Vec.new()
     for d in base {
-        out.push(enrich_missing_paths_filter(d, context.clone(), workflow))
+        out.push(enrich_missing_paths_filter(d, context, workflow))
     }
     out
 }

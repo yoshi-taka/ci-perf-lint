@@ -482,7 +482,7 @@ fn pw_is_fixture_module(
     if seen.contains(module_path.clone()) {
         return false
     }
-    let facts_opt = pw_module_facts_for(scan.clone(), module_path.clone())
+    let facts_opt = pw_module_facts_for(scan, module_path.clone())
     let .Some(facts) = facts_opt else { return false }
     if require_test_export && !facts.exports_test {
         return false
@@ -493,9 +493,9 @@ fn pw_is_fixture_module(
     let next_seen = seen.clone()
     next_seen.push(module_path.clone())
     for spec in facts.local_imports.clone() {
-        match pw_resolve_local_import(scan.clone(), module_path.clone(), spec) {
+        match pw_resolve_local_import(scan, module_path.clone(), spec) {
             .Some(target) => {
-                if pw_is_fixture_module(scan.clone(), target, false, next_seen.clone()) {
+                if pw_is_fixture_module(scan, target, false, next_seen.clone()) {
                     return true
                 }
             }
@@ -624,9 +624,11 @@ fn pw_has_playwright_evidence(scan: RepositoryScanContext) -> bool {
 
 pub fn collect_playwright_route_disables_http_cache_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !pw_has_playwright_evidence(scan.clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    if !pw_has_playwright_evidence(scan) {
         return findings
     }
     let meta = pw_meta()
@@ -648,9 +650,9 @@ pub fn collect_playwright_route_disables_http_cache_repository(context: RuleCont
         if ascii_lower(source.clone()).contains("playwright/test") || facts.local_test_imports.len() > 0
         {
             for spec in facts.local_test_imports.clone() {
-                match pw_resolve_local_import(scan.clone(), path.clone(), spec.clone()) {
+                match pw_resolve_local_import(scan, path.clone(), spec.clone()) {
                     .Some(target) => {
-                        if pw_is_fixture_module(scan.clone(), target, true, Vec.new()) {
+                        if pw_is_fixture_module(scan, target, true, Vec.new()) {
                             pw_push_unique(mut local_fixture_specs, spec)
                         }
                     }
@@ -678,7 +680,7 @@ pub fn collect_playwright_route_disables_http_cache_repository(context: RuleCont
             let measurement = "Compare warm navigations in the same context before routing, during routing, and after awaiting removal of the last route. Measure asset server hits and transferred bytes using the same build and browser. Check remaining page/context routes and HTTP/proxy authentication if cache reuse does not resume. Fresh contexts may have no cache reuse to recover.".clone()
             let ai = "Review routing at ${path} without changing test assertions. First identify when each mock is no longer needed and await unroute with its matching URL/handler before subsequent navigations; do not remove mocks still required by background requests or unrelated routes. Benchmark cache reuse and check remaining page/context routes and HTTP/proxy authentication. Only consider an addInitScript fetch/XHR patch if early cleanup is insufficient; it does not cover navigation, workers, or every network API. Do not replace routing automatically.".clone()
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 path.clone(),
                 message,

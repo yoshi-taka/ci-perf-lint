@@ -84,7 +84,7 @@ fn rjf_nextjs_collect(
         54
     }
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         "package.json".clone(),
         message,
@@ -181,7 +181,7 @@ fn rjf_storybook_collect(
         if minor >= 4 { 51 } else { 49 }
     }
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         "package.json".clone(),
         message,

@@ -29,8 +29,10 @@ fn rdc_join(items: Vec<str>, sep: str) -> str {
 
 pub fn collect_cdk_duplicate_asset_hash_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let manifest_text = match scan.cached_text("cdk.out/manifest.json".clone()) {
         .Some(t) => t,
         .None => return findings
@@ -130,7 +132,7 @@ pub fn collect_cdk_duplicate_asset_hash_repository(context: RuleContext) -> Vec<
         let measurement = "After refactoring, re-run cdk synth and verify that the number of unique CDK asset hashes in cdk.out/manifest.json decreases.".clone()
         let ai = "Review the following CDK assets with identical source hash ${hash}: ${ids_text} at paths: ${paths_text}. Consolidate duplicate function code.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             "cdk.out/manifest.json".clone(),
             message,

@@ -43,26 +43,45 @@ fn see_has_unresolved(value: str) -> bool {
         || value.contains("__shell_substitution__")
 }
 
-fn see_env_name_at(target: str) -> Option<u64> {
-    // Returns the end index when target starts with a GITHUB_ENV reference.
-    if target.starts_with("\"") {
-        let rest = target[1..]
-        for name in "$$GITHUB_ENV $${GITHUB_ENV}".split(" ") {
-            if rest.starts_with(name) && rest.len() > name.len() && rest.byte(name.len()) == 34 {
-                return .Some(name.len() + 2)
-            }
+fn see_target_token(text: str, start: u64) -> Option<str> {
+    if start >= text.len() {
+        return .None
+    }
+    if text.byte(start) == 34 {
+        let mut_i = start + 1
+        while mut_i < text.len() && text.byte(mut_i) != 34 {
+            mut_i += 1
+        }
+        if mut_i < text.len() {
+            return .Some(text[start + 1..mut_i].clone())
         }
         return .None
     }
-    for name in "$$GITHUB_ENV $${GITHUB_ENV}".split(" ") {
-        if target.starts_with(name) {
-            let after = name.len()
-            if after >= target.len() || see_is_space(target.byte(after)) {
-                return .Some(after)
-            }
+    let mut_i = start
+    while mut_i < text.len() {
+        let b = text.byte(mut_i)
+        if see_is_space(b) || b == 59 || b == 38 || b == 124 || b == 60 || b == 62 || b == 40 || b == 41 {
+            break
         }
+        mut_i += 1
     }
-    .None
+    if mut_i > start {
+        .Some(text[start..mut_i].clone())
+    } else {
+        .None
+    }
+}
+
+fn see_is_github_env_target(value: str) -> bool {
+    let trimmed = value.trim().clone()
+    if trimmed.len() == 0 {
+        return false
+    }
+    if trimmed == "$$GITHUB_ENV" || trimmed == "$${GITHUB_ENV}" {
+        return true
+    }
+    let lower = ascii_lower(trimmed)
+    lower == "$$env:github_env" || lower == "%github_env%"
 }
 
 fn see_writes_github_environment(text: str) -> bool {
@@ -116,8 +135,13 @@ fn see_writes_github_environment(text: str) -> bool {
         while mut_k < text.len() && see_is_space(text.byte(mut_k)) {
             mut_k += 1
         }
-        if see_env_name_at(text[mut_k..]).is_some() {
-            return true
+        match see_target_token(text, mut_k) {
+            .Some(target) => {
+                if see_is_github_env_target(target) {
+                    return true
+                }
+            }
+            .None => {}
         }
         index += 1
     }
@@ -167,7 +191,12 @@ pub fn declared_shell_environment_names(text: str) -> Vec<str> {
             if target != "$$GITHUB_ENV" && target != "$${GITHUB_ENV}" {
                 continue
             }
-            for word in words.slice(1, redirect) {
+            let redirect_args = if redirect > 1 && redirect <= words.len() {
+                words.slice(1, redirect)
+            } else {
+                Vec.new()
+            }
+            for word in redirect_args {
                 for line in word.split("\n") {
                     let trimmed = line.trim_end()
                     match see_assignment_name(trimmed) {
@@ -205,7 +234,12 @@ pub fn declared_shell_environment_values(text: str) -> Map<str, str> {
             if (first == "echo" || first == "printf") && see_writes_github_environment(segment) {
                 let redirect = words.index_of(">") ?? words.len()
                 if redirect < words.len() {
-                    for word in words.slice(1, redirect) {
+                    let redirect_args = if redirect > 1 {
+                        words.slice(1, redirect)
+                    } else {
+                        Vec.new()
+                    }
+                    for word in redirect_args {
                         for line in word.split("\n") {
                             assignments.push(line.trim_end().clone())
                         }
@@ -244,4 +278,604 @@ pub fn github_environment_values(text: str) -> Map<str, str> {
         }
     }
     values
+}
+
+fn see_split_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= text.len() {
+        if i == text.len() || text.byte(i) == 10 {
+            let mut_end = i
+            if mut_end > start && text.byte(mut_end - 1) == 13 {
+                mut_end -= 1
+            }
+            lines.push(text[start..mut_end].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    lines
+}
+
+fn see_echo_lines(words: Vec<str>) -> Vec<str> {
+    let lines: Vec<str> = Vec.new()
+    let index: u64 = 0
+    let interpret_escapes = false
+    while index < words.len() {
+        let word = words[index]
+        let valid = word.len() >= 2 && word.byte(0) == 45
+        let only_flags = valid
+        let j: u64 = 1
+        while j < word.len() && only_flags {
+            let b = word.byte(j)
+            if b != 110 && b != 101 && b != 69 {
+                only_flags = false
+            }
+            j += 1
+        }
+        if !only_flags {
+            break
+        }
+        if word.contains("e") {
+            interpret_escapes = true
+        }
+        index += 1
+    }
+    let wi = index
+    while wi < words.len() {
+        let word = words[wi]
+        let content = if interpret_escapes {
+            let out = ""
+            let k: u64 = 0
+            while k < word.len() {
+                if word.byte(k) == 92 && k + 1 < word.len() && word.byte(k + 1) == 110 {
+                    out.push("\n")
+                    k += 2
+                    continue
+                }
+                let end = utf8_char_end(word, k)
+                out.push(word[k..end].clone())
+                k = end
+            }
+            out
+        } else {
+            word.clone()
+        }
+        for line in see_split_lines(content) {
+            lines.push(line.clone())
+        }
+        wi += 1
+    }
+    lines
+}
+
+fn see_printf_lines(words: Vec<str>) -> Vec<str> {
+    if words.len() == 0 {
+        return Vec.new()
+    }
+    let format = words[0]
+    let out = ""
+    let argument: u64 = 0
+    let i: u64 = 0
+    while i < format.len() {
+        if format.byte(i) == 37 && i + 1 < format.len() {
+            if format.byte(i + 1) == 37 {
+                out.push("%")
+                i += 2
+                continue
+            }
+            let j = i + 1
+            while j < format.len() {
+                let b = format.byte(j)
+                if b == 45 || b == 43 || b == 32 || b == 35 || b == 48 || b == 39 {
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            if j < format.len() && format.byte(j) == 42 {
+                j += 1
+            } else {
+                while j < format.len() && format.byte(j) >= 48 && format.byte(j) <= 57 {
+                    j += 1
+                }
+            }
+            if j < format.len() && format.byte(j) == 46 {
+                j += 1
+                if j < format.len() && format.byte(j) == 42 {
+                    j += 1
+                } else {
+                    while j < format.len() && format.byte(j) >= 48 && format.byte(j) <= 57 {
+                        j += 1
+                    }
+                }
+            }
+            while j < format.len() {
+                let b = format.byte(j)
+                if b == 104 || b == 108 || b == 76 || b == 106 || b == 122 || b == 116 {
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            if j < format.len() {
+                let b = format.byte(j)
+                let is_conversion = b == 100
+                    || b == 105
+                    || b == 111
+                    || b == 117
+                    || b == 120
+                    || b == 88
+                    || b == 102
+                    || b == 70
+                    || b == 101
+                    || b == 69
+                    || b == 103
+                    || b == 71
+                    || b == 97
+                    || b == 65
+                    || b == 99
+                    || b == 115
+                    || b == 112
+                    || b == 110
+                if is_conversion {
+                    if 1 + argument < words.len() {
+                        out.push(words[1 + argument].clone())
+                    } else {
+                        out.push("N")
+                    }
+                    argument += 1
+                    i = j + 1
+                    continue
+                }
+            }
+        }
+        let end = utf8_char_end(format, i)
+        out.push(format[i..end].clone())
+        i = end
+    }
+    let expanded = ""
+    let k: u64 = 0
+    while k < out.len() {
+        if out.byte(k) == 92 && k + 1 < out.len() {
+            let next = out.byte(k + 1)
+            if next == 110 {
+                expanded.push("\n")
+                k += 2
+                continue
+            }
+            if next == 114 {
+                expanded.push("\r")
+                k += 2
+                continue
+            }
+            if next == 116 {
+                expanded.push("\t")
+                k += 2
+                continue
+            }
+        }
+        let end = utf8_char_end(out, k)
+        expanded.push(out[k..end].clone())
+        k = end
+    }
+    see_split_lines(expanded)
+}
+
+fn see_assign_line(line: str) -> Option<(str, str)> {
+    if line.len() == 0 {
+        return .None
+    }
+    let b = line.byte(0)
+    if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) {
+        return .None
+    }
+    let i: u64 = 1
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == 61 {
+            return .Some((line[..i].clone(), line[i + 1..].clone()))
+        }
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+            return .None
+        }
+        i += 1
+    }
+    .None
+}
+
+fn see_github_env_redirect(words: Vec<str>) -> i64 {
+    let redirect: i64 = -1
+    let i: u64 = 0
+    while i < words.len() {
+        if words[i] == ">" && redirect < 0 {
+            redirect = i.to_i64()
+        }
+        i += 1
+    }
+    if redirect < 0 {
+        return -1
+    }
+    let mut_target = redirect.to_u64() + 1
+    if mut_target < words.len() && words[mut_target] == ">" {
+        mut_target += 1
+    }
+    if mut_target < words.len() {
+        let target = words[mut_target]
+        if target == "$$GITHUB_ENV" || target == "$${GITHUB_ENV}" {
+            return redirect
+        }
+    }
+    -1
+}
+
+fn see_raw_github_environment_assignments(segment: str) -> Map<str, str> {
+    let values: Map<str, str> = Map.new()
+    if !see_writes_github_environment(segment) {
+        return values
+    }
+    let commands = shell_commands(segment)
+    let words: Vec<str> = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
+    let mut_index: u64 = 0
+    while mut_index < words.len() {
+        let word = words[mut_index]
+        if word == "then" || word == "do" || word == "else" || word == "elif" || word == "!" || word == "{" {
+            mut_index += 1
+        } else {
+            break
+        }
+    }
+    if mut_index >= words.len() {
+        return values
+    }
+    let tool = words[mut_index]
+    mut_index += 1
+    if tool != "echo" && tool != "printf" {
+        return values
+    }
+    let rest = if mut_index <= words.len() { words.slice(mut_index, words.len()) } else { Vec.new() }
+    let redirect = see_github_env_redirect(rest.clone())
+    if redirect < 0 {
+        return values
+    }
+    let redirect_u = redirect.to_u64()
+    let content = if redirect_u <= rest.len() { rest.slice(0, redirect_u) } else { Vec.new() }
+    let lines = if tool == "echo" { see_echo_lines(content) } else { see_printf_lines(content) }
+    for line in lines {
+        match see_assign_line(line) {
+            .Some(pair) => {
+                let _ = values.insert(pair.0.clone(), pair.1.clone())
+            }
+            .None => {}
+        }
+    }
+    values
+}
+
+/// Direct echo/printf writes to GITHUB_ENV, retaining unexpanded shell text.
+pub fn github_environment_raw_values(text: str) -> Map<str, str> {
+    let values: Map<str, str> = Map.new()
+    for segment in shell_command_segments(text) {
+        if !see_writes_github_environment(segment) {
+            continue
+        }
+        let updates = see_raw_github_environment_assignments(segment)
+        updates.for_each { name, value =>
+            let _ = values.insert(name.clone(), value.clone())
+        }
+    }
+    values
+}
+
+/// Join PowerShell/backslash line continuations outside single quotes.
+fn see_join_line_continuations(text: str) -> str {
+    let out = ""
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 92 && quote != 39 {
+            if i + 1 < text.len() && text.byte(i + 1) == 10 {
+                out.push(" ")
+                i += 2
+                continue
+            }
+            if i + 2 < text.len() && text.byte(i + 1) == 13 && text.byte(i + 2) == 10 {
+                out.push(" ")
+                i += 3
+                continue
+            }
+        }
+        if c == 96 && quote != 39 {
+            if i + 1 < text.len() && text.byte(i + 1) == 10 {
+                out.push(" ")
+                i += 2
+                continue
+            }
+            if i + 2 < text.len() && text.byte(i + 1) == 13 && text.byte(i + 2) == 10 {
+                out.push(" ")
+                i += 3
+                continue
+            }
+        }
+        let end = utf8_char_end(text, i)
+        out.push(text[i..end].clone())
+        if quote != 0 {
+            if c == quote && (i == 0 || text.byte(i - 1) != 92) {
+                quote = 0
+            }
+        } else if c == 39 || c == 34 {
+            quote = c
+        }
+        i = end
+    }
+    out
+}
+
+fn see_pipeline_push(mut pipelines: Vec<Vec<str>>, pipeline: Vec<str>) {
+    let kept: Vec<str> = Vec.new()
+    for part in pipeline {
+        if part.trim().len() > 0 {
+            kept.push(part.clone())
+        }
+    }
+    if kept.len() > 0 {
+        pipelines.push(kept)
+    }
+}
+
+fn see_shell_pipeline_statements(text: str) -> Vec<Vec<str>> {
+    let pipelines: Vec<Vec<str>> = Vec.new()
+    let segment = ""
+    let pipeline: Vec<str> = Vec.new()
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 92 && quote != 39 {
+            let end = if i + 1 < text.len() { utf8_char_end(text, i + 1) } else { i + 1 }
+            segment.push(text[i..end].clone())
+            i = end
+            continue
+        }
+        if quote != 0 {
+            let end = utf8_char_end(text, i)
+            segment.push(text[i..end].clone())
+            if c == quote {
+                quote = 0
+            }
+            i = end
+            continue
+        }
+        if c == 39 || c == 34 || c == 96 {
+            quote = c
+            segment.push(text[i..i + 1].clone())
+            i += 1
+            continue
+        }
+        if c == 35 && (segment.len() == 0 || see_is_space(text.byte(i - 1))) {
+            while i + 1 < text.len() && text.byte(i + 1) != 10 {
+                i += 1
+            }
+            i += 1
+            continue
+        }
+        if c == 124 {
+            if i + 1 < text.len() && text.byte(i + 1) == 124 {
+                pipeline.push(segment.clone())
+                segment = "".clone()
+                see_pipeline_push(mut pipelines, pipeline.clone())
+                pipeline.clear()
+                i += 2
+            } else {
+                pipeline.push(segment.clone())
+                segment = "".clone()
+                i += 1
+            }
+            continue
+        }
+        if c == 38 {
+            pipeline.push(segment.clone())
+            segment = "".clone()
+            see_pipeline_push(mut pipelines, pipeline.clone())
+            pipeline.clear()
+            if i + 1 < text.len() && text.byte(i + 1) == 38 {
+                i += 2
+            } else {
+                i += 1
+            }
+            continue
+        }
+        if c == 10 || c == 59 {
+            pipeline.push(segment.clone())
+            segment = "".clone()
+            see_pipeline_push(mut pipelines, pipeline.clone())
+            pipeline.clear()
+            i += 1
+            continue
+        }
+        let end = utf8_char_end(text, i)
+        segment.push(text[i..end].clone())
+        i = end
+    }
+    pipeline.push(segment.clone())
+    see_pipeline_push(mut pipelines, pipeline)
+    pipelines
+}
+
+fn see_is_github_env_writer(word: str) -> bool {
+    let lower = ascii_lower(word)
+    lower == "echo"
+        || lower == "printf"
+        || lower == "/bin/echo"
+        || lower == "/usr/bin/echo"
+        || lower == "/bin/printf"
+        || lower == "/usr/bin/printf"
+        || lower == "write-output"
+}
+
+fn see_collect_assignment_words(words: Vec<str>, mut declarations: Map<str, str>) {
+    for word in words {
+        for line in see_split_lines(word) {
+            match see_assign_line(line) {
+                .Some(pair) => {
+                    let _ = declarations.insert(pair.0.clone(), pair.1.clone())
+                }
+                .None => {}
+            }
+        }
+    }
+}
+
+fn see_word_is_assignment(word: str) -> bool {
+    match see_assign_line(word) {
+        .Some(_) => true,
+        .None => false
+    }
+}
+
+fn see_collect_writer_declarations(words: Vec<str>, mut declarations: Map<str, str>) -> bool {
+    if words.len() == 0 {
+        return false
+    }
+    if see_is_github_env_writer(words[0]) {
+        if words.len() > 1 {
+            see_collect_assignment_words(words.slice(1, words.len()), mut declarations)
+        }
+        return true
+    }
+    let all_assignments = true
+    for word in words {
+        if !see_word_is_assignment(word) {
+            all_assignments = false
+        }
+    }
+    if all_assignments {
+        see_collect_assignment_words(words, mut declarations)
+        return true
+    }
+    false
+}
+
+fn see_is_powershell_file_writer(word: str) -> bool {
+    let lower = ascii_lower(word)
+    lower == "out-file" || lower == "add-content" || lower == "set-content" || lower == "tee-object"
+}
+
+fn see_collect_powershell_file_writer_declarations(
+    words: Vec<str>,
+    previous_words: Vec<str>,
+    mut declarations: Map<str, str>,
+) -> bool {
+    if words.len() == 0 || !see_is_powershell_file_writer(words[0]) {
+        return false
+    }
+    let targets = false
+    let values: Vec<str> = Vec.new()
+    let index: u64 = 1
+    while index < words.len() {
+        let word = words[index]
+        let lower = ascii_lower(word)
+        if lower == "-filepath" || lower == "-path" || lower == "-literalpath" {
+            index += 1
+            if index < words.len() && see_is_github_env_target(words[index]) {
+                targets = true
+            }
+        } else if lower == "-value" || lower == "-inputobject" {
+            index += 1
+            while index < words.len() && !words[index].starts_with("-") {
+                values.push(words[index].clone())
+                index += 1
+            }
+            if index > 0 {
+                index -= 1
+            }
+        }
+        index += 1
+    }
+    if !targets {
+        return false
+    }
+    if values.len() > 0 {
+        let echoed: Vec<str> = Vec.new()
+        echoed.push("echo".clone())
+        for value in values {
+            echoed.push(value.clone())
+        }
+        see_collect_writer_declarations(echoed, mut declarations)
+    } else {
+        see_collect_writer_declarations(previous_words, mut declarations)
+    }
+    true
+}
+
+/// Actual persisted GITHUB_ENV writes (bash, cmd, PowerShell, or PowerShell file cmdlets).
+pub fn github_environment_declarations(text: str) -> Map<str, str> {
+    let declarations: Map<str, str> = Map.new()
+    let joined = see_join_line_continuations(text)
+    for source in shell_execution_texts(joined, 0) {
+        for pipeline in see_shell_pipeline_statements(source) {
+            let segment_words: Vec<Vec<str>> = Vec.new()
+            for segment in pipeline.clone() {
+                let commands = shell_commands(segment)
+                if commands.len() > 0 {
+                    segment_words.push(commands[0].clone())
+                } else {
+                    segment_words.push(Vec.new())
+                }
+            }
+            let index: u64 = 0
+            while index < pipeline.len() {
+                let segment = pipeline[index]
+                let words = segment_words[index].clone()
+                if words.len() == 0 {
+                    index += 1
+                    continue
+                }
+                if see_writes_github_environment(segment) {
+                    let mut_redirect: i64 = -1
+                    let wi: u64 = 0
+                    while wi < words.len() {
+                        if words[wi] == ">" || words[wi].starts_with(">") {
+                            if mut_redirect < 0 {
+                                mut_redirect = wi.to_i64()
+                            }
+                        }
+                        wi += 1
+                    }
+                    let before: Vec<str> = if mut_redirect < 0 {
+                        Vec.new()
+                    } else {
+                        let ru = mut_redirect.to_u64()
+                        let raw = words.slice(0, ru)
+                        if raw.len() > 0 {
+                            let last = raw[raw.len() - 1]
+                            if last.len() == 1 && last.byte(0) >= 48 && last.byte(0) <= 57 {
+                                raw.slice(0, raw.len() - 1)
+                            } else {
+                                raw
+                            }
+                        } else {
+                            raw
+                        }
+                    }
+                    see_collect_writer_declarations(before, mut declarations)
+                    index += 1
+                    continue
+                }
+                let previous: Vec<str> = if index > 0 {
+                    segment_words[index - 1].clone()
+                } else {
+                    Vec.new()
+                }
+                if see_collect_powershell_file_writer_declarations(words, previous, mut declarations) {
+                    index += 1
+                    continue
+                }
+                index += 1
+            }
+        }
+    }
+    declarations
 }

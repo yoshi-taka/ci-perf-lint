@@ -55,7 +55,7 @@ fn mtw_has_applicable_config(command: TestWorkerCommand, context: RuleContext) -
         }
         .Inline => {}
     }
-    let scan_opt = context.scan_context.clone()
+    let scan_opt = context.scan_context
     if command.tool != "playwright" && command.tool != "playwright" {
         return false
     }
@@ -105,7 +105,7 @@ fn mtw_get_untuned_step(
             let env = workflow_step_env(workflow, job, step)
             let dir = workflow_working_directory(workflow, job, step)
             for command in collect_test_worker_commands(step.run ?? "", env, .Some(dir)) {
-                if !command.tuned && !mtw_has_applicable_config(command.clone(), context.clone()) {
+                if !command.tuned && !mtw_has_applicable_config(command.clone(), context) {
                     return .Some(MtwUntuned { step_index: si, tool: command.tool.clone() })
                 }
             }
@@ -125,7 +125,7 @@ pub fn check_missing_test_worker_tuning_for_standard_runner(
         if !job_runs_on_standard_hosted_runner(workflow.doc, job) || job.uses_reusable_workflow {
             continue
         }
-        let untuned = match mtw_get_untuned_step(workflow, job, context.clone()) {
+        let untuned = match mtw_get_untuned_step(workflow, job, context) {
             .Some(u) => u,
             .None => continue
         }

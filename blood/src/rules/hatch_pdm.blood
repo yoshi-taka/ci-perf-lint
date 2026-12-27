@@ -1133,8 +1133,10 @@ pub fn check_hatch_without_uv_installer(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
     let mut_found_hatch = false
     for job in workflow.jobs {
         for step in job.steps {
@@ -1211,8 +1213,10 @@ pub fn check_pdm_without_use_uv(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
     let findings = Vec.new()
     let meta = pdm_without_use_uv_meta()
     let mut_job: u64 = 0
@@ -1334,7 +1338,7 @@ pub fn check_pdm_without_use_uv(
                         global = configured
                     } else {
                         let project: Option<PdmProjectConfig> = match relative_opt.clone() {
-                            .Some(rel) => hp_pdm_read_project(scan.clone(), rel),
+                            .Some(rel) => hp_pdm_read_project(scan, rel),
                             .None => .None
                         }
                         match project {
@@ -1362,7 +1366,7 @@ pub fn check_pdm_without_use_uv(
                     continue
                 }
                 let .Some(rel) = relative_opt.clone() else { continue }
-                let project = hp_pdm_read_project(scan.clone(), rel) ?? continue
+                let project = hp_pdm_read_project(scan, rel) ?? continue
                 let from_file: PdmUvSetting = if local.contains(project.directory.clone()) {
                     local.get(project.directory.clone()) ?? PdmUvSetting.Unset
                 } else {

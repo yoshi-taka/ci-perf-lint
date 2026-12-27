@@ -274,10 +274,12 @@ fn uv_resolves_latest_by_default(
     step: WorkflowStep,
     context: RuleContext,
 ) -> bool {
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return false }
-    let env = workflow_step_env(workflow.clone(), job, step.clone())
-    match uv_literal_input(uv_with_value(workflow, step.clone(), "version-file"), env.clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return false
+    }
+    let env = workflow_step_env(workflow, job, step)
+    match uv_literal_input(uv_with_value(workflow, step, "version-file"), env.clone()) {
         .Some(v) => {
             if v != "" {
                 return false

@@ -145,7 +145,7 @@ pub fn check_missing_path_ignore_for_non_code_with_context(
     let base = check_missing_path_ignore_for_non_code(workflow)
     let out: Vec<Diagnostic> = Vec.new()
     for d in base {
-        out.push(enrich_missing_path_ignore(d, context.clone(), workflow))
+        out.push(enrich_missing_path_ignore(d, context, workflow))
     }
     out
 }

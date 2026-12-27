@@ -83,10 +83,10 @@ fn pnr_requires_node22(spec: str) -> bool {
 fn pnr_workflows_allow_node_run(workflows: Vec<WorkflowDocument>) -> bool {
     for workflow in workflows {
         for job in workflow.jobs {
-            if job.raw(workflow.clone()).get("if") is .Some(.Bool(false)) {
+            if job.raw(workflow).get("if") is .Some(.Bool(false)) {
                 continue
             }
-            match job.raw(workflow.clone()).get("if") {
+            match job.raw(workflow).get("if") {
                 .Some(.Str(s)) => {
                     if s.trim() == "false" {
                         continue
@@ -372,8 +372,10 @@ pub fn collect_package_json_node_run_repository(
     if !pnr_workflows_allow_node_run(workflows) {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let mut_manifests: Vec<str> = Vec.new()
     let .Some(root_text) = scan.cached_text("package.json".clone()) else { return findings }
     if parse_package_json_object_text(root_text).is_none() {
@@ -398,12 +400,12 @@ pub fn collect_package_json_node_run_repository(
         if scripts.len() == 0 {
             continue
         }
-        let locations = pnr_script_locations(scan.clone(), manifest.clone())
-        let allow_package = pnr_package_allows_node_run(scan.clone(), manifest.clone(), pkg_val)
+        let locations = pnr_script_locations(scan, manifest.clone())
+        let allow_package = pnr_package_allows_node_run(scan, manifest.clone(), pkg_val)
         if !allow_package {
             continue
         }
-        let evidence = pnr_npm_compat_evidence(scan.clone(), manifest.clone(), scripts.clone())
+        let evidence = pnr_npm_compat_evidence(scan, manifest.clone(), scripts.clone())
         let script_names: Vec<str> = Vec.new()
         scripts.for_each { name, _ =>
             script_names.push(name.clone())

@@ -1,0 +1,128 @@
+namespace actions_performance_lint
+
+// Port of src/rules/prefer-fast-cache-action.ts.
+
+pub fn prefer_fast_cache_action_meta() -> RuleMeta {
+    RuleMeta.new(
+        "prefer-fast-cache-action",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-fast-cache-action.md",
+    )
+}
+
+@derive(Copy, Eq, Show)
+pub enum FastCacheActionKind {
+    Restore
+    Save
+    Both
+}
+
+fn fca_cache_action_kind(uses: str) -> Option<FastCacheActionKind> {
+    let action = ascii_lower(uses)
+    if action.starts_with("actions/cache@") {
+        return .Some(.Both)
+    }
+    if action.starts_with("actions/cache/restore@") {
+        return .Some(.Restore)
+    }
+    if action.starts_with("actions/cache/save@") {
+        return .Some(.Save)
+    }
+    .None
+}
+
+fn fca_is_fast_cache_action_step(uses: str) -> bool {
+    let action = ascii_lower(uses)
+    action.starts_with("yoshi-taka/fast-cache-action@")
+        || action.starts_with("yoshi-taka/fast-cache-action/")
+}
+
+fn fca_runs_under_mode(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    kind: FastCacheActionKind,
+) -> bool {
+    match kind {
+        .Restore => job_allows_actions_cache_restore(workflow, job),
+        .Save => job_allows_actions_cache_save(workflow, job),
+        .Both => job_allows_actions_cache_restore(workflow, job)
+            || job_allows_actions_cache_save(workflow, job)
+    }
+}
+
+pub fn check_prefer_fast_cache_action(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let meta = prefer_fast_cache_action_meta()
+    for job in workflow.jobs {
+        if job_is_statically_disabled(workflow, job) {
+            continue
+        }
+        let uses_fast = false
+        for step in job.steps {
+            if fca_is_fast_cache_action_step(step.uses ?? "") {
+                uses_fast = true
+            }
+        }
+        if uses_fast {
+            continue
+        }
+
+        let cache_step_count: u64 = 0
+        let offenders: Vec<u64> = Vec.new()
+        let i: u64 = 0
+        while i < job.steps.len() {
+            let step = job.steps[i]
+            if !step_is_statically_disabled(workflow.doc, step) {
+                match fca_cache_action_kind(step.uses ?? "") {
+                    .Some(kind) => {
+                        cache_step_count += 1
+                        if fca_runs_under_mode(workflow, job, kind) {
+                            offenders.push(i)
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            i += 1
+        }
+        if !should_prefer_fast_cache_action(FastCacheActionDecisionInput {
+            uses_cache_action: cache_step_count > 0,
+            cache_action_runs_under_mode: offenders.len() > 0,
+            uses_fast_cache_action: uses_fast,
+        }) {
+            continue
+        }
+
+        let actions: Vec<str> = Vec.new()
+        for offender in offenders.clone() {
+            let action = job.steps[offender].uses ?? ""
+            if !actions.contains(action.clone()) {
+                actions.push(action.clone())
+            }
+        }
+        actions.sort()
+        let action_list = join_strs(actions.clone(), ", ")
+        let quoted_actions: Vec<str> = Vec.new()
+        for action in actions {
+            quoted_actions.push("`$action`")
+        }
+        let quoted_list = join_strs(quoted_actions, ", ")
+        let anchor_index = offenders[0]
+        let anchor = job.steps[anchor_index]
+        let anchor_node: Option<yaml.NodeId> = match anchor.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(anchor.node)
+        }
+        let details = LegacyWorkflowDiagnosticDetails.new(
+            "Job \"${job.id}\" uses $quoted_list.",
+            "Fast Cache Action is a streaming replacement for actions/cache with the same `with:` options and outputs, including the /restore and /save sub-actions. Its restore benchmarks report shorter restore times than actions/cache; the actual gain depends on archive size, cache state and runner. It also supports macOS, Linux and Windows. Verify compatibility and measure your workload before switching.",
+            "Consider replacing actions/cache with yoshi-taka/fast-cache-action (or its /restore and /save sub-actions) while keeping the same paths, keys, restore-keys, cache-hit conditions and outputs. Pin a reviewed release and verify that the runner platform and cache compatibility match your workflow before switching.",
+            "Compare restore/save duration and total job time with the same keys, paths, runner and cache state. Verify cache-hit outputs and restored files on each supported runner.",
+            "Review ${workflow.relative_path} job \"${job.id}\" and the $action_list steps. Replace them with yoshi-taka/fast-cache-action or its /restore and /save sub-actions only after checking platform support, preserving inputs, outputs, cache-hit conditions and existing cache behavior. Do not change cache keys or paths.",
+            44,
+        )
+        findings.push(build_diagnostic(workflow, meta, anchor_node, .Legacy(details)))
+    }
+    findings
+}

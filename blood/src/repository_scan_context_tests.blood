@@ -72,3 +72,146 @@ test "effective dependency spec reads bun lockfile with comments" {
     let pkg = parse_package_json_object_text("{\"dependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
     assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
 }
+
+test "walk_files uses git inventory for gitignore hidden and untracked parity" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-git-scan")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.write_text("$root/.gitignore", "ignored.txt\nignored.bin\nignored_dir/\n")?
+        std.sys.write_text("$root/tracked.txt", "tracked\n")?
+        std.sys.write_text("$root/tracked.bin", "tracked-bin\n")?
+        std.sys.write_text("$root/.hidden", "hidden\n")?
+        std.sys.write_text("$root/untracked.txt", "untracked\n")?
+        std.sys.write_text("$root/untracked.bin", "untracked-bin\n")?
+        std.sys.write_text("$root/ignored.txt", "ignored\n")?
+        std.sys.write_text("$root/ignored.bin", "ignored-bin\n")?
+        std.sys.Fs.make_dir_all("$root/ignored_dir")?
+        std.sys.write_text("$root/ignored_dir/file.txt", "ignored-dir\n")?
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.write_text("$root/src/a.ts", "a\n")?
+
+        let init_cmd = std.sys.argv_command([
+            "git".clone(),
+            "-C".clone(),
+            root.clone(),
+            "init".clone(),
+            "-q".clone(),
+        ])
+        let _ = std.sys.Process.run(init_cmd)?
+        let add_cmd = std.sys.argv_command([
+            "git".clone(),
+            "-C".clone(),
+            root.clone(),
+            "add".clone(),
+            "tracked.txt".clone(),
+            "tracked.bin".clone(),
+            ".gitignore".clone(),
+        ])
+        let _ = std.sys.Process.run(add_cmd)?
+
+        let scan = RepositoryScanContext.new(root.clone())
+        let files = scan.walk_files(".")
+        assert files.contains(".gitignore".clone())
+        assert files.contains(".hidden".clone())
+        assert files.contains("tracked.txt".clone())
+        assert files.contains("tracked.bin".clone())
+        assert files.contains("untracked.txt".clone())
+        assert files.contains("untracked.bin".clone())
+        assert files.contains("src/a.ts".clone())
+        assert !files.contains("ignored.txt".clone())
+        assert !files.contains("ignored.bin".clone())
+        assert !files.contains("ignored_dir/file.txt".clone())
+        assert !files.contains(".git/HEAD".clone())
+
+        let tracked = scan.tracked_files()
+        let .Some(tracked_files) = tracked else { assert false; return }
+        assert tracked_files.contains(".gitignore".clone())
+        assert tracked_files.contains("tracked.txt".clone())
+        assert tracked_files.contains("tracked.bin".clone())
+        assert !tracked_files.contains("untracked.txt".clone())
+        assert !tracked_files.contains("untracked.bin".clone())
+        assert !tracked_files.contains("ignored.bin".clone())
+        assert !tracked_files.contains(".hidden".clone())
+
+        scan.tracked_paths = .Some(tracked_files)
+        let _ = scan.known_paths.insert("tracked.bin".clone())
+        let _ = scan.file_sizes.insert("tracked.bin".clone(), 20 * 1024 * 1024)
+        let _ = scan.known_paths.insert("untracked.bin".clone())
+        let _ = scan.file_sizes.insert("untracked.bin".clone(), 20 * 1024 * 1024)
+        let _ = scan.known_paths.insert("ignored.bin".clone())
+        let _ = scan.file_sizes.insert("ignored.bin".clone(), 20 * 1024 * 1024)
+        let ctx = RuleContext.new()
+        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        ctx.scan_context = .Some(scan)
+        let findings = collect_detected_large_files(ctx, false)
+        assert findings.len() == 1
+        assert findings[0].message.contains("tracked.bin")
+        assert !findings[0].message.contains("untracked.bin")
+        assert !findings[0].message.contains("ignored.bin")
+    }
+}
+
+test "effective dependency spec reads pnpm lockfile fast path variants" {
+    let text = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      \"@scope/pkg\":\n        specifier: ^1.0.0\n        version: '2.3.4(react@19.0.0)'\n    devDependencies:\n      vitest:\n        specifier: ^2.0.0\n        version: 2.1.9\n  packages/other:\n    dependencies:\n      eslint:\n        specifier: ^9.0.0\n        version: 9.34.0\n".clone()
+    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
+    let pkg = parse_package_json_object_text(
+        "{\"dependencies\":{\"@scope/pkg\":\"^1.0.0\",\"vitest\":\"^2.0.0\",\"eslint\":\"^9.0.0\"}}",
+    ) ?? .Null
+    assert effective_dependency_version_spec(scan.clone(), pkg.clone(), "@scope/pkg".split("|")) == .Some("2.3.4".clone())
+    assert effective_dependency_version_spec(scan.clone(), pkg.clone(), "vitest".split("|")) == .Some("2.1.9".clone())
+    // Other importers are not root dependency evidence.
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("^9.0.0".clone())
+}
+
+test "effective dependency spec reads pnpm lockfile boot document and tabs" {
+    let text = "lockfileVersion: '6.0'\n---\nlockfileVersion: '9.0'\nimporters:\n\t.:\n\t\tdevDependencies:\n\t\t\teslint:\n\t\t\t\tspecifier: ^9.0.0\n\t\t\t\tversion: 9.34.0\n".clone()
+    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
+    let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+}
+
+test "workspace manifest discovery is reused after caching" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-ws-cache")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/packages/a")?
+        std.sys.Fs.make_dir_all("$root/packages/b")?
+        std.sys.write_text("$root/package.json", "{\"workspaces\":[\"packages/*\"]}")?
+        std.sys.write_text("$root/packages/a/package.json", "{\"name\":\"a\"}")?
+        std.sys.write_text("$root/packages/b/package.json", "{\"name\":\"b\"}")?
+        let scan = RepositoryScanContext.new(root.clone())
+        let first = scan.workspace_package_json_paths()
+        assert first.len() == 3
+        assert first.contains("packages/a/package.json".clone())
+        scan.workspace_manifests = first.clone()
+        scan.workspace_manifests_ready = true
+        let second = scan.workspace_package_json_paths()
+        assert second == first
+    }
+}
+
+test "effective dependency spec reads pnpm lockfile without importers block" {
+    let scan = pnr_lock_scan(
+        "pnpm-lock.yaml".clone(),
+        "lockfileVersion: '5.4'\ndependencies:\n  eslint:\n    specifier: ^9.0.0\n    version: 9.34.0\n".clone(),
+    )
+    let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+}
+
+test "walk_files reuses precomputed inventory and filters subdirectories" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let scan = RepositoryScanContext.new(".")
+        scan.inventory_files = ["a.ts".clone(), "src/b.ts".clone(), "src/nested/c.ts".clone()]
+        scan.sorted_paths = scan.inventory_files.clone()
+        scan.inventory_ready = true
+        assert scan.walk_files(".") == scan.inventory_files
+        let src_files = scan.walk_files("src")
+        assert src_files.len() == 2
+        assert src_files.contains("src/b.ts".clone())
+        assert src_files.contains("src/nested/c.ts".clone())
+        assert scan.cached_paths() == scan.sorted_paths
+    }
+}

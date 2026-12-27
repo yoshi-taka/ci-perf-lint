@@ -1,9 +1,0 @@
-name = "ci-perf-lint-site"
-compatibility_date = "2026-05-03"
-workers_dev = true
-preview_urls = false
-
-[assets]
-directory = "site/dist"
-html_handling = "force-trailing-slash"
-not_found_handling = "404-page"

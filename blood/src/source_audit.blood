@@ -791,14 +791,172 @@ fn sa_jsx_used_names(source: str) -> Vec<str> {
     used
 }
 
+fn sa_mask_comments(source: str) -> str {
+    let out = ""
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < source.len() {
+        let b = source.byte(i)
+        if quote != 0 {
+            let end = utf8_char_end(source, i)
+            out.push(source[i..end].clone())
+            if b == 92 && quote != 96 && i + 1 < source.len() {
+                let next_end = utf8_char_end(source, i + 1)
+                out.push(source[i + 1..next_end].clone())
+                i = next_end
+                continue
+            }
+            if b == quote {
+                quote = 0
+            }
+            i = end
+            continue
+        }
+        if b == 39 || b == 34 || b == 96 {
+            quote = b
+            out.push(source[i..i + 1].clone())
+            i += 1
+            continue
+        }
+        if b == 47 && i + 1 < source.len() && source.byte(i + 1) == 47 {
+            while i < source.len() && source.byte(i) != 10 {
+                out.push(" ")
+                i += 1
+            }
+            continue
+        }
+        if b == 47 && i + 1 < source.len() && source.byte(i + 1) == 42 {
+            out.push(" ")
+            out.push(" ")
+            i += 2
+            while i < source.len() {
+                if source.byte(i) == 42 && i + 1 < source.len() && source.byte(i + 1) == 47 {
+                    out.push(" ")
+                    out.push(" ")
+                    i += 2
+                    break
+                }
+                if source.byte(i) == 10 {
+                    out.push("\n")
+                } else {
+                    out.push(" ")
+                }
+                i += 1
+            }
+            continue
+        }
+        let end = utf8_char_end(source, i)
+        out.push(source[i..end].clone())
+        i = end
+    }
+    out
+}
+
+fn sa_collapse_whitespace(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let in_ws = false
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            if !in_ws {
+                out.push(" ")
+                in_ws = true
+            }
+            i += 1
+            continue
+        }
+        in_ws = false
+        let end = utf8_char_end(text, i)
+        out.push(text[i..end].clone())
+        i = end
+    }
+    out.trim().clone()
+}
+
+fn sa_statement_import_complete(text: str) -> bool {
+    let trimmed = text.trim().clone()
+    if trimmed.starts_with("import(") {
+        let (spec, _) = source_audit_quoted_spec(trimmed)
+        return spec.len() > 0
+    }
+    let (spec, _) = source_audit_quoted_spec(trimmed.clone())
+    if spec.len() == 0 {
+        return false
+    }
+    if trimmed.starts_with("import ") {
+        return true
+    }
+    if trimmed.starts_with("export ") {
+        return sa_collapse_whitespace(trimmed).contains(" from ")
+    }
+    false
+}
+
 pub fn source_audit_parse(filename: str, source_text: str) -> SourceFileAudit {
     let audit = SourceFileAudit { imports: Vec.new(), wildcard_exports: Vec.new(), snapshots: Vec.new() }
+    let masked = sa_mask_comments(source_text.clone())
+    let masked_lines: Vec<str> = Vec.new()
+    for line in masked.split("\n") {
+        masked_lines.push(line.clone())
+    }
+    let orig_lines: Vec<str> = Vec.new()
+    for line in source_text.split("\n") {
+        orig_lines.push(line.clone())
+    }
+    let line_count = orig_lines.len()
+    let pending_masked = ""
+    let pending_orig = ""
+    let pending_offset: u64 = 0
+    let pending_line: u64 = 1
+    let pending = false
     let mut_offset: u64 = 0
-    // Lex line by line, preserving source offsets for line/column.
-    for raw_line in source_text.split("\n") {
-        let line = raw_line.trim().clone()
+    let line_index: u64 = 0
+    while line_index < line_count {
+        let masked_line = masked_lines[line_index]
+        let orig_line = orig_lines[line_index]
         let line_offset = mut_offset
-        mut_offset += raw_line.len() + 1
+        mut_offset += orig_line.len() + 1
+        let masked_trimmed = masked_line.trim().clone()
+        let starts_import = masked_trimmed.starts_with("import ") || masked_trimmed.starts_with("import(")
+        let starts_export = masked_trimmed.starts_with("export ")
+        if !pending && !starts_import && !starts_export {
+            line_index += 1
+            continue
+        }
+        let stmt_masked = if !pending {
+            if starts_export
+                && !masked_trimmed.starts_with("export {")
+                && !masked_trimmed.starts_with("export *")
+                && !masked_trimmed.starts_with("export type {")
+                && !masked_trimmed.starts_with("export type *")
+            {
+                line_index += 1
+                continue
+            }
+            pending_offset = line_offset
+            pending_line = line_index + 1
+            masked_trimmed.clone()
+        } else {
+            "$pending_masked $masked_trimmed"
+        }
+        let stmt_orig = if !pending {
+            orig_line.trim().clone()
+        } else {
+            "$pending_orig $orig_line"
+        }
+        let complete = sa_statement_import_complete(stmt_masked.clone())
+        if !complete {
+            pending_masked = stmt_masked
+            pending_orig = stmt_orig
+            pending = true
+            line_index += 1
+            continue
+        }
+        pending = false
+        pending_masked = "".clone()
+        pending_orig = "".clone()
+        let line = sa_collapse_whitespace(stmt_orig)
         if line.starts_with("import ") || line.starts_with("import(") {
             let is_dynamic = line.starts_with("import(")
             let raw_rest = line[6..].trim().clone()
@@ -807,7 +965,8 @@ pub fn source_audit_parse(filename: str, source_text: str) -> SourceFileAudit {
             // Find the quoted module specifier.
             let (spec, spec_pos) = source_audit_quoted_spec(rest.clone())
             if spec.len() > 0 {
-                let (ln, col) = line_column_for_index(source_text, line_offset)
+                let ln = pending_line
+                let col: u64 = 1
                 let names: Vec<str> = Vec.new()
                 let locals: Vec<str> = Vec.new()
                 let ns = is_dynamic || rest.contains("* as ")
@@ -881,7 +1040,8 @@ pub fn source_audit_parse(filename: str, source_text: str) -> SourceFileAudit {
             let rest = line[from_idx + 6..].trim().clone()
             let (spec, _) = source_audit_quoted_spec(rest)
             if spec.len() > 0 {
-                let (ln, col) = line_column_for_index(source_text, line_offset)
+                let ln = pending_line
+                let col: u64 = 1
                 let clause = line[..from_idx].trim().clone()
                 if clause.contains("*") {
                     audit.wildcard_exports.push(SourceWildcardExport {
@@ -944,6 +1104,7 @@ pub fn source_audit_parse(filename: str, source_text: str) -> SourceFileAudit {
                 }
             }
         }
+        line_index += 1
     }
     if source_text.contains(".svg")
         && (source_text.contains("ReactComponent") || source_text.contains("?react")

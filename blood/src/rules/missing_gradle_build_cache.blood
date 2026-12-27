@@ -77,10 +77,10 @@ fn mgbc_has_gradle_build_file(context: RuleContext) -> bool {
 }
 
 fn mgbc_root_has_cache(context: RuleContext, directory: Option<str>) -> bool {
-    match context.scan_context.clone() {
+    match context.scan_context {
         .None => context.frameworks.gradle_build_cache_configured,
         .Some(scan) => {
-            match find_gradle_build_root(scan.clone(), directory) {
+            match find_gradle_build_root(scan, directory) {
                 .None => context.frameworks.gradle_build_cache_configured,
                 .Some(root) => gradle_build_cache_configured_at(scan, root)
             }
@@ -116,7 +116,7 @@ pub fn check_missing_gradle_build_cache(
             continue
         }
         for directory in directories {
-            if !mgbc_root_has_cache(context.clone(), directory) {
+            if !mgbc_root_has_cache(context, directory) {
                 pending.push(MgPending { job_name: entry.job_name.clone(), node: entry.node })
                 break
             }

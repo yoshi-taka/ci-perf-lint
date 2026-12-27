@@ -575,116 +575,260 @@ fn cfb_step_has_history_metadata(workflow: WorkflowDocument, step: WorkflowStep)
     false
 }
 
+fn cfb_diff_based_job(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let reads_history = false
+    for step in job.steps {
+        for words in repository_invocations(step.run ?? "") {
+            let head = repository_command_head(words)
+            if head.len() >= 2 && head[0] == "git" {
+                let action = head[1]
+                if action == "diff" || action == "log" || action == "rev-list"
+                    || action == "merge-base" || action == "show" || action == "cat-file"
+                    || action == "describe"
+                {
+                    reads_history = true
+                }
+            }
+        }
+    }
+    reads_history || job_binds_diff_base_variable(workflow, job)
+}
+
+fn cfb_eagerly_reads_historical_blobs(job: WorkflowJob) -> bool {
+    for step in job.steps {
+        for words in repository_invocations(step.run ?? "") {
+            let head = repository_command_head(words)
+            if head.len() < 2 || head[0] != "git" {
+                continue
+            }
+            let action = head[1]
+            if action == "archive" {
+                return true
+            }
+            if action == "log" {
+                for word in words.clone() {
+                    if word == "-p" || word == "--p" || word == "-patch" || word == "--patch"
+                        || word == "-full-diff" || word == "--full-diff" || word == "-stat"
+                        || word == "--stat"
+                    {
+                        return true
+                    }
+                }
+            }
+            if action == "grep" {
+                let i: u64 = 2
+                while i < words.len() {
+                    let word = words[i]
+                    if !word.starts_with("-") && word.len() > 0 {
+                        return true
+                    }
+                    i += 1
+                }
+            }
+        }
+    }
+    false
+}
+
+fn cfb_evaluate_metadata_job(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    context: RuleContext,
+    meta: RuleMeta,
+) -> Option<Diagnostic> {
+    if !cfb_job_looks_history_metadata_like(workflow, job) {
+        return .None
+    }
+    let mut_has_metadata = false
+    for step in job.steps {
+        if cfb_step_has_history_metadata(workflow, step) {
+            mut_has_metadata = true
+        }
+    }
+    let explicit_fetch = cfb_explicit_filtered_fetch_candidate(job)
+    if !mut_has_metadata && !explicit_fetch {
+        return .None
+    }
+    let checkout = cfb_checkout_step(workflow, job) ?? return .None
+    if cfb_has_blob_none_filter(checkout) {
+        return .None
+    }
+    let depth_value = checkout.with_cache.get("fetch-depth") ?? .Int(1)
+    let has_historical_blobs = match depth_value {
+        .Int(n) => n == 0 || n > 1,
+        .Str(s) => {
+            if all_digits(s) {
+                let n = std.num.parse_u64(s) ?? 0
+                n == 0 || n > 1
+            } else {
+                false
+            }
+        }
+        _ => false
+    }
+    if !has_historical_blobs && !explicit_fetch {
+        return .None
+    }
+    if !cfb_has_deep_history(checkout)
+        && !job_fact_has_history_dependent_command(workflow, job)
+    {
+        return .None
+    }
+    if cfb_job_has_wide_repo_access(job)
+        || cfb_job_has_heavy_build_or_install(workflow, job)
+        || cfb_step_blob_hungry_release_job(workflow, job)
+        || cfb_job_is_repo_editing_agentic_docs(workflow, job)
+        || cfb_job_has_unmodeled_work(workflow, job)
+        || cfb_job_uses_local_action(job)
+    {
+        return .None
+    }
+    let scope_prefixes = collect_scope_prefixes(workflow, job)
+    let scope_count = scope_prefixes.len()
+    if !cfb_job_looks_commit_metadata_like(workflow, job)
+        && !cfb_job_has_strong_release_signal(workflow, job)
+        && !explicit_fetch
+        && !cfb_has_sparse_checkout(checkout)
+        && (scope_count == 0 || scope_count > 3)
+    {
+        return .None
+    }
+    let scope_text = if scope_count > 0 {
+        let quoted = ""
+        let i = 0
+        while i < scope_count {
+            if i > 0 {
+                quoted.push(", ")
+            }
+            quoted.push("\"")
+            quoted.push(scope_prefixes[i].clone())
+            quoted.push("\"")
+            i += 1
+        }
+        " while touching only $quoted"
+    } else {
+        ""
+    }
+    let why = "fetch-depth controls how many commits and trees are fetched; blobs are the file contents attached to those commits. This job appears to focus on commit, tag, version, or release metadata$scope_text, so `filter: blob:none` can keep the same history depth while avoiding most file-content transfer until a file is actually read."
+    let suggestion = if explicit_fetch {
+        "If this job mostly needs commit history, tags, and release metadata rather than repository file contents, keep the same depth and test checkout with `filter: blob:none`; if the later explicit `git fetch --depth` is the main history transfer, test adding `--filter=blob:none` there too."
+    } else {
+        "If this job mostly needs commit history, tags, and release metadata rather than repository file contents, keep the same depth and test checkout with `filter: blob:none`."
+    }
+    let measurement = if explicit_fetch {
+        "Compare checkout duration, explicit git fetch duration, transferred data, lazy blob fetches, and total job time before and after adding blob filtering with the same fetch depth."
+    } else {
+        "Compare checkout duration, transferred data, lazy blob fetches, and total job time before and after adding `filter: blob:none` with the same fetch depth."
+    }
+    let score: u64 = if cfb_has_sparse_checkout(checkout) { 74 } else { 68 }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Job \"${job.id}\" keeps enough git history for metadata work, but checkout still downloads file blobs eagerly.",
+        why,
+        suggestion,
+        measurement,
+        "Review ${workflow.relative_path} job \"${job.id}\" and test whether checkout can use filter: blob:none while preserving its commit, tag, release-notes, or versioning behavior.",
+        score,
+    )
+    let node: Option<yaml.NodeId> = match checkout.with_node {
+        .Some(n) => .Some(n),
+        .None => match checkout.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(checkout.node)
+        }
+    }
+    let built = build_diagnostic(workflow, meta, node, .Legacy(details))
+    .Some(enrich_blob_none_release_metadata(
+        built,
+        context,
+        workflow,
+        job,
+    ))
+}
+
+fn cfb_evaluate_diff_based_job(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    context: RuleContext,
+    meta: RuleMeta,
+) -> Option<Diagnostic> {
+    if !cfb_diff_based_job(workflow, job) {
+        return .None
+    }
+    if context.repository.repo_precedents.blob_none_checkouts.len() == 0 {
+        return .None
+    }
+    let checkout = cfb_checkout_step(workflow, job) ?? return .None
+    if cfb_has_blob_none_filter(checkout.clone()) {
+        return .None
+    }
+    if cfb_has_sparse_checkout(checkout.clone()) {
+        return .None
+    }
+    if !cfb_has_deep_history(checkout.clone()) {
+        return .None
+    }
+    if cfb_job_has_wide_repo_access(job)
+        || cfb_job_has_heavy_build_or_install(workflow, job)
+        || cfb_eagerly_reads_historical_blobs(job)
+    {
+        return .None
+    }
+    let details = LegacyWorkflowDiagnosticDetails.new(
+        "Job \"${job.id}\" computes changes against git history, but its checkout downloads every historical file blob eagerly.",
+        "This job runs diff- or merge-base-style history work, which reads only the blobs its diff touches, yet the full-history checkout transfers every file version up front. `filter: blob:none` keeps the same commits and trees and fetches file contents only when something actually reads them (measured on agent-native: same-commit fetch dropped from ~43s to ~5s when sibling jobs already used it).",
+        "Keep the same fetch depth and test checkout with `filter: blob:none`. The diff still works: git fetches the few blobs it reads on demand.",
+        "Compare checkout fetch duration, transferred data, lazy blob fetches, and total job time before and after adding `filter: blob:none` at the same fetch depth.",
+        "Review ${workflow.relative_path} job \"${job.id}\" and test whether checkout can use filter: blob:none while preserving its diff or merge-base behavior.",
+        62,
+    )
+    let node: Option<yaml.NodeId> = match checkout.with_node {
+        .Some(n) => .Some(n),
+        .None => match checkout.uses_node {
+            .Some(n) => .Some(n),
+            .None => .Some(checkout.node)
+        }
+    }
+    let built = build_diagnostic(workflow, meta, node, .Legacy(details))
+    .Some(enrich_blob_none_release_metadata(
+        built,
+        context,
+        workflow,
+        job,
+    ))
+}
+
 pub fn check_consider_filter_blob_none_for_release_metadata(
     workflow: WorkflowDocument,
+) -> Vec<Diagnostic> {
+    let context = RuleContext.new()
+    check_consider_filter_blob_none_for_release_metadata_with_context(workflow, context)
+}
+
+pub fn check_consider_filter_blob_none_for_release_metadata_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let meta = consider_filter_blob_none_for_release_metadata_meta()
     for job in workflow.jobs {
-        if !cfb_job_looks_history_metadata_like(workflow, job) {
-            continue
-        }
-        let mut_has_metadata = false
-        for step in job.steps {
-            if cfb_step_has_history_metadata(workflow, step) {
-                mut_has_metadata = true
-            }
-        }
-        let explicit_fetch = cfb_explicit_filtered_fetch_candidate(job)
-        if !mut_has_metadata && !explicit_fetch {
-            continue
-        }
-        let checkout = match cfb_checkout_step(workflow, job) {
-            .Some(s) => s,
-            .None => continue
-        }
-        if cfb_has_blob_none_filter(checkout) {
-            continue
-        }
-        let depth_value = checkout.with_cache.get("fetch-depth") ?? .Int(1)
-        let has_historical_blobs = match depth_value {
-            .Int(n) => n == 0 || n > 1,
-            .Str(s) => {
-                if all_digits(s) {
-                    let n = std.num.parse_u64(s) ?? 0
-                    n == 0 || n > 1
-                } else {
-                    false
-                }
-            }
-            _ => false
-        }
-        if !has_historical_blobs && !explicit_fetch {
-            continue
-        }
-        if !cfb_has_deep_history(checkout)
-            && !job_fact_has_history_dependent_command(workflow, job)
-        {
-            continue
-        }
-        if cfb_job_has_wide_repo_access(job)
-            || cfb_job_has_heavy_build_or_install(workflow, job)
-            || cfb_step_blob_hungry_release_job(workflow, job)
-            || cfb_job_is_repo_editing_agentic_docs(workflow, job)
-            || cfb_job_has_unmodeled_work(workflow, job)
-            || cfb_job_uses_local_action(job)
-        {
-            continue
-        }
-        let scope_prefixes = collect_scope_prefixes(workflow, job)
-        let scope_count = scope_prefixes.len()
-        if !cfb_job_looks_commit_metadata_like(workflow, job)
-            && !cfb_job_has_strong_release_signal(workflow, job)
-            && !explicit_fetch
-            && !cfb_has_sparse_checkout(checkout)
-            && (scope_count == 0 || scope_count > 3)
-        {
-            continue
-        }
-        let scope_text = if scope_count > 0 {
-            let quoted = ""
-            let i = 0
-            while i < scope_count {
-                if i > 0 {
-                    quoted.push(", ")
-                }
-                quoted.push("\"")
-                quoted.push(scope_prefixes[i].clone())
-                quoted.push("\"")
-                i += 1
-            }
-            " while touching only $quoted"
-        } else {
-            ""
-        }
-        let why = "fetch-depth controls how many commits and trees are fetched; blobs are the file contents attached to those commits. This job appears to focus on commit, tag, version, or release metadata$scope_text, so `filter: blob:none` can keep the same history depth while avoiding most file-content transfer until a file is actually read."
-        let suggestion = if explicit_fetch {
-            "If this job mostly needs commit history, tags, and release metadata rather than repository file contents, keep the same depth and test checkout with `filter: blob:none`; if the later explicit `git fetch --depth` is the main history transfer, test adding `--filter=blob:none` there too."
-        } else {
-            "If this job mostly needs commit history, tags, and release metadata rather than repository file contents, keep the same depth and test checkout with `filter: blob:none`."
-        }
-        let measurement = if explicit_fetch {
-            "Compare checkout duration, explicit git fetch duration, transferred data, lazy blob fetches, and total job time before and after adding blob filtering with the same fetch depth."
-        } else {
-            "Compare checkout duration, transferred data, lazy blob fetches, and total job time before and after adding `filter: blob:none` with the same fetch depth."
-        }
-        let score: u64 = if cfb_has_sparse_checkout(checkout) { 74 } else { 68 }
-        let details = LegacyWorkflowDiagnosticDetails.new(
-            "Job \"${job.id}\" keeps enough git history for metadata work, but checkout still downloads file blobs eagerly.",
-            why,
-            suggestion,
-            measurement,
-            "Review ${workflow.relative_path} job \"${job.id}\" and test whether checkout can use filter: blob:none while preserving its commit, tag, release-notes, or versioning behavior.",
-            score,
+        let metadata_opt = cfb_evaluate_metadata_job(
+            workflow,
+            job,
+            context,
+            meta.clone(),
         )
-        let node: Option<yaml.NodeId> = match checkout.with_node {
-            .Some(n) => .Some(n),
-            .None => match checkout.uses_node {
-                .Some(n) => .Some(n),
-                .None => .Some(checkout.node)
+        match metadata_opt {
+            .Some(finding) => findings.push(finding),
+            .None => match cfb_evaluate_diff_based_job(
+                workflow,
+                job,
+                context,
+                meta.clone(),
+            ) {
+                .Some(finding) => findings.push(finding),
+                .None => {}
             }
         }
-        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
     }
     findings
 }

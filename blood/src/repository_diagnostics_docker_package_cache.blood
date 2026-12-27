@@ -93,7 +93,7 @@ fn rdpc_setting(text: str, key: str) -> Option<str> {
 
 fn rdpc_load_settings(scan: RepositoryScanContext) -> RdpcSettings {
     let settings = rdpc_empty_settings()
-    let bunfig = rdpc_read(scan.clone(), "bunfig.toml".clone())
+    let bunfig = rdpc_read(scan, "bunfig.toml".clone())
     if bunfig.len() > 0 {
         let lower = ascii_lower(bunfig.clone())
         let sec = lower.find("[install.cache]") ?? lower.len()
@@ -106,15 +106,15 @@ fn rdpc_load_settings(scan: RepositoryScanContext) -> RdpcSettings {
             settings.bun_cache = rdpc_setting(section, "dir".clone())
         }
     }
-    let npmrc = rdpc_read(scan.clone(), ".npmrc".clone())
+    let npmrc = rdpc_read(scan, ".npmrc".clone())
     settings.npm_cache = rdpc_setting(npmrc.clone(), "cache".clone())
-    let yarnrc = rdpc_read(scan.clone(), ".yarnrc".clone())
+    let yarnrc = rdpc_read(scan, ".yarnrc".clone())
     let mut_yarn = rdpc_setting(yarnrc.clone(), "cache-folder".clone())
     if mut_yarn.is_none() {
         mut_yarn = rdpc_setting(npmrc.clone(), "cache".clone())
     }
     settings.yarn_cache = mut_yarn
-    let pnpm_text = rdpc_read(scan.clone(), "pnpm-workspace.yaml".clone())
+    let pnpm_text = rdpc_read(scan, "pnpm-workspace.yaml".clone())
     if pnpm_text.len() > 0 {
         settings.pnpm_store = rdpc_setting(pnpm_text.clone(), "storeDir".clone())
         let virt = rdpc_setting(pnpm_text, "enableGlobalVirtualStore".clone())
@@ -135,7 +135,7 @@ fn rdpc_load_settings(scan: RepositoryScanContext) -> RdpcSettings {
             settings.global_virtual_store = true
         }
     }
-    let pkg_text = rdpc_read(scan.clone(), "package.json".clone())
+    let pkg_text = rdpc_read(scan, "package.json".clone())
     let manager = {
         let found = "".clone()
         match parse_package_json_object_text(pkg_text) {
@@ -840,10 +840,12 @@ fn rdpc_clean_message_rule(tool: str) -> (str, str) {
 
 pub fn rd_docker_package_cache_collect(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let global_settings = rdpc_load_settings(scan.clone())
-    for path in rd_dockerfile_paths(scan.clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let global_settings = rdpc_load_settings(scan)
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rdrt_parse_instructions(text)
         let mut_state = RdpcState {
@@ -966,7 +968,7 @@ pub fn rd_docker_package_cache_collect(context: RuleContext) -> Vec<Diagnostic> 
                 "docs/rules/${rule_id}.md",
             )
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta,
                 path.clone(),
                 "Dockerfile ${path} performs ${tool} dependency installation without externalizing or cleaning its download cache at lines ${mut_lines}.".clone(),

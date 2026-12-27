@@ -4,8 +4,6 @@ dist/
 CPU.*.cpuprofile
 CPU.*.md
 .DS_Store
-.fallow
-.stryker-tmp
 .cifuzz-corpus
 .rule-coverage-matrix.json
 .bun-test-timings.json
@@ -15,11 +13,3 @@ formal/.lake/
 !test/fixtures/*/node_modules/
 !test/fixtures/*/node_modules/**
 docs/internal
-site/.astro
-.astro/
-site/dist
-site/src/pages/rules/*.md
-site/src/pages/guides/*.md
-site/.dist-build-*/
-site/dist-old-*/
-.tear-failures/

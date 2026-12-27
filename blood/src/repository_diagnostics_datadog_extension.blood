@@ -214,12 +214,14 @@ fn rdd_push_finding(
 
 pub fn collect_outdated_datadog_lambda_extension_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let _ = rdd_meta();
 
     // Dockerfile FROM images.
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         for ins in instructions {
@@ -239,7 +241,7 @@ pub fn collect_outdated_datadog_lambda_extension_repository(context: RuleContext
             let ai = "Review ${path} and update `${image}` to target `public.ecr.aws/datadog/lambda-extension:88` or higher.".clone()
             rdd_push_finding(
                 mut findings,
-                context.clone(),
+                context,
                 path.clone(),
                 ins.start_line,
                 message,
@@ -253,7 +255,7 @@ pub fn collect_outdated_datadog_lambda_extension_repository(context: RuleContext
     }
 
     // Config/source files with layer ARN or extensionLayerVersion.
-    let uses_datadog_package = rdd_has_datadog_package(scan.clone())
+    let uses_datadog_package = rdd_has_datadog_package(scan)
     for path in scan.cached_paths() {
         if rdd_is_ignored_path(path.clone()) {
             continue
@@ -277,7 +279,7 @@ pub fn collect_outdated_datadog_lambda_extension_repository(context: RuleContext
                         let ai = "Review ${path}:${line_no} and update the Datadog Lambda Extension layer ARN to version 88 or higher.".clone()
                         rdd_push_finding(
                             mut findings,
-                            context.clone(),
+                            context,
                             path.clone(),
                             line_no,
                             message,
@@ -302,7 +304,7 @@ pub fn collect_outdated_datadog_lambda_extension_repository(context: RuleContext
                         let ai = "Review ${path}:${line_no} and update extensionLayerVersion to 88 or higher.".clone()
                         rdd_push_finding(
                             mut findings,
-                            context.clone(),
+                            context,
                             path.clone(),
                             line_no,
                             message,

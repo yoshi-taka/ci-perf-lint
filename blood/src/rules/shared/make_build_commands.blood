@@ -274,9 +274,7 @@ fn mbc_make_arguments(args: Vec<str>, directory_in: Option<str>) -> MakeArgument
     MakeArguments { parallel, inactive, custom_makefile, makefile: makefile.clone(), directory: directory.clone(), targets: targets.clone() }
 }
 
-fn mbc_parallel_environment(kind: str, environment: Map<str, YamlValue>) -> bool {
-    let key = if kind == "make" { "MAKEFLAGS" } else { "CMAKE_BUILD_PARALLEL_LEVEL" }
-    let value = environment.get(key) ?? .Null
+fn mbc_make_flag_value_is_parallel(value: YamlValue) -> bool {
     let text = match value {
         .Null => return false,
         .Str(s) => s.clone(),
@@ -289,8 +287,8 @@ fn mbc_parallel_environment(kind: str, environment: Map<str, YamlValue>) -> bool
         return false
     }
     let trimmed = text.trim()
-    if kind == "cmake" {
-        return mbc_is_digits(trimmed) || mbc_has_dollar_or_backtick(trimmed)
+    if trimmed.len() == 0 {
+        return false
     }
     if mbc_has_dollar_or_backtick(trimmed) {
         return true
@@ -304,20 +302,55 @@ fn mbc_parallel_environment(kind: str, environment: Map<str, YamlValue>) -> bool
     mbc_make_arguments(flags, .None).parallel
 }
 
-fn mbc_is_leader_word(word: str) -> bool {
-    if word.len() == 0 || !mbc_is_ident_start(word.byte(0)) {
+fn mbc_cmake_parallel_environment(environment: Map<str, YamlValue>) -> bool {
+    let value = environment.get("CMAKE_BUILD_PARALLEL_LEVEL") ?? .Null
+    let text = match value {
+        .Null => return false,
+        .Str(s) => s.clone(),
+        .Int(i) => "$i",
+        .Float(f) => "$f",
+        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        _ => return true
+    }
+    if text.len() == 0 {
         return false
     }
-    let i: u64 = 0
+    let trimmed = text.trim()
+    if trimmed.len() == 0 {
+        return false
+    }
+    mbc_is_digits(trimmed) || mbc_has_dollar_or_backtick(trimmed)
+}
+
+pub fn make_needs_parallel_control(
+    command_parallel: bool,
+    make_flags_parallel: bool,
+    gnu_make_flags_parallel: bool,
+) -> bool {
+    !command_parallel && !make_flags_parallel && !gnu_make_flags_parallel
+}
+
+fn mbc_is_leader_word(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let first = word.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return false
+    }
+    let i: u64 = 1
     let seen_digit = false
     while i < word.len() {
         let b = word.byte(i)
-        if mbc_is_ident_start(b) && !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122) && b != 95 {
+        if b >= 48 && b <= 57 {
+            seen_digit = true
+        } else if ((b >= 65 && b <= 90) || (b >= 97 && b <= 122)) && !seen_digit {
+            // still letters
+        } else {
             return false
         }
         i += 1
     }
-    let _ = seen_digit
     true
 }
 
@@ -434,8 +467,12 @@ pub fn collect_make_build_commands(
                 targets: parsed.targets.clone(),
                 custom_makefile: parsed.custom_makefile,
                 makefile: parsed.makefile.clone(),
-                needs_parallel: !parsed.inactive && !parsed.parallel
-                    && !mbc_parallel_environment("make", local_env),
+                needs_parallel: !parsed.inactive
+                    && make_needs_parallel_control(
+                        parsed.parallel,
+                        mbc_make_flag_value_is_parallel(local_env.get("MAKEFLAGS") ?? .Null),
+                        mbc_make_flag_value_is_parallel(local_env.get("GNUMAKEFLAGS") ?? .Null),
+                    ),
                 generator: .None,
             })
         } else if executable == "cmake" {
@@ -471,7 +508,7 @@ pub fn collect_make_build_commands(
                 .Str(s) => .Some(s.clone()),
                 _ => .None
             }
-            let mut_parallel = mbc_parallel_environment("cmake", local_env)
+            let mut_parallel = mbc_cmake_parallel_environment(local_env)
             let mut_inactive = false
             let astate = 0
             while astate < args.len() {

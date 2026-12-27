@@ -424,7 +424,7 @@ fn da_collect_generated_inputs(
                             si += 1
                             continue
                         }
-                        let wd = workflow_working_directory(workflow.clone(), job.clone(), step.clone())
+                        let wd = workflow_working_directory(workflow, job, step)
                         if !da_literal_path(wd.clone()) {
                             generated = Vec.new()
                             si += 1
@@ -1232,7 +1232,7 @@ fn da_find_candidates(stage_index: u64, context: DrsContext) -> Vec<DaArchiveCan
                     mut_index + 1 + ni,
                     mut_archive.clone(),
                     extract.directory.clone(),
-                    context.clone(),
+                    context,
                 ) {
                 } else {
                     mut_index += 1
@@ -1284,9 +1284,11 @@ pub fn collect_dockerfile_extracts_copied_archive_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let targets = drs_collect_targets(workflows.clone(), scan.repo_root.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let targets = drs_collect_targets(workflows, scan.repo_root.clone())
     if targets.len() == 0 {
         return findings
     }
@@ -1303,8 +1305,8 @@ pub fn collect_dockerfile_extracts_copied_archive_repository(
         let context_opt = drs_build_stage_context(instructions, target.target_stage.clone())
         let .Some(stage_ctx) = context_opt else { continue }
         let generated = da_collect_generated_inputs(
-            scan.clone(),
-            workflows.clone(),
+            scan,
+            workflows,
             target.clone(),
         )
         let evidence: Vec<DaArchiveCandidate> = Vec.new()
@@ -1314,7 +1316,7 @@ pub fn collect_dockerfile_extracts_copied_archive_repository(
             }
             let candidates = da_find_candidates(stage.index, stage_ctx.clone())
             for candidate in candidates {
-                let input_rel = da_resolve_relative(target.context.clone(), candidate.source.clone())
+                let input_rel = da_resolve_relative(target.context, candidate.source.clone())
                 if generated.contains(input_rel.clone()) || scan.cached_has(input_rel.clone()) {
                     evidence.push(candidate.clone())
                 }
@@ -1352,7 +1354,7 @@ pub fn collect_dockerfile_extracts_copied_archive_repository(
             "".clone()
         }
         let ai = "Review ${file}: ${ai_detail}. Consider mounting ${first.source} at ${first.mount_target}, keeping output in ${first.directory}${update_input}. Preserve extraction flags, verification and assets; remove only obsolete archive cleanup and verify later filesystem behavior.".clone()
-        let target_ctx = context.clone()
+        let target_ctx = context
         if target.workflow.len() > 0 {
             target_ctx.primary_workflow_path = .Some(target.workflow.clone())
         }

@@ -245,9 +245,11 @@ pub fn collect_consider_oxlint_warning_rules_off_in_ci_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg_text = oxw_cached(scan.clone(), "package.json".clone()) ?? return findings
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg_text = oxw_cached(scan, "package.json".clone()) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text)
     let pkg = match pkg_opt {
         .Some(v) => v,
@@ -256,10 +258,10 @@ pub fn collect_consider_oxlint_warning_rules_off_in_ci_repository(
     let scripts = oxw_package_scripts(pkg)
     let runs_in_ci = {
         let found = false
-        for workflow in workflows.clone() {
+        for workflow in workflows {
             for job in workflow.jobs.clone() {
                 for step in job.steps.clone() {
-                    let wd = workflow_working_directory(workflow.clone(), job.clone(), step.clone())
+                    let wd = workflow_working_directory(workflow, job, step)
                     if wd == "." || wd == "./" {
                         let run = step.run ?? ""
                         if run.len() > 0 && oxw_runs_advisory(run, scripts.clone(), Vec.new()) {
@@ -278,14 +280,14 @@ pub fn collect_consider_oxlint_warning_rules_off_in_ci_repository(
         return findings
     }
     for file in ["oxlint.config.ts", "oxlint.config.mts", ".oxlintrc.jsonc"] {
-        if oxw_has(scan.clone(), file.clone()) {
+        if oxw_has(scan, file.clone()) {
             return findings
         }
     }
-    if !oxw_has(scan.clone(), ".oxlintrc.json".clone()) {
+    if !oxw_has(scan, ".oxlintrc.json".clone()) {
         return findings
     }
-    let text = oxw_cached(scan.clone(), ".oxlintrc.json".clone()) ?? return findings
+    let text = oxw_cached(scan, ".oxlintrc.json".clone()) ?? return findings
     let config_opt = parse_package_json_object_text(text.clone())
     let config = match config_opt {
         .Some(v) => v,
@@ -328,7 +330,7 @@ pub fn collect_consider_oxlint_warning_rules_off_in_ci_repository(
     let measurement = "Compare Oxlint wall-clock time on the same CI runner and inputs; confirm required errors and reports remain covered. No speedup is guaranteed.".clone()
     let ai = "Review .oxlintrc.json and CI lint entrypoints. Confirm warning consumers before disabling local-only warning rules via a CI-specific config or process.env.CI-gated severity in JS/TS config. Preserve rule options, error rules and local warnings. Do not disable embedded scanner diagnostics, replace warn with error for speed, or assume --quiet, --silent or --deny-warnings skips analysis. Preserve required CI checks.".clone()
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         ".oxlintrc.json".clone(),
         message,

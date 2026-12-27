@@ -210,7 +210,7 @@ pub fn trace_command_references(
     command: str,
     scan: Option<RepositoryScanContext>,
 ) -> CommandReferenceTrace {
-    let (scripts, invalid_pkg) = crt_package_scripts(scan.clone())
+    let (scripts, invalid_pkg) = crt_package_scripts(scan)
     let expanded = expand_package_script_segments(command.clone(), scripts.clone(), 4)
     let original = shell_command_segments(command.clone())
     let references = crt_script_references(command.clone())
@@ -237,7 +237,7 @@ pub fn trace_command_references(
             mut_unresolved = true
             continue
         }
-        let .Some(ctx) = scan.clone() else {
+        let .Some(ctx) = scan else {
             mut_unresolved = true
             continue
         }
@@ -256,7 +256,7 @@ pub fn trace_command_references(
     if make_targets.len() > 0 {
         let makefile_opt: Option<CrtMakefile> = {
             let found: Option<CrtMakefile> = .None
-            match scan.clone() {
+            match scan {
                 .Some(ctx) => {
                     for name in ["Makefile", "makefile", "GNUmakefile"] {
                         if found.is_some() {

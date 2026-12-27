@@ -64,6 +64,14 @@ fn gte_runs_go_test_without_vet_off(text: str) -> bool {
 }
 
 pub fn check_go_test_repeats_vet_after_go_vet(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let context = RuleContext.new()
+    check_go_test_repeats_vet_after_go_vet_with_context(workflow, context)
+}
+
+pub fn check_go_test_repeats_vet_after_go_vet_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let meta = go_test_repeats_vet_after_go_vet_meta()
     for job in workflow.jobs {
@@ -74,11 +82,30 @@ pub fn check_go_test_repeats_vet_after_go_vet(workflow: WorkflowDocument) -> Vec
         let test_step_index: i64 = -1
         let i: u64 = 0
         while i < job.steps.len() {
-            let run = job.steps[i].run ?? ""
-            if !has_go_vet && gte_runs_go_vet(run) {
+            let step = job.steps[i]
+            let run = step.run ?? ""
+            let recipes = collect_step_makefile_recipes(
+                workflow,
+                job,
+                step,
+                context.scan_context,
+            )
+            let runs_vet = gte_runs_go_vet(run.clone())
+            let runs_test = gte_runs_go_test_without_vet_off(run.clone())
+            let recipes_vet = false
+            let recipes_test = false
+            for recipe in recipes.clone() {
+                if gte_runs_go_vet(recipe.clone()) {
+                    recipes_vet = true
+                }
+                if gte_runs_go_test_without_vet_off(recipe.clone()) {
+                    recipes_test = true
+                }
+            }
+            if !has_go_vet && (runs_vet || recipes_vet) {
                 has_go_vet = true
             }
-            if test_step_index < 0 && gte_runs_go_test_without_vet_off(run) {
+            if test_step_index < 0 && (runs_test || recipes_test) {
                 test_step_index = i.to_i64()
             }
             i += 1
@@ -105,6 +132,14 @@ pub fn check_go_test_repeats_vet_after_go_vet(workflow: WorkflowDocument) -> Vec
 }
 
 pub fn check_go_test_install_flag_removed(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let context = RuleContext.new()
+    check_go_test_install_flag_removed_with_context(workflow, context)
+}
+
+pub fn check_go_test_install_flag_removed_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let meta = go_test_install_flag_removed_meta()
     for job in workflow.jobs {
@@ -114,7 +149,25 @@ pub fn check_go_test_install_flag_removed(workflow: WorkflowDocument) -> Vec<Dia
         let offending_index: i64 = -1
         let i: u64 = 0
         while i < job.steps.len() {
-            if text_runs_go_test_with_install_flag(job.steps[i].run ?? "") {
+            let step = job.steps[i]
+            let run = step.run ?? ""
+            if text_runs_go_test_with_install_flag(run) {
+                offending_index = i.to_i64()
+                break
+            }
+            let recipes = collect_step_makefile_recipes(
+                workflow,
+                job,
+                step,
+                context.scan_context,
+            )
+            let recipe_hit = false
+            for recipe in recipes {
+                if text_runs_go_test_with_install_flag(recipe) {
+                    recipe_hit = true
+                }
+            }
+            if recipe_hit {
                 offending_index = i.to_i64()
                 break
             }

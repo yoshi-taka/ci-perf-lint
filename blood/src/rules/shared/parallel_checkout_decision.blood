@@ -1,0 +1,20 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/parallel-checkout-decision.ts.
+
+pub struct ParallelCheckoutDecisionInput {
+    pub large_checkout: bool
+    pub hosted_linux_or_macos: bool
+    pub has_checkout: bool
+    pub parallel_checkout_configured: bool
+    pub sparse_checkout_configured: bool
+}
+
+/// Whether a large checkout should recommend enabling Git parallel checkout.
+pub fn should_recommend_parallel_checkout(input: ParallelCheckoutDecisionInput) -> bool {
+    input.large_checkout
+        && input.hosted_linux_or_macos
+        && input.has_checkout
+        && !input.parallel_checkout_configured
+        && !input.sparse_checkout_configured
+}

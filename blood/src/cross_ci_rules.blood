@@ -588,7 +588,7 @@ fn cx_compatibility_evidence(scan_opt: Option<RepositoryScanContext>, script: st
         return pnr_compatibility_evidence(ctx, script)
     }
     ctx.scan_context = .Some(scan.clone())
-    let pkg = cx_pkg_value(scan.clone())
+    let pkg = cx_pkg_value(scan)
     let script_names: Vec<str> = Vec.new()
     match pkg.get("scripts") ?? .Null {
         .Map(pairs) => {

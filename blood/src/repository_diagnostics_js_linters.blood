@@ -61,8 +61,10 @@ pub fn collect_prefer_oxlint_over_eslint_repository(context: RuleContext) -> Vec
     if !context.eslint.uses_eslint || context.eslint.uses_oxlint {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let compatible: Vec<str> = Vec.new()
     for name in context.eslint.plugin_names.clone() {
         if !context.eslint.unsupported_plugin_names.contains(name.clone()) {
@@ -94,7 +96,7 @@ pub fn collect_prefer_oxlint_over_eslint_repository(context: RuleContext) -> Vec
     let mut_found = false
     for name in ["eslint.base.js", "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts", "eslint.config.cts", ".eslintrc", ".eslintrc.json", ".eslintrc.jsonc", ".eslintrc.yaml", ".eslintrc.yml", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.mjs"] {
         if mut_found { break }
-        match jsl_cached(scan.clone(), name.clone()) {
+        match jsl_cached(scan, name.clone()) {
             .Some(text) => {
                 match jsl_find_word_ci(text.clone(), "eslint".clone()) {
                     .Some(idx) => {
@@ -111,7 +113,7 @@ pub fn collect_prefer_oxlint_over_eslint_repository(context: RuleContext) -> Vec
         }
     }
     if !mut_found {
-        match jsl_cached(scan.clone(), "package.json".clone()) {
+        match jsl_cached(scan, "package.json".clone()) {
             .Some(text) => {
                 match jsl_find_word_ci(text.clone(), "eslint".clone()) {
                     .Some(idx) => {
@@ -146,7 +148,7 @@ pub fn collect_prefer_oxlint_over_eslint_repository(context: RuleContext) -> Vec
         "Start with OXC's 'Migrate from ESLint' guide, review repository lint scripts, package dependencies, JS plugin needs, and custom ESLint behavior together, and only introduce Oxlint after confirming compatibility for the current rule set.".clone()
     }
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         path.clone(),
         "Repository appears to use ESLint without visible Oxlint adoption.".clone(),
@@ -170,8 +172,10 @@ pub fn collect_prefer_oxfmt_over_prettier_repository(context: RuleContext) -> Ve
     if pm == "bun" || !context.prettier.uses_prettier || context.prettier.uses_oxfmt {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let has_plugins = context.prettier.plugin_names.len() > 0
     let severity: Severity = if has_plugins { .Suggestion } else { .Warning }
     let plugins_joined = jsl_join(context.prettier.plugin_names.clone(), ", ".clone())
@@ -184,7 +188,7 @@ pub fn collect_prefer_oxfmt_over_prettier_repository(context: RuleContext) -> Ve
     let found_line: u64 = 1
     let found_column: u64 = 1
     let mut_found = false
-    match jsl_cached(scan.clone(), "package.json".clone()) {
+    match jsl_cached(scan, "package.json".clone()) {
         .Some(text) => {
             let lower = ascii_lower(text.clone())
             let mut_pos: u64 = 0
@@ -211,7 +215,7 @@ pub fn collect_prefer_oxfmt_over_prettier_repository(context: RuleContext) -> Ve
     }
     if !mut_found {
         for name in [".prettierrc", ".prettierrc.json", ".prettierrc.json5", ".prettierrc.yaml", ".prettierrc.yml", ".prettierrc.js", ".prettierrc.cjs", ".prettierrc.mjs", ".prettierrc.toml"] {
-            if jsl_has(scan.clone(), name.clone()) {
+            if jsl_has(scan, name.clone()) {
                 found_path = name.clone()
                 found_line = 1
                 found_column = 1
@@ -237,7 +241,7 @@ pub fn collect_prefer_oxfmt_over_prettier_repository(context: RuleContext) -> Ve
         "Start with OXC's 'Migrate from Prettier' guide, review repository formatter scripts, visible Prettier plugins, config usage, and hook integrations together, and only replace Prettier with Oxfmt after confirming equivalent coverage for the current formatting path.".clone()
     }
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         found_path.clone(),
         "Repository appears to use Prettier without visible Oxfmt adoption.".clone(),

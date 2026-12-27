@@ -51,7 +51,7 @@ fn ddb31_add(
     if !ddb31_is_old_image(image) {
         return
     }
-    let job_id = job.clone()
+    let job_id = job
     let details = LegacyWorkflowDiagnosticDetails.new(
         "Job \"$job_id\" pins ${image}, below the DynamoDB Local 3.1.0 PartiQL performance milestone.",
         "AWS documents improved PartiQL query performance in DynamoDB Local 3.1.0. This is a version baseline for pinned local emulators, not evidence that ordinary GetItem/Query workloads or the complete CI suite become faster. Floating tags and digest-only references do not prove an older runtime.",

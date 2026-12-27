@@ -195,19 +195,19 @@ fn pfl_npmrc_frozen(text: str) -> Option<bool> {
 }
 
 pub fn check_prefer_frozen_lockfile(workflow: WorkflowDocument) -> Vec<Diagnostic> {
-    check_prefer_frozen_lockfile_inner(workflow, .None)
+    check_prefer_frozen_lockfile_inner(workflow, RuleContext.new())
 }
 
 pub fn check_prefer_frozen_lockfile_with_context(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    check_prefer_frozen_lockfile_inner(workflow, .Some(context.clone()))
+    check_prefer_frozen_lockfile_inner(workflow, context)
 }
 
 fn check_prefer_frozen_lockfile_inner(
     workflow: WorkflowDocument,
-    context: Option<RuleContext>,
+    context: RuleContext,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
     for step in extract_semantic_steps(workflow) {
@@ -355,10 +355,8 @@ fn check_prefer_frozen_lockfile_inner(
             if manager == "pnpm" && frozen is .None && ci_enabled
                 && !pfl_disabled(command_env.get("npm_config_frozen_lockfile") ?? .Null)
             {
-                match context.clone() {
-                    .Some(ctx) => {
-                        match ctx.scan_context.clone() {
-                            .Some(scan) => {
+                match context.scan_context {
+                    .Some(scan) => {
                                 match cwd {
                                     .Some(dir) => {
                                         let in_cwd = dir == "." || dir.len() == 0
@@ -400,9 +398,6 @@ fn check_prefer_frozen_lockfile_inner(
                                     }
                                     .None => {}
                                 }
-                            }
-                            .None => {}
-                        }
                     }
                     .None => {}
                 }

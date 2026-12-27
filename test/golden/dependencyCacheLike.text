@@ -34,37 +34,43 @@
    Suggested action: If this install path is expensive enough to justify it, try the setup action cache or one explicit dependency cache strategy for this job and keep it only if total job time improves.
    Measurement hint: Compare total job duration, not just install duration, before and after enabling cache.
    Rule docs: https://ci-perf-lint.veritycost.com/rules/missing-dependency-cache
-7. missing-dependency-cache (.github/workflows/cache.yml:34:15)
+7. prefer-fast-cache-action (.github/workflows/cache.yml:52:15)
+   Job "python_manual_cache" uses `actions/cache@v4`.
+   Why it matters: Fast Cache Action is a streaming replacement for actions/cache with the same `with:` options and outputs, including the /restore and /save sub-actions. Its restore benchmarks report shorter restore times than actions/cache; the actual gain depends on archive size, cache state and runner. It also supports macOS, Linux and Windows. Verify compatibility and measure your workload before switching.
+   Suggested action: Consider replacing actions/cache with yoshi-taka/fast-cache-action (or its /restore and /save sub-actions) while keeping the same paths, keys, restore-keys, cache-hit conditions and outputs. Pin a reviewed release and verify that the runner platform and cache compatibility match your workflow before switching.
+   Measurement hint: Compare restore/save duration and total job time with the same keys, paths, runner and cache state. Verify cache-hit outputs and restored files on each supported runner.
+   Rule docs: https://ci-perf-lint.veritycost.com/rules/prefer-fast-cache-action
+8. missing-dependency-cache (.github/workflows/cache.yml:34:15)
    actions/setup-java@v5 is used without visible dependency caching for maven in job "java_missing".
    Why it matters: Dependency install cost may be paid on every run, but cache restore and save overhead on GitHub Actions can outweigh the benefit on some CI paths. This repository already uses dependency caching in `.github/workflows/cache.yml:go_default_cache`, `.github/workflows/cache.yml:node_auto_cache`, `.github/workflows/cache.yml:python_manual_cache`.
    Suggested action: If this install path is expensive enough to justify it, try the setup action cache or one explicit dependency cache strategy for this job and keep it only if total job time improves.
    Measurement hint: Compare total job duration, not just install duration, before and after enabling cache.
    Rule docs: https://ci-perf-lint.veritycost.com/rules/missing-dependency-cache
-8. missing-dependency-cache (.github/workflows/cache.yml:44:15)
+9. missing-dependency-cache (.github/workflows/cache.yml:44:15)
    actions/setup-dotnet@v5 is used without visible dependency caching for nuget in job "dotnet_missing".
    Why it matters: Dependency install cost may be paid on every run, but cache restore and save overhead on GitHub Actions can outweigh the benefit on some CI paths. This repository already uses dependency caching in `.github/workflows/cache.yml:go_default_cache`, `.github/workflows/cache.yml:node_auto_cache`, `.github/workflows/cache.yml:python_manual_cache`.
    Suggested action: If this install path is expensive enough to justify it, try the setup action cache or one explicit dependency cache strategy for this job and keep it only if total job time improves.
    Measurement hint: Compare total job duration, not just install duration, before and after enabling cache.
    Rule docs: https://ci-perf-lint.veritycost.com/rules/missing-dependency-cache
-9. missing-timeout-minutes (.github/workflows/cache.yml:7:3)
+10. missing-timeout-minutes (.github/workflows/cache.yml:7:3)
    Job "node_auto_cache" does not define job-level timeout-minutes.
    Why it matters: Without a job-level timeout, a hung or degraded job falls back to the platform default timeout and can keep consuming runner capacity much longer than intended.
    Suggested action: Set a job-level timeout-minutes that matches the expected duration and failure budget for this job.
    Measurement hint: Force or simulate a hung run and confirm the job is terminated at the configured timeout.
    Rule docs: https://ci-perf-lint.veritycost.com/rules/missing-timeout-minutes
-10. missing-timeout-minutes (.github/workflows/cache.yml:16:3)
+11. missing-timeout-minutes (.github/workflows/cache.yml:16:3)
    Job "python_missing" does not define job-level timeout-minutes.
    Why it matters: Without a job-level timeout, a hung or degraded job falls back to the platform default timeout and can keep consuming runner capacity much longer than intended.
    Suggested action: Set a job-level timeout-minutes that matches the expected duration and failure budget for this job.
    Measurement hint: Force or simulate a hung run and confirm the job is terminated at the configured timeout.
    Rule docs: https://ci-perf-lint.veritycost.com/rules/missing-timeout-minutes
-11. missing-timeout-minutes (.github/workflows/cache.yml:47:3)
+12. missing-timeout-minutes (.github/workflows/cache.yml:47:3)
    Job "python_manual_cache" does not define job-level timeout-minutes.
    Why it matters: Without a job-level timeout, a hung or degraded job falls back to the platform default timeout and can keep consuming runner capacity much longer than intended.
    Suggested action: Set a job-level timeout-minutes that matches the expected duration and failure budget for this job.
    Measurement hint: Force or simulate a hung run and confirm the job is terminated at the configured timeout.
    Rule docs: https://ci-perf-lint.veritycost.com/rules/missing-timeout-minutes
-12. missing-timeout-minutes (.github/workflows/cache.yml:58:3)
+13. missing-timeout-minutes (.github/workflows/cache.yml:58:3)
    Job "ruby_builtin_cache" does not define job-level timeout-minutes.
    Why it matters: Without a job-level timeout, a hung or degraded job falls back to the platform default timeout and can keep consuming runner capacity much longer than intended.
    Suggested action: Set a job-level timeout-minutes that matches the expected duration and failure budget for this job.

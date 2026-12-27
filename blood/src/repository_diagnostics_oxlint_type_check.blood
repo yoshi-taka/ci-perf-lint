@@ -155,8 +155,10 @@ fn otc_script_location(pkg_text: str, script_name: str) -> (u64, u64) {
 
 pub fn collect_prefer_oxlint_type_check_over_tsc_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text.clone())
     let pkg = match pkg_opt {
@@ -228,7 +230,7 @@ pub fn collect_prefer_oxlint_type_check_over_tsc_repository(context: RuleContext
         let measurement = oxlint_type_check_measurement_hint()
         let ai = "Review package.json script \"${script_name}\". ${suggestion} These are this package's declaration/lockfile prerequisites, not proof of installed tool or config compatibility. Verify identical projects, source coverage, references and compiler diagnostics before replacing the standalone check; preserve compiler options and separate declaration/build emit. Do not borrow another workspace's oxlint, TypeScript or backend.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             "package.json".clone(),
             message,

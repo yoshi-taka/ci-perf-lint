@@ -1,0 +1,14 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/fast-cache-action-decision.ts.
+
+pub struct FastCacheActionDecisionInput {
+    pub uses_cache_action: bool
+    pub cache_action_runs_under_mode: bool
+    pub uses_fast_cache_action: bool
+}
+
+/// Whether a job should receive the Fast Cache Action recommendation.
+pub fn should_prefer_fast_cache_action(input: FastCacheActionDecisionInput) -> bool {
+    input.uses_cache_action && input.cache_action_runs_under_mode && !input.uses_fast_cache_action
+}

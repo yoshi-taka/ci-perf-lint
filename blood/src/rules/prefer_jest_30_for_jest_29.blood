@@ -140,7 +140,7 @@ fn pj30_select_test_manifest(
     words: Vec<str>,
     working_directory: str,
 ) -> str {
-    let scan_opt = context.scan_context.clone()
+    let scan_opt = context.scan_context
     match pj30_workspace_selector(words.clone()) {
         .Some(workspace) => {
             let wanted = pj30_normalize_relative_directory(.Some(workspace.clone()))
@@ -208,7 +208,7 @@ fn pj30_test_script_runs_jest(
 ) -> bool {
     let manifests: Vec<str> = Vec.new()
     manifests.push("package.json".clone())
-    match context.scan_context.clone() {
+    match context.scan_context {
         .Some(scan) => {
             for mp in scan.cached_workspace_package_json_paths() {
                 if !manifests.contains(mp.clone()) {
@@ -218,8 +218,8 @@ fn pj30_test_script_runs_jest(
         }
         .None => {}
     }
-    let manifest_path = pj30_select_test_manifest(context.clone(), manifests, words, working_directory)
-    let package_json: Option<YamlValue> = match context.scan_context.clone() {
+    let manifest_path = pj30_select_test_manifest(context, manifests, words, working_directory)
+    let package_json: Option<YamlValue> = match context.scan_context {
         .Some(scan) => scan.cached_package_json(manifest_path),
         .None => .None
     }
@@ -261,7 +261,7 @@ fn pj30_job_runs_jest(
                 continue
             }
             if pj30_test_script_runs_jest(
-                context.clone(),
+                context,
                 words,
                 workflow_working_directory(workflow, job, step),
             ) {
@@ -319,8 +319,8 @@ pub fn check_prefer_jest_30_for_jest_29(
         .None => "".clone()
     }
     let from_jest29 = major == .Some(29)
-        && pj30_typescript_meets_minimum(context.clone())
-        && pj30_jsdom_meets_compatibility(context.clone())
+        && pj30_typescript_meets_minimum(context)
+        && pj30_jsdom_meets_compatibility(context)
     let from_jest30x = major == .Some(30)
         && minor.is_some()
         && (minor ?? 0) < 5
@@ -331,7 +331,7 @@ pub fn check_prefer_jest_30_for_jest_29(
     let findings = Vec.new()
     let meta = prefer_jest_30_for_jest_29_meta()
     for job in workflow.jobs {
-        if !pj30_job_runs_jest(workflow, job, context.clone()) {
+        if !pj30_job_runs_jest(workflow, job, context) {
             continue
         }
         let message = if from_jest29 {

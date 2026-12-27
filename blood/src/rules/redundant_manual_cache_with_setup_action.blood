@@ -15,19 +15,19 @@ pub fn redundant_manual_cache_with_setup_action_meta() -> RuleMeta {
 pub fn check_redundant_manual_cache_with_setup_action(
     workflow: WorkflowDocument,
 ) -> Vec<Diagnostic> {
-    check_redundant_manual_cache_with_setup_action_inner(workflow, .None)
+    check_redundant_manual_cache_with_setup_action_inner(workflow, RuleContext.new())
 }
 
 pub fn check_redundant_manual_cache_with_setup_action_with_context(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    check_redundant_manual_cache_with_setup_action_inner(workflow, .Some(context.clone()))
+    check_redundant_manual_cache_with_setup_action_inner(workflow, context)
 }
 
 fn check_redundant_manual_cache_with_setup_action_inner(
     workflow: WorkflowDocument,
-    context: Option<RuleContext>,
+    context: RuleContext,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let meta = redundant_manual_cache_with_setup_action_meta()
@@ -104,10 +104,7 @@ fn check_redundant_manual_cache_with_setup_action_inner(
                 node,
                 .Legacy(details),
             )
-            match context.clone() {
-                .Some(ctx) => findings.push(enrich_single_cache_precedent(diagnostic, ctx, workflow, job)),
-                .None => findings.push(diagnostic)
-            }
+            findings.push(enrich_single_cache_precedent(diagnostic, context, workflow, job))
             setup_index += 1
         }
     }

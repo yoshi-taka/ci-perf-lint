@@ -110,53 +110,123 @@ fn pnx_rust_workflow_directory(
     .None
 }
 
+fn pnx_invocation_uses_nextest(inv: Vec<str>) -> bool {
+    if inv.len() == 0 {
+        return false
+    }
+    let tool = inv[0]
+    if tool == "cargo" {
+        let cargo_words_opt = cargo_command_words(inv.clone())
+        let .Some(cargo_words) = cargo_words_opt else { return false }
+        if cargo_words.len() > 0
+            && (cargo_words[0] == "nextest"
+                || (cargo_words[0] == "miri" && cargo_words.len() > 1 && cargo_words[1] == "nextest"))
+        {
+            return true
+        }
+        if cargo_words.len() > 0 && cargo_words[0] == "install" {
+            let value_opts = "--version|--root|--path|--git|--branch|--tag|--rev|--index|--registry|--target|--target-dir|--features|--jobs|-j"
+                .split("|")
+            let mut_i: u64 = 1
+            while mut_i < cargo_words.len() {
+                let word = cargo_words[mut_i]
+                if value_opts.contains(word) {
+                    mut_i += 2
+                    continue
+                }
+                if word == "cargo-nextest" || (word.starts_with("cargo-nextest@") && word.len() > 14) {
+                    return true
+                }
+                mut_i += 1
+            }
+            return false
+        }
+        return false
+    }
+    let words = if inv.len() > 1 { inv.slice(1, inv.len()) } else { Vec.new() }
+    (tool == "nextest" && words.len() > 0 && words[0] == "run") || tool == "cargo-nextest"
+}
+
+fn pnx_text_uses_nextest(text: str) -> bool {
+    for inv in shell_invocations(text, true) {
+        if pnx_invocation_uses_nextest(inv) {
+            return true
+        }
+    }
+    false
+}
+
+fn pnx_install_action_uses_nextest(step: WorkflowStep) -> bool {
+    let uses = step.uses ?? ""
+    let lower = ascii_lower(uses.clone())
+    if !lower.starts_with("taiki-e/install-action@") {
+        return false
+    }
+    if lower == "taiki-e/install-action@nextest" || lower == "taiki-e/install-action@cargo-nextest" {
+        return true
+    }
+    let token_valid = {
+        let check: Vec<str> = Vec.new()
+        match step.with_cache.get("tool") {
+            .Some(.Str(value)) => check.push(value.clone()),
+            .Some(.Seq(items)) => {
+                for item in items {
+                    match item {
+                        .Str(value) => check.push(value.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        let found = false
+        for value in check.clone() {
+            for space_part in value.split(" ") {
+                for token_raw in space_part.split(",") {
+                    let token = ascii_lower(token_raw.trim().clone())
+                    if token.len() == 0 {
+                        continue
+                    }
+                    let base = token
+                    if base == "nextest" || base == "cargo-nextest"
+                        || base.starts_with("nextest@")
+                        || base.starts_with("cargo-nextest@")
+                    {
+                        found = true
+                    }
+                }
+            }
+        }
+        found
+    }
+    token_valid
+}
+
 fn pnx_step_uses_nextest(step: WorkflowStep) -> bool {
-    let value_opts = "--version|--root|--path|--git|--branch|--tag|--rev|--index|--registry|--target|--target-dir|--features|--jobs|-j"
-        .split("|")
-    for inv in shell_invocations(step.run ?? "", true) {
+    if pnx_text_uses_nextest(step.run ?? "") {
+        return true
+    }
+    pnx_install_action_uses_nextest(step)
+}
+
+fn pnx_recipe_changes_directory(recipe: str) -> bool {
+    for inv in shell_invocations(recipe, true) {
         if inv.len() == 0 {
             continue
         }
         let tool = inv[0]
-        if tool == "cargo" {
-            let words: Vec<str> = inv.slice(1, inv.len())
-            let start: u64 = if words.len() > 0 && words[0].starts_with("+") { 1 } else { 0 }
-            if start < words.len() && words[start] == "install" {
-                let i: u64 = start + 1
-                let mut_i = i
-                while mut_i < words.len() {
-                    let word = words[mut_i]
-                    if value_opts.contains(word) {
-                        mut_i += 2
-                        continue
-                    }
-                    if word == "cargo-nextest" || (word.starts_with("cargo-nextest@") && word.len() > 14) {
-                        return true
-                    }
-                    mut_i += 1
-                }
-            }
-            if start < words.len() {
-                let first = words[start]
-                if first == "nextest" {
-                    return true
-                }
-            }
-        }
-        if tool == "nextest" && inv.len() > 1 && inv[1] == "run" {
-            return true
-        }
-        if tool == "cargo-nextest" {
+        if tool == "cd" || tool == "pushd" || tool == "popd" || tool == "source" || tool == "."
+            || tool == "eval"
+        {
             return true
         }
     }
-    let uses = step.uses ?? ""
-    uses == "taiki-e/install-action@nextest" || uses == "taiki-e/install-action@cargo-nextest"
+    false
 }
 
-fn pnx_cargo_test_invocations(step: WorkflowStep) -> Vec<CargoTestInvocation> {
+fn pnx_cargo_test_invocations_from_text(text: str) -> Vec<CargoTestInvocation> {
     let out: Vec<CargoTestInvocation> = Vec.new()
-    for invocation in shell_invocations(step.run ?? "", true) {
+    for invocation in shell_invocations(text, true) {
         let words = match cargo_command_words(invocation) {
             .Some(w) => w,
             .None => continue
@@ -199,6 +269,10 @@ fn pnx_cargo_test_invocations(step: WorkflowStep) -> Vec<CargoTestInvocation> {
         out.push(CargoTestInvocation { args, test_args })
     }
     out
+}
+
+fn pnx_cargo_test_invocations(step: WorkflowStep) -> Vec<CargoTestInvocation> {
+    pnx_cargo_test_invocations_from_text(step.run ?? "")
 }
 
 fn pnx_command_looks_heavy(args: Vec<str>) -> bool {
@@ -480,8 +554,10 @@ fn pnx_read_project(
     args: Vec<str>,
     context: RuleContext,
 ) -> Option<RustProject> {
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return .None }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return .None
+    }
     // Target/runner customization abstains.
     let env = workflow_step_env(workflow, job, step)
     let mut_target_sensitive = false
@@ -605,7 +681,11 @@ pub fn check_prefer_nextest_for_heavy_rust_tests(
     let has_cargo_test = false
     for job in workflow.jobs {
         for step in job.steps {
-            if pnx_cargo_test_invocations(step).len() > 0 {
+            let run = step.run ?? ""
+            if pnx_cargo_test_invocations(step).len() > 0
+                || wa_has_word(ascii_lower(run.clone()), "make")
+                || wa_has_word(ascii_lower(run), "gmake")
+            {
                 has_cargo_test = true
             }
         }
@@ -631,11 +711,14 @@ pub fn check_prefer_nextest_for_heavy_rust_tests(
         let candidate_found = false
         let candidate_step_index: u64 = 0
         let candidate_dir = ""
+        let candidate_via_makefile = false
         let si: u64 = 0
         while si < job.steps.len() && !candidate_found {
             let step = job.steps[si]
-            for inv in pnx_cargo_test_invocations(step) {
-                match pnx_read_project(workflow, job, step, inv.args.clone(), context.clone()) {
+            // Direct cargo test invocations plus bounded Makefile recipes.
+            let direct_invocations = pnx_cargo_test_invocations(step)
+            for inv in direct_invocations {
+                match pnx_read_project(workflow, job, step, inv.args.clone(), context) {
                     .Some(project) => {
                         if !project.uses_nextest
                             && pnx_job_looks_heavy(
@@ -648,11 +731,75 @@ pub fn check_prefer_nextest_for_heavy_rust_tests(
                         {
                             candidate_step_index = si
                             candidate_dir = project.directory.clone()
+                            candidate_via_makefile = false
                             candidate_found = true
                             break
                         }
                     }
                     .None => {}
+                }
+            }
+            if !candidate_found {
+                let run = step.run ?? ""
+                if wa_has_word(ascii_lower(run.clone()), "make")
+                    || wa_has_word(ascii_lower(run), "gmake")
+                {
+                    let groups = collect_step_makefile_recipe_groups(
+                        workflow,
+                        job,
+                        step,
+                        context.scan_context,
+                    )
+                    for group in groups {
+                        let .Some(group_dir) = group.directory else { continue }
+                        let changes = false
+                        for recipe in group.recipes.clone() {
+                            if pnx_recipe_changes_directory(recipe) {
+                                changes = true
+                            }
+                        }
+                        if changes {
+                            continue
+                        }
+                        let mut_project_step = step
+                        mut_project_step.working_directory = .Some(group_dir.clone())
+                        for recipe in group.recipes.clone() {
+                            for inv in pnx_cargo_test_invocations_from_text(recipe) {
+                                match pnx_read_project(
+                                    workflow,
+                                    job,
+                                    mut_project_step,
+                                    inv.args.clone(),
+                                    context,
+                                ) {
+                                    .Some(project) => {
+                                        if !project.uses_nextest
+                                            && pnx_job_looks_heavy(
+                                                workflow,
+                                                job,
+                                                inv.args.clone(),
+                                                inv.test_args.clone(),
+                                                project.clone(),
+                                            )
+                                        {
+                                            candidate_step_index = si
+                                            candidate_dir = project.directory.clone()
+                                            candidate_via_makefile = true
+                                            candidate_found = true
+                                            break
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                            if candidate_found {
+                                break
+                            }
+                        }
+                        if candidate_found {
+                            break
+                        }
+                    }
                 }
             }
             si += 1
@@ -661,8 +808,9 @@ pub fn check_prefer_nextest_for_heavy_rust_tests(
             continue
         }
         let cargo_test_step = job.steps[candidate_step_index]
+        let via = if candidate_via_makefile { " through a Makefile recipe" } else { "" }
         let details = LegacyWorkflowDiagnosticDetails.new(
-            "Job \"${job.id}\" runs a heavy-looking Rust test path in project \"$candidate_dir\" with cargo test instead of cargo-nextest.",
+            "Job \"${job.id}\" runs a heavy-looking Rust test path${via} in project \"$candidate_dir\" with cargo test instead of cargo-nextest.",
             "cargo-nextest can reduce Rust test wall-clock time on larger workspaces and multi-binary test suites by running tests with a CI-oriented execution model. It does not replace doctests, so doctest coverage may need a separate cargo test --doc step.",
             "Trial cargo-nextest for this Rust test path, for example by installing cargo-nextest and replacing the heavy cargo test command with cargo nextest run while keeping cargo test --doc if doctests matter.",
             "Compare cargo test versus cargo nextest run wall-clock time on the same runner, target set, and feature set before changing the default CI path.",
@@ -676,4 +824,168 @@ pub fn check_prefer_nextest_for_heavy_rust_tests(
         findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
     }
     findings
+}
+
+fn pnx_matrix_run_variants(workflow: WorkflowDocument, job: WorkflowJob, run: str) -> Option<Vec<str>> {
+    if !run.contains("$${{") || !run.contains("matrix.") {
+        return .Some({
+            let out: Vec<str> = Vec.new()
+            out.push(run.clone())
+            out
+        })
+    }
+    let strategy_opt = job.raw(workflow).get("strategy")
+    let matrix: Option<YamlValue> = match strategy_opt {
+        .Some(strategy) => strategy.get("matrix"),
+        .None => .None
+    }
+    let combos_opt = expand_matrix_combinations(matrix) ?? return .None
+    if combos_opt.len() == 0 || combos_opt.len() > 64 {
+        return .None
+    }
+    let variants: Set<str> = Set.new()
+    for combination in combos_opt {
+        let unresolved = false
+        let out = ""
+        let i: u64 = 0
+        while i < run.len() {
+            if i + 3 <= run.len() && run.byte(i) == 36 && run.byte(i + 1) == 123 && run.byte(i + 2) == 123 {
+                let mut_j = i + 3
+                while mut_j < run.len() && (run.byte(mut_j) == 32 || run.byte(mut_j) == 9) {
+                    mut_j += 1
+                }
+                if mfp_word_equals(run.clone(), mut_j, "matrix.") {
+                    mut_j += 7
+                    let key_start = mut_j
+                    while mut_j < run.len() {
+                        let b = run.byte(mut_j)
+                        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+                            || (mut_j > key_start && b >= 48 && b <= 57)
+                        {
+                            mut_j += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if mut_j > key_start {
+                        let key = run[key_start..mut_j].clone()
+                        while mut_j < run.len() && (run.byte(mut_j) == 32 || run.byte(mut_j) == 9) {
+                            mut_j += 1
+                        }
+                        if mut_j + 1 < run.len() && run.byte(mut_j) == 125 && run.byte(mut_j + 1) == 125 {
+                            let value_opt = combination.lookup(key.clone())
+                            match value_opt {
+                                .Some(.Str(s)) => {
+                                    out.push(s.clone())
+                                    i = mut_j + 2
+                                    continue
+                                }
+                                .Some(.Int(n)) => {
+                                    out.push("$n")
+                                    i = mut_j + 2
+                                    continue
+                                }
+                                .Some(.Float(f)) => {
+                                    out.push("$f")
+                                    i = mut_j + 2
+                                    continue
+                                }
+                                .Some(.Bool(b)) => {
+                                    out.push(if b { "true".clone() } else { "false".clone() })
+                                    i = mut_j + 2
+                                    continue
+                                }
+                                _ => {
+                                    unresolved = true
+                                    out.push(run[i..mut_j + 2].clone())
+                                    i = mut_j + 2
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let end = utf8_char_end(run, i)
+            out.push(run[i..end].clone())
+            i = end
+        }
+        if !unresolved {
+            let _ = variants.insert(out.clone())
+        }
+        if variants.len() > 64 {
+            return .None
+        }
+    }
+    if variants.len() == 0 {
+        return .None
+    }
+    let out: Vec<str> = Vec.new()
+    for v in variants.items_view() {
+        out.push(v.clone())
+    }
+    .Some(out)
+}
+
+fn pnx_step_uses_nextest_including_makefile(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    scan_context: Option<RepositoryScanContext>,
+) -> bool {
+    if pnx_step_uses_nextest(step) {
+        return true
+    }
+    let run_text = step.run ?? ""
+    if scan_context.is_none() || run_text.len() == 0
+        || !(wa_has_word(ascii_lower(run_text.clone()), "make")
+            || wa_has_word(ascii_lower(run_text.clone()), "gmake"))
+    {
+        return false
+    }
+    let variants_opt = pnx_matrix_run_variants(workflow, job, run_text.clone())
+    let .Some(variants) = variants_opt else { return false }
+    for run in variants {
+        let use_step = if run == run_text {
+            step
+        } else {
+            let mut_s = step
+            mut_s.run = .Some(run.clone())
+            mut_s
+        }
+        let recipes = collect_step_makefile_recipes(
+            workflow,
+            job,
+            use_step,
+            scan_context,
+        )
+        for recipe in recipes {
+            if pnx_text_uses_nextest(recipe) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn workflow_uses_nextest_adoption(
+    workflow: WorkflowDocument,
+    scan_context: Option<RepositoryScanContext>,
+) -> bool {
+    for job in workflow.jobs {
+        if job.uses_reusable_workflow {
+            continue
+        }
+        for step in job.steps {
+            if pnx_step_uses_nextest_including_makefile(
+                workflow,
+                job,
+                step,
+                scan_context,
+            ) {
+                return true
+            }
+        }
+    }
+    false
 }

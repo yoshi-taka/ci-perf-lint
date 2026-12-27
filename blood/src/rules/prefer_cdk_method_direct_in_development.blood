@@ -16,7 +16,7 @@ pub fn check_prefer_cdk_method_direct_in_development(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let fallback_version: Option<PcdkSemver> = match context.scan_context.clone() {
+    let fallback_version: Option<PcdkSemver> = match context.scan_context {
         .Some(scan) => rd_cdk_version_for_dep(scan, "aws-cdk".clone()),
         .None => .None
     }

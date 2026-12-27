@@ -122,6 +122,6 @@ pub fn check_missing_concurrency(
     }
     let findings = Vec.new()
     let diagnostic = build_diagnostic(workflow, missing_concurrency_meta(), node, .Legacy(details))
-    findings.push(enrich_missing_concurrency(diagnostic, context.clone(), workflow))
+    findings.push(enrich_missing_concurrency(diagnostic, context, workflow))
     findings
 }

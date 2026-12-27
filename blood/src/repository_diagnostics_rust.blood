@@ -138,7 +138,7 @@ fn rdn_member_count(scan: RepositoryScanContext, text: str) -> Option<u64> {
 fn rdn_workspace_info(scan: RepositoryScanContext) -> Option<RdnWorkspaceInfo> {
     let root_text = scan.cached_text("Cargo.toml".clone()) ?? return .None
     let has_workspace = rdn_toml_has_section(root_text.clone(), "workspace".clone())
-    let member_count = rdn_member_count(scan.clone(), root_text.clone())
+    let member_count = rdn_member_count(scan, root_text.clone())
     if has_workspace && member_count.is_none() {
         return .None
     }
@@ -166,24 +166,27 @@ pub fn collect_prefer_nextest_for_heavy_rust_tests_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     if !scan.cached_has_text("Cargo.toml".clone()) {
         return findings
     }
-    let info_opt = rdn_workspace_info(scan.clone())
+    let info_opt = rdn_workspace_info(scan)
     let .Some(info) = info_opt else { return findings }
     if info.uses_nextest {
         return findings
     }
+    let workflow_uses_nextest = false
     for workflow in workflows {
-        for job in workflow.jobs {
-            for step in job.steps {
-                if pnx_step_uses_nextest(step) {
-                    return findings
-                }
-            }
+        if workflow_uses_nextest_adoption(workflow, context.scan_context) {
+            workflow_uses_nextest = true
+            break
         }
+    }
+    if workflow_uses_nextest {
+        return findings
     }
     let member_count = info.member_count ?? 0
     let looks_heavy = (info.has_workspace && member_count != 1) || member_count >= 3

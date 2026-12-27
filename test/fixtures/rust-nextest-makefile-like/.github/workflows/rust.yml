@@ -1,0 +1,12 @@
+name: rust
+
+on:
+  pull_request:
+
+jobs:
+  make_tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: make test

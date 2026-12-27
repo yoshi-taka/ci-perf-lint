@@ -40,7 +40,11 @@ pub fn ris_scope_key(manager: str, words: Vec<str>) -> str {
     if end > 2 {
         end_index = end
     }
-    let args = words.slice(2, end_index)
+    let args = if words.len() >= 2 && end_index >= 2 {
+        words.slice(2, end_index)
+    } else {
+        Vec.new()
+    }
 
     if manager == "pnpm" {
         if args.contains("--ignore-workspace") {

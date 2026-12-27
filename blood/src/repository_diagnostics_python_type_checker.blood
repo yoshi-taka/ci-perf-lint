@@ -398,7 +398,7 @@ pub fn collect_consider_faster_python_type_checker_repository(
                 if has_alt_tool || rptc_installs_alternative(text.clone()) {
                     return findings
                 }
-                if workflow_has_unmodeled_shell(workflow.clone(), job.clone(), step.clone()) {
+                if workflow_has_unmodeled_shell(workflow, job, step) {
                     continue
                 }
                 let calls = rptc_python_type_checker_calls(text.clone())
@@ -474,9 +474,11 @@ pub fn collect_consider_faster_python_type_checker_repository(
     if candidates.len() == 0 {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if rptc_has_blocker(scan.clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    if rptc_has_blocker(scan) {
         return findings
     }
     for candidate in candidates.clone() {
@@ -492,7 +494,7 @@ pub fn collect_consider_faster_python_type_checker_repository(
         }
         match candidate.config.clone() {
             .Some(cfg) => {
-                if rptc_custom_config_blocks(scan.clone(), cwd.clone(), cfg) {
+                if rptc_custom_config_blocks(scan, cwd.clone(), cfg) {
                     return findings
                 }
             }
@@ -502,7 +504,7 @@ pub fn collect_consider_faster_python_type_checker_repository(
             .Some(n) => .Some(n),
             .None => .Some(candidate.step.node)
         }
-        let loc = get_location(candidate.workflow.clone(), node)
+        let loc = get_location(candidate.workflow, node)
         let meta = RuleMeta.new(
             "consider-faster-python-type-checker",
             .Warning,
@@ -515,7 +517,7 @@ pub fn collect_consider_faster_python_type_checker_repository(
         let measurement = "Compare wall-clock time and peak memory on the same runner, dependencies and checked files, including the current mypy cache/worker settings. Review added and missing diagnostics; do not compare reduced coverage.".clone()
         let ai = "Review ${candidate.workflow.relative_path} and trial ty, Pyright or Pyrefly alongside mypy in a branch. Preserve the existing required check and checked-file coverage. Compare time, peak memory and diagnostic differences; mypy configuration and plugins are not drop-in compatible. Do not remove mypy, suppress errors in bulk, or change CI gates until compatibility is validated.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta,
             loc.path.clone(),
             message,

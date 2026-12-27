@@ -74,12 +74,14 @@ pub fn collect_nox_without_uv_backend_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let uses_nox = context.python.uses_nox || {
         let found = false
         for name in ["noxfile.py", "pyproject.toml", "requirements.txt", "tox.ini"] {
-            match pnt_cached(scan.clone(), name.clone()) {
+            match pnt_cached(scan, name.clone()) {
                 .Some(text) => {
                     if pnt_contains_word_ci(text, "nox".clone()) {
                         found = true
@@ -104,13 +106,13 @@ pub fn collect_nox_without_uv_backend_repository(
                 if run.len() == 0 { continue }
                 let commands = collect_nox_commands(
                     run,
-                    workflow_step_env(workflow.clone(), job.clone(), step.clone()),
+                    workflow_step_env(workflow, job, step),
                 )
                 for command in commands {
                     runs_nox = true
                     if command.needs_uv {
-                        let wd = workflow_working_directory(workflow.clone(), job.clone(), step.clone())
-                        if !pnt_nox_has_backend_choice(scan.clone(), command.noxfile.clone(), wd.clone()) {
+                        let wd = workflow_working_directory(workflow, job, step)
+                        if !pnt_nox_has_backend_choice(scan, command.noxfile.clone(), wd.clone()) {
                             untuned = true
                             if untuned_file.len() == 0 {
                                 untuned_file = pnt_join(wd, command.noxfile.clone())
@@ -125,10 +127,10 @@ pub fn collect_nox_without_uv_backend_repository(
         return findings
     }
     if !runs_nox {
-        if !pnt_has(scan.clone(), "noxfile.py".clone()) {
+        if !pnt_has(scan, "noxfile.py".clone()) {
             return findings
         }
-        let text = pnt_cached(scan.clone(), "noxfile.py".clone()) ?? ""
+        let text = pnt_cached(scan, "noxfile.py".clone()) ?? ""
         if nox_config_has_backend_choice(text) {
             return findings
         }
@@ -153,7 +155,7 @@ pub fn collect_nox_without_uv_backend_repository(
     let dq = "\"".clone()
     let suggestion = "Use ${dq}--default-venv-backend=uv${dq} in untuned CI commands or set nox.options.default_venv_backend = ${dq}uv${dq} in the applicable noxfile. Preserve explicit backend choices.".clone()
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         location_path.clone(),
         message,
@@ -199,7 +201,7 @@ fn pnt_tox_config_location(text: str) -> Option<(u64, u64)> {
 
 fn pnt_uses_tox(scan: RepositoryScanContext) -> bool {
     for name in ["tox.ini", "tox.toml", "pyproject.toml", "setup.cfg"] {
-        match pnt_cached(scan.clone(), name.clone()) {
+        match pnt_cached(scan, name.clone()) {
             .Some(text) => {
                 if pnt_contains_word_ci(text, "tox".clone()) {
                     return true
@@ -216,9 +218,11 @@ pub fn collect_tox_without_tox_uv_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !pnt_uses_tox(scan.clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    if !pnt_uses_tox(scan) {
         return findings
     }
     let any_runs_tox = false
@@ -245,8 +249,8 @@ pub fn collect_tox_without_tox_uv_repository(
     let mut_found = false
     for name in ["tox.ini", "pyproject.toml", "setup.cfg"] {
         if mut_found { break }
-        if !pnt_has(scan.clone(), name.clone()) { continue }
-        match pnt_cached(scan.clone(), name.clone()) {
+        if !pnt_has(scan, name.clone()) { continue }
+        match pnt_cached(scan, name.clone()) {
             .Some(text) => {
                 match pnt_tox_config_location(text) {
                     .Some(lc) => {
@@ -274,7 +278,7 @@ pub fn collect_tox_without_tox_uv_repository(
     )
     let message = "${reason} tox-uv can speed up tox venv creation and dependency installation with no config changes.".clone()
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         location_path.clone(),
         message,

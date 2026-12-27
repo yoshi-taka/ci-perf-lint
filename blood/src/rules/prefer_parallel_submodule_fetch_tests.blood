@@ -1,0 +1,223 @@
+namespace actions_performance_lint
+
+const psf_test_gitmodules_two: str = "[submodule \"vendor/a\"]\n\tpath = vendor/a\n\turl = https://example.com/a.git\n[submodule \"vendor/b\"]\n\tpath = vendor/b\n\turl = https://example.com/b.git\n"
+const psf_test_gitmodules_one: str = "[submodule \"vendor/a\"]\n\tpath = vendor/a\n\turl = https://example.com/a.git\n"
+
+fn psf_test_ctx(gitmodules: str) -> RuleContext {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    if gitmodules.len() > 0 {
+        let _ = scan.text_cache.insert(".gitmodules".clone(), gitmodules.clone())
+    }
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+fn psf_test_wf(job_body: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n$job_body")?
+}
+
+fn psf_test_steps(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    psf_test_wf("    runs-on: ubuntu-latest\n    steps:\n$steps")?
+}
+
+fn psf_test_checkout_steps(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    psf_test_steps("      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n$steps")?
+}
+
+test "parallel submodule fetch flags checkout with multiple submodules" {
+    let w = psf_test_checkout_steps("      - run: echo build\n")?
+    let findings = check_prefer_parallel_submodule_fetch(w, psf_test_ctx(psf_test_gitmodules_two))
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-parallel-submodule-fetch"
+    assert findings[0].severity == .Warning
+    assert findings[0].confidence == .Medium
+    assert findings[0].score == 46
+    assert findings[0].message.contains("Job \"build\"")
+    assert findings[0].message.contains("2 submodules")
+    assert findings[0].suggestion.contains("submodule.fetchJobs")
+    assert !findings[0].suggestion.contains("\"build\"")
+
+    assert check_prefer_parallel_submodule_fetch(w, psf_test_ctx(psf_test_gitmodules_one)).len() == 0
+    assert check_prefer_parallel_submodule_fetch(w, psf_test_ctx("")).len() == 0
+    assert prefer_parallel_submodule_fetch_meta().max_findings == .Some(3)
+}
+
+test "parallel submodule fetch accepts recursive, true and uppercase inputs" {
+    let cases = "recursive|true|Recursive".split("|")
+    for value in cases {
+        let w = psf_test_steps("      - uses: actions/checkout@v7\n        with:\n          submodules: $value\n")?
+        assert check_prefer_parallel_submodule_fetch(w, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+    }
+    let bool_true = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: true\n",
+    )?
+    assert check_prefer_parallel_submodule_fetch(bool_true, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+}
+
+test "parallel submodule fetch skips false, expressions, other actions and disabled" {
+    let cases = "false|$${{ inputs.submodules }}".split("|")
+    for value in cases {
+        let w = psf_test_steps("      - uses: actions/checkout@v7\n        with:\n          submodules: $value\n")?
+        assert check_prefer_parallel_submodule_fetch(w, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    }
+    let other = psf_test_steps("      - uses: useblacksmith/checkout@v2\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(other, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    let disabled_job = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+    )?
+    assert check_prefer_parallel_submodule_fetch(disabled_job, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    let disabled_checkout = psf_test_steps("      - if: false\n        uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(disabled_checkout, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+}
+
+test "parallel submodule fetch suppresses on global/system git config and submodule update jobs" {
+    let cases = "git config --global submodule.fetchJobs 0|git config --global submodule.fetchJobs=2|git config --global --add submodule.fetchJobs 8|git config --system submodule.fetchJobs 4".split("|")
+    for command in cases {
+        let w = psf_test_checkout_steps("      - run: $command\n")?
+        // command runs after checkout; use an earlier step instead.
+        let _ = w
+        let before = psf_test_steps("      - run: $command\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+        assert check_prefer_parallel_submodule_fetch(before, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    }
+    let updates = "git submodule update --init --recursive --jobs 4|git submodule update --init --recursive -j 0|git submodule update --init --jobs=2|git submodule update --init -j4".split("|")
+    for command in updates {
+        let before = psf_test_steps("      - run: $command\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+        assert check_prefer_parallel_submodule_fetch(before, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    }
+}
+
+test "parallel submodule fetch ignores non-parallel and post-checkout config" {
+    let cases = "git config --global submodule.fetchJobs 1|git config submodule.fetchJobs 0|git config --global --get submodule.fetchJobs|git submodule update --init --jobs 1|git config --global --unset submodule.fetchJobs".split("|")
+    for command in cases {
+        let before = psf_test_steps("      - run: $command\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+        assert check_prefer_parallel_submodule_fetch(before, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+    }
+    let after = psf_test_checkout_steps("      - run: git config --global submodule.fetchJobs 0\n")?
+    assert check_prefer_parallel_submodule_fetch(after, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+    let printed = psf_test_steps("      - run: echo 'git config --global submodule.fetchJobs 0'\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(printed, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+    let disabled_config = psf_test_steps("      - if: false\n        run: git config --global submodule.fetchJobs 0\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(disabled_config, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+}
+
+test "parallel submodule fetch last visible setting wins" {
+    let disabled_after_enabled = psf_test_steps("      - run: git config --global submodule.fetchJobs 0\n      - run: git config --global submodule.fetchJobs 1\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    let enabled_after_disabled = psf_test_steps("      - run: git config --global submodule.fetchJobs 1\n      - run: git config --global submodule.fetchJobs 0\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(disabled_after_enabled, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+    assert check_prefer_parallel_submodule_fetch(enabled_after_disabled, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+}
+
+test "parallel submodule fetch reads workflow, job and checkout env GIT_CONFIG settings" {
+    let env_block = "      env:\n        GIT_CONFIG_COUNT: 1\n        GIT_CONFIG_KEY_0: submodule.fetchJobs\n        GIT_CONFIG_VALUE_0: 8\n"
+    let checkout = "      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n"
+    let workflow_level = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\nenv:\n  GIT_CONFIG_COUNT: 1\n  GIT_CONFIG_KEY_0: submodule.fetchJobs\n  GIT_CONFIG_VALUE_0: 8\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+    )?
+    let job_level = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      GIT_CONFIG_COUNT: 1\n      GIT_CONFIG_KEY_0: submodule.fetchJobs\n      GIT_CONFIG_VALUE_0: 8\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+    )?
+    let step_level = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n        env:\n          GIT_CONFIG_COUNT: 1\n          GIT_CONFIG_KEY_0: submodule.fetchJobs\n          GIT_CONFIG_VALUE_0: 8\n        with:\n          submodules: recursive\n",
+    )?
+    let indexed = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      GIT_CONFIG_COUNT: 2\n      GIT_CONFIG_KEY_0: core.autocrlf\n      GIT_CONFIG_VALUE_0: \"false\"\n      GIT_CONFIG_KEY_1: submodule.fetchJobs\n      GIT_CONFIG_VALUE_1: \"4\"\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+    )?
+    let dynamic = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      GIT_CONFIG_COUNT: 1\n      GIT_CONFIG_KEY_0: submodule.fetchJobs\n      GIT_CONFIG_VALUE_0: $${{ env.JOBS }}\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+    )?
+    let _ = env_block
+    let _ = checkout
+    assert check_prefer_parallel_submodule_fetch(workflow_level, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    assert check_prefer_parallel_submodule_fetch(job_level, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    assert check_prefer_parallel_submodule_fetch(step_level, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    assert check_prefer_parallel_submodule_fetch(indexed, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    assert check_prefer_parallel_submodule_fetch(dynamic, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+}
+
+test "parallel submodule fetch env GIT_CONFIG edge cases" {
+    let env = "    env:\n      GIT_CONFIG_COUNT: 0\n      GIT_CONFIG_KEY_0: submodule.fetchJobs\n      GIT_CONFIG_VALUE_0: 8\n"
+    let w = psf_test_wf("${env}    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(w, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+    let one = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      GIT_CONFIG_COUNT: 1\n      GIT_CONFIG_KEY_0: submodule.fetchJobs\n      GIT_CONFIG_VALUE_0: 1\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+    )?
+    assert check_prefer_parallel_submodule_fetch(one, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+    let no_count = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      GIT_CONFIG_KEY_0: submodule.fetchJobs\n      GIT_CONFIG_VALUE_0: 8\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+    )?
+    assert check_prefer_parallel_submodule_fetch(no_count, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+    let disabled_by_env = psf_test_steps("      - run: git config --global submodule.fetchJobs 0\n      - uses: actions/checkout@v7\n        env:\n          GIT_CONFIG_COUNT: 1\n          GIT_CONFIG_KEY_0: submodule.fetchJobs\n          GIT_CONFIG_VALUE_0: 1\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(disabled_by_env, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+    let enabled_by_env = psf_test_steps("      - run: git config --global submodule.fetchJobs 1\n      - uses: actions/checkout@v7\n        env:\n          GIT_CONFIG_COUNT: 1\n          GIT_CONFIG_KEY_0: submodule.fetchJobs\n          GIT_CONFIG_VALUE_0: 4\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(enabled_by_env, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+}
+
+test "parallel submodule fetch reads earlier GITHUB_ENV writes" {
+    let w = psf_test_steps(
+        "      - run: |\n          echo \"GIT_CONFIG_COUNT=1\" >> \"$$GITHUB_ENV\"\n          echo \"GIT_CONFIG_KEY_0=submodule.fetchJobs\" >> \"$$GITHUB_ENV\"\n          echo \"GIT_CONFIG_VALUE_0=4\" >> \"$$GITHUB_ENV\"\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+    )?
+    assert check_prefer_parallel_submodule_fetch(w, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+}
+
+test "parallel submodule fetch suppresses opaque dynamic config value" {
+    let w = psf_test_steps("      - run: git config --global submodule.fetchJobs $${{ env.JOBS }}\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(w, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+}
+
+test "parallel submodule fetch skips unsupported runners but expands matrices" {
+    let runners = "windows-latest|self-hosted".split("|")
+    for runner in runners {
+        let w = parse_workflow(
+            "wf.yml",
+            "",
+            "on: push\njobs:\n  build:\n    runs-on: $runner\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+        )?
+        assert check_prefer_parallel_submodule_fetch(w, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    }
+    let unresolved = psf_test_wf("    runs-on: $${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(unresolved, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    let container = psf_test_wf("    runs-on: ubuntu-latest\n    container: ubuntu:24.04\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(container, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+    let mixed = psf_test_wf("    runs-on: $${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest, windows-latest]\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(mixed, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+    let windows_only = psf_test_wf("    runs-on: $${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [windows-latest, windows-2022]\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(windows_only, psf_test_ctx(psf_test_gitmodules_two)).len() == 0
+}
+
+test "parallel submodule fetch flags hosted macOS, skips reusable and counts checkouts" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  reusable:\n    uses: ./.github/workflows/other.yml\n  mac:\n    runs-on: macos-15\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n",
+    )?
+    assert check_prefer_parallel_submodule_fetch(w, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+
+    let multi = psf_test_steps("      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n      - uses: actions/checkout@v7\n        with:\n          submodules: true\n")?
+    let findings = check_prefer_parallel_submodule_fetch(multi, psf_test_ctx(psf_test_gitmodules_two))
+    assert findings.len() == 1
+    assert findings[0].message.contains("2 checkouts with submodules")
+}
+
+test "parallel submodule fetch keeps flagging a later unconfigured checkout" {
+    let w = psf_test_steps("      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n      - run: git config --global submodule.fetchJobs 0\n      - uses: actions/checkout@v7\n        with:\n          submodules: recursive\n")?
+    assert check_prefer_parallel_submodule_fetch(w, psf_test_ctx(psf_test_gitmodules_two)).len() == 1
+}

@@ -1,0 +1,13 @@
+name: CI
+
+on: push
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: fedora:44
+    steps:
+      - name: Install build dependencies
+        run: dnf install -y gcc libyaml-devel
+      - name: Notice
+        run: echo done

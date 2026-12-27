@@ -30,17 +30,27 @@ fn rsc_dep_has(pkg: YamlValue, name: str) -> bool {
     rsc_dep_spec_in(pkg, name).is_some()
 }
 
+fn rsc_cached_or_exists(scan: RepositoryScanContext, name: str) -> bool needs { std.sys.Fs } {
+    if scan.cached_has(name.clone()) {
+        return true
+    }
+    scan.path_exists(scan.resolve(name))
+}
+
 fn rsc_read_root(scan: RepositoryScanContext, name: str) -> Option<str> needs { std.sys.Fs } {
-    let path = scan.resolve(name)
-    if !scan.path_exists(path.clone()) {
+    match scan.cached_text(name.clone()) {
+        .Some(text) => return .Some(text),
+        .None => {}
+    }
+    if !rsc_cached_or_exists(scan, name.clone()) {
         return .None
     }
-    scan.read_text_file_or_warn(path)
+    scan.read_text_file_or_warn(scan.resolve(name))
 }
 
 fn rsc_any_root_file(scan: RepositoryScanContext, names: Vec<str>) -> Option<str> needs { std.sys.Fs } {
     for name in names {
-        if scan.path_exists(scan.resolve(name)) {
+        if rsc_cached_or_exists(scan, name.clone()) {
             return .Some(name.clone())
         }
     }
@@ -255,6 +265,12 @@ fn rsc_exact_version(value: str) -> Option<str> {
 }
 
 fn rsc_package_lock_version(scan: RepositoryScanContext, name: str) -> Option<str> {
+    if scan.lock_versions_ready {
+        if scan.lock_npm_versions.contains(name.clone()) {
+            return .Some(scan.lock_npm_versions.get(name) ?? "")
+        }
+        return .None
+    }
     let text = scan.cached_text("package-lock.json".clone()) ?? return .None
     let root = parse_package_json_object_text(text) ?? return .None
     match root.get("packages") {
@@ -297,60 +313,139 @@ fn rsc_package_lock_version(scan: RepositoryScanContext, name: str) -> Option<st
 }
 
 fn rsc_pnpm_project_text(text: str) -> str {
-    // Keep the last YAML document (skip boot document).
-    let docs: Vec<str> = Vec.new()
+    // Keep the last YAML document (skip boot document) by tracking only its
+    // start offset, then convert tabs outside quoted scalars with chunk copies.
+    let n = text.len()
     let mut_start: u64 = 0
     let i: u64 = 0
-    while i + 3 < text.len() {
-        if i == 0 || text.byte(i - 1) == 10 {
-            if text.byte(i) == 45 && text.byte(i + 1) == 45 && text.byte(i + 2) == 45 && (i + 3 >= text.len() || text.byte(i + 3) == 10 || text.byte(i + 3) == 13 || text.byte(i + 3) == 32 || text.byte(i + 3) == 9) {
-                docs.push(text[mut_start..i].clone())
-                mut_start = i + 3
-                while mut_start < text.len() && (text.byte(mut_start) == 10 || text.byte(mut_start) == 13 || text.byte(mut_start) == 32 || text.byte(mut_start) == 9) {
-                    mut_start += 1
-                }
-                i = mut_start
-                continue
+    while i < n {
+        if (i == 0 || text.byte(i - 1) == 10) && i + 2 < n
+            && text.byte(i) == 45 && text.byte(i + 1) == 45 && text.byte(i + 2) == 45
+            && (i + 3 >= n || text.byte(i + 3) == 10 || text.byte(i + 3) == 13
+                || text.byte(i + 3) == 32 || text.byte(i + 3) == 9)
+        {
+            let mut_s = i + 3
+            while mut_s < n
+                && (text.byte(mut_s) == 10 || text.byte(mut_s) == 13
+                    || text.byte(mut_s) == 32 || text.byte(mut_s) == 9)
+            {
+                mut_s += 1
             }
+            mut_start = mut_s
+            i = mut_s
+            continue
         }
         i += 1
     }
-    docs.push(text[mut_start..].clone())
-    let source = docs[docs.len() - 1].clone()
+    if mut_start >= n {
+        return "".clone()
+    }
+    let source = text[mut_start..].clone()
     let out = ""
+    let seg: u64 = 0
     let quote: u8 = 0
     let j: u64 = 0
     while j < source.len() {
         let c = source.byte(j)
         if quote == 39 {
-            out.push(source[j..j + 1].clone())
             if c == 39 {
                 if j + 1 < source.len() && source.byte(j + 1) == 39 {
-                    j += 1
-                    out.push("'".clone())
-                } else {
-                    quote = 0
+                    j += 2
+                    continue
                 }
+                quote = 0
             }
         } else if quote == 34 {
-            out.push(source[j..j + 1].clone())
             if c == 92 && j + 1 < source.len() {
-                j += 1
-                out.push(source[j..j + 1].clone())
-            } else if c == 34 {
+                j += 2
+                continue
+            }
+            if c == 34 {
                 quote = 0
             }
         } else if c == 39 || c == 34 {
             quote = c
-            out.push(source[j..j + 1].clone())
         } else if c == 9 {
+            if seg < j {
+                out.push(source[seg..j].clone())
+            }
             out.push("  ")
-        } else {
-            out.push(source[j..j + 1].clone())
+            seg = j + 1
         }
         j += 1
     }
+    if seg < source.len() {
+        out.push(source[seg..].clone())
+    }
     out
+}
+
+fn rsc_pnpm_is_ident_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        || b == 95 || b == 46 || b == 45
+}
+
+fn rsc_pnpm_version_from_text(raw: str) -> Option<str> {
+    let trimmed = raw.trim().clone()
+    let n = trimmed.len()
+    let i: u64 = 0
+    let major_start = i
+    while i < n && trimmed.byte(i) >= 48 && trimmed.byte(i) <= 57 {
+        i += 1
+    }
+    if i == major_start || i >= n || trimmed.byte(i) != 46 {
+        return .None
+    }
+    i += 1
+    let minor_start = i
+    while i < n && trimmed.byte(i) >= 48 && trimmed.byte(i) <= 57 {
+        i += 1
+    }
+    if i == minor_start || i >= n || trimmed.byte(i) != 46 {
+        return .None
+    }
+    i += 1
+    let patch_start = i
+    while i < n && trimmed.byte(i) >= 48 && trimmed.byte(i) <= 57 {
+        i += 1
+    }
+    if i == patch_start {
+        return .None
+    }
+    if i < n && trimmed.byte(i) == 43 {
+        i += 1
+        let meta_start = i
+        while i < n && rsc_pnpm_is_ident_byte(trimmed.byte(i)) {
+            i += 1
+        }
+        if i == meta_start {
+            return .None
+        }
+    }
+    let prefix = trimmed[..i].clone()
+    let suffix = trimmed[i..].clone()
+    if suffix.len() > 0 {
+        let depth: i64 = 0
+        let k: u64 = 0
+        while k < suffix.len() {
+            let c = suffix.byte(k)
+            if c == 40 {
+                depth += 1
+            } else if c == 41 {
+                if depth <= 0 || (k > 0 && suffix.byte(k - 1) == 40) {
+                    return .None
+                }
+                depth -= 1
+            } else if depth == 0 || c == 32 || c == 9 || c == 10 || c == 13 {
+                return .None
+            }
+            k += 1
+        }
+        if depth != 0 {
+            return .None
+        }
+    }
+    .Some(prefix)
 }
 
 fn rsc_pnpm_version_value(value: YamlValue) -> Option<str> {
@@ -362,59 +457,258 @@ fn rsc_pnpm_version_value(value: YamlValue) -> Option<str> {
         },
         _ => return .None
     }
-    let trimmed = raw.trim().clone()
-    let parts = trimmed.split(".")
-    if parts.len() < 3 {
-        return .None
+    rsc_pnpm_version_from_text(raw)
+}
+
+fn rsc_pnpm_line_trimmed(raw: str) -> (u64, str) {
+    let indent: u64 = 0
+    let mut_indent = indent
+    while mut_indent < raw.len() && raw.byte(mut_indent) == 32 {
+        mut_indent += 1
     }
-    let patch_full = parts[2].clone()
-    let mut_patch = patch_full.clone()
-    let suffix = ""
-    // Stop patch at '(' or '+'? '+' is allowed build metadata; '(' starts peer suffix.
-    let mut_i: u64 = 0
-    while mut_i < patch_full.len() {
-        let b = patch_full.byte(mut_i)
-        if b == 40 {
-            mut_patch = patch_full[..mut_i].clone()
-            let rest = patch_full[mut_i..].clone()
-            // Validate balanced parentheses without whitespace.
-            let depth: i64 = 0
-            let k: u64 = 0
-            let mut_k = k
-            while mut_k < rest.len() {
-                let c = rest.byte(mut_k)
-                if c == 40 {
-                    depth += 1
-                } else if c == 41 {
-                    if depth <= 0 || (mut_k > 0 && rest.byte(mut_k - 1) == 40) {
-                        return .None
-                    }
-                    depth -= 1
-                } else if c == 32 || c == 9 || c == 10 || c == 13 {
-                    return .None
+    (mut_indent, raw[mut_indent..].trim().clone())
+}
+
+fn rsc_pnpm_fast_scalar(raw: str) -> Option<str> {
+    let t = raw.trim().clone()
+    if t.len() == 0 {
+        return .Some("".clone())
+    }
+    let first = t.byte(0)
+    if first == 39 || first == 34 {
+        if t.len() < 2 || t.byte(t.len() - 1) != first {
+            return .None
+        }
+        let inner = t[1..t.len() - 1].clone()
+        if first == 39 {
+            return .Some(inner.replace("''", "'"))
+        }
+        let out = ""
+        let i: u64 = 0
+        while i < inner.len() {
+            let b = inner.byte(i)
+            if b == 92 && i + 1 < inner.len() {
+                let nb = inner.byte(i + 1)
+                if nb == 34 {
+                    out.push("\"")
+                } else if nb == 92 {
+                    out.push("\\")
+                } else if nb == 116 {
+                    out.push("  ")
+                } else if nb == 110 {
+                    out.push("\n")
+                } else {
+                    out.push(inner[i + 1..i + 2].clone())
                 }
-                mut_k += 1
+                i += 2
+                continue
             }
-            if depth != 0 {
+            if b == 34 {
                 return .None
             }
-            let _ = suffix
+            let end = utf8_char_end(inner, i)
+            out.push(inner[i..end].clone())
+            i = end
+        }
+        return .Some(out)
+    }
+    let mut_end = t.len()
+    let mut_idx: u64 = 0
+    while mut_idx < mut_end {
+        if t.byte(mut_idx) == 35 && mut_idx > 0 && (t.byte(mut_idx - 1) == 32 || t.byte(mut_idx - 1) == 9) {
+            mut_end = mut_idx
             break
         }
-        mut_i += 1
+        mut_idx += 1
     }
-    let patch_base = if mut_patch.contains("+") {
-        let plus = mut_patch.find("+") ?? mut_patch.len()
-        mut_patch[..plus].clone()
-    } else {
-        mut_patch.clone()
+    .Some(t[..mut_end].trim().clone())
+}
+
+fn rsc_pnpm_section_rank(key: str) -> u64 {
+    let sections = rsc_pkg_sections()
+    let i: u64 = 0
+    while i < sections.len() {
+        if sections[i] == key {
+            return i
+        }
+        i += 1
     }
-    if !all_digits(parts[0]) || !all_digits(parts[1]) || !all_digits(patch_base) {
-        return .None
+    99
+}
+
+fn rsc_pnpm_fast_versions(text: str) -> Option<Map<str, str>> {
+    let normalized = rsc_pnpm_project_text(text)
+    let lines: Vec<str> = Vec.new()
+    for line in normalized.split("\n") {
+        lines.push(line.clone())
     }
-    let out = "${parts[0]}.${parts[1]}.$mut_patch"
+    let n = lines.len()
+    let mut_idx: u64 = 0
+    let in_importers = false
+    let importer_key_indent: Option<u64> = .None
+    let root_idx: Option<u64> = .None
+    let root_indent: u64 = 0
+    let root_empty = false
+    while mut_idx < n {
+        let (ind, trim) = rsc_pnpm_line_trimmed(lines[mut_idx])
+        if trim.len() == 0 || trim.starts_with("#") {
+            mut_idx += 1
+            continue
+        }
+        if ind == 0 {
+            in_importers = trim == "importers:" || trim == "projects:"
+            importer_key_indent = .None
+            mut_idx += 1
+            continue
+        }
+        if !in_importers {
+            mut_idx += 1
+            continue
+        }
+        match importer_key_indent {
+            .None => { importer_key_indent = .Some(ind) }
+            .Some(expected) => {
+                if ind != expected {
+                    mut_idx += 1
+                    continue
+                }
+            }
+        }
+        let colon = trim.find(":") ?? return .None
+        let key_raw = trim[..colon].trim().clone()
+        let key = rsc_pnpm_fast_scalar(key_raw) ?? return .None
+        let rest = trim[colon + 1..].trim().clone()
+        if rest == "{}" {
+            if key == "." {
+                return .Some(Map.new())
+            }
+            mut_idx += 1
+            continue
+        }
+        if rest.len() > 0 {
+            if key == "." {
+                return .None
+            }
+            mut_idx += 1
+            continue
+        }
+        if key == "." {
+            root_idx = .Some(mut_idx)
+            root_indent = ind
+            break
+        }
+        mut_idx += 1
+    }
+    let .Some(root_at) = root_idx else { return .None }
+    let _ = root_empty
+    let entries: Vec<(u64, str, str)> = Vec.new()
+    let mut_pos = root_at + 1
+    let have_section_indent = false
+    let section_indent: u64 = 0
+    let have_entry_indent = false
+    let entry_indent: u64 = 0
+    let current_rank: u64 = 99
+    while mut_pos < n {
+        let (ind, trim) = rsc_pnpm_line_trimmed(lines[mut_pos])
+        if trim.len() == 0 || trim.starts_with("#") {
+            mut_pos += 1
+            continue
+        }
+        if ind <= root_indent {
+            break
+        }
+        if !have_section_indent {
+            section_indent = ind
+            have_section_indent = true
+        }
+        if ind < section_indent {
+            return .None
+        }
+        if ind == section_indent {
+            let colon = trim.find(":") ?? return .None
+            let key_raw = trim[..colon].trim().clone()
+            let key = rsc_pnpm_fast_scalar(key_raw) ?? return .None
+            let rest = trim[colon + 1..].trim().clone()
+            if rest.len() > 0 && rest != "{}" && !rest.starts_with("#") {
+                return .None
+            }
+            current_rank = rsc_pnpm_section_rank(key)
+            have_entry_indent = false
+            mut_pos += 1
+            continue
+        }
+        if current_rank >= 99 {
+            mut_pos += 1
+            continue
+        }
+        if !have_entry_indent {
+            entry_indent = ind
+            have_entry_indent = true
+        }
+        if ind != entry_indent {
+            mut_pos += 1
+            continue
+        }
+        let colon = trim.find(":") ?? return .None
+        let key_raw = trim[..colon].trim().clone()
+        let key = rsc_pnpm_fast_scalar(key_raw) ?? return .None
+        let value = trim[colon + 1..].trim().clone()
+        let version_opt: Option<str> = .None
+        let mut_next = mut_pos + 1
+        if value.len() > 0 {
+            if value == "{}" {
+                mut_pos += 1
+                continue
+            }
+            if value.starts_with("{") {
+                return .None
+            }
+            let raw_val = rsc_pnpm_fast_scalar(value) ?? return .None
+            version_opt = rsc_pnpm_version_from_text(raw_val)
+        } else {
+            let j: u64 = mut_pos + 1
+            while j < n {
+                let (jind, jtrim) = rsc_pnpm_line_trimmed(lines[j])
+                if jtrim.len() == 0 || jtrim.starts_with("#") {
+                    j += 1
+                    continue
+                }
+                if jind <= entry_indent {
+                    break
+                }
+                let jcolon = jtrim.find(":") ?? return .None
+                let child_key = rsc_pnpm_fast_scalar(jtrim[..jcolon].trim().clone()) ?? return .None
+                if child_key == "version" {
+                    let cval = jtrim[jcolon + 1..].trim().clone()
+                    if cval.starts_with("{") {
+                        return .None
+                    }
+                    let raw_val = rsc_pnpm_fast_scalar(cval) ?? return .None
+                    version_opt = rsc_pnpm_version_from_text(raw_val)
+                }
+                j += 1
+            }
+            mut_next = j
+        }
+        match version_opt {
+            .Some(v) => { entries.push((current_rank, key.clone(), v)) }
+            .None => {}
+        }
+        mut_pos = mut_next
+    }
+    let out: Map<str, str> = Map.new()
+    let rank: u64 = 0
+    while rank < 4 {
+        for e in entries.clone() {
+            if e.0 == rank && !out.contains(e.1.clone()) {
+                let _ = out.insert(e.1.clone(), e.2.clone())
+            }
+        }
+        rank += 1
+    }
     .Some(out)
 }
+
 
 fn rsc_pnpm_find_importer(root: YamlValue, name: str) -> Option<YamlValue> {
     let projects: Option<YamlValue> = match root.get("projects") {
@@ -444,6 +738,12 @@ fn rsc_pnpm_find_importer(root: YamlValue, name: str) -> Option<YamlValue> {
 }
 
 fn rsc_pnpm_lock_version(scan: RepositoryScanContext, name: str) -> Option<str> {
+    if scan.lock_versions_ready {
+        if scan.lock_pnpm_versions.contains(name.clone()) {
+            return .Some(scan.lock_pnpm_versions.get(name) ?? "")
+        }
+        return .None
+    }
     let text = scan.cached_text("pnpm-lock.yaml".clone()) ?? return .None
     let normalized = rsc_pnpm_project_text(text)
     let doc = YamlDoc.parse(normalized) catch { _ => return .None }
@@ -574,10 +874,25 @@ fn rsc_yarn_classic_versions(text: str) -> Vec<(str, Option<str>)> {
 }
 
 fn rsc_yarn_lock_version(scan: RepositoryScanContext, name: str, spec: str) -> Option<str> {
-    let text = scan.cached_text("yarn.lock".clone()) ?? return .None
     let trimmed = spec.trim().clone()
     let selector_classic = "$name@$trimmed"
     let selector_berry = "$name@npm:$trimmed"
+    if scan.lock_versions_ready {
+        if scan.lock_yarn_classic {
+            if scan.lock_yarn_versions.contains(selector_classic.clone()) {
+                return .Some(scan.lock_yarn_versions.get(selector_classic) ?? "")
+            }
+            return .None
+        }
+        if scan.lock_yarn_versions.contains(selector_berry.clone()) {
+            return .Some(scan.lock_yarn_versions.get(selector_berry) ?? "")
+        }
+        if scan.lock_yarn_versions.contains(selector_classic.clone()) {
+            return .Some(scan.lock_yarn_versions.get(selector_classic) ?? "")
+        }
+        return .None
+    }
+    let text = scan.cached_text("yarn.lock".clone()) ?? return .None
     let classic = ascii_lower(text.clone()).contains("# yarn lockfile v1")
     if classic {
         let versions = rsc_yarn_classic_versions(text)
@@ -627,18 +942,24 @@ fn rsc_yarn_lock_version(scan: RepositoryScanContext, name: str, spec: str) -> O
     .None
 }
 
+fn rsc_is_json_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
 fn rsc_strip_json_comments(text: str) -> str {
     let out = ""
     let quote: u8 = 0
     let i: u64 = 0
-    while i < text.len() {
+    let seg: u64 = 0
+    let n = text.len()
+    while i < n {
         let c = text.byte(i)
         if quote != 0 {
-            out.push(text[i..i + 1].clone())
-            if c == 92 && i + 1 < text.len() {
-                i += 1
-                out.push(text[i..i + 1].clone())
-            } else if c == quote {
+            if c == 92 && i + 1 < n {
+                i += 2
+                continue
+            }
+            if c == quote {
                 quote = 0
             }
             i += 1
@@ -646,39 +967,54 @@ fn rsc_strip_json_comments(text: str) -> str {
         }
         if c == 34 {
             quote = c
-            out.push(text[i..i + 1].clone())
             i += 1
             continue
         }
-        if c == 47 && i + 1 < text.len() && text.byte(i + 1) == 47 {
-            while i < text.len() && text.byte(i) != 10 && text.byte(i) != 13 {
+        if c == 47 && i + 1 < n && text.byte(i + 1) == 47 {
+            if seg < i {
+                out.push(text[seg..i].clone())
+            }
+            while i < n && text.byte(i) != 10 && text.byte(i) != 13 {
                 i += 1
             }
-            out.push(" ".clone())
+            out.push(" ")
+            seg = i
             continue
         }
-        if c == 47 && i + 1 < text.len() && text.byte(i + 1) == 42 {
-            let end = text.find("*/") ?? text.len()
-            let stop = if end >= text.len() { text.len() } else { end + 2 }
+        if c == 47 && i + 1 < n && text.byte(i + 1) == 42 {
+            if seg < i {
+                out.push(text[seg..i].clone())
+            }
+            let stop = if i + 2 < n {
+                let sub = text[i + 2..].clone()
+                let rel = sub.find("*/") ?? sub.len()
+                if rel < sub.len() { i + 2 + rel + 2 } else { n }
+            } else {
+                n
+            }
             i = stop
-            out.push(" ".clone())
+            out.push(" ")
+            seg = i
             continue
         }
-        out.push(text[i..i + 1].clone())
         i += 1
     }
-    // Remove trailing commas before } or ] outside strings.
+    if seg < n {
+        out.push(text[seg..].clone())
+    }
     let cleaned = ""
     let q2: u8 = 0
     let j: u64 = 0
-    while j < out.len() {
+    let seg2: u64 = 0
+    let m = out.len()
+    while j < m {
         let c = out.byte(j)
         if q2 != 0 {
-            cleaned.push(out[j..j + 1].clone())
-            if c == 92 && j + 1 < out.len() {
-                j += 1
-                cleaned.push(out[j..j + 1].clone())
-            } else if c == q2 {
+            if c == 92 && j + 1 < m {
+                j += 2
+                continue
+            }
+            if c == q2 {
                 q2 = 0
             }
             j += 1
@@ -686,32 +1022,46 @@ fn rsc_strip_json_comments(text: str) -> str {
         }
         if c == 34 {
             q2 = c
-            cleaned.push(out[j..j + 1].clone())
             j += 1
             continue
         }
         if c == 44 {
-            let mut_k = j + 1
-            while mut_k < out.len() {
-                let b = out.byte(mut_k)
-                if b == 32 || b == 9 || b == 10 || b == 13 {
-                    mut_k += 1
-                } else {
-                    break
-                }
+            let k = j + 1
+            while k < m && rsc_is_json_space(out.byte(k)) {
+                k += 1
             }
-            if mut_k < out.len() && (out.byte(mut_k) == 125 || out.byte(mut_k) == 93) {
+            if k < m && (out.byte(k) == 125 || out.byte(k) == 93) {
+                if seg2 < j {
+                    cleaned.push(out[seg2..j].clone())
+                }
                 j += 1
+                seg2 = j
                 continue
             }
         }
-        cleaned.push(out[j..j + 1].clone())
         j += 1
+    }
+    if seg2 < m {
+        cleaned.push(out[seg2..].clone())
     }
     cleaned
 }
 
 fn rsc_bun_lock_version(scan: RepositoryScanContext, name: str, spec: str) -> Option<str> {
+    if scan.lock_versions_ready {
+        if scan.lock_bun_has_dependencies {
+            if !scan.lock_bun_dependencies.contains(name.clone()) {
+                return .None
+            }
+            if !rsc_lock_registry_spec(spec.clone(), name.clone()) {
+                return .None
+            }
+        }
+        if scan.lock_bun_versions.contains(name.clone()) {
+            return .Some(scan.lock_bun_versions.get(name) ?? "")
+        }
+        return .None
+    }
     let text = scan.cached_text("bun.lock".clone()) ?? return .None
     let cleaned = rsc_strip_json_comments(text)
     let root = parse_package_json_object_text(cleaned) ?? return .None
@@ -756,16 +1106,294 @@ fn rsc_bun_lock_version(scan: RepositoryScanContext, name: str, spec: str) -> Op
     .None
 }
 
+fn rsc_dep_specs_from_pkg(pkg: YamlValue) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for section in rsc_pkg_sections() {
+        match pkg.get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    match pair.value {
+                        .Str(spec) => {
+                            if !out.contains(pair.key.clone()) {
+                                let _ = out.insert(pair.key.clone(), spec.clone())
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn rsc_npm_versions_from_text(text: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let .Some(root) = parse_package_json_object_text(text) else { return out }
+    match root.get("packages") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                let key = pair.key
+                if key.starts_with("node_modules/") && !key.contains("/node_modules/") {
+                    let name = key[13..].clone()
+                    if name.len() > 0 && !out.contains(name.clone()) {
+                        match pair.value.get("version") {
+                            .Some(.Str(s)) => match rsc_exact_version(s.clone()) {
+                                .Some(v) => { let _ = out.insert(name, v) }
+                                .None => {}
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            for pair in pairs {
+                let key = pair.key
+                let marker = "/node_modules/"
+                if key.contains(marker) {
+                    let idx = key.rfind(marker) ?? key.len()
+                    let name = key[idx + marker.len()..].clone()
+                    if name.len() > 0 && !out.contains(name.clone()) {
+                        match pair.value.get("version") {
+                            .Some(.Str(s)) => match rsc_exact_version(s.clone()) {
+                                .Some(v) => { let _ = out.insert(name, v) }
+                                .None => {}
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    match root.get("dependencies") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                if !out.contains(pair.key.clone()) {
+                    match pair.value.get("version") {
+                        .Some(.Str(s)) => match rsc_exact_version(s.clone()) {
+                            .Some(v) => { let _ = out.insert(pair.key.clone(), v) }
+                            .None => {}
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn rsc_pnpm_versions_from_text(text: str) -> Map<str, str> {
+    match rsc_pnpm_fast_versions(text.clone()) {
+        .Some(fast) => return fast,
+        .None => {}
+    }
+    let out: Map<str, str> = Map.new()
+    let normalized = rsc_pnpm_project_text(text)
+    let doc = YamlDoc.parse(normalized) catch { _ => return out }
+    let root_id = doc.root() ?? return out
+    let root = doc.value(root_id)
+    let projects_opt: Option<YamlValue> = match root.get("projects") {
+        .Some(v) => .Some(v),
+        .None => root.get("importers")
+    }
+    let importer: YamlValue = match projects_opt {
+        .Some(projs) => match projs.get(".") {
+            .Some(v) => v,
+            .None => projs
+        },
+        .None => root
+    }
+    for section in rsc_pkg_sections() {
+        match importer.get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    if !out.contains(pair.key.clone()) {
+                        match rsc_pnpm_version_value(pair.value) {
+                            .Some(v) => { let _ = out.insert(pair.key.clone(), v) }
+                            .None => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn rsc_yarn_versions_from_text(text: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let lower = ascii_lower(text.clone())
+    if lower.contains("# yarn lockfile v1") {
+        for item in rsc_yarn_classic_versions(text) {
+            let sel: str = item.0.clone()
+            let version_opt: Option<str> = match item.1 {
+                .Some(v) => .Some(v.clone()),
+                .None => .None
+            }
+            match version_opt {
+                .Some(v) => {
+                    if !out.contains(sel.clone()) {
+                        let _ = out.insert(sel.clone(), v)
+                    }
+                }
+                .None => {}
+            }
+        }
+        return out
+    }
+    let doc = YamlDoc.parse(text) catch { _ => return out }
+    let root_id = doc.root() ?? return out
+    let root = doc.value(root_id)
+    match root {
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == "__metadata" {
+                    continue
+                }
+                let version_opt: Option<str> = match pair.value.get("version") {
+                    .Some(.Str(v)) => rsc_exact_version(v.clone()),
+                    _ => .None
+                }
+                match version_opt {
+                    .Some(exact) => {
+                        for raw_sel in pair.key.split(",") {
+                            let sel = raw_sel.trim().clone()
+                            let unquoted = if sel.starts_with("\"") && sel.ends_with("\"") && sel.len() >= 2 {
+                                sel[1..sel.len() - 1].clone()
+                            } else {
+                                sel
+                            }
+                            if unquoted.len() > 0 && !out.contains(unquoted.clone()) {
+                                let _ = out.insert(unquoted, exact.clone())
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn rsc_bun_versions_from_text(text: str) -> (bool, Set<str>, Map<str, str>) {
+    let has_deps = false
+    let deps: Set<str> = Set.new()
+    let out: Map<str, str> = Map.new()
+    let cleaned = rsc_strip_json_comments(text)
+    let .Some(root) = parse_package_json_object_text(cleaned) else { return (has_deps, deps, out) }
+    let workspaces = root.get("workspaces") ?? .Null
+    let root_ws = match workspaces.get("") {
+        .Some(v) => v,
+        .None => workspaces
+    }
+    match root_ws.get("dependencies") {
+        .Some(.Map(pairs)) => {
+            has_deps = true
+            for pair in pairs {
+                let _ = deps.insert(pair.key.clone())
+            }
+        }
+        _ => {}
+    }
+    match root.get("packages") {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                match pair.value {
+                    .Seq(items) => {
+                        if items.len() > 0 {
+                            match items[0] {
+                                .Str(first) => {
+                                    let prefix = "${pair.key}@"
+                                    if first.starts_with(prefix.clone()) {
+                                        let v = first[prefix.len()..].clone()
+                                        match rsc_exact_version(v) {
+                                            .Some(exact) => { let _ = out.insert(pair.key.clone(), exact) }
+                                            .None => {}
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    (has_deps, deps, out)
+}
+
+fn rsc_pkg_has_any_dependency(pkg: YamlValue) -> bool {
+    for section in rsc_pkg_sections() {
+        match pkg.get(section) {
+            .Some(.Map(pairs)) => {
+                if pairs.len() > 0 {
+                    return true
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn rsc_populate_scan_caches(
+    mut scan: RepositoryScanContext,
+    pkg_value: YamlValue,
+    parse_locks: bool,
+) {
+    scan.package_dep_specs = rsc_dep_specs_from_pkg(pkg_value)
+    scan.package_dep_specs_ready = true
+    if !parse_locks {
+        return
+    }
+    match scan.cached_text("package-lock.json".clone()) {
+        .Some(text) => { scan.lock_npm_versions = rsc_npm_versions_from_text(text) }
+        .None => {}
+    }
+    match scan.cached_text("pnpm-lock.yaml".clone()) {
+        .Some(text) => { scan.lock_pnpm_versions = rsc_pnpm_versions_from_text(text) }
+        .None => {}
+    }
+    match scan.cached_text("yarn.lock".clone()) {
+        .Some(text) => {
+            scan.lock_yarn_classic = ascii_lower(text.clone()).contains("# yarn lockfile v1")
+            scan.lock_yarn_versions = rsc_yarn_versions_from_text(text)
+        }
+        .None => {}
+    }
+    match scan.cached_text("bun.lock".clone()) {
+        .Some(text) => {
+            let parsed = rsc_bun_versions_from_text(text)
+            scan.lock_bun_has_dependencies = parsed.0
+            scan.lock_bun_dependencies = parsed.1
+            scan.lock_bun_versions = parsed.2
+        }
+        .None => {}
+    }
+    scan.lock_versions_ready = true
+}
+
 fn rsc_locked_version(scan: RepositoryScanContext, name: str, spec: str) -> Option<str> {
-    let packaged = rsc_package_lock_version(scan.clone(), name.clone())
+    let packaged = rsc_package_lock_version(scan, name.clone())
     if packaged.is_some() {
         return packaged
     }
-    let pnpm = rsc_pnpm_lock_version(scan.clone(), name.clone())
+    let pnpm = rsc_pnpm_lock_version(scan, name.clone())
     if pnpm.is_some() {
         return pnpm
     }
-    let yarn = rsc_yarn_lock_version(scan.clone(), name.clone(), spec.clone())
+    let yarn = rsc_yarn_lock_version(scan, name.clone(), spec.clone())
     if yarn.is_some() {
         return yarn
     }
@@ -787,7 +1415,7 @@ pub fn effective_dependency_version_spec(
         return .None
     }
     for name in names {
-        match rsc_locked_version(scan.clone(), name, trimmed.clone()) {
+        match rsc_locked_version(scan, name, trimmed.clone()) {
             .Some(v) => return .Some(v),
             .None => {}
         }
@@ -1045,7 +1673,7 @@ fn rsc_collect_python(scan: RepositoryScanContext, pkg_text: str) -> PythonSigna
     let signal_files = "pyproject.toml|requirements.txt|requirements-dev.txt|dev-requirements.txt|setup.cfg|tox.ini|.pre-commit-config.yaml|.pre-commit-config.yml"
         .split("|")
     for name in signal_files {
-        match rsc_read_root(scan.clone(), name) {
+        match rsc_read_root(scan, name) {
             .Some(text) => {
                 mut_text.push(ascii_lower(text))
             }
@@ -1135,7 +1763,7 @@ fn rsc_count_shell_commands(script: str) -> u64 {
     count
 }
 
-fn rsc_collect_husky(scan: RepositoryScanContext, pkg_text: str) -> HuskySignals needs { std.sys.Fs } {
+fn rsc_collect_husky(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: str) -> HuskySignals needs { std.sys.Fs } {
     let h = HuskySignals {
         uses_husky: false,
         uses_lint_staged: false,
@@ -1156,8 +1784,9 @@ fn rsc_collect_husky(scan: RepositoryScanContext, pkg_text: str) -> HuskySignals
     let text_lower = ascii_lower(pkg_text.clone())
     h.uses_husky = text_lower.contains("husky") || scan.path_exists(scan.resolve(".husky"))
     h.uses_lint_staged = text_lower.contains("lint-staged")
-    match parse_package_json_object_text(pkg_text.clone()) {
-        .Some(pkg) => {
+    match pkg {
+        .Null => {}
+        _ => {
             match rsc_dep_spec_in(pkg.clone(), "husky".clone()) {
                 .Some(spec) => {
                     h.version_spec = .Some(spec.clone())
@@ -1216,7 +1845,6 @@ fn rsc_collect_husky(scan: RepositoryScanContext, pkg_text: str) -> HuskySignals
                 .None => {}
             }
         }
-        .None => {}
     }
     if scan.path_exists(scan.resolve(".husky")) {
         let entries = std.sys.Fs.list(scan.resolve(".husky")) catch { _ => Vec.new() }
@@ -1272,7 +1900,7 @@ fn rsc_find_manifest_spec(
         let entry = scan.load_package_json(manifests[idx])
         match entry.value {
             .Some(pkg) => {
-                match rsc_locked_spec(scan.clone(), pkg, names.clone()) {
+                match rsc_locked_spec(scan, pkg, names.clone()) {
                     .Some(spec) => return .Some(spec.clone()),
                     .None => {}
                 }
@@ -1453,7 +2081,7 @@ fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text:
     f.uses_lerna = rsc_dep_has(pkg.clone(), "lerna") || scan.path_exists(scan.resolve("lerna.json"))
     f.uses_angular_cli = rsc_dep_has(pkg.clone(), "@angular/cli")
     for name in ["angular.json", ".angular.json"] {
-        match rsc_read_root(scan.clone(), name) {
+        match rsc_read_root(scan, name) {
             .Some(text) => {
                 f.uses_angular_cli = true
                 let lower = ascii_lower(text.clone())
@@ -1894,7 +2522,7 @@ fn rsc_collect_tailwind(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: s
     let config_files = "tailwind.config.js|tailwind.config.cjs|tailwind.config.mjs|tailwind.config.ts|tailwind.config.cts|tailwind.config.mts"
         .split("|")
     for name in config_files {
-        match rsc_read_root(scan.clone(), name) {
+        match rsc_read_root(scan, name) {
             .Some(content) => {
                 t.uses_tailwind = true
                 if rsc_tw_has_config_plugins(content.clone()) {
@@ -1910,7 +2538,7 @@ fn rsc_collect_tailwind(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: s
     let postcss_files = "postcss.config.js|postcss.config.cjs|postcss.config.mjs|postcss.config.ts|postcss.config.cts|postcss.config.mts|.postcssrc|.postcssrc.json|.postcssrc.yaml|.postcssrc.yml|.postcssrc.js|.postcssrc.cjs|.postcssrc.mjs"
         .split("|")
     for name in postcss_files {
-        match rsc_read_root(scan.clone(), name) {
+        match rsc_read_root(scan, name) {
             .Some(content) => {
                 let lower = ascii_lower(content.clone())
                 if lower.contains("tailwindcss") {
@@ -1923,7 +2551,7 @@ fn rsc_collect_tailwind(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: s
             .None => {}
         }
     }
-    match rsc_read_root(scan.clone(), ".browserslistrc".clone()) {
+    match rsc_read_root(scan, ".browserslistrc".clone()) {
         .Some(content) => {
             if rsc_tw_has_legacy_targets(content) {
                 t.has_legacy_browser_targets = true
@@ -1979,7 +2607,7 @@ fn rsc_collect_native_packages(
         .split("|")
     let python_names = "cryptography|lxml|orjson".split("|")
     for name in signal_files {
-        match rsc_read_root(scan.clone(), name) {
+        match rsc_read_root(scan, name) {
             .Some(text) => {
                 let lower = ascii_lower(text)
                 for pkg_name in python_names.clone() {
@@ -1997,16 +2625,51 @@ fn rsc_collect_native_packages(
     }
 }
 
+fn rsc_prime_inventory(mut scan: RepositoryScanContext, files: Vec<str>) {
+    scan.inventory_files = files.clone()
+    scan.sorted_paths = files.clone()
+    scan.inventory_ready = true
+    let dockerfiles: Vec<str> = Vec.new()
+    let tf_files: Vec<str> = Vec.new()
+    for path in files {
+        let base = if path.contains("/") {
+            let slash = path.rfind("/") ?? 0
+            path[slash + 1..].clone()
+        } else {
+            path.clone()
+        }
+        if base == "Dockerfile" || base.starts_with("Dockerfile.")
+            || base.ends_with(".Dockerfile") || base.ends_with(".dockerfile")
+        {
+            dockerfiles.push(path.clone())
+        }
+        if path.ends_with(".tf") {
+            tf_files.push(path.clone())
+        }
+    }
+    scan.dockerfile_paths = dockerfiles
+    scan.tf_paths = tf_files
+}
+
 pub fn build_repository_context(
     repo_root: str,
     workflow_count: u64,
     heavy_workflow_count: u64,
     reusable_workflow_job_count: u64,
     primary_workflow_path: Option<str>,
-) -> RuleContext needs { std.sys.Fs } {
+) -> RuleContext needs { std.sys.Fs, std.sys.Process } {
     let context = RuleContext.new()
     let scan = RepositoryScanContext.new(repo_root)
+    scan.tracked_paths = scan.tracked_files()
+    scan.estimated_files = scan.estimate_visible_file_count()
     let all_files = scan.walk_files(".")
+    rsc_prime_inventory(mut scan, all_files.clone())
+    if scan.estimated_files.is_none() {
+        match scan.tracked_paths.clone() {
+            .Some(files) => scan.estimated_files = .Some(files.len()),
+            .None => scan.estimated_files = .Some(all_files.len())
+        }
+    }
     let root_entries = std.sys.Fs.list(scan.repo_root) catch { _ => Vec.new() }
     for entry in root_entries {
         match entry.kind {
@@ -2071,7 +2734,7 @@ pub fn build_repository_context(
             || base.ends_with(".sh") || base.ends_with(".bash")
             || base == "amplify.yml" || base == "amplify.yaml"
             || rel == ".circleci/config.yml" || rel == ".circleci/config.yaml"
-            || base == "Makefile" || base == "makefile" || base == "GNUmakefile"
+            || base == "Makefile" || base == "makefile" || base == "GNUmakefile" || base.ends_with(".mk")
             || base.ends_with(".json") || base.ends_with(".tfvars")
             || base == "go.mod" || base.ends_with(".go")
             || base == "webpack.config.js" || base == "webpack.config.ts"
@@ -2119,6 +2782,7 @@ pub fn build_repository_context(
             || base.ends_with(".mjs") || base.ends_with(".cjs")
             || base.ends_with(".snap")
             || rel.ends_with("/.config/nextest.toml")
+            || rel == ".gitmodules"
         if preload {
             match scan.read_text_file_or_warn(scan.resolve(rel.clone())) {
                 .Some(text) => {
@@ -2131,6 +2795,7 @@ pub fn build_repository_context(
     }
     let ws_manifests = scan.workspace_package_json_paths()
     scan.workspace_manifests = ws_manifests.clone()
+    scan.workspace_manifests_ready = true
     let root_entry = scan.load_package_json("package.json")
     match root_entry.value {
         .Some(v) => {
@@ -2139,11 +2804,15 @@ pub fn build_repository_context(
         .None => {}
     }
     let idx: u64 = 0
+    let mut_has_deps = false
     while idx < ws_manifests.len() {
         let mp = ws_manifests[idx]
         let entry = scan.load_package_json(mp.clone())
         match entry.value {
             .Some(v) => {
+                if rsc_pkg_has_any_dependency(v.clone()) {
+                    mut_has_deps = true
+                }
                 let _ = scan.package_json_values.insert(mp.clone(), v.clone())
             }
             .None => {}
@@ -2156,7 +2825,6 @@ pub fn build_repository_context(
             let _ = scan.known_dirs.insert(ignored_dir.clone())
         }
     }
-    context.scan_context = .Some(scan.clone())
     context.primary_workflow_path = primary_workflow_path.clone()
     context.repository.workflow_count = workflow_count
     let composite_actions: u64 = 0
@@ -2183,8 +2851,10 @@ pub fn build_repository_context(
         || composite_actions >= 2
         || has_markers
     let pkg_entry = scan.load_package_json("package.json")
-    let pkg_text = pkg_entry.text ?? ""
+    let pkg_text = scan.cached_text("package.json".clone()) ?? ""
     let pkg_value = pkg_entry.value ?? .Null
+    let parse_locks = mut_has_deps || rsc_pkg_has_any_dependency(pkg_value.clone())
+    rsc_populate_scan_caches(mut scan, pkg_value.clone(), parse_locks)
     context.npm.package_manager = rsc_detect_package_manager(scan, pkg_value.clone())
     context.npm.lifecycle_hook_scripts = rsc_collect_lifecycle_hooks(pkg_value.clone())
     context.npm.package_script_env_references = rsc_collect_script_env_refs(pkg_value.clone())
@@ -2212,9 +2882,9 @@ pub fn build_repository_context(
     context.eslint = rsc_collect_eslint(scan, pkg_value.clone(), pkg_text.clone())
     context.prettier = rsc_collect_prettier(scan, pkg_value.clone(), pkg_text.clone())
     context.python = rsc_collect_python(scan, pkg_text.clone())
-    context.husky = rsc_collect_husky(scan, pkg_text.clone())
+    context.husky = rsc_collect_husky(scan, pkg_value.clone(), pkg_text.clone())
     context.frameworks = rsc_collect_frameworks(scan, pkg_value.clone(), pkg_text.clone())
-    context.native_packages = rsc_collect_native_packages(scan.clone(), pkg_value.clone())
+    context.native_packages = rsc_collect_native_packages(scan, pkg_value.clone())
     context.jest = rsc_collect_jest(scan, pkg_value.clone())
     context.tailwind = rsc_collect_tailwind(scan, pkg_value.clone(), pkg_text.clone())
     let ts_spec = rsc_locked_spec(scan, pkg_value.clone(), "typescript".split("|"))
@@ -2231,5 +2901,6 @@ pub fn build_repository_context(
     context.repository.docker.has_bake_file = scan.path_exists(scan.resolve("docker-bake.hcl"))
         || scan.path_exists(scan.resolve("docker-bake.json"))
         || scan.path_exists(scan.resolve("docker-bake.override.hcl"))
+    context.scan_context = .Some(scan)
     context
 }

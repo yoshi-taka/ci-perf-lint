@@ -136,7 +136,7 @@ fn pnr_has_known_hooks(
     if manifest.starts_with("../") {
         return false
     }
-    match context.scan_context.clone() {
+    match context.scan_context {
         .Some(scan) => {
             match scan.cached_text(manifest) {
                 .Some(text) => {
@@ -254,11 +254,11 @@ pub fn check_prefer_node_run_over_npm_run(
                 continue
             }
             let directory = workflow_working_directory(workflow, job, step)
-            if pnr_has_known_hooks(context.clone(), run.script.clone(), directory) {
+            if pnr_has_known_hooks(context, run.script.clone(), directory) {
                 mut_index += 1
                 continue
             }
-            let evidence = pnr_compatibility_evidence(context.clone(), run.script.clone())
+            let evidence = pnr_compatibility_evidence(context, run.script.clone())
             let job_label = json_str(job.id.clone())
             let script_label = json_str(run.script.clone())
             let message = "Job "

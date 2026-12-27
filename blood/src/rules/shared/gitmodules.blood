@@ -1,0 +1,124 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/gitmodules.ts.
+
+fn gm_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+/// Parse a `[submodule "name"]` section header and return the unescaped name.
+/// Trailing text after `]` is allowed, matching the TS regex.
+fn gm_parse_submodule_section(line: str) -> Option<str> {
+    if line.len() < 2 || line.byte(0) != 91 || !line.contains("]") {
+        return .None
+    }
+    let close = line.find("]") ?? line.len()
+    let inner = line[1..close].trim()
+    if !starts_with_ci(inner, "submodule") {
+        return .None
+    }
+    let mut_i: u64 = 9
+    if mut_i >= inner.len() || !gm_is_ws(inner.byte(mut_i)) {
+        return .None
+    }
+    while mut_i < inner.len() && gm_is_ws(inner.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= inner.len() || inner.byte(mut_i) != 34 {
+        return .None
+    }
+    mut_i += 1
+    let name = ""
+    while mut_i < inner.len() {
+        let b = inner.byte(mut_i)
+        if b == 34 {
+            mut_i += 1
+            while mut_i < inner.len() && gm_is_ws(inner.byte(mut_i)) {
+                mut_i += 1
+            }
+            if mut_i != inner.len() {
+                return .None
+            }
+            return .Some(name)
+        }
+        if b == 92 {
+            if mut_i + 1 >= inner.len() {
+                return .None
+            }
+            let end = utf8_char_end(inner, mut_i + 1)
+            name.push(inner[mut_i + 1..end].clone())
+            mut_i = end
+            continue
+        }
+        let end = utf8_char_end(inner, mut_i)
+        name.push(inner[mut_i..end].clone())
+        mut_i = end
+    }
+    .None
+}
+
+fn gm_other_section(line: str) -> bool {
+    line.len() > 0 && line.byte(0) == 91 && line.contains("]")
+}
+
+fn gm_line_has_path_key(line: str) -> bool {
+    if !line.contains("=") {
+        return false
+    }
+    let eq = line.find("=") ?? 0
+    if eq == 0 {
+        return false
+    }
+    let prefix = line[..eq]
+    if prefix.contains("#") || prefix.contains(";") {
+        return false
+    }
+    ascii_lower(prefix.trim().clone()) == "path"
+}
+
+/// Count submodule sections in a `.gitmodules` git-config document.
+/// Comments and unrelated config sections are ignored; names are case-sensitive
+/// while the `submodule` section keyword is matched case-insensitively.
+pub fn git_count_submodule_entries(text: str) -> u64 {
+    let names: Set<str> = Set.new()
+    let in_submodule = false
+    let current_name = ""
+    let has_path = false
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim().clone()
+        if line.len() == 0 || line.starts_with("#") || line.starts_with(";") {
+            continue
+        }
+        match gm_parse_submodule_section(line.clone()) {
+            .Some(name) => {
+                if in_submodule && current_name.len() > 0 && has_path {
+                    let _ = names.insert(current_name.clone())
+                }
+                in_submodule = true
+                current_name = name
+                has_path = false
+                continue
+            }
+            .None => {}
+        }
+        if gm_other_section(line.clone()) {
+            if in_submodule && current_name.len() > 0 && has_path {
+                let _ = names.insert(current_name.clone())
+            }
+            in_submodule = false
+            current_name = ""
+            has_path = false
+            continue
+        }
+        if !in_submodule {
+            continue
+        }
+        if gm_line_has_path_key(line.clone()) {
+            has_path = true
+        }
+    }
+    if in_submodule && current_name.len() > 0 && has_path {
+        let _ = names.insert(current_name.clone())
+    }
+    names.len()
+}

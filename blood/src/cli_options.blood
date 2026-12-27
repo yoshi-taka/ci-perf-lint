@@ -1,7 +1,11 @@
 namespace actions_performance_lint
 
-// Port of src/main.ts argument parsing (major flags; fix/diff execution is
-// handled separately by the CLI).
+// Port of src/main.ts argument parsing and src/cli-option-resolver.ts.
+
+pub struct CliResolvedAlias {
+    pub input: str
+    pub resolved: str
+}
 
 pub struct CliOptions {
     pub target_path: str
@@ -18,11 +22,9 @@ pub struct CliOptions {
     pub diff: bool
     pub show_workflows: bool
     pub show_all_locations: bool
-    pub timings: bool
-    pub list_rules: bool
     pub version: bool
     pub assume_visibility: Option<str>
-    pub resolved_aliases: Vec<str>
+    pub resolved_aliases: Vec<CliResolvedAlias>
 }
 
 pub enum CliParseResult {
@@ -47,8 +49,6 @@ pub fn cli_default_options() -> CliOptions {
         diff: false,
         show_workflows: false,
         show_all_locations: false,
-        timings: false,
-        list_rules: false,
         version: false,
         assume_visibility: .None,
         resolved_aliases: Vec.new(),
@@ -70,63 +70,211 @@ fn cli_fail_on_valid(value: str) -> bool {
     in_strs(["error", "warning", "suggestion", "none"], value)
 }
 
-fn cli_parse_u64_digits(value: str) -> Option<u64> {
-    if value.is_empty() {
+fn cli_parse_number_integer(value: str) -> Option<u64> {
+    let trimmed = value.trim().clone()
+    if trimmed.is_empty() {
         return .None
     }
-    let n: u64 = 0
-    let i: u64 = 0
-    while i < value.len() {
-        let b = value.byte(i)
+    let start: u64 = if trimmed.starts_with("-") || trimmed.starts_with("+") { 1 } else { 0 }
+    if start >= trimmed.len() {
+        return .None
+    }
+    let dot = trimmed.find(".") ?? trimmed.len()
+    if dot < trimmed.len() {
+        // JS Number accepts integral decimals such as "1.0" but not "2.5".
+        let fraction = trimmed[dot + 1..].clone()
+        if fraction.is_empty() {
+            return .None
+        }
+        let fi: u64 = 0
+        while fi < fraction.len() {
+            if fraction.byte(fi) != 48 {
+                return .None
+            }
+            fi += 1
+        }
+    }
+    let whole = trimmed[start..dot].clone()
+    if whole.is_empty() {
+        return .None
+    }
+    let mut_n: u64 = 0
+    let wi: u64 = 0
+    while wi < whole.len() {
+        let b = whole.byte(wi)
         if b < 48 || b > 57 {
             return .None
         }
-        n = n * 10 + (b - 48).to_u64()
-        i += 1
+        mut_n = mut_n * 10 + (b - 48).to_u64()
+        wi += 1
     }
-    if n == 0 { .None } else { .Some(n) }
+    if trimmed.starts_with("-") || mut_n == 0 {
+        return .None
+    }
+    .Some(mut_n)
+}
+
+fn cli_levenshtein(left: str, right: str) -> u64 {
+    let rlen = right.len()
+    let mut_prev: Vec<u64> = Vec.new()
+    let mut_cur: Vec<u64> = Vec.new()
+    let j: u64 = 0
+    while j <= rlen {
+        mut_prev.push(j)
+        mut_cur.push(0)
+        j += 1
+    }
+    let li: u64 = 1
+    while li <= left.len() {
+        mut_cur[0] = li
+        let ri: u64 = 1
+        while ri <= rlen {
+            let cost: u64 = if left.byte(li - 1) == right.byte(ri - 1) { 0 } else { 1 }
+            let deletion = mut_prev[ri] + 1
+            let insertion = mut_cur[ri - 1] + 1
+            let substitution = mut_prev[ri - 1] + cost
+            let best = if deletion < insertion {
+                if deletion < substitution { deletion } else { substitution }
+            } else {
+                if insertion < substitution { insertion } else { substitution }
+            }
+            mut_cur[ri] = best
+            ri += 1
+        }
+        let k: u64 = 0
+        while k < mut_prev.len() {
+            mut_prev[k] = mut_cur[k]
+            k += 1
+        }
+        li += 1
+    }
+    mut_prev[rlen]
+}
+
+fn cli_flag_distance(input: str, flag: str) -> u64 {
+    let mut_best = cli_levenshtein(input, flag)
+    for suffix in ["-only", "-locations", "-workflows"] {
+        if flag.ends_with(suffix) && flag.len() > suffix.len() {
+            let variant = flag[..flag.len() - suffix.len()].clone()
+            let d = cli_levenshtein(input, variant)
+            if d < mut_best {
+                mut_best = d
+            }
+        }
+    }
+    mut_best
+}
+
+struct CliScoredFlag {
+    flag: str
+    distance: u64
+}
+
+fn cli_compare_scored(a: CliScoredFlag, b: CliScoredFlag) -> Ordering {
+    if a.distance < b.distance {
+        .Less
+    } else if a.distance > b.distance {
+        .Greater
+    } else if a.flag < b.flag {
+        .Less
+    } else if a.flag > b.flag {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+fn cli_similar_flags(arg: str, known: Vec<str>) -> Vec<str> {
+    let scored: Vec<CliScoredFlag> = Vec.new()
+    for flag in known {
+        scored.push(CliScoredFlag {
+            flag: flag.clone(),
+            distance: cli_flag_distance(arg, flag),
+        })
+    }
+    scored.sort_by { a, b => cli_compare_scored(a, b) }
+    if scored.len() == 0 {
+        return Vec.new()
+    }
+    let best = scored[0].distance
+    let mut_limit = (arg.len() * 35) / 100
+    if mut_limit < 2 {
+        mut_limit = 2
+    }
+    if best > mut_limit {
+        return Vec.new()
+    }
+    let threshold = if best + 1 > 2 { best + 1 } else { 2 }
+    let out: Vec<str> = Vec.new()
+    for entry in scored {
+        if entry.distance <= threshold && out.len() < 6 {
+            out.push(entry.flag.clone())
+        }
+    }
+    out
+}
+
+pub struct CliResolvedFlag {
+    pub flag: str
+    pub resolved_from: Option<str>
+}
+
+fn cli_known_flags() -> Vec<str> {
+    "--help|--version|--format|--fail-on|--exit-zero|--top|--mode|--findings-only|--fix|--diff|--workflow-only|--repository-only|--assume-visibility|--show-workflows|--show-all-locations"
+        .split("|")
 }
 
 /// Resolve unambiguous long-option prefixes like the TS CLI resolver.
-fn cli_resolve_flag(flag: str) -> Result<str, str> {
-    let known = [
-        "--help",
-        "--version",
-        "--format",
-        "--fail-on",
-        "--exit-zero",
-        "--top",
-        "--mode",
-        "--findings-only",
-        "--fix",
-        "--diff",
-        "--workflow-only",
-        "--repository-only",
-        "--assume-visibility",
-        "--show-workflows",
-        "--show-all-locations",
-        "--timings",
-        "--list-rules",
-        "--json",
-    ]
-    if in_strs(known, flag) {
-        return .Ok(flag.clone())
+fn cli_resolve_flag(arg: str) -> Result<CliResolvedFlag, str> {
+    let known = cli_known_flags()
+    if !arg.starts_with("--") {
+        return .Ok(CliResolvedFlag { flag: arg.clone(), resolved_from: .None })
     }
-    let found = ""
-    let count: u64 = 0
-    for candidate in known {
-        if candidate.starts_with(flag) {
-            found = candidate.clone()
-            count += 1
+    if known.contains(arg) {
+        return .Ok(CliResolvedFlag { flag: arg.clone(), resolved_from: .None })
+    }
+    let matches: Vec<str> = Vec.new()
+    for flag in known.clone() {
+        if flag.starts_with(arg) {
+            matches.push(flag.clone())
         }
     }
-    if count == 1 {
-        return .Ok(found)
+    if matches.len() == 1 {
+        return .Ok(CliResolvedFlag {
+            flag: matches[0].clone(),
+            resolved_from: .Some(arg.clone()),
+        })
     }
-    if count > 1 {
-        return .Err("ambiguous option: $flag".clone())
+    if matches.len() > 1 {
+        let mut_list = ""
+        let idx: u64 = 0
+        while idx < matches.len() {
+            if idx > 0 {
+                mut_list.push(", ")
+            }
+            mut_list.push(matches[idx].clone())
+            idx += 1
+        }
+        return .Err("ambiguous option: $arg (could be $mut_list)".clone())
     }
-    .Err("unknown option: $flag".clone())
+    let similar = cli_similar_flags(arg, known)
+    if similar.len() == 0 {
+        return .Err("unknown option: $arg".clone())
+    }
+    let message = "unknown option: $arg\n\nThe most similar options are"
+    for flag in similar {
+        message.push("\n\t")
+        message.push(flag)
+    }
+    .Err(message)
+}
+
+fn cli_value_or_undefined(args: Vec<str>, index: u64) -> str {
+    if index + 1 < args.len() {
+        args[index + 1].clone()
+    } else {
+        "undefined".clone()
+    }
 }
 
 pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
@@ -136,16 +284,18 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
     while i < args.len() {
         let raw = args[i]
         let mut_arg = raw.clone()
-        if raw.starts_with("--") {
-            match cli_resolve_flag(raw) {
-                .Ok(flag) => {
-                    mut_arg = flag
-                    if mut_arg != raw && mut_arg.starts_with(raw) {
-                        options.resolved_aliases.push("resolve $raw $mut_arg")
-                    }
+        match cli_resolve_flag(raw.clone()) {
+            .Ok(resolved) => {
+                mut_arg = resolved.flag.clone()
+                match resolved.resolved_from {
+                    .Some(input) => options.resolved_aliases.push(CliResolvedAlias {
+                        input,
+                        resolved: resolved.flag.clone(),
+                    }),
+                    .None => {}
                 }
-                .Err(message) => return CliParseResult.Error(message)
             }
+            .Err(message) => return CliParseResult.Error(message)
         }
         if mut_arg == "--help" || mut_arg == "-h" {
             return .Help
@@ -155,22 +305,9 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
             i += 1
             continue
         }
-        if mut_arg == "--json" {
-            options.format = "json".clone()
-            i += 1
-            continue
-        }
-        if mut_arg == "--list-rules" {
-            options.list_rules = true
-            i += 1
-            continue
-        }
         if mut_arg == "--format" {
-            if i + 1 >= args.len() {
-                return CliParseResult.Error("Missing value for --format".clone())
-            }
-            let value = args[i + 1]
-            if !cli_format_valid(value) {
+            let value = cli_value_or_undefined(args.clone(), i)
+            if !cli_format_valid(value.clone()) {
                 return CliParseResult.Error("Unsupported format: $value".clone())
             }
             options.format = value.clone()
@@ -178,11 +315,8 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
             continue
         }
         if mut_arg == "--fail-on" {
-            if i + 1 >= args.len() {
-                return CliParseResult.Error("Missing value for --fail-on".clone())
-            }
-            let value = args[i + 1]
-            if !cli_fail_on_valid(value) {
+            let value = cli_value_or_undefined(args.clone(), i)
+            if !cli_fail_on_valid(value.clone()) {
                 return CliParseResult.Error("Unsupported fail-on severity: $value".clone())
             }
             options.fail_on = value.clone()
@@ -195,11 +329,8 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
             continue
         }
         if mut_arg == "--top" {
-            if i + 1 >= args.len() {
-                return CliParseResult.Error("Missing value for --top".clone())
-            }
-            let value = args[i + 1]
-            match cli_parse_u64_digits(value) {
+            let value = cli_value_or_undefined(args.clone(), i)
+            match cli_parse_number_integer(value.clone()) {
                 .Some(n) => {
                     options.top = n
                     options.top_specified = true
@@ -210,11 +341,8 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
             continue
         }
         if mut_arg == "--mode" {
-            if i + 1 >= args.len() {
-                return CliParseResult.Error("Missing value for --mode".clone())
-            }
-            let value = args[i + 1]
-            if !cli_mode_valid(value) {
+            let value = cli_value_or_undefined(args.clone(), i)
+            if !cli_mode_valid(value.clone()) {
                 return CliParseResult.Error("Unsupported mode: $value".clone())
             }
             options.mode = value.clone()
@@ -237,10 +365,7 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
             continue
         }
         if mut_arg == "--assume-visibility" {
-            if i + 1 >= args.len() {
-                return CliParseResult.Error("Missing value for --assume-visibility".clone())
-            }
-            let value = args[i + 1]
+            let value = cli_value_or_undefined(args.clone(), i)
             if value != "private" && value != "public" {
                 return CliParseResult.Error("Unsupported repository visibility: $value".clone())
             }
@@ -265,11 +390,6 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
         }
         if mut_arg == "--show-all-locations" {
             options.show_all_locations = true
-            i += 1
-            continue
-        }
-        if mut_arg == "--timings" {
-            options.timings = true
             i += 1
             continue
         }

@@ -251,19 +251,19 @@ fn mdc_job_is_release_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool
 }
 
 pub fn check_missing_dependency_cache(workflow: WorkflowDocument) -> Vec<Diagnostic> {
-    check_missing_dependency_cache_inner(workflow, .None)
+    check_missing_dependency_cache_inner(workflow, RuleContext.new())
 }
 
 pub fn check_missing_dependency_cache_with_context(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    check_missing_dependency_cache_inner(workflow, .Some(context.clone()))
+    check_missing_dependency_cache_inner(workflow, context)
 }
 
 fn check_missing_dependency_cache_inner(
     workflow: WorkflowDocument,
-    context: Option<RuleContext>,
+    context: RuleContext,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let meta = missing_dependency_cache_meta()
@@ -338,10 +338,7 @@ fn check_missing_dependency_cache_inner(
                 .None => .Some(step.node)
             }
             let diagnostic = build_diagnostic(workflow, meta, node, .Legacy(details))
-            match context.clone() {
-                .Some(ctx) => findings.push(enrich_dependency_cache(diagnostic, ctx, workflow, job)),
-                .None => findings.push(diagnostic)
-            }
+            findings.push(enrich_dependency_cache(diagnostic, context, workflow, job))
         }
     }
     findings

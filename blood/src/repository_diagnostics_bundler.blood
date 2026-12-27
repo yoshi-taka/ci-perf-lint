@@ -419,8 +419,10 @@ fn rbd_join(items: Vec<str>, sep: str) -> str {
 
 pub fn collect_bundler_external_subpath_leak_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text)
     let pkg = match pkg_opt {
@@ -507,7 +509,7 @@ pub fn collect_bundler_external_subpath_leak_repository(context: RuleContext) ->
             let measurement = "Inspect the bundler's module graph and compare bundle size before and after adding subpath coverage.".clone()
             let ai = "Review ${file} for \"${pkg_name}\" and cover ${examples} using the bundler's supported external API. Preserve intentional bundled subpaths.".clone()
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 file.clone(),
                 message,

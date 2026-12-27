@@ -146,6 +146,9 @@ fn compute_step_facts(d: YamlDoc, step: WorkflowStep) -> StepFacts {
     let is_manual_cache_step = uses.starts_with("actions/cache@")
         || uses.starts_with("actions/cache/restore@")
         || uses.starts_with("actions/cache/save@")
+        || uses.starts_with("yoshi-taka/fast-cache-action@")
+        || uses.starts_with("yoshi-taka/fast-cache-action/restore@")
+        || uses.starts_with("yoshi-taka/fast-cache-action/save@")
 
     let has_dependency_cache_config = false
     let setup_cache_param: Option<str> = .None

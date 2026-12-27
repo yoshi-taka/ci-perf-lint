@@ -453,22 +453,24 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
     let major_opt = context.eslint.eslint_major
     let .Some(major) = major_opt else { return findings }
     let legacy = major < 9
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg_text = erw_cached(scan.clone(), "package.json".clone()) ?? "".clone()
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg_text = erw_cached(scan, "package.json".clone()) ?? "".clone()
     let pkg_opt = parse_package_json_object_text(pkg_text)
     let pkg = pkg_opt ?? .Null
     let scripts = erw_package_scripts(pkg.clone())
     let runs_in_ci = {
         let found = false
-        for workflow in workflows.clone() {
+        for workflow in workflows {
             for job in workflow.jobs.clone() {
                 for step in job.steps.clone() {
-                    let wd = workflow_working_directory(workflow.clone(), job.clone(), step.clone())
+                    let wd = workflow_working_directory(workflow, job, step)
                     if wd != "." && wd != "./" {
                         continue
                     }
-                    let env = workflow_step_env(workflow.clone(), job.clone(), step.clone())
+                    let env = workflow_step_env(workflow, job, step)
                     let has_flat_env = env.contains("ESLINT_USE_FLAT_CONFIG".clone())
                     if !has_flat_env {
                         let run = step.run ?? ""
@@ -495,13 +497,13 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
         .split("|")
     let configs: Vec<str> = Vec.new()
     for file in flat_configs.clone() {
-        if erw_has(scan.clone(), file.clone()) {
+        if erw_has(scan, file.clone()) {
             configs.push(file.clone())
         }
     }
     if legacy {
         for file in legacy_configs.clone() {
-            if erw_has(scan.clone(), file.clone()) {
+            if erw_has(scan, file.clone()) {
                 configs.push(file.clone())
             }
         }
@@ -524,7 +526,7 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
     } else {
         return findings
     }
-    let text = match erw_cached(scan.clone(), file.clone()) {
+    let text = match erw_cached(scan, file.clone()) {
         .Some(t) => t,
         .None => return findings
     }
@@ -581,7 +583,7 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
         "docs/rules/consider-eslint-warning-rules-off-in-ci.md",
     )
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         file.clone(),
         message,

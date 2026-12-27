@@ -52,16 +52,114 @@ fn mmj_format_suggestion(delinquent: Vec<MmjDelinquent>) -> str {
     out
 }
 
+fn mmj_runtime_env_name(name: str) -> bool {
+    name == "MAKEFLAGS" || name == "GNUMAKEFLAGS" || name == "CMAKE_BUILD_PARALLEL_LEVEL"
+}
+
+fn mmj_apply_runtime_environment_write(run: str, mut runtime_env: Map<str, str>) {
+    let updates = github_environment_raw_values(run)
+    updates.for_each { name, value =>
+        if mmj_runtime_env_name(name.clone()) {
+            let _ = runtime_env.insert(name.clone(), value.clone())
+        }
+    }
+}
+
+fn mmj_apply_step_runtime_environment(
+    workflow: WorkflowDocument,
+    step: WorkflowStep,
+    mut runtime_env: Map<str, str>,
+) {
+    if step_is_statically_disabled(workflow.doc, step) {
+        return
+    }
+    mmj_apply_runtime_environment_write(step.run ?? "", mut runtime_env)
+    let uses = match step.uses {
+        .Some(u) => u.clone(),
+        .None => return
+    }
+    let action_path = ca_local_action_path(uses) ?? return
+    match workflow.local_action_steps.lookup(action_path) {
+        .Some(action_steps) => {
+            for action_step in action_steps.clone() {
+                if !step_is_statically_disabled(workflow.doc, action_step) {
+                    mmj_apply_runtime_environment_write(action_step.run ?? "", mut runtime_env)
+                }
+            }
+        }
+        .None => {}
+    }
+}
+
+fn mmj_step_env_with_runtime(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    runtime_env: Map<str, str>,
+) -> Map<str, YamlValue> {
+    let env = workflow_step_env(workflow, job, step)
+    runtime_env.for_each { name, value =>
+        let _ = env.insert(name.clone(), .Str(value.clone()))
+    }
+    match workflow.doc.get(step.node, "env") {
+        .Some(env_id) => match workflow.doc.value(env_id) {
+            .Map(pairs) => {
+                for pair in pairs {
+                    let _ = env.insert(pair.key.clone(), YamlValue.dupe(pair.value))
+                }
+            }
+            _ => {}
+        }
+        .None => {}
+    }
+    env
+}
+
+fn mmj_target_is_internal_parallel(
+    workflow: WorkflowDocument,
+    command: MakeBuildCommand,
+    scan_context: Option<RepositoryScanContext>,
+) -> bool {
+    let parsed = load_makefile_for_make_command(workflow, command.clone(), scan_context) ?? return false
+    let target_names: Vec<str> = Vec.new()
+    for target in command.targets.clone() {
+        if mfp_valid_target_name(target.clone()) {
+            target_names.push(target.clone())
+        }
+    }
+    if target_names.len() == 0 {
+        return false
+    }
+    for name in target_names {
+        let recipes = collect_recipe_chain(name.clone(), parsed.clone())
+        if recipes.len() == 0
+            || !detect_internal_parallel_tool(recipes.clone(), parsed.variables.clone())
+        {
+            return false
+        }
+    }
+    true
+}
+
 pub fn check_missing_make_j_flag(workflow: WorkflowDocument) -> Vec<Diagnostic> {
+    let context = RuleContext.new()
+    check_missing_make_j_flag_with_context(workflow, context)
+}
+
+pub fn check_missing_make_j_flag_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let meta = missing_make_j_flag_meta()
     for job in workflow.jobs {
         let generators: Map<str, Option<str>> = Map.new()
         let delinquent: Vec<MmjDelinquent> = Vec.new()
+        let runtime_env: Map<str, str> = Map.new()
         let si: u64 = 0
         while si < job.steps.len() {
             let step = job.steps[si]
-            let env = mmj_env(workflow, job, step)
+            let env = mmj_step_env_with_runtime(workflow, job, step, runtime_env.clone())
             let cwd = workflow_working_directory(workflow, job, step)
             let commands = collect_make_build_commands(step.run ?? "", env, .Some(cwd))
             let job_make = false
@@ -81,8 +179,10 @@ pub fn check_missing_make_j_flag(workflow: WorkflowDocument) -> Vec<Diagnostic> 
                 if !command.needs_parallel {
                     continue
                 }
-                if command.kind == "make" {
-                    // Makefile recipe chain evidence is unavailable without the parser.
+                if command.kind == "make"
+                    && mmj_target_is_internal_parallel(workflow, command, context.scan_context)
+                {
+                    continue
                 }
                 let generator: Option<str> = match command.directory {
                     .Some(dir) => generators.get(dir.clone()) ?? .None,
@@ -110,6 +210,7 @@ pub fn check_missing_make_j_flag(workflow: WorkflowDocument) -> Vec<Diagnostic> 
             if job_cmake && !delinquent_has(delinquent, si, "cmake") {
                 delinquent.push(MmjDelinquent { step_index: si, kind: "cmake".clone() })
             }
+            mmj_apply_step_runtime_environment(workflow, step, mut runtime_env)
             si += 1
         }
         if delinquent.len() == 0 {

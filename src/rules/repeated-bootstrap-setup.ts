@@ -26,7 +26,7 @@ function bootstrapIdentity(workflow: WorkflowDocument, job: WorkflowJob): string
   const setup = job.steps
     .filter(
       (step) =>
-        /^(?:actions\/(?:checkout|setup-|cache)|pnpm\/action-setup|astral-sh\/setup-uv|gradle\/actions\/setup-gradle)/i.test(
+        /^(?:actions\/(?:checkout|setup-|cache)|yoshi-taka\/fast-cache-action|pnpm\/action-setup|astral-sh\/setup-uv|gradle\/actions\/setup-gradle)/i.test(
           step.uses ?? "",
         ) ||
         Boolean(detectInstallCommandFromText(step.run ?? "")) ||

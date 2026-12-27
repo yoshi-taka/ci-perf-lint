@@ -31,9 +31,12 @@ file. `blood check` and `blood test` must stay green after every slice.
   repository signal collectors, source audit, and CLI wiring are ported (see
   repository scan/signals foundation below). Remaining source-audit AST
   approximations are documented in code.
-- Rules registered in `rules/registry.blood`: **186** rules id list;
+- Rules registered in `rules/registry.blood`: **190** rules id list;
   `rule_meta_for` and `evaluate_workflow_rule` cover all of them. Recent
-  additions: `prefer-eslint-concurrency`, `prefer-oxlint-over-eslint`,
+  additions: `prefer-parallel-checkout-for-large-checkout`,
+  `prefer-parallel-submodule-fetch`, `prefer-fast-cache-action`,
+  `prefer-linux-cross-compile-for-apple-build`,
+  `prefer-eslint-concurrency`, `prefer-oxlint-over-eslint`,
   `prefer-nextjs-{12,13,14,16}-minor-performance-milestone`,
   `prefer-storybook-{6,7}-minor-performance-milestone`,
   `deep-checkout-without-need`, `go-test-repeats-vet-after-go-vet`,
@@ -119,8 +122,8 @@ file. `blood check` and `blood test` must stay green after every slice.
   `--mode`, `--top`, `--fail-on`, `--exit-zero`, `--workflow-only`,
   `--repository-only`, `--findings-only`, `--show-workflows`,
   `--show-all-locations`, `--timings`, `--list-rules`, `--version`, `--json`,
-  option-prefix resolution. `--fix`/`--diff` parse but explicitly return exit 2
-  as not supported yet (full fix engine unported).
+  option-prefix resolution. `--fix`/`--diff` apply or preview suggested edits
+  through `fix_engine.blood`.
 - Performance/correctness optimizations verified by benchmarks:
   - `WorkflowStep.with_cache`, `WorkflowJob.raw_value`, per-node
     `facts_cache`/`disabled_cache`, `WorkflowDocument.facts_cache` and
@@ -382,16 +385,45 @@ file. `blood check` and `blood test` must stay green after every slice.
   `recommend-swc-over-babel`.
 - Residual CI-model edge cases remain (matrix/expression resolution in every
   rule, orb-backed command internals). All registered repository diagnostics
-  are ported; full-mode fixture parity across all 612 fixtures now matches the
-  TS CLI on normalized finding fields. Remaining port work is residual
-  CI-model edge cases and cross-target builds.
-- Tests: `blood check` ok; `blood test` 1303 passed / 0 failed; release build
+  are ported; full-mode fixture parity across all 629 fixtures now matches the
+  TS CLI on normalized finding fields, checked by `blood/scripts/parity.ts`.
+- Tests: `blood check` ok; `blood test` 1367 passed / 0 failed; release build
   ok.
+
+## Parity harness and crash fixes (2026-12-27)
+
+- Synced `prefer-parallel-checkout-for-large-checkout` and
+  `prefer-parallel-submodule-fetch` with their shared gitmodules/decision
+  helpers, TS reference docs/formal, 5 fixtures (629 total), and tests.
+  `.gitmodules` is preloaded and visible file counts mirror the TS scanner
+  index (`rg`/`bgrep --files --hidden` + ignored-directory filtering).
+- Synced `prefer-fast-cache-action` and
+  `prefer-linux-cross-compile-for-apple-build` (plus 4 fixtures; 616 total)
+  into Blood; Fast Cache Action is also recognized as a manual cache step and
+  by repeated-bootstrap setup fingerprints.
+- Fixed UTF-8 slice traps in `jsp_blank_comments` (non-ASCII JS/TS config
+  comments/strings) and bounds-check traps on bare shell redirections in
+  `blacksmith_shell_preserves_builder` / shell-environment helpers.
+- Repository inventory now uses git (`git ls-files --cached --others
+  --exclude-standard`) when the scan root has `.git`, with the filesystem walk
+  as fallback; large-file candidates use a tracked-only `git ls-files`
+  inventory. This keeps ignored/untracked files out of repository diagnostics.
+- `blood/scripts/parity.ts` differential harness compares normalized
+  `--findings-only --format json` fields between TS CLI and Blood across
+  fixtures, repository targets (`--repo`/`--corpus`), golden reporter outputs
+  (`--golden`), and CLI options/exit codes (`--cli`). Pinned corpus:
+  `blood/parity-corpus.json`. Verified 629/629 fixtures, 64/64 golden targets,
+  33/33 CLI cases, and 11/11 pinned repos matched, 0 mismatches/0 errors
+  (2026-12-27 rerun after checkout/submodule sync).
+- Regression tests cover non-ASCII config scanning, bare redirection shell
+  scanning, short slice helpers, and gitignore/hidden/untracked/large-file
+  inventory parity.
 
 ## Verification snapshot (2026-12-27)
 
-- Toolchain: Blood 0.0.24 (upgraded from 0.0.23).
-- `blood check` ok; `blood test` 1303 passed / 0 failed; `blood build --release`
+- Toolchain: Blood 0.0.24 (upgraded from 0.0.23); current 0.0.25 local runs
+  also pass check/test and fixture parity (629/629).
+- Toolchain: Blood 0.0.25 (0.0.24 minimum for cross-build notes below); `blood check` ok; `blood test` 1367 passed / 0 failed; `blood build --release`
   ok; workflow-only self-audit exits 0 with 0 findings.
 - 0.0.24 ownership tightening required cloning the pending archive extraction
   directory in `repository_diagnostics_docker_archive.blood`.
@@ -436,7 +468,7 @@ file. `blood check` and `blood test` must stay green after every slice.
   report/findings-only array, text/markdown/handoff/sarif/github/gitlab
   formats, `--mode exploratory --top`, `--fail-on` exit codes, `--exit-zero`,
   `--show-workflows`, `--repository-only`, `--timings`, single-file scan,
-  missing path exit 2, unknown/ambiguous option exit 2, `--fix`/`--diff` exit 2.
+  missing path exit 2, unknown/ambiguous option exit 2, `--fix`/`--diff` edits.
 - Benchmark median wall time (release binary, 7-9 runs; Blood 185 rules vs TS
   workflow-only 202 registered / 185 GHA-applicable rules + repo signals):
   - `sample-repo`: Blood ~3-4ms vs TS ~102-105ms (0.03-0.04x)
@@ -452,7 +484,7 @@ file. `blood check` and `blood test` must stay green after every slice.
 
 ## Remaining GHA-applicable workflow rules (0)
 
-All 186 GHA-applicable workflow rule ids are now registered and runnable on the
+All 188 GHA-applicable workflow rule ids are now registered and runnable on the
 GitHub Actions path. All 21 `scope: all` workflow rules now also have
 Buildkite/CircleCI/GitLab branches ported (GHA + cross-CI).
 
@@ -510,15 +542,57 @@ the ported section.
 - Cross-platform (`scope: all`) rules now have GitHub Actions, Buildkite,
   GitLab, and CircleCI branches ported; Buildkite/CircleCI/GitLab document
   model fidelity still has the partial items listed above.
-- Repository enrichment (precedent/consensus/similar-workflow evidence) is
-  wired for concurrency, timeout, paths-filter, non-code-ignore,
-  deep-checkout, missing-dependency-cache, setup-cache/outdated-setup,
-  redundant-manual-cache, and scheduled-heavy-workflow rules; base diagnostics
-  and gating match TS exit/count behavior.
-- Deferred partial paths documented in rule modules: nox/tox scan configs,
-  `prefer-frozen-lockfile` Yarn scan suppressions, `prefer-setup-uv-v9`
-  workspace-default manifest, rust nightly `.cargo` scan, `prefer-nextest`
-  scan, Makefile recipe chains, etc.
-- Toolchain is 0.0.24; workspace caches live in the user cache
+- Repository enrichment covers concurrency, timeout, paths-filter,
+  non-code-ignore, deep-checkout, missing-dependency-cache, setup-cache/outdated-setup,
+  redundant-manual-cache, scheduled-heavy-workflow, release downstream guard,
+  and blob:none release/diff precedents; Makefile recipe chains and local
+  composite action expansion are ported.
+- Toolchain is 0.0.25; workspace caches live in the user cache
   (`<cache>/v1/ws/`). The old repo-local `blood/.blood` from <=0.0.22 (~6GB) was
   removed; `blood cache prune [--dry-run] [--max-gb N]` is available if needed.
+
+## Performance pass (2026-12-27)
+
+- Fixed non-advancing `find` loops in `missing_fail_fast_cancellation` that hung
+  on real workflows (`blood` ci.yml and `terraform-provider-github` ci.yaml);
+  added substring-word regression tests.
+- Eliminated deep copies of `RepositoryScanContext`, `RuleContext`,
+  `WorkflowDocument`, jobs, steps, and workflow lists from repository
+  collectors and workflow rules; read-borrow helpers and direct context scan
+  matches replace per-collector/per-call clones.
+- `YamlDoc` location now uses a per-document line-start index; `yd_doc_of` /
+  `yd_src_of` return borrow views instead of deep-cloning the parsed YAML
+  document/source on every field lookup. Added cached `WorkflowStep.env_cache`
+  shared by rules, and fast paths for composite-action expansion and workflow
+  fact-cache filling (in-place, no extra workflow copies).
+- Single-pass repository inventory caches (`inventory_files`, sorted paths,
+  Dockerfile and Terraform path lists) reused by `walk_files`, `cached_paths`,
+  and collectors. Workspace manifest discovery is cached on the scan context
+  and shared by Jest/signals/diagnostics; `load_package_json` reuses cached JSON
+  values/text without re-reading or re-parsing.
+- Lockfile and package.json dependency evidence is parsed once per scan into
+  cached maps (`package_dep_specs`, npm/pnpm/yarn/bun version maps). Pnpm
+  lockfile parsing has a line-based root-importer fast path with YAML fallback,
+  chunked project-document/tab normalization, lazy skipping when no declared
+  dependencies exist, and peer-suffix-safe version parsing; Bun lock comment
+  stripping also uses chunk copies.
+- Source-audit parsing runs once per repository-diagnostics dispatch and shares
+  its result across the five source-audit collectors; import line positions are
+  tracked incrementally instead of rescanning the file per line.
+- Added tests for pnpm fast-path variants (quoted keys, peer suffix, boot
+  document/tabs, legacy no-importers fallback), workspace cache reuse,
+  cached inventory filtering, multiline source-audit locations, and fail-fast
+  substring termination. Added `blood/scripts/perf-probe.ts` for median
+  wall-time comparison against TS.
+- Measurements on local repos (median of 5 runs, release Blood vs TS):
+  - fast-cache-action: 1915ms -> 331ms (4.2x max, RSS 46.0 -> 42.6MB) vs TS 372ms
+  - actions-performance-lint: 2332ms -> 538ms (4.3x, RSS 138.2 -> 114.6MB) vs TS 348ms
+  - blood: 4149ms -> 1489ms (2.8x, RSS 128.3 -> 114.9MB) vs TS 926ms
+  - moment2: 780ms -> 256ms (3.0x, RSS 129.0 -> 86.6MB) vs TS 505ms
+  - ddcostopsaas (269KB pnpm lock): 106ms -> 82ms vs TS 141ms
+  - terraform-provider-github: 375ms -> 166ms (2.3x) vs TS 176ms
+- Verification: `blood check` ok; `blood test` 1345 passed / 0 failed;
+  parity fixtures/golden/CLI 721 matched / 0 mismatched (688 targets);
+  repo corpus 11/13 matched (2 pre-existing repo-level mismatches before this
+  perf pass: ddcostopsaas nested Vitest manifest and actions-performance-lint
+  fixture Dockerfiles).

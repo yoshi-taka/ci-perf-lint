@@ -544,7 +544,7 @@ pub fn dbio_compose_file_groups(
     invocation: DbioComposeInvocation,
 ) -> Vec<Vec<str>> {
     let out: Vec<Vec<str>> = Vec.new()
-    let step_env = workflow_step_env(workflow.clone(), job.clone(), step.clone())
+    let step_env = workflow_step_env(workflow, job, step)
     let mut_names: Vec<str> = invocation.files.clone()
     if mut_names.len() == 0 {
         mut_names = dbio_compose_env_files(step_env)

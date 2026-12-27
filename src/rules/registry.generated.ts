@@ -128,10 +128,12 @@ import { preferDownloadArtifactV8ForArchivesRule } from "./prefer-download-artif
 import { preferDynamodbLocal31Rule } from "./prefer-dynamodb-local-3-1.ts";
 import { preferElixirParallelDepsCompileRule } from "./prefer-elixir-parallel-deps-compile.ts";
 import { preferEslintConcurrencyRule } from "./prefer-eslint-concurrency.ts";
+import { preferFastCacheActionRule } from "./prefer-fast-cache-action.ts";
 import { preferFrozenLockfileRule } from "./prefer-frozen-lockfile.ts";
 import { preferInstallAction238ForNextestRule } from "./prefer-install-action-2-38-for-nextest.ts";
 import { preferJest30ForJest29Rule } from "./prefer-jest-30-for-jest-29.ts";
 import { preferLefthookForComplexGitHooksRule } from "./prefer-lefthook-for-complex-git-hooks.ts";
+import { preferLinuxCrossCompileForAppleBuildRule } from "./prefer-linux-cross-compile-for-apple-build.ts";
 import { preferLocalstackAlternativesRule } from "./prefer-localstack-alternatives.ts";
 import { preferLocalstackPerformanceMilestoneRule } from "./prefer-localstack-performance-milestone.ts";
 import { preferMiseOverNvmInCiRule } from "./prefer-mise-over-nvm-in-ci.ts";
@@ -148,6 +150,8 @@ import { preferNodeRunOverNpmRunRule } from "./prefer-node-run-over-npm-run.ts";
 import { preferOxfmtOverPrettierRule } from "./prefer-oxfmt-over-prettier.ts";
 import { preferOxlintOverEslintRule } from "./prefer-oxlint-over-eslint.ts";
 import { preferOxlintTypeCheckOverTscRule } from "./prefer-oxlint-type-check-over-tsc.ts";
+import { preferParallelCheckoutForLargeCheckoutRule } from "./prefer-parallel-checkout-for-large-checkout.ts";
+import { preferParallelSubmoduleFetchRule } from "./prefer-parallel-submodule-fetch.ts";
 import { preferPnpm1210Rule } from "./prefer-pnpm-12-10.ts";
 import { preferPnpmSetupForStoreOnlyCacheRule } from "./prefer-pnpm-setup-for-store-only-cache.ts";
 import { preferPrekOverPreCommitRule } from "./prefer-prek-over-pre-commit.ts";
@@ -334,10 +338,12 @@ export const allRules = [
   preferElasticmqNativeImageRule,
   preferElixirParallelDepsCompileRule,
   preferEslintConcurrencyRule,
+  preferFastCacheActionRule,
   preferFrozenLockfileRule,
   preferInstallAction238ForNextestRule,
   preferJest30ForJest29Rule,
   preferLefthookForComplexGitHooksRule,
+  preferLinuxCrossCompileForAppleBuildRule,
   preferLocalstackAlternativesRule,
   preferLocalstackPerformanceMilestoneRule,
   preferMiseOverNvmInCiRule,
@@ -354,6 +360,8 @@ export const allRules = [
   preferOxfmtOverPrettierRule,
   preferOxlintOverEslintRule,
   preferOxlintTypeCheckOverTscRule,
+  preferParallelCheckoutForLargeCheckoutRule,
+  preferParallelSubmoduleFetchRule,
   preferPnpm1210Rule,
   preferPnpmSetupForStoreOnlyCacheRule,
   preferPrekOverPreCommitRule,

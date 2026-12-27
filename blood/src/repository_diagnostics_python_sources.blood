@@ -49,10 +49,10 @@ fn rds_parallel_value(value: str, supports_auto: bool) -> bool {
 
 fn rds_config_enables_parallel(scan: RepositoryScanContext, supports_auto: bool) -> bool {
     for file_name in ["mypy.ini", ".mypy.ini", "pyproject.toml", "setup.cfg"] {
-        if !rds_has_file(scan.clone(), file_name.clone()) {
+        if !rds_has_file(scan, file_name.clone()) {
             continue
         }
-        let text = rds_cached(scan.clone(), file_name.clone()) ?? ""
+        let text = rds_cached(scan, file_name.clone()) ?? ""
         let in_mypy = false
         let has_mypy = false
         for line in text.split("\n") {
@@ -196,9 +196,11 @@ pub fn collect_prefer_mypy_num_workers_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let detected_opt = rd_detect_installed_mypy(scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let detected_opt = rd_detect_installed_mypy(scan)
     let detected = match detected_opt {
         .Some(d) => d,
         .None => return findings
@@ -230,7 +232,7 @@ pub fn collect_prefer_mypy_num_workers_repository(
         return findings
     }
     let supports_auto = mut_major > 2 || mut_minor >= 4
-    let configured = rds_config_enables_parallel(scan.clone(), supports_auto)
+    let configured = rds_config_enables_parallel(scan, supports_auto)
     let meta = RuleMeta.new(
         "prefer-mypy-num-workers",
         .Warning,
@@ -271,7 +273,7 @@ pub fn collect_prefer_mypy_num_workers_repository(
                 let measurement = "Compare mypy wall-clock time with and without --num-workers. Tune the worker count from 3-4 upward; more workers than physical CPU cores is not beneficial.".clone()
                 let ai = "Review ${workflow.relative_path} and add --num-workers to the mypy command (or set num_workers in the mypy configuration). Verify no report generation is combined with parallel mode, then re-run the job to confirm type-check results are unchanged.".clone()
                 let diagnostic = rd_build_diagnostic(
-                    context.clone(),
+                    context,
                     meta.clone(),
                     workflow.relative_path.clone(),
                     message,
@@ -319,7 +321,7 @@ fn rds_has_word_ci(text: str, word: str) -> bool {
 
 fn rds_uses_web_framework(scan: RepositoryScanContext) -> bool {
     for name in ["pyproject.toml", "requirements.txt", "requirements-dev.txt", "dev-requirements.txt", "setup.cfg", "tox.ini", "Pipfile", "poetry.lock", "uv.lock"] {
-        match rds_cached(scan.clone(), name) {
+        match rds_cached(scan, name) {
             .Some(text) => {
                 for fw in ["fastapi", "starlette", "django", "flask"] {
                     if rds_has_word_ci(text.clone(), fw.clone()) {
@@ -335,7 +337,7 @@ fn rds_uses_web_framework(scan: RepositoryScanContext) -> bool {
 
 fn rds_has_lambda_markers(scan: RepositoryScanContext) -> bool {
     for name in ["serverless.yml", "serverless.yaml", "template.yml", "template.yaml", "samconfig.toml", "cdk.out/manifest.json", "cdk.json"] {
-        match rds_cached(scan.clone(), name) {
+        match rds_cached(scan, name) {
             .Some(text) => {
                 let lower = ascii_lower(text)
                 if lower.contains("functions:") || lower.contains("handler:")
@@ -349,7 +351,7 @@ fn rds_has_lambda_markers(scan: RepositoryScanContext) -> bool {
         }
     }
     for name in ["requirements.txt", "requirements-dev.txt", "dev-requirements.txt"] {
-        match rds_cached(scan.clone(), name) {
+        match rds_cached(scan, name) {
             .Some(text) => {
                 let lower = ascii_lower(text)
                 if lower.contains("awslambdaric") || lower.contains("aws-lambda-powertools")
@@ -581,12 +583,14 @@ fn rds_path_has_segment(path: str, names: str) -> bool {
 
 pub fn collect_python_top_level_heavy_client_init_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !rds_uses_web_framework(scan.clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    if !rds_uses_web_framework(scan) {
         return findings
     }
-    let lambda_hints = rds_has_lambda_markers(scan.clone())
+    let lambda_hints = rds_has_lambda_markers(scan)
     let meta = RuleMeta.new(
         "python-top-level-heavy-client-init",
         .Warning,
@@ -604,7 +608,7 @@ pub fn collect_python_top_level_heavy_client_init_repository(context: RuleContex
         if lambda_hints && rds_path_has_segment(relative_path.clone(), "lambda|lambdas|function|functions|handler|handlers") {
             continue
         }
-        let text = rds_cached(scan.clone(), relative_path.clone()) ?? continue
+        let text = rds_cached(scan, relative_path.clone()) ?? continue
         if lambda_hints {
             let lower = ascii_lower(text.clone())
             if lower.contains("lambda_handler") || lower.contains("mangum")
@@ -624,7 +628,7 @@ pub fn collect_python_top_level_heavy_client_init_repository(context: RuleContex
             let measurement = "Compare app startup latency, import-time overhead, and memory usage before and after deferring the initialization.".clone()
             let ai = "Refactor ${relative_path} so the heavy initializer is created lazily or during explicit app startup, while preserving existing call sites and lifecycle behavior.".clone()
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 relative_path.clone(),
                 message,
@@ -737,8 +741,10 @@ fn rds_pyramid_first_string_arg(call_body: str) -> Option<str> {
 
 pub fn collect_pyramid_config_scan_unrestricted_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "pyramid-config-scan-unrestricted",
         .Warning,
@@ -750,7 +756,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository(context: RuleContext)
         if !lower_path.ends_with(".py") {
             continue
         }
-        let text = rds_cached(scan.clone(), relative_path.clone()) ?? continue
+        let text = rds_cached(scan, relative_path.clone()) ?? continue
         let mut_pos: u64 = 0
         while mut_pos < text.len() {
             let rel = text[mut_pos..].find("config.scan") ?? text.len()
@@ -817,7 +823,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository(context: RuleContext)
             } else {
                 "${parent}/${scan_target}".clone()
             };
-            let unwanted = rds_pyramid_unwanted_dirs(scan.clone(), target_rel);
+            let unwanted = rds_pyramid_unwanted_dirs(scan, target_rel);
             if unwanted.len() == 0 {
                 mut_pos = call_start + 11
                 continue
@@ -841,7 +847,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository(context: RuleContext)
             let measurement = "Restart the application and measure cold-start time and memory footprint before and after adding the ignore filter.".clone()
             let ai = "Update ${relative_path} to add an ignore= parameter to the config.scan call on line ${lc.0}, preserving unrelated behavior.".clone()
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 relative_path.clone(),
                 message,

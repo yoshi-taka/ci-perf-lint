@@ -133,11 +133,7 @@ function makeArguments(args: string[], directory?: string) {
   return { parallel, inactive, customMakefile, makefile, directory, targets };
 }
 
-function parallelEnvironment(
-  kind: "make" | "cmake",
-  environment: Record<string, unknown>,
-): boolean {
-  const value = environment[kind === "make" ? "MAKEFLAGS" : "CMAKE_BUILD_PARALLEL_LEVEL"];
+function makeFlagValueIsParallel(value: unknown): boolean {
   if (value === undefined || value === null || value === "") {
     return false;
   }
@@ -145,9 +141,6 @@ function parallelEnvironment(
     return true;
   }
   const text = String(value).trim();
-  if (kind === "cmake") {
-    return /^\d+$/.test(text) || /[$`]/.test(text);
-  }
   if (/[$`]/.test(text)) {
     return true;
   }
@@ -156,6 +149,29 @@ function parallelEnvironment(
     flags[0] = `-${flags[0]}`;
   }
   return makeArguments(flags).parallel;
+}
+
+function cmakeParallelEnvironment(environment: Record<string, unknown>): boolean {
+  const value = environment.CMAKE_BUILD_PARALLEL_LEVEL;
+  if (value === undefined || value === null || value === "") {
+    return false;
+  }
+  if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+    return true;
+  }
+  const text = String(value).trim();
+  return /^\d+$/.test(text) || /[$`]/.test(text);
+}
+
+interface MakeParallelControlInput {
+  commandParallel: boolean;
+  makeFlagsParallel: boolean;
+  gnuMakeFlagsParallel: boolean;
+}
+
+/** A Make invocation needs tuning only when no flag or env source supplies parallelism. */
+export function makeNeedsParallelControl(input: MakeParallelControlInput): boolean {
+  return !input.commandParallel && !input.makeFlagsParallel && !input.gnuMakeFlagsParallel;
 }
 
 const cmakeValues = new Set([
@@ -248,7 +264,12 @@ export function collectMakeBuildCommands(
         customMakefile: parsed.customMakefile,
         makefile: parsed.makefile,
         needsParallel:
-          !parsed.inactive && !parsed.parallel && !parallelEnvironment("make", localEnv),
+          !parsed.inactive &&
+          makeNeedsParallelControl({
+            commandParallel: parsed.parallel,
+            makeFlagsParallel: makeFlagValueIsParallel(localEnv.MAKEFLAGS),
+            gnuMakeFlagsParallel: makeFlagValueIsParallel(localEnv.GNUMAKEFLAGS),
+          }),
       });
     } else if (executable === "cmake") {
       const build = args[0] === "--build" || args[0]?.startsWith("--build=");
@@ -271,7 +292,7 @@ export function collectMakeBuildCommands(
       let buildDirectory = directory;
       let generator =
         typeof localEnv.CMAKE_GENERATOR === "string" ? localEnv.CMAKE_GENERATOR : undefined;
-      let parallel = parallelEnvironment("cmake", localEnv);
+      let parallel = cmakeParallelEnvironment(localEnv);
       let inactive = false;
       for (let arg = 0; arg < args.length; arg++) {
         const option = args[arg]!;

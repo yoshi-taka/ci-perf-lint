@@ -230,8 +230,10 @@ pub fn collect_gradle_parallel_not_enabled(
     if !context.frameworks.uses_gradle {
         return Vec.new()
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
     let untuned: Vec<str> = Vec.new()
     let visible: Vec<str> = Vec.new()
     for workflow in workflows {
@@ -243,7 +245,7 @@ pub fn collect_gradle_parallel_not_enabled(
                     if !command.lifecycle {
                         continue
                     }
-                    let root = match find_gradle_build_root(scan.clone(), command.directory.clone()) {
+                    let root = match find_gradle_build_root(scan, command.directory.clone()) {
                         .Some(r) => r,
                         .None => continue
                     }
@@ -255,13 +257,13 @@ pub fn collect_gradle_parallel_not_enabled(
                     }
                     // user_home set: if gradle.properties there is not absent, skip.
                     let home_prop = match command.user_home.clone() {
-                        .Some(home) => rd_parallel_in_properties(scan.clone(), home),
+                        .Some(home) => rd_parallel_in_properties(scan, home),
                         .None => "absent".clone()
                     };
                     if home_prop != "absent" {
                         continue
                     }
-                    if rd_parallel_in_properties(scan.clone(), root.clone()) == "absent"
+                    if rd_parallel_in_properties(scan, root.clone()) == "absent"
                         && !untuned.contains(root.clone())
                     {
                         untuned.push(root)
@@ -273,12 +275,12 @@ pub fn collect_gradle_parallel_not_enabled(
     let findings = Vec.new()
     let meta = rd_gradle_parallel_not_enabled_meta()
     for root in untuned.clone() {
-        if rd_count_gradle_modules(scan.clone(), root.clone()) < 2 {
+        if rd_count_gradle_modules(scan, root.clone()) < 2 {
             continue
         }
         let location_path = if root == "." { "gradle.properties".clone() } else { "$root/gradle.properties" }
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             location_path.clone(),
             "Gradle parallel build is not enabled for a likely multi-project build.".clone(),
@@ -319,10 +321,12 @@ pub fn collect_gradle_build_cache_not_configured(
     if !context.frameworks.uses_gradle {
         return Vec.new()
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
     // If any workflow command visibly invokes Gradle, the workflow rule handles it.
-    for workflow in workflows.clone() {
+    for workflow in workflows {
         for job in workflow.jobs {
             for step in job.steps {
                 let env = workflow_step_env(workflow, job, step)
@@ -356,7 +360,7 @@ pub fn collect_gradle_build_cache_not_configured(
                         }
                     }
                     for command in commands {
-                        match find_gradle_build_root(scan.clone(), command.directory.clone()) {
+                        match find_gradle_build_root(scan, command.directory.clone()) {
                             .Some(r) => {
                                 if !roots.contains(r.clone()) {
                                     roots.push(r)
@@ -374,7 +378,7 @@ pub fn collect_gradle_build_cache_not_configured(
     }
     let missing: Vec<str> = Vec.new()
     for root in roots {
-        if !gradle_build_cache_configured_at(scan.clone(), root.clone())
+        if !gradle_build_cache_configured_at(scan, root.clone())
             && !missing.contains(root.clone())
         {
             missing.push(root.clone())
@@ -390,7 +394,7 @@ pub fn collect_gradle_build_cache_not_configured(
     }
     let findings = Vec.new()
     findings.push(rd_build_diagnostic(
-        context.clone(),
+        context,
         rd_gradle_build_cache_not_configured_meta(),
         location_path,
         "Gradle build cache is not configured although a referenced CI script invokes Gradle.".clone(),
@@ -447,12 +451,14 @@ pub fn collect_prefer_typescript_7_native_compiler(context: RuleContext) -> Vec<
         .Some(m) => m.clone(),
         .None => "package.json".clone()
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
     let text = scan.cached_text(manifest.clone()) ?? ""
     let (line, column) = rd_typescript_dependency_location(text)
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         rd_ts7_meta(),
         manifest.clone(),
         "Repository is on TypeScript $spec; the TypeScript 7 native compiler is available.".clone(),
@@ -488,8 +494,10 @@ fn rd_ts5_why(spec: str, next_minor: u64) -> str {
 pub fn collect_prefer_typescript_5_performance_milestone(
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
     let findings = Vec.new()
     let manifests = scan.cached_workspace_package_json_paths()
     for manifest in manifests {
@@ -501,7 +509,7 @@ pub fn collect_prefer_typescript_5_performance_milestone(
         if pkg.get("types").is_some() || pkg.get("typings").is_some() {
             continue
         }
-        let spec_opt = effective_dependency_version_spec(scan.clone(), pkg.clone(), "typescript".split("|"))
+        let spec_opt = effective_dependency_version_spec(scan, pkg.clone(), "typescript".split("|"))
         let .Some(spec) = spec_opt else { continue }
         if version_spec_is_below(spec.clone(), (5, 0, 0)) != .Some(false)
             || version_spec_is_below(spec.clone(), (6, 0, 0)) != .Some(true)
@@ -527,7 +535,7 @@ pub fn collect_prefer_typescript_5_performance_milestone(
             "If upgrading is feasible, move TypeScript from $spec to at least 5.$next_minor.x before aiming for 5.9.x as the longer-term target.".clone()
         }
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             rd_ts5_meta(),
             manifest.clone(),
             message,
@@ -584,13 +592,31 @@ fn rd_large_barrel_handoff(path: str, generated: bool) -> str {
     "Review $path and remove broad `export *` barrel patterns flagged by the source audit. Keep API boundaries narrow, prefer direct imports where possible, and evaluate adding `no-barrel-file` as a guardrail.".clone()
 }
 
+fn rd_source_context_present(scan: RepositoryScanContext) -> bool {
+    scan.cached_has("package.json".clone())
+        || scan.cached_has("tsconfig.json".clone())
+        || scan.cached_has("jsconfig.json".clone())
+}
+
 pub fn collect_detected_large_barrel_file(context: RuleContext) -> Vec<Diagnostic> {
+    let scan = match context.scan_context {
+        .Some(scan) => scan,
+        .None => return Vec.new()
+    }
+    if !rd_source_context_present(scan) {
+        return Vec.new()
+    }
+    let audit = collect_source_audit(scan)
+    collect_detected_large_barrel_file_with_audit(context, scan, audit)
+}
+
+fn collect_detected_large_barrel_file_with_audit(
+    context: RuleContext,
+    scan: RepositoryScanContext,
+    audit: SourceAuditResult,
+) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !(scan.cached_has("package.json".clone()) || scan.cached_has("tsconfig.json".clone())
-        || scan.cached_has("jsconfig.json".clone()))
-    {
+    if !rd_source_context_present(scan) {
         return findings
     }
     if context.eslint.uses_oxlint || context.eslint.uses_no_barrel_files_plugin
@@ -598,7 +624,6 @@ pub fn collect_detected_large_barrel_file(context: RuleContext) -> Vec<Diagnosti
     {
         return findings
     }
-    let audit = collect_source_audit(scan.clone())
     for barrel in audit.barrels {
         let content = scan.cached_text(barrel.relative_path.clone()) ?? ""
         let generated = rd_large_barrel_generated(content)
@@ -610,7 +635,7 @@ pub fn collect_detected_large_barrel_file(context: RuleContext) -> Vec<Diagnosti
             "docs/rules/detected-large-barrel-file.md",
         )
         let mut_diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta,
             barrel.relative_path.clone(),
             "Source audit flagged ${barrel.relative_path} as a large barrel file: wildcard re-exports reach at least ${barrel.source_count} distinct module references.".clone(),
@@ -639,20 +664,36 @@ fn rd_explicit_import_extensions_meta() -> RuleMeta {
 }
 
 pub fn collect_prefer_explicit_import_extensions(context: RuleContext) -> Vec<Diagnostic> {
+    if !context.repository.looks_large_or_complex || !context.frameworks.uses_vite
+        || context.primary_workflow_path.is_none()
+    {
+        return Vec.new()
+    }
+    let scan = match context.scan_context {
+        .Some(scan) => scan,
+        .None => return Vec.new()
+    }
+    if !rd_source_context_present(scan) {
+        return Vec.new()
+    }
+    let audit = collect_source_audit(scan)
+    collect_prefer_explicit_import_extensions_with_audit(context, scan, audit)
+}
+
+fn collect_prefer_explicit_import_extensions_with_audit(
+    context: RuleContext,
+    scan: RepositoryScanContext,
+    audit: SourceAuditResult,
+) -> Vec<Diagnostic> {
     let findings = Vec.new()
     if !context.repository.looks_large_or_complex || !context.frameworks.uses_vite
         || context.primary_workflow_path.is_none()
     {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !(scan.cached_has("package.json".clone()) || scan.cached_has("tsconfig.json".clone())
-        || scan.cached_has("jsconfig.json".clone()))
-    {
+    if !rd_source_context_present(scan) {
         return findings
     }
-    let audit = collect_source_audit(scan)
     let entries: Vec<SourceImport> = Vec.new()
     for imp in audit.imports {
         if imp.extensions {
@@ -674,7 +715,7 @@ pub fn collect_prefer_explicit_import_extensions(context: RuleContext) -> Vec<Di
             }
         }
         findings.push(rd_build_diagnostic(
-            context.clone(),
+            context,
             meta,
             "repository".clone(),
             "Found ${entries.len()} extensionless imports across ${files.len()} files. Too many to list individually.".clone(),
@@ -690,7 +731,7 @@ pub fn collect_prefer_explicit_import_extensions(context: RuleContext) -> Vec<Di
     }
     for entry in entries {
         let mut_diag = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             entry.relative_path.clone(),
             "Source import audit flagged an extensionless import path in ${entry.relative_path}: '${entry.source}'.".clone(),
@@ -800,10 +841,16 @@ fn rd_workflows_have_sparse_checkout(workflows: Vec<WorkflowDocument>) -> bool {
 
 pub fn collect_detected_large_files(context: RuleContext, has_sparse_checkout: bool) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let files: Vec<RdLargeFile> = Vec.new()
-    for path in scan.cached_paths() {
+    let candidate_paths: Vec<str> = match scan.tracked_paths.clone() {
+        .Some(paths) => paths,
+        .None => scan.cached_paths()
+    }
+    for path in candidate_paths {
         if !rd_large_file_suffix(path.clone()) || rd_large_file_ignored(path.clone()) {
             continue
         }
@@ -1068,6 +1115,19 @@ fn rd_direct_import_rules() -> Vec<RdDirectImportRule> {
 }
 
 fn rd_dependency_has(scan: RepositoryScanContext, dep: str) -> bool {
+    if scan.package_dep_specs_ready {
+        if scan.package_dep_specs.contains(dep.clone()) {
+            return true
+        }
+        if !dep.starts_with("@") && dep.contains("/") {
+            let slash = dep.find("/") ?? dep.len()
+            let alt = dep[..slash].clone()
+            if alt.len() > 0 && scan.package_dep_specs.contains(alt) {
+                return true
+            }
+        }
+        return false
+    }
     let text = scan.cached_text("package.json".clone()) ?? return false
     let pkg = parse_package_json_object_text(text) ?? return false
     let sections = "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|")
@@ -1093,17 +1153,28 @@ fn rd_dependency_has(scan: RepositoryScanContext, dep: str) -> bool {
 }
 
 pub fn collect_direct_import_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> {
+    let scan = match context.scan_context {
+        .Some(scan) => scan,
+        .None => return Vec.new()
+    }
+    if !rd_source_context_present(scan) {
+        return Vec.new()
+    }
+    let audit = collect_source_audit(scan)
+    collect_direct_import_repository_diagnostics_with_audit(context, scan, audit)
+}
+
+fn collect_direct_import_repository_diagnostics_with_audit(
+    context: RuleContext,
+    scan: RepositoryScanContext,
+    audit: SourceAuditResult,
+) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !(scan.cached_has("package.json".clone()) || scan.cached_has("tsconfig.json".clone())
-        || scan.cached_has("jsconfig.json".clone()))
-    {
+    if !rd_source_context_present(scan) {
         return findings
     }
-    let audit = collect_source_audit(scan.clone())
     for rule in rd_direct_import_rules() {
-        if !rd_dependency_has(scan.clone(), rule.dep.clone()) {
+        if !rd_dependency_has(scan, rule.dep.clone()) {
             continue
         }
         let meta = if rule.rule_id == "avoid-lucide-dynamic-icon" {
@@ -1111,7 +1182,7 @@ pub fn collect_direct_import_repository_diagnostics(context: RuleContext) -> Vec
         } else {
             RuleMeta.new(rule.rule_id.clone(), .Warning, .Medium, rule.docs_path.clone())
         }
-        for entry in audit.imports.clone() {
+        for entry in audit.imports {
             let matched = if rule.prefix_match {
                 if rule.rule_id == "prefer-direct-react-icons-imports" {
                     if entry.source.starts_with("${rule.dep}/") {
@@ -1131,7 +1202,7 @@ pub fn collect_direct_import_repository_diagnostics(context: RuleContext) -> Vec
             }
             let context_text = "Runtime import or re-export from '${entry.source}'."
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 entry.relative_path.clone(),
                 "Source import audit flagged ${entry.relative_path} for ${rule.flagged_description}. $context_text".clone(),
@@ -1168,18 +1239,39 @@ fn rd_is_jest_own_repo(scan: RepositoryScanContext) -> bool {
 
 pub fn collect_large_jest_snapshot(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if rd_is_jest_own_repo(scan.clone()) {
+    let scan = match context.scan_context {
+        .Some(scan) => scan,
+        .None => return findings
+    }
+    if rd_is_jest_own_repo(scan) {
         return findings
     }
-    if !(scan.cached_has("package.json".clone()) || scan.cached_has("tsconfig.json".clone())
-        || scan.cached_has("jsconfig.json".clone()))
+    if !rd_source_context_present(scan) {
+        return findings
+    }
+    if !(rd_dependency_has(scan, "jest".clone())
+        || rd_dependency_has(scan, "@jest/globals".clone()))
     {
         return findings
     }
-    if !(rd_dependency_has(scan.clone(), "jest".clone())
-        || rd_dependency_has(scan.clone(), "@jest/globals".clone()))
+    let audit = collect_source_audit(scan)
+    collect_large_jest_snapshot_with_audit(context, scan, audit)
+}
+
+fn collect_large_jest_snapshot_with_audit(
+    context: RuleContext,
+    scan: RepositoryScanContext,
+    audit: SourceAuditResult,
+) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    if rd_is_jest_own_repo(scan) {
+        return findings
+    }
+    if !rd_source_context_present(scan) {
+        return findings
+    }
+    if !(rd_dependency_has(scan, "jest".clone())
+        || rd_dependency_has(scan, "@jest/globals".clone()))
     {
         return findings
     }
@@ -1191,10 +1283,9 @@ pub fn collect_large_jest_snapshot(context: RuleContext) -> Vec<Diagnostic> {
     )
     let why = "Large Jest snapshots are slow to review and easy to rubber-stamp. They also add parsing, transform, diff, and output work to test runs when failures occur.".clone()
     let measurement = "Compare Jest wall-clock time and failure output size before and after reducing the flagged snapshots, especially on jobs that update or diff snapshots.".clone()
-    let audit = collect_source_audit(scan.clone())
     for snap in audit.snapshots {
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             snap.relative_path.clone(),
             "Source audit flagged a large Jest snapshot in ${snap.relative_path}: inline snapshot is ${snap.line_count} lines long.".clone(),
@@ -1210,9 +1301,9 @@ pub fn collect_large_jest_snapshot(context: RuleContext) -> Vec<Diagnostic> {
         diagnostic.location.column = snap.column
         findings.push(diagnostic)
     }
-    for snap in collect_external_jest_snapshots(scan.clone()) {
+    for snap in collect_external_jest_snapshots(scan) {
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             snap.relative_path.clone(),
             "Embedded snapshot scan flagged a large Jest snapshot in ${snap.relative_path}: ${snap.name} is ${snap.line_count} lines long.".clone(),
@@ -1813,8 +1904,10 @@ fn rd_line_requests_pydantic_v1(line: str) -> bool {
 
 pub fn collect_prefer_pydantic_v2(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "prefer-pydantic-v2",
         .Warning,
@@ -1844,7 +1937,7 @@ pub fn collect_prefer_pydantic_v2(context: RuleContext) -> Vec<Diagnostic> {
         }
         if detected_line > 0 {
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 file_name.clone(),
                 "Pydantic v1 is pinned or requested in $file_name.".clone(),
@@ -1866,8 +1959,10 @@ pub fn collect_prefer_pydantic_v2(context: RuleContext) -> Vec<Diagnostic> {
 
 pub fn collect_outdated_pydantic_v2(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "outdated-pydantic-v2",
         .Warning,
@@ -1921,7 +2016,7 @@ pub fn collect_outdated_pydantic_v2(context: RuleContext) -> Vec<Diagnostic> {
                 .None => "".clone()
             }
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 file_name.clone(),
                 "Pydantic is constrained to $spec_text in $file_name, a v2 release older than 2.13.".clone(),
@@ -2206,7 +2301,7 @@ fn rd_extra_rule_enabled(scan: RepositoryScanContext, rule: RdExtraDirectImportR
         return rd_has_effect_dependency(scan)
     }
     for dep in rule.deps.clone() {
-        if rd_dependency_has(scan.clone(), dep) {
+        if rd_dependency_has(scan, dep) {
             return true
         }
     }
@@ -2275,15 +2370,26 @@ fn rd_extra_rule_matches(rule: RdExtraDirectImportRule, entry: SourceImport) -> 
 }
 
 pub fn collect_extra_direct_import_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> {
+    let scan = match context.scan_context {
+        .Some(scan) => scan,
+        .None => return Vec.new()
+    }
+    if !rd_source_context_present(scan) {
+        return Vec.new()
+    }
+    let audit = collect_source_audit(scan)
+    collect_extra_direct_import_repository_diagnostics_with_audit(context, scan, audit)
+}
+
+fn collect_extra_direct_import_repository_diagnostics_with_audit(
+    context: RuleContext,
+    scan: RepositoryScanContext,
+    audit: SourceAuditResult,
+) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !(scan.cached_has("package.json".clone()) || scan.cached_has("tsconfig.json".clone())
-        || scan.cached_has("jsconfig.json".clone()))
-    {
+    if !rd_source_context_present(scan) {
         return findings
     }
-    let audit = collect_source_audit(scan.clone())
     let nextjs_mui = match context.frameworks.nextjs_major {
         .Some(m) => {
             if m > 13 {
@@ -2300,7 +2406,7 @@ pub fn collect_extra_direct_import_repository_diagnostics(context: RuleContext) 
         .None => false
     }
     for rule in rd_extra_direct_import_rules() {
-        if !rd_extra_rule_enabled(scan.clone(), rule.clone()) {
+        if !rd_extra_rule_enabled(scan, rule.clone()) {
             continue
         }
         let is_suggestion_rule = rule.rule_id == "avoid-mui-barrel-imports"
@@ -2308,8 +2414,8 @@ pub fn collect_extra_direct_import_repository_diagnostics(context: RuleContext) 
         let severity: Severity = if is_suggestion_rule { .Suggestion } else { .Warning }
         let confidence: Confidence = if is_suggestion_rule { .High } else { .Medium }
         let meta = RuleMeta.new(rule.rule_id.clone(), severity, confidence, rule.docs_path.clone())
-        for entry in audit.imports.clone() {
-            if !entry.restricted || !rd_extra_rule_matches(rule.clone(), entry.clone()) {
+        for entry in audit.imports {
+            if !entry.restricted || !rd_extra_rule_matches(rule, entry) {
                 continue
             }
             let mut_why = rule.why.clone()
@@ -2317,7 +2423,7 @@ pub fn collect_extra_direct_import_repository_diagnostics(context: RuleContext) 
                 mut_why.push(" This repository appears to use Next.js 13.5 or newer, where Next.js can optimize package imports automatically, so do not add Babel plugins just for this; treat path imports and `no-restricted-imports` as cleanup and guardrails for non-Next tooling too.")
             }
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 entry.relative_path.clone(),
                 "Source import audit flagged ${entry.relative_path} for ${rule.flagged_description}. Runtime import or re-export from '${entry.source}'.".clone(),
@@ -3074,8 +3180,10 @@ fn rd_sci_build_finding(
 }
 
 pub fn collect_prefer_numpy_2_5(context: RuleContext) -> Vec<Diagnostic> {
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
     let .Some(pin) = rd_find_scientific_python_below(scan, "numpy".clone(), (2, 5, 0)) else { return Vec.new() }
     let message = if pin.resolved {
         "${pin.file_name} resolves numpy ${pin.spec}, below NumPy 2.5.".clone()
@@ -3095,8 +3203,10 @@ pub fn collect_prefer_numpy_2_5(context: RuleContext) -> Vec<Diagnostic> {
 }
 
 pub fn collect_prefer_polars_2_1(context: RuleContext) -> Vec<Diagnostic> {
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
     let .Some(pin) = rd_find_scientific_python_below(scan, "polars".clone(), (2, 1, 0)) else { return Vec.new() }
     let message = if pin.resolved {
         "${pin.file_name} resolves polars ${pin.spec}, below Polars 2.1.".clone()
@@ -3116,8 +3226,10 @@ pub fn collect_prefer_polars_2_1(context: RuleContext) -> Vec<Diagnostic> {
 }
 
 pub fn collect_prefer_scipy_1_18(context: RuleContext) -> Vec<Diagnostic> {
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
     let .Some(pin) = rd_find_scientific_python_below(scan, "scipy".clone(), (1, 18, 0)) else { return Vec.new() }
     let message = if pin.resolved {
         "${pin.file_name} resolves scipy ${pin.spec}, below SciPy 1.18.".clone()
@@ -3137,8 +3249,10 @@ pub fn collect_prefer_scipy_1_18(context: RuleContext) -> Vec<Diagnostic> {
 }
 
 pub fn collect_prefer_pandas_v2_or_polars(context: RuleContext) -> Vec<Diagnostic> {
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
     let .Some(pin) = rd_find_scientific_python_below(scan, "pandas".clone(), (2, 0, 0)) else { return Vec.new() }
     let message = if pin.resolved {
         "${pin.file_name} resolves pandas ${pin.spec}, below pandas 2.".clone()
@@ -3158,9 +3272,11 @@ pub fn collect_prefer_pandas_v2_or_polars(context: RuleContext) -> Vec<Diagnosti
 }
 
 pub fn collect_prefer_pandas_3_1(context: RuleContext) -> Vec<Diagnostic> {
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Vec.new() }
-    if rd_find_scientific_python_below(scan.clone(), "pandas".clone(), (2, 0, 0)).is_some() {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Vec.new()
+    }
+    if rd_find_scientific_python_below(scan, "pandas".clone(), (2, 0, 0)).is_some() {
         return Vec.new()
     }
     let .Some(pin) = rd_find_scientific_python_below(scan, "pandas".clone(), (3, 1, 0)) else { return Vec.new() }
@@ -3183,6 +3299,12 @@ pub fn collect_prefer_pandas_3_1(context: RuleContext) -> Vec<Diagnostic> {
 
 
 fn rd_package_dep_spec(scan: RepositoryScanContext, name: str) -> Option<str> {
+    if scan.package_dep_specs_ready {
+        if scan.package_dep_specs.contains(name.clone()) {
+            return .Some(scan.package_dep_specs.get(name) ?? "")
+        }
+        return .None
+    }
     let text = scan.cached_text("package.json".clone()) ?? return .None
     let pkg = parse_package_json_object_text(text) ?? return .None
     let sections = "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|")
@@ -3232,9 +3354,11 @@ fn rd_version_tuple_below(spec: str, target: (u64, u64, u64)) -> bool {
 
 pub fn collect_prefer_azurite_3_36(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let spec = match rd_package_dep_spec(scan.clone(), "azurite".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let spec = match rd_package_dep_spec(scan, "azurite".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -3270,9 +3394,11 @@ pub fn collect_prefer_azurite_3_36(context: RuleContext) -> Vec<Diagnostic> {
 
 pub fn collect_consider_msw_3_upgrade(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let spec = match rd_package_dep_spec(scan.clone(), "msw".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let spec = match rd_package_dep_spec(scan, "msw".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -3312,9 +3438,11 @@ pub fn collect_consider_msw_3_upgrade(context: RuleContext) -> Vec<Diagnostic> {
 
 pub fn collect_prefer_nock_memory_fixes(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let spec = match rd_package_dep_spec(scan.clone(), "nock".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let spec = match rd_package_dep_spec(scan, "nock".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -3417,8 +3545,10 @@ fn rd_moto_lock_pins(text: str) -> Vec<(str, u64)> {
 
 pub fn collect_prefer_moto_5_1_21(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "prefer-moto-5-1-21",
         .Warning,
@@ -3509,7 +3639,7 @@ pub fn collect_prefer_moto_5_1_21(context: RuleContext) -> Vec<Diagnostic> {
                 continue
             }
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 file_name.clone(),
                 "${file_name} pins Moto $version, below the Moto 5.1.21 performance milestone.".clone(),
@@ -3737,8 +3867,10 @@ pub fn rd_detect_installed_mypy(scan: RepositoryScanContext) -> Option<RdMypyVer
 
 pub fn collect_consider_mypy_2_upgrade(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let .Some(detected) = rd_detect_installed_mypy(scan) else { return findings }
     let parsed = rsc_parse_spec3(detected.version.clone())
     let major = match parsed.0 {
@@ -3775,8 +3907,10 @@ pub fn collect_consider_mypy_2_upgrade(context: RuleContext) -> Vec<Diagnostic> 
 
 pub fn collect_prefer_mypy_2_performance_milestone(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let .Some(detected) = rd_detect_installed_mypy(scan) else { return findings }
     let parsed = rsc_parse_spec3(detected.version.clone())
     let major = match parsed.0 {
@@ -3818,8 +3952,10 @@ pub fn collect_prefer_mypy_2_performance_milestone(context: RuleContext) -> Vec<
 
 pub fn collect_prefer_mypy_performance_milestone(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let .Some(detected) = rd_detect_installed_mypy(scan) else { return findings }
     let parsed = rsc_parse_spec3(detected.version.clone())
     let major = match parsed.0 {
@@ -4002,8 +4138,10 @@ fn rd_find_quoted_contents(text: str) -> Vec<(str, u64)> {
 
 pub fn collect_prefer_uv_0_12(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "prefer-uv-0-12",
         .Warning,
@@ -4096,7 +4234,7 @@ pub fn collect_prefer_uv_0_12(context: RuleContext) -> Vec<Diagnostic> {
         }
         if spec.len() > 0 {
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 file_name.clone(),
                 "The repository pins uv $spec in $file_name, below 0.12.".clone(),
@@ -4318,8 +4456,10 @@ fn rd_pyright_candidate_file(path: str) -> bool {
 
 pub fn collect_prefer_pyright_performance_milestone(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let files: Vec<str> = Vec.new()
     for path in scan.cached_paths() {
         if rd_pyright_candidate_file(path.clone()) {
@@ -4341,7 +4481,7 @@ pub fn collect_prefer_pyright_performance_milestone(context: RuleContext) -> Vec
                 "docs/rules/prefer-pyright-performance-milestone.md",
             )
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta,
                 file_name.clone(),
                 "Pyright ${pin.0} is pinned below the 1.1.372 performance milestone.".clone(),
@@ -4392,8 +4532,10 @@ fn rd_recommend_webpack_latest_patch(
     score: u64,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let spec = match rd_package_dep_spec(scan, "webpack".clone()) {
         .Some(v) => v,
         .None => return findings
@@ -4542,9 +4684,11 @@ fn rd_msw_is_source(path: str) -> bool {
 
 pub fn collect_prefer_msw_2_memory_fixes(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let spec = match rd_package_dep_spec(scan.clone(), "msw".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let spec = match rd_package_dep_spec(scan, "msw".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -4629,10 +4773,12 @@ fn rd_collect_prisma_milestone(
     score: u64,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let spec_prisma = rd_package_dep_spec(scan.clone(), "prisma".clone())
-    let spec_client = rd_package_dep_spec(scan.clone(), "@prisma/client".clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let spec_prisma = rd_package_dep_spec(scan, "prisma".clone())
+    let spec_client = rd_package_dep_spec(scan, "@prisma/client".clone())
     let mut_major: u64 = 0
     let mut_has = false
     match spec_prisma.clone() {
@@ -4834,8 +4980,10 @@ fn rd_vitest_milestone_for_major(major: u64) -> Option<(str, str, str, str)> {
 
 pub fn collect_prefer_vitest_performance_milestone(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let manifest_list: Vec<str> = Vec.new()
     if scan.cached_has("package.json".clone()) || scan.package_json_values.contains("package.json".clone()) {
         manifest_list.push("package.json".clone())
@@ -4853,7 +5001,7 @@ pub fn collect_prefer_vitest_performance_milestone(context: RuleContext) -> Vec<
         "docs/rules/prefer-vitest-performance-milestone.md",
     )
     for manifest in manifest_list {
-        let spec = match rd_manifest_dep_spec(scan.clone(), manifest.clone(), "vitest".clone()) {
+        let spec = match rd_manifest_dep_spec(scan, manifest.clone(), "vitest".clone()) {
             .Some(v) => v,
             .None => continue
         }
@@ -4881,7 +5029,7 @@ pub fn collect_prefer_vitest_performance_milestone(context: RuleContext) -> Vec<
         }
         let text = match scan.cached_text(manifest.clone()) {
             .Some(t) => t,
-            .None => match rd_manifest_package_json(scan.clone(), manifest.clone()) {
+            .None => match rd_manifest_package_json(scan, manifest.clone()) {
                 .Some(_) => "".clone(),
                 .None => continue
             }
@@ -4895,7 +5043,7 @@ pub fn collect_prefer_vitest_performance_milestone(context: RuleContext) -> Vec<
         let message = "${display} is on Vitest $spec, below the Vitest $target speed milestone.".clone()
         let ai_handoff = "Review ${manifest}'s Vitest dependency, not another workspace's. Upgrade Vitest from $spec to $target.x as the next speed milestone, review that major's migration guide for breaking changes, then run the suite and confirm behavior and coverage are unchanged. ${milestone.2}".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             manifest.clone(),
             message,
@@ -5081,8 +5229,10 @@ pub fn collect_maven_parallel_not_enabled(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     if !scan.cached_has("pom.xml".clone()) {
         return findings
     }
@@ -5100,7 +5250,7 @@ pub fn collect_maven_parallel_not_enabled(
     if !has_untuned {
         return findings
     }
-    if rd_maven_config_has_threads(scan.clone()) {
+    if rd_maven_config_has_threads(scan) {
         return findings
     }
     let root_pom = scan.cached_text("pom.xml".clone()) ?? "".clone()
@@ -5173,9 +5323,11 @@ fn rd_pnpm_version_below_1210(value: str) -> bool {
 
 pub fn collect_prefer_pnpm_12_10(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg = match rd_manifest_package_json(scan.clone(), "package.json".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg = match rd_manifest_package_json(scan, "package.json".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -5324,9 +5476,11 @@ pub fn collect_prefer_turborepo_over_npm_workspaces(context: RuleContext) -> Vec
     if context.frameworks.uses_turbo || context.frameworks.uses_nx || context.frameworks.uses_lerna {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg = match rd_manifest_package_json(scan.clone(), "package.json".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg = match rd_manifest_package_json(scan, "package.json".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -5414,8 +5568,10 @@ fn rd_is_version7(spec_opt: Option<str>) -> bool {
 
 pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "prefer-tsrs-over-tsgolint",
         .Warning,
@@ -5433,15 +5589,19 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
     }
     manifests.sort()
     for manifest in manifests {
-        let pkg = match rd_manifest_package_json(scan.clone(), manifest.clone()) {
+        let pkg = match rd_manifest_package_json(scan, manifest.clone()) {
             .Some(v) => v,
             .None => continue
         }
-        let tsgolint = match rd_manifest_dep_spec(scan.clone(), manifest.clone(), "oxlint-tsgolint".clone()) {
+        let tsgolint = match effective_dependency_version_spec(
+            scan.clone(),
+            pkg.clone(),
+            "oxlint-tsgolint".split("|"),
+        ) {
             .Some(v) => v,
             .None => continue
         }
-        if rd_manifest_dep_spec(scan.clone(), manifest.clone(), "tsrs".clone()).is_some() {
+        if rd_manifest_dep_spec(scan, manifest.clone(), "tsrs".clone()).is_some() {
             continue
         }
         let mut_script_runs_tsrs = false
@@ -5450,11 +5610,30 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
                 for pair in pairs {
                     match pair.value {
                         .Str(cmd) => {
-                            let lower = ascii_lower(cmd.clone())
-                            if lower.contains("tsrs") {
-                                if lower.contains("cd ") || lower.contains("pushd ") || lower.contains("popd ") || lower.contains("source ") {
-                                    continue
+                            let invocations = shell_non_display_invocations(cmd.clone(), true)
+                            let bad_tool = false
+                            for inv in invocations.clone() {
+                                if inv.len() > 0
+                                    && (inv[0] == "cd" || inv[0] == "pushd" || inv[0] == "popd"
+                                        || inv[0] == "source" || inv[0] == ".")
+                                {
+                                    bad_tool = true
                                 }
+                            }
+                            if bad_tool {
+                                continue
+                            }
+                            let lower = ascii_lower(cmd.clone())
+                            if lower.contains("--prefix=") || lower.contains("--cwd=")
+                                || lower.contains("--directory=") || lower.contains("--filter=")
+                                || lower.contains("--workspace=") || lower.contains("--workspaces=")
+                                || lower.contains(" -c ") || lower.contains(" -w ")
+                            {
+                                continue
+                            }
+                            if text_runs_tool(cmd.clone(), "tsrs".clone(), Vec.new())
+                                || text_runs_tool(cmd.clone(), "tsrs-lint".clone(), Vec.new())
+                            {
                                 mut_script_runs_tsrs = true
                             }
                         }
@@ -5467,7 +5646,11 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
         if mut_script_runs_tsrs {
             continue
         }
-        let typescript_spec = rd_manifest_dep_spec(scan.clone(), manifest.clone(), "typescript".clone())
+        let typescript_spec = effective_dependency_version_spec(
+            scan.clone(),
+            pkg.clone(),
+            "typescript".split("|"),
+        )
         if !rd_is_version7(.Some(tsgolint.clone())) && !rd_is_version7(typescript_spec.clone()) {
             continue
         }
@@ -5479,7 +5662,7 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
         }
         let ai = "Review ${manifest}: this package declares oxlint-tsgolint ($tsgolint) but not tsrs; its TypeScript evidence is $ts_display. Verify its actual oxlint is 1.92+ and the TS7 backend/config are compatible before adding tsrs to this package. Do not infer another workspace's version or backend adoption. Keep tsgolint as fallback until equivalent diagnostics, fixes and suggestions are confirmed, and measure time/memory before removing any checker.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             manifest.clone(),
             "package.json depends on the oxlint-tsgolint type-aware backend but not tsrs, the Rust TypeScript 7 port.".clone(),
@@ -5500,6 +5683,9 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
 
 
 fn rd_tf_files(scan: RepositoryScanContext) -> Vec<str> {
+    if scan.inventory_ready {
+        return scan.tf_paths.clone()
+    }
     let out: Vec<str> = Vec.new()
     for path in scan.cached_paths() {
         if path.ends_with(".tf") {
@@ -5644,22 +5830,24 @@ fn rd_tf_github_provider_blocks(content: str) -> Vec<(u64, str)> {
 
 pub fn collect_terraform_github_app_auth(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "terraform-github-app-auth",
         .Suggestion,
         .High,
         "docs/rules/terraform-github-app-auth.md",
     )
-    for tf_path in rd_tf_files(scan.clone()) {
+    for tf_path in rd_tf_files(scan) {
         let content = scan.cached_text(tf_path.clone()) ?? continue
         for entry in rd_tf_github_provider_blocks(content) {
             if entry.1.contains("app_auth") {
                 continue
             }
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 tf_path.clone(),
                 "GitHub provider does not use app_auth for authentication.".clone(),
@@ -5681,15 +5869,17 @@ pub fn collect_terraform_github_app_auth(context: RuleContext) -> Vec<Diagnostic
 
 pub fn collect_terraform_github_parallel_requests(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "terraform-github-parallel-requests",
         .Suggestion,
         .High,
         "docs/rules/terraform-github-parallel-requests.md",
     )
-    for tf_path in rd_tf_files(scan.clone()) {
+    for tf_path in rd_tf_files(scan) {
         let content = scan.cached_text(tf_path.clone()) ?? continue
         for entry in rd_tf_github_provider_blocks(content) {
             let body = entry.1
@@ -5700,7 +5890,7 @@ pub fn collect_terraform_github_parallel_requests(context: RuleContext) -> Vec<D
                 continue
             }
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 tf_path.clone(),
                 "GitHub Enterprise provider should enable parallel_requests for better performance.".clone(),
@@ -5728,9 +5918,11 @@ fn rd_tf_uses_github_provider(content: str) -> bool {
 
 pub fn collect_terraform_github_slow_resources(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let files = rd_tf_files(scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let files = rd_tf_files(scan)
     let mut_uses_provider = false
     for tf_path in files.clone() {
         let content = scan.cached_text(tf_path.clone()) ?? continue
@@ -5764,7 +5956,7 @@ pub fn collect_terraform_github_slow_resources(context: RuleContext) -> Vec<Diag
                         if body.contains("data.github_repository.") {
                             let line = line_column_for_index(content.clone(), idx).0
                             let diagnostic = rd_build_diagnostic(
-                                context.clone(),
+                                context,
                                 meta.clone(),
                                 tf_path.clone(),
                                 "Resource ${resource_type} references data.github_repository which triggers unnecessary GitHub API calls.".clone(),
@@ -5940,9 +6132,11 @@ fn rd_tf_pagerduty_provider_blocks(content: str) -> Vec<(u64, str)> {
 
 pub fn collect_terraform_pagerduty_team_membership_version(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let files = rd_tf_files(scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let files = rd_tf_files(scan)
     let uses_provider = false
     let uses_membership = false
     let version_ok = false
@@ -5984,7 +6178,7 @@ pub fn collect_terraform_pagerduty_team_membership_version(context: RuleContext)
             let idx = pos + rel
             let line = line_column_for_index(content.clone(), idx).0
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 tf_path.clone(),
                 "PagerDuty provider is not constrained to >= v3.32.2 while pagerduty_team_membership is used.".clone(),
@@ -6108,9 +6302,11 @@ fn rd_cdk_script_list(scripts: Vec<(str, str)>) -> str {
 
 pub fn collect_prefer_cdk_express_mode_in_development(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg = match rd_manifest_package_json(scan.clone(), "package.json".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg = match rd_manifest_package_json(scan, "package.json".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -6126,7 +6322,7 @@ pub fn collect_prefer_cdk_express_mode_in_development(context: RuleContext) -> V
     if offending.len() == 0 {
         return findings
     }
-    let version = rd_cdk_version_for_dep(scan.clone(), "aws-cdk".clone())
+    let version = rd_cdk_version_for_dep(scan, "aws-cdk".clone())
     let needs_upgrade = pcdk_cdk_version_is_below_express_floor(version)
     let version_label_opt: Option<str> = match version {
         .Some(v) => .Some(pcdk_format_semver(v)),
@@ -6186,9 +6382,11 @@ pub fn collect_prefer_cdk_express_mode_in_development(context: RuleContext) -> V
 
 pub fn collect_prefer_aws_cdk_cli_2_1125_for_hotswap(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg = match rd_manifest_package_json(scan.clone(), "package.json".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg = match rd_manifest_package_json(scan, "package.json".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -6239,9 +6437,11 @@ pub fn collect_prefer_aws_cdk_cli_2_1125_for_hotswap(context: RuleContext) -> Ve
 
 pub fn collect_prefer_cdk_method_direct_in_development(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg = match rd_manifest_package_json(scan.clone(), "package.json".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg = match rd_manifest_package_json(scan, "package.json".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -6302,9 +6502,11 @@ fn rd_cdk_json_is_disabled(value: YamlValue) -> bool {
 
 pub fn collect_prefer_cdk_version_reporting_disabled(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let version = match rd_cdk_version_for_dep(scan.clone(), "aws-cdk-lib".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let version = match rd_cdk_version_for_dep(scan, "aws-cdk-lib".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -6361,8 +6563,10 @@ pub fn collect_prefer_cdk_version_reporting_disabled(context: RuleContext) -> Ve
 
 pub fn collect_prefer_aws_cdk_lib_2_267(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let version = match rd_cdk_version_for_dep(scan, "aws-cdk-lib".clone()) {
         .Some(v) => v,
         .None => return findings
@@ -6398,8 +6602,10 @@ pub fn collect_prefer_aws_cdk_lib_2_267(context: RuleContext) -> Vec<Diagnostic>
 
 pub fn collect_prefer_aws_cdk_lib_offline_validation(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let version = match rd_cdk_version_for_dep(scan, "aws-cdk-lib".clone()) {
         .Some(v) => v,
         .None => return findings
@@ -6459,13 +6665,15 @@ pub fn collect_prefer_cdk_asset_build_concurrency(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let offender_path = "".clone()
     let offender_line: u64 = 1
     let offender_col: u64 = 1
     let mut_found = false
-    for workflow in workflows.clone() {
+    for workflow in workflows {
         for job in workflow.jobs.clone() {
             for step in job.steps.clone() {
                 let run = step.run ?? ""
@@ -6475,7 +6683,7 @@ pub fn collect_prefer_cdk_asset_build_concurrency(
                         .Some(n) => .Some(n),
                         .None => .Some(step.node)
                     };
-                    let loc = get_location(workflow.clone(), node)
+                    let loc = get_location(workflow, node)
                     offender_line = loc.line
                     offender_col = loc.column
                     mut_found = true
@@ -6660,8 +6868,10 @@ fn rd_tc_find_awaited_sleeps(text: str) -> Vec<(u64, u64)> {
 
 pub fn collect_testcontainers_node_fixed_sleep_after_start(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let files: Vec<str> = Vec.new()
     for path in scan.cached_paths() {
         if rd_msw_is_source(path.clone()) && !rd_msw_ignored_source(path.clone()) {
@@ -6689,7 +6899,7 @@ pub fn collect_testcontainers_node_fixed_sleep_after_start(context: RuleContext)
             let (line, col) = line_column_for_index(source.clone(), hit.0)
             let millis = hit.1
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 file.clone(),
                 "${file} waits a fixed $millis ms immediately after awaiting Testcontainers startup.".clone(),
@@ -6865,15 +7075,17 @@ fn rd_java_thread_shadowed(code: str) -> bool {
 
 pub fn collect_testcontainers_fixed_sleep(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "testcontainers-fixed-sleep-after-start",
         .Warning,
         .Medium,
         "docs/rules/testcontainers-fixed-sleep-after-start.md",
     )
-    for file in rd_java_test_files(scan.clone()) {
+    for file in rd_java_test_files(scan) {
         let text = scan.cached_text(file.clone()) ?? continue
         if text.len() > 500000 || !text.contains("org.testcontainers.") {
             continue
@@ -6917,7 +7129,7 @@ pub fn collect_testcontainers_fixed_sleep(context: RuleContext) -> Vec<Diagnosti
                                 let (line, col) = line_column_for_index(code.clone(), sc)
                                 let millis = pair.0
                                 let diagnostic = rd_build_diagnostic(
-                                    context.clone(),
+                                    context,
                                     meta.clone(),
                                     file.clone(),
                                     "${file} sleeps $millis ms immediately after Testcontainers ${container.name}.start().".clone(),
@@ -7013,15 +7225,17 @@ fn rd_java_prefix_has_container_annotation(code: str, offset: u64) -> bool {
 
 pub fn collect_consider_testcontainers_shared_lifecycle(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "consider-testcontainers-shared-lifecycle",
         .Suggestion,
         .Medium,
         "docs/rules/consider-testcontainers-shared-lifecycle.md",
     )
-    for file in rd_java_test_files(scan.clone()) {
+    for file in rd_java_test_files(scan) {
         let text = scan.cached_text(file.clone()) ?? continue
         if text.len() > 500000 || !text.contains("org.testcontainers.") {
             continue
@@ -7053,7 +7267,7 @@ pub fn collect_consider_testcontainers_shared_lifecycle(context: RuleContext) ->
             }
             let (line, col) = line_column_for_index(code.clone(), container.offset)
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 file.clone(),
                 "${file} declares instance @Container ${container.name} in a JUnit 5 class with multiple @Test methods.".clone(),
@@ -7081,6 +7295,9 @@ struct RdDockerInstr {
 }
 
 fn rd_dockerfile_paths(scan: RepositoryScanContext) -> Vec<str> {
+    if scan.inventory_ready {
+        return scan.dockerfile_paths.clone()
+    }
     let out: Vec<str> = Vec.new()
     for path in scan.cached_paths() {
         let base = if path.contains("/") {
@@ -7159,15 +7376,17 @@ fn rd_docker_run_flags(args: str) -> (str, str) {
 
 pub fn collect_dockerfile_consecutive_run_instructions(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "dockerfile-consecutive-run-instructions",
         .Suggestion,
         .Medium,
         "docs/rules/dockerfile-consecutive-run-instructions.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let group_lines: Vec<u64> = Vec.new()
@@ -7187,7 +7406,7 @@ pub fn collect_dockerfile_consecutive_run_instructions(context: RuleContext) -> 
                             detail.push("$ln")
                         }
                         let diagnostic = rd_build_diagnostic(
-                            context.clone(),
+                            context,
                             meta.clone(),
                             path.clone(),
                             "Dockerfile $path has consecutive RUN instructions at lines $detail.".clone(),
@@ -7216,7 +7435,7 @@ pub fn collect_dockerfile_consecutive_run_instructions(context: RuleContext) -> 
                         detail.push("$ln")
                     }
                     let diagnostic = rd_build_diagnostic(
-                        context.clone(),
+                        context,
                         meta.clone(),
                         path.clone(),
                         "Dockerfile $path has consecutive RUN instructions at lines $detail.".clone(),
@@ -7244,7 +7463,7 @@ pub fn collect_dockerfile_consecutive_run_instructions(context: RuleContext) -> 
                 detail.push("$ln")
             }
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 path.clone(),
                 "Dockerfile $path has consecutive RUN instructions at lines $detail.".clone(),
@@ -7309,15 +7528,17 @@ fn rd_docker_leading_cd(args: str) -> Option<str> {
 
 pub fn collect_dockerfile_run_cd_instead_of_workdir(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "dockerfile-run-cd-instead-of-workdir",
         .Suggestion,
         .Medium,
         "docs/rules/dockerfile-run-cd-instead-of-workdir.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let posix_shell = true
@@ -7349,7 +7570,7 @@ pub fn collect_dockerfile_run_cd_instead_of_workdir(context: RuleContext) -> Vec
                                 detail.push("line ${offender_lines[i]}: ${offender_dirs[i]}")
                             }
                             let diagnostic = rd_build_diagnostic(
-                                context.clone(),
+                                context,
                                 meta.clone(),
                                 path.clone(),
                                 "Dockerfile $path uses leading RUN cd commands instead of WORKDIR: $detail.".clone(),
@@ -7473,15 +7694,15 @@ fn rd_tf_workflow_commands(workflows: Vec<WorkflowDocument>) -> Vec<RdTerraformC
         let mut_job_index: u64 = 0
         for job in workflow.jobs {
             let mut_step_index: u64 = 0
-            for step in job.steps.clone() {
+            for step in job.steps {
                 let run = step.run ?? ""
                 let directory = ".".clone()
-                let base_env = workflow_step_env(workflow.clone(), job.clone(), step.clone())
+                let base_env = workflow_step_env(workflow, job, step)
                 let step_node: Option<yaml.NodeId> = match step.run_node {
                     .Some(n) => .Some(n),
                     .None => .Some(step.node)
                 };
-                let step_loc = get_location(workflow.clone(), step_node)
+                let step_loc = get_location(workflow, step_node)
                 for segment in shell_command_segments(run.clone()) {
                     let words_opt = static_shell_words(segment)
                     let .Some(words) = words_opt else { continue }
@@ -7647,9 +7868,11 @@ pub fn collect_terraform_lockfile_missing(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let commands = rd_tf_workflow_commands(workflows.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let commands = rd_tf_workflow_commands(workflows)
     let seen: Vec<str> = Vec.new()
     let meta = RuleMeta.new(
         "terraform-lockfile-missing",
@@ -7662,7 +7885,7 @@ pub fn collect_terraform_lockfile_missing(
             continue
         }
         seen.push(cmd.directory.clone())
-        if rd_tf_step_removes_lockfile(workflows.clone(), cmd.workflow_path.clone(), cmd.job_index, cmd.step_index) {
+        if rd_tf_step_removes_lockfile(workflows, cmd.workflow_path.clone(), cmd.job_index, cmd.step_index) {
             continue
         }
         let lockfile = if cmd.directory == "." {
@@ -7674,7 +7897,7 @@ pub fn collect_terraform_lockfile_missing(
             continue
         }
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             cmd.workflow_path.clone(),
             "No $lockfile found for Terraform root module \"${cmd.directory}\" initialized by this workflow.".clone(),
@@ -7713,8 +7936,10 @@ pub fn collect_terraform_parallelism_unconfigured(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let mut_count: u64 = 0
     let mut_example_path = "".clone()
     let mut_example_line: u64 = 1
@@ -7771,10 +7996,12 @@ pub fn collect_terraform_parallelism_unconfigured(
 
 pub fn collect_prefer_eslint_plugin_import_x(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let has_import = rd_package_dep_spec(scan.clone(), "eslint-plugin-import".clone()).is_some()
-    let has_import_x = rd_package_dep_spec(scan.clone(), "eslint-plugin-import-x".clone()).is_some()
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let has_import = rd_package_dep_spec(scan, "eslint-plugin-import".clone()).is_some()
+    let has_import_x = rd_package_dep_spec(scan, "eslint-plugin-import-x".clone()).is_some()
     if !has_import || has_import_x {
         return findings
     }
@@ -8006,15 +8233,17 @@ fn rd_docker_apt_unpinned_for_instruction(args: str) -> Vec<str> {
 
 pub fn collect_dockerfile_apt_install_without_version_pin(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "dockerfile-apt-install-without-version-pin",
         .Suggestion,
         .Medium,
         "docs/rules/dockerfile-apt-install-without-version-pin.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let offender_lines: Vec<u64> = Vec.new()
@@ -8047,7 +8276,7 @@ pub fn collect_dockerfile_apt_install_without_version_pin(context: RuleContext) 
             details.push("line ${offender_lines[i]}: ${offender_packages[i]}")
         }
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             path.clone(),
             "Dockerfile $path installs apt packages without version pins: $details.".clone(),
@@ -8212,19 +8441,21 @@ fn rd_docker_build_tools(text: str) -> bool {
 
 pub fn collect_dockerfile_runtime_image_uses_heavy_base(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "dockerfile-runtime-image-uses-heavy-base",
         .Warning,
         .Medium,
         "docs/rules/dockerfile-runtime-image-uses-heavy-base.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         if rd_docker_non_runtime_path(path.clone()) {
             continue
         }
-        if rdrt_has_runtime_separation(scan.clone(), path.clone()) {
+        if rdrt_has_runtime_separation(scan, path.clone()) {
             continue
         }
         let text = scan.cached_text(path.clone()) ?? continue
@@ -8319,7 +8550,7 @@ pub fn collect_dockerfile_runtime_image_uses_heavy_base(context: RuleContext) ->
             .None => continue
         }
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             path.clone(),
             "The final runtime stage in $path uses the development-heavy base image $mut_image.".clone(),
@@ -8448,15 +8679,17 @@ fn rd_docker_useradd_offsets(args: str) -> Vec<str> {
 
 pub fn collect_dockerfile_useradd_high_uid_without_no_log_init(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "dockerfile-useradd-high-uid-without-no-log-init",
         .Warning,
         .Medium,
         "docs/rules/dockerfile-useradd-high-uid-without-no-log-init.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let offender_lines: Vec<u64> = Vec.new()
@@ -8488,7 +8721,7 @@ pub fn collect_dockerfile_useradd_high_uid_without_no_log_init(context: RuleCont
             details.push("line ${offender_lines[i]}: UID ${offender_uids[i]}")
         }
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             path.clone(),
             "Dockerfile $path creates high-UID users without --no-log-init: $details.".clone(),
@@ -8618,15 +8851,17 @@ fn rd_docker_has_apt_work(args: str) -> bool {
 
 pub fn collect_dockerfile_apt_install_without_cleanup_or_cache_mount(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "dockerfile-apt-install-without-cleanup-or-cache-mount",
         .Warning,
         .Medium,
         "docs/rules/dockerfile-apt-install-without-cleanup-or-cache-mount.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let lines: Vec<u64> = Vec.new()
@@ -8654,7 +8889,7 @@ pub fn collect_dockerfile_apt_install_without_cleanup_or_cache_mount(context: Ru
             line_list.push("${lines[i]}")
         }
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             path.clone(),
             "Dockerfile $path runs apt package work without cleaning apt lists after it in the same layer or mounting the lists directory at lines $line_list.".clone(),
@@ -8704,15 +8939,17 @@ fn rd_docker_looks_directory_source(source: str) -> bool {
 
 pub fn collect_avoid_chown_after_copy_add(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "avoid-chown-after-copy-add",
         .Warning,
         .High,
         "docs/rules/avoid-chown-after-copy-add.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let idx: u64 = 0
@@ -8766,7 +9003,7 @@ pub fn collect_avoid_chown_after_copy_add(context: RuleContext) -> Vec<Diagnosti
                             let keyword = if ins.keyword == "add" { "ADD" } else { "COPY" }
                             let suggestion = "Use `${keyword} --chown=<user>:<group> $source_list $dest` instead of a separate chown RUN, preserving the original source path and ownership.".clone()
                             let diagnostic = rd_build_diagnostic(
-                                context.clone(),
+                                context,
                                 meta.clone(),
                                 path.clone(),
                                 "Dockerfile $path copies $source_list to $dest at line ${ins.start_line}, then changes ownership at line $mut_chown_line.".clone(),
@@ -8998,15 +9235,17 @@ fn rd_docker_pip_install_without_cache(args: str) -> bool {
 
 pub fn collect_dockerfile_pip_install_without_no_cache_or_cache_mount(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "dockerfile-pip-install-without-no-cache-or-cache-mount",
         .Warning,
         .Medium,
         "docs/rules/dockerfile-pip-install-without-no-cache-or-cache-mount.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let lines: Vec<u64> = Vec.new()
@@ -9027,7 +9266,7 @@ pub fn collect_dockerfile_pip_install_without_no_cache_or_cache_mount(context: R
             line_list.push("${lines[i]}")
         }
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             path.clone(),
             "Dockerfile $path installs pip packages without disabling or mounting the pip cache at lines $line_list.".clone(),
@@ -9192,13 +9431,15 @@ fn rd_docker_emit_cache_mount_finding(
 
 pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let has_cargo = rd_docker_has_manifest(scan.clone(), "Cargo.toml".split("|"))
-    let has_go = rd_docker_has_manifest(scan.clone(), "go.mod".split("|"))
-    let has_maven = rd_docker_has_manifest(scan.clone(), "pom.xml".split("|"))
-    let has_gradle = rd_docker_has_manifest(scan.clone(), "build.gradle|build.gradle.kts|settings.gradle|settings.gradle.kts".split("|"))
-    let has_gem = rd_docker_has_manifest(scan.clone(), "Gemfile".split("|"))
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let has_cargo = rd_docker_has_manifest(scan, "Cargo.toml".split("|"))
+    let has_go = rd_docker_has_manifest(scan, "go.mod".split("|"))
+    let has_maven = rd_docker_has_manifest(scan, "pom.xml".split("|"))
+    let has_gradle = rd_docker_has_manifest(scan, "build.gradle|build.gradle.kts|settings.gradle|settings.gradle.kts".split("|"))
+    let has_gem = rd_docker_has_manifest(scan, "Gemfile".split("|"))
     let rules: Vec<(str, str, bool, u64)> = Vec.new()
     rules.push(("cargo-release".clone(), "dockerfile-cargo-build-release-without-cache-mount".clone(), has_cargo, 78))
     rules.push(("go-mod-download".clone(), "dockerfile-go-mod-download-without-cache-mount".clone(), has_go, 77))
@@ -9208,7 +9449,7 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
     rules.push(("gradle-dependencies".clone(), "dockerfile-gradle-dependencies-without-cache-mount".clone(), has_gradle, 77))
     rules.push(("gradle-build".clone(), "dockerfile-gradle-build-without-cache-mount".clone(), has_gradle, 78))
     rules.push(("bundle-install".clone(), "dockerfile-bundle-install-without-cache-mount".clone(), has_gem, 77))
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         for rule in rules.clone() {
@@ -9299,7 +9540,7 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
                 )
             }
             findings.push(rd_docker_emit_cache_mount_finding(
-                context.clone(),
+                context,
                 rule_id,
                 path.clone(),
                 mut_line,
@@ -9443,12 +9684,14 @@ fn rd_docker_lockfile_install_matches(kind: str, args: str) -> bool {
 
 pub fn collect_dockerfile_cargo_install_rules(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !rd_docker_has_manifest(scan.clone(), "Cargo.toml".split("|")) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    if !rd_docker_has_manifest(scan, "Cargo.toml".split("|")) {
         return findings
     }
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let mut_line: u64 = 0
@@ -9471,7 +9714,7 @@ pub fn collect_dockerfile_cargo_install_rules(context: RuleContext) -> Vec<Diagn
             "docs/rules/dockerfile-cargo-install-without-locked.md",
         )
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta,
             path.clone(),
             "Dockerfile ${path} runs `cargo install` without `--locked` in a Rust build context.".clone(),
@@ -9492,20 +9735,22 @@ pub fn collect_dockerfile_cargo_install_rules(context: RuleContext) -> Vec<Diagn
 
 pub fn collect_dockerfile_lockfile_install_rules(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let rules: Vec<(str, str, bool, str, u64)> = Vec.new()
-    let npm_has = rd_docker_has_manifest(scan.clone(), "package-lock.json".split("|"))
-    let pnpm_has = rd_docker_has_manifest(scan.clone(), "pnpm-lock.yaml".split("|"))
-    let yarn_has = rd_docker_has_manifest(scan.clone(), "yarn.lock".split("|"))
-    let bun_has = rd_docker_has_manifest(scan.clone(), "bun.lock|bun.lockb".split("|"))
-    let uv_has = rd_docker_has_manifest(scan.clone(), "uv.lock".split("|"))
+    let npm_has = rd_docker_has_manifest(scan, "package-lock.json".split("|"))
+    let pnpm_has = rd_docker_has_manifest(scan, "pnpm-lock.yaml".split("|"))
+    let yarn_has = rd_docker_has_manifest(scan, "yarn.lock".split("|"))
+    let bun_has = rd_docker_has_manifest(scan, "bun.lock|bun.lockb".split("|"))
+    let uv_has = rd_docker_has_manifest(scan, "uv.lock".split("|"))
     rules.push(("npm".clone(), "dockerfile-uses-npm-install-with-lockfile".clone(), npm_has, "Dockerfile {path} uses `npm install`-style dependency installation even though package-lock.json is present in the build context.".clone(), 82))
     rules.push(("pnpm".clone(), "dockerfile-pnpm-install-without-frozen-lockfile".clone(), pnpm_has, "Dockerfile {path} runs `pnpm install` without `--frozen-lockfile` even though pnpm-lock.yaml is present in the build context.".clone(), 81))
     rules.push(("yarn".clone(), "dockerfile-yarn-install-without-immutable-lockfile".clone(), yarn_has, "Dockerfile {path} runs Yarn dependency installation without an immutable lockfile flag even though yarn.lock is present in the build context.".clone(), 80))
     rules.push(("bun".clone(), "dockerfile-bun-install-without-frozen-lockfile".clone(), bun_has, "Dockerfile {path} runs Bun dependency installation without `--frozen-lockfile` even though a Bun lockfile is present in the build context.".clone(), 80))
     rules.push(("uv".clone(), "dockerfile-uv-sync-without-frozen-lockfile".clone(), uv_has, "Dockerfile {path} runs project-level `uv sync` without `--frozen` or `--locked` even though uv.lock is present in the build context.".clone(), 81))
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         for rule in rules.clone() {
@@ -9570,7 +9815,7 @@ pub fn collect_dockerfile_lockfile_install_rules(context: RuleContext) -> Vec<Di
                 "docs/rules/${rule_id}.md",
             )
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta,
                 path.clone(),
                 message,
@@ -9763,9 +10008,11 @@ fn rd_docker_add_local_source(args: str) -> bool {
 
 pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    for path in rd_dockerfile_paths(scan.clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let aliases: Vec<str> = Vec.new()
@@ -9799,7 +10046,7 @@ pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<
                 "docs/rules/dockerfile-base-image-uses-floating-tag.md",
             )
             let diag = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta,
                 path.clone(),
                 "Dockerfile $path uses a base image reference that can float to new content.".clone(),
@@ -9829,7 +10076,7 @@ pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<
                             "docs/rules/dockerfile-apt-install-without-no-install-recommends.md",
                         )
                         let diag = rd_build_diagnostic(
-                            context.clone(),
+                            context,
                             meta,
                             path.clone(),
                             "Dockerfile $path installs apt packages without `--no-install-recommends`.".clone(),
@@ -9852,7 +10099,7 @@ pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<
                             "docs/rules/dockerfile-apt-upgrade.md",
                         )
                         let diag = rd_build_diagnostic(
-                            context.clone(),
+                            context,
                             meta,
                             path.clone(),
                             "Dockerfile $path runs an apt upgrade during the image build.".clone(),
@@ -9878,7 +10125,7 @@ pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<
                     "docs/rules/dockerfile-apk-add-without-no-cache-or-cache-mount.md",
                 )
                 let diag = rd_build_diagnostic(
-                    context.clone(),
+                    context,
                     meta,
                     path.clone(),
                     "Dockerfile $path runs `apk add` without `--no-cache` or a visible BuildKit apk cache mount.".clone(),
@@ -9904,7 +10151,7 @@ pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<
                     "docs/rules/dockerfile-add-without-clear-need.md",
                 )
                 let diag = rd_build_diagnostic(
-                    context.clone(),
+                    context,
                     meta,
                     path.clone(),
                     "Dockerfile $path uses `ADD` for local files where `COPY` is likely enough.".clone(),
@@ -9995,15 +10242,17 @@ fn rd_docker_rpm_command(tool: str, words: Vec<str>) -> Option<(bool, bool)> {
 
 pub fn collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "dockerfile-rpm-install-without-cleanup-or-cache-mount",
         .Warning,
         .Medium,
         "docs/rules/dockerfile-rpm-install-without-cleanup-or-cache-mount.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let offender_lines: Vec<u64> = Vec.new()
@@ -10073,7 +10322,7 @@ pub fn collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(context: Ru
             details.push("line ${offender_lines[i]}: ${offender_tools[i]}")
         }
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             path.clone(),
             "Dockerfile $path retains RPM package metadata/cache after installs: $details.".clone(),
@@ -10105,15 +10354,17 @@ fn rd_gradle_scripts_for_rules(scan: RepositoryScanContext) -> Vec<str> {
 
 pub fn collect_gradle_formatter_apply_in_compile(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "gradle-formatter-apply-in-compile",
         .Warning,
         .High,
         "docs/rules/gradle-formatter-apply-in-compile.md",
     )
-    for script in rd_gradle_scripts_for_rules(scan.clone()) {
+    for script in rd_gradle_scripts_for_rules(scan) {
         let text = scan.cached_text(script.clone()) ?? continue
         let stripped = rd_strip_gradle_comments(text.clone())
         let pos: u64 = 0
@@ -10128,7 +10379,7 @@ pub fn collect_gradle_formatter_apply_in_compile(context: RuleContext) -> Vec<Di
             if before.contains("compile") && before.contains("dependson") {
                 let (line, _) = line_column_for_index(stripped.clone(), idx)
                 let diagnostic = rd_build_diagnostic(
-                    context.clone(),
+                    context,
                     meta.clone(),
                     script.clone(),
                     "Gradle compile task depends on spotlessApply in $script.".clone(),
@@ -10160,15 +10411,17 @@ fn rd_gradle_root_script(script: str) -> bool {
 
 pub fn collect_gradle_repositories_without_content_filter(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "gradle-repositories-without-content-filter",
         .Warning,
         .Medium,
         "docs/rules/gradle-repositories-without-content-filter.md",
     )
-    for script in rd_gradle_scripts_for_rules(scan.clone()) {
+    for script in rd_gradle_scripts_for_rules(scan) {
         if !rd_gradle_root_script(script.clone()) {
             continue
         }
@@ -10187,7 +10440,7 @@ pub fn collect_gradle_repositories_without_content_filter(context: RuleContext) 
             if !has_content {
                 let (line, _) = line_column_for_index(stripped.clone(), idx)
                 let diagnostic = rd_build_diagnostic(
-                    context.clone(),
+                    context,
                     meta.clone(),
                     script.clone(),
                     "Gradle uses mavenLocal() without a content filter in $script.".clone(),
@@ -10241,9 +10494,11 @@ pub fn collect_recommend_modern_test_runner(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg = match rd_manifest_package_json(scan.clone(), "package.json".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg = match rd_manifest_package_json(scan, "package.json".clone()) {
         .Some(v) => v,
         .None => return findings
     }
@@ -10258,7 +10513,7 @@ pub fn collect_recommend_modern_test_runner(
     legacy.push(("tape".clone(), "tape".clone()))
     let labels: Vec<str> = Vec.new()
     for pair in legacy {
-        if rd_manifest_dep_spec(scan.clone(), "package.json".clone(), pair.0.clone()).is_some() {
+        if rd_manifest_dep_spec(scan, "package.json".clone(), pair.0.clone()).is_some() {
             if !labels.contains(pair.1.clone()) {
                 labels.push(pair.1.clone())
             }
@@ -10268,7 +10523,7 @@ pub fn collect_recommend_modern_test_runner(
         return findings
     }
     for dep in ["vitest", "@vitest/runner", "@vitest/coverage-v8", "@vitest/coverage-istanbul", "@vitest/browser"] {
-        if rd_manifest_dep_spec(scan.clone(), "package.json".clone(), dep.clone()).is_some() {
+        if rd_manifest_dep_spec(scan, "package.json".clone(), dep.clone()).is_some() {
             return findings
         }
     }
@@ -10374,8 +10629,10 @@ fn rd_bool_property_true(text: str, key: str) -> bool {
 
 pub fn collect_ts_loader_fork_ts_checker(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let names = "webpack.config.js|webpack.config.ts|webpack.config.mjs|webpack.config.cjs".split("|")
     let mut_config_path = "".clone()
     let mut_content = "".clone()
@@ -10472,10 +10729,12 @@ fn rd_script_mentions_babel(text: str) -> bool {
 
 pub fn collect_recommend_swc_over_babel(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let pkg_text = scan.cached_text("package.json".clone()) ?? "".clone()
-    let mut_uses_babel = rd_package_dep_spec(scan.clone(), "@babel/core".clone()).is_some()
+    let mut_uses_babel = rd_package_dep_spec(scan, "@babel/core".clone()).is_some()
     let lower_pkg = ascii_lower(pkg_text.clone())
     if rd_script_mentions_babel(pkg_text.clone()) {
         mut_uses_babel = true
@@ -10484,7 +10743,7 @@ pub fn collect_recommend_swc_over_babel(context: RuleContext) -> Vec<Diagnostic>
     for dep in ["babel-plugin-macros", "@emotion/babel-plugin", "babel-plugin-styled-components",
         "babel-plugin-relay", "@lingui/babel-plugin", "babel-plugin-formatjs",
         "babel-plugin-i18next-extract", "babel-plugin-polyglot", "core-js"] {
-        if rd_package_dep_spec(scan.clone(), dep.clone()).is_some() {
+        if rd_package_dep_spec(scan, dep.clone()).is_some() {
             mut_skip = true
         }
     }
@@ -10597,15 +10856,17 @@ fn rd_docker_alt_gradle_name(base: str) -> str {
 
 pub fn collect_docker_cache_copy_path_mismatch(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "docker-cache-copy-path-mismatch",
         .Warning,
         .High,
         "docs/rules/docker-cache-copy-path-mismatch.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         for ins in instructions {
@@ -10631,7 +10892,7 @@ pub fn collect_docker_cache_copy_path_mismatch(context: RuleContext) -> Vec<Diag
             let alt_path = if dir == "." { alt_base.clone() } else { "${dir}/${alt_base}" }
             if !scan.cached_has(alt_path.clone()) { continue }
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 path.clone(),
                 "Dockerfile copies $source but that file does not exist in the repository. Found $alt_path instead.".clone(),
@@ -10745,8 +11006,10 @@ fn rd_find_mypy_match(file_name: str, text: str) -> Option<(u64, u64, str)> {
 
 pub fn collect_avoid_mypy_production_bundle(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "avoid-mypy-production-bundle",
         .Warning,
@@ -10766,7 +11029,7 @@ pub fn collect_avoid_mypy_production_bundle(context: RuleContext) -> Vec<Diagnos
                     "mypy is declared in $file_name, which appears to be a production dependency file.".clone()
                 }
                 let diagnostic = rd_build_diagnostic(
-                    context.clone(),
+                    context,
                     meta.clone(),
                     file_name.clone(),
                     message,
@@ -10799,8 +11062,10 @@ fn rd_indent_width(line: str) -> u64 {
 
 pub fn collect_async_test_uses_sync_testclient(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "async-test-uses-sync-testclient",
         .Warning,
@@ -10851,7 +11116,7 @@ pub fn collect_async_test_uses_sync_testclient(context: RuleContext) -> Vec<Diag
                     }
                     if body_line.contains("TestClient(") {
                         let diagnostic = rd_build_diagnostic(
-                            context.clone(),
+                            context,
                             meta.clone(),
                             path.clone(),
                             "Async pytest test in $path uses TestClient(...) inside the test body.".clone(),
@@ -10918,15 +11183,17 @@ fn rd_docker_stage_refs_from_text(args: str) -> Vec<str> {
 
 pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = RuleMeta.new(
         "dockerfile-unused-build-stage",
         .Warning,
         .Medium,
         "docs/rules/dockerfile-unused-build-stage.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let stages: Vec<RdDockerStage> = Vec.new()
@@ -11017,7 +11284,7 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
                 "stage ${stage.idx + 1} (${stage.from_text})".clone()
             }
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 path.clone(),
                 "Dockerfile $label is not referenced by any reachable stage or build target.".clone(),
@@ -11044,7 +11311,7 @@ pub fn collect_repository_diagnostics(
     let findings = Vec.new()
     let has_js_ecosystem = {
         let found = false
-        for wf in workflows.clone() {
+        for wf in workflows {
             let facts = get_workflow_facts_gha_pub(wf)
             if facts.tool_presence.get("hasNpmEcosystem") ?? false {
                 found = true
@@ -11053,102 +11320,110 @@ pub fn collect_repository_diagnostics(
         }
         found
     }
-    let has_sparse = rd_workflows_have_sparse_checkout(workflows.clone())
-    findings.append_move(collect_github_consider_faster_ci_provider(workflows.clone()))
-    findings.append_move(collect_gradle_parallel_not_enabled(context.clone(), workflows.clone()))
-    findings.append_move(collect_maven_parallel_not_enabled(context.clone(), workflows.clone()))
-    findings.append_move(collect_prefer_cdk_asset_build_concurrency(context.clone(), workflows.clone()))
-    findings.append_move(collect_terraform_lockfile_missing(context.clone(), workflows.clone()))
-    findings.append_move(collect_terraform_parallelism_unconfigured(context.clone(), workflows.clone()))
-    findings.append_move(collect_recommend_modern_test_runner(context.clone(), workflows.clone()))
-    findings.append_move(collect_ts_loader_fork_ts_checker(context.clone()))
-    findings.append_move(collect_avoid_mypy_production_bundle(context.clone()))
-    findings.append_move(collect_async_test_uses_sync_testclient(context.clone()))
-    findings.append_move(collect_recommend_swc_over_babel(context.clone()))
-    findings.append_move(collect_gradle_build_cache_not_configured(context.clone(), workflows))
-    findings.append_move(collect_detected_large_files(context.clone(), has_sparse))
-    findings.append_move(collect_gradle_formatter_apply_in_compile(context.clone()))
-    findings.append_move(collect_gradle_repositories_without_content_filter(context.clone()))
+    let has_sparse = rd_workflows_have_sparse_checkout(workflows)
+    findings.append_move(collect_github_consider_faster_ci_provider(workflows))
+    findings.append_move(collect_gradle_parallel_not_enabled(context, workflows))
+    findings.append_move(collect_maven_parallel_not_enabled(context, workflows))
+    findings.append_move(collect_prefer_cdk_asset_build_concurrency(context, workflows))
+    findings.append_move(collect_terraform_lockfile_missing(context, workflows))
+    findings.append_move(collect_terraform_parallelism_unconfigured(context, workflows))
+    findings.append_move(collect_recommend_modern_test_runner(context, workflows))
+    findings.append_move(collect_ts_loader_fork_ts_checker(context))
+    findings.append_move(collect_avoid_mypy_production_bundle(context))
+    findings.append_move(collect_async_test_uses_sync_testclient(context))
+    findings.append_move(collect_recommend_swc_over_babel(context))
+    findings.append_move(collect_gradle_build_cache_not_configured(context, workflows))
+    findings.append_move(collect_detected_large_files(context, has_sparse))
+    findings.append_move(collect_gradle_formatter_apply_in_compile(context))
+    findings.append_move(collect_gradle_repositories_without_content_filter(context))
     if has_js_ecosystem {
-        findings.append_move(collect_prefer_typescript_7_native_compiler(context.clone()))
+        findings.append_move(collect_prefer_typescript_7_native_compiler(context))
     }
-    findings.append_move(collect_prefer_typescript_5_performance_milestone(context.clone()))
-    findings.append_move(collect_detected_large_barrel_file(context.clone()))
-    findings.append_move(collect_prefer_explicit_import_extensions(context.clone()))
-    findings.append_move(collect_direct_import_repository_diagnostics(context.clone()))
-    findings.append_move(collect_extra_direct_import_repository_diagnostics(context.clone()))
-    findings.append_move(collect_large_jest_snapshot(context.clone()))
-    findings.append_move(collect_outdated_husky_version(context.clone()))
-    findings.append_move(collect_redundant_bootstrap_in_husky_hook(context.clone()))
-    findings.append_move(collect_prefer_pydantic_v2(context.clone()))
-    findings.append_move(collect_outdated_pydantic_v2(context.clone()))
-    findings.append_move(collect_prefer_numpy_2_5(context.clone()))
-    findings.append_move(collect_prefer_polars_2_1(context.clone()))
-    findings.append_move(collect_prefer_scipy_1_18(context.clone()))
-    findings.append_move(collect_prefer_pandas_v2_or_polars(context.clone()))
-    findings.append_move(collect_prefer_pandas_3_1(context.clone()))
-    findings.append_move(collect_prefer_azurite_3_36(context.clone()))
-    findings.append_move(collect_consider_msw_3_upgrade(context.clone()))
-    findings.append_move(collect_prefer_nock_memory_fixes(context.clone()))
-    findings.append_move(collect_prefer_moto_5_1_21(context.clone()))
-    findings.append_move(collect_prefer_msw_2_memory_fixes(context.clone()))
-    findings.append_move(collect_recommend_webpack_4_latest_patch(context.clone()))
-    findings.append_move(collect_recommend_webpack_5_latest_patch(context.clone()))
-    findings.append_move(collect_consider_mypy_2_upgrade(context.clone()))
-    findings.append_move(collect_prefer_mypy_2_performance_milestone(context.clone()))
-    findings.append_move(collect_prefer_mypy_performance_milestone(context.clone()))
-    findings.append_move(collect_prefer_uv_0_12(context.clone()))
-    findings.append_move(collect_prefer_pyright_performance_milestone(context.clone()))
-    findings.append_move(collect_prefer_vitest_performance_milestone(context.clone()))
-    findings.append_move(collect_prefer_pnpm_12_10(context.clone()))
-    findings.append_move(collect_prefer_turborepo_over_npm_workspaces(context.clone()))
-    findings.append_move(collect_prefer_tsrs_over_tsgolint(context.clone()))
-    findings.append_move(collect_terraform_github_app_auth(context.clone()))
-    findings.append_move(collect_terraform_github_parallel_requests(context.clone()))
-    findings.append_move(collect_terraform_github_slow_resources(context.clone()))
-    findings.append_move(collect_terraform_pagerduty_team_membership_version(context.clone()))
-    findings.append_move(collect_docker_cache_copy_path_mismatch(context.clone()))
-    findings.append_move(collect_avoid_chown_after_copy_add(context.clone()))
-    findings.append_move(collect_dockerfile_unused_build_stage(context.clone()))
-    findings.append_move(collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(context.clone()))
-    findings.append_move(collect_dockerfile_single_instruction_rules(context.clone()))
-    findings.append_move(collect_dockerfile_lockfile_install_rules(context.clone()))
-    findings.append_move(collect_dockerfile_cargo_install_rules(context.clone()))
-    findings.append_move(collect_dockerfile_install_cache_mounts(context.clone()))
-    findings.append_move(collect_dockerfile_pip_install_without_no_cache_or_cache_mount(context.clone()))
-    findings.append_move(collect_dockerfile_package_cache_diagnostics(context.clone()))
-    findings.append_move(collect_dockerfile_apt_install_without_cleanup_or_cache_mount(context.clone()))
-    findings.append_move(collect_dockerfile_useradd_high_uid_without_no_log_init(context.clone()))
-    findings.append_move(collect_dockerfile_runtime_image_uses_heavy_base(context.clone()))
-    findings.append_move(collect_dockerfile_apt_install_without_version_pin(context.clone()))
+    findings.append_move(collect_prefer_typescript_5_performance_milestone(context))
+    match context.scan_context {
+        .Some(scan) => {
+            if rd_source_context_present(scan) {
+                let audit = collect_source_audit(scan)
+                findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan, audit))
+                findings.append_move(collect_prefer_explicit_import_extensions_with_audit(context, scan, audit))
+                findings.append_move(collect_direct_import_repository_diagnostics_with_audit(context, scan, audit))
+                findings.append_move(collect_extra_direct_import_repository_diagnostics_with_audit(context, scan, audit))
+                findings.append_move(collect_large_jest_snapshot_with_audit(context, scan, audit))
+            }
+        }
+        .None => {}
+    }
+    findings.append_move(collect_outdated_husky_version(context))
+    findings.append_move(collect_redundant_bootstrap_in_husky_hook(context))
+    findings.append_move(collect_prefer_pydantic_v2(context))
+    findings.append_move(collect_outdated_pydantic_v2(context))
+    findings.append_move(collect_prefer_numpy_2_5(context))
+    findings.append_move(collect_prefer_polars_2_1(context))
+    findings.append_move(collect_prefer_scipy_1_18(context))
+    findings.append_move(collect_prefer_pandas_v2_or_polars(context))
+    findings.append_move(collect_prefer_pandas_3_1(context))
+    findings.append_move(collect_prefer_azurite_3_36(context))
+    findings.append_move(collect_consider_msw_3_upgrade(context))
+    findings.append_move(collect_prefer_nock_memory_fixes(context))
+    findings.append_move(collect_prefer_moto_5_1_21(context))
+    findings.append_move(collect_prefer_msw_2_memory_fixes(context))
+    findings.append_move(collect_recommend_webpack_4_latest_patch(context))
+    findings.append_move(collect_recommend_webpack_5_latest_patch(context))
+    findings.append_move(collect_consider_mypy_2_upgrade(context))
+    findings.append_move(collect_prefer_mypy_2_performance_milestone(context))
+    findings.append_move(collect_prefer_mypy_performance_milestone(context))
+    findings.append_move(collect_prefer_uv_0_12(context))
+    findings.append_move(collect_prefer_pyright_performance_milestone(context))
+    findings.append_move(collect_prefer_vitest_performance_milestone(context))
+    findings.append_move(collect_prefer_pnpm_12_10(context))
+    findings.append_move(collect_prefer_turborepo_over_npm_workspaces(context))
+    findings.append_move(collect_prefer_tsrs_over_tsgolint(context))
+    findings.append_move(collect_terraform_github_app_auth(context))
+    findings.append_move(collect_terraform_github_parallel_requests(context))
+    findings.append_move(collect_terraform_github_slow_resources(context))
+    findings.append_move(collect_terraform_pagerduty_team_membership_version(context))
+    findings.append_move(collect_docker_cache_copy_path_mismatch(context))
+    findings.append_move(collect_avoid_chown_after_copy_add(context))
+    findings.append_move(collect_dockerfile_unused_build_stage(context))
+    findings.append_move(collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(context))
+    findings.append_move(collect_dockerfile_single_instruction_rules(context))
+    findings.append_move(collect_dockerfile_lockfile_install_rules(context))
+    findings.append_move(collect_dockerfile_cargo_install_rules(context))
+    findings.append_move(collect_dockerfile_install_cache_mounts(context))
+    findings.append_move(collect_dockerfile_pip_install_without_no_cache_or_cache_mount(context))
+    findings.append_move(collect_dockerfile_package_cache_diagnostics(context))
+    findings.append_move(collect_dockerfile_apt_install_without_cleanup_or_cache_mount(context))
+    findings.append_move(collect_dockerfile_useradd_high_uid_without_no_log_init(context))
+    findings.append_move(collect_dockerfile_runtime_image_uses_heavy_base(context))
+    findings.append_move(collect_dockerfile_apt_install_without_version_pin(context))
     findings.append_move(collect_dockerfile_compiled_build_copies_source_layer_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
-    findings.append_move(collect_dockerfile_consecutive_run_instructions(context.clone()))
-    findings.append_move(collect_dockerfile_run_cd_instead_of_workdir(context.clone()))
-    findings.append_move(collect_prefer_eslint_plugin_import_x(context.clone()))
-    findings.append_move(collect_prefer_jest_30_for_jest_29(context.clone()))
-    findings.append_move(collect_testcontainers_node_fixed_sleep_after_start(context.clone()))
-    findings.append_move(collect_testcontainers_fixed_sleep(context.clone()))
-    findings.append_move(collect_consider_testcontainers_shared_lifecycle(context.clone()))
-    findings.append_move(collect_prefer_cdk_express_mode_in_development(context.clone()))
-    findings.append_move(collect_prefer_aws_cdk_cli_2_1125_for_hotswap(context.clone()))
-    findings.append_move(collect_prefer_cdk_method_direct_in_development(context.clone()))
-    findings.append_move(collect_prefer_cdk_version_reporting_disabled(context.clone()))
-    findings.append_move(collect_prefer_aws_cdk_lib_2_267(context.clone()))
-    findings.append_move(collect_prefer_aws_cdk_lib_offline_validation(context.clone()))
-    findings.append_move(collect_prefer_prisma_4_minor_performance_milestone(context.clone()))
-    findings.append_move(collect_prefer_prisma_5_minor_performance_milestone(context.clone()))
-    findings.append_move(collect_prefer_prisma_6_minor_performance_milestone(context.clone()))
-    findings.append_move(collect_prefer_prisma_7_minor_performance_milestone(context.clone()))
-    findings.append_move(collect_prefer_ruff_format_over_black_repository(context.clone()))
-    findings.append_move(collect_prefer_ruff_import_sorting_over_isort_repository(context.clone()))
-    findings.append_move(collect_hatch_without_uv_installer_repository(context.clone()))
-    findings.append_move(collect_pdm_without_use_uv_repository(context.clone()))
+    findings.append_move(collect_dockerfile_consecutive_run_instructions(context))
+    findings.append_move(collect_dockerfile_run_cd_instead_of_workdir(context))
+    findings.append_move(collect_prefer_eslint_plugin_import_x(context))
+    findings.append_move(collect_prefer_jest_30_for_jest_29(context))
+    findings.append_move(collect_testcontainers_node_fixed_sleep_after_start(context))
+    findings.append_move(collect_testcontainers_fixed_sleep(context))
+    findings.append_move(collect_consider_testcontainers_shared_lifecycle(context))
+    findings.append_move(collect_prefer_cdk_express_mode_in_development(context))
+    findings.append_move(collect_prefer_aws_cdk_cli_2_1125_for_hotswap(context))
+    findings.append_move(collect_prefer_cdk_method_direct_in_development(context))
+    findings.append_move(collect_prefer_cdk_version_reporting_disabled(context))
+    findings.append_move(collect_prefer_aws_cdk_lib_2_267(context))
+    findings.append_move(collect_prefer_aws_cdk_lib_offline_validation(context))
+    findings.append_move(collect_prefer_prisma_4_minor_performance_milestone(context))
+    findings.append_move(collect_prefer_prisma_5_minor_performance_milestone(context))
+    findings.append_move(collect_prefer_prisma_6_minor_performance_milestone(context))
+    findings.append_move(collect_prefer_prisma_7_minor_performance_milestone(context))
+    findings.append_move(collect_prefer_ruff_format_over_black_repository(context))
+    findings.append_move(collect_prefer_ruff_import_sorting_over_isort_repository(context))
+    findings.append_move(collect_hatch_without_uv_installer_repository(context))
+    findings.append_move(collect_pdm_without_use_uv_repository(context))
     let has_python_ecosystem = {
         let found = false
-        for wf in workflows.clone() {
+        for wf in workflows {
             let facts = get_workflow_facts_gha_pub(wf)
             if facts.tool_presence.get("hasPython") ?? false {
                 found = true
@@ -11159,152 +11434,152 @@ pub fn collect_repository_diagnostics(
     }
     if has_python_ecosystem {
         findings.append_move(collect_prefer_mypy_num_workers_repository(
-            context.clone(),
-            workflows.clone(),
+            context,
+            workflows,
         ))
-        findings.append_move(collect_python_top_level_heavy_client_init_repository(context.clone()))
-        findings.append_move(collect_pyramid_config_scan_unrestricted_repository(context.clone()))
+        findings.append_move(collect_python_top_level_heavy_client_init_repository(context))
+        findings.append_move(collect_pyramid_config_scan_unrestricted_repository(context))
         findings.append_move(collect_nox_without_uv_backend_repository(
-            context.clone(),
-            workflows.clone(),
+            context,
+            workflows,
         ))
         findings.append_move(collect_tox_without_tox_uv_repository(
-            context.clone(),
-            workflows.clone(),
+            context,
+            workflows,
         ))
     }
     findings.append_move(collect_prefer_mise_over_asdf_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
     let pytest_gate = {
-        match context.scan_context.clone() {
-            .Some(scan) => rdt_pytest_gate(scan, workflows.clone()),
+        match context.scan_context {
+            .Some(scan) => rdt_pytest_gate(scan, workflows),
             .None => false
         }
     }
     if pytest_gate {
-        findings.append_move(collect_pytest_diagnostics_repository(context.clone(), workflows.clone()))
+        findings.append_move(collect_pytest_diagnostics_repository(context, workflows))
         findings.append_move(collect_pytest_xdist_installed_but_not_used_repository(
-            context.clone(),
-            workflows.clone(),
+            context,
+            workflows,
         ))
     }
     let has_js_linting_ecosystem = context.eslint.uses_eslint || context.eslint.uses_oxlint
         || context.eslint.has_config || context.eslint.plugin_names.len() > 0
         || context.husky.uses_husky || context.husky.uses_lint_staged
     if has_js_linting_ecosystem && !(has_js_ecosystem || context.package_scripts.len() > 0) {
-        findings.append_move(collect_prefer_oxlint_over_eslint_repository(context.clone()))
+        findings.append_move(collect_prefer_oxlint_over_eslint_repository(context))
         findings.append_move(collect_consider_oxlint_warning_rules_off_in_ci_repository(
-            context.clone(),
-            workflows.clone(),
+            context,
+            workflows,
         ))
         findings.append_move(collect_consider_eslint_warning_rules_off_in_ci_repository(
-            context.clone(),
-            workflows.clone(),
+            context,
+            workflows,
         ))
-        findings.append_move(collect_prefer_eslint_concurrency_repository(context.clone()))
+        findings.append_move(collect_prefer_eslint_concurrency_repository(context))
     }
     if has_js_ecosystem || context.package_scripts.len() > 0 {
-        findings.append_move(collect_avoid_eslint_plugin_prettier_repository(context.clone()))
-        findings.append_move(collect_avoid_prettier_eslint_repository(context.clone()))
-        findings.append_move(collect_prefer_bun_fmt_over_prettier_repository(context.clone()))
-        findings.append_move(collect_prefer_oxlint_over_eslint_repository(context.clone()))
-        findings.append_move(collect_prefer_oxfmt_over_prettier_repository(context.clone()))
+        findings.append_move(collect_avoid_eslint_plugin_prettier_repository(context))
+        findings.append_move(collect_avoid_prettier_eslint_repository(context))
+        findings.append_move(collect_prefer_bun_fmt_over_prettier_repository(context))
+        findings.append_move(collect_prefer_oxlint_over_eslint_repository(context))
+        findings.append_move(collect_prefer_oxfmt_over_prettier_repository(context))
         findings.append_move(collect_consider_oxlint_warning_rules_off_in_ci_repository(
-            context.clone(),
-            workflows.clone(),
+            context,
+            workflows,
         ))
         findings.append_move(collect_consider_eslint_warning_rules_off_in_ci_repository(
-            context.clone(),
-            workflows.clone(),
+            context,
+            workflows,
         ))
-        findings.append_move(collect_prefer_eslint_concurrency_repository(context.clone()))
-        findings.append_move(collect_recommend_rspack_over_webpack_repository(context.clone()))
-        findings.append_move(collect_bundler_external_subpath_leak_repository(context.clone()))
-        findings.append_move(collect_tailwind_content_config_repository(context.clone()))
+        findings.append_move(collect_prefer_eslint_concurrency_repository(context))
+        findings.append_move(collect_recommend_rspack_over_webpack_repository(context))
+        findings.append_move(collect_bundler_external_subpath_leak_repository(context))
+        findings.append_move(collect_tailwind_content_config_repository(context))
         findings.append_move(collect_cypress_github_action_uses_npm_run_repository(
-            context.clone(),
-            workflows.clone(),
+            context,
+            workflows,
         ))
-        findings.append_move(collect_playwright_config_uses_npm_run_repository(context.clone()))
+        findings.append_move(collect_playwright_config_uses_npm_run_repository(context))
         findings.append_move(collect_setup_node_cache_dependency_path_unset_repository(
-            context.clone(),
-            workflows.clone(),
+            context,
+            workflows,
         ))
     }
     findings.append_move(collect_prefer_unused_code_check_in_ci_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
-    findings.append_move(collect_python_version_3_11_repository(context.clone()))
-    findings.append_move(collect_prefer_nextjs_12_minor_performance_milestone_repository(context.clone()))
-    findings.append_move(collect_prefer_nextjs_13_minor_performance_milestone_repository(context.clone()))
-    findings.append_move(collect_prefer_nextjs_14_minor_performance_milestone_repository(context.clone()))
-    findings.append_move(collect_prefer_storybook_6_minor_performance_milestone_repository(context.clone()))
-    findings.append_move(collect_prefer_storybook_7_minor_performance_milestone_repository(context.clone()))
+    findings.append_move(collect_python_version_3_11_repository(context))
+    findings.append_move(collect_prefer_nextjs_12_minor_performance_milestone_repository(context))
+    findings.append_move(collect_prefer_nextjs_13_minor_performance_milestone_repository(context))
+    findings.append_move(collect_prefer_nextjs_14_minor_performance_milestone_repository(context))
+    findings.append_move(collect_prefer_storybook_6_minor_performance_milestone_repository(context))
+    findings.append_move(collect_prefer_storybook_7_minor_performance_milestone_repository(context))
     let has_tailwind_evidence = {
-        match context.scan_context.clone() {
+        match context.scan_context {
             .Some(scan) => rjt_tailwind_signal_evidence(scan),
             .None => false
         }
     }
     if has_tailwind_evidence {
-        findings.append_move(collect_prefer_tailwind_v4_upgrade_tool_repository(context.clone()))
+        findings.append_move(collect_prefer_tailwind_v4_upgrade_tool_repository(context))
     }
-    findings.append_move(collect_prefer_lefthook_for_complex_git_hooks_repository(context.clone()))
-    findings.append_move(collect_cdk_duplicate_asset_hash_repository(context.clone()))
+    findings.append_move(collect_prefer_lefthook_for_complex_git_hooks_repository(context))
+    findings.append_move(collect_cdk_duplicate_asset_hash_repository(context))
     findings.append_move(collect_consider_faster_python_type_checker_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
-    findings.append_move(collect_prefer_oxlint_type_check_over_tsc_repository(context.clone()))
-    findings.append_move(collect_renovate_repository_diagnostics(context.clone()))
-    if rd_elixir_diagnostics_gate(context.clone(), workflows.clone()) {
-        findings.append_move(collect_elixir_otp_version_performance_repository(context.clone()))
-        findings.append_move(collect_prefer_elixir_parallel_deps_compile_repository(context.clone()))
+    findings.append_move(collect_prefer_oxlint_type_check_over_tsc_repository(context))
+    findings.append_move(collect_renovate_repository_diagnostics(context))
+    if rd_elixir_diagnostics_gate(context, workflows) {
+        findings.append_move(collect_elixir_otp_version_performance_repository(context))
+        findings.append_move(collect_prefer_elixir_parallel_deps_compile_repository(context))
     }
     findings.append_move(collect_prefer_nextest_for_heavy_rust_tests_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
     findings.append_move(collect_prefer_cargo_shear_in_ci_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
     findings.append_move(collect_prefer_inner_loop_checks_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
-    if rd_datadog_diagnostics_gate(context.clone(), workflows.clone()) {
-        findings.append_move(collect_outdated_datadog_lambda_extension_repository(context.clone()))
+    if rd_datadog_diagnostics_gate(context, workflows) {
+        findings.append_move(collect_outdated_datadog_lambda_extension_repository(context))
     }
-    findings.append_move(collect_cdk_asset_waste_files_repository(context.clone()))
-    findings.append_move(collect_cdk_bucket_deployment_memory_repository(context.clone()))
-    findings.append_move(collect_jvm_production_image_uses_jdk_runtime_repository(context.clone()))
+    findings.append_move(collect_cdk_asset_waste_files_repository(context))
+    findings.append_move(collect_cdk_bucket_deployment_memory_repository(context))
+    findings.append_move(collect_jvm_production_image_uses_jdk_runtime_repository(context))
     findings.append_move(collect_jvm_cds_opportunity_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
-    findings.append_move(collect_dockerfile_runtime_inherits_build_environment_repository(context.clone()))
+    findings.append_move(collect_dockerfile_runtime_inherits_build_environment_repository(context))
     findings.append_move(collect_dockerfile_runtime_copies_builder_rootfs_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
     findings.append_move(collect_dockerfile_extracts_copied_archive_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
-    findings.append_move(collect_dockerignore_diagnostics(context.clone(), workflows.clone()))
-    findings.append_move(collect_dockerfile_copy_order_diagnostics(context.clone(), workflows.clone()))
+    findings.append_move(collect_dockerignore_diagnostics(context, workflows))
+    findings.append_move(collect_dockerfile_copy_order_diagnostics(context, workflows))
     findings.append_move(collect_dockerfile_final_stage_broad_copy_diagnostics(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
-    findings.append_move(collect_playwright_route_disables_http_cache_repository(context.clone()))
+    findings.append_move(collect_playwright_route_disables_http_cache_repository(context))
     findings.append_move(collect_package_json_node_run_repository(
-        context.clone(),
-        workflows.clone(),
+        context,
+        workflows,
     ))
     findings.append_move(collect_deploy_config_repository_diagnostics(context))
     findings

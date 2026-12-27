@@ -617,7 +617,7 @@ fn cs_workspace_build(
                 if excluded {
                     continue
                 }
-                if cs_manifest(scan.clone(), dir.clone()).is_none() {
+                if cs_manifest(scan, dir.clone()).is_none() {
                     return .None
                 }
                 cs_add_pending(mut pending, dir)
@@ -627,7 +627,7 @@ fn cs_workspace_build(
             if excluded {
                 continue
             }
-            if cs_manifest(scan.clone(), relative.clone()).is_none() {
+            if cs_manifest(scan, relative.clone()).is_none() {
                 return .None
             }
             cs_add_pending(mut pending, relative)
@@ -645,7 +645,7 @@ fn cs_workspace_build(
             idx += 1
             continue
         }
-        let member = cs_manifest(scan.clone(), current.clone())?;
+        let member = cs_manifest(scan, current.clone())?;
         if !member.meta.has_package {
             return .None
         }
@@ -691,7 +691,7 @@ fn cs_workspace_build(
             if excluded {
                 continue
             }
-            let candidate = cs_manifest(scan.clone(), target.clone())?;
+            let candidate = cs_manifest(scan, target.clone())?;
             if candidate.meta.has_workspace && target != directory {
                 continue
             }
@@ -722,7 +722,7 @@ fn cs_find_package(workspace: CsWorkspace, directory: str) -> bool {
 }
 
 fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option<CsWorkspace> {
-    if start.starts_with("/") || !cs_owned_dir(scan.clone(), start.clone()) {
+    if start.starts_with("/") || !cs_owned_dir(scan, start.clone()) {
         return .None
     }
     let mut_directory = start.clone()
@@ -730,14 +730,14 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
     while mut_depth < 128 {
         let manifest_path = cs_manifest_path(mut_directory.clone())
         if scan.cached_has_text(manifest_path) {
-            let project = cs_manifest(scan.clone(), mut_directory.clone())?;
+            let project = cs_manifest(scan, mut_directory.clone())?;
             if project.meta.has_workspace {
                 return cs_workspace_build(scan, mut_directory, project.meta)
             }
             match project.meta.package_workspace.clone() {
                 .Some(pw) => {
                     let selected = cs_cargo_relative(mut_directory.clone(), pw)?;
-                    let root = cs_manifest(scan.clone(), selected.clone())?;
+                    let root = cs_manifest(scan, selected.clone())?;
                     if !root.meta.has_workspace {
                         return .None
                     }
@@ -745,7 +745,7 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
                         .Some(false) => {}
                         _ => return .None
                     }
-                    let workspace = cs_workspace_build(scan.clone(), root.directory.clone(), root.meta)?;
+                    let workspace = cs_workspace_build(scan, root.directory.clone(), root.meta)?;
                     if cs_find_package(workspace.clone(), mut_directory.clone()) {
                         return .Some(workspace)
                     }
@@ -763,7 +763,7 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
                         }
                         ancestor = next_ancestor
                         if scan.cached_has_text(cs_manifest_path(ancestor.clone())) {
-                            let root = cs_manifest(scan.clone(), ancestor.clone())?;
+                            let root = cs_manifest(scan, ancestor.clone())?;
                             if !root.meta.has_workspace {
                                 mut_search += 1
                                 continue
@@ -772,14 +772,14 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
                                 .None => return .None,
                                 .Some(true) => {
                                     return cs_workspace_build(
-                                        scan.clone(),
+                                        scan,
                                         mut_directory.clone(),
                                         project.meta.clone(),
                                     )
                                 }
                                 .Some(false) => {
                                     let workspace = cs_workspace_build(
-                                        scan.clone(),
+                                        scan,
                                         ancestor.clone(),
                                         root.meta.clone(),
                                     )?;
@@ -891,7 +891,7 @@ fn cs_compute_coverage(scan: RepositoryScanContext, workflows: Vec<WorkflowDocum
     let uncertain: Vec<str> = Vec.new()
     let recursive: Vec<str> = Vec.new()
     let mut_unknown = false
-    match cs_resolve(scan.clone(), ".".clone(), true) {
+    match cs_resolve(scan, ".".clone(), true) {
         .Some(root) => cs_add_workspace(mut workspaces, root),
         .None => {}
     }
@@ -910,7 +910,7 @@ fn cs_compute_coverage(scan: RepositoryScanContext, workflows: Vec<WorkflowDocum
                     if checkouts.len() > 0 && checkouts[0].with_cache.get("repository").is_some() {
                         mut_bad = true
                     }
-                    if cs_with_nonempty(workflow.clone(), step.clone()) {
+                    if cs_with_nonempty(workflow, step) {
                         mut_bad = true
                     }
                     if mut_bad {
@@ -988,7 +988,7 @@ fn cs_compute_coverage(scan: RepositoryScanContext, workflows: Vec<WorkflowDocum
                         continue
                     }
                     if mut_action == "machete" {
-                        let cwd_opt = pnx_rust_workflow_directory(workflow.clone(), job.clone(), step.clone())
+                        let cwd_opt = pnx_rust_workflow_directory(workflow, job, step)
                         let mut_paths: Vec<str> = Vec.new()
                         let mut_is_unknown = cwd_opt.is_none()
                         let cwd = match cwd_opt.clone() {
@@ -1007,7 +1007,7 @@ fn cs_compute_coverage(scan: RepositoryScanContext, workflows: Vec<WorkflowDocum
                             match target_opt {
                                 .Some(target) => {
                                     if target.contains("*")
-                                        || !cs_owned_dir(scan.clone(), target.clone())
+                                        || !cs_owned_dir(scan, target.clone())
                                     {
                                         mut_is_unknown = true
                                     } else {
@@ -1031,10 +1031,10 @@ fn cs_compute_coverage(scan: RepositoryScanContext, workflows: Vec<WorkflowDocum
                             }
                         }
                         match cs_read_project(
-                            scan.clone(),
-                            workflow.clone(),
-                            job.clone(),
-                            step.clone(),
+                            scan,
+                            workflow,
+                            job,
+                            step,
                             Vec.new(),
                         ) {
                             .Some(project) => cs_add_workspace(mut workspaces, project.workspace),
@@ -1043,10 +1043,10 @@ fn cs_compute_coverage(scan: RepositoryScanContext, workflows: Vec<WorkflowDocum
                         continue
                     }
                     match cs_read_project(
-                        scan.clone(),
-                        workflow.clone(),
-                        job.clone(),
-                        step.clone(),
+                        scan,
+                        workflow,
+                        job,
+                        step,
                         mut_args.clone(),
                     ) {
                         .Some(project) => {
@@ -1158,13 +1158,15 @@ pub fn collect_prefer_cargo_shear_in_ci_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let coverage = cs_compute_coverage(scan.clone(), workflows)
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let coverage = cs_compute_coverage(scan, workflows)
     let meta = cs_meta()
     for workspace in coverage.workspaces.clone() {
         let directory = workspace.directory.clone()
-        let configured = cs_has_config_file(scan.clone(), directory.clone())
+        let configured = cs_has_config_file(scan, directory.clone())
         if cs_uncertain(coverage.clone(), directory.clone())
             || configured || workspace.meta.workspace_audit_config
         {
@@ -1185,7 +1187,7 @@ pub fn collect_prefer_cargo_shear_in_ci_repository(
             let configured_member = if member.directory == directory {
                 false
             } else {
-                cs_has_config_file(scan.clone(), member.directory.clone())
+                cs_has_config_file(scan, member.directory.clone())
             }
             if !configured_member {
                 cs_push_unique(mut uncovered, member.directory)
@@ -1214,7 +1216,7 @@ pub fn collect_prefer_cargo_shear_in_ci_repository(
         let measurement = "Compare equivalent cargo build/check time, dependency counts and target size after reviewing and removing confirmed-unused dependencies.".clone()
         let ai = "Review project \"${directory}\" and uncovered dependency declarations at ${mut_ai_text}. Check actual CI cwd and checker scope. Workspace metadata applies to members; a member's package ignore does not configure siblings. Preserve macro-generated imports, feature-only dependencies, intentional exclusions and workspace-hack crates. Trial a covering audit with the same workspace/features, review each finding, then build and test. Do not edit unrelated root/sibling projects merely to clear this warning.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             location_path.clone(),
             message,

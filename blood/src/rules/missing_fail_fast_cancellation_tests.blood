@@ -77,3 +77,13 @@ test "missing-fail-fast-cancellation needs two lanes and a branch consumer" {
     let pr_only = mff_wf("  pull_request:", "${mff_gate()}${mff_heavy_lane("test")}${mff_heavy_lane("build")}")?
     assert check_missing_fail_fast_cancellation(pr_only).len() == 0
 }
+
+test "missing-fail-fast-cancellation terminates on word substrings" {
+    let gated = "  lint:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo cancelled >/dev/null\n      - run: npm run lint\n"
+    let lane = "  test:\n    if: contains(github.event.head_commit.message, 'failures')\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n"
+    let build = mff_heavy_lane("build")
+    let w = mff_wf(mff_default_on(), "$gated$lane$build")?
+    let findings = check_missing_fail_fast_cancellation(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "missing-fail-fast-cancellation"
+}

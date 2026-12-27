@@ -1,0 +1,251 @@
+namespace actions_performance_lint
+
+fn apc_wf_job(job_body: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("wf.yml", "", "on: push\njobs:\n  build:\n$job_body")?
+}
+
+fn apc_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
+    apc_wf_job("    runs-on: macos-latest\n    steps:\n$steps")?
+}
+
+test "prefer-linux-cross-compile-for-apple-build flags cargo check with Apple target" {
+    let w = apc_wf(
+        "      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n      - run: rustup target add aarch64-apple-darwin\n      - run: cargo check --target=aarch64-apple-darwin --all-features\n",
+    )?
+    let findings = check_prefer_linux_cross_compile_for_apple_build(w)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-linux-cross-compile-for-apple-build"
+    assert findings[0].message.contains("aarch64-apple-darwin")
+    assert findings[0].suggestion.contains("Linux")
+    assert !findings[0].suggestion.contains("\"build\"")
+    assert findings[0].location.line == 9
+}
+
+test "prefer-linux-cross-compile-for-apple-build flags Go env and inline cross-compiles" {
+    let env_go = apc_wf(
+        "      - uses: actions/checkout@v4\n      - uses: actions/setup-go@v5\n      - env:\n          GOOS: darwin\n          GOARCH: arm64\n          CGO_ENABLED: \"0\"\n        run: go build -o dist/app ./cmd/app\n",
+    )?
+    let env_findings = check_prefer_linux_cross_compile_for_apple_build(env_go)
+    assert env_findings.len() == 1
+    assert env_findings[0].message.contains("darwin/arm64")
+
+    let inline_go = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build ./...\n",
+    )?
+    let inline_findings = check_prefer_linux_cross_compile_for_apple_build(inline_go)
+    assert inline_findings.len() == 1
+    assert inline_findings[0].message.contains("darwin/amd64")
+
+    let numeric_go = apc_wf(
+        "      - uses: actions/checkout@v4\n      - uses: actions/setup-go@v5\n      - env:\n          GOOS: darwin\n          GOARCH: arm64\n          CGO_ENABLED: 0\n        run: go build ./cmd/app\n",
+    )?
+    let numeric_findings = check_prefer_linux_cross_compile_for_apple_build(numeric_go)
+    assert numeric_findings.len() == 1
+    assert numeric_findings[0].message.contains("darwin/arm64")
+}
+
+test "prefer-linux-cross-compile-for-apple-build ignores incomplete Go cross-compile env" {
+    let cgo_enabled = apc_wf(
+        "      - uses: actions/checkout@v4\n      - env:\n          GOOS: darwin\n          GOARCH: arm64\n          CGO_ENABLED: \"1\"\n        run: go build ./...\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(cgo_enabled).len() == 0
+
+    let cgo_missing = apc_wf(
+        "      - uses: actions/checkout@v4\n      - env:\n          GOOS: darwin\n          GOARCH: arm64\n        run: go build ./...\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(cgo_missing).len() == 0
+
+    let goos_linux = apc_wf(
+        "      - uses: actions/checkout@v4\n      - env:\n          GOOS: linux\n          GOARCH: arm64\n          CGO_ENABLED: \"0\"\n        run: go build ./...\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(goos_linux).len() == 0
+
+    let goarch_missing = apc_wf(
+        "      - uses: actions/checkout@v4\n      - env:\n          GOOS: darwin\n          CGO_ENABLED: \"0\"\n        run: go build ./...\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(goarch_missing).len() == 0
+}
+
+test "prefer-linux-cross-compile-for-apple-build flags Blood macOS target builds" {
+    let w = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: blood pkg fetch\n      - run: blood build --target macos-arm64 -o dist/app\n",
+    )?
+    let findings = check_prefer_linux_cross_compile_for_apple_build(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("macos-arm64")
+}
+
+test "prefer-linux-cross-compile-for-apple-build ignores non-check or unsupported commands" {
+    let cases = "cargo test|cargo build --target aarch64-apple-darwin|cargo check|go test ./...|blood test|make build".split("|")
+    for run in cases {
+        let w = apc_wf("      - uses: actions/checkout@v4\n      - run: $run\n")?
+        assert check_prefer_linux_cross_compile_for_apple_build(w).len() == 0
+    }
+}
+
+test "prefer-linux-cross-compile-for-apple-build excludes macOS work and opaque steps" {
+    let cases = "cargo check --target aarch64-apple-darwin && xcodebuild|cargo check --target aarch64-apple-darwin && codesign -s - app|brew install openssl && cargo check --target aarch64-apple-darwin".split("|")
+    for step_run in cases {
+        let w = apc_wf(
+            "      - uses: actions/checkout@v4\n      - run: $step_run\n",
+        )?
+        assert check_prefer_linux_cross_compile_for_apple_build(w).len() == 0
+    }
+
+    let heredoc = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: |\n          cat <<EOF > x\n          hi\n          EOF\n          cargo check --target aarch64-apple-darwin\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(heredoc).len() == 0
+
+    let substitution = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: cargo check --target aarch64-apple-darwin --message-format $(echo json)\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(substitution).len() == 0
+
+    let local_action = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: cargo check --target aarch64-apple-darwin\n      - uses: ./.github/actions/build\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(local_action).len() == 0
+
+    let signing_action = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: cargo check --target aarch64-apple-darwin\n      - uses: apple-actions/import-codesign-certs@v2\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(signing_action).len() == 0
+}
+
+test "prefer-linux-cross-compile-for-apple-build only flags standard hosted macOS runners" {
+    let runners = "self-hosted|macos-26-xlarge|blacksmith-4vcpu-macos-15|ubuntu-latest".split("|")
+    for runner in runners {
+        if runner == "self-hosted" {
+            let w = apc_wf_job(
+                "    runs-on: [self-hosted, macOS]\n    steps:\n      - run: cargo check --target aarch64-apple-darwin\n",
+            )?
+            assert check_prefer_linux_cross_compile_for_apple_build(w).len() == 0
+        } else {
+            let w = apc_wf_job(
+                "    runs-on: $runner\n    steps:\n      - run: cargo check --target aarch64-apple-darwin\n",
+            )?
+            assert check_prefer_linux_cross_compile_for_apple_build(w).len() == 0
+        }
+    }
+}
+
+test "prefer-linux-cross-compile-for-apple-build flags conditional cross-target check steps" {
+    let w = apc_wf_job(
+        "    if: github.event_name == 'pull_request'\n    runs-on: macos-latest\n    steps:\n      - if: github.event_name == 'push'\n        run: cargo check --target aarch64-apple-darwin\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(w).len() == 1
+}
+
+test "prefer-linux-cross-compile-for-apple-build resolves matrix Apple targets" {
+    let w = apc_wf_job(
+        "    runs-on: macos-15\n    strategy:\n      matrix:\n        target: [aarch64-apple-ios, aarch64-apple-ios-sim]\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n      - run: cargo check --target $${{ matrix.target }}\n",
+    )?
+    let findings = check_prefer_linux_cross_compile_for_apple_build(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("aarch64-apple-ios, aarch64-apple-ios-sim")
+
+    let mixed = apc_wf_job(
+        "    runs-on: macos-latest\n    strategy:\n      matrix:\n        target: [aarch64-apple-darwin, x86_64-unknown-linux-gnu]\n    steps:\n      - run: cargo check --target $${{ matrix.target }}\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(mixed).len() == 0
+
+    let unresolved = apc_wf_job(
+        "    runs-on: macos-latest\n    strategy:\n      matrix: $${{ fromJSON(inputs.matrix) }}\n    steps:\n      - run: cargo check --target $${{ matrix.target }}\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(unresolved).len() == 0
+}
+
+test "prefer-linux-cross-compile-for-apple-build resolves Go matrix architectures" {
+    let w = apc_wf_job(
+        "    runs-on: macos-latest\n    strategy:\n      matrix:\n        goarch: [amd64, arm64]\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-go@v5\n      - env:\n          GOOS: darwin\n          GOARCH: $${{ matrix.goarch }}\n          CGO_ENABLED: \"0\"\n        run: go build ./...\n",
+    )?
+    let findings = check_prefer_linux_cross_compile_for_apple_build(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("darwin/amd64, darwin/arm64")
+}
+
+test "prefer-linux-cross-compile-for-apple-build resolves env target values" {
+    let step_target = apc_wf(
+        "      - uses: actions/checkout@v4\n      - env:\n          TARGET: aarch64-apple-ios-sim\n        run: cargo check --target=$$TARGET\n",
+    )?
+    let step_findings = check_prefer_linux_cross_compile_for_apple_build(step_target)
+    assert step_findings.len() == 1
+    assert step_findings[0].message.contains("aarch64-apple-ios-sim")
+
+    let job_target = apc_wf_job(
+        "    runs-on: macos-latest\n    env:\n      TARGET: aarch64-apple-tvos\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@nightly\n      - run: rustup show active-toolchain\n      - run: cargo +nightly check --target $${{ env.TARGET }}\n",
+    )?
+    let job_findings = check_prefer_linux_cross_compile_for_apple_build(job_target)
+    assert job_findings.len() == 1
+    assert job_findings[0].message.contains("aarch64-apple-tvos")
+}
+
+test "prefer-linux-cross-compile-for-apple-build flags check-like Rust commands" {
+    let cases = "cargo clippy --target aarch64-apple-ios|cargo rustc --target=aarch64-apple-ios-sim|cargo fetch --target aarch64-apple-ios && cargo check --target aarch64-apple-ios|cargo check --target x86_64-apple-ios-macabi|cargo --locked check --target aarch64-apple-darwin|rustup +nightly target install aarch64-apple-ios && cargo +nightly check --target aarch64-apple-ios".split("|")
+    for run in cases {
+        let w = apc_wf("      - run: $run\n")?
+        assert check_prefer_linux_cross_compile_for_apple_build(w).len() == 1
+    }
+}
+
+test "prefer-linux-cross-compile-for-apple-build allows setup actions and shell utilities" {
+    let w = apc_wf(
+        "      - uses: actions/checkout@v6\n      - uses: dtolnay/rust-toolchain@stable\n      - uses: actions/download-artifact@v4\n        with:\n          name: web-dist\n      - run: cargo check --release --target aarch64-apple-darwin --features gui\n",
+    )?
+    let findings = check_prefer_linux_cross_compile_for_apple_build(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("aarch64-apple-darwin")
+
+    let shell = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: if [ -n \"$$CI\" ]; then cargo check --target aarch64-apple-darwin; fi\n      - run: basename \"$$PWD\" && head -n 1 README.md >/dev/null\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(shell).len() == 1
+}
+
+test "prefer-linux-cross-compile-for-apple-build ignores native host checks mixed with cross-target" {
+    let cargo = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: cargo check --target aarch64-apple-darwin\n      - run: cargo check\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(cargo).len() == 0
+    let clippy = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: cargo clippy --target aarch64-apple-darwin\n      - run: cargo clippy\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(clippy).len() == 0
+}
+
+test "prefer-linux-cross-compile-for-apple-build emits one finding per job" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  ios:\n    runs-on: macos-latest\n    steps:\n      - run: cargo check --target aarch64-apple-ios\n  macos:\n    runs-on: macos-15\n    steps:\n      - run: cargo check --target x86_64-apple-darwin\n  ubuntu:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo check --target x86_64-apple-darwin\n",
+    )?
+    let findings = check_prefer_linux_cross_compile_for_apple_build(w)
+    assert findings.len() == 2
+    assert findings[0].message.contains("Job \"ios\"")
+    assert findings[1].message.contains("Job \"macos\"")
+}
+
+test "prefer-linux-cross-compile-for-apple-build keeps documented blind spots" {
+    // Intentional exclusions recorded in validation: brew, local setup
+    // actions, opaque scripts/actions, and `cargo build --target`.
+    let brew = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: rustup target add aarch64-apple-ios\n      - run: brew install llvm\n      - run: cargo check --target aarch64-apple-ios\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(brew).len() == 0
+
+    let local_setup = apc_wf(
+        "      - uses: actions/checkout@v4\n      - uses: ./.github/actions/setup\n      - run: cargo check --target aarch64-apple-ios\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(local_setup).len() == 0
+
+    let script = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: sh ci/cross.sh\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(script).len() == 0
+
+    let cargo_build = apc_wf(
+        "      - uses: actions/checkout@v4\n      - run: cargo build --target aarch64-apple-ios\n",
+    )?
+    assert check_prefer_linux_cross_compile_for_apple_build(cargo_build).len() == 0
+}

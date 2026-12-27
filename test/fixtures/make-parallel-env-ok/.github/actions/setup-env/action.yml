@@ -1,0 +1,7 @@
+name: setup-env
+description: Configure GNU Make parallelism for later steps.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "GNUMAKEFLAGS=-sj$((1 + $(nproc)))" >> "$GITHUB_ENV"

@@ -10,6 +10,9 @@ import {
   type WorkflowStep,
 } from "../../workflow.ts";
 import { isMap } from "../../yaml/index.ts";
+import { cargoCommandWords } from "./cargo-command.ts";
+import { collectStepMakefileRecipes } from "./makefile-recipes.ts";
+import { expandMatrixCombinations } from "./matrix-expansion.ts";
 import { shellInvocations } from "./shell-invocations.ts";
 import {
   workflowHasUnmodeledShell,
@@ -61,47 +64,156 @@ export function rustWorkflowDirectory(
         : undefined;
 }
 
-/** Job-local nextest adoption from executable commands or install-action evidence. */
-export function stepUsesNextest(step: WorkflowStep): boolean {
-  return (
-    shellInvocations(step.run ?? "").some(([tool, ...words]) => {
-      if (tool === "cargo" && words[0]?.startsWith("+")) {
-        words = words.slice(1);
-      }
-      if (tool === "cargo" && words[0] === "install") {
-        for (let index = 1; index < words.length; index++) {
-          const word = words[index]!;
-          if (
-            [
-              "--version",
-              "--root",
-              "--path",
-              "--git",
-              "--branch",
-              "--tag",
-              "--rev",
-              "--index",
-              "--registry",
-              "--target",
-              "--target-dir",
-              "--features",
-              "--jobs",
-              "-j",
-            ].includes(word)
-          ) {
-            index++;
-          } else if (/^cargo-nextest(?:@.+)?$/.test(word)) {
-            return true;
-          }
+function invocationUsesNextest(invocation: string[]): boolean {
+  const [tool, ...words] = invocation;
+  if (tool === "cargo") {
+    const cargoWords = cargoCommandWords(invocation);
+    if (!cargoWords) {
+      return false;
+    }
+    if (cargoWords[0] === "nextest" || (cargoWords[0] === "miri" && cargoWords[1] === "nextest")) {
+      return true;
+    }
+    if (cargoWords[0] === "install") {
+      for (let index = 1; index < cargoWords.length; index++) {
+        const word = cargoWords[index]!;
+        if (
+          [
+            "--version",
+            "--root",
+            "--path",
+            "--git",
+            "--branch",
+            "--tag",
+            "--rev",
+            "--index",
+            "--registry",
+            "--target",
+            "--target-dir",
+            "--features",
+            "--jobs",
+            "-j",
+          ].includes(word)
+        ) {
+          index++;
+        } else if (/^cargo-nextest(?:@.+)?$/.test(word)) {
+          return true;
         }
       }
-      return (
-        (tool === "cargo" && words[0] === "nextest") ||
-        (tool === "nextest" && words[0] === "run") ||
-        tool === "cargo-nextest"
-      );
-    }) || /^taiki-e\/install-action@(?:cargo-)?nextest$/.test(step.uses ?? "")
+      return false;
+    }
+    return false;
+  }
+  return (tool === "nextest" && words[0] === "run") || tool === "cargo-nextest";
+}
+
+function textUsesNextest(text: string): boolean {
+  return shellInvocations(text).some(invocationUsesNextest);
+}
+
+function installActionUsesNextest(step: WorkflowStep): boolean {
+  const uses = step.uses ?? "";
+  if (!/^taiki-e\/install-action@/i.test(uses)) {
+    return false;
+  }
+  if (/^taiki-e\/install-action@(?:cargo-)?nextest$/i.test(uses)) {
+    return true;
+  }
+  const tools = step.with?.tool;
+  const values = Array.isArray(tools) ? tools : [tools];
+  return values.some(
+    (value) =>
+      typeof value === "string" &&
+      value.split(/[\s,]+/).some((token) => /^(?:cargo-)?nextest(?:@.*)?$/i.test(token)),
   );
+}
+
+/** Visible direct nextest adoption from executable commands or install-action evidence. */
+export function stepUsesNextest(step: WorkflowStep): boolean {
+  return textUsesNextest(step.run ?? "") || installActionUsesNextest(step);
+}
+
+const matrixExpression = /\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+
+function makefileRunVariants(job: WorkflowJob, run: string): string[] | undefined {
+  if (!/\$\{\{\s*matrix\./.test(run)) {
+    return [run];
+  }
+  const strategy = job.raw.strategy;
+  if (!strategy || typeof strategy !== "object" || Array.isArray(strategy)) {
+    return undefined;
+  }
+  const combinations = expandMatrixCombinations((strategy as Record<string, unknown>).matrix);
+  if (!combinations || combinations.length === 0 || combinations.length > 64) {
+    return undefined;
+  }
+  const variants = new Set<string>();
+  for (const combination of combinations) {
+    const unresolved: string[] = [];
+    const variant = run.replace(matrixExpression, (full, key: string) => {
+      const value = combination[key];
+      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+        return String(value);
+      }
+      unresolved.push(full);
+      return full;
+    });
+    if (unresolved.length === 0) {
+      variants.add(variant);
+    }
+    if (variants.size > 64) {
+      return undefined;
+    }
+  }
+  return variants.size > 0 ? [...variants] : undefined;
+}
+
+/** Direct nextest evidence or a bounded Makefile recipe reached by the step's make target. */
+async function stepUsesNextestIncludingMakefile(
+  workflow: WorkflowDocument,
+  job: WorkflowJob,
+  step: WorkflowStep,
+  scanContext?: RepositoryScanContext,
+): Promise<boolean> {
+  if (stepUsesNextest(step)) {
+    return true;
+  }
+  if (!scanContext || !step.run || !/\b(?:make|gmake)\b/.test(step.run)) {
+    return false;
+  }
+  const variants = makefileRunVariants(job, step.run);
+  if (!variants) {
+    return false;
+  }
+  for (const run of variants) {
+    const recipes = await collectStepMakefileRecipes(
+      workflow,
+      job,
+      run === step.run ? step : { ...step, run },
+      scanContext,
+    );
+    if (recipes.some(textUsesNextest)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function workflowUsesNextestAdoption(
+  workflow: WorkflowDocument,
+  scanContext?: RepositoryScanContext,
+): Promise<boolean> {
+  for (const job of workflow.jobs) {
+    if (job.usesReusableWorkflow) {
+      continue;
+    }
+    for (const step of job.steps) {
+      if (await stepUsesNextestIncludingMakefile(workflow, job, step, scanContext)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** Shared CI owner reader. Test mode additionally abstains on custom targets/runners. */

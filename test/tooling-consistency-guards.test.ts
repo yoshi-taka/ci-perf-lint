@@ -114,7 +114,9 @@ describe("benchmark and documentation guards", () => {
     };
     const steps = doc.jobs.benchmarks.steps;
     const cacheIndex = steps.findIndex(
-      (step) => step.uses === "actions/cache@v5" && step.with?.path === "~/.bun/install/cache",
+      (step) =>
+        step.uses === "yoshi-taka/fast-cache-action@v0.4.1" &&
+        step.with?.path === "~/.bun/install/cache",
     );
     const installIndex = steps.findIndex((step) =>
       step.run?.startsWith("bun install --frozen-lockfile"),

@@ -72,15 +72,17 @@ pub fn collect_prefer_mise_over_asdf_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !rdt_has(scan.clone(), ".tool-versions".clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    if !rdt_has(scan, ".tool-versions".clone()) {
         return findings
     }
     // Mise evidence suppresses the finding.
     let mut_has_mise = false
     for name in ["mise.toml", ".mise.toml", "mise.lock", ".config/mise/config.toml"] {
-        if rdt_has(scan.clone(), name.clone()) {
+        if rdt_has(scan, name.clone()) {
             mut_has_mise = true
             break
         }
@@ -97,7 +99,7 @@ pub fn collect_prefer_mise_over_asdf_repository(
     if mut_has_mise {
         return findings
     }
-    let mut_has_asdf = rdt_has(scan.clone(), ".asdfrc".clone());
+    let mut_has_asdf = rdt_has(scan, ".asdfrc".clone());
     if !mut_has_asdf {
         for run in runs.clone() {
             if rdt_run_uses_tool(run.clone(), "asdf".clone(), "install exec reshim".split(" "))
@@ -110,7 +112,7 @@ pub fn collect_prefer_mise_over_asdf_repository(
     }
     if !mut_has_asdf {
         for name in ["README.md", "DEVELOPMENT.md", "CONTRIBUTING.md", "SETUP.md", "GETTING_STARTED.md"] {
-            match rdt_cached(scan.clone(), name.clone()) {
+            match rdt_cached(scan, name.clone()) {
                 .Some(text) => {
                     if rdt_doc_mentions_asdf(text) {
                         mut_has_asdf = true
@@ -131,7 +133,7 @@ pub fn collect_prefer_mise_over_asdf_repository(
         "docs/rules/prefer-mise-over-asdf.md",
     )
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         ".tool-versions".clone(),
         "Repository appears to rely on asdf for tool version setup.".clone(),
@@ -256,8 +258,8 @@ fn rdt_config_from_entries(
 }
 
 fn rdt_read_pytest_config(scan: RepositoryScanContext) -> Option<RdtPytestConfig> {
-    if rdt_has(scan.clone(), "pytest.ini".clone()) {
-        match rdt_cached(scan.clone(), "pytest.ini".clone()) {
+    if rdt_has(scan, "pytest.ini".clone()) {
+        match rdt_cached(scan, "pytest.ini".clone()) {
             .Some(text) => {
                 let entries = rdt_parse_ini_section(text.clone(), "pytest".clone())
                 match rdt_config_from_entries("pytest.ini".clone(), text, entries) {
@@ -269,10 +271,10 @@ fn rdt_read_pytest_config(scan: RepositoryScanContext) -> Option<RdtPytestConfig
         }
     }
     for pair in [("setup.cfg", "tool:pytest"), ("tox.ini", "pytest")] {
-        if !rdt_has(scan.clone(), pair.0.clone()) {
+        if !rdt_has(scan, pair.0.clone()) {
             continue
         }
-        match rdt_cached(scan.clone(), pair.0.clone()) {
+        match rdt_cached(scan, pair.0.clone()) {
             .Some(text) => {
                 let entries = rdt_parse_ini_section(text.clone(), pair.1.clone())
                 match rdt_config_from_entries(pair.0.clone(), text, entries) {
@@ -283,8 +285,8 @@ fn rdt_read_pytest_config(scan: RepositoryScanContext) -> Option<RdtPytestConfig
             .None => {}
         }
     }
-    if rdt_has(scan.clone(), "pyproject.toml".clone()) {
-        match rdt_cached(scan.clone(), "pyproject.toml".clone()) {
+    if rdt_has(scan, "pyproject.toml".clone()) {
+        match rdt_cached(scan, "pyproject.toml".clone()) {
             .Some(text) => {
                 let entries = rdt_parse_toml_pytest_section(text.clone())
                 match rdt_config_from_entries("pyproject.toml".clone(), text, entries) {
@@ -455,9 +457,11 @@ pub fn collect_pytest_diagnostics_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let config_opt = rdt_read_pytest_config(scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let config_opt = rdt_read_pytest_config(scan)
     let has_ci_path_args = rdt_workflows_have_pytest_paths(workflows);
     let config_path = match config_opt.clone() {
         .Some(c) => c.file_path.clone(),
@@ -478,7 +482,7 @@ pub fn collect_pytest_diagnostics_repository(
             "docs/rules/pytest-testpaths-unconfigured.md",
         )
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta,
             config_path.clone(),
             "pytest testpaths is not configured.".clone(),
@@ -513,12 +517,12 @@ pub fn collect_pytest_diagnostics_repository(
                                     continue
                                 }
                                 if d == "*.egg" {
-                                    if rdt_has_egg_dir(scan.clone()) {
+                                    if rdt_has_egg_dir(scan) {
                                         missing.push(d.clone())
                                     }
                                     continue
                                 }
-                                if rdt_dir_exists(scan.clone(), d.clone()) {
+                                if rdt_dir_exists(scan, d.clone()) {
                                     missing.push(d.clone())
                                 }
                             }
@@ -541,7 +545,7 @@ pub fn collect_pytest_diagnostics_repository(
                                     "docs/rules/pytest-norecursedirs-override.md",
                                 )
                                 let diagnostic = rd_build_diagnostic(
-                                    context.clone(),
+                                    context,
                                     meta,
                                     cfg.file_path.clone(),
                                     message,
@@ -596,14 +600,14 @@ fn rdt_word_in_text_ci(text: str, word: str) -> bool {
 }
 
 pub fn rdt_pytest_gate(scan: RepositoryScanContext, workflows: Vec<WorkflowDocument>) -> bool {
-    if rdt_has(scan.clone(), "pytest.ini".clone()) {
+    if rdt_has(scan, "pytest.ini".clone()) {
         return true
     }
     for name in ["pyproject.toml", "setup.cfg", "tox.ini"] {
-        if !rdt_has(scan.clone(), name.clone()) {
+        if !rdt_has(scan, name.clone()) {
             continue
         }
-        match rdt_cached(scan.clone(), name.clone()) {
+        match rdt_cached(scan, name.clone()) {
             .Some(text) => {
                 if rdt_word_in_text_ci(text, "pytest".clone()) {
                     return true

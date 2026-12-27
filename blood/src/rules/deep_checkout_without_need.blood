@@ -152,7 +152,7 @@ pub fn check_deep_checkout_without_need(
                 }
             }
             let diagnostic = build_diagnostic(workflow, meta, node, .Legacy(details))
-            findings.push(enrich_deep_checkout(diagnostic, _context.clone(), workflow, job.clone()))
+            findings.push(enrich_deep_checkout(diagnostic, _context, workflow, job))
         }
     }
     findings

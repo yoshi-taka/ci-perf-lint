@@ -188,3 +188,14 @@ test "source audit imports cover defaults, re-exports, and type-only imports" {
     assert !audit.imports[4].restricted
     assert audit.wildcard_exports.len() == 1
 }
+
+test "source audit reports multiline import at statement start line" {
+    let audit = source_audit_parse(
+        "src/a.ts",
+        "\nimport {\n  Button,\n} from \"antd\";\n",
+    )
+    assert audit.imports.len() == 1
+    assert audit.imports[0].line == 2
+    assert audit.imports[0].column == 1
+    assert audit.imports[0].source == "antd"
+}

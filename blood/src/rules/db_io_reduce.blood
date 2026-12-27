@@ -217,24 +217,22 @@ fn dbio_check_docker_compose_steps(
     workflow: WorkflowDocument,
     meta: RuleMeta,
     job: WorkflowJob,
-    context: Option<RuleContext>,
+    context: RuleContext,
 ) {
     for step in job.steps.clone() {
-        if step_is_statically_disabled(workflow.doc, step.clone()) {
+        if step_is_statically_disabled(workflow.doc, step) {
             continue
         }
         let hint_emitted = false
         let emitted_keys: Vec<str> = Vec.new()
-        for invocation in parse_compose_invocations(step.clone()) {
+        for invocation in parse_compose_invocations(step) {
             let skip_hint = false
-            match context.clone() {
-                .Some(ctx) => {
-                    match ctx.scan_context.clone() {
-                        .Some(scan) => {
+            match context.scan_context {
+                .Some(scan) => {
                             let groups = dbio_compose_file_groups(
-                                workflow.clone(),
-                                job.clone(),
-                                step.clone(),
+                                workflow,
+                                job,
+                                step,
                                 invocation.clone(),
                             )
                             let services_opt: Option<Vec<DbioComposeService>> = .None
@@ -242,7 +240,7 @@ fn dbio_check_docker_compose_steps(
                                 if services_opt.is_some() {
                                     break
                                 }
-                                match dbio_compose_read_services(scan.clone(), group) {
+                                match dbio_compose_read_services(scan, group) {
                                     .Some(services) => services_opt = .Some(services),
                                     .None => {}
                                 }
@@ -250,9 +248,9 @@ fn dbio_check_docker_compose_steps(
                             match services_opt {
                                 .Some(services) => {
                                     let env_profiles = dbio_compose_profiles_for_step(
-                                        workflow.clone(),
-                                        job.clone(),
-                                        step.clone(),
+                                        workflow,
+                                        job,
+                                        step,
                                     )
                                     let started = dbio_compose_started_services(
                                         invocation.clone(),
@@ -325,7 +323,7 @@ fn dbio_check_docker_compose_steps(
                                                         image.clone(),
                                                         svc.command.clone(),
                                                     )
-                                                    let step_label = step_display_name(step.clone())
+                                                    let step_label = step_display_name(step)
                                                     let details = LegacyWorkflowDiagnosticDetails.new(
                                                         "Job \"${job.id}\" starts $info_name service \"${svc.name}\" via `docker compose` without disk I/O optimization",
                                                         "$info_name containers in CI write to disk by default. ${svc.file} does not configure tmpfs or database I/O settings for the \"${svc.name}\" service.",
@@ -341,7 +339,7 @@ fn dbio_check_docker_compose_steps(
                                                         .None => .Some(step.node)
                                                     }
                                                     findings.push(build_diagnostic(
-                                                        workflow.clone(),
+                                                        workflow,
                                                         meta.clone(),
                                                         node,
                                                         .Legacy(details),
@@ -355,23 +353,20 @@ fn dbio_check_docker_compose_steps(
                                 }
                                 .None => {}
                             }
-                        }
-                        .None => {}
-                    }
                 }
                 .None => {}
             }
             if skip_hint {
                 continue
             }
-            if !compose_has_db_hint(step.clone(), invocation) {
+            if !compose_has_db_hint(step, invocation) {
                 continue
             }
             if hint_emitted {
                 continue
             }
             hint_emitted = true
-            let step_label = step_display_name(step.clone())
+            let step_label = step_display_name(step)
             let details = LegacyWorkflowDiagnosticDetails.new(
                 "Job \"${job.id}\" starts services via `docker compose` (step mentions MySQL/PostgreSQL/MongoDB) without visible disk I/O optimization",
                 "Database containers in CI write to disk by default. Compose files should configure tmpfs or database-specific I/O settings for MySQL, PostgreSQL, or MongoDB services.",
@@ -387,7 +382,7 @@ fn dbio_check_docker_compose_steps(
                 .None => .Some(step.node)
             }
             findings.push(build_diagnostic(
-                workflow.clone(),
+                workflow,
                 meta.clone(),
                 node,
                 .Legacy(details),
@@ -397,19 +392,19 @@ fn dbio_check_docker_compose_steps(
 }
 
 pub fn check_db_io_reduce(workflow: WorkflowDocument) -> Vec<Diagnostic> {
-    check_db_io_reduce_inner(workflow, .None)
+    check_db_io_reduce_inner(workflow, RuleContext.new())
 }
 
 pub fn check_db_io_reduce_with_context(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    check_db_io_reduce_inner(workflow, .Some(context.clone()))
+    check_db_io_reduce_inner(workflow, context)
 }
 
 fn check_db_io_reduce_inner(
     workflow: WorkflowDocument,
-    context: Option<RuleContext>,
+    context: RuleContext,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let meta = db_io_reduce_meta()
@@ -417,9 +412,9 @@ fn check_db_io_reduce_inner(
         if job.uses_reusable_workflow || job_is_statically_disabled(workflow, job) {
             continue
         }
-        dbio_check_service_containers(mut findings, workflow.clone(), meta.clone(), job.clone())
-        dbio_check_docker_run_steps(mut findings, workflow.clone(), meta.clone(), job.clone())
-        dbio_check_docker_compose_steps(mut findings, workflow.clone(), meta.clone(), job, context.clone())
+        dbio_check_service_containers(mut findings, workflow, meta.clone(), job)
+        dbio_check_docker_run_steps(mut findings, workflow, meta.clone(), job)
+        dbio_check_docker_compose_steps(mut findings, workflow, meta.clone(), job, context)
     }
     findings
 }

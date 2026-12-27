@@ -649,6 +649,14 @@ fn mrdsg_job_has_needs(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
 pub fn check_missing_release_downstream_success_guard(
     workflow: WorkflowDocument,
 ) -> Vec<Diagnostic> {
+    let context = RuleContext.new()
+    check_missing_release_downstream_success_guard_with_context(workflow, context)
+}
+
+pub fn check_missing_release_downstream_success_guard_with_context(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
     let findings = Vec.new()
 
     for job in workflow.jobs {
@@ -721,11 +729,17 @@ pub fn check_missing_release_downstream_success_guard(
                 .None => .Some(job.node)
             }
         }
-        findings.push(build_diagnostic(
+        let mut_diagnostic = build_diagnostic(
             workflow,
             missing_release_downstream_success_guard_meta(),
             node,
             .Legacy(details),
+        )
+        findings.push(enrich_missing_release_downstream_success_guard(
+            mut_diagnostic,
+            context,
+            workflow,
+            job,
         ))
     }
 

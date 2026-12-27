@@ -1,0 +1,55 @@
+namespace actions_performance_lint
+
+test "blank comment scanner preserves non-ASCII strings and offsets" {
+    let text = "const s = \"日本語\"; // コメント\n/* 絵文字 🙂 */\nconst t = 'é';\n"
+    let blanked = jsp_blank_comments(text.clone())
+    assert blanked.len() == text.len()
+    assert blanked.contains("日本語")
+    assert blanked.contains("'é'")
+    assert !blanked.contains("コメント")
+    assert !blanked.contains("絵文字")
+    let line_count = blanked.split("\n").len()
+    assert line_count == text.split("\n").len()
+}
+
+fn cr_repo_eslint_context(config: str) -> RuleContext {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("eslint.config.js".clone())
+    let _ = scan.text_cache.insert("eslint.config.js".clone(), config.clone())
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+test "eslint prettier repository diagnostic tolerates non-ASCII config text" {
+    let ctx = cr_repo_eslint_context(
+        "// 日本語コメント\nexport default [{ rules: { \"prettier/prettier\": \"error\" } }];\n",
+    )
+    let findings = collect_avoid_eslint_plugin_prettier_repository(ctx)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "avoid-eslint-plugin-prettier"
+    assert findings[0].location.line == 2
+    assert findings[0].location.column == 29
+}
+
+test "blacksmith builder shell check does not trap on bare redirection" {
+    assert blacksmith_shell_preserves_builder("echo VERSION=1 > \"$$GITHUB_ENV\"")
+    assert !blacksmith_shell_preserves_builder(">&2")
+    assert !blacksmith_shell_preserves_builder("echo \"::error::invalid\" >&2; exit 2 ;;")
+    assert !blacksmith_shell_preserves_builder("case \"$$X\" in\n  *) echo bad >&2 ;;\nesac")
+
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  trust:\n    runs-on: blacksmith-8vcpu-ubuntu-2404\n    steps:\n      - run: |\n          case \"$$INPUT\" in\n            pr) profile=\"pr\" ;;\n            *) echo \"::error::bad\" >&2; exit 2 ;;\n          esac\n",
+    )?
+    let findings = evaluate_all_workflow_rules(mut w)
+    assert findings.len() >= 0
+}
+
+test "shell environment and repeated-install helpers handle short slices" {
+    assert declared_shell_environment_names("echo A=1 > \"$$GITHUB_ENV\"").contains("A")
+    assert declared_shell_environment_names(">&2").len() == 0
+    let args = Vec.new()
+    assert ris_scope_key("npm", args).len() == 0
+}

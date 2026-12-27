@@ -102,8 +102,10 @@ fn rdc_ignored_asset_path(path: str) -> bool {
 
 pub fn collect_cdk_asset_waste_files_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let manifest_text = scan.cached_text("cdk.out/manifest.json".clone()) ?? return findings
     let manifest_opt = parse_package_json_object_text(manifest_text)
     let manifest = match manifest_opt {
@@ -149,7 +151,7 @@ pub fn collect_cdk_asset_waste_files_repository(context: RuleContext) -> Vec<Dia
             if !is_waste && !data_like {
                 continue
             }
-            let size = rdc_file_size(scan.clone(), relative_path.clone())
+            let size = rdc_file_size(scan, relative_path.clone())
             if is_waste {
                 waste_files.push(RdcWasteFile {
                     path: relative_path.clone(),
@@ -209,7 +211,7 @@ pub fn collect_cdk_asset_waste_files_repository(context: RuleContext) -> Vec<Dia
         let raw_score = 50 + (asset.total_size / 1024)
         let score = if raw_score > 85 { 85 } else { raw_score }
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             "cdk.out/manifest.json".clone(),
             message,
@@ -297,7 +299,7 @@ fn rdc2_exact_version_spec(raw: str) -> Option<PcdkSemver> {
 
 fn rdc2_cdk_lib_version(scan: RepositoryScanContext) -> Option<PcdkSemver> {
     if scan.cached_has_text("package-lock.json".clone()) {
-        match rsc_package_lock_version(scan.clone(), "aws-cdk-lib".clone()) {
+        match rsc_package_lock_version(scan, "aws-cdk-lib".clone()) {
             .Some(v) => {
                 match rdc2_exact_version_spec(v.clone()) {
                     .Some(parsed) => return .Some(parsed),
@@ -449,12 +451,14 @@ fn rdc2_extract_call_body(content: str, open_paren: u64) -> Option<str> {
 
 pub fn collect_cdk_bucket_deployment_memory_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    if !rdc2_has_cdk_evidence(scan.clone()) {
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    if !rdc2_has_cdk_evidence(scan) {
         return findings
     }
-    let version_opt = rdc2_cdk_lib_version(scan.clone())
+    let version_opt = rdc2_cdk_lib_version(scan)
     let version_label_opt: Option<str> = match version_opt.clone() {
         .Some(v) => {
             if pcdk_compare_semver(v, PcdkSemver.new(2, 267, 0)) >= 0 {
@@ -519,7 +523,7 @@ pub fn collect_cdk_bucket_deployment_memory_repository(context: RuleContext) -> 
                         "Set memoryLimit on the BucketDeployment in ${rel_path}:${line}. The declared aws-cdk-lib version could not be read, so do not rely on the default.".clone()
                     };
                     let diagnostic = rd_build_diagnostic(
-                        context.clone(),
+                        context,
                         meta.clone(),
                         rel_path,
                         message,

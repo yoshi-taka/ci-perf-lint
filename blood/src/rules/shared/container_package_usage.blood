@@ -1,0 +1,529 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/container-package-usage.ts.
+
+pub struct PackageUsageEvidence {
+    pub direct_use: bool
+    pub package_build_related: bool
+    pub build_activity: bool
+    pub opaque_build_activity: bool
+}
+
+pub fn should_flag_unused_installed_package(evidence: PackageUsageEvidence) -> bool {
+    if evidence.direct_use {
+        return false
+    }
+    if evidence.opaque_build_activity {
+        return false
+    }
+    !(evidence.package_build_related && evidence.build_activity)
+}
+
+struct CpuPackageProfile {
+    build_related: bool
+    dev_library: bool
+    executables: Vec<str>
+    modules: Vec<str>
+    libraries: Vec<str>
+    configure: Vec<str>
+    headers: Vec<str>
+}
+
+fn cpu_nonempty(parts: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for part in parts {
+        if part.len() > 0 {
+            out.push(ascii_lower(part.clone()))
+        }
+    }
+    out
+}
+
+fn cpu_spec(parts: str) -> Vec<str> {
+    cpu_nonempty(parts.split("|"))
+}
+
+fn cpu_profile(
+    key: str,
+    build_related: bool,
+    dev_library: bool,
+    executables_raw: str,
+    modules_raw: str,
+    libraries_raw: str,
+    configure_raw: str,
+    headers_raw: str,
+) -> CpuPackageProfile {
+    let executables: Vec<str> = Vec.new()
+    executables.push(ascii_lower(key.clone()))
+    for item in cpu_spec(executables_raw) {
+        if !executables.contains(item.clone()) {
+            executables.push(item.clone())
+        }
+    }
+    CpuPackageProfile {
+        build_related,
+        dev_library,
+        executables,
+        modules: cpu_spec(modules_raw),
+        libraries: cpu_spec(libraries_raw),
+        configure: cpu_spec(configure_raw),
+        headers: cpu_spec(headers_raw),
+    }
+}
+
+fn cpu_empty_profile(key: str) -> CpuPackageProfile {
+    cpu_profile(key, false, false, "", "", "", "", "")
+}
+
+fn cpu_dev_profile(key: str, exes: str, modules: str, libraries: str, configure: str, headers: str) -> CpuPackageProfile {
+    cpu_profile(key, true, true, exes, modules, libraries, configure, headers)
+}
+
+fn cpu_package_key(package_name: str) -> str {
+    let lower = ascii_lower(package_name.clone())
+    let colon = if lower.contains(":") { lower.find(":") ?? lower.len() } else { lower.len() }
+    let no_colon = lower[..colon].clone()
+    let eq = if no_colon.contains("=") { no_colon.find("=") ?? no_colon.len() } else { no_colon.len() }
+    no_colon[..eq].clone()
+}
+
+fn cpu_strip_dev_suffix(key: str) -> Option<str> {
+    let suffixes = ["-headers", "-header", "-devel", "-dev"]
+    for suffix in suffixes {
+        if key.ends_with(suffix) && key.len() > suffix.len() {
+            return .Some(key[..key.len() - suffix.len()].clone())
+        }
+    }
+    .None
+}
+
+fn cpu_derived_dev_profile(key: str) -> Option<CpuPackageProfile> {
+    let base = cpu_strip_dev_suffix(key) ?? return .None
+    let names: Vec<str> = Vec.new()
+    names.push(base.clone())
+    if base.starts_with("lib") && base.len() > 3 {
+        names.push(base[3..].clone())
+    }
+    let snapshot: Vec<str> = Vec.new()
+    for name in names.clone() {
+        snapshot.push(name.clone())
+    }
+    for name in snapshot {
+        let mut_end = name.len()
+        while mut_end > 0 && name.byte(mut_end - 1) >= 48 && name.byte(mut_end - 1) <= 57 {
+            mut_end -= 1
+        }
+        if mut_end >= 2 && mut_end < name.len() {
+            let without = name[..mut_end].clone()
+            if !names.contains(without.clone()) {
+                names.push(without)
+            }
+        }
+    }
+    let list: Vec<str> = Vec.new()
+    for name in names {
+        let mut_valid = name.len() >= 1
+            && ((name.byte(0) >= 48 && name.byte(0) <= 57)
+                || (name.byte(0) >= 97 && name.byte(0) <= 122))
+        let j: u64 = 1
+        while j < name.len() && mut_valid {
+            let b = name.byte(j)
+            if !((b >= 48 && b <= 57)
+                || (b >= 97 && b <= 122)
+                || b == 43
+                || b == 95
+                || b == 46
+                || b == 45)
+            {
+                mut_valid = false
+            }
+            j += 1
+        }
+        if mut_valid {
+            list.push(ascii_lower(name.clone()))
+        }
+    }
+    let headers: Vec<str> = Vec.new()
+    for name in list.clone() {
+        let first = "${name}.h".clone()
+        if !headers.contains(first.clone()) {
+            headers.push(first)
+        }
+        let second = "$name/$name.h".clone()
+        if !headers.contains(second.clone()) {
+            headers.push(second)
+        }
+    }
+    let dev: Vec<str> = Vec.new()
+    dev.push(ascii_lower(key.clone()))
+    .Some(CpuPackageProfile {
+        build_related: true,
+        dev_library: true,
+        executables: dev,
+        modules: list.clone(),
+        libraries: list.clone(),
+        configure: list.clone(),
+        headers,
+    })
+}
+
+fn cpu_explicit_profile(key: str) -> Option<CpuPackageProfile> {
+    if in_strs(["libyaml-devel", "libyaml-dev", "yaml-devel"], key) {
+        return .Some(cpu_dev_profile("yaml", "", "yaml-0.1|yaml", "yaml|yaml-0.1", "yaml|libyaml", "yaml.h"))
+    }
+    if in_strs(["openssl-devel", "libssl-dev", "libssl3-dev", "libssl1.1-dev"], key) {
+        return .Some(cpu_dev_profile("openssl", "", "openssl|libssl|libcrypto", "ssl|crypto", "openssl|ssl|libssl", "openssl/ssl.h|openssl/crypto.h|openssl/evp.h"))
+    }
+    if in_strs(["zlib1g-dev", "zlib-devel", "zlib-dev"], key) {
+        return .Some(cpu_dev_profile("zlib", "", "zlib", "z|zlib", "zlib", "zlib.h"))
+    }
+    if in_strs(["libffi-devel", "libffi-dev"], key) {
+        return .Some(cpu_dev_profile("libffi", "", "libffi|ffi", "ffi", "libffi|ffi", "ffi.h|ffi/ffi.h"))
+    }
+    if in_strs(["libxml2-devel", "libxml2-dev"], key) {
+        return .Some(cpu_dev_profile("libxml-2.0", "", "libxml-2.0", "xml2", "libxml2|xml2", "libxml/parser.h|libxml/tree.h"))
+    }
+    if in_strs(["readline-devel", "libreadline-dev", "libreadline6-dev"], key) {
+        return .Some(cpu_dev_profile("readline", "", "readline", "readline", "readline", "readline/readline.h"))
+    }
+    if in_strs(["ncurses-devel", "libncurses-dev", "libncurses5-dev", "libncursesw5-dev"], key) {
+        return .Some(cpu_dev_profile("ncurses", "", "ncurses|ncursesw|tinfo", "ncurses|ncursesw|tinfo", "ncurses|ncursesw|tinfo", "curses.h|ncurses.h"))
+    }
+    if in_strs(["libcurl4-openssl-dev", "libcurl4-gnutls-dev", "libcurl-devel", "libcurl-dev"], key) {
+        return .Some(cpu_dev_profile("libcurl", "", "libcurl", "curl", "curl|libcurl", "curl/curl.h"))
+    }
+    if in_strs(["sqlite-devel", "libsqlite3-dev"], key) {
+        return .Some(cpu_dev_profile("sqlite3", "", "sqlite3", "sqlite3", "sqlite3", "sqlite3.h"))
+    }
+    if in_strs(["gmp-devel", "libgmp-dev"], key) {
+        return .Some(cpu_dev_profile("gmp", "", "gmp", "gmp", "gmp", "gmp.h"))
+    }
+    if in_strs(["libzstd-dev", "libzstd-devel", "zstd-devel"], key) {
+        return .Some(cpu_dev_profile("libzstd", "", "libzstd", "zstd", "zstd", "zstd.h"))
+    }
+    if in_strs(["libbz2-dev", "bzip2-devel"], key) {
+        return .Some(cpu_dev_profile("bzip2", "", "bzip2", "bz2", "bzip2|bz2", "bzlib.h"))
+    }
+    if in_strs(["liblzma-dev", "xz-devel"], key) {
+        return .Some(cpu_dev_profile("liblzma", "", "liblzma", "lzma", "lzma", "lzma.h"))
+    }
+    if in_strs(["libpcre2-dev", "pcre2-devel"], key) {
+        return .Some(cpu_dev_profile("libpcre2-8", "", "libpcre2-8", "pcre2-8", "pcre2", "pcre2.h"))
+    }
+    if in_strs(["libfuse3-dev", "fuse3-devel", "fuse-devel"], key) {
+        return .Some(cpu_dev_profile("fuse", "", "fuse3|fuse", "fuse3|fuse", "fuse|fuse3", "fuse.h|fuse3/fuse.h"))
+    }
+    if in_strs(["libelf-dev", "elfutils-libelf-devel"], key) {
+        return .Some(cpu_dev_profile("libelf", "", "libelf", "elf", "libelf|elf", "libelf.h|gelf.h"))
+    }
+    if in_strs(["uuid-dev", "libuuid-devel"], key) {
+        return .Some(cpu_dev_profile("uuid", "", "uuid", "uuid", "uuid", "uuid/uuid.h"))
+    }
+    if in_strs(["libexpat1-dev", "expat-devel"], key) {
+        return .Some(cpu_dev_profile("expat", "", "expat", "expat", "expat", "expat.h"))
+    }
+    if in_strs(["libicu-dev", "libicu-devel"], key) {
+        return .Some(cpu_dev_profile("icu", "", "icu-i18n|icu-uc", "icuuc|icui18n", "icu", "unicode/utypes.h"))
+    }
+    if in_strs(["libaio-dev", "libaio-devel"], key) {
+        return .Some(cpu_dev_profile("libaio", "", "libaio", "aio", "libaio|aio", "libaio.h"))
+    }
+    if in_strs(["liburing-dev", "liburing-devel"], key) {
+        return .Some(cpu_dev_profile("liburing", "", "liburing", "uring", "liburing|uring", "liburing.h"))
+    }
+    if in_strs(["libcap-dev", "libcap-devel"], key) {
+        return .Some(cpu_dev_profile("libcap", "", "libcap", "cap", "libcap|cap", "sys/capability.h"))
+    }
+    if key == "gcc" {
+        return .Some(cpu_profile(key, true, false, "gcc|cc", "", "", "gcc", ""))
+    }
+    if key == "gcc-c++" {
+        return .Some(cpu_profile(key, true, false, "g++|c++", "", "", "", ""))
+    }
+    if key == "g++" {
+        return .Some(cpu_profile(key, true, false, "g++|c++", "", "", "", ""))
+    }
+    if key == "gcc-g++" {
+        return .Some(cpu_profile(key, true, false, "g++|c++|gcc|cc", "", "", "", ""))
+    }
+    if key == "gcc-core" {
+        return .Some(cpu_profile(key, true, false, "gcc|cc", "", "", "gcc", ""))
+    }
+    if key == "clang" {
+        return .Some(cpu_profile(key, true, false, "clang|clang++|clang-cpp", "", "", "", ""))
+    }
+    if in_strs(["build-essential", "build-base", "alpine-sdk", "base-devel"], key) {
+        return .Some(cpu_profile(key, true, false, "make|gcc|g++|cc|c++", "", "", "gcc", ""))
+    }
+    if in_strs(["libc6-dev", "libc-dev", "musl-dev", "ruby-dev", "ruby-devel", "python3-dev", "python3-devel"], key) {
+        return .Some(cpu_profile(key, true, false, "", "", "", "", ""))
+    }
+    if key == "binutils" {
+        return .Some(cpu_profile(key, true, false, "ld|as|ar|ranlib|objcopy|objdump|readelf|nm|strip|strings|size|addr2line|c++filt", "", "", "", ""))
+    }
+    if in_strs(["make", "gmake"], key) {
+        return .Some(cpu_profile(key, true, false, "make|gmake", "", "", "", ""))
+    }
+    if key == "cmake" {
+        return .Some(cpu_profile(key, true, false, "cmake|ctest|cpack", "", "", "", ""))
+    }
+    if in_strs(["ninja-build", "ninja"], key) {
+        return .Some(cpu_profile(key, true, false, "ninja", "", "", "", ""))
+    }
+    if key == "meson" {
+        return .Some(cpu_profile(key, true, false, "meson", "", "", "", ""))
+    }
+    if in_strs(["pkg-config", "pkgconf", "pkgconf-pkg-config"], key) {
+        return .Some(cpu_profile(key, true, false, "pkg-config|pkgconf", "", "", "", ""))
+    }
+    if key == "autoconf" {
+        return .Some(cpu_profile(key, true, false, "autoconf|autoheader|autom4te|autoreconf|autoscan|ifnames", "", "", "", ""))
+    }
+    if key == "automake" {
+        return .Some(cpu_profile(key, true, false, "automake|aclocal", "", "", "", ""))
+    }
+    if key == "libtool" {
+        return .Some(cpu_profile(key, true, false, "libtool|libtoolize", "", "", "", ""))
+    }
+    if key == "bison" {
+        return .Some(cpu_profile(key, true, false, "bison|yacc", "", "", "", ""))
+    }
+    if key == "flex" {
+        return .Some(cpu_profile(key, true, false, "flex|lex", "", "", "", ""))
+    }
+    if key == "m4" {
+        return .Some(cpu_profile(key, true, false, "m4", "", "", "", ""))
+    }
+    if in_strs(["ruby", "python3", "nodejs", "perl"], key) {
+        let exes = if key == "ruby" { "ruby" } else if key == "python3" { "python3|python" } else if key == "nodejs" { "node|nodejs" } else { "perl" }
+        return .Some(cpu_profile(key, true, false, exes, "", "", "", ""))
+    }
+    if key == "git" { return .Some(cpu_profile(key, false, false, "git", "", "", "", "")) }
+    if key == "curl" { return .Some(cpu_profile(key, false, false, "curl", "", "", "", "")) }
+    if key == "jq" { return .Some(cpu_profile(key, false, false, "jq", "", "", "", "")) }
+    if key == "zip" { return .Some(cpu_profile(key, false, false, "zip", "", "", "", "")) }
+    if key == "gh" { return .Some(cpu_profile(key, false, false, "gh", "", "", "", "")) }
+    if key == "openssl" { return .Some(cpu_profile(key, false, false, "openssl", "", "", "", "")) }
+    if in_strs(["procps-ng", "procps"], key) {
+        return .Some(cpu_profile(key, false, false, "ps|pgrep|pkill|top|vmstat|sysctl|watch|free|slabtop", "", "", "", ""))
+    }
+    if in_strs(["shadow-utils", "shadow"], key) {
+        return .Some(cpu_profile(key, false, false, "useradd|usermod|userdel|groupadd|groupmod|groupdel|passwd|chage|newgrp|sg", "", "", "", ""))
+    }
+    if key == "util-linux" {
+        return .Some(cpu_profile(key, false, false, "lsblk|mount|umount|findmnt|blkid|taskset|setsid|flock|unshare|nsenter|su|runuser|script|column|rev|hexdump|logger", "", "", "", ""))
+    }
+    if key == "time" { return .Some(cpu_profile(key, false, false, "time", "", "", "", "")) }
+    if key == "strace" { return .Some(cpu_profile(key, false, false, "strace", "", "", "", "")) }
+    if key == "ripgrep" { return .Some(cpu_profile(key, false, false, "rg", "", "", "", "")) }
+    if key == "fd-find" { return .Some(cpu_profile(key, false, false, "fd|fdfind", "", "", "", "")) }
+    if key == "gawk" { return .Some(cpu_profile(key, false, false, "gawk|awk", "", "", "", "")) }
+    if key == "mawk" { return .Some(cpu_profile(key, false, false, "mawk|awk", "", "", "", "")) }
+    .None
+}
+
+fn cpu_package_profile(package_name: str) -> CpuPackageProfile {
+    let key = cpu_package_key(package_name)
+    match cpu_explicit_profile(key.clone()) {
+        .Some(profile) => profile,
+        .None => match cpu_derived_dev_profile(key.clone()) {
+            .Some(profile) => profile,
+            .None => cpu_empty_profile(key),
+        }
+    }
+}
+
+fn cpu_opaque_build_tools() -> Vec<str> {
+    "configure|make|gmake|cmake|ninja|meson|autoconf|autoreconf|automake|aclocal|libtool|libtoolize|pkg-config|pkgconf|gcc|g++|cc|c++|clang|clang++|ld|ld.lld|ld.gold|ar|as|ranlib|nasm|yasm|rustc|cargo|zig|xcodebuild|dotnet|mvn|gradle|gradlew"
+        .split("|")
+}
+
+fn cpu_build_activity_tools() -> Vec<str> {
+    "configure|make|gmake|cmake|ninja|meson|autoconf|autoreconf|automake|aclocal|libtool|libtoolize|pkg-config|pkgconf|gcc|g++|cc|c++|clang|clang++|ld|ld.lld|ld.gold|ar|as|ranlib|nasm|yasm|rustc|cargo|zig|xcodebuild|dotnet|mvn|gradle|gradlew|npm|pnpm|yarn|bun|pip|pip3|pipx|uv|poetry|pdm|pytest|tox|nox|python|python3|ruby|node|deno|perl|sh|bash|zsh|java|javac|bundle|bundler|rake|gem|go|rustup|msbuild|nmake|waf|scons|bazel|bazelisk"
+        .split("|")
+}
+
+fn cpu_tool_name(value: str) -> str {
+    let lower = ascii_lower(value.clone())
+    let base = if lower.contains("/") {
+        let slash = lower.rfind("/") ?? 0
+        lower[slash + 1..].clone()
+    } else {
+        lower
+    }
+    if base.ends_with(".exe") && base.len() > 4 {
+        base[..base.len() - 4].clone()
+    } else {
+        base
+    }
+}
+
+fn cpu_effective_invocation(words: Vec<str>) -> Vec<str> {
+    let index: u64 = 0
+    while index < words.len() {
+        let name = cpu_tool_name(words[index])
+        if name == "env" {
+            index += 1
+            while index < words.len() && see_assignment_name(words[index]) is .Some(_) {
+                index += 1
+            }
+            continue
+        }
+        if name == "sudo" || name == "command" || name == "exec" || name == "nohup" || name == "time" {
+            index += 1
+            while index < words.len() && words[index].starts_with("-") {
+                index += 1
+            }
+            continue
+        }
+        if name == "runuser" {
+            index += 1
+            while index < words.len() && words[index] != "--" {
+                if words[index] == "-u" || words[index] == "-g" || words[index] == "-G" {
+                    index += 2
+                } else {
+                    index += 1
+                }
+            }
+            if index < words.len() && words[index] == "--" {
+                index += 1
+            }
+            continue
+        }
+        if name == "taskset" || name == "setsid" {
+            index += 1
+            while index < words.len() && words[index].starts_with("-") {
+                let option = words[index]
+                index += 1
+                if name == "taskset" && option == "-c" {
+                    index += 1
+                }
+            }
+            continue
+        }
+        break
+    }
+    if index < words.len() {
+        words.slice(index, words.len())
+    } else {
+        Vec.new()
+    }
+}
+
+fn cpu_library_flag_matches(flag: str, libraries: Vec<str>) -> bool {
+    let mut_norm = ascii_lower(flag.clone())
+    if mut_norm.starts_with("-l") && mut_norm.len() > 2 {
+        mut_norm = mut_norm[2..].clone()
+    } else if mut_norm.starts_with(":lib") && mut_norm.len() > 4 {
+        mut_norm = mut_norm[4..].clone()
+    }
+    let suffixes = [".so", ".a"]
+    for suffix in suffixes {
+        if mut_norm.contains(suffix) {
+            let at = mut_norm.find(suffix) ?? mut_norm.len()
+            mut_norm = mut_norm[..at].clone()
+        }
+    }
+    libraries.contains(mut_norm)
+}
+
+fn cpu_argument_evidence(args: Vec<str>, profile: CpuPackageProfile) -> bool {
+    let index: u64 = 0
+    while index < args.len() {
+        let arg = args[index]
+        let lower = ascii_lower(arg.clone())
+        if lower.starts_with("--with-") && lower.len() > 7 {
+            let rest = lower[7..].clone()
+            let feature = if rest.contains("=") {
+                let eq = rest.find("=") ?? rest.len()
+                rest[..eq].clone()
+            } else {
+                rest.clone()
+            }
+            for alias in profile.configure.clone() {
+                if feature == alias || feature.starts_with("${alias}-") {
+                    return true
+                }
+            }
+        }
+        if lower.starts_with("-l") && lower.len() > 2 {
+            if cpu_library_flag_matches(lower.clone(), profile.libraries.clone()) {
+                return true
+            }
+        }
+        if lower.starts_with("-wl,") {
+            for part in lower.split(",") {
+                if part.starts_with("-l") && cpu_library_flag_matches(part.clone(), profile.libraries.clone()) {
+                    return true
+                }
+            }
+        }
+        if (lower == "-include" || lower == "-isystem" || lower == "-i") && index + 1 < args.len() {
+            let value = ascii_lower(args[index + 1].clone())
+            if profile.headers.contains(value) {
+                return true
+            }
+        }
+        if lower.starts_with("-include=") && lower.len() > 9 {
+            if profile.headers.contains(lower[9..].clone()) {
+                return true
+            }
+        }
+        if profile.headers.contains(lower) {
+            return true
+        }
+        index += 1
+    }
+    false
+}
+
+pub fn package_usage_evidence(
+    package_name: str,
+    later_steps: Vec<WorkflowStep>,
+) -> PackageUsageEvidence {
+    let profile = cpu_package_profile(package_name)
+    let direct_use = false
+    let build_activity = false
+    let opaque_build_activity = false
+    let opaque_tools = cpu_opaque_build_tools()
+    let build_tools = cpu_build_activity_tools()
+    for step in later_steps {
+        let run = step.run ?? ""
+        if run.len() == 0 {
+            continue
+        }
+        for raw_words in tool_invocations(run) {
+            let words = cpu_effective_invocation(raw_words)
+            let tool = if words.len() > 0 { cpu_tool_name(words[0]) } else { "".clone() }
+            if tool.len() == 0 {
+                continue
+            }
+            if build_tools.contains(tool.clone()) {
+                build_activity = true
+            }
+            if opaque_tools.contains(tool.clone()) {
+                opaque_build_activity = true
+            }
+            if !profile.dev_library && profile.executables.contains(tool.clone()) {
+                direct_use = true
+            }
+            let args = if words.len() > 1 { words.slice(1, words.len()) } else { Vec.new() }
+            if tool == "pkg-config" || tool == "pkgconf" {
+                for operand in invocation_operands(words.clone(), Vec.new()) {
+                    if profile.modules.contains(ascii_lower(operand.clone())) {
+                        direct_use = true
+                    }
+                }
+            }
+            if opaque_tools.contains(tool.clone()) && cpu_argument_evidence(args, profile.clone()) {
+                direct_use = true
+            }
+        }
+    }
+    PackageUsageEvidence {
+        direct_use,
+        package_build_related: profile.build_related,
+        build_activity,
+        opaque_build_activity,
+    }
+}

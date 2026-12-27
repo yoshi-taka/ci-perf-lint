@@ -367,8 +367,10 @@ fn rv_build_finding(
 
 pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     // Config files in documented precedence order.
     let mut_found_any = false
     for relative_path in rv_paths() {
@@ -401,7 +403,7 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
             let measurement = "Monitor CI run frequency for Renovate PRs before and after adding the setting.".clone()
             let ai = "Update ${relative_path} to add an explicit rebaseWhen policy while preserving existing automerge and extends behavior.".clone()
             findings.push(rv_build_finding(
-                context.clone(),
+                context,
                 "renovate-rebase-when-unconfigured".clone(),
                 relative_path.clone(),
                 1,
@@ -414,7 +416,7 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
             ));
         }
         // 2) renovate-aws-sdk-grouping
-        let deps = rv_dependency_names(scan.clone())
+        let deps = rv_dependency_names(scan)
         if rv_count_matching_deps(deps.clone(), true) >= 2 {
             let aws_guarded = rv_has_automerge(config.clone())
                 || rv_has_external_extends(config.clone())
@@ -427,7 +429,7 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
                 let measurement = "Count Renovate PRs per week before and after adding the group rule.".clone()
                 let ai = "Update ${relative_path} to group AWS SDK-related dependencies into a single Renovate PR while preserving existing automerge and extends behavior.".clone()
                 findings.push(rv_build_finding(
-                    context.clone(),
+                    context,
                     "renovate-aws-sdk-grouping".clone(),
                     relative_path.clone(),
                     1,
@@ -462,7 +464,7 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
                 let measurement = "Count Renovate PRs per week before and after adding the group rule.".clone()
                 let ai = "Update ${relative_path} to group CDK-related dependencies into a single Renovate PR while preserving existing automerge and extends behavior.".clone()
                 findings.push(rv_build_finding(
-                    context.clone(),
+                    context,
                     "renovate-cdk-deps-grouping".clone(),
                     relative_path.clone(),
                     1,
@@ -482,7 +484,7 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
         return findings
     }
     // package.json renovate fallback
-    let pkg_renovate_opt = rv_package_renovate(scan.clone())
+    let pkg_renovate_opt = rv_package_renovate(scan)
     let pkg_renovate = match pkg_renovate_opt {
         .Some(v) => v,
         .None => return findings
@@ -498,7 +500,7 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
         let measurement = "Monitor CI run frequency for Renovate PRs before and after adding the setting.".clone()
         let ai = "Update package.json renovate configuration to add an explicit rebaseWhen policy.".clone()
         findings.push(rv_build_finding(
-            context.clone(),
+            context,
             "renovate-rebase-when-unconfigured".clone(),
             "package.json".clone(),
             loc.0,
@@ -510,7 +512,7 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
             ai,
         ));
     }
-    let deps = rv_dependency_names(scan.clone())
+    let deps = rv_dependency_names(scan)
     if rv_count_matching_deps(deps.clone(), true) >= 2
         && !rv_has_automerge(pkg_renovate.clone()) && !rv_has_external_extends(pkg_renovate.clone())
         && !rv_has_preset(pkg_renovate.clone(), "config:recommended config:best-practices group:monorepos".split(" "))
@@ -522,7 +524,7 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
         let measurement = "Count Renovate PRs per week before and after adding the group rule.".clone()
         let ai = "Update package.json renovate configuration to group AWS SDK-related dependencies into a single Renovate PR.".clone()
         findings.push(rv_build_finding(
-            context.clone(),
+            context,
             "renovate-aws-sdk-grouping".clone(),
             "package.json".clone(),
             loc.0,

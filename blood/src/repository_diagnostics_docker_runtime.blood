@@ -675,11 +675,13 @@ pub fn rdrt_has_runtime_separation(scan: RepositoryScanContext, path: str) -> bo
 
 pub fn collect_dockerfile_runtime_inherits_build_environment_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let meta = rdrt_meta()
-    for path in rd_dockerfile_paths(scan.clone()) {
-        let evidence_opt = rdrt_find_for_path(scan.clone(), path.clone())
+    for path in rd_dockerfile_paths(scan) {
+        let evidence_opt = rdrt_find_for_path(scan, path.clone())
         let .Some(evidence) = evidence_opt else { continue }
         let compiler_label = if evidence.compiler == "go" { "Go".clone() } else { "Rust".clone() }
         let message = "The final runtime stage in ${path} executes ${evidence.artifact_path}, compiled at line ${evidence.artifact_line}, while retaining its ${compiler_label} build environment.".clone()
@@ -688,7 +690,7 @@ pub fn collect_dockerfile_runtime_inherits_build_environment_repository(context:
         let measurement = "Compare final image size and cold pull, extraction, and push times. Verify startup, dynamic libraries, CA certificates, timezone data, and application behavior; use scratch only for a verified static executable.".clone()
         let ai = "Review ${path}: ${evidence.artifact_path} is compiled at line ${evidence.artifact_line} and executed by the final stage. Keep compilation in a builder, create an independent runtime FROM, and copy the executable plus required assets. Preserve ABI compatibility and runtime behavior; do not assume static linkage or remove tools needed by the application.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             path.clone(),
             message,

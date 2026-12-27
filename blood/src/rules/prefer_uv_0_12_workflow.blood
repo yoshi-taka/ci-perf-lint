@@ -37,7 +37,7 @@ fn uv012_with_scalar(workflow: WorkflowDocument, step: WorkflowStep, key: str) -
 }
 
 fn uv012_read_version_input(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
-    match uv012_with_scalar(workflow.clone(), step.clone(), "version".clone()) {
+    match uv012_with_scalar(workflow, step, "version".clone()) {
         .Some(v) => .Some(v),
         .None => uv012_with_scalar(workflow, step, "uv-version".clone())
     }
@@ -200,7 +200,7 @@ pub fn check_prefer_uv_0_12_workflow(workflow: WorkflowDocument) -> Vec<Diagnost
                 .None => "".clone()
             }
             if starts_with_ci(uses, "astral-sh/setup-uv@") {
-                match uv012_read_version_input(workflow.clone(), step.clone()) {
+                match uv012_read_version_input(workflow, step) {
                     .Some(declared) => {
                         if declared.len() > 0 && rd_uv_spec_below_modern(declared.clone()) {
                             details.push("setup-uv pins uv ${declared}".clone())
@@ -246,7 +246,7 @@ pub fn check_prefer_uv_0_12_workflow(workflow: WorkflowDocument) -> Vec<Diagnost
             52,
         )
         findings.push(build_diagnostic(
-            workflow.clone(),
+            workflow,
             prefer_uv_0_12_meta(),
             anchor,
             .Legacy(legacy),

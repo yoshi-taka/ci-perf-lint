@@ -471,7 +471,7 @@ fn il_check_only_job(
     let mut_checks: u64 = 0
     for step in job.steps.clone() {
         if step.working_directory is .Some(_) || step.if_node is .Some(_)
-            || !step_has_known_runner_shell(workflow.clone(), job.clone(), step.clone())
+            || !step_has_known_runner_shell(workflow, job, step)
         {
             return false
         }
@@ -1079,17 +1079,17 @@ fn il_collect_candidates(
     let scripts = il_package_scripts(scan)
     let candidates: Vec<IlCandidate> = Vec.new()
     for workflow in workflows {
-        if il_workflow_has_top_defaults(workflow.clone()) {
+        if il_workflow_has_top_defaults(workflow) {
             continue
         }
         for job in workflow.jobs.clone() {
-            if job.raw(workflow.clone()).get("defaults") is .Some(_) {
+            if job.raw(workflow).get("defaults") is .Some(_) {
                 continue
             }
-            if !il_check_only_job(workflow.clone(), job.clone(), scripts.clone()) {
+            if !il_check_only_job(workflow, job, scripts.clone()) {
                 continue
             }
-            let api_name = match job.raw(workflow.clone()).get("name") {
+            let api_name = match job.raw(workflow).get("name") {
                 .Some(.Str(s)) => s.clone(),
                 _ => job.id.clone()
             }
@@ -1112,13 +1112,15 @@ pub fn collect_prefer_inner_loop_activity(
     if context.repository_visibility == .Some("public".clone()) {
         return Map.new()
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return Map.new() }
-    let evidence = collect_inner_loop_evidence(scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return Map.new()
+    }
+    let evidence = collect_inner_loop_evidence(scan)
     if evidence.len() == 0 {
         return Map.new()
     }
-    let candidates = il_collect_candidates(scan.clone(), workflows)
+    let candidates = il_collect_candidates(scan, workflows)
     if candidates.len() == 0 {
         return Map.new()
     }
@@ -1134,20 +1136,22 @@ pub fn collect_prefer_inner_loop_checks_with_activity(
     if context.repository_visibility == .Some("public".clone()) {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let evidence = collect_inner_loop_evidence(scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let evidence = collect_inner_loop_evidence(scan)
     if evidence.len() == 0 {
         return findings
     }
-    let candidates = il_collect_candidates(scan.clone(), workflows.clone())
+    let candidates = il_collect_candidates(scan, workflows)
     if candidates.len() == 0 || activity.len() == 0 {
         return findings
     }
     let evidence_text = join_strs(evidence, ", ".clone())
     let meta = il_meta()
     for workflow in workflows {
-        if il_workflow_has_top_defaults(workflow.clone()) {
+        if il_workflow_has_top_defaults(workflow) {
             continue
         }
         for job in workflow.jobs.clone() {
@@ -1167,7 +1171,7 @@ pub fn collect_prefer_inner_loop_checks_with_activity(
                 "Review ${workflow.relative_path} job ${job.id} against ${evidence_text}. Confirm equivalent checks actually run before submission for every contributor. Only retire the dedicated job with approval; preserve security checks, tests, required checks, and dependent jobs. Do not assume agent instructions guarantee execution.".clone(),
                 35,
             )
-            findings.push(build_diagnostic(workflow.clone(), meta.clone(), job.id_node, .Legacy(details)))
+            findings.push(build_diagnostic(workflow, meta.clone(), job.id_node, .Legacy(details)))
         }
     }
     findings

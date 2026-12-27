@@ -47,6 +47,51 @@ describe("disable-spotlight-indexing-on-hosted-macos", () => {
     expect(report.findings.some((finding) => finding.ruleId === rule.id)).toBe(false);
   });
 
+  test("expands matrix includes to find hosted macOS legs", async () => {
+    const cwd = await tempDirs.create("apl-spotlight-matrix-");
+    await writeRepositoryFiles(cwd, {
+      ".github/workflows/ci.yml": [
+        "name: matrix",
+        "on: push",
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - runner: ubuntu-latest",
+        "          - runner: macos-latest",
+        "    runs-on: ${{ matrix.runner }}",
+        "    steps:",
+        "      - run: swift build",
+        "  disabled:",
+        "    strategy:",
+        "      matrix:",
+        "        include:",
+        "          - runner: macos-latest",
+        "          - runner: ubuntu-latest",
+        "    runs-on: ${{ matrix.runner }}",
+        "    steps:",
+        "      - run: sudo mdutil -a -i off",
+        "      - run: swift build",
+        "  linux_only:",
+        "    strategy:",
+        "      matrix:",
+        "        os: [ubuntu-latest, ubuntu-24.04-arm]",
+        "    runs-on: ${{ matrix.os }}",
+        "    steps:",
+        "      - run: echo linux",
+        "",
+      ].join("\n"),
+    });
+
+    const report = await analyzeRepositoryForRule({ cwd, targetPath: ".", topCount: 20 }, rule);
+    const messages = ruleMessages(report);
+
+    expect(messages.some((message) => message.includes('Job "build"'))).toBe(true);
+    expect(messages.some((message) => message.includes('Job "disabled"'))).toBe(false);
+    expect(messages.some((message) => message.includes('Job "linux_only"'))).toBe(false);
+  });
+
   test("mdutil -X alone does not count as disabling indexing", async () => {
     const cwd = await tempDirs.create("apl-spotlight-");
     await writeRepositoryFiles(cwd, {

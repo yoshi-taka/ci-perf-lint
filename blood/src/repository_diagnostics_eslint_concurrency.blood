@@ -130,9 +130,11 @@ fn rec_script_skipped(command: str) -> bool {
 
 pub fn collect_prefer_eslint_concurrency_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg_text = rec_pkg_text(scan.clone()) ?? return findings
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg_text = rec_pkg_text(scan) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text.clone())
     let pkg = match pkg_opt {
         .Some(v) => v,
@@ -178,7 +180,7 @@ pub fn collect_prefer_eslint_concurrency_repository(context: RuleContext) -> Vec
         let measurement = "Compare ESLint wall-clock time before and after the upgrade and the --concurrency change, and re-measure on the actual CI runner because virtualized or limited CPU cores can reduce the gain.".clone()
         let ai = "Review package.json and raise its eslint dependency to the latest 9.x release (at least 9.34). Preserve this package's config format, plugin behavior and any explicitly selected legacy-config mode. Verify worker compatibility before enabling --concurrency=auto in its lint scripts; keep existing concurrency settings unchanged and confirm the same files are linted. Do not upgrade another workspace's ESLint by inference.".clone()
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta.clone(),
             "package.json".clone(),
             message,
@@ -237,7 +239,7 @@ pub fn collect_prefer_eslint_concurrency_repository(context: RuleContext) -> Vec
     let ai = "Review package.json (its ESLint version evidence is ${spec}) and add --concurrency=auto to its ESLint invocation in script ${quoted[0]}. Do not change another workspace's ESLint dependency or scripts. Check the actual command version, config/plugin worker compatibility and runner CPU limits; keep an explicit concurrency setting unchanged. Leave the rest of each script unchanged and confirm the same files are linted.".clone()
     let loc = rec_member_location(pkg_text, "scripts".split(" "), offending[0].clone())
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         "package.json".clone(),
         message,

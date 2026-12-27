@@ -180,21 +180,21 @@ fn rdcx_collect_compose_targets(
     let out: Vec<DcxTarget> = Vec.new()
     let parsed_opt = rdcx_parse_compose_build(inv)
     let .Some(parsed) = parsed_opt else { return out }
-    let directory = rdcx_normalize(workflow_working_directory(workflow.clone(), job.clone(), step.clone()))
+    let directory = rdcx_normalize(workflow_working_directory(workflow, job, step))
     let compose_file_opt: Option<str> = match parsed.0.clone() {
-        .Some(f) => rdcx_compose_file_exists(scan.clone(), directory.clone(), f.clone()),
+        .Some(f) => rdcx_compose_file_exists(scan, directory.clone(), f.clone()),
         .None => {
             let found: Option<str> = .None
             for name in ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"] {
                 if found.is_none() {
-                    found = rdcx_compose_file_exists(scan.clone(), directory.clone(), name.clone())
+                    found = rdcx_compose_file_exists(scan, directory.clone(), name.clone())
                 }
             }
             found
         }
     }
     let .Some(compose_file) = compose_file_opt else { return out }
-    let services_opt = rdcx_compose_services(scan.clone(), compose_file.clone())
+    let services_opt = rdcx_compose_services(scan, compose_file.clone())
     let .Some(services) = services_opt else { return out }
     let compose_dir = rdcx_dirname(compose_file.clone())
     let requested = parsed.1.clone()
@@ -292,18 +292,18 @@ fn rdcx_collect_run_targets(
     if run.len() == 0 {
         return out
     }
-    let directory = rdcx_normalize(workflow_working_directory(workflow.clone(), job.clone(), step.clone()))
+    let directory = rdcx_normalize(workflow_working_directory(workflow, job, step))
     if directory.contains("$") || directory.contains("`") {
         return out
     }
     for inv in shell_invocations(run, false) {
         if inv.len() >= 2 && inv[0] == "docker" && inv[1] == "compose" {
             let nested_targets = rdcx_collect_compose_targets(
-                workflow.clone(),
-                job.clone(),
-                step.clone(),
+                workflow,
+                job,
+                step,
                 inv.clone(),
-                scan.clone(),
+                scan,
             )
             for target in nested_targets {
                 out.push(target.clone())
@@ -392,7 +392,7 @@ fn rdcx_collect_targets(workflows: Vec<WorkflowDocument>, scan: RepositoryScanCo
                     || starts_with_ci(uses.clone(), "depot/build-push-action@")
                     || starts_with_ci(uses.clone(), "useblacksmith/build-push-action@")
                 {
-                    let context_raw = match rdcx_with_string(workflow.clone(), step.clone(), "context".clone()) {
+                    let context_raw = match rdcx_with_string(workflow, step, "context".clone()) {
                         .Some(s) => {
                             let trimmed = rdcx_unquote(s.clone())
                             if trimmed.len() == 0 {
@@ -406,7 +406,7 @@ fn rdcx_collect_targets(workflows: Vec<WorkflowDocument>, scan: RepositoryScanCo
                     if context_raw.starts_with("$${{") {
                         continue
                     }
-                    let file_raw: Option<str> = match rdcx_with_string(workflow.clone(), step.clone(), "file".clone()) {
+                    let file_raw: Option<str> = match rdcx_with_string(workflow, step, "file".clone()) {
                         .Some(s) => {
                             let trimmed = rdcx_unquote(s.clone())
                             if trimmed.len() == 0 || trimmed.starts_with("$${{") {
@@ -417,7 +417,7 @@ fn rdcx_collect_targets(workflows: Vec<WorkflowDocument>, scan: RepositoryScanCo
                         }
                         .None => .None
                     }
-                    let target_stage: Option<str> = match rdcx_with_string(workflow.clone(), step.clone(), "target".clone()) {
+                    let target_stage: Option<str> = match rdcx_with_string(workflow, step, "target".clone()) {
                         .Some(s) => .Some(s.clone()),
                         .None => .None
                     }
@@ -436,10 +436,10 @@ fn rdcx_collect_targets(workflows: Vec<WorkflowDocument>, scan: RepositoryScanCo
                 }
                 if (step.run ?? "").len() > 0 {
                     for target in rdcx_collect_run_targets(
-                        workflow.clone(),
-                        job.clone(),
-                        step.clone(),
-                        scan.clone(),
+                        workflow,
+                        job,
+                        step,
+                        scan,
                     ) {
                         all.push(target.clone())
                     }
@@ -526,11 +526,11 @@ fn rdcx_looks_like_relevant_build_context(
     scan: RepositoryScanContext,
     target: DcxTarget,
 ) -> bool {
-    let context_rel = target.context.clone()
-    if !rdcx_file_exists(scan.clone(), context_rel.clone()) {
+    let context_rel = target.context
+    if !rdcx_file_exists(scan, context_rel.clone()) {
         return false
     }
-    if rdcx_file_exists(scan.clone(), target.dockerfile.clone()) {
+    if rdcx_file_exists(scan, target.dockerfile.clone()) {
         return true
     }
     let visible = rdcx_visible_names(scan, context_rel)
@@ -852,20 +852,22 @@ fn rdcx_meta(rule_id: str, docs_path: str) -> RuleMeta {
 
 pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<WorkflowDocument>) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let targets = rdcx_collect_targets(workflows, scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let targets = rdcx_collect_targets(workflows, scan)
     let noisy_names = rdcx_noisy_root_names(true)
     let missing_noisy_names = rdcx_noisy_root_names(false)
     for target in targets {
-        if !rdcx_looks_like_relevant_build_context(scan.clone(), target.clone()) {
+        if !rdcx_looks_like_relevant_build_context(scan, target.clone()) {
             continue
         }
         let candidate = rdcx_dockerignore_candidate(target.dockerfile.clone())
-        let context_candidate = rdcx_context_dockerignore(target.context.clone())
-        let dockerignore_path: Option<str> = if rdcx_file_exists(scan.clone(), candidate.clone()) {
+        let context_candidate = rdcx_context_dockerignore(target.context)
+        let dockerignore_path: Option<str> = if rdcx_file_exists(scan, candidate.clone()) {
             .Some(candidate.clone())
-        } else if rdcx_file_exists(scan.clone(), context_candidate.clone()) {
+        } else if rdcx_file_exists(scan, context_candidate.clone()) {
             .Some(context_candidate.clone())
         } else {
             .None
@@ -873,7 +875,7 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
         let representative = if target.context == "." || target.context.len() == 0 {
             rdcx_basename(scan.repo_root.clone())
         } else {
-            target.context.clone()
+            target.context
         }
         let rep_display = if representative == "." {
             "`.`".clone()
@@ -887,7 +889,7 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
                 if ignore_text.len() == 0 {
                     continue
                 }
-                let visible = rdcx_visible_names(scan.clone(), target.context.clone())
+                let visible = rdcx_visible_names(scan, target.context)
                 let noisy_roots: Vec<str> = Vec.new()
                 for name in visible.clone() {
                     if noisy_names.contains(name.clone()) {
@@ -895,7 +897,7 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
                     }
                 }
                 let mut_git_required = false
-                if noisy_roots.contains(".git".clone()) && rdcx_file_exists(scan.clone(), target.dockerfile.clone()) {
+                if noisy_roots.contains(".git".clone()) && rdcx_file_exists(scan, target.dockerfile.clone()) {
                     match scan.cached_text(target.dockerfile.clone()) {
                         .Some(df) => {
                             let lower = ascii_lower(df.clone())
@@ -905,8 +907,8 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
                                 || lower.contains("cargo bench")
                             let has_copy_dot = lower.contains("copy . .")
                             if has_cargo && has_copy_dot {
-                                let context_rel = if target.context.len() == 0 { ".".clone() } else { target.context.clone() }
-                                mut_git_required = rdcx_cargo_build_reads_history(scan.clone(), context_rel)
+                                let context_rel = if target.context.len() == 0 { ".".clone() } else { target.context }
+                                mut_git_required = rdcx_cargo_build_reads_history(scan, context_rel)
                             }
                         }
                         .None => {}
@@ -941,7 +943,7 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
                 let ai = "Review ${ignore_path} and add ignore entries for ${mut_names} unless the Dockerfile intentionally copies those paths from the build context.".clone()
                 let meta = rdcx_meta("dockerignore-misses-noisy-build-context-paths".clone(), "docs/rules/dockerignore-misses-noisy-build-context-paths.md".clone())
                 let diagnostic = rd_build_diagnostic(
-                    context.clone(),
+                    context,
                     meta,
                     ignore_path.clone(),
                     message,
@@ -958,7 +960,7 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
                 findings.push(diagnostic)
             }
             .None => {
-                let visible = rdcx_visible_names(scan.clone(), target.context.clone())
+                let visible = rdcx_visible_names(scan, target.context)
                 let noisy_roots: Vec<str> = Vec.new()
                 for name in visible.clone() {
                     if missing_noisy_names.contains(name.clone()) {
@@ -990,7 +992,7 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
                 let ai = "Review the Docker build context rooted at ${ai_context} and add a `.dockerignore` file so irrelevant files do not bloat context transfer or invalidate cache.".clone()
                 let meta = rdcx_meta("missing-dockerignore-for-build-context".clone(), "docs/rules/missing-dockerignore-for-build-context.md".clone())
                 let diagnostic = rd_build_diagnostic(
-                    context.clone(),
+                    context,
                     meta,
                     target.dockerfile.clone(),
                     message,
@@ -1013,9 +1015,11 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
 
 pub fn collect_dockerfile_copy_order_diagnostics(context: RuleContext, workflows: Vec<WorkflowDocument>) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let targets = rdcx_collect_targets(workflows, scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let targets = rdcx_collect_targets(workflows, scan)
     let seen: Vec<str> = Vec.new()
     for target in targets {
         let dockerfile = target.dockerfile.clone()
@@ -1060,7 +1064,7 @@ pub fn collect_dockerfile_copy_order_diagnostics(context: RuleContext, workflows
         let ai = "Review ${dockerfile} and move broad `COPY` instructions after dependency manifest copy and install steps so code-only changes can reuse Docker dependency cache layers.".clone()
         let meta = rdcx_meta("dockerfile-copies-all-before-deps".clone(), "docs/rules/dockerfile-copies-all-before-deps.md".clone())
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta,
             dockerfile.clone(),
             message,
@@ -1167,9 +1171,11 @@ fn rdcx_source_looks_whole_context(source: str) -> bool {
 
 pub fn collect_dockerfile_final_stage_broad_copy_diagnostics(context: RuleContext, workflows: Vec<WorkflowDocument>) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let targets = rdcx_collect_targets(workflows, scan.clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let targets = rdcx_collect_targets(workflows, scan)
     let seen: Vec<str> = Vec.new()
     for target in targets {
         let dockerfile = target.dockerfile.clone()
@@ -1228,7 +1234,7 @@ pub fn collect_dockerfile_final_stage_broad_copy_diagnostics(context: RuleContex
         let ai = "Review ${dockerfile} and replace final-stage `COPY . .` with targeted runtime artifact copies, ideally from a builder stage via `COPY --from=<builder>`.".clone()
         let meta = rdcx_meta("dockerfile-final-stage-copies-broad-context".clone(), "docs/rules/dockerfile-final-stage-copies-broad-context.md".clone())
         let diagnostic = rd_build_diagnostic(
-            context.clone(),
+            context,
             meta,
             dockerfile.clone(),
             message,

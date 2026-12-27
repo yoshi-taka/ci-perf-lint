@@ -106,21 +106,48 @@ fn vcpkg_step_caches(step: WorkflowStep, d: YamlDoc) -> bool {
     }
 }
 
+fn vcpkg_step_declares_binary_source(step: WorkflowStep) -> Option<str> {
+    let declarations = github_environment_declarations(step.run ?? "")
+    let found: Option<str> = .None
+    declarations.for_each { name, value =>
+        if found is .None && ascii_lower(name) == "vcpkg_binary_sources" {
+            found = .Some(value.clone())
+        }
+    }
+    found
+}
+
 fn vcpkg_job_findings(
     workflow: WorkflowDocument,
     job: WorkflowJob,
     entries: Vec<VcpkgInstallEntry>,
 ) -> Vec<Diagnostic> {
-    let uncached = Vec.new()
-    for entry in entries {
-        let step = job.steps[entry.index]
+    let uncached: Vec<VcpkgInstallEntry> = Vec.new()
+    let persisted = false
+    let index: u64 = 0
+    while index < job.steps.len() {
+        let step = job.steps[index]
         let env = workflow_step_env(workflow, job, step)
-        if !vcpkg_has_binary_source_env(env) && !entry.has_binary_source_arg {
-            uncached.push(VcpkgInstallEntry {
-                index: entry.index,
-                has_binary_source_arg: entry.has_binary_source_arg,
-            })
+        for entry in entries.clone() {
+            if entry.index == index {
+                let has_source = vcpkg_has_binary_source_env(env.clone()) || persisted
+                if !has_source && !entry.has_binary_source_arg {
+                    uncached.push(VcpkgInstallEntry {
+                        index: entry.index,
+                        has_binary_source_arg: entry.has_binary_source_arg,
+                    })
+                }
+            }
         }
+        if !step_is_statically_disabled(workflow.doc, step) {
+            match vcpkg_step_declares_binary_source(step) {
+                .Some(declaration) => {
+                    persisted = declaration.trim().len() > 0
+                }
+                .None => {}
+            }
+        }
+        index += 1
     }
     if uncached.len() == 0 {
         return Vec.new()
@@ -128,7 +155,9 @@ fn vcpkg_job_findings(
     let first = uncached[0]
     let i: u64 = 0
     while i < first.index {
-        if vcpkg_step_caches(job.steps[i], workflow.doc) {
+        if !step_is_statically_disabled(workflow.doc, job.steps[i])
+            && vcpkg_step_caches(job.steps[i], workflow.doc)
+        {
             return Vec.new()
         }
         i += 1

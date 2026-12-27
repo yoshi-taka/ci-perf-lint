@@ -98,6 +98,7 @@ fn rbs_is_setup_uses(uses: str) -> bool {
     u.starts_with("actions/checkout")
         || u.starts_with("actions/setup-")
         || u.starts_with("actions/cache")
+        || u.starts_with("yoshi-taka/fast-cache-action")
         || u.starts_with("pnpm/action-setup")
         || u.starts_with("astral-sh/setup-uv")
         || u.starts_with("gradle/actions/setup-gradle")

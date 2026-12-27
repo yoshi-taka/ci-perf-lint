@@ -36,6 +36,15 @@ Keep full history if it is needed, but add `sparse-checkout` entries for the vis
 
 For jobs with multiple checkouts or branch switching, treat the finding as a manual review prompt rather than a mechanical rewrite.
 
+If the checkout is large and cone mode is used with many git index operations (`git status`, `git diff`, `git add`, `git commit`), consider Git's sparse index after checkout:
+
+```sh
+git config index.sparse true
+git sparse-checkout reapply
+```
+
+`actions/checkout@v7` runs `git sparse-checkout set` without `--sparse-index`, so the explicit config plus `reapply` is needed to convert the index. Sparse index reduces index size and read/write cost (`O(HEAD)` to `O(populated)`), but does not speed fetch or working-tree materialization; skip it when the job does no index operations, uses non-cone mode, or uses older Git/external tools incompatible with the experimental `sdir` extension.
+
 ## Measurement hint
 
 Compare checkout duration, transferred data, and total job time before and after adding sparse checkout while keeping the same history depth.

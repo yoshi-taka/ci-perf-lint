@@ -408,3 +408,47 @@ pub fn enrich_throttled_schedule(
     }
     diagnostic.clone()
 }
+
+pub fn enrich_missing_release_downstream_success_guard(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Diagnostic {
+    let mut_diag = diagnostic.clone()
+    let precedents = re_job_precedents(
+        context.repository.repo_precedents.release_downstream_success_guard,
+        workflow.relative_path.clone(),
+        job.id.clone(),
+    )
+    if precedents.len() > 0 {
+        mut_diag = re_apply_why_ai(
+            mut_diag,
+            "This repository already uses explicit downstream release success guards in ${re_quote_list(precedents)}.",
+            "Use an existing guarded downstream release pattern from this repository as the starting point if it matches this job's intent.",
+        )
+    }
+    mut_diag.clone()
+}
+
+pub fn enrich_blob_none_release_metadata(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+) -> Diagnostic {
+    let mut_diag = diagnostic.clone()
+    let precedents = re_job_precedents(
+        context.repository.repo_precedents.blob_none_release_metadata,
+        workflow.relative_path.clone(),
+        job.id.clone(),
+    )
+    if precedents.len() > 0 {
+        mut_diag = re_apply_why_ai(
+            mut_diag,
+            "This repository already uses checkout `filter: blob:none` for release metadata jobs in ${re_quote_list(precedents)}.",
+            "Use an existing blob:none release-metadata pattern from this repository as the baseline if this job has similar history-only needs.",
+        )
+    }
+    mut_diag.clone()
+}

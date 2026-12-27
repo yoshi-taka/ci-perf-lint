@@ -1359,7 +1359,7 @@ fn drs_collect_targets(
             for step in job.steps.clone() {
                 let uses = step.uses ?? "".clone()
                 if starts_with_ci(uses, "docker/build-push-action@") {
-                    let context_value = match drs_with_string(workflow.clone(), step.clone(), "context".clone()) {
+                    let context_value = match drs_with_string(workflow, step, "context".clone()) {
                         .Some(s) => {
                             let trimmed = s.trim().clone()
                             if trimmed.len() == 0 {
@@ -1374,9 +1374,9 @@ fn drs_collect_targets(
                         continue
                     }
                     let file_value = drs_normalize_file_value(
-                        drs_with_string(workflow.clone(), step.clone(), "file".clone()),
+                        drs_with_string(workflow, step, "file".clone()),
                     )
-                    let target_stage = drs_with_string(workflow.clone(), step.clone(), "target".clone())
+                    let target_stage = drs_with_string(workflow, step, "target".clone())
                     let context_rel = drs_normalize_rel(repo_root.clone(), context_value.clone())
                     let dockerfile_rel = match file_value {
                         .Some(f) => {
@@ -1700,8 +1700,10 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
     let repo_root = scan.repo_root.clone()
     let targets = drs_collect_targets(workflows, repo_root.clone())
     if targets.len() == 0 {
@@ -1720,7 +1722,7 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository(
         let text_opt = scan.cached_text(file.clone())
         let .Some(text) = text_opt else { continue }
         let instructions = rdrt_parse_instructions(text)
-        let go_module = drs_go_main_module(scan.clone(), target.context.clone())
+        let go_module = drs_go_main_module(scan, target.context)
         let evidence_opt = drs_find_rootfs_evidence(instructions, target.target_stage.clone(), go_module)
         let .Some(evidence) = evidence_opt else { continue }
         let compiler_label = if evidence.compiler == "go" { "Go".clone() } else { "Rust".clone() }
@@ -1729,7 +1731,7 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository(
         let suggestion = "Copy only the executable and required runtime assets from the builder into a compatible runtime base. Preserve dynamic libraries, certificates, timezone data, ownership and runtime behavior; verify whether a full rootfs is intentional.".clone()
         let measurement = "Compare output image bytes and export, push, cold pull and extraction time. Verify startup, ABI compatibility and application behavior; do not assume that copying / inherits the source stage's historical layers or image configuration.".clone()
         let ai = "Review the rootfs COPY at line ${evidence.copy_line} in ${file}. ${evidence.artifact_path} is compiled at line ${evidence.artifact_line} in ${evidence.source}. Replace the full-root transfer with explicit artifact and necessary runtime-asset copies only after checking rootfs assembly intent, ABI, permissions and application behavior.".clone()
-        let target_ctx = context.clone()
+        let target_ctx = context
         if target.workflow.len() > 0 {
             target_ctx.primary_workflow_path = .Some(target.workflow.clone())
         }

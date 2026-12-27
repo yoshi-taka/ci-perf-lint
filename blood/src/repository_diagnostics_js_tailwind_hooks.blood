@@ -15,7 +15,7 @@ pub fn collect_prefer_tailwind_v4_upgrade_tool_repository(context: RuleContext) 
     let why = "Tailwind's v4 guide says the upgrade tool handles most v3 to v4 migration work, including dependency updates, CSS-based config migration, and template class changes. This rule only fires when no obvious Tailwind config plugins or legacy browser targets were found.${vite_note}".clone()
     let ai = "Review the Tailwind CSS ${version_spec} setup. If browser support allows modern Tailwind v4 targets, run `npx @tailwindcss/upgrade` on a branch, inspect dependency/config/template changes, and verify visual output in the browser. Official guide: https://tailwindcss.com/docs/upgrade-guide".clone()
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         prefer_tailwind_v4_upgrade_tool_meta(),
         "package.json".clone(),
         message,
@@ -75,7 +75,7 @@ pub fn collect_prefer_lefthook_for_complex_git_hooks_repository(context: RuleCon
     let measurement = "Compare local hook startup time and config complexity after migrating a representative pre-commit or commit-msg flow to Lefthook.".clone()
     let ai = "Review the repository hook topology, especially multi-step pre-commit, commit-msg, pre-push, and lint-staged flows, and consider Lefthook only if the current shell-based setup is becoming hard to maintain.".clone()
     let diagnostic = rd_build_diagnostic(
-        context.clone(),
+        context,
         meta,
         path,
         message,
@@ -215,9 +215,11 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
     if !context.tailwind.uses_tailwind {
         return findings
     }
-    let scan_opt = context.scan_context.clone()
-    let .Some(scan) = scan_opt else { return findings }
-    let pkg_text_opt = rjt_cached(scan.clone(), "package.json".clone())
+    let scan = match context.scan_context {
+    .Some(scan) => scan,
+    .None => return findings
+    }
+    let pkg_text_opt = rjt_cached(scan, "package.json".clone())
     let skip_missing = context.frameworks.storybook_version_spec.is_some() || {
         match pkg_text_opt.clone() {
             .Some(text) => rjt_has_mdx_dependency(text) || text.contains("@storybook/"),
@@ -231,10 +233,10 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
         "docs/rules/tailwind-content-config.md",
     )
     for file_name in ["tailwind.config.js", "tailwind.config.cjs", "tailwind.config.mjs", "tailwind.config.ts", "tailwind.config.cts", "tailwind.config.mts"] {
-        if !rjt_has(scan.clone(), file_name.clone()) {
+        if !rjt_has(scan, file_name.clone()) {
             continue
         }
-        let config_text = rjt_cached(scan.clone(), file_name.clone()) ?? continue
+        let config_text = rjt_cached(scan, file_name.clone()) ?? continue
         let has_content = rjt_find_content_property(config_text.clone()).is_some()
         if !has_content && !skip_missing {
             let line: u64 = 1
@@ -253,7 +255,7 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
             let measurement = "Check the output CSS file size before and after adding content paths. It should shrink to only include used utilities.".clone()
             let ai = "Update ${file_name} to add a content property that covers the project's template files. Keep other config unchanged.".clone()
             let diagnostic = rd_build_diagnostic(
-                context.clone(),
+                context,
                 meta.clone(),
                 file_name.clone(),
                 message,
@@ -279,7 +281,7 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
                     let measurement = "Compare Tailwind build time before and after narrowing the content glob.".clone()
                     let ai = "Update the content globs in ${file_name} to target only the directories and file types that actually contain Tailwind classes.".clone()
                     let diagnostic = rd_build_diagnostic(
-                        context.clone(),
+                        context,
                         meta.clone(),
                         file_name.clone(),
                         message,
@@ -325,7 +327,7 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
                         "Remove node_modules references from the content section in ${file_name} and restrict to source directories only.".clone()
                     }
                     let diagnostic = rd_build_diagnostic(
-                        context.clone(),
+                        context,
                         meta.clone(),
                         file_name.clone(),
                         message,
@@ -375,11 +377,11 @@ fn rjt_has_word_ci(text: str, word: str) -> bool {
 
 pub fn rjt_tailwind_signal_evidence(scan: RepositoryScanContext) -> bool {
     for name in ["tailwind.config.js", "tailwind.config.cjs", "tailwind.config.mjs", "tailwind.config.ts", "tailwind.config.cts", "tailwind.config.mts", "postcss.config.js", "postcss.config.cjs", "postcss.config.mjs", "postcss.config.ts", ".browserslistrc"] {
-        if rjt_has(scan.clone(), name.clone()) {
+        if rjt_has(scan, name.clone()) {
             return true
         }
     }
-    match rjt_cached(scan.clone(), "package.json".clone()) {
+    match rjt_cached(scan, "package.json".clone()) {
         .Some(text) => {
             for word in ["tailwind", "postcss", "browserslist"] {
                 if rjt_has_word_ci(text.clone(), word.clone()) {

@@ -60,19 +60,19 @@ fn mtm_job_looks_release_like_for_timeout(
 }
 
 pub fn check_missing_timeout_minutes(workflow: WorkflowDocument) -> Vec<Diagnostic> {
-    check_missing_timeout_minutes_inner(workflow, .None)
+    check_missing_timeout_minutes_inner(workflow, RuleContext.new())
 }
 
 pub fn check_missing_timeout_minutes_with_context(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    check_missing_timeout_minutes_inner(workflow, .Some(context.clone()))
+    check_missing_timeout_minutes_inner(workflow, context)
 }
 
 fn check_missing_timeout_minutes_inner(
     workflow: WorkflowDocument,
-    context: Option<RuleContext>,
+    context: RuleContext,
 ) -> Vec<Diagnostic> {
     if workflow_has_manual_only_trigger(workflow) {
         return Vec.new()
@@ -137,10 +137,7 @@ fn check_missing_timeout_minutes_inner(
             node,
             .Legacy(details),
         )
-        match context.clone() {
-            .Some(ctx) => findings.push(enrich_timeout_minutes(diagnostic, ctx, workflow, job)),
-            .None => findings.push(diagnostic)
-        }
+        findings.push(enrich_timeout_minutes(diagnostic, context, workflow, job))
     }
 
     findings

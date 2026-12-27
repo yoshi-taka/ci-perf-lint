@@ -236,11 +236,13 @@ Current rule registry:
 - `prefer-eslint-concurrency`
 - `prefer-eslint-plugin-import-x`
 - `prefer-explicit-import-extensions`
+- `prefer-fast-cache-action`
 - `prefer-frozen-lockfile`
 - `prefer-inner-loop-checks`
 - `prefer-install-action-2-38-for-nextest`
 - `prefer-jest-30-for-jest-29`
 - `prefer-lefthook-for-complex-git-hooks`
+- `prefer-linux-cross-compile-for-apple-build`
 - `prefer-localstack-alternatives`
 - `prefer-localstack-performance-milestone`
 - `prefer-mise-over-asdf`
@@ -266,6 +268,8 @@ Current rule registry:
 - `prefer-oxlint-type-check-over-tsc`
 - `prefer-pandas-3-1`
 - `prefer-pandas-v2-or-polars`
+- `prefer-parallel-checkout-for-large-checkout`
+- `prefer-parallel-submodule-fetch`
 - `prefer-pnpm-12-10`
 - `prefer-pnpm-setup-for-store-only-cache`
 - `prefer-polars-2-1`

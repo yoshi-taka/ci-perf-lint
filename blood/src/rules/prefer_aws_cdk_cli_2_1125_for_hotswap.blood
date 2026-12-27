@@ -17,7 +17,7 @@ pub fn check_prefer_aws_cdk_cli_2_1125_for_hotswap(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let fallback_version: Option<PcdkSemver> = match context.scan_context.clone() {
+    let fallback_version: Option<PcdkSemver> = match context.scan_context {
         .Some(scan) => rd_cdk_version_for_dep(scan, "aws-cdk".clone()),
         .None => .None
     }

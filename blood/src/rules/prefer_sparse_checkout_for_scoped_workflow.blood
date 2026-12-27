@@ -353,10 +353,11 @@ pub fn check_prefer_sparse_checkout_for_scoped_workflow(
         } else {
             "This build or release path appears to use only $prefixes_text, so sparse-checkout could reduce checkout cost. Visible git-sensitive workflow logic exists, but an obvious full-history requirement is not visible here.".clone()
         }
+        let sparse_index_note = " If the checkout is large and cone mode is used with visible git index operations, also consider sparse-index (`git config index.sparse true && git sparse-checkout reapply`); it speeds index reads/writes, not checkout/fetch, and needs compatible Git/tools."
         let suggestion = if has_full_history_signal {
-            "Keep fetch-depth: 0 if history is required, but add checkout sparse-checkout entries for the visible subtrees this job actually uses.".clone()
+            "Keep fetch-depth: 0 if history is required, but add checkout sparse-checkout entries for the visible subtrees this job actually uses.${sparse_index_note}"
         } else {
-            "Add checkout sparse-checkout entries for the visible subtrees this job actually uses, and preserve any branch, release, or git-metadata behavior the workflow depends on.".clone()
+            "Add checkout sparse-checkout entries for the visible subtrees this job actually uses, and preserve any branch, release, or git-metadata behavior the workflow depends on.${sparse_index_note}"
         }
         let measurement_hint = if has_full_history_signal {
             "Compare checkout duration, transferred data, and total job time before and after adding sparse-checkout while keeping the same history depth.".clone()

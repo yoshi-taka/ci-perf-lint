@@ -102,45 +102,24 @@ fn wpic_extract_packages_from_install(run: str) -> Vec<str> {
     packages
 }
 
-fn wpic_tool_last_segment(tool: str) -> str {
-    let low = ascii_lower(tool)
-    let idx = if low.contains("/") { low.rfind("/") ?? 0 } else { 0 }
-    if low.contains("/") {
-        low[idx + 1..].clone()
-    } else {
-        low
-    }
-}
-
-fn wpic_packages_used_later(
+fn wpic_unused_packages_later(
     packages: Vec<str>,
     steps: Vec<WorkflowStep>,
     start_index: u64,
 ) -> Vec<str> {
-    let later_tools: Vec<str> = Vec.new()
-    let i = start_index + 1
-    while i < steps.len() {
-        let step = steps[i]
-        let run = step.run ?? ""
-        for words in tool_invocations(run) {
-            if words.len() == 0 {
-                continue
-            }
-            let name = wpic_tool_last_segment(words[0])
-            if !later_tools.contains(name) {
-                later_tools.push(name)
-            }
-        }
-        i += 1
+    let later = if start_index + 1 < steps.len() {
+        steps.slice(start_index + 1, steps.len())
+    } else {
+        Vec.new()
     }
-
-    let used = Vec.new()
+    let unused: Vec<str> = Vec.new()
     for pkg in packages {
-        if later_tools.contains(ascii_lower(pkg)) && !used.contains(pkg) {
-            used.push(pkg.clone())
+        let evidence = package_usage_evidence(pkg.clone(), later.clone())
+        if should_flag_unused_installed_package(evidence) {
+            unused.push(pkg.clone())
         }
     }
-    used
+    unused
 }
 
 fn wpic_container_label(workflow: WorkflowDocument, job: WorkflowJob) -> str {
@@ -183,13 +162,7 @@ pub fn check_wasteful_package_install_in_container(
                 continue
             }
 
-            let used = wpic_packages_used_later(packages, job.steps, i)
-            let unused = Vec.new()
-            for pkg in packages {
-                if !used.contains(pkg) {
-                    unused.push(pkg.clone())
-                }
-            }
+            let unused = wpic_unused_packages_later(packages, job.steps.clone(), i)
             if unused.len() == 0 {
                 i += 1
                 continue

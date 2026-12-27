@@ -449,7 +449,7 @@ pub fn collect_similar_workflow_signals(
     workflows: Vec<WorkflowDocument>,
 ) -> SimilarWorkflowSignals {
     let out = SimilarWorkflowSignals.new()
-    let wf_summaries = sw_collect_workflow_summaries(workflows.clone())
+    let wf_summaries = sw_collect_workflow_summaries(workflows)
     let job_summaries = sw_collect_job_summaries(workflows)
     let wf_features: Vec<Set<str>> = Vec.new()
     let wf_keys: Vec<str> = Vec.new()
@@ -653,6 +653,9 @@ pub struct RepositoryPrecedentSignals {
     pub paths_filter: Vec<str>
     pub non_code_ignore: Vec<str>
     pub setup_cache: Vec<RepoJobPrecedent>
+    pub release_downstream_success_guard: Vec<RepoJobPrecedent>
+    pub blob_none_release_metadata: Vec<RepoJobPrecedent>
+    pub blob_none_checkouts: Vec<RepoJobPrecedent>
     pub throttled_heavy_schedule: Vec<str>
 }
 
@@ -665,6 +668,9 @@ pub fn RepositoryPrecedentSignals.new() -> RepositoryPrecedentSignals {
         paths_filter: Vec.new(),
         non_code_ignore: Vec.new(),
         setup_cache: Vec.new(),
+        release_downstream_success_guard: Vec.new(),
+        blob_none_release_metadata: Vec.new(),
+        blob_none_checkouts: Vec.new(),
         throttled_heavy_schedule: Vec.new(),
     }
 }
@@ -745,6 +751,52 @@ fn rp_job_uses_shallow_checkout(workflow: WorkflowDocument, job: WorkflowJob) ->
                 }
             }
             !deep
+        }
+        .None => false
+    }
+}
+
+
+
+fn rp_job_has_blob_none_release_metadata(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    if !cfb_job_looks_history_metadata_like(workflow.clone(), job.clone()) {
+        return false
+    }
+    let checkout = cfb_checkout_step(workflow.clone(), job.clone()) ?? return false
+    if !cfb_has_blob_none_filter(checkout.clone()) {
+        return false
+    }
+    if !cfb_has_deep_history(checkout.clone())
+        && !job_fact_has_history_dependent_command(workflow.clone(), job.clone())
+    {
+        return false
+    }
+    if cfb_job_has_wide_repo_access(job.clone())
+        || cfb_job_has_heavy_build_or_install(workflow.clone(), job.clone())
+        || cfb_step_blob_hungry_release_job(workflow.clone(), job.clone())
+        || cfb_job_is_repo_editing_agentic_docs(workflow.clone(), job.clone())
+    {
+        return false
+    }
+    let scope_prefixes = collect_scope_prefixes(workflow.clone(), job.clone())
+    let explicit_fetch = cfb_explicit_filtered_fetch_candidate(job.clone())
+    let scope_count = scope_prefixes.len()
+    if !cfb_job_looks_commit_metadata_like(workflow.clone(), job.clone())
+        && !cfb_job_has_strong_release_signal(workflow.clone(), job.clone())
+        && !explicit_fetch
+        && !cfb_has_sparse_checkout(checkout)
+        && (scope_count == 0 || scope_count > 3)
+    {
+        return false
+    }
+    true
+}
+
+fn rp_job_has_blob_none_checkout(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    match sw_checkout_step(workflow, job) {
+        .Some(step) => match step.with_cache.get("filter") {
+            .Some(.Str(s)) => s.trim() == "blob:none",
+            _ => false
         }
         .None => false
     }
@@ -867,6 +919,21 @@ pub fn collect_repository_precedent_signals(
             if rp_job_has_dependency_cache(workflow, job) {
                 out.setup_cache.push(precedent.clone())
             }
+            if mrdsg_workflow_looks_release_like(workflow, job)
+                && mrdsg_job_has_needs(workflow, job)
+                && mrdsg_has_status_function(mrdsg_get_job_if_text(workflow, job))
+                && !mrdsg_has_optional_skip_bypass(mrdsg_get_job_if_text(workflow, job))
+                && mrdsg_has_needs_success_guard(mrdsg_get_job_if_text(workflow, job))
+                && mrdsg_has_failure_cancelled_guard(mrdsg_get_job_if_text(workflow, job))
+            {
+                out.release_downstream_success_guard.push(precedent.clone())
+            }
+            if rp_job_has_blob_none_release_metadata(workflow, job) {
+                out.blob_none_release_metadata.push(precedent.clone())
+            }
+            if rp_job_has_blob_none_checkout(workflow, job) {
+                out.blob_none_checkouts.push(precedent.clone())
+            }
         }
         wi += 1
     }
@@ -877,6 +944,9 @@ pub fn collect_repository_precedent_signals(
     out.paths_filter = rp_sort_workflows(out.paths_filter)
     out.non_code_ignore = rp_sort_workflows(out.non_code_ignore)
     out.setup_cache = rp_sort_jobs(out.setup_cache)
+    out.release_downstream_success_guard = rp_sort_jobs(out.release_downstream_success_guard)
+    out.blob_none_release_metadata = rp_sort_jobs(out.blob_none_release_metadata)
+    out.blob_none_checkouts = rp_sort_jobs(out.blob_none_checkouts)
     out.throttled_heavy_schedule = rp_sort_workflows(out.throttled_heavy_schedule)
     out
 }

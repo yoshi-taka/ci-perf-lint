@@ -630,6 +630,205 @@ const scenarios: ShellEvidenceScenario[] = [
       },
     ],
   },
+  {
+    name: "vcpkg GITHUB_ENV binary source setup is executable evidence, not printed text",
+    command:
+      'echo "VCPKG_BINARY_SOURCES=clear;filesystem,C:/vcpkg-cache,readwrite" >> "$GITHUB_ENV"',
+    build: (run) =>
+      files(
+        stringify({
+          name: "Checks",
+          on: "pull_request",
+          jobs: {
+            configured: {
+              "runs-on": "windows-latest",
+              steps: [{ run }, { run: "vcpkg install zlib:x64-windows" }],
+            },
+            unconfigured: {
+              "runs-on": "windows-latest",
+              steps: [{ run: "vcpkg install protobuf:x64-windows" }],
+            },
+          },
+        }),
+      ),
+    expectations: [
+      {
+        id: "vcpkg-install-without-binary-cache",
+        severity: "warning",
+        count: 1,
+        literalCount: 2,
+      },
+    ],
+  },
+  {
+    name: "nextest Makefile recipe adoption is executable evidence, not printed text",
+    command: "make zjit-check",
+    workflowOnly: false,
+    build: (run) => {
+      const literal = { run: "cargo test --workspace" };
+      return files(
+        stringify({
+          name: "Checks",
+          on: "pull_request",
+          jobs: {
+            make: { "runs-on": "ubuntu-latest", steps: [{ run }] },
+            literal: { "runs-on": "ubuntu-latest", steps: [literal] },
+          },
+        }),
+        {
+          "Cargo.toml": '[workspace]\nmembers=["a","b"]\n',
+          "a/Cargo.toml": '[package]\nname="a"\nversion="0.1.0"\n',
+          "b/Cargo.toml": '[package]\nname="b"\nversion="0.1.0"\n',
+          Makefile: "zjit-check:\n\tcargo nextest run --workspace\n",
+        },
+      );
+    },
+    expectations: [
+      {
+        id: "prefer-nextest-for-heavy-rust-tests",
+        severity: "warning",
+        scope: "workflow",
+        count: 1,
+        literalCount: 1,
+      },
+      {
+        id: "prefer-nextest-for-heavy-rust-tests",
+        severity: "warning",
+        scope: "repository",
+        count: 0,
+        literalCount: 1,
+      },
+    ],
+  },
+  {
+    name: "Make parallel tuning requires executable make, not printed examples",
+    command: "make build",
+    build: (run) => files(workflow([{ run }])),
+    expectations: [{ id: "missing-make-j-flag", severity: "warning", count: 1, literalCount: 0 }],
+  },
+  {
+    name: "GITHUB_ENV GNUMAKEFLAGS write suppresses later make; printed write does not",
+    command: 'echo "GNUMAKEFLAGS=-sj$((1 + $(nproc)))" >> "$GITHUB_ENV"',
+    build: (run) =>
+      files(
+        stringify({
+          name: "Checks",
+          on: "push",
+          jobs: {
+            configured: {
+              "runs-on": "ubuntu-latest",
+              steps: [{ run }, { run: "make build" }],
+            },
+            unconfigured: {
+              "runs-on": "ubuntu-latest",
+              steps: [{ run: "make build" }],
+            },
+          },
+        }),
+      ),
+    expectations: [{ id: "missing-make-j-flag", severity: "warning", count: 1, literalCount: 2 }],
+  },
+  {
+    name: "Container build dependencies consumed by configure/make abstain",
+    command: "./configure --with-openssl --with-yaml",
+    build: (run) =>
+      files(
+        stringify({
+          name: "Checks",
+          on: "push",
+          jobs: {
+            build: {
+              "runs-on": "ubuntu-latest",
+              container: "fedora:44",
+              steps: [{ run: "dnf install -y gcc libyaml-devel openssl-devel" }, { run }],
+            },
+            unused: {
+              "runs-on": "ubuntu-latest",
+              container: "ubuntu:24.04",
+              steps: [{ run: "apt-get install -y jq" }, { run: "echo done" }],
+            },
+          },
+        }),
+      ),
+    expectations: [
+      {
+        id: "wasteful-package-install-in-container",
+        severity: "warning",
+        count: 1,
+        literalCount: 2,
+      },
+    ],
+  },
+  {
+    name: "Parallel submodule fetch env config only counts when written, not printed",
+    command: [
+      'echo "GIT_CONFIG_COUNT=1" >> "$GITHUB_ENV"',
+      'echo "GIT_CONFIG_KEY_0=submodule.fetchJobs" >> "$GITHUB_ENV"',
+      'echo "GIT_CONFIG_VALUE_0=4" >> "$GITHUB_ENV"',
+    ].join("\n"),
+    build: (run) =>
+      files(
+        stringify({
+          name: "Checks",
+          on: "push",
+          jobs: {
+            configured: {
+              "runs-on": "ubuntu-latest",
+              steps: [{ run }, { uses: "actions/checkout@v7", with: { submodules: "recursive" } }],
+            },
+            unconfigured: {
+              "runs-on": "ubuntu-latest",
+              steps: [{ uses: "actions/checkout@v7", with: { submodules: "recursive" } }],
+            },
+          },
+        }),
+        {
+          ".gitmodules":
+            '[submodule "vendor/a"]\n\tpath = vendor/a\n\turl = https://example.com/a.git\n[submodule "vendor/b"]\n\tpath = vendor/b\n\turl = https://example.com/b.git\n',
+        },
+      ),
+    expectations: [
+      {
+        id: "prefer-parallel-submodule-fetch",
+        severity: "warning",
+        count: 1,
+        literalCount: 2,
+      },
+    ],
+  },
+  {
+    name: "Parallel submodule fetch config only counts when executed, not printed",
+    command: "git config --global submodule.fetchJobs 0",
+    build: (run) =>
+      files(
+        stringify({
+          name: "Checks",
+          on: "push",
+          jobs: {
+            configured: {
+              "runs-on": "ubuntu-latest",
+              steps: [{ run }, { uses: "actions/checkout@v7", with: { submodules: "recursive" } }],
+            },
+            unconfigured: {
+              "runs-on": "ubuntu-latest",
+              steps: [{ uses: "actions/checkout@v7", with: { submodules: "recursive" } }],
+            },
+          },
+        }),
+        {
+          ".gitmodules":
+            '[submodule "vendor/a"]\n\tpath = vendor/a\n\turl = https://example.com/a.git\n[submodule "vendor/b"]\n\tpath = vendor/b\n\turl = https://example.com/b.git\n',
+        },
+      ),
+    expectations: [
+      {
+        id: "prefer-parallel-submodule-fetch",
+        severity: "warning",
+        count: 1,
+        literalCount: 2,
+      },
+    ],
+  },
 ];
 
 test.each(scenarios)("shell evidence invariant: $name", (scenario) =>

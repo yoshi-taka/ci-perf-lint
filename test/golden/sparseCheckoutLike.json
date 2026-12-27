@@ -12,7 +12,7 @@
     },
     "message": "Job \"publish\" appears to keep history available but only a narrow working tree.",
     "why": "This build or release path appears to use only \"packages/opencode\", so sparse-checkout could reduce checkout cost without dropping visible history-aware behavior.",
-    "suggestion": "Keep fetch-depth: 0 if history is required, but add checkout sparse-checkout entries for the visible subtrees this job actually uses.",
+    "suggestion": "Keep fetch-depth: 0 if history is required, but add checkout sparse-checkout entries for the visible subtrees this job actually uses. If the checkout is large and cone mode is used with visible git index operations, also consider sparse-index (`git config index.sparse true && git sparse-checkout reapply`); it speeds index reads/writes, not checkout/fetch, and needs compatible Git/tools.",
     "measurementHint": "Compare checkout duration, transferred data, and total job time before and after adding sparse-checkout while keeping the same history depth.",
     "aiHandoff": "Review .github/workflows/release.yml job \"publish\" and consider adding sparse-checkout for the visible working-tree paths it uses while keeping history available if the current release or build logic still needs it.",
     "score": 102

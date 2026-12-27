@@ -102,13 +102,115 @@ pub fn YamlValue.get(v: YamlValue, key: str) -> Option<YamlValue> {
     }
 }
 
+const YD_SLOT_SHIFT: u32 = 24u32
+const YD_SLOT_MASK: u32 = 0x00ff_ffffu32
+
+pub fn yd_slot_of(id: yaml.NodeId) -> u32 {
+    id.idx >> YD_SLOT_SHIFT
+}
+
+pub fn yd_local_id(id: yaml.NodeId) -> yaml.NodeId {
+    yaml.NodeId { idx: id.idx & YD_SLOT_MASK }
+}
+
+pub fn yd_pack_id(slot: u32, id: yaml.NodeId) -> yaml.NodeId {
+    yaml.NodeId { idx: (slot << YD_SLOT_SHIFT) | (id.idx & YD_SLOT_MASK) }
+}
+
+pub fn yd_encode_option(slot: u32, id: Option<yaml.NodeId>) -> Option<yaml.NodeId> {
+    match id {
+        .Some(n) => .Some(yd_pack_id(slot, n)),
+        .None => .None
+    }
+}
+
 pub struct YamlDoc {
     pub doc: yaml.Doc
     pub src: str
+    /// Byte offset of each line start in `src` for O(log n) location mapping.
+    pub line_starts: Vec<u64>
+    /// Additional documents (local composite actions) whose nodes are addressed
+    /// by slot-tagged NodeId values; slot 0 is the primary document.
+    pub extra_docs: Vec<yaml.Doc>
+    pub extra_srcs: Vec<str>
+    pub extra_paths: Vec<str>
 }
 
 pub fn YamlDoc.parse(text: str) -> YamlDoc fails { yaml.Error } {
-    YamlDoc { doc: yaml.parse(text)?, src: text.clone() }
+    let starts: Vec<u64> = Vec.new()
+    starts.push(0)
+    let si: u64 = 0
+    while si < text.len() {
+        if text.byte(si) == 10 {
+            starts.push(si + 1)
+        }
+        si += 1
+    }
+    YamlDoc {
+        doc: yaml.parse(text)?,
+        src: text.clone(),
+        line_starts: starts,
+        extra_docs: Vec.new(),
+        extra_srcs: Vec.new(),
+        extra_paths: Vec.new(),
+    }
+}
+
+/// Attach another parsed document as an additional node namespace and return
+/// its slot plus the updated document. The slot is 0 on overflow.
+pub fn YamlDoc.attach_extra(d: YamlDoc, extra: YamlDoc, path: str) -> (YamlDoc, u32) {
+    let docs = Vec.new()
+    for item in d.extra_docs.clone() {
+        docs.push(item.clone())
+    }
+    let srcs = Vec.new()
+    for item in d.extra_srcs.clone() {
+        srcs.push(item.clone())
+    }
+    let paths = Vec.new()
+    for item in d.extra_paths.clone() {
+        paths.push(item.clone())
+    }
+    if docs.len() >= 254 {
+        return (d.clone(), 0u32)
+    }
+    docs.push(extra.doc.clone())
+    srcs.push(extra.src.clone())
+    paths.push(path.clone())
+    let next = YamlDoc {
+        doc: d.doc.clone(),
+        src: d.src.clone(),
+        line_starts: d.line_starts.clone(),
+        extra_docs: docs,
+        extra_srcs: srcs,
+        extra_paths: paths,
+    }
+    let slot = next.extra_docs.len().to_u32()
+    (next, slot)
+}
+
+fn yd_doc_of(d: YamlDoc, slot: u32) -> view yaml.Doc {
+    if slot == 0u32 {
+        d.doc
+    } else {
+        d.extra_docs[slot.to_u64() - 1u64]
+    }
+}
+
+fn yd_src_of(d: YamlDoc, slot: u32) -> view str {
+    if slot == 0u32 {
+        d.src
+    } else {
+        d.extra_srcs[slot.to_u64() - 1u64]
+    }
+}
+
+fn yd_path_of(d: YamlDoc, slot: u32, fallback: str) -> str {
+    if slot == 0u32 {
+        fallback.clone()
+    } else {
+        d.extra_paths[slot.to_u64() - 1u64].clone()
+    }
 }
 
 pub fn YamlDoc.root(d: YamlDoc) -> Option<yaml.NodeId> {
@@ -117,11 +219,17 @@ pub fn YamlDoc.root(d: YamlDoc) -> Option<yaml.NodeId> {
 
 /// Resolves aliases so callers always walk real nodes.
 pub fn YamlDoc.node(d: YamlDoc, id: yaml.NodeId) -> yaml.NodeId {
-    d.doc.resolve(id) ?? id
+    let slot = yd_slot_of(id)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(id)
+    let resolved = doc.resolve(local) ?? local
+    yd_pack_id(slot, resolved)
 }
 
 pub fn YamlDoc.kind(d: YamlDoc, id: yaml.NodeId) -> yaml.NodeKind {
-    d.doc.kind(d.node(id))
+    let resolved = d.node(id)
+    let doc = yd_doc_of(d, yd_slot_of(resolved))
+    doc.kind(yd_local_id(resolved))
 }
 
 fn yd_get_merged(
@@ -133,13 +241,15 @@ fn yd_get_merged(
     if depth > 32 {
         return .None
     }
+    let slot = yd_slot_of(id)
     let nid = d.node(id)
-    match d.doc.get(nid, key) {
-        .Some(vid) => return .Some(d.node(vid)),
+    let doc = yd_doc_of(d, slot)
+    match doc.get(yd_local_id(nid), key) {
+        .Some(vid) => return .Some(yd_pack_id(slot, vid)),
         .None => {}
     }
-    let .Some(merge_raw) = d.doc.get(nid, "<<") else { return .None }
-    let merge_id = d.node(merge_raw)
+    let .Some(merge_raw) = doc.get(yd_local_id(nid), "<<") else { return .None }
+    let merge_id = d.node(yd_pack_id(slot, merge_raw))
     match d.kind(merge_id) {
         .Map => yd_get_merged(d, merge_id, key, depth + 1),
         .Seq => {
@@ -148,7 +258,7 @@ fn yd_get_merged(
             while i < count {
                 match d.at(merge_id, i) {
                     .Some(item) => {
-                        let item_id = d.doc.resolve(item) ?? item
+                        let item_id = d.node(item)
                         if d.kind(item_id) == .Map {
                             match yd_get_merged(d, item_id, key, depth + 1) {
                                 .Some(v) => return .Some(v),
@@ -173,37 +283,52 @@ pub fn YamlDoc.get(d: YamlDoc, id: yaml.NodeId, key: str) -> Option<yaml.NodeId>
 
 /// Key node at pair `i` (alternating key/value slots).
 pub fn YamlDoc.pair_key(d: YamlDoc, id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
-    match d.doc.at(d.node(id), i * 2) {
-        .Some(k) => .Some(d.node(k)),
+    let slot = yd_slot_of(id)
+    let doc = yd_doc_of(d, slot)
+    let resolved = d.node(id)
+    match doc.at(yd_local_id(resolved), i * 2) {
+        .Some(k) => .Some(d.node(yd_pack_id(slot, k))),
         .None => .None
     }
 }
 
 pub fn YamlDoc.pair_value(d: YamlDoc, id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
-    match d.doc.at(d.node(id), i * 2 + 1) {
-        .Some(v) => .Some(d.node(v)),
+    let slot = yd_slot_of(id)
+    let doc = yd_doc_of(d, slot)
+    let resolved = d.node(id)
+    match doc.at(yd_local_id(resolved), i * 2 + 1) {
+        .Some(v) => .Some(d.node(yd_pack_id(slot, v))),
         .None => .None
     }
 }
 
 /// Seq element at `i`.
 pub fn YamlDoc.at(d: YamlDoc, id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
-    match d.doc.at(d.node(id), i) {
-        .Some(v) => .Some(d.node(v)),
+    let slot = yd_slot_of(id)
+    let doc = yd_doc_of(d, slot)
+    let resolved = d.node(id)
+    match doc.at(yd_local_id(resolved), i) {
+        .Some(v) => .Some(d.node(yd_pack_id(slot, v))),
         .None => .None
     }
 }
 
 pub fn YamlDoc.len(d: YamlDoc, id: yaml.NodeId) -> u64 {
-    match d.kind(id) {
-        .Seq => d.doc.child_count(d.node(id)),
-        .Map => d.doc.pair_count(d.node(id)),
-        _ => d.doc.child_count(d.node(id))
+    let resolved = d.node(id)
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(resolved)
+    match doc.kind(local) {
+        .Seq => doc.child_count(local),
+        .Map => doc.pair_count(local),
+        _ => doc.child_count(local)
     }
 }
 
 pub fn YamlDoc.scalar_text(d: YamlDoc, id: yaml.NodeId) -> Option<str> {
-    d.doc.as_str(d.node(id))
+    let resolved = d.node(id)
+    let doc = yd_doc_of(d, yd_slot_of(resolved))
+    doc.as_str(yd_local_id(resolved))
 }
 
 fn is_null_text(t: str) -> bool {
@@ -211,18 +336,21 @@ fn is_null_text(t: str) -> bool {
 }
 
 pub fn YamlDoc.scalar_value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
-    let nid = d.node(id)
-    let text = d.doc.as_str(nid) ?? ""
+    let resolved = d.node(id)
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let nid = yd_local_id(resolved)
+    let text = doc.as_str(nid) ?? ""
     if is_null_text(text) {
         return .Null
     }
-    if d.doc.as_bool(nid) is .Some(b) {
+    if doc.as_bool(nid) is .Some(b) {
         return .Bool(b)
     }
-    if d.doc.as_i64(nid) is .Some(i) {
+    if doc.as_i64(nid) is .Some(i) {
         return .Int(i)
     }
-    if d.doc.as_f64(nid) is .Some(f) {
+    if doc.as_f64(nid) is .Some(f) {
         return .Float(f)
     }
     .Str(text.clone())
@@ -230,21 +358,25 @@ pub fn YamlDoc.scalar_value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
 
 /// Full JSON-like value of a node, resolving aliases and recursing.
 pub fn YamlDoc.value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
-    let nid = d.node(id)
-    match d.doc.kind(nid) {
+    let resolved = d.node(id)
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let nid = yd_local_id(resolved)
+    match doc.kind(nid) {
         .Map => {
             let pairs = Vec.new()
-            let current = d.doc.first_child(nid)
+            let current = doc.first_child(nid)
             let going = true
             while going && current is .Some(key_id) {
-                match d.doc.next_child(nid, key_id) {
+                match doc.next_child(nid, key_id) {
                     .Some(value_id) => {
-                        let key_text = d.doc.as_str(d.node(key_id)) ?? ""
+                        let key_enc = yd_pack_id(slot, key_id)
+                        let key_text = d.scalar_text(key_enc) ?? ""
                         pairs.push(YamlPair {
                             key: key_text.clone(),
-                            value: d.value(value_id),
+                            value: d.value(yd_pack_id(slot, value_id)),
                         })
-                        match d.doc.next_child(nid, value_id) {
+                        match doc.next_child(nid, value_id) {
                             .Some(next) => {
                                 current = .Some(next)
                             }
@@ -262,11 +394,11 @@ pub fn YamlDoc.value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
         }
         .Seq => {
             let items = Vec.new()
-            let current = d.doc.first_child(nid)
+            let current = doc.first_child(nid)
             let going = true
             while going && current is .Some(item_id) {
-                items.push(d.value(item_id))
-                match d.doc.next_child(nid, item_id) {
+                items.push(d.value(yd_pack_id(slot, item_id)))
+                match doc.next_child(nid, item_id) {
                     .Some(next) => {
                         current = .Some(next)
                     }
@@ -278,25 +410,54 @@ pub fn YamlDoc.value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
             .Seq(items)
         }
         .Alias => {
-            match d.doc.resolve(nid) {
-                .Some(target) => d.value(target),
+            match doc.resolve(nid) {
+                .Some(target) => d.value(yd_pack_id(slot, target)),
                 .None => .Null
             }
         }
         .Doc => {
-            match d.doc.first_child(nid) {
-                .Some(child) => d.value(child),
+            match doc.first_child(nid) {
+                .Some(child) => d.value(yd_pack_id(slot, child)),
                 .None => .Null
             }
         }
-        .Scalar => d.scalar_value(nid)
+        .Scalar => d.scalar_value(resolved)
     }
 }
 
 /// 1-based line and column of a node's span start.
+pub fn yd_line_column_from_starts(starts: Vec<u64>, offset: u64) -> (u64, u64) {
+    if starts.len() == 0 {
+        return (1, 1)
+    }
+    let lo: u64 = 0
+    let hi = starts.len()
+    let mut_lo = lo
+    let mut_hi = hi
+    while mut_lo < mut_hi {
+        let mid = mut_lo + (mut_hi - mut_lo) / 2
+        if starts[mid] <= offset {
+            mut_lo = mid + 1
+        } else {
+            mut_hi = mid
+        }
+    }
+    let idx = if mut_lo == 0 { 0 } else { mut_lo - 1 }
+    let start = starts[idx]
+    (idx + 1, if offset >= start { offset - start + 1 } else { 1 })
+}
+
 pub fn YamlDoc.location(d: YamlDoc, path: str, id: yaml.NodeId) -> SourceLocation {
-    let (line, column) = line_column(d.src, d.doc.source_start(d.node(id)))
-    SourceLocation { path: path.clone(), line, column }
+    let resolved = d.node(id)
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let offset = doc.source_start(yd_local_id(resolved))
+    let (line, column) = if slot == 0u32 && d.line_starts.len() > 0 {
+        yd_line_column_from_starts(d.line_starts, offset)
+    } else {
+        line_column(yd_src_of(d, slot), offset)
+    }
+    SourceLocation { path: yd_path_of(d, slot, path), line, column }
 }
 
 /// 1-based (line, column) of a byte offset in `src`.

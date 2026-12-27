@@ -807,6 +807,13 @@ pub fn fill_workflow_fact_caches(mut workflow: WorkflowDocument) {
                 let facts = get_step_facts(workflow.doc, workflow.jobs[ji].steps[si])
                 workflow.jobs[ji].steps[si].facts_cache = .Some(facts)
             }
+            if workflow.jobs[ji].steps[si].env_cache is .None {
+                let root_node = workflow.root
+                let job_node = workflow.jobs[ji].node
+                let step_node = workflow.jobs[ji].steps[si].node
+                let env = compute_workflow_step_env_nodes(root_node, job_node, step_node, workflow.doc)
+                workflow.jobs[ji].steps[si].env_cache = .Some(env)
+            }
             if workflow.jobs[ji].steps[si].disabled_cache is .None {
                 let disabled = step_is_statically_disabled(workflow.doc, workflow.jobs[ji].steps[si])
                 workflow.jobs[ji].steps[si].disabled_cache = .Some(disabled)

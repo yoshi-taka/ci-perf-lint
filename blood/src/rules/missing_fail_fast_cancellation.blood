@@ -63,10 +63,11 @@ fn mff_has_call(text: str, name: str) -> bool {
     let normalized = mff_normalize(text)
     let from: u64 = 0
     while from < normalized.len() {
-        let idx = normalized.find(name) ?? normalized.len()
-        if idx >= normalized.len() {
+        let rel = normalized[from..].find(name) ?? normalized.len()
+        if rel >= normalized.len() {
             return false
         }
+        let idx = from + rel
         let before_ok = idx == 0 || !wa_is_word_byte(normalized.byte(idx - 1))
         if before_ok {
             let k = idx + name.len()
@@ -92,10 +93,11 @@ fn mff_has_cancel_word(text: str) -> bool {
     let normalized = mff_normalize(text)
     let from: u64 = 0
     while from < normalized.len() {
-        let idx = normalized.find("cancel") ?? normalized.len()
-        if idx >= normalized.len() {
+        let rel = normalized[from..].find("cancel") ?? normalized.len()
+        if rel >= normalized.len() {
             return false
         }
+        let idx = from + rel
         let before_ok = idx == 0 || !(normalized.byte(idx - 1) >= 97 && normalized.byte(idx - 1) <= 122)
         if before_ok {
             let end = idx + 6

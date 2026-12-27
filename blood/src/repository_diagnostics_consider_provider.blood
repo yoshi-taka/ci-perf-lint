@@ -360,13 +360,13 @@ pub fn collect_github_consider_faster_ci_provider(workflows: Vec<WorkflowDocumen
             if job.uses_reusable_workflow {
                 continue
             }
-            let job_vendor = cfp_job_action_vendor(job.clone())
+            let job_vendor = cfp_job_action_vendor(job)
             let vendor = if workflow_vendor.len() > 0 { workflow_vendor.clone() } else { job_vendor.clone() }
             if vendor.len() > 0 && vendor != "circleci" {
                 continue
             }
             let targets: Vec<CfpTarget> = Vec.new()
-            for form in runs_on_forms(workflow.clone(), job.clone()) {
+            for form in runs_on_forms(workflow, job) {
                 match cfp_classify_labels(form.labels) {
                     .Some(target) => {
                         if target.reason == "unknown" && target.labels.len() > 0 {
@@ -409,7 +409,7 @@ pub fn collect_github_consider_faster_ci_provider(workflows: Vec<WorkflowDocumen
                 SourceLocation.new(workflow.relative_path.clone(), 1, 1),
                 message,
             )
-            let loc = get_location(workflow.clone(), .Some(location_node))
+            let loc = get_location(workflow, .Some(location_node))
             diagnostic.location.line = loc.line
             diagnostic.location.column = loc.column
             diagnostic.confidence = .Medium
