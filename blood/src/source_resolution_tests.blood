@@ -1398,3 +1398,26 @@ test "source resolution packed graph file IDs do not alias leaf targets" {
         assert source_audit_find_large_barrels(Vec.new(), exports, Vec.new()).len() == 1
     }
 }
+
+test "source resolution workspace package and tsconfig paths feed barrel detection" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
+        fx.add("tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"@alias/*\":[\"packages/shared/src/*\"]}}}".clone())
+        fx.add("packages/app/package.json", "{\"name\":\"@scope/app\",\"exports\":\"./src/index.ts\"}".clone())
+        fx.add("packages/app/src/index.ts", "export * from \"@scope/shared\";\n".clone())
+        fx.add("packages/shared/package.json", "{\"name\":\"@scope/shared\",\"exports\":\"./src/index.ts\"}".clone())
+        fx.add("packages/shared/src/index.ts", "export * from \"@alias/leaf\";\n".clone())
+        fx.add("packages/shared/src/leaf.ts", sr_test_imports(100))
+        let audit = collect_source_audit(mut fx.scan)
+        let app_barrel = false
+        for b in audit.barrels {
+            if b.relative_path == "packages/app/src/index.ts" {
+                app_barrel = true
+                assert b.source_count >= 101
+            }
+        }
+        assert app_barrel
+        assert fx.scan.warnings.len() == 0
+    }
+}

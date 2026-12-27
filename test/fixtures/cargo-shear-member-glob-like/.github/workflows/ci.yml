@@ -1,0 +1,9 @@
+name: Rust audit
+on: push
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo machete
+        working-directory: crates/a/fuzz

@@ -68,6 +68,18 @@ fn mbc_has_dollar_or_backtick(s: str) -> bool {
     false
 }
 
+fn mbc_has_command_substitution(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 96 || (b == 36 && i + 1 < s.len() && s.byte(i + 1) == 40) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 fn mbc_posix_normalize(raw: str) -> str {
     let absolute = raw.starts_with("/")
     let parts = raw.split("/")
@@ -393,7 +405,7 @@ pub fn collect_make_build_commands(
     for command in shell_command_segments(text) {
         let commands = shell_commands(command)
         let tokens: Vec<str> = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
-        if mbc_has_dollar_or_backtick(command) {
+        if mbc_has_command_substitution(command) {
             if tokens.len() > 0 {
                 let first = tokens[0]
                 if first == "cd" || first == "pushd" || first == "popd" || first == "source"

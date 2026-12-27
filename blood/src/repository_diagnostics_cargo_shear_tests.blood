@@ -158,3 +158,29 @@ test "prefer cargo shear repository diagnostic: invalid membership and unknown c
     unknown_wfs.push(unknown_wf)
     assert collect_prefer_cargo_shear_in_ci_repository(unknown, unknown_wfs).len() == 0
 }
+
+test "prefer cargo shear repository diagnostic: multi-segment member globs resolve" {
+    let files = [
+        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"crates/*/fuzz\"]\n".clone()),
+        ("crates/a/fuzz/Cargo.toml".clone(), "[package]\nname = \"afuzz\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("crates/b/fuzz/Cargo.toml".clone(), "[package]\nname = \"bfuzz\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+    ].to_vec()
+    let shear_wf = cs_test_workflow(
+        "shear.yml",
+        "on: push\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo shear\n        working-directory: crates/a/fuzz\n",
+    )?
+    let shear_wfs = Vec.new()
+    shear_wfs.push(shear_wf)
+    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(files.clone()), shear_wfs).len() == 0
+
+    let machete_wf = cs_test_workflow(
+        "machete.yml",
+        "on: push\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo machete\n        working-directory: crates/a/fuzz\n",
+    )?
+    let machete_wfs = Vec.new()
+    machete_wfs.push(machete_wf)
+    let f = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(files), machete_wfs)
+    assert f.len() == 1
+    assert f[0].ai_handoff.contains("crates/b/fuzz/Cargo.toml")
+    assert !f[0].ai_handoff.contains("crates/a/fuzz/Cargo.toml")
+}

@@ -133,7 +133,8 @@ fn pps_caches_command_output(
     let i: u64 = 0
     while i < prior.len() {
         let candidate = prior[i]
-        let id = wf_scalar_string(workflow.doc, .Some(candidate.node))
+        let id_node = workflow.doc.get(candidate.node, "id")
+        let id = wf_scalar_string(workflow.doc, id_node)
         if id is .Some(id_text) {
             let runs = match candidate.run {
                 .Some(run) => run.contains(command),

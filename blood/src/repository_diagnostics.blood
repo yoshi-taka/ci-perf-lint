@@ -7880,14 +7880,7 @@ fn rd_tf_parallelism_configured(text: str) -> bool {
 }
 
 fn rd_tf_join_dir(base: str, part: str) -> str {
-    if part.starts_with("/") {
-        return part.clone()
-    }
-    if base == "." || base.len() == 0 {
-        mbc_posix_normalize(part)
-    } else {
-        mbc_posix_normalize("$base/$part")
-    }
+    mbc_posix_join(base, part)
 }
 
 fn rd_tf_valid_dir(directory: str) -> bool {
@@ -7903,36 +7896,44 @@ fn rd_tf_workflow_commands(workflows: Vec<WorkflowDocument>) -> Vec<RdTerraformC
             let mut_step_index: u64 = 0
             for step in job.steps {
                 let run = step.run ?? ""
-                let directory = ".".clone()
-                let base_env = workflow_step_env(workflow, job, step)
+                let mut_directory: Option<str> = .Some(workflow_working_directory(
+                    workflow.clone(),
+                    job.clone(),
+                    step.clone(),
+                ))
+                let base_env = workflow_step_env(workflow.clone(), job.clone(), step.clone())
                 let step_node: Option<yaml.NodeId> = match step.run_node {
                     .Some(n) => .Some(n),
                     .None => .Some(step.node)
-                };
-                let step_loc = get_location(workflow, step_node)
+                }
+                let step_loc = get_location(workflow.clone(), step_node)
                 for segment in shell_command_segments(run.clone()) {
                     let words_opt = static_shell_words(segment)
-                    let .Some(words) = words_opt else { continue }
+                    let .Some(words) = words_opt else {
+                        mut_directory = .None
+                        continue
+                    }
                     if words.len() == 0 {
                         continue
                     }
                     let head = words[0].clone()
                     if head == "cd" {
-                        if words.len() == 2 {
-                            let next_dir = rd_tf_join_dir(directory.clone(), words[1].clone())
-                            if rd_tf_valid_dir(next_dir.clone()) {
-                                directory = next_dir
-                            }
+                        let current = mut_directory.clone()
+                        if words.len() == 2 && current.is_some() {
+                            let base = current ?? "."
+                            mut_directory = .Some(rd_tf_join_dir(base, words[1].clone()))
+                        } else {
+                            mut_directory = .None
                         }
                         continue
                     }
                     if head == "pushd" || head == "popd" || head == "source" || head == "." {
-                        directory = ".".clone()
+                        mut_directory = .None
                         continue
                     }
                     let mut_assigns: Vec<(str, str)> = Vec.new()
                     let mut_index: u64 = 0
-                    while mut_index < words.len() && words[mut_index].contains("=") && !words[mut_index].starts_with("-") {
+                    while mut_index < words.len() && mbc_is_env_assignment(words[mut_index].clone()) {
                         let token = words[mut_index].clone()
                         let eq = token.find("=") ?? 0
                         let assign_name = token[..eq].clone()
@@ -7940,11 +7941,15 @@ fn rd_tf_workflow_commands(workflows: Vec<WorkflowDocument>) -> Vec<RdTerraformC
                         mut_assigns.push((assign_name, assign_value))
                         mut_index += 1
                     }
+                    let .Some(current_dir) = mut_directory.clone() else { continue }
+                    if current_dir.len() == 0 || current_dir.contains("$${{") {
+                        continue
+                    }
                     if mut_index >= words.len() || words[mut_index] != "terraform" {
                         continue
                     }
                     mut_index += 1
-                    let mut_target = directory.clone()
+                    let mut_target = current_dir.clone()
                     if mut_index < words.len() && words[mut_index].starts_with("-chdir=") {
                         let part = words[mut_index][7..].clone()
                         mut_target = rd_tf_join_dir(mut_target.clone(), part)
@@ -8020,7 +8025,6 @@ fn rd_tf_workflow_commands(workflows: Vec<WorkflowDocument>) -> Vec<RdTerraformC
     }
     out
 }
-
 fn rd_tf_step_removes_lockfile(
     workflows: Vec<WorkflowDocument>,
     workflow_path: str,

@@ -86,3 +86,22 @@ test "prefer-pnpm-setup ignores late, save-only, disabled and dynamic caches" {
     )?
     assert check_prefer_pnpm_setup_for_store_only_cache(dynamic).len() == 0
 }
+
+test "prefer-pnpm-setup resolves store cache paths from step outputs" {
+    let store_output = pps_wf(
+        "      - id: store\n        run: echo \"path=$$(pnpm store path)\" >> \"$$GITHUB_OUTPUT\"\n      - uses: actions/cache@v4\n        with:\n          path: $${{ steps.store.outputs.path }}\n          key: pnpm-store\n      - run: pnpm install\n",
+    )?
+    let f = check_prefer_pnpm_setup_for_store_only_cache(store_output)
+    assert f.len() == 1
+    assert f[0].rule_id == "prefer-pnpm-setup-for-store-only-cache"
+
+    let metadata_output = pps_wf(
+        "      - id: metadata\n        run: echo \"path=$$(pnpm cache path)\" >> \"$$GITHUB_OUTPUT\"\n      - uses: actions/cache@v4\n        with:\n          path: $${{ steps.metadata.outputs.path }}\n          key: pnpm-meta\n      - run: pnpm install\n",
+    )?
+    assert check_prefer_pnpm_setup_for_store_only_cache(metadata_output).len() == 0
+
+    let wrong_id = pps_wf(
+        "      - id: other\n        run: echo \"path=$$(pnpm store path)\" >> \"$$GITHUB_OUTPUT\"\n      - uses: actions/cache@v4\n        with:\n          path: $${{ steps.other.outputs.path }}\n          key: pnpm-store\n      - run: pnpm install\n",
+    )?
+    assert check_prefer_pnpm_setup_for_store_only_cache(wrong_id).len() == 1
+}

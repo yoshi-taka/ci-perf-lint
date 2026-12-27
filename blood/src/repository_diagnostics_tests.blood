@@ -1628,6 +1628,42 @@ test "Terraform lockfile and parallelism workflow diagnostics" {
     assert mf[0].severity == .Warning
 }
 
+test "Terraform lockfile follows shell cwd scoping like TypeScript" {
+    let pushd_wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          pushd infra\n          terraform init\n          popd\n",
+    )?
+    let pushd_wfs = Vec.new()
+    pushd_wfs.push(pushd_wf)
+    let pushd_ctx = rd_test_ctx([("infra/.terraform.lock.hcl".clone(), "".clone())])
+    assert collect_terraform_lockfile_missing(pushd_ctx, pushd_wfs).len() == 0
+
+    let cd_wfs = Vec.new()
+    cd_wfs.push(rd_test_wf("cd infra && terraform init")?)
+    assert collect_terraform_lockfile_missing(
+        rd_test_ctx([("infra/.terraform.lock.hcl".clone(), "".clone())]),
+        cd_wfs.clone(),
+    ).len() == 0
+    let cd_missing = collect_terraform_lockfile_missing(rd_test_ctx([]), cd_wfs)
+    assert cd_missing.len() == 1
+    assert cd_missing[0].message.contains("infra/.terraform.lock.hcl")
+
+    let dynamic_wfs = Vec.new()
+    dynamic_wfs.push(rd_test_wf("echo $$DIR && terraform init")?)
+    assert collect_terraform_lockfile_missing(rd_test_ctx([]), dynamic_wfs).len() == 0
+
+    let wd_wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: terraform init\n        working-directory: infra\n",
+    )?
+    let wd_wfs = Vec.new()
+    wd_wfs.push(wd_wf)
+    let wd_ctx = rd_test_ctx([("infra/.terraform.lock.hcl".clone(), "".clone())])
+    assert collect_terraform_lockfile_missing(wd_ctx, wd_wfs).len() == 0
+}
+
 test "ESLint import plugin and Jest 30 repository diagnostics" {
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())

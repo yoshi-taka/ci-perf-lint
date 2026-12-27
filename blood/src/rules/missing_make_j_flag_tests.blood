@@ -49,3 +49,17 @@ test "missing make -j skips parallel flags, env and ninja generator" {
     let cmake_p = mmj_test_wf("cmake -S . -B build|cmake --build build -j 4")?
     assert check_missing_make_j_flag(cmake_p).len() == 0
 }
+
+test "missing make -j judges commands with a single dollar" {
+    let assigned = mmj_test_wf("make CFLAGS=$$FOO")?
+    let f = check_missing_make_j_flag(assigned)
+    assert f.len() == 1
+    assert f[0].rule_id == "missing-make-j-flag"
+    assert f[0].message.contains("make/gmake")
+
+    let dynamic_flag = mmj_test_wf("make $$FLAGS")?
+    assert check_missing_make_j_flag(dynamic_flag).len() == 0
+
+    let substitution = mmj_test_wf("make -f $$(echo Makefile)")?
+    assert check_missing_make_j_flag(substitution).len() == 0
+}

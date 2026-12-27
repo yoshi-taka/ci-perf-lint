@@ -542,6 +542,79 @@ fn cs_add_pending(mut pending: Vec<str>, directory: str) {
     }
 }
 
+fn cs_member_pattern_valid(relative: str) -> bool {
+    if relative.len() == 0 || relative.len() > 4096 || relative.starts_with("/")
+        || relative.contains("!")
+    {
+        return false
+    }
+    if relative.len() >= 2 && relative.byte(1) == 58 {
+        let first = relative.byte(0)
+        if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) {
+            return false
+        }
+    }
+    if !source_config_glob_valid(relative.clone()) {
+        return false
+    }
+    for part in relative.split("/") {
+        if part == ".git" || part == "node_modules" || part == "target" {
+            return false
+        }
+    }
+    true
+}
+
+fn cs_member_dir_ignored(path: str) -> bool {
+    for part in path.split("/") {
+        if part == ".git" || part == "node_modules" || part == "target" {
+            return true
+        }
+    }
+    false
+}
+
+fn cs_target_excluded(negatives: Vec<str>, target: str) -> bool {
+    for neg in negatives {
+        if target == neg || target.starts_with("${neg}/".clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn cs_workspace_candidate_dirs(scan: RepositoryScanContext) -> Vec<str> {
+    let dirs: Vec<str> = Vec.new()
+    for path in scan.cached_paths() {
+        let cur = cs_dirname(path.trim().clone())
+        while cur.len() > 0 && cur != "." {
+            if !dirs.contains(cur.clone()) {
+                dirs.push(cur.clone())
+            }
+            if !cur.contains("/") {
+                break
+            }
+            let slash = cur.rfind("/") ?? cur.len()
+            cur = cur[..slash].clone()
+        }
+    }
+    scan.known_dirs.for_each { d =>
+        let cur = d.trim().clone()
+        while cur.len() > 0 && cur != "." {
+            if !dirs.contains(cur.clone()) {
+                dirs.push(cur.clone())
+            }
+            if !cur.contains("/") {
+                break
+            }
+            let slash = cur.rfind("/") ?? cur.len()
+            cur = cur[..slash].clone()
+        }
+    }
+    dirs.sort()
+    dirs
+}
+
 fn cs_workspace_dependency_has(meta: CsMeta, alias: str) -> Option<Option<str>> {
     for pair in meta.workspace_dependencies {
         if pair.0 == alias {
@@ -569,68 +642,63 @@ fn cs_workspace_build(
     if root_meta.has_package {
         pending.push(directory.clone())
     }
+    let positives: Vec<str> = Vec.new()
+    let negatives: Vec<str> = Vec.new()
     for member in root_meta.members.clone() {
         let relative = cs_cargo_relative(directory.clone(), member.clone())?;
-        if relative.contains("*") {
-            let suffix = "/*"
-            if !relative.ends_with(suffix) {
-                return .None
-            }
-            let prefix = relative[..relative.len() - 2].clone()
-            if prefix.contains("*") {
-                return .None
-            }
-            let base_prefix = if prefix == "." || prefix.len() == 0 {
-                "".clone()
-            } else {
-                "${prefix}/".clone()
-            }
-            let dirs: Vec<str> = Vec.new()
-            for path in scan.cached_paths() {
-                if base_prefix.len() > 0 && !path.starts_with(base_prefix.clone()) {
-                    continue
-                }
-                if base_prefix.len() == 0 && path.starts_with(".") {
-                    continue
-                }
-                let rest = path[base_prefix.len()..].clone()
-                let slash = rest.find("/") ?? rest.len()
-                if slash >= rest.len() {
-                    continue
-                }
-                let seg = rest[..slash].clone()
-                let dir = if prefix == "." || prefix.len() == 0 {
-                    seg.clone()
-                } else {
-                    "${prefix}/${seg}".clone()
-                };
-                if dir.len() > 0 && !dirs.contains(dir.clone()) {
-                    dirs.push(dir)
-                }
-            }
-            if dirs.len() == 0 {
-                return .None
-            }
-            dirs.sort()
-            for dir in dirs {
-                let excluded = cs_excluded(root_meta.clone(), directory.clone(), dir.clone())?;
-                if excluded {
-                    continue
-                }
-                if cs_manifest(scan, dir.clone()).is_none() {
-                    return .None
-                }
-                cs_add_pending(mut pending, dir)
-            }
-        } else {
-            let excluded = cs_excluded(root_meta.clone(), directory.clone(), relative.clone())?;
-            if excluded {
+        if relative == directory && root_meta.has_package {
+            continue
+        }
+        if !cs_member_pattern_valid(relative.clone()) {
+            return .None
+        }
+        if positives.len() + negatives.len() + 1 > 512 {
+            return .None
+        }
+        if !relative.contains("*") && cs_manifest(scan.clone(), relative.clone()).is_none() {
+            return .None
+        }
+        positives.push(relative)
+    }
+    for ex in root_meta.exclude.clone() {
+        let relative = cs_cargo_relative(directory.clone(), ex.clone())?;
+        if relative.contains("*") || !cs_member_pattern_valid(relative.clone()) {
+            return .None
+        }
+        if positives.len() + negatives.len() + 1 > 512 {
+            return .None
+        }
+        negatives.push(relative)
+    }
+    let candidate_dirs = cs_workspace_candidate_dirs(scan.clone())
+    for pattern in positives {
+        if !pattern.contains("*") {
+            if cs_target_excluded(negatives.clone(), pattern.clone()) {
                 continue
             }
-            if cs_manifest(scan, relative.clone()).is_none() {
+            cs_add_pending(mut pending, pattern)
+            continue
+        }
+        for dir in candidate_dirs.clone() {
+            if cs_member_dir_ignored(dir.clone()) {
+                continue
+            }
+            if !source_config_glob_match(pattern.clone(), dir.clone()) {
+                continue
+            }
+            if cs_target_excluded(negatives.clone(), dir.clone()) {
+                continue
+            }
+            let manifest_path = cs_manifest_path(dir.clone())
+            if !scan.cached_has(manifest_path.clone())
+                && !scan.cached_has_text(manifest_path)
+            {
                 return .None
             }
-            cs_add_pending(mut pending, relative)
+            if dir == "." {
+                continue
+            }
+            cs_add_pending(mut pending, dir)
         }
     }
     if pending.len() == 0 {
