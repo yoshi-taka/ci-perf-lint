@@ -284,6 +284,7 @@ jobs:
             case "$arg" in
               --target=*apple-macos*|-target=*apple-macos*) ;;
               --target|-target) skip_next=1 ;;
+              -mcpu=apple-*) args+=("-mcpu=apple_${arg#-mcpu=apple-}") ;;
               --) ;;
               *) args+=("$arg") ;;
             esac
