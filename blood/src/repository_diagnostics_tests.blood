@@ -4771,3 +4771,29 @@ test "Dockerfile apt update and install rules inspect the install command" {
     assert cf.len() == 1
     assert cf[0].message.contains("Later cleanup cannot reclaim earlier-layer bytes: RUN line 2 -> RUN line 3 (/var/lib/apt/lists).")
 }
+
+test "Gradle comment stripping preserves line numbers and quoted comment markers" {
+    let ctx = RuleContext.new()
+    ctx.frameworks.uses_gradle = true
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("settings.gradle".clone())
+    let _ = scan.text_cache.insert(
+        "settings.gradle".clone(),
+        "/* first\nsecond\nthird */\ndependencyResolutionManagement {\n  repositories {\n    mavenLocal()\n  }\n}\n".clone(),
+    )
+    ctx.scan_context = .Some(scan)
+    let findings = collect_gradle_repositories_without_content_filter(ctx.clone())
+    assert findings.len() == 1
+    assert findings[0].location.line == 6
+
+    let quoted = RepositoryScanContext.new(".")
+    let _ = quoted.known_paths.insert("build.gradle".clone())
+    let _ = quoted.text_cache.insert(
+        "build.gradle".clone(),
+        "// don't treat a quote in a line comment as syntax\ndef url = \"https://example.com\" // trailing comment\nrepositories {\n  mavenLocal()\n}\n".clone(),
+    )
+    ctx.scan_context = .Some(quoted)
+    let findings2 = collect_gradle_repositories_without_content_filter(ctx)
+    assert findings2.len() == 1
+    assert findings2[0].location.line == 4
+}

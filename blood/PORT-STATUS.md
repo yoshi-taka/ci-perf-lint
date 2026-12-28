@@ -32,9 +32,10 @@ file. `blood check` and `blood test` must stay green after every slice.
   expression-state regex tracking; `.js`/`.ts` JSX is rejected/skipped like oxc
   while `.jsx`/`.tsx` still parse; shared lazy file-read cache added across
   collectors; Cargo `[[bench]]`/`[[bin]]` member parsing, structural mavenLocal
-  content-filter detection and gradle gating fixed; Blood-only rules excluded
-  from parity comparisons.
-- Verification (third pass): `blood check` ok; `blood test` 1642 passed /
+  content-filter detection and gradle gating fixed; Gradle comment stripping
+  preserves lines and quoted comment markers; Blood-only rules excluded from
+  parity comparisons.
+- Verification (third pass): `blood check` ok; `blood test` 1643 passed /
   0 failed; `blood build --release` ok. Synthetic repo (1400 source files,
   ~28k imports, 12 wildcard barrels, 24 workspace packages): median release
   wall time 1323ms -> 250ms (5.3x; 5 interleaved runs) with byte-identical
