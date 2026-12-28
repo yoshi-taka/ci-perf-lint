@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 // Tests for oxlint-type-check.
 
-fn oxl_eslint(
+priv fn oxl_eslint(
     uses_oxlint: bool,
     major: Option<u64>,
     minor: Option<u64>,

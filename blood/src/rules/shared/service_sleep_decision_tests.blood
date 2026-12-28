@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 // Tests for service-sleep-decision.
 
-fn ssd_input(has_services: bool, has_sleep: bool, long: bool) -> ServiceSleepDecisionInput {
+priv fn ssd_input(has_services: bool, has_sleep: bool, long: bool) -> ServiceSleepDecisionInput {
     ServiceSleepDecisionInput {
         has_services,
         has_fixed_sleep: has_sleep,

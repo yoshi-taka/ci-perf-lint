@@ -132,7 +132,7 @@ fn cx_gitlab_steps(doc: GitlabCiDocument) -> Vec<CxStep> {
     out
 }
 
-fn cx_more_push(
+fn cx_more_push<S: Show>(
     mut findings: Vec<Diagnostic>,
     rule_id: str,
     severity: Severity,
@@ -143,11 +143,12 @@ fn cx_more_push(
     column: u64,
     message: str,
     why: str,
-    suggestion: str,
+    suggestion_src: S,
     measurement_hint: str,
     ai_handoff: str,
     score: u64,
 ) {
+    let suggestion: str = std.text.show(suggestion_src)
     let diagnostic = Diagnostic.new(
         rule_id,
         severity,
@@ -158,7 +159,7 @@ fn cx_more_push(
     diagnostic.confidence = confidence
     diagnostic.docs_path = docs_path.clone()
     diagnostic.why = why.clone()
-    diagnostic.suggestion = suggestion.clone()
+    diagnostic.suggestion = suggestion
     diagnostic.measurement_hint = measurement_hint.clone()
     diagnostic.ai_handoff = ai_handoff.clone()
     diagnostic.score = score

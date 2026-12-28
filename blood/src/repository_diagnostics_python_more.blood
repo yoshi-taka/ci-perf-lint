@@ -144,13 +144,11 @@ fn rdp_python_project_dirs(scan: RepositoryScanContext) -> Vec<str> {
         }
         let slash = path.rfind("/") ?? path.len()
         let dir = path[..slash].clone()
-        let matched = false
-        for pattern in patterns {
+        let matched = for pattern in patterns {
             if rdp_uv_pattern_matches(pattern, dir) {
-                matched = true
-                break
+                break true
             }
-        }
+        } else { false }
         if matched && dir.len() > 0 && !out.contains(dir.clone()) {
             out.push(dir)
         }

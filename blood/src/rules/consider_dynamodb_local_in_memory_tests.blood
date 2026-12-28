@@ -21,7 +21,7 @@ fn cdlm_indent(text: str) -> str {
     out
 }
 
-fn cdlm_wf(run: str, job_disabled: bool, step_disabled: bool) -> WorkflowDocument fails { WorkflowParseError } {
+priv fn cdlm_wf(run: str, job_disabled: bool, step_disabled: bool) -> WorkflowDocument fails { WorkflowParseError } {
     let job_line = if job_disabled { "    if: false\n" } else { "    timeout-minutes: 10\n" }
     let step_if = if step_disabled { "      - if: false\n        run: |\n" } else { "      - run: |\n" }
     let indented = cdlm_indent(run)

@@ -31,7 +31,7 @@ fn pc_ts5_findings_for_files(files: Vec<(str, str)>) -> Vec<Diagnostic> {
     collect_prefer_typescript_5_performance_milestone(ctx)
 }
 
-fn pc_files_for(
+priv fn pc_files_for(
     kind: str,
     range: str,
     version: str,

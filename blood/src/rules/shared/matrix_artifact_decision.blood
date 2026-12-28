@@ -321,15 +321,13 @@ pub fn matrix_condition_narrows_to_one_leg(
         for constraint in constraints {
             let filtered: Vec<Map<str, str>> = Vec.new()
             for leg in remaining {
-                let keep = if leg.contains(constraint.axis) {
-                    let current = leg.get(constraint.axis) ?? ""
-                    if constraint.operator == "==" {
+                let keep = match leg.lookup(constraint.axis) {
+                    .Some(current) => if constraint.operator == "==" {
                         current == constraint.value
                     } else {
                         current != constraint.value
                     }
-                } else {
-                    false
+                    .None => false
                 }
                 if keep {
                     filtered.push(leg.clone())

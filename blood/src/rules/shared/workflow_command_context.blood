@@ -4,7 +4,7 @@ namespace actions_performance_lint
 
 fn defaults_run_node(d: YamlDoc, id: yaml.NodeId) -> Option<yaml.NodeId> {
     let defaults = match d.get(id, "defaults") {
-        .Some(id) => id,
+        .Some(defaults_node) => defaults_node,
         .None => return .None
     }
     d.get(defaults, "run")
@@ -12,8 +12,8 @@ fn defaults_run_node(d: YamlDoc, id: yaml.NodeId) -> Option<yaml.NodeId> {
 
 fn default_directory_for_node(d: YamlDoc, id: yaml.NodeId) -> Option<str> {
     let run_section = defaults_run_node(d, id) ?? return .None
-    let id = d.get(run_section, "working-directory") ?? return .None
-    match d.value(id) {
+    let working_id = d.get(run_section, "working-directory") ?? return .None
+    match d.value(working_id) {
         .Str(s) => .Some(s.clone()),
         _ => .None
     }
@@ -22,7 +22,7 @@ fn default_directory_for_node(d: YamlDoc, id: yaml.NodeId) -> Option<str> {
 fn shell_default_for_node(d: YamlDoc, id: yaml.NodeId) -> Option<YamlValue> {
     let run_section = defaults_run_node(d, id) ?? return .None
     match d.get(run_section, "shell") {
-        .Some(id) => .Some(d.value(id)),
+        .Some(shell_node) => .Some(d.value(shell_node)),
         .None => .None
     }
 }

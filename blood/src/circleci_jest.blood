@@ -538,13 +538,11 @@ pub fn collect_circleci_jest_without_max_workers(
             if resource_class.len() > 0 && cj_unsupported_executor(resource_class) {
                 continue
             }
-            let mut_worker_defined = false
-            for step in inv.effective_steps.clone() {
+            let mut_worker_defined = for step in inv.effective_steps.clone() {
                 if step.step_type == "run" && cj_has_worker_flag(step.command) {
-                    mut_worker_defined = true
-                    break
+                    break true
                 }
-            }
+            } else { false }
             if mut_worker_defined {
                 continue
             }

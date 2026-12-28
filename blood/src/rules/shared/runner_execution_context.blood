@@ -19,7 +19,7 @@ fn defaults_shell_for_node(d: YamlDoc, id: yaml.NodeId) -> Option<YamlValue> {
     let defaults = d.get(id, "defaults") ?? return .None
     let run = d.get(defaults, "run") ?? return .None
     match d.get(run, "shell") {
-        .Some(id) => .Some(d.value(id)),
+        .Some(shell_node) => .Some(d.value(shell_node)),
         .None => .None
     }
 }

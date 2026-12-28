@@ -175,13 +175,11 @@ pub fn collect_prefer_nextest_for_heavy_rust_tests_repository(
     if info.uses_nextest {
         return findings
     }
-    let workflow_uses_nextest = false
-    for workflow in workflows {
+    let workflow_uses_nextest = for workflow in workflows {
         if workflow_uses_nextest_adoption(workflow, context.scan_context) {
-            workflow_uses_nextest = true
-            break
+            break true
         }
-    }
+    } else { false }
     if workflow_uses_nextest {
         return findings
     }

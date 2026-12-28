@@ -105,7 +105,7 @@ fn oxl_meets_typescript7(typescript: TypeScriptSignals) -> bool {
     }
 }
 
-fn oxl_render_suggestion(
+priv fn oxl_render_suggestion(
     oxlint_current: bool,
     backend_present: bool,
     typescript7: bool,
@@ -169,7 +169,7 @@ pub fn oxlint_type_check_suggestion(
     )
 }
 
-pub fn oxlint_type_check_suggestion_for_package(
+priv fn oxlint_type_check_suggestion_for_package(
     oxlint_current: bool,
     backend_present: bool,
     typescript7: bool,

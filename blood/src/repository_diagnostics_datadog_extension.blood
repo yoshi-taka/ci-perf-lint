@@ -177,13 +177,13 @@ fn rdd_is_config_file(path: str, include_source: bool) -> bool {
     include_source && (base.ends_with(".ts") || base.ends_with(".tsx") || base.ends_with(".py"))
 }
 
-fn rdd_push_finding(
+fn rdd_push_finding<S: Show>(
     mut findings: Vec<Diagnostic>,
     context: RuleContext,
     path: str,
     line: u64,
     message: str,
-    suggestion: str,
+    suggestion: S,
     measurement: str,
     ai: str,
     score: u64,

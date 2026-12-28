@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 // Tests for cache-key-decision.
 
-fn ckd_input(
+priv fn ckd_input(
     multi_os: bool,
     allowed: bool,
     gated: bool,

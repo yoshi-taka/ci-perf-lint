@@ -7,19 +7,20 @@ pub fn registered_repository_diagnostic_ids() -> Vec<str> {
     "async-test-uses-sync-testclient avoid-chown-after-copy-add avoid-eslint-plugin-prettier avoid-lucide-angular-icons-registry avoid-lucide-dynamic-icon avoid-mui-barrel-imports avoid-mypy-production-bundle avoid-prettier-eslint avoid-svg-component-imports bundler-external-subpath-leak cdk-asset-waste-files cdk-bucket-deployment-memory-unconfigured cdk-duplicate-asset-hash consider-eslint-warning-rules-off-in-ci consider-faster-python-type-checker consider-msw-3-upgrade consider-mypy-2-upgrade consider-oxlint-warning-rules-off-in-ci consider-testcontainers-shared-lifecycle cypress-github-action-uses-npm-run detected-large-barrel-file detected-large-files docker-cache-copy-path-mismatch dockerfile-add-without-clear-need dockerfile-apk-add-without-no-cache-or-cache-mount dockerfile-apt-install-without-cleanup-or-cache-mount dockerfile-apt-install-without-no-install-recommends dockerfile-apt-install-without-version-pin dockerfile-apt-upgrade dockerfile-base-image-uses-floating-tag dockerfile-bun-install-without-cleanup-or-cache-mount dockerfile-bun-install-without-frozen-lockfile dockerfile-bundle-install-without-cache-mount dockerfile-cargo-build-release-without-cache-mount dockerfile-compiled-build-copies-source-layer dockerfile-consecutive-run-instructions dockerfile-extracts-copied-archive dockerfile-go-build-without-cache-mount dockerfile-go-mod-download-without-cache-mount dockerfile-gradle-build-without-cache-mount dockerfile-gradle-dependencies-without-cache-mount dockerfile-maven-build-without-cache-mount dockerfile-maven-go-offline-without-cache-mount dockerfile-npm-install-without-cleanup-or-cache-mount dockerfile-pip-install-without-no-cache-or-cache-mount dockerfile-pnpm-install-without-cleanup-or-cache-mount dockerfile-pnpm-install-without-frozen-lockfile dockerfile-rpm-install-without-cleanup-or-cache-mount dockerfile-run-cd-instead-of-workdir dockerfile-runtime-copies-builder-rootfs dockerfile-runtime-image-uses-heavy-base dockerfile-runtime-inherits-build-environment dockerfile-unused-build-stage dockerfile-useradd-high-uid-without-no-log-init dockerfile-uses-npm-install-with-lockfile dockerfile-uv-install-without-no-cache-or-cache-mount dockerfile-uv-sync-without-frozen-lockfile dockerfile-yarn-install-without-cleanup-or-cache-mount dockerfile-yarn-install-without-immutable-lockfile elixir-otp-version-performance gradle-build-cache-not-configured gradle-formatter-apply-in-compile gradle-parallel-not-enabled gradle-repositories-without-content-filter hatch-without-uv-installer jvm-cds-opportunity-for-repeated-startup jvm-production-image-uses-jdk-runtime large-jest-snapshot maven-parallel-not-enabled missing-gradle-build-cache missing-make-j-flag nox-without-uv-backend outdated-datadog-lambda-extension outdated-husky-version outdated-pydantic-v2 pdm-without-use-uv playwright-config-uses-npm-run playwright-route-disables-http-cache prefer-aws-cdk-cli-2-1125-for-hotswap prefer-aws-cdk-lib-2-267 prefer-aws-cdk-lib-offline-validation prefer-azurite-3-36 prefer-bun-fmt-over-prettier prefer-cargo-shear-in-ci prefer-cdk-asset-build-concurrency prefer-cdk-express-mode-in-development prefer-cdk-method-direct-in-development prefer-cdk-version-reporting-disabled prefer-direct-angular-material-imports prefer-direct-ant-design-icons-imports prefer-direct-antd-imports prefer-direct-date-fns-imports prefer-direct-effect-imports prefer-direct-font-awesome-imports prefer-direct-headlessui-float-react-imports prefer-direct-headlessui-react-imports prefer-direct-heroicons-imports prefer-direct-lodash-es-imports prefer-direct-material-ui-v4-imports prefer-direct-mui-core-imports prefer-direct-ramda-imports prefer-direct-react-bootstrap-imports prefer-direct-react-icons-imports prefer-direct-react-use-imports prefer-direct-recharts-imports prefer-direct-rxjs-imports prefer-direct-tabler-icons-imports prefer-direct-tremor-imports prefer-direct-visx-imports prefer-elixir-parallel-deps-compile prefer-eslint-concurrency prefer-eslint-plugin-import-x prefer-explicit-import-extensions prefer-inner-loop-checks prefer-jest-30-for-jest-29 prefer-lefthook-for-complex-git-hooks prefer-mise-over-asdf prefer-moto-5-1-21 prefer-msw-2-memory-fixes prefer-mypy-2-performance-milestone prefer-mypy-num-workers prefer-mypy-performance-milestone prefer-nextest-for-heavy-rust-tests prefer-nextjs-12-minor-performance-milestone prefer-nextjs-13-minor-performance-milestone prefer-nextjs-14-minor-performance-milestone prefer-nock-memory-fixes prefer-node-run-over-npm-run prefer-numpy-2-5 prefer-oxfmt-over-prettier prefer-oxlint-over-eslint prefer-oxlint-type-check-over-tsc prefer-pandas-3-1 prefer-pandas-v2-or-polars prefer-pnpm-12-10 prefer-polars-2-1 prefer-prisma-4-minor-performance-milestone prefer-prisma-5-minor-performance-milestone prefer-prisma-6-minor-performance-milestone prefer-prisma-7-minor-performance-milestone prefer-pydantic-v2 prefer-pyright-performance-milestone prefer-python-3-11 prefer-ruff-format-over-black prefer-ruff-import-sorting-over-isort prefer-scipy-1-18 prefer-storybook-6-minor-performance-milestone prefer-storybook-7-minor-performance-milestone prefer-tailwind-v4-upgrade-tool prefer-tsrs-over-tsgolint prefer-turborepo-over-npm-workspaces prefer-typescript-5-performance-milestone prefer-typescript-7-native-compiler prefer-unused-code-check-in-ci prefer-uv-0-12 prefer-uv-pip-over-pip prefer-vitest-performance-milestone pyramid-config-scan-unrestricted pytest-norecursedirs-override pytest-testpaths-unconfigured pytest-xdist-installed-but-not-used python-top-level-heavy-client-init recommend-modern-test-runner recommend-rspack-over-webpack recommend-swc-over-babel recommend-webpack-4-latest-patch recommend-webpack-5-latest-patch redundant-bootstrap-in-husky-hook redundant-npx-or-bootstrap renovate-aws-sdk-grouping renovate-cdk-deps-grouping renovate-rebase-when-unconfigured setup-node-cache-dependency-path-unset tailwind-content-config terraform-github-app-auth terraform-github-parallel-requests terraform-github-parallelism-unconfigured terraform-github-slow-resources terraform-lockfile-missing terraform-pagerduty-team-membership-version terraform-parallelism-unconfigured testcontainers-fixed-sleep-after-start testcontainers-node-fixed-sleep-after-start tox-without-tox-uv ts-loader-fork-ts-checker".split(" ")
 }
 
-fn rd_build_diagnostic(
+fn rd_build_diagnostic<S: Show>(
     context: RuleContext,
     meta: RuleMeta,
     location_path: str,
     message: str,
     why: str,
-    suggestion: str,
+    suggestion_src: S,
     measurement_hint: str,
     ai_handoff: str,
     score: u64,
     severity_override: Option<Severity>,
     confidence_override: Option<Confidence>,
 ) -> Diagnostic {
+    let suggestion: str = std.text.show(suggestion_src)
     let workflow_path = match context.primary_workflow_path {
         .Some(p) => p.clone(),
         .None => ".github/workflows/ci.yml"
@@ -39,7 +40,7 @@ fn rd_build_diagnostic(
     diagnostic.docs_path = meta.docs_path.clone()
     diagnostic.confidence = match confidence_override { .Some(c) => c, .None => meta.confidence }
     diagnostic.why = why.clone()
-    diagnostic.suggestion = suggestion.clone()
+    diagnostic.suggestion = suggestion
     diagnostic.measurement_hint = measurement_hint.clone()
     diagnostic.ai_handoff = ai_handoff.clone()
     diagnostic.score = score
@@ -2344,29 +2345,31 @@ struct RdExtraDirectImportRule {
     pub score: u64
 }
 
-fn rd_extra_direct_rule_new(
+fn rd_extra_direct_rule_new<S: Show, T: Show>(
     rule_id: str,
     deps: Vec<str>,
     exact_sources: Vec<str>,
     match_kind: str,
-    required_name: str,
+    required_name_src: S,
     flagged_description: str,
     why: str,
-    suggestion: str,
+    suggestion_src: T,
     measurement_hint: str,
     ai_handoff: str,
     score: u64,
 ) -> RdExtraDirectImportRule {
+    let required_name: str = std.text.show(required_name_src)
+    let suggestion: str = std.text.show(suggestion_src)
     RdExtraDirectImportRule {
         deps: deps.clone(),
         exact_sources: exact_sources.clone(),
         match_kind: match_kind.clone(),
-        required_name: required_name.clone(),
+        required_name: required_name,
         rule_id: rule_id.clone(),
         docs_path: "docs/rules/${rule_id}.md".clone(),
         flagged_description: flagged_description.clone(),
         why: why.clone(),
-        suggestion: suggestion.clone(),
+        suggestion: suggestion,
         measurement_hint: measurement_hint.clone(),
         ai_handoff: ai_handoff.clone(),
         score: score,
@@ -3450,13 +3453,13 @@ pub fn rd_find_scientific_python_below(
     .None
 }
 
-fn rd_sci_build_finding(
+fn rd_sci_build_finding<S: Show>(
     context: RuleContext,
     rule_id: str,
     pin: RdScientificPin,
     message: str,
     why: str,
-    suggestion: str,
+    suggestion: S,
     measurement_hint: str,
     ai_handoff: str,
 ) -> Vec<Diagnostic> {
@@ -4791,9 +4794,6 @@ fn rd_recommend_webpack_latest_patch(
     target_major: u64,
     target_minor: u64,
     why: str,
-    suggestion_tail: str,
-    measurement_tail: str,
-    ai_tail: str,
     score: u64,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
@@ -4855,9 +4855,6 @@ pub fn collect_recommend_webpack_4_latest_patch(context: RuleContext) -> Vec<Dia
         4,
         47,
         "webpack 4.47 includes performance improvements and bug fixes accumulated across the 4.x lifecycle. Upgrading to 4.47 first reduces risk and prepares the codebase for a future webpack 5 migration.",
-        "Upgrade webpack to ^4.47.0 in package.json. Review the webpack 4 changelog for breaking changes between your current version and 4.47.",
-        "",
-        "Update webpack version in package.json to ^4.47.0. Do not change other dependencies or configuration unless required for compatibility.",
         30,
     )
 }
@@ -4869,9 +4866,6 @@ pub fn collect_recommend_webpack_5_latest_patch(context: RuleContext) -> Vec<Dia
         5,
         53,
         "webpack 5.x picked up default-on build-performance fixes in this range: 5.50 disabled the filesystem-cache compression that 5.42 had enabled by default, because the compression made cache builds slower, and 5.53 fixed persistent-cache builds that could take a minute or more before emitting. Later 5.x releases keep adding performance work, so the goal is to be on the latest 5.x rather than a specific milestone.",
-        "Upgrade webpack to the latest 5.x release in package.json (for example with `npm install -D webpack@^5`) and refresh the lockfile.",
-        "",
-        "",
         35,
     )
 }
@@ -5029,12 +5023,12 @@ pub fn collect_prefer_msw_2_memory_fixes_with_cache(
 }
 
 
-fn rd_collect_prisma_milestone(
+fn rd_collect_prisma_milestone<S: Show>(
     context: RuleContext,
     rule_id: str,
     milestone: (u64, u64, u64),
     why: str,
-    suggestion: str,
+    suggestion: S,
     measurement_hint: str,
     ai_template: str,
     score: u64,
@@ -9039,8 +9033,7 @@ pub fn collect_dockerfile_useradd_high_uid_without_no_log_init(context: RuleCont
                 let tokens = commands[ci].clone()
                 match dfa_risky_useradd_uid(tokens) {
                     .Some(uid) => {
-                        let cleaned = true
-                        for log_path in logs_paths {
+                        let cleaned = for log_path in logs_paths {
                             let mut_log_cleaned = false
                             let ni = ci + 1
                             while ni < commands.len() {
@@ -9063,10 +9056,9 @@ pub fn collect_dockerfile_useradd_high_uid_without_no_log_init(context: RuleCont
                                 ni += 1
                             }
                             if !mut_log_cleaned {
-                                cleaned = false
-                                break
+                                break false
                             }
-                        }
+                        } else { true }
                         if !cleaned {
                             offender_lines.push(ins.start_line)
                             offender_uids.push(uid)
@@ -9800,14 +9792,14 @@ fn rd_docker_has_cache_mount(args: str) -> bool {
     lower.contains("--mount") && lower.contains("type=cache")
 }
 
-fn rd_docker_emit_cache_mount_finding(
+fn rd_docker_emit_cache_mount_finding<S: Show>(
     context: RuleContext,
     rule_id: str,
     path: str,
     line: u64,
     message: str,
     why: str,
-    suggestion: str,
+    suggestion: S,
     measurement_hint: str,
     ai_handoff: str,
     score: u64,
@@ -11928,8 +11920,7 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
             continue
         }
         let reachable_stages: Vec<u64> = Vec.new()
-        let resolved = true
-        for target_stage in grouped_stages[pidx].clone() {
+        let resolved = for target_stage in grouped_stages[pidx].clone() {
             match dfs_reachable_instruction_lines(instructions, target_stage) {
                 .Some(lines) => {
                     for stage in stages.clone() {
@@ -11939,11 +11930,10 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
                     }
                 }
                 .None => {
-                    resolved = false
-                    break
+                    break false
                 }
             }
-        }
+        } else { true }
         if !resolved {
             pidx += 1
             continue
@@ -11999,26 +11989,22 @@ pub fn collect_repository_diagnostics(
         .None => {}
     }
     let has_js_ecosystem = {
-        let found = false
-        for wf in workflows {
+        let found = for wf in workflows {
             let facts = get_workflow_facts_gha_pub(wf)
             if facts.tool_presence.get("hasNpmEcosystem") ?? false {
-                found = true
-                break
+                break true
             }
-        }
+        } else { false }
         found
     }
     let has_sparse = rd_workflows_have_sparse_checkout(workflows)
     let has_docker_ecosystem = {
-        let found = false
-        for wf in workflows {
+        let found = for wf in workflows {
             let facts = get_workflow_facts_gha_pub(wf)
             if facts.tool_presence.get("hasDockerBuild") ?? false {
-                found = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !found {
             match context.scan_context {
                 .Some(scan) => {
@@ -12047,14 +12033,12 @@ pub fn collect_repository_diagnostics(
         found
     }
     let has_terraform_ecosystem = {
-        let found = false
-        for wf in workflows {
+        let found = for wf in workflows {
             let facts = get_workflow_facts_gha_pub(wf)
             if facts.tool_presence.get("hasTerraform") ?? false {
-                found = true
-                break
+                break true
             }
-        }
+        } else { false }
         found
     }
     findings.append_move(collect_github_consider_faster_ci_provider(workflows))
@@ -12140,14 +12124,12 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_hatch_without_uv_installer_repository(context))
     findings.append_move(collect_pdm_without_use_uv_repository(context))
     let has_python_ecosystem = {
-        let found = false
-        for wf in workflows {
+        let found = for wf in workflows {
             let facts = get_workflow_facts_gha_pub(wf)
             if facts.tool_presence.get("hasPython") ?? false {
-                found = true
-                break
+                break true
             }
-        }
+        } else { false }
         found
     }
     if has_python_ecosystem {

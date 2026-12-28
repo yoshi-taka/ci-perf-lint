@@ -94,7 +94,8 @@ fn mrdsg_has_needs_success_guard(if_text: str) -> bool {
     mrdsg_needs_result_equals(if_text, "success")
 }
 
-fn mrdsg_has_pair(text: str, first: str, sep: str, second: str) -> bool {
+fn mrdsg_has_pair<S: Show>(text: str, first: str, sep: str, second_src: S) -> bool {
+    let second: str = std.text.show(second_src)
     let from: u64 = 0
     while from < text.len() {
         let .Some(idx) = mrdsg_find_from(text, first, from) else { return false }

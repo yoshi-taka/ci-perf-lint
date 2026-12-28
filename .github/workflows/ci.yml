@@ -87,8 +87,7 @@ jobs:
         run: blood check --all-errors
 
       - name: Blood lint
-        working-directory: blood
-        run: blood lint
+        run: bash scripts/check-blood.sh lint
 
       - name: Blood test
         working-directory: blood
@@ -361,8 +360,7 @@ jobs:
         run: blood check --all-errors
 
       - name: Blood lint
-        working-directory: blood
-        run: blood lint
+        run: bash scripts/check-blood.sh lint
 
       - name: Blood test
         working-directory: blood

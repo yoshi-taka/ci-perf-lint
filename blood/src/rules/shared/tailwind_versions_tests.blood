@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 // Tests for tailwind-versions.
 
-fn tv_signals(
+priv fn tv_signals(
     version: Option<str>,
     major: Option<u64>,
     plugins: bool,

@@ -1110,8 +1110,8 @@ fn cc_eval_resolved_value(value: YamlValue) -> Option<bool> {
                     .Seq(items) => {
                         if items.len() == 2 {
                             match items[0].clone() {
-                                .Str(value) => match items[1].clone() {
-                                    .Str(pattern) => return cc_regex_test(pattern, value),
+                                .Str(actual) => match items[1].clone() {
+                                    .Str(pattern) => return cc_regex_test(pattern, actual),
                                     _ => return .None
                                 },
                                 _ => return .None
@@ -1124,8 +1124,8 @@ fn cc_eval_resolved_value(value: YamlValue) -> Option<bool> {
                         match value_opt {
                             .Some(v) => match pattern_opt {
                                 .Some(p) => match v {
-                                    .Str(value) => match p {
-                                        .Str(pattern) => return cc_regex_test(pattern, value),
+                                    .Str(actual) => match p {
+                                        .Str(pattern) => return cc_regex_test(pattern, actual),
                                         _ => return .None
                                     },
                                     _ => return .None
@@ -2546,8 +2546,8 @@ pub fn parse_circleci(
     cc_parse_document(full_path, repo_root, source, "")?
 }
 
-pub fn parse_circleci_fragment(
-    full_path: str,
+pub fn parse_circleci_fragment<S: Show>(
+    full_path: S,
     repo_root: str,
     source: str,
     job_name: str,
@@ -2555,12 +2555,13 @@ pub fn parse_circleci_fragment(
     cc_parse_document(full_path, repo_root, source, job_name)?
 }
 
-fn cc_parse_document(
-    full_path: str,
+fn cc_parse_document<S: Show>(
+    full_path_src: S,
     repo_root: str,
     source: str,
     fragment_job_name: str,
 ) -> CircleCiDocument fails { WorkflowParseError } {
+    let full_path: str = std.text.show(full_path_src)
     if source.len() > max_workflow_source_bytes() {
         fail WorkflowParseError.new("CircleCI source too large: $full_path")
     }
@@ -2741,22 +2742,19 @@ pub fn collect_circleci_unnecessary_setup_remote_docker_with_scan(
             if skip {
                 continue
             }
-            let possible_docker = false
-            for step in job.steps.clone() {
+            let possible_docker = for step in job.steps.clone() {
                 let command = step.command
                 if command.len() == 0 { continue }
                 if cc_command_has_opaque_runner(command)
                     || cc_command_mentions_docker(command)
                 {
-                    possible_docker = true
-                    break
+                    break true
                 }
                 let trace = trace_command_references(command, scan_opt)
                 if trace.unresolved || cc_command_mentions_docker(trace.text) {
-                    possible_docker = true
-                    break
+                    break true
                 }
-            }
+            } else { false }
             if possible_docker {
                 continue
             }

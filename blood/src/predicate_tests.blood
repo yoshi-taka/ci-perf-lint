@@ -59,7 +59,7 @@ fn pred_label(p: Predicate) -> str {
         .ToolAbsent(k) => "~tool:$k",
         .HasNodeType(k) => "node:${k.label()}",
         .ScopeIs(k) => "scope:${k.label()}",
-        .SourceContains(p) => "src:$p",
+        .SourceContains(text) => "src:$text",
         .AllWorkflows(o) => "all(${pred_label(o)})",
         .AnyWorkflows(o) => "any(${pred_label(o)})"
     }

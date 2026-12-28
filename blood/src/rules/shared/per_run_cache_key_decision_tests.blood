@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 // Tests for per-run-cache-key-decision.
 
-fn prc_input(dependency: bool, per_run: bool, restore: bool) -> PerRunCacheKeyDecisionInput {
+priv fn prc_input(dependency: bool, per_run: bool, restore: bool) -> PerRunCacheKeyDecisionInput {
     PerRunCacheKeyDecisionInput {
         dependency_cache: dependency,
         per_run_key: per_run,

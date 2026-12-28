@@ -334,7 +334,7 @@ fn mbc_cmake_parallel_environment(environment: Map<str, YamlValue>) -> bool {
     mbc_is_digits(trimmed) || mbc_has_dollar_or_backtick(trimmed)
 }
 
-pub fn make_needs_parallel_control(
+priv fn make_needs_parallel_control(
     command_parallel: bool,
     make_flags_parallel: bool,
     gnu_make_flags_parallel: bool,

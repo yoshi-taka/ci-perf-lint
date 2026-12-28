@@ -512,7 +512,7 @@ fn sfc_tag_name_char(b: u8) -> bool {
         || b == 95 || b == 58 || b == 46 || b == 45
 }
 
-fn sfc_tag_core(
+priv fn sfc_tag_core(
     source: str,
     start: u64,
     svelte: bool,

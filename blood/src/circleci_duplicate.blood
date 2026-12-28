@@ -622,7 +622,7 @@ fn cd_set_allows(only: Vec<str>, ignore: Vec<str>, value: str) -> bool {
     false
 }
 
-fn cd_trigger_overlap(
+priv fn cd_trigger_overlap(
     a_only: Vec<str>,
     a_ignore: Vec<str>,
     a_present: bool,

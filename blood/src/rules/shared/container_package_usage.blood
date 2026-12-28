@@ -43,16 +43,17 @@ fn cpu_spec(parts: str) -> Vec<str> {
     cpu_nonempty(parts.split("|"))
 }
 
-fn cpu_profile(
+priv fn cpu_profile<S: Show>(
     key: str,
     build_related: bool,
     dev_library: bool,
     executables_raw: str,
     modules_raw: str,
-    libraries_raw: str,
+    libraries_raw_src: S,
     configure_raw: str,
     headers_raw: str,
 ) -> CpuPackageProfile {
+    let libraries_raw: str = std.text.show(libraries_raw_src)
     let executables: Vec<str> = Vec.new()
     executables.push(ascii_lower(key))
     for item in cpu_spec(executables_raw) {
@@ -75,7 +76,7 @@ fn cpu_empty_profile(key: str) -> CpuPackageProfile {
     cpu_profile(key, false, false, "", "", "", "", "")
 }
 
-fn cpu_dev_profile(key: str, exes: str, modules: str, libraries: str, configure: str, headers: str) -> CpuPackageProfile {
+fn cpu_dev_profile<S: Show>(key: str, exes: str, modules: str, libraries: S, configure: str, headers: str) -> CpuPackageProfile {
     cpu_profile(key, true, true, exes, modules, libraries, configure, headers)
 }
 

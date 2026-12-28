@@ -525,16 +525,14 @@ pub fn check_cuda_torch_install_on_cpu_runner(
         }
 
         let cuda_environment: Map<str, str> = Map.new()
-        let has_cuda_work = false
-        for step in job.steps {
+        let has_cuda_work = for step in job.steps {
             let has_intent = ctc_step_has_cuda_intent(workflow, job, step, cuda_environment)
             let run = step.run ?? ""
             cuda_environment = ctc_merge_env(cuda_environment, github_environment_values(run))
             if has_intent {
-                has_cuda_work = true
-                break
+                break true
             }
-        }
+        } else { false }
         if has_cuda_work {
             continue
         }

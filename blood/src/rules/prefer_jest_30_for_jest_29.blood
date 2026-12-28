@@ -20,7 +20,7 @@ struct Pj30OptionRule {
     include_workspace_root: bool
 }
 
-fn pj30_rule_flags(workspace_root: bool, workspace_all: bool, include_workspace_root: bool) -> Pj30OptionRule {
+priv fn pj30_rule_flags(workspace_root: bool, workspace_all: bool, include_workspace_root: bool) -> Pj30OptionRule {
     Pj30OptionRule {
         kind: "flag",
         selector: .None,

@@ -22,7 +22,7 @@ fn sfc_comp_add(mut run: SfcCompRun, reg: SfcRegion) {
     }
 }
 
-fn sfc_comp_expression(
+priv fn sfc_comp_expression(
     mut run: SfcCompRun,
     start: u64,
     end: u64,

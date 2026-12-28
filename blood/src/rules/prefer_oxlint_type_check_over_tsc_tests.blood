@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 // Tests for prefer-oxlint-type-check-over-tsc.
 
-fn oxl_ctx(
+priv fn oxl_ctx(
     uses_oxlint: bool,
     major: Option<u64>,
     minor: Option<u64>,

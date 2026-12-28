@@ -60,8 +60,8 @@ fn rbs_canon_value(value: YamlValue) -> str {
             for key in keys {
                 out.push(rbs_canon_str(key))
                 out.push(":")
-                let value = rbs_map_lookup(pairs, key) ?? .Null
-                out.push(rbs_canon_value(value))
+                let child_value = rbs_map_lookup(pairs, key) ?? .Null
+                out.push(rbs_canon_value(child_value))
             }
             out.push("}")
             out
@@ -199,18 +199,19 @@ pub fn check_repeated_bootstrap_setup(workflow: WorkflowDocument) -> Vec<Diagnos
         }
 
         let fp = rbs_bootstrap_identity(workflow, job)
-        let idx: u64 = 0
-        if group_index.contains(fp) {
-            idx = group_index.get(fp) ?? 0
-        } else {
-            idx = groups.len()
-            groups.push(BootstrapGroup {
-                jobs: Vec.new(),
-                has_lint: false,
-                has_test: false,
-                has_build: false,
-            })
-            let _ = group_index.insert(fp, idx)
+        let idx: u64 = match group_index.lookup(fp) {
+            .Some(found) => found,
+            .None => {
+                let new_idx = groups.len()
+                groups.push(BootstrapGroup {
+                    jobs: Vec.new(),
+                    has_lint: false,
+                    has_test: false,
+                    has_build: false,
+                })
+                let _ = group_index.insert(fp, new_idx)
+                new_idx
+            }
         }
         groups[idx].jobs.push(job.id.clone())
         if job_meta.has_lint {

@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 // Tests for prek-decision.
 
-fn prek_input(
+priv fn prek_input(
     pre_commit_action: bool,
     runs_pre_commit: bool,
     prek_action: bool,

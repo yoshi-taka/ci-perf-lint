@@ -100,13 +100,11 @@ fn erw_runs_advisory(
         }
     }
     for words in commands {
-        let reject = false
-        for word in words.clone() {
+        let reject = for word in words.clone() {
             if erw_unknown_flag(word, legacy) {
-                reject = true
-                break
+                break true
             }
-        }
+        } else { false }
         if reject {
             continue
         }

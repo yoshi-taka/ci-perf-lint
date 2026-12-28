@@ -68,15 +68,16 @@ fn pc_entry_peer_ranges(entry: YamlValue, tool: str) -> Option<str> {
     }
 }
 
-fn pc_peer_range_for(
+fn pc_peer_range_for<S: Show>(
     snapshot: RootLockfileSnapshot,
     file_name: str,
     manifest: YamlValue,
     directory: str,
     name: str,
     version: str,
-    tool: str,
+    tool_src: S,
 ) -> Option<str> {
+    let tool: str = std.text.show(tool_src)
     let selected = rlf_snapshot_version(
         snapshot,
         file_name,

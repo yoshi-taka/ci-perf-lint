@@ -48,13 +48,15 @@ pub fn check_repeated_build_in_same_workflow(workflow: WorkflowDocument) -> Vec<
                 tool: build.tool.clone(),
                 anchor_node: build.anchor_node,
             }
-            if group.job_index.contains(job.id) {
-                let idx = group.job_index.get(job.id) ?? 0
-                group.occurrences[idx] = occurrence
-            } else {
-                let idx = group.occurrences.len()
-                let _ = group.job_index.insert(job.id.clone(), idx)
-                group.occurrences.push(occurrence)
+            match group.job_index.lookup(job.id) {
+                .Some(idx) => {
+                    group.occurrences[idx] = occurrence
+                }
+                .None => {
+                    let idx = group.occurrences.len()
+                    let _ = group.job_index.insert(job.id.clone(), idx)
+                    group.occurrences.push(occurrence)
+                }
             }
             let _ = groups.insert(key, group)
         }

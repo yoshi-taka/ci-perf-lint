@@ -1,6 +1,6 @@
 namespace actions_performance_lint
 
-fn ruff_ctx(uses_black: bool, uses_ruff: bool, primary: Option<str>) -> RuleContext {
+priv fn ruff_ctx(uses_black: bool, uses_ruff: bool, primary: Option<str>) -> RuleContext {
     let c = RuleContext.new()
     c.python.uses_black = uses_black
     c.python.uses_ruff = uses_ruff

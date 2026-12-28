@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 // Tests for npm-audit-decision.
 
-fn nad_input(
+priv fn nad_input(
     is_github: bool,
     has_push_or_pr: bool,
     workflow_security: bool,

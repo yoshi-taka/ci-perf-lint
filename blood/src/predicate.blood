@@ -359,7 +359,7 @@ fn collect_dnf_clauses(pred: Predicate, negated: bool) -> Vec<Set<str>> {
     }
 }
 
-fn dnf_combine(operands: Vec<Predicate>, negated: bool, is_and: bool) -> Vec<Set<str>> {
+priv fn dnf_combine(operands: Vec<Predicate>, negated: bool, is_and: bool) -> Vec<Set<str>> {
     let clause_sets = Vec.new()
     for o in operands {
         clause_sets.push(collect_dnf_clauses(o, negated))

@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 // Tests for prefer-tailwind-v4-upgrade-tool.
 
-fn tw_test_ctx(
+priv fn tw_test_ctx(
     version: Option<str>,
     major: Option<u64>,
     plugins: bool,

@@ -150,8 +150,9 @@ fn SourceTsconfigBuilder.load(
     filename: str,
     ancestors: Vec<str>,
 ) -> SourceTsconfigConfig needs { std.sys.Fs } {
-    if builder.cache.contains(filename) {
-        return builder.cache.get(filename) ?? SourceTsconfigConfig.new()
+    match builder.cache.lookup(filename) {
+        .Some(cached) => return cached,
+        .None => {}
     }
     if ancestors.contains(filename) || ancestors.len() >= 16 || builder.config_reads >= 512 {
         builder.loader.warn(
@@ -564,11 +565,13 @@ pub fn source_tsconfig_references_new(
     let by_directory: Map<str, Vec<SourceTsconfigConfig>> = Map.new()
     for filename in projects {
         let directory = source_config_dirname(filename)
-        if mut_builder.cache.contains(filename) {
-            let config = mut_builder.cache.get(filename) ?? SourceTsconfigConfig.new()
-            let list = by_directory.get(directory.clone()) ?? Vec.new()
-            list.push(config)
-            let _ = by_directory.insert(directory, list)
+        match mut_builder.cache.lookup(filename) {
+            .Some(config) => {
+                let list = by_directory.get(directory.clone()) ?? Vec.new()
+                list.push(config)
+                let _ = by_directory.insert(directory, list)
+            }
+            .None => {}
         }
     }
     source_tsconfig_flush_warnings(mut_builder.loader, mut scan)
@@ -589,8 +592,9 @@ fn SourceTsconfigResolver.for_file(
     if resolver.disabled {
         return .None
     }
-    if resolver.file_cache.contains(filename) {
-        return resolver.file_cache.get(filename) ?? .None
+    match resolver.file_cache.lookup(filename) {
+        .Some(found) => return found,
+        .None => {}
     }
     let result = resolver.for_file_compute(mut scan, filename)
     let _ = resolver.file_cache.insert(filename.clone(), result.clone())

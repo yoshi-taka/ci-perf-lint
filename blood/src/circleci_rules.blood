@@ -216,13 +216,11 @@ pub fn collect_circleci_node_modules_cache_with_npm_ci(docs: Vec<CircleCiDocumen
             }
         }
         let npm_cache_also_saved = {
-            let found = false
-            for save in all_saves.clone() {
+            let found = for save in all_saves.clone() {
                 if cr_paths_match_npm_cache(save.cache_paths) {
-                    found = true
-                    break
+                    break true
                 }
-            }
+            } else { false }
             found
         }
         let matches: Vec<CrCacheMatch> = Vec.new()

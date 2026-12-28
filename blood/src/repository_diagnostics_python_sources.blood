@@ -105,7 +105,7 @@ fn rds_config_enables_parallel(scan: RepositoryScanContext, supports_auto: bool)
     false
 }
 
-fn rds_mypy_untuned_in_segment(
+priv fn rds_mypy_untuned_in_segment(
     segment: str,
     supports_auto: bool,
     configured: bool,
@@ -244,8 +244,7 @@ pub fn collect_prefer_mypy_num_workers_repository(
                 if run.len() == 0 {
                     continue
                 }
-                let untuned = false
-                for segment in shell_command_segments(run) {
+                let untuned = for segment in shell_command_segments(run) {
                     let res = rds_mypy_untuned_in_segment(
                         segment,
                         supports_auto,
@@ -253,10 +252,9 @@ pub fn collect_prefer_mypy_num_workers_repository(
                         persisted_env,
                     )
                     if res.0 {
-                        untuned = true
-                        break
+                        break true
                     }
-                }
+                } else { false }
                 if !untuned {
                     continue
                 }

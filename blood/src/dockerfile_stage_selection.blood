@@ -96,13 +96,11 @@ fn dfs_visit_image_stage(
             .None => {}
         }
         for entry in stage.copies {
-            let matches = false
-            for source in entry.sources {
+            let matches = for source in entry.sources {
                 if dfs_source_matches_affected(source, affected_paths) {
-                    matches = true
-                    break
+                    break true
                 }
-            }
+            } else { false }
             if matches {
                 if !included.contains(entry.from) {
                     pending.push(entry.from)

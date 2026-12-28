@@ -118,13 +118,11 @@ pub fn collect_docker_build_without_layer_cache_buildkite(
             }
             let line = if step.command_line > 0 { step.command_line } else { step.line }
             let column = if step.command_column > 0 { step.command_column } else { step.column }
-            let mut_offending = false
-            for text in commands {
+            let mut_offending = for text in commands {
                 if cx_command_is_offending_docker_build(text) {
-                    mut_offending = true
-                    break
+                    break true
                 }
-            }
+            } else { false }
             if mut_offending {
                 cx_push_docker_finding(
                     mut findings,

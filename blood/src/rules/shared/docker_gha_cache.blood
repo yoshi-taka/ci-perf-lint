@@ -118,23 +118,20 @@ pub fn gha_cache_entries(value: Option<YamlValue>) -> Vec<DockerGhaCacheEntry> {
     for line in ghc_split_lines(text) {
         let keys: Vec<str> = Vec.new()
         let values: Vec<str> = Vec.new()
-        let valid = true
-        for item in ghc_split_commas(line) {
+        let valid = for item in ghc_split_commas(line) {
             let equal = item.find("=") ?? 0
             let has_equal = item.contains("=")
             if !has_equal || equal < 1 {
-                valid = false
-                break
+                break false
             }
             let name = item[..equal].trim().clone()
             let param = item[equal + 1..].trim().clone()
             if param.is_empty() || keys.contains(name) {
-                valid = false
-                break
+                break false
             }
             keys.push(name)
             values.push(param)
-        }
+        } else { true }
         if !valid {
             continue
         }

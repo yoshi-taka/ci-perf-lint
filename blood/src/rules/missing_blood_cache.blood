@@ -103,21 +103,19 @@ pub fn check_missing_blood_cache(
         if job.uses_reusable_workflow || job_is_statically_disabled(workflow, job) {
             continue
         }
-        let mut_runs_blood = false
-        for step in job.steps {
+        let mut_runs_blood = for step in job.steps {
             if step_is_statically_disabled(workflow.doc, step) {
                 continue
             }
             match step.run {
                 .Some(run) => {
                     if mbc_runs_blood(run) {
-                        mut_runs_blood = true
-                        break
+                        break true
                     }
                 }
                 .None => {}
             }
-        }
+        } else { false }
         if !mut_runs_blood || mbc_has_blood_cache_step(workflow, job) {
             continue
         }

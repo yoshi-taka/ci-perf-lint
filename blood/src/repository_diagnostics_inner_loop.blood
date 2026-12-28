@@ -625,7 +625,8 @@ fn il_remote_matches(remote: str, server_host: str, repository: str) -> bool {
     ascii_lower(mut_path) == ascii_lower(repository)
 }
 
-fn il_same_repository(root: str, workspace: str, repository: str, server_origin: str, server_host: str) -> bool needs { std.sys.Process } {
+fn il_same_repository<S: Show>(root: str, workspace: str, repository_src: S, server_origin: str, server_host: str) -> bool needs { std.sys.Process } {
+    let repository: str = std.text.show(repository_src)
     let top_opt = il_process_out(["git", "-C", root.clone(), "rev-parse", "--show-toplevel"])
     let .Some(top_raw) = top_opt else { return false }
     let top = top_raw.trim()

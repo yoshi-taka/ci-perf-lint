@@ -78,7 +78,7 @@ fn rdy_meta(rule_id: str) -> RuleMeta {
     }
 }
 
-fn rdy_push_finding(
+fn rdy_push_finding<S: Show>(
     mut findings: Vec<Diagnostic>,
     context: RuleContext,
     rule_id: str,
@@ -87,7 +87,7 @@ fn rdy_push_finding(
     column: u64,
     message: str,
     why: str,
-    suggestion: str,
+    suggestion: S,
     measurement: str,
     ai: str,
     score: u64,

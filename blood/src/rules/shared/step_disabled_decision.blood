@@ -133,16 +133,16 @@ pub fn step_condition_is_statically_disabled(scalar_if_false: bool, condition: O
         return true
     }
     let .Some(raw) = condition else { return false }
-    let condition = normalize_condition(raw)
-    if condition == "false" {
+    let normalized = normalize_condition(raw)
+    if normalized == "false" {
         return true
     }
-    if !has_outputs_cache_hit_false(condition) || condition.contains("||") {
+    if !has_outputs_cache_hit_false(normalized) || normalized.contains("||") {
         return false
     }
-    match find_ci(condition, ".outputs.cache-hit", 0) {
-        .Some(at) => match cache_hit_ref_start(condition, at) {
-            .Some(ref_start) => !condition[..ref_start].trim_end().ends_with("!"),
+    match find_ci(normalized, ".outputs.cache-hit", 0) {
+        .Some(at) => match cache_hit_ref_start(normalized, at) {
+            .Some(ref_start) => !normalized[..ref_start].trim_end().ends_with("!"),
             .None => false
         },
         .None => false

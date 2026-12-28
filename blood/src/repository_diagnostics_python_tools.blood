@@ -77,13 +77,11 @@ pub fn collect_prefer_mise_over_asdf_repository(
         return findings
     }
     // Mise evidence suppresses the finding.
-    let mut_has_mise = false
-    for name in ["mise.toml", ".mise.toml", "mise.lock", ".config/mise/config.toml"] {
+    let mut_has_mise = for name in ["mise.toml", ".mise.toml", "mise.lock", ".config/mise/config.toml"] {
         if rdt_has(scan, name) {
-            mut_has_mise = true
-            break
+            break true
         }
-    }
+    } else { false }
     let runs = rdt_workflow_runs(workflows);
     if !mut_has_mise {
         for run in runs.clone() {
@@ -500,13 +498,11 @@ pub fn collect_pytest_diagnostics_repository(
                             let defaults = ".git|.hg|.svn|CVS|_darcs|{arch}|*.egg|node_modules".split("|")
                             let missing: Vec<str> = Vec.new()
                             for d in defaults {
-                                let covered = false
-                                for u in user_entries {
+                                let covered = for u in user_entries {
                                     if rdt_entry_matches_dirname(u, d) {
-                                        covered = true
-                                        break
+                                        break true
                                     }
-                                }
+                                } else { false }
                                 if covered {
                                     continue
                                 }

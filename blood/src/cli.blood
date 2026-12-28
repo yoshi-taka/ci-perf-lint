@@ -93,7 +93,7 @@ fn cli_scan_gitlab_docs(
     has_bake_file: bool,
     repo_ctx: RuleContext,
     parse_ms: u64,
-) -> CliGitlabScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+) -> CliGitlabScanResult needs { std.sys.Fs, std.sys.Clock } {
     let count = docs.len()
     if count == 0 {
         return CliGitlabScanResult { findings: Vec.new(), workflow_count: count, parse_ms, eval_ms: 0 }
@@ -392,7 +392,7 @@ fn cli_scan_circleci_docs(
     has_bake_file: bool,
     repo_ctx: RuleContext,
     parse_ms: u64,
-) -> CliCircleCiScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+) -> CliCircleCiScanResult needs { std.sys.Fs, std.sys.Clock } {
     let count = docs.len()
     if count == 0 {
         return CliCircleCiScanResult { findings: Vec.new(), workflow_count: count, parse_ms, eval_ms: 0 }
@@ -540,7 +540,7 @@ fn cli_scan_buildkite_docs(
     has_bake_file: bool,
     repo_ctx: RuleContext,
     parse_ms: u64,
-) -> CliBuildkiteScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+) -> CliBuildkiteScanResult needs { std.sys.Fs, std.sys.Clock } {
     let count = docs.len()
     if count == 0 {
         return CliBuildkiteScanResult { findings: Vec.new(), workflow_count: count, parse_ms, eval_ms: 0 }

@@ -1298,7 +1298,7 @@ fn ssa_resolve_aliases(mut c: SsaCtx, source: str, tokens: Vec<SalToken>) {
     }
 }
 
-fn ssa_record_snapshot(
+priv fn ssa_record_snapshot(
     mut c: SsaCtx,
     source: str,
     tokens: Vec<SalToken>,
@@ -1625,7 +1625,7 @@ pub fn ssa_scan_snapshots(
 ) -> Vec<SourceSnapshot> {
     let out: Vec<SourceSnapshot> = Vec.new()
     let line_starts = position_line_starts.clone()
-    let tokens = ssa_expand_template_tokens(parse_content, tokens, 0)
+    let expanded_tokens = ssa_expand_template_tokens(parse_content, tokens, 0)
     let mut_c = ssa_ctx_new()
     let scope_stack: Vec<i64> = Vec.new()
     scope_stack.push(0)
@@ -1633,7 +1633,7 @@ pub fn ssa_scan_snapshots(
     let body_opens: Vec<u64> = Vec.new()
     let body_close_pops: Vec<u64> = Vec.new()
     let arrow_pops: Vec<u64> = Vec.new()
-    let n = tokens.len()
+    let n = expanded_tokens.len()
     let i: u64 = 0
     while i < n {
         // Pop arrow expression scopes ending at this token index.
@@ -1652,7 +1652,7 @@ pub fn ssa_scan_snapshots(
             }
         }
         let cur_scope = scope_stack[scope_stack.len() - 1]
-        let tok = tokens[i]
+        let tok = expanded_tokens[i]
         if tok.kind == .Punct && tok.end - tok.start == 1 {
             let ch = parse_content.byte(tok.start)
             if ch == 123 {
@@ -1685,44 +1685,44 @@ pub fn ssa_scan_snapshots(
         if tok.kind == .Ident {
             let word = parse_content[tok.start..tok.end].clone()
             if word == "import" {
-                ssa_parse_import_bindings(mut mut_c, parse_content, tokens, i, cur_scope)
+                ssa_parse_import_bindings(mut mut_c, parse_content, expanded_tokens, i, cur_scope)
             }
             if word == "var" || word == "let" || word == "const" {
-                ssa_parse_declaration(mut mut_c, parse_content, tokens, i, cur_scope)
+                ssa_parse_declaration(mut mut_c, parse_content, expanded_tokens, i, cur_scope)
             }
             if word == "function" {
                 // Parse a function/arrow wrapper scope and skip parameters to the body.
                 let mut_j = i + 1
                 let mut_gen = false
-                if mut_j < n && ssa_tok_punct(parse_content, tokens, mut_j, 42) {
+                if mut_j < n && ssa_tok_punct(parse_content, expanded_tokens, mut_j, 42) {
                     mut_gen = true
                     mut_j += 1
                 }
                 let mut_name = ""
-                if mut_j < n && tokens[mut_j].kind == .Ident {
-                    mut_name = parse_content[tokens[mut_j].start..tokens[mut_j].end].clone()
+                if mut_j < n && expanded_tokens[mut_j].kind == .Ident {
+                    mut_name = parse_content[expanded_tokens[mut_j].start..expanded_tokens[mut_j].end].clone()
                     mut_j += 1
                 }
-                if mut_j < n && ssa_tok_punct(parse_content, tokens, mut_j, 40) {
-                    let pclose = ssa_find_close(parse_content, tokens, mut_j, 40, 41) ?? (n - 1)
+                if mut_j < n && ssa_tok_punct(parse_content, expanded_tokens, mut_j, 40) {
+                    let pclose = ssa_find_close(parse_content, expanded_tokens, mut_j, 40, 41) ?? (n - 1)
                     let outer_scope = cur_scope
-                    let prev_decl = i == 0 || ssa_tok_punct(parse_content, tokens, i - 1, 59)
-                        || ssa_tok_punct(parse_content, tokens, i - 1, 125)
-                        || ssa_tok_ident(parse_content, tokens, i - 1, "export")
-                        || ssa_tok_ident(parse_content, tokens, i - 1, "default")
+                    let prev_decl = i == 0 || ssa_tok_punct(parse_content, expanded_tokens, i - 1, 59)
+                        || ssa_tok_punct(parse_content, expanded_tokens, i - 1, 125)
+                        || ssa_tok_ident(parse_content, expanded_tokens, i - 1, "export")
+                        || ssa_tok_ident(parse_content, expanded_tokens, i - 1, "default")
                     let fscope = ssa_push_scope(mut mut_c, outer_scope, true)
                     // Declare parameter patterns.
                     let pstart = mut_j + 1
                     let pend = pclose
                     let mut_ps = pstart
                     while mut_ps < pend {
-                        let pcomma = ssa_top_comma(parse_content, tokens, mut_ps, pend) ?? pend
+                        let pcomma = ssa_top_comma(parse_content, expanded_tokens, mut_ps, pend) ?? pend
                         if pcomma > mut_ps {
-                            let pe = ssa_find_top_assign(parse_content, tokens, mut_ps, pcomma)
+                            let pe = ssa_find_top_assign(parse_content, expanded_tokens, mut_ps, pcomma)
                             ssa_declare_pattern(
                                 mut mut_c,
                                 parse_content,
-                                tokens,
+                                expanded_tokens,
                                 mut_ps,
                                 pe,
                                 fscope,
@@ -1738,10 +1738,10 @@ pub fn ssa_scan_snapshots(
                         ssa_declare(mut mut_c, fscope, mut_name, -1)
                         if prev_decl && !mut_gen {
                             // Candidate wrapper: init range is function keyword .. body close + 1.
-                            let body_open = mut_find_func_body(parse_content, tokens, pclose + 1)
+                            let body_open = mut_find_func_body(parse_content, expanded_tokens, pclose + 1)
                             let mut_be: u64 = n
                             if body_open < n {
-                                mut_be = (ssa_find_close(parse_content, tokens, body_open, 123, 125) ?? (n - 1)) + 1
+                                mut_be = (ssa_find_close(parse_content, expanded_tokens, body_open, 123, 125) ?? (n - 1)) + 1
                             }
                             mut_c.aliases.push(SsaAlias {
                                 name: mut_name.clone(),
@@ -1754,9 +1754,9 @@ pub fn ssa_scan_snapshots(
                             })
                         }
                     }
-                    let body_open = mut_find_func_body(parse_content, tokens, pclose + 1)
-                    if body_open < n && ssa_tok_punct(parse_content, tokens, body_open, 123) {
-                        let body_close = ssa_find_close(parse_content, tokens, body_open, 123, 125) ?? (n - 1)
+                    let body_open = mut_find_func_body(parse_content, expanded_tokens, pclose + 1)
+                    if body_open < n && ssa_tok_punct(parse_content, expanded_tokens, body_open, 123) {
+                        let body_close = ssa_find_close(parse_content, expanded_tokens, body_open, 123, 125) ?? (n - 1)
                         scope_stack.push(fscope)
                         body_opens.push(body_open)
                         body_close_pops.push(body_close)
@@ -1770,24 +1770,24 @@ pub fn ssa_scan_snapshots(
             if word == "class" {
                 let mut_j = i + 1
                 let mut_name = ""
-                if mut_j < n && tokens[mut_j].kind == .Ident && !ssa_tok_ident(parse_content, tokens, mut_j, "extends") {
-                    mut_name = parse_content[tokens[mut_j].start..tokens[mut_j].end].clone()
+                if mut_j < n && expanded_tokens[mut_j].kind == .Ident && !ssa_tok_ident(parse_content, expanded_tokens, mut_j, "extends") {
+                    mut_name = parse_content[expanded_tokens[mut_j].start..expanded_tokens[mut_j].end].clone()
                     mut_j += 1
                 }
                 let mut_bo: u64 = n
                 let mut_k = mut_j
                 while mut_k < n {
-                    if ssa_tok_punct(parse_content, tokens, mut_k, 123) {
+                    if ssa_tok_punct(parse_content, expanded_tokens, mut_k, 123) {
                         mut_bo = mut_k
                         break
                     }
-                    if ssa_tok_punct(parse_content, tokens, mut_k, 59) {
+                    if ssa_tok_punct(parse_content, expanded_tokens, mut_k, 59) {
                         break
                     }
                     mut_k += 1
                 }
                 if mut_bo < n {
-                    let mut_close = ssa_find_close(parse_content, tokens, mut_bo, 123, 125) ?? (n - 1)
+                    let mut_close = ssa_find_close(parse_content, expanded_tokens, mut_bo, 123, 125) ?? (n - 1)
                     let cscope = ssa_push_scope(mut mut_c, cur_scope, false)
                     if mut_name.len() > 0 {
                         ssa_declare(mut mut_c, cscope, mut_name, -1)
@@ -1799,17 +1799,17 @@ pub fn ssa_scan_snapshots(
                 }
             }
             if word == "catch" {
-                if i + 1 < n && ssa_tok_punct(parse_content, tokens, i + 1, 40) {
-                    let pclose = ssa_find_close(parse_content, tokens, i + 1, 40, 41) ?? (n - 1)
+                if i + 1 < n && ssa_tok_punct(parse_content, expanded_tokens, i + 1, 40) {
+                    let pclose = ssa_find_close(parse_content, expanded_tokens, i + 1, 40, 41) ?? (n - 1)
                     let mut_bo: u64 = n
-                    if pclose + 1 < n && ssa_tok_punct(parse_content, tokens, pclose + 1, 123) {
+                    if pclose + 1 < n && ssa_tok_punct(parse_content, expanded_tokens, pclose + 1, 123) {
                         mut_bo = pclose + 1
                     }
                     if mut_bo < n {
-                        let mut_close = ssa_find_close(parse_content, tokens, mut_bo, 123, 125) ?? (n - 1)
+                        let mut_close = ssa_find_close(parse_content, expanded_tokens, mut_bo, 123, 125) ?? (n - 1)
                         let cscope = ssa_push_scope(mut mut_c, cur_scope, false)
                         if pclose > i + 2 {
-                            ssa_declare_pattern(mut mut_c, parse_content, tokens, i + 2, pclose, cscope, -1)
+                            ssa_declare_pattern(mut mut_c, parse_content, expanded_tokens, i + 2, pclose, cscope, -1)
                         }
                         scope_stack.push(cscope)
                         body_opens.push(mut_bo)
@@ -1819,15 +1819,15 @@ pub fn ssa_scan_snapshots(
                 }
             }
             if word == "for" {
-                if i + 1 < n && ssa_tok_punct(parse_content, tokens, i + 1, 40) {
-                    let close = ssa_find_close(parse_content, tokens, i + 1, 40, 41) ?? (n - 1)
+                if i + 1 < n && ssa_tok_punct(parse_content, expanded_tokens, i + 1, 40) {
+                    let close = ssa_find_close(parse_content, expanded_tokens, i + 1, 40, 41) ?? (n - 1)
                     // Find top-level of/in in loop header.
                     let mut_depth: u64 = 0
                     let mut_k = i + 2
                     let mut_of: u64 = n
                     while mut_k < close {
-                        if tokens[mut_k].kind == .Punct && tokens[mut_k].end - tokens[mut_k].start == 1 {
-                            let ch = parse_content.byte(tokens[mut_k].start)
+                        if expanded_tokens[mut_k].kind == .Punct && expanded_tokens[mut_k].end - expanded_tokens[mut_k].start == 1 {
+                            let ch = parse_content.byte(expanded_tokens[mut_k].start)
                             if ch == 40 || ch == 91 || ch == 123 {
                                 mut_depth += 1
                             } else if ch == 41 || ch == 93 || ch == 125 {
@@ -1835,8 +1835,8 @@ pub fn ssa_scan_snapshots(
                                     mut_depth -= 1
                                 }
                             }
-                        } else if mut_depth == 0 && tokens[mut_k].kind == .Ident {
-                            let w = parse_content[tokens[mut_k].start..tokens[mut_k].end].clone()
+                        } else if mut_depth == 0 && expanded_tokens[mut_k].kind == .Ident {
+                            let w = parse_content[expanded_tokens[mut_k].start..expanded_tokens[mut_k].end].clone()
                             if w == "of" || w == "in" {
                                 mut_of = mut_k
                                 break
@@ -1846,14 +1846,14 @@ pub fn ssa_scan_snapshots(
                     }
                     if mut_of < n {
                         let mut_start = i + 2
-                        if ssa_tok_ident(parse_content, tokens, mut_start, "var")
-                            || ssa_tok_ident(parse_content, tokens, mut_start, "let")
-                            || ssa_tok_ident(parse_content, tokens, mut_start, "const")
+                        if ssa_tok_ident(parse_content, expanded_tokens, mut_start, "var")
+                            || ssa_tok_ident(parse_content, expanded_tokens, mut_start, "let")
+                            || ssa_tok_ident(parse_content, expanded_tokens, mut_start, "const")
                         {
                             mut_start += 1
                         }
                         let names: Vec<str> = Vec.new()
-                        ssa_collect_pattern(parse_content, tokens, mut_start, mut_of, mut names)
+                        ssa_collect_pattern(parse_content, expanded_tokens, mut_start, mut_of, mut names)
                         for name in names {
                             ssa_add_write(mut mut_c, cur_scope, name, false)
                         }
@@ -1863,23 +1863,23 @@ pub fn ssa_scan_snapshots(
         }
         if tok.kind == .Punct && tok.end - tok.start == 1 {
             // Arrow detection at `=` followed by `>`.
-            if parse_content.byte(tok.start) == 61 && ssa_token_is_arrow(parse_content, tokens, i) {
+            if parse_content.byte(tok.start) == 61 && ssa_token_is_arrow(parse_content, expanded_tokens, i) {
                 // Parameter scope starts at the arrow.
                 let fscope = ssa_push_scope(mut mut_c, cur_scope, true)
                 let prev = i - 1
-                if prev < n && tokens[prev].kind == .Ident {
-                    let pname = parse_content[tokens[prev].start..tokens[prev].end].clone()
-                    ssa_declare_pattern(mut mut_c, parse_content, tokens, prev, prev + 1, fscope, -1)
+                if prev < n && expanded_tokens[prev].kind == .Ident {
+                    let pname = parse_content[expanded_tokens[prev].start..expanded_tokens[prev].end].clone()
+                    ssa_declare_pattern(mut mut_c, parse_content, expanded_tokens, prev, prev + 1, fscope, -1)
                     let _ = pname
-                } else if prev < n && ssa_tok_punct(parse_content, tokens, prev, 41) {
-                    match ssa_find_open(parse_content, tokens, prev, 40, 41) {
+                } else if prev < n && ssa_tok_punct(parse_content, expanded_tokens, prev, 41) {
+                    match ssa_find_open(parse_content, expanded_tokens, prev, 40, 41) {
                         .Some(op) => {
                             let mut_ps = op + 1
                             while mut_ps < prev {
-                                let pcomma = ssa_top_comma(parse_content, tokens, mut_ps, prev) ?? prev
+                                let pcomma = ssa_top_comma(parse_content, expanded_tokens, mut_ps, prev) ?? prev
                                 if pcomma > mut_ps {
-                                    let pe = ssa_find_top_assign(parse_content, tokens, mut_ps, pcomma)
-                                    ssa_declare_pattern(mut mut_c, parse_content, tokens, mut_ps, pe, fscope, -1)
+                                    let pe = ssa_find_top_assign(parse_content, expanded_tokens, mut_ps, pcomma)
+                                    ssa_declare_pattern(mut mut_c, parse_content, expanded_tokens, mut_ps, pe, fscope, -1)
                                 }
                                 mut_ps = if pcomma < prev { pcomma + 1 } else { prev }
                             }
@@ -1888,8 +1888,8 @@ pub fn ssa_scan_snapshots(
                     }
                 }
                 let body = i + 2
-                if body < n && ssa_tok_punct(parse_content, tokens, body, 123) {
-                    let close = ssa_find_close(parse_content, tokens, body, 123, 125) ?? (n - 1)
+                if body < n && ssa_tok_punct(parse_content, expanded_tokens, body, 123) {
+                    let close = ssa_find_close(parse_content, expanded_tokens, body, 123, 125) ?? (n - 1)
                     scope_stack.push(fscope)
                     body_opens.push(body)
                     body_close_pops.push(close)
@@ -1899,8 +1899,8 @@ pub fn ssa_scan_snapshots(
                     let mut_end = n
                     let mut_k = body
                     while mut_k < n {
-                        if tokens[mut_k].kind == .Punct && tokens[mut_k].end - tokens[mut_k].start == 1 {
-                            let ch = parse_content.byte(tokens[mut_k].start)
+                        if expanded_tokens[mut_k].kind == .Punct && expanded_tokens[mut_k].end - expanded_tokens[mut_k].start == 1 {
+                            let ch = parse_content.byte(expanded_tokens[mut_k].start)
                             if ch == 40 || ch == 91 || ch == 123 {
                                 mut_depth += 1
                             } else if ch == 41 || ch == 93 || ch == 125 {
@@ -1923,30 +1923,30 @@ pub fn ssa_scan_snapshots(
                 continue
             }
             // Assignment / update writes: simple identifiers and namespace members.
-            if i > 0 && ssa_tok_punct(parse_content, tokens, i, 61)
+            if i > 0 && ssa_tok_punct(parse_content, expanded_tokens, i, 61)
                 && !ssa_in_vec_u64(mut_c.skip_eq, i)
-                && !ssa_token_is_arrow(parse_content, tokens, i)
+                && !ssa_token_is_arrow(parse_content, expanded_tokens, i)
             {
                 let prev = i - 1
-                if prev < n && tokens[prev].kind == .Ident {
-                    if prev >= 2 && ssa_tok_punct(parse_content, tokens, prev - 1, 46)
-                        && tokens[prev - 2].kind == .Ident
+                if prev < n && expanded_tokens[prev].kind == .Ident {
+                    if prev >= 2 && ssa_tok_punct(parse_content, expanded_tokens, prev - 1, 46)
+                        && expanded_tokens[prev - 2].kind == .Ident
                     {
-                        let obj = parse_content[tokens[prev - 2].start..tokens[prev - 2].end].clone()
+                        let obj = parse_content[expanded_tokens[prev - 2].start..expanded_tokens[prev - 2].end].clone()
                         ssa_add_write(mut mut_c, cur_scope, obj, true)
                     } else {
-                        let name = parse_content[tokens[prev].start..tokens[prev].end].clone()
+                        let name = parse_content[expanded_tokens[prev].start..expanded_tokens[prev].end].clone()
                         ssa_add_write(mut mut_c, cur_scope, name, false)
                     }
-                } else if prev < n && ssa_tok_punct(parse_content, tokens, prev, 93) {
-                    match ssa_find_open(parse_content, tokens, prev, 91, 93) {
+                } else if prev < n && ssa_tok_punct(parse_content, expanded_tokens, prev, 93) {
+                    match ssa_find_open(parse_content, expanded_tokens, prev, 91, 93) {
                         .Some(ob) => {
-                            if ob > 0 && tokens[ob - 1].kind == .Ident {
-                                let obj = parse_content[tokens[ob - 1].start..tokens[ob - 1].end].clone()
+                            if ob > 0 && expanded_tokens[ob - 1].kind == .Ident {
+                                let obj = parse_content[expanded_tokens[ob - 1].start..expanded_tokens[ob - 1].end].clone()
                                 ssa_add_write(mut mut_c, cur_scope, obj, true)
                             } else {
                                 let names: Vec<str> = Vec.new()
-                                ssa_collect_pattern(parse_content, tokens, ob, prev + 1, mut names)
+                                ssa_collect_pattern(parse_content, expanded_tokens, ob, prev + 1, mut names)
                                 for name in names {
                                     ssa_add_write(mut mut_c, cur_scope, name, false)
                                 }
@@ -1954,11 +1954,11 @@ pub fn ssa_scan_snapshots(
                         }
                         .None => {}
                     }
-                } else if prev < n && ssa_tok_punct(parse_content, tokens, prev, 125) {
-                    match ssa_find_open(parse_content, tokens, prev, 123, 125) {
+                } else if prev < n && ssa_tok_punct(parse_content, expanded_tokens, prev, 125) {
+                    match ssa_find_open(parse_content, expanded_tokens, prev, 123, 125) {
                         .Some(ob) => {
                             let names: Vec<str> = Vec.new()
-                            ssa_collect_pattern(parse_content, tokens, ob, prev + 1, mut names)
+                            ssa_collect_pattern(parse_content, expanded_tokens, ob, prev + 1, mut names)
                             for name in names {
                                 ssa_add_write(mut mut_c, cur_scope, name, false)
                             }
@@ -1967,17 +1967,17 @@ pub fn ssa_scan_snapshots(
                     }
                 }
             }
-            if i > 0 && (ssa_tok_punct(parse_content, tokens, i, 43)
-                || ssa_tok_punct(parse_content, tokens, i, 45))
-                && i + 1 < n && tokens[i + 1].kind == .Punct && tokens[i + 1].end - tokens[i + 1].start == 1
-                && tokens[i + 1].start == tok.start + 1 && parse_content.byte(tokens[i + 1].start) == parse_content.byte(tok.start)
+            if i > 0 && (ssa_tok_punct(parse_content, expanded_tokens, i, 43)
+                || ssa_tok_punct(parse_content, expanded_tokens, i, 45))
+                && i + 1 < n && expanded_tokens[i + 1].kind == .Punct && expanded_tokens[i + 1].end - expanded_tokens[i + 1].start == 1
+                && expanded_tokens[i + 1].start == tok.start + 1 && parse_content.byte(expanded_tokens[i + 1].start) == parse_content.byte(tok.start)
             {
                 // Postfix/prefix ++/--: mark identifier operand before or after.
-                if i > 0 && tokens[i - 1].kind == .Ident {
-                    let name = parse_content[tokens[i - 1].start..tokens[i - 1].end].clone()
+                if i > 0 && expanded_tokens[i - 1].kind == .Ident {
+                    let name = parse_content[expanded_tokens[i - 1].start..expanded_tokens[i - 1].end].clone()
                     ssa_add_write(mut mut_c, cur_scope, name, false)
-                } else if i + 2 < n && tokens[i + 2].kind == .Ident {
-                    let name = parse_content[tokens[i + 2].start..tokens[i + 2].end].clone()
+                } else if i + 2 < n && expanded_tokens[i + 2].kind == .Ident {
+                    let name = parse_content[expanded_tokens[i + 2].start..expanded_tokens[i + 2].end].clone()
                     ssa_add_write(mut mut_c, cur_scope, name, false)
                 }
             }
@@ -1985,11 +1985,11 @@ pub fn ssa_scan_snapshots(
         if tok.kind == .Ident {
             let word = parse_content[tok.start..tok.end].clone()
             if word == "toMatchInlineSnapshot" || word == "toThrowErrorMatchingInlineSnapshot" {
-                if i >= 2 && ssa_tok_punct(parse_content, tokens, i - 1, 46) {
+                if i >= 2 && ssa_tok_punct(parse_content, expanded_tokens, i - 1, 46) {
                     ssa_record_snapshot(
                         mut mut_c,
                         parse_content,
-                        tokens,
+                        expanded_tokens,
                         i,
                         false,
                         cur_scope,
@@ -2001,11 +2001,11 @@ pub fn ssa_scan_snapshots(
             match sal_token_string_value(parse_content, tok) {
                 .Some(val) => {
                     if val == "toMatchInlineSnapshot" || val == "toThrowErrorMatchingInlineSnapshot" {
-                        if i >= 1 && ssa_tok_punct(parse_content, tokens, i - 1, 91) {
+                        if i >= 1 && ssa_tok_punct(parse_content, expanded_tokens, i - 1, 91) {
                             ssa_record_snapshot(
                                 mut mut_c,
                                 parse_content,
-                                tokens,
+                                expanded_tokens,
                                 i,
                                 true,
                                 cur_scope,
@@ -2020,7 +2020,7 @@ pub fn ssa_scan_snapshots(
         i += 1
     }
     ssa_apply_writes(mut mut_c)
-    ssa_resolve_aliases(mut mut_c, parse_content, tokens)
+    ssa_resolve_aliases(mut mut_c, parse_content, expanded_tokens)
     // Deduplicate by start offset, sort by offset, suppress and emit.
     let mut_snaps = mut_c.snapshots.clone()
     mut_snaps.sort_by { a, b =>
@@ -2040,7 +2040,7 @@ pub fn ssa_scan_snapshots(
         if !ssa_callee_expect(
             mut_c,
             parse_content,
-            tokens,
+            expanded_tokens,
             s.callee_start,
             s.callee_end,
             s.scope_id,

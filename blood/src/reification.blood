@@ -205,19 +205,20 @@ pub struct LegacyWorkflowDiagnosticDetails {
     pub location: Option<SourceLocation>
 }
 
-pub fn LegacyWorkflowDiagnosticDetails.new(
+pub fn LegacyWorkflowDiagnosticDetails.new<S: Show>(
     message: str,
     why: str,
-    suggestion: str,
+    suggestion_src: S,
     measurement_hint: str,
     ai_handoff: str,
     score: u64,
 ) -> LegacyWorkflowDiagnosticDetails {
+    let suggestion: str = std.text.show(suggestion_src)
     LegacyWorkflowDiagnosticDetails {
         scope: .None,
         message: message.clone(),
         why: why.clone(),
-        suggestion: suggestion.clone(),
+        suggestion: suggestion,
         measurement_hint: measurement_hint.clone(),
         ai_handoff: ai_handoff.clone(),
         score,

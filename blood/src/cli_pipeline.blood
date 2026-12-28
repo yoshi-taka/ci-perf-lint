@@ -37,7 +37,7 @@ pub fn cli_render_workflow_selection(paths: Vec<str>) -> str {
     cli_render_workflow_selection_with_root(paths, "")
 }
 
-pub fn cli_scope_included(f: Diagnostic, workflow_only: bool, repository_only: bool) -> bool {
+priv fn cli_scope_included(f: Diagnostic, workflow_only: bool, repository_only: bool) -> bool {
     if workflow_only {
         return f.scope != .Some(.Repository)
     }
@@ -66,13 +66,11 @@ pub fn cli_apply_severity_promotion(findings: Vec<Diagnostic>, mode: str) -> Vec
     if mode != "strict" {
         return findings.clone()
     }
-    let has_warning_or_higher = false
-    for f in findings.clone() {
+    let has_warning_or_higher = for f in findings.clone() {
         if f.severity.rank() >= 1 {
-            has_warning_or_higher = true
-            break
+            break true
         }
-    }
+    } else { false }
     if has_warning_or_higher {
         return findings.clone()
     }
@@ -140,7 +138,7 @@ pub fn cli_apply_limited_actions_priority(findings: Vec<Diagnostic>) -> Vec<Diag
     out
 }
 
-pub fn cli_filter_findings(
+priv fn cli_filter_findings(
     findings: Vec<Diagnostic>,
     mode: str,
     workflow_only: bool,

@@ -144,34 +144,34 @@ fn vs_comparator_bounds(spec: str) -> Option<VersionBounds> {
 }
 
 fn vs_simple_bounds(trimmed: str) -> Option<VersionBounds> {
-    let trimmed = trimmed.trim().clone()
-    if trimmed.len() == 0 {
+    let text = trimmed.trim().clone()
+    if text.len() == 0 {
         return .None
     }
     let mut_i: u64 = 0
     let mut_prefix = ""
-    let first = trimmed.byte(0)
+    let first = text.byte(0)
     if first == 126 || first == 94 || first == 61 || first == 118 {
-        mut_prefix = trimmed[..1].clone()
+        mut_prefix = text[..1].clone()
         mut_i = 1
     }
-    let (major, after_major) = match vs_parse_digits(trimmed, mut_i) { .Some(v) => v, .None => return .None }
+    let (major, after_major) = match vs_parse_digits(text, mut_i) { .Some(v) => v, .None => return .None }
     mut_i = after_major
     let mut_minor: Option<u64> = .None
     let mut_patch: Option<u64> = .None
-    if mut_i < trimmed.len() && trimmed.byte(mut_i) == 46 {
+    if mut_i < text.len() && text.byte(mut_i) == 46 {
         mut_i += 1
-        let (m, after_m) = match vs_parse_digits(trimmed, mut_i) { .Some(v) => v, .None => return .None }
+        let (m, after_m) = match vs_parse_digits(text, mut_i) { .Some(v) => v, .None => return .None }
         mut_minor = .Some(m)
         mut_i = after_m
-        if mut_i < trimmed.len() && trimmed.byte(mut_i) == 46 {
+        if mut_i < text.len() && text.byte(mut_i) == 46 {
             mut_i += 1
-            let (p, after_p) = match vs_parse_digits(trimmed, mut_i) { .Some(v) => v, .None => return .None }
+            let (p, after_p) = match vs_parse_digits(text, mut_i) { .Some(v) => v, .None => return .None }
             mut_patch = .Some(p)
             mut_i = after_p
         }
     }
-    if mut_i != trimmed.len() {
+    if mut_i != text.len() {
         return .None
     }
     let minor = mut_minor ?? 0

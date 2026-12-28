@@ -329,7 +329,7 @@ fn rv_package_key_location(text: str, key: str) -> (u64, u64) {
     }
 }
 
-fn rv_build_finding(
+fn rv_build_finding<S: Show>(
     context: RuleContext,
     rule_id: str,
     path: str,
@@ -337,7 +337,7 @@ fn rv_build_finding(
     column: u64,
     message: str,
     why: str,
-    suggestion: str,
+    suggestion: S,
     measurement: str,
     ai: str,
 ) -> Diagnostic {

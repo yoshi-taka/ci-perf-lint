@@ -1086,8 +1086,7 @@ fn hp_hatch_workflow_candidates(
                 si += 1
                 continue
             }
-            let mut_reported = false
-            for command in commands {
+            let mut_reported = for command in commands {
                 if hp_env_contains(command.environment, "HATCH_PROJECT")
                     || hp_env_contains(command.environment, "HATCH_CONFIG")
                 {
@@ -1112,13 +1111,12 @@ fn hp_hatch_workflow_candidates(
                                 directory: project.directory.clone(),
                                 selected: command.selected.clone(),
                             })
-                            mut_reported = true
-                            break
+                            break true
                         }
                     }
                     .None => {}
                 }
-            }
+            } else { false }
             if mut_reported {
                 break
             }

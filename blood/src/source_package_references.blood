@@ -183,11 +183,7 @@ fn source_package_discover_workspace_paths(
     }
     let patterns: Vec<str> = Vec.new()
     let mut_non_string = false
-    if manifests.contains(".") {
-        let root = manifests.get(".") ?? SourcePackageManifest {
-            directory: ".",
-            value: source_config_empty_object(),
-        }
+    if manifests.lookup(".") is .Some(root) {
         if source_config_obj_has(root.value, "workspaces") {
             let workspaces = source_config_obj_get(root.value, "workspaces") ?? .Null
             match workspaces.clone() {
@@ -351,37 +347,30 @@ fn source_package_discover_workspace_paths(
             continue
         }
         let segments = manifest_dir.split("/")
-        let mut_skip = false
-        for segment in segments.clone() {
+        let mut_skip = for segment in segments.clone() {
             if source_package_always_ignored_segment(segment) {
-                mut_skip = true
-                break
+                break true
             }
             if mut_broad_ignore && source_package_broad_ignored_segment(segment) {
-                mut_skip = true
-                break
+                break true
             }
-        }
+        } else { false }
         if mut_skip {
             continue
         }
-        let mut_matched = false
-        for pattern in positive.clone() {
+        let mut_matched = for pattern in positive.clone() {
             if source_package_workspace_pattern_matches(pattern, manifest_dir) {
-                mut_matched = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !mut_matched {
             continue
         }
-        let mut_excluded = false
-        for pattern in negative.clone() {
+        let mut_excluded = for pattern in negative.clone() {
             if source_package_workspace_pattern_matches(pattern, manifest_dir) {
-                mut_excluded = true
-                break
+                break true
             }
-        }
+        } else { false }
         if mut_excluded {
             continue
         }
@@ -459,13 +448,11 @@ fn source_package_agreed_target(
             }
         }
         .Object { keys, values } => {
-            let mut_all_conditional = true
-            for key in std.buf.view_of(keys) {
+            let mut_all_conditional = for key in std.buf.view_of(keys) {
                 if key.starts_with(".") {
-                    mut_all_conditional = false
-                    break
+                    break false
                 }
-            }
+            } else { true }
             if mut_all_conditional {
                 for item in std.buf.view_of(values) {
                     alternatives.push(item.clone())

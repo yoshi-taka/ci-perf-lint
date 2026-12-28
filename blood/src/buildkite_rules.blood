@@ -410,13 +410,11 @@ pub fn collect_missing_dependency_cache_buildkite(pipelines: Vec<BuildkitePipeli
                 continue
             }
             let covered = pipeline.has_cache_attribute || {
-                let all_covered = true
-                for f in families.clone() {
+                let all_covered = for f in families.clone() {
                     if !br_has_known_cache_surface(step, f) {
-                        all_covered = false
-                        break
+                        break false
                     }
-                }
+                } else { true }
                 all_covered
             }
             if covered {

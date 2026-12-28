@@ -21,7 +21,7 @@ fn pddb31_indent(text: str) -> str {
     out
 }
 
-fn pddb31_wf(
+priv fn pddb31_wf(
     run: str,
     job_disabled: bool,
     step_disabled: bool,

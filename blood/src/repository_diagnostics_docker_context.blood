@@ -877,13 +877,14 @@ fn rdcx_collect_persistent_buildkite_targets(scan: RepositoryScanContext) -> Vec
     out
 }
 
-fn rdcx_collect_text_targets(
+fn rdcx_collect_text_targets<S: Show>(
     text: str,
     directory: str,
     workflow_path: str,
-    job_id: str,
+    job_id_src: S,
     scan: RepositoryScanContext,
 ) -> Vec<DcxTarget> {
+    let job_id: str = std.text.show(job_id_src)
     let out: Vec<DcxTarget> = Vec.new()
     let dir = rdcx_normalize(directory)
     if dir.contains("$") || dir.contains("`") {

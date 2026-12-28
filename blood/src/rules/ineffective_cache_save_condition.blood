@@ -504,16 +504,14 @@ pub fn check_ineffective_cache_save_condition(workflow: WorkflowDocument) -> Vec
                 index += 1
                 continue
             }
-            let found_unreachable = false
-            for term in terms {
+            let found_unreachable = for term in terms {
                 if ics_evaluate_term(workflow, reachability, term) == .Unreachable {
                     if first_unreachable_term.is_empty() {
                         first_unreachable_term = ics_describe_term(term)
                     }
-                    found_unreachable = true
-                    break
+                    break true
                 }
-            }
+            } else { false }
             if found_unreachable {
                 offenders.push(index)
             }

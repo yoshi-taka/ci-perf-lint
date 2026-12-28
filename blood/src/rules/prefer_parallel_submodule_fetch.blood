@@ -158,11 +158,9 @@ fn psf_count_state(raw: YamlValue) -> PsfCountState {
 }
 
 fn psf_git_config_env_state(env: Map<str, YamlValue>) -> PsfParallelState {
-    let count: PsfCountState = if env.contains("GIT_CONFIG_COUNT") {
-        let raw: YamlValue = env.get("GIT_CONFIG_COUNT") ?? .Null
-        psf_count_state(raw)
-    } else {
-        PsfCountState.Default
+    let count: PsfCountState = match env.lookup("GIT_CONFIG_COUNT") {
+        .Some(raw) => psf_count_state(raw),
+        .None => PsfCountState.Default
     }
 
     let pairs: Vec<(str, YamlValue)> = Vec.new()

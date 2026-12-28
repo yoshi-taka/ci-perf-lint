@@ -28,8 +28,7 @@ pub fn check_nox_without_uv_backend(
                 step.run ?? "",
                 workflow_step_env(workflow, job, step),
             )
-            let untuned = false
-            for command in commands {
+            let untuned = for command in commands {
                 if command.needs_uv {
                     let wd = workflow_working_directory(workflow, job, step)
                     let configured = match context.scan_context {
@@ -37,11 +36,10 @@ pub fn check_nox_without_uv_backend(
                         .None => false
                     };
                     if !configured {
-                        untuned = true
-                        break
+                        break true
                     }
                 }
-            }
+            } else { false }
             if !untuned {
                 continue
             }

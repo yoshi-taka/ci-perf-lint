@@ -540,13 +540,11 @@ fn dfa_installs_apt_with_recommends(instr: RdrtInstr) -> bool {
         if direct.name != "apt" && direct.name != "apt-get" {
             continue
         }
-        let simulated = false
-        for arg in direct.args.clone() {
+        let simulated = for arg in direct.args.clone() {
             if dfa_apt_simulation_arg(arg) {
-                simulated = true
-                break
+                break true
             }
-        }
+        } else { false }
         if simulated {
             continue
         }
@@ -827,21 +825,18 @@ fn dfa_describe_later_cleanup(
             break
         }
         let commands = dfa_docker_run_commands(instr)
-        let mut_break = false
-        for tokens in commands.clone() {
+        let mut_break = for tokens in commands.clone() {
             let direct = dfa_direct_command(tokens);
             if direct.name == "export" || direct.name == "unset" || direct.name == "cd" {
-                mut_break = true
-                break
+                break true
             }
             if direct.args.len() >= 2 && direct.args[0] == "config"
                 && (direct.args[1] == "set" || direct.args[1] == "delete"
                     || direct.args[1] == "unset")
             {
-                mut_break = true
-                break
+                break true
             }
-        }
+        } else { false }
         if mut_break {
             break
         }
@@ -857,13 +852,11 @@ fn dfa_describe_later_cleanup(
         }
         let next_remaining: Vec<str> = Vec.new()
         for cache in remaining.clone() {
-            let mut_removed = false
-            for tokens in commands {
+            let mut_removed = for tokens in commands {
                 if dfa_removes_directory(tokens, cache, instr.text) {
-                    mut_removed = true
-                    break
+                    break true
                 }
-            }
+            } else { false }
             if mut_removed {
                 evidence.push("RUN line ${origin.start_line} -> RUN line ${instr.start_line} (${cache})".clone())
             } else {
@@ -1278,21 +1271,18 @@ fn dfa_describe_later_rpm_cleanup(
             break
         }
         let commands = dfa_docker_run_commands(instr)
-        let mut_break = false
-        for tokens in commands.clone() {
+        let mut_break = for tokens in commands.clone() {
             let direct = dfa_direct_command(tokens);
             if direct.name == "export" || direct.name == "unset" || direct.name == "cd" {
-                mut_break = true
-                break
+                break true
             }
             if direct.args.len() >= 2 && direct.args[0] == "config"
                 && (direct.args[1] == "set" || direct.args[1] == "delete"
                     || direct.args[1] == "unset")
             {
-                mut_break = true
-                break
+                break true
             }
-        }
+        } else { false }
         if mut_break {
             break
         }
@@ -1310,22 +1300,19 @@ fn dfa_describe_later_rpm_cleanup(
         for pair in remaining.clone() {
             let tool = pair.0.clone()
             let cache = pair.1.clone()
-            let mut_cleaned = false
-            for tokens in commands {
+            let mut_cleaned = for tokens in commands {
                 if dfa_removes_directory(tokens, cache, instr.text) {
-                    mut_cleaned = true
-                    break
+                    break true
                 }
                 match dfa_rpm_command(tokens) {
                     .Some(cmd) => {
                         if cmd.name == tool && cmd.clean && cmd.paths.contains(cache) {
-                            mut_cleaned = true
-                            break
+                            break true
                         }
                     }
                     .None => {}
                 }
-            }
+            } else { false }
             if mut_cleaned {
                 evidence.push("RUN line ${origin.start_line} -> RUN line ${instr.start_line} (${cache})".clone())
             } else {

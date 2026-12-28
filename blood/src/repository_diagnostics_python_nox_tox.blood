@@ -76,18 +76,16 @@ pub fn collect_nox_without_uv_backend_repository(
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
     let uses_nox = context.python.uses_nox || {
-        let found = false
-        for name in ["noxfile.py", "pyproject.toml", "requirements.txt", "tox.ini"] {
+        let found = for name in ["noxfile.py", "pyproject.toml", "requirements.txt", "tox.ini"] {
             match pnt_cached(scan, name) {
                 .Some(text) => {
                     if pnt_contains_word_ci(text, "nox") {
-                        found = true
-                        break
+                        break true
                     }
                 }
                 .None => {}
             }
-        }
+        } else { false }
         found
     }
     if !uses_nox {

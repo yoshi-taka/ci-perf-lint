@@ -234,17 +234,14 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                 }
                 let root_checkout = !checkout_path.present || checkout_path.text == "."
                 let root_lock = {
-                    let found = false
-                    for name in matching_names.clone() {
+                    let found = for name in matching_names.clone() {
                         if scan.cached_has(name) {
-                            found = true
-                            break
+                            break true
                         }
-                    }
+                    } else { false }
                     found
                 }
-                let mut_nested = false
-                for candidate in job.steps {
+                let mut_nested = for candidate in job.steps {
                     if candidate.run.is_none() {
                         continue
                     }
@@ -256,10 +253,9 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                         manager,
                         matching_names,
                     ) {
-                        mut_nested = true
-                        break
+                        break true
                     }
-                }
+                } else { false }
                 if root_checkout && root_lock && !mut_nested {
                     continue
                 }
@@ -267,13 +263,11 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                     continue
                 }
                 let any_matching_lock = {
-                    let found = false
-                    for name in matching_names.clone() {
+                    let found = for name in matching_names.clone() {
                         if lock_types.contains(name) {
-                            found = true
-                            break
+                            break true
                         }
-                    }
+                    } else { false }
                     found
                 }
                 if !root_lock && !any_matching_lock {
