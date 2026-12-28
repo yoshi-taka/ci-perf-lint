@@ -337,35 +337,8 @@ fn rsc_git_file_list(
     rsc_git_ls_files_raw(scan.repo_root, extra_args)
 }
 
-fn rsc_git_record_mode(record: str) -> Option<str> {
-    if record.len() < 8 || record.byte(6) != 32 {
-        return .None
-    }
-    let tab = record.find("\t") ?? record.len()
-    if tab <= 6 || tab >= record.len() {
-        return .None
-    }
-    let i: u64 = 0
-    while i < 6 {
-        let b = record.byte(i)
-        if b < 48 || b > 55 {
-            return .None
-        }
-        i += 1
-    }
-    .Some(record[0..6].clone())
-}
-
-fn rsc_git_record_path(record: str) -> str {
-    if rsc_git_record_mode(record.clone()) is .Some(_) {
-        let tab = record.find("\t") ?? 0
-        return record[tab + 1..].clone()
-    }
-    record.clone()
-}
-
-fn rsc_walk_fs_inventory_at(root: str, prefix: str) -> Vec<str> needs { std.sys.Fs } {
-    let opts = walk.Options.new([root.clone()])
+fn rsc_walk_fs_inventory(scan: RepositoryScanContext) -> Vec<str> needs { std.sys.Fs } {
+    let opts = walk.Options.new([scan.repo_root.clone()])
     opts.hidden = true
     opts.sorted = false
     opts.enter_git = false
@@ -375,129 +348,34 @@ fn rsc_walk_fs_inventory_at(root: str, prefix: str) -> Vec<str> needs { std.sys.
     loop {
         match w.next() {
             .Some(entry) => {
-                if entry.kind is std.sys.FileKind.File {
-                    let full = if prefix.len() == 0 {
-                        entry.rel.clone()
-                    } else {
-                        "${prefix}/${entry.rel}".clone()
-                    }
-                    if !rsc_path_has_ignored_dir(full.clone()) {
-                        files.push(full)
-                    }
+                if entry.kind is std.sys.FileKind.File
+                    && !rsc_path_has_ignored_dir(entry.rel.clone())
+                {
+                    files.push(entry.rel.clone())
                 }
             }
             .None => break
         }
     }
-    files
-}
-
-fn rsc_walk_fs_inventory(scan: RepositoryScanContext) -> Vec<str> needs { std.sys.Fs } {
-    let files = rsc_walk_fs_inventory_at(scan.repo_root, "".clone())
     files.sort()
     files
 }
 
-/// Git file inventory plus tracked-only paths from one `git ls-files -s`
-/// invocation. Submodule contents are listed with the filesystem walk so
-/// hidden/untracked/gitignored/ignored-directory behavior matches the
-/// fallback inventory without extra git processes. Returns None outside git.
-fn rsc_git_inventory(
-    root: str,
-) -> Option<(Vec<str>, Vec<str>)> needs { std.sys.Fs, std.sys.Process } {
-    let records = rsc_git_ls_files_raw(
-        root.clone(),
-        [
-            "-s".clone(),
-            "--cached".clone(),
-            "--others".clone(),
-            "--exclude-standard".clone(),
-        ],
-    ) ?? return .None
-    let files: Vec<str> = Vec.new()
-    let tracked: Vec<str> = Vec.new()
-    let submodules: Vec<str> = Vec.new()
-    for record in records {
-        match rsc_git_record_mode(record.clone()) {
-            .Some(mode) => {
-                let path = rsc_git_record_path(record)
-                tracked.push(path.clone())
-                if mode == "160000" {
-                    submodules.push(path)
-                    continue
-                }
-                if mode.starts_with("100") {
-                    files.push(path)
-                }
-            }
-            .None => {
-                let abs = if root == "." {
-                    record.clone()
-                } else {
-                    "${root}/${record}".clone()
-                }
-                let stat = std.sys.Fs.lstat(abs) catch { _ => continue }
-                if stat.kind is std.sys.FileKind.File {
-                    files.push(record.clone())
-                }
-            }
-        }
-    }
-    for sub in submodules {
-        let child_root = if root == "." {
-            sub.clone()
-        } else {
-            "${root}/${sub}".clone()
-        }
-        for f in rsc_walk_fs_inventory_at(child_root, sub.clone()) {
-            files.push(f.clone())
-        }
-    }
-    let filtered: Vec<str> = Vec.new()
-    for path in files {
-        if !rsc_path_has_ignored_dir(path.clone()) {
-            filtered.push(path.clone())
-        }
-    }
-    filtered.sort()
-    tracked.sort()
-    .Some((filtered, tracked))
-}
-
 /// Combined full inventory and tracked-only paths for repository context
-/// construction, reusing one git listing.
+/// construction. Visible files come from a single sorted filesystem walk;
+/// tracked-only paths use git ls-files when available.
 pub fn RepositoryScanContext.inventory_and_tracked(
     scan: RepositoryScanContext,
 ) -> (Vec<str>, Option<Vec<str>>) needs { std.sys.Fs, std.sys.Process } {
-    match rsc_git_inventory(scan.repo_root) {
-        .Some(pair) => {
-            let tracked = pair.1
-            let files = pair.0
-            let tracked_opt: Option<Vec<str>> = if tracked.len() == 0 {
-                .None
-            } else {
-                .Some(tracked)
-            }
-            (files, tracked_opt)
-        }
-        .None => {
-            let files = rsc_walk_fs_inventory(scan)
-            (files, .None)
-        }
-    }
+    let files = scan.walk_files(".")
+    let tracked = scan.tracked_files()
+    (files, tracked)
 }
 
-/// Git-aware file inventory (tracked + untracked non-ignored files, including
-/// hidden files and initialized submodule contents). Prefers `git ls-files`
-/// and falls back to the bounded filesystem walk only outside git or when git
-/// is unavailable.
 fn rsc_walk_inventory(
     scan: RepositoryScanContext,
-) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
-    match rsc_git_inventory(scan.repo_root) {
-        .Some(pair) => pair.0,
-        .None => rsc_walk_fs_inventory(scan)
-    }
+) -> Vec<str> needs { std.sys.Fs } {
+    rsc_walk_fs_inventory(scan)
 }
 
 /// Tracked-only file list, matching the large-file collector's `git ls-files`
@@ -517,7 +395,7 @@ pub fn RepositoryScanContext.tracked_files(
 pub fn RepositoryScanContext.walk_files(
     scan: RepositoryScanContext,
     relative_dir: str,
-) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = Vec.new()
     let rel = relative_dir.trim().clone()
     if scan.inventory_ready {
@@ -548,7 +426,7 @@ pub fn RepositoryScanContext.walk_files(
 
 pub fn RepositoryScanContext.sorted_files(
     scan: RepositoryScanContext,
-) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+) -> Vec<str> needs { std.sys.Fs } {
     scan.walk_files(".")
 }
 
@@ -1179,7 +1057,7 @@ fn rsc_relative_to_root(scan: RepositoryScanContext, line: str) -> str {
 /// library (no external bgrep process) and drop ignored directories.
 pub fn RepositoryScanContext.estimate_visible_file_count(
     scan: RepositoryScanContext,
-) -> Option<u64> needs { std.sys.Fs, std.sys.Process } {
+) -> Option<u64> needs { std.sys.Fs } {
     if scan.inventory_ready {
         return .Some(scan.sorted_paths.len())
     }
