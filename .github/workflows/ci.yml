@@ -107,10 +107,6 @@ jobs:
       BLOOD_VERSION: "0.0.25"
 
     steps:
-      - name: Mount tmpdskfs workspace
-        uses: yoshi-taka/tmpdskfs@main
-        with:
-          mount-point: ${{ github.workspace }}
       - name: Enable Git parallel checkout
         run: git config --global checkout.workers 0
       - name: Checkout
@@ -161,50 +157,44 @@ jobs:
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             base="$(git rev-parse HEAD^)"
           fi
-          mkdir -p "${{ github.workspace }}/.tmpdskfs"
           echo "sha=$base" >> "$GITHUB_OUTPUT"
-          git worktree add --detach "${{ github.workspace }}/.tmpdskfs/profile-base" "$base"
+          git worktree add --detach "$RUNNER_TEMP/profile-base" "$base"
 
       - name: Fetch Blood packages (head)
         working-directory: blood
         run: blood pkg fetch
 
       - name: Fetch Blood packages (base)
-        working-directory: ${{ github.workspace }}/.tmpdskfs/profile-base/blood
+        working-directory: ${{ runner.temp }}/profile-base/blood
         run: blood pkg fetch
 
       - name: Clone pinned profile corpora
         run: |
           set -euo pipefail
-          corpora="${{ github.workspace }}/.tmpdskfs/profile-corpora"
-          mkdir -p "$corpora"
-          git clone --quiet --depth 1 --branch release-v1.1.0 https://github.com/yoshi-taka/mmntjs.git "$corpora/moment2"
-          git clone --quiet --depth 1 --branch v0.4.1 https://github.com/yoshi-taka/fast-cache-action.git "$corpora/fast-cache-action"
-          git clone --quiet --depth 1 --branch v1.7.0 https://github.com/yoshi-taka/ci-perf-lint.git "$corpora/actions-performance-lint"
+          mkdir -p "$RUNNER_TEMP/profile-corpora"
+          git clone --quiet --depth 1 --branch release-v1.1.0 https://github.com/yoshi-taka/mmntjs.git "$RUNNER_TEMP/profile-corpora/moment2"
+          git clone --quiet --depth 1 --branch v0.4.1 https://github.com/yoshi-taka/fast-cache-action.git "$RUNNER_TEMP/profile-corpora/fast-cache-action"
+          git clone --quiet --depth 1 --branch v1.7.0 https://github.com/yoshi-taka/ci-perf-lint.git "$RUNNER_TEMP/profile-corpora/actions-performance-lint"
 
       - name: Save base performance baselines
-        working-directory: ${{ github.workspace }}/.tmpdskfs/profile-base/blood
+        working-directory: ${{ runner.temp }}/profile-base/blood
         run: |
           set -euo pipefail
-          receipts="${{ github.workspace }}/.tmpdskfs/profile-receipts"
-          corpora="${{ github.workspace }}/.tmpdskfs/profile-corpora"
-          mkdir -p "$receipts"
+          mkdir -p "$RUNNER_TEMP/profile-receipts"
           for repo in moment2 fast-cache-action actions-performance-lint; do
             blood profile actions_performance_lint.main --release --no-checksum --allow-exit 0,1 \
-              --save "$receipts/$repo.json" \
-              -- "$corpora/$repo" --findings-only --format json > /dev/null
+              --save "$RUNNER_TEMP/profile-receipts/$repo.json" \
+              -- "$RUNNER_TEMP/profile-corpora/$repo" --findings-only --format json > /dev/null
           done
 
       - name: Compare head performance against base
         working-directory: blood
         run: |
           set -euo pipefail
-          receipts="${{ github.workspace }}/.tmpdskfs/profile-receipts"
-          corpora="${{ github.workspace }}/.tmpdskfs/profile-corpora"
           for repo in moment2 fast-cache-action actions-performance-lint; do
             blood profile actions_performance_lint.main --release --no-checksum --allow-exit 0,1 \
-              --compare "$receipts/$repo.json" \
-              -- "$corpora/$repo" --findings-only --format json
+              --compare "$RUNNER_TEMP/profile-receipts/$repo.json" \
+              -- "$RUNNER_TEMP/profile-corpora/$repo" --findings-only --format json > /dev/null
           done
 
   blood-macos:
