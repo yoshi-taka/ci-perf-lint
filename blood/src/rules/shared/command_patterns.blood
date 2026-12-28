@@ -3,8 +3,20 @@ namespace actions_performance_lint
 // Port of src/rules/shared/command-patterns.ts. The TS process caches are
 // dropped (no global caches in the port); everything is pure.
 
+pub enum ShellTokenText {
+    Borrowed(view str)
+    Owned(str)
+}
+
+pub fn ShellTokenText.as_str(t: ShellTokenText) -> view str from { t } {
+    match t {
+        .Borrowed(v) => v,
+        .Owned(s) => s
+    }
+}
+
 pub struct ShellToken {
-    pub text: str
+    pub text: ShellTokenText
     pub index: u64
 }
 
@@ -14,6 +26,22 @@ fn is_space_byte(b: u8) -> bool {
 
 fn is_separator_byte(b: u8) -> bool {
     b == 59 || b == 38 || b == 124 || b == 40 || b == 41 || b == 60 || b == 62
+}
+
+fn has_line_continuation(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 92 {
+            if i + 1 < text.len() && text.byte(i + 1) == 10 {
+                return true
+            }
+            if i + 2 < text.len() && text.byte(i + 1) == 13 && text.byte(i + 2) == 10 {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
 }
 
 /// `text.replace(/\\\r?\n/g, " ")`
@@ -48,63 +76,122 @@ fn join_continuations(text: str) -> str {
 }
 
 /// Tokenizes with `(?:'[^']*'|"[^"]*"|\\[^\r\n]|[^\s'"\\;&|()<>])+|[;&|()<>]|\r?\n`.
-pub fn shell_tokens(text: str) -> Vec<ShellToken> {
+pub fn shell_tokens(text: str) -> Vec<ShellToken> from { text } {
     let tokens: Vec<ShellToken> = Vec.new()
-    let src = join_continuations(text)
-    let i: u64 = 0
-    while i < src.len() {
-        let b = src.byte(i)
-        if b == 10 {
-            tokens.push(ShellToken { text: "\n", index: i })
-            i += 1
-            continue
-        }
-        if b == 13 && i + 1 < src.len() && src.byte(i + 1) == 10 {
-            tokens.push(ShellToken { text: "\n", index: i })
-            i += 2
-            continue
-        }
-        if is_separator_byte(b) {
-            tokens.push(ShellToken { text: src[i..i + 1].clone(), index: i })
-            i += 1
-            continue
-        }
-        if is_space_byte(b) {
-            i += 1
-            continue
-        }
-        let start = i
-        let going = true
-        while going && i < src.len() {
-            let c = src.byte(i)
-            if c == 39 || c == 34 {
-                let quote = c
-                let j = i + 1
-                while j < src.len() && src.byte(j) != quote {
-                    j += 1
-                }
-                if j < src.len() {
-                    i = j + 1
-                } else {
+    if has_line_continuation(text) {
+        let src = join_continuations(text)
+        let i: u64 = 0
+        while i < src.len() {
+            let b = src.byte(i)
+            if b == 10 {
+                tokens.push(ShellToken { text: .Owned("\n"), index: i })
+                i += 1
+                continue
+            }
+            if b == 13 && i + 1 < src.len() && src.byte(i + 1) == 10 {
+                tokens.push(ShellToken { text: .Owned("\n"), index: i })
+                i += 2
+                continue
+            }
+            if is_separator_byte(b) {
+                tokens.push(ShellToken { text: .Owned(src[i..i + 1].clone()), index: i })
+                i += 1
+                continue
+            }
+            if is_space_byte(b) {
+                i += 1
+                continue
+            }
+            let start = i
+            let going = true
+            while going && i < src.len() {
+                let c = src.byte(i)
+                if c == 39 || c == 34 {
+                    let quote = c
+                    let j = i + 1
+                    while j < src.len() && src.byte(j) != quote {
+                        j += 1
+                    }
+                    if j < src.len() {
+                        i = j + 1
+                    } else {
+                        going = false
+                    }
+                } else if c == 92 {
+                    if i + 1 < src.len() && src.byte(i + 1) != 10 && src.byte(i + 1) != 13 {
+                        i += 2
+                    } else {
+                        going = false
+                    }
+                } else if is_space_byte(c) || is_separator_byte(c) {
                     going = false
-                }
-            } else if c == 92 {
-                if i + 1 < src.len() && src.byte(i + 1) != 10 && src.byte(i + 1) != 13 {
-                    i += 2
                 } else {
-                    going = false
+                    i += 1
                 }
-            } else if is_space_byte(c) || is_separator_byte(c) {
-                going = false
+            }
+            if i > start {
+                tokens.push(ShellToken { text: .Owned(src[start..i].clone()), index: start })
             } else {
+                // Unmatched quote or dangling escape: the regex would skip it.
                 i += 1
             }
         }
-        if i > start {
-            tokens.push(ShellToken { text: src[start..i].clone(), index: start })
-        } else {
-            // Unmatched quote or dangling escape: the regex would skip it.
-            i += 1
+    } else {
+        let i: u64 = 0
+        while i < text.len() {
+            let b = text.byte(i)
+            if b == 10 {
+                tokens.push(ShellToken { text: .Borrowed(text[i..i + 1]), index: i })
+                i += 1
+                continue
+            }
+            if b == 13 && i + 1 < text.len() && text.byte(i + 1) == 10 {
+                tokens.push(ShellToken { text: .Owned("\n"), index: i })
+                i += 2
+                continue
+            }
+            if is_separator_byte(b) {
+                tokens.push(ShellToken { text: .Borrowed(text[i..i + 1]), index: i })
+                i += 1
+                continue
+            }
+            if is_space_byte(b) {
+                i += 1
+                continue
+            }
+            let start = i
+            let going = true
+            while going && i < text.len() {
+                let c = text.byte(i)
+                if c == 39 || c == 34 {
+                    let quote = c
+                    let j = i + 1
+                    while j < text.len() && text.byte(j) != quote {
+                        j += 1
+                    }
+                    if j < text.len() {
+                        i = j + 1
+                    } else {
+                        going = false
+                    }
+                } else if c == 92 {
+                    if i + 1 < text.len() && text.byte(i + 1) != 10 && text.byte(i + 1) != 13 {
+                        i += 2
+                    } else {
+                        going = false
+                    }
+                } else if is_space_byte(c) || is_separator_byte(c) {
+                    going = false
+                } else {
+                    i += 1
+                }
+            }
+            if i > start {
+                tokens.push(ShellToken { text: .Borrowed(text[start..i]), index: start })
+            } else {
+                // Unmatched quote or dangling escape: the regex would skip it.
+                i += 1
+            }
         }
     }
     tokens
@@ -115,18 +202,19 @@ pub fn has_shell_input_document(text: str) -> bool {
     let comment = false
     let previous_less_than_end: Option<u64> = .None
     for token in shell_tokens(text) {
-        if token.text == "\n" {
+        let token_text = token.text.as_str()
+        if token_text == "\n" {
             comment = false
         }
         if comment {
             continue
         }
-        if token.text.starts_with("#") {
+        if token_text.starts_with("#") {
             comment = true
-        } else if token.text == "<" && previous_less_than_end == .Some(token.index) {
+        } else if token_text == "<" && previous_less_than_end == .Some(token.index) {
             return true
         }
-        previous_less_than_end = if token.text == "<" { .Some(token.index + 1) } else { .None }
+        previous_less_than_end = if token_text == "<" { .Some(token.index + 1) } else { .None }
     }
     false
 }
@@ -147,7 +235,20 @@ fn is_command_separator(text: str) -> bool {
 }
 
 /// `'([^']*)'|"([^"]*)"` replaced by the group contents.
-fn strip_quotes(t: str) -> str {
+fn strip_quotes(t: view str) -> str {
+    let has_quote = false
+    let q: u64 = 0
+    while q < t.len() {
+        let b = t.byte(q)
+        if b == 39 || b == 34 {
+            has_quote = true
+            break
+        }
+        q += 1
+    }
+    if !has_quote {
+        return t.to_owned()
+    }
     let out = ""
     let i: u64 = 0
     while i < t.len() {
@@ -183,19 +284,20 @@ pub fn shell_commands(text: str) -> Vec<Vec<str>> {
     let tokens: Vec<str> = Vec.new()
     let comment = false
     for token in shell_tokens(text) {
-        if token.text == "\n" {
+        let token_text = token.text.as_str()
+        if token_text == "\n" {
             comment = false
         }
         if comment {
             continue
         }
-        if token.text.starts_with("#") {
+        if token_text.starts_with("#") {
             comment = true
-        } else if is_command_separator(token.text) {
+        } else if is_command_separator(token_text) {
             commands.push(tokens)
             tokens = Vec.new<str>()
         } else {
-            tokens.push(strip_quotes(token.text))
+            tokens.push(strip_quotes(token_text))
         }
     }
     commands.push(tokens)
@@ -381,10 +483,21 @@ fn is_blank(s: str) -> bool {
     let i: u64 = 0
     while i < s.len() {
         let b = s.byte(i)
-        if b != 32 && b != 9 && b != 10 && b != 13 {
-            return false
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            i += 1
+            continue
         }
-        i += 1
+        if b == 92 {
+            if i + 1 < s.len() && s.byte(i + 1) == 10 {
+                i += 2
+                continue
+            }
+            if i + 2 < s.len() && s.byte(i + 1) == 13 && s.byte(i + 2) == 10 {
+                i += 3
+                continue
+            }
+        }
+        return false
     }
     true
 }
@@ -395,11 +508,15 @@ pub fn static_command_word(text: str, tokens: Vec<ShellToken>, index: u64) -> Op
         return .None
     }
     let token = tokens[index]
-    let start = if index > 0 { tokens[index - 1].index + tokens[index - 1].text.len() } else { 0 }
+    let start = if index > 0 {
+        tokens[index - 1].index + tokens[index - 1].text.as_str().len()
+    } else {
+        0
+    }
     if !is_blank(text[start..token.index]) {
         return .None
     }
-    match static_shell_words(token.text) {
+    match static_shell_words(token.text.as_str()) {
         .Some(words) => if words.len() == 1 { .Some(words[0].clone()) } else { .None },
         .None => .None
     }
@@ -883,7 +1000,7 @@ pub fn collect_plain_pip_installs(text: str) -> Vec<PlainPipInstall> {
         let review_options = executable_index > 0
         if is_python_basename(basename) {
             python = match tokens.get_cloned(executable_index) {
-                .Some(tok) => .Some(tok.text.clone()),
+                .Some(tok) => .Some(tok.text.as_str().to_owned()),
                 .None => .None
             }
             while is_python_interp_flag(static_command_word(command, tokens, index) ?? "") {
@@ -945,7 +1062,7 @@ pub fn collect_plain_pip_installs(text: str) -> Vec<PlainPipInstall> {
             arg += 1
         }
         let .Some(install_token) = tokens.get_view(index) else { continue }
-        let args = command[install_token.index + install_token.text.len()..].trim()
+        let args = command[install_token.index + install_token.text.as_str().len()..].trim()
         if !inactive && !args.is_empty() {
             let replacement: Option<str> = if review_options {
                 .None

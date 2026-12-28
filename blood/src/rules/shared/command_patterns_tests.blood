@@ -12,7 +12,7 @@ test "heredoc detection needs adjacent input redirects" {
 test "line continuations join before tokenizing" {
     let tokens = shell_tokens("a \\\nb")
     assert tokens.len() == 2
-    assert tokens[0].text == "a" && tokens[1].text == "b"
+    assert tokens[0].text.as_str() == "a" && tokens[1].text.as_str() == "b"
 }
 
 test "shell commands split on separators and keep quotes stripped" {
