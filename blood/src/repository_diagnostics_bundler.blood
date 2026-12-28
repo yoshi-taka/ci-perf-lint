@@ -418,6 +418,14 @@ fn rbd_join(items: Vec<str>, sep: str) -> str {
 }
 
 pub fn collect_bundler_external_subpath_leak_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_bundler_external_subpath_leak_repository_with_cache(context, mut cache)
+}
+
+pub fn collect_bundler_external_subpath_leak_repository_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -453,7 +461,7 @@ pub fn collect_bundler_external_subpath_leak_repository(context: RuleContext) ->
         if !rbd_source_file(path.clone()) {
             continue
         }
-        let text = scan.lazy_text_read(path.clone()) ?? continue
+        let text = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
         let pos: u64 = 0
         while pos < text.len() {
             match rbd_match_import_at(text.clone(), pos) {

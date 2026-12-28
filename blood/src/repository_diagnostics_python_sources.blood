@@ -582,6 +582,14 @@ fn rds_path_has_segment(path: str, names: str) -> bool {
 }
 
 pub fn collect_python_top_level_heavy_client_init_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_python_top_level_heavy_client_init_repository_with_cache(context, mut cache)
+}
+
+pub fn collect_python_top_level_heavy_client_init_repository_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -608,7 +616,7 @@ pub fn collect_python_top_level_heavy_client_init_repository(context: RuleContex
         if lambda_hints && rds_path_has_segment(relative_path.clone(), "lambda|lambdas|function|functions|handler|handlers") {
             continue
         }
-        let text = scan.lazy_text_read(relative_path.clone()) ?? continue
+        let text = scan.lazy_text_read_cached(mut cache, relative_path.clone()) ?? continue
         if lambda_hints {
             let lower = ascii_lower(text.clone())
             if lower.contains("lambda_handler") || lower.contains("mangum")
@@ -740,6 +748,14 @@ fn rds_pyramid_first_string_arg(call_body: str) -> Option<str> {
 }
 
 pub fn collect_pyramid_config_scan_unrestricted_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_pyramid_config_scan_unrestricted_repository_with_cache(context, mut cache)
+}
+
+pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -756,7 +772,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository(context: RuleContext)
         if !lower_path.ends_with(".py") {
             continue
         }
-        let text = scan.lazy_text_read(relative_path.clone()) ?? continue
+        let text = scan.lazy_text_read_cached(mut cache, relative_path.clone()) ?? continue
         let mut_pos: u64 = 0
         while mut_pos < text.len() {
             let rel = text[mut_pos..].find("config.scan") ?? text.len()

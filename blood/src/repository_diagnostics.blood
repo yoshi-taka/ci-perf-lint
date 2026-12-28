@@ -320,6 +320,15 @@ pub fn collect_gradle_build_cache_not_configured(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_gradle_build_cache_not_configured_with_cache(context, workflows, mut cache)
+}
+
+pub fn collect_gradle_build_cache_not_configured_with_cache(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     if !context.frameworks.uses_gradle {
         return Vec.new()
     }
@@ -351,7 +360,7 @@ pub fn collect_gradle_build_cache_not_configured(
                     if !scan.cached_has(candidate.clone()) {
                         continue
                     }
-                    let script = scan.lazy_text_read(candidate) ?? ""
+                    let script = scan.lazy_text_read_cached(mut cache, candidate) ?? ""
                     if script.len() == 0 {
                         continue
                     }
@@ -730,13 +739,15 @@ pub fn collect_detected_large_barrel_file(context: RuleContext) -> Vec<Diagnosti
     if !rd_source_context_present(scan) {
         return Vec.new()
     }
-    let audit = collect_source_audit(mut scan)
-    collect_detected_large_barrel_file_with_audit(context, scan, audit)
+    let cache = RepositoryTextCache.new()
+    let audit = collect_source_audit_with_cache(mut scan, mut cache)
+    collect_detected_large_barrel_file_with_audit(context, scan, mut cache, audit)
 }
 
 fn collect_detected_large_barrel_file_with_audit(
     context: RuleContext,
     scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
     audit: SourceAuditResult,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
@@ -749,7 +760,7 @@ fn collect_detected_large_barrel_file_with_audit(
         return findings
     }
     for barrel in audit.barrels {
-        let content = scan.lazy_text_read(barrel.relative_path.clone()) ?? ""
+        let content = scan.lazy_text_read_cached(mut cache, barrel.relative_path.clone()) ?? ""
         let generated = rd_large_barrel_generated(content)
         let advisory = generated || barrel.relative_path.ends_with(".d.ts")
         let meta = RuleMeta.new(
@@ -1517,13 +1528,15 @@ pub fn collect_large_jest_snapshot(context: RuleContext) -> Vec<Diagnostic> need
     {
         return findings
     }
-    let audit = collect_source_audit(mut scan)
-    collect_large_jest_snapshot_with_audit(context, mut scan, audit)
+    let cache = RepositoryTextCache.new()
+    let audit = collect_source_audit_with_cache(mut scan, mut cache)
+    collect_large_jest_snapshot_with_audit(context, mut scan, mut cache, audit)
 }
 
 fn collect_large_jest_snapshot_with_audit(
     context: RuleContext,
     mut scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
     audit: SourceAuditResult,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
@@ -1564,7 +1577,7 @@ fn collect_large_jest_snapshot_with_audit(
         diagnostic.location.column = snap.column
         findings.push(diagnostic)
     }
-    for snap in collect_external_jest_snapshots_with_warnings(mut scan) {
+    for snap in collect_external_jest_snapshots_with_cache(mut scan, mut cache) {
         let diagnostic = rd_build_diagnostic(
             context,
             meta.clone(),
@@ -4964,6 +4977,14 @@ fn rd_msw_is_source(path: str) -> bool {
 }
 
 pub fn collect_prefer_msw_2_memory_fixes(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_prefer_msw_2_memory_fixes_with_cache(context, mut cache)
+}
+
+pub fn collect_prefer_msw_2_memory_fixes_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -4994,7 +5015,7 @@ pub fn collect_prefer_msw_2_memory_fixes(context: RuleContext) -> Vec<Diagnostic
             break
         }
         mut_count += 1
-        let text = scan.lazy_text_read(path.clone()) ?? continue
+        let text = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
         if text.len() > 500000 || !text.contains("msw/node") {
             continue
         }
@@ -6119,6 +6140,14 @@ fn rd_tf_github_provider_blocks(content: str) -> Vec<(u64, str)> {
 }
 
 pub fn collect_terraform_github_app_auth(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_terraform_github_app_auth_with_cache(context, mut cache)
+}
+
+pub fn collect_terraform_github_app_auth_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -6131,7 +6160,7 @@ pub fn collect_terraform_github_app_auth(context: RuleContext) -> Vec<Diagnostic
         "docs/rules/terraform-github-app-auth.md",
     )
     for tf_path in rd_tf_files(scan) {
-        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
         for entry in rd_tf_github_provider_blocks(content) {
             if entry.1.contains("app_auth") {
                 continue
@@ -6158,6 +6187,14 @@ pub fn collect_terraform_github_app_auth(context: RuleContext) -> Vec<Diagnostic
 }
 
 pub fn collect_terraform_github_parallel_requests(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_terraform_github_parallel_requests_with_cache(context, mut cache)
+}
+
+pub fn collect_terraform_github_parallel_requests_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -6170,7 +6207,7 @@ pub fn collect_terraform_github_parallel_requests(context: RuleContext) -> Vec<D
         "docs/rules/terraform-github-parallel-requests.md",
     )
     for tf_path in rd_tf_files(scan) {
-        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
         for entry in rd_tf_github_provider_blocks(content) {
             let body = entry.1
             if !body.contains("base_url") {
@@ -6207,6 +6244,14 @@ fn rd_tf_uses_github_provider(content: str) -> bool {
 }
 
 pub fn collect_terraform_github_slow_resources(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_terraform_github_slow_resources_with_cache(context, mut cache)
+}
+
+pub fn collect_terraform_github_slow_resources_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -6215,7 +6260,7 @@ pub fn collect_terraform_github_slow_resources(context: RuleContext) -> Vec<Diag
     let files = rd_tf_files(scan)
     let mut_uses_provider = false
     for tf_path in files.clone() {
-        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
         if rd_tf_uses_github_provider(content) {
             mut_uses_provider = true
         }
@@ -6230,7 +6275,7 @@ pub fn collect_terraform_github_slow_resources(context: RuleContext) -> Vec<Diag
         "docs/rules/terraform-github-slow-resources.md",
     )
     for tf_path in files {
-        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
         for resource_type in ["github_branch_protection", "github_repository_environment", "github_actions_secret"] {
             let needle = "resource \"${resource_type}\""
             let pos: u64 = 0
@@ -6421,6 +6466,14 @@ fn rd_tf_pagerduty_provider_blocks(content: str) -> Vec<(u64, str)> {
 }
 
 pub fn collect_terraform_pagerduty_team_membership_version(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_terraform_pagerduty_team_membership_version_with_cache(context, mut cache)
+}
+
+pub fn collect_terraform_pagerduty_team_membership_version_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -6431,7 +6484,7 @@ pub fn collect_terraform_pagerduty_team_membership_version(context: RuleContext)
     let uses_membership = false
     let version_ok = false
     for tf_path in files.clone() {
-        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
         if content.contains("provider \"pagerduty\"") || content.contains("resource \"pagerduty_")
             || content.contains("data \"pagerduty_")
             || (content.contains("required_providers") && content.contains("pagerduty"))
@@ -6457,7 +6510,7 @@ pub fn collect_terraform_pagerduty_team_membership_version(context: RuleContext)
         "docs/rules/terraform-pagerduty-team-membership-version.md",
     )
     for tf_path in files {
-        let content = scan.lazy_text_read(tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
         let needle = "resource \"pagerduty_team_membership\""
         let pos: u64 = 0
         while pos < content.len() {
@@ -6954,6 +7007,15 @@ pub fn collect_prefer_cdk_asset_build_concurrency(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_prefer_cdk_asset_build_concurrency_with_cache(context, workflows, mut cache)
+}
+
+pub fn collect_prefer_cdk_asset_build_concurrency_with_cache(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -7005,7 +7067,7 @@ pub fn collect_prefer_cdk_asset_build_concurrency(
         if mut_ignored {
             continue
         }
-        let text = scan.lazy_text_read(path.clone()) ?? continue
+        let text = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
         asset_count += rd_count_substring(text.clone(), ".fromImageAsset(")
         asset_count += rd_count_substring(text.clone(), "new DockerImageAsset(")
     }
@@ -7157,6 +7219,14 @@ fn rd_tc_find_awaited_sleeps(text: str) -> Vec<(u64, u64)> {
 }
 
 pub fn collect_testcontainers_node_fixed_sleep_after_start(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_testcontainers_node_fixed_sleep_after_start_with_cache(context, mut cache)
+}
+
+pub fn collect_testcontainers_node_fixed_sleep_after_start_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -7181,7 +7251,7 @@ pub fn collect_testcontainers_node_fixed_sleep_after_start(context: RuleContext)
             break
         }
         mut_count += 1
-        let source = scan.lazy_text_read(file.clone()) ?? continue
+        let source = scan.lazy_text_read_cached(mut cache, file.clone()) ?? continue
         if source.len() > 500000 || !source.contains("testcontainers") || !source.contains("start") {
             continue
         }
@@ -7364,6 +7434,14 @@ fn rd_java_thread_shadowed(code: str) -> bool {
 }
 
 pub fn collect_testcontainers_fixed_sleep(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_testcontainers_fixed_sleep_with_cache(context, mut cache)
+}
+
+pub fn collect_testcontainers_fixed_sleep_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -7376,7 +7454,7 @@ pub fn collect_testcontainers_fixed_sleep(context: RuleContext) -> Vec<Diagnosti
         "docs/rules/testcontainers-fixed-sleep-after-start.md",
     )
     for file in rd_java_test_files(scan) {
-        let text = scan.lazy_text_read(file.clone()) ?? continue
+        let text = scan.lazy_text_read_cached(mut cache, file.clone()) ?? continue
         if text.len() > 500000 || !text.contains("org.testcontainers.") {
             continue
         }
@@ -7514,6 +7592,14 @@ fn rd_java_prefix_has_container_annotation(code: str, offset: u64) -> bool {
 }
 
 pub fn collect_consider_testcontainers_shared_lifecycle(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_consider_testcontainers_shared_lifecycle_with_cache(context, mut cache)
+}
+
+pub fn collect_consider_testcontainers_shared_lifecycle_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -7526,7 +7612,7 @@ pub fn collect_consider_testcontainers_shared_lifecycle(context: RuleContext) ->
         "docs/rules/consider-testcontainers-shared-lifecycle.md",
     )
     for file in rd_java_test_files(scan) {
-        let text = scan.lazy_text_read(file.clone()) ?? continue
+        let text = scan.lazy_text_read_cached(mut cache, file.clone()) ?? continue
         if text.len() > 500000 || !text.contains("org.testcontainers.") {
             continue
         }
@@ -11807,6 +11893,14 @@ fn rd_indent_width(line: str) -> u64 {
 }
 
 pub fn collect_async_test_uses_sync_testclient(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_async_test_uses_sync_testclient_with_cache(context, mut cache)
+}
+
+pub fn collect_async_test_uses_sync_testclient_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -11822,7 +11916,7 @@ pub fn collect_async_test_uses_sync_testclient(context: RuleContext) -> Vec<Diag
         let lower_path = ascii_lower(path.clone())
         if !lower_path.ends_with(".py") { continue }
         if !(lower_path.starts_with("tests/") || lower_path.contains("/tests/")) { continue }
-        let text = scan.lazy_text_read(path.clone()) ?? continue
+        let text = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
         if !text.contains("TestClient(") { continue }
         let lines = text.split("\n")
         let idx: u64 = 0
@@ -12072,6 +12166,7 @@ pub fn collect_repository_diagnostics(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings = Vec.new()
+    let cache = RepositoryTextCache.new()
     let has_js_ecosystem = {
         let found = false
         for wf in workflows {
@@ -12134,7 +12229,7 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_github_consider_faster_ci_provider(workflows))
     findings.append_move(collect_gradle_parallel_not_enabled(context, workflows))
     findings.append_move(collect_maven_parallel_not_enabled(context, workflows))
-    findings.append_move(collect_prefer_cdk_asset_build_concurrency(context, workflows))
+    findings.append_move(collect_prefer_cdk_asset_build_concurrency_with_cache(context, workflows, mut cache))
     if has_terraform_ecosystem {
         findings.append_move(collect_terraform_lockfile_missing(context, workflows))
         findings.append_move(collect_terraform_parallelism_unconfigured(context, workflows))
@@ -12142,9 +12237,9 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_recommend_modern_test_runner(context, workflows))
     findings.append_move(collect_ts_loader_fork_ts_checker(context))
     findings.append_move(collect_avoid_mypy_production_bundle(context))
-    findings.append_move(collect_async_test_uses_sync_testclient(context))
+    findings.append_move(collect_async_test_uses_sync_testclient_with_cache(context, mut cache))
     findings.append_move(collect_recommend_swc_over_babel(context))
-    findings.append_move(collect_gradle_build_cache_not_configured(context, workflows))
+    findings.append_move(collect_gradle_build_cache_not_configured_with_cache(context, workflows, mut cache))
     findings.append_move(collect_detected_large_files(context, has_sparse))
     findings.append_move(collect_gradle_formatter_apply_in_compile(context))
     findings.append_move(collect_gradle_repositories_without_content_filter(context))
@@ -12156,12 +12251,12 @@ pub fn collect_repository_diagnostics(
         .Some(scan_value) => {
             let scan = scan_value.clone()
             if rd_source_context_present(scan.clone()) {
-                let audit = collect_source_audit(mut scan)
-                findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan.clone(), audit.clone()))
+                let audit = collect_source_audit_with_cache(mut scan, mut cache)
+                findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan.clone(), mut cache, audit.clone()))
                 findings.append_move(collect_prefer_explicit_import_extensions_with_audit(context, scan.clone(), audit.clone()))
                 findings.append_move(collect_direct_import_repository_diagnostics_with_audit(context, scan.clone(), audit.clone()))
                 findings.append_move(collect_extra_direct_import_repository_diagnostics_with_audit(context, scan.clone(), audit.clone()))
-                findings.append_move(collect_large_jest_snapshot_with_audit(context, mut scan, audit))
+                findings.append_move(collect_large_jest_snapshot_with_audit(context, mut scan, mut cache, audit))
             }
         }
         .None => {}
@@ -12179,7 +12274,7 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_consider_msw_3_upgrade(context))
     findings.append_move(collect_prefer_nock_memory_fixes(context))
     findings.append_move(collect_prefer_moto_5_1_21(context))
-    findings.append_move(collect_prefer_msw_2_memory_fixes(context))
+    findings.append_move(collect_prefer_msw_2_memory_fixes_with_cache(context, mut cache))
     findings.append_move(collect_recommend_webpack_4_latest_patch(context))
     findings.append_move(collect_recommend_webpack_5_latest_patch(context))
     findings.append_move(collect_consider_mypy_2_upgrade(context))
@@ -12192,10 +12287,10 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_prefer_turborepo_over_npm_workspaces(context))
     findings.append_move(collect_prefer_tsrs_over_tsgolint(context))
     if has_terraform_ecosystem {
-        findings.append_move(collect_terraform_github_app_auth(context))
-        findings.append_move(collect_terraform_github_parallel_requests(context))
-        findings.append_move(collect_terraform_github_slow_resources(context))
-        findings.append_move(collect_terraform_pagerduty_team_membership_version(context))
+        findings.append_move(collect_terraform_github_app_auth_with_cache(context, mut cache))
+        findings.append_move(collect_terraform_github_parallel_requests_with_cache(context, mut cache))
+        findings.append_move(collect_terraform_github_slow_resources_with_cache(context, mut cache))
+        findings.append_move(collect_terraform_pagerduty_team_membership_version_with_cache(context, mut cache))
     }
     if has_docker_ecosystem {
         findings.append_move(collect_docker_cache_copy_path_mismatch(context))
@@ -12221,9 +12316,9 @@ pub fn collect_repository_diagnostics(
     }
     findings.append_move(collect_prefer_eslint_plugin_import_x(context))
     findings.append_move(collect_prefer_jest_30_for_jest_29(context))
-    findings.append_move(collect_testcontainers_node_fixed_sleep_after_start(context))
-    findings.append_move(collect_testcontainers_fixed_sleep(context))
-    findings.append_move(collect_consider_testcontainers_shared_lifecycle(context))
+    findings.append_move(collect_testcontainers_node_fixed_sleep_after_start_with_cache(context, mut cache))
+    findings.append_move(collect_testcontainers_fixed_sleep_with_cache(context, mut cache))
+    findings.append_move(collect_consider_testcontainers_shared_lifecycle_with_cache(context, mut cache))
     findings.append_move(collect_prefer_cdk_express_mode_in_development(context))
     findings.append_move(collect_prefer_aws_cdk_cli_2_1125_for_hotswap(context))
     findings.append_move(collect_prefer_cdk_method_direct_in_development(context))
@@ -12254,8 +12349,8 @@ pub fn collect_repository_diagnostics(
             context,
             workflows,
         ))
-        findings.append_move(collect_python_top_level_heavy_client_init_repository(context))
-        findings.append_move(collect_pyramid_config_scan_unrestricted_repository(context))
+        findings.append_move(collect_python_top_level_heavy_client_init_repository_with_cache(context, mut cache))
+        findings.append_move(collect_pyramid_config_scan_unrestricted_repository_with_cache(context, mut cache))
         findings.append_move(collect_nox_without_uv_backend_repository(
             context,
             workflows,
@@ -12313,7 +12408,7 @@ pub fn collect_repository_diagnostics(
         ))
         findings.append_move(collect_prefer_eslint_concurrency_repository(context))
         findings.append_move(collect_recommend_rspack_over_webpack_repository(context))
-        findings.append_move(collect_bundler_external_subpath_leak_repository(context))
+        findings.append_move(collect_bundler_external_subpath_leak_repository_with_cache(context, mut cache))
         findings.append_move(collect_tailwind_content_config_repository(context))
         findings.append_move(collect_cypress_github_action_uses_npm_run_repository(
             context,
@@ -12346,9 +12441,10 @@ pub fn collect_repository_diagnostics(
     }
     findings.append_move(collect_prefer_lefthook_for_complex_git_hooks_repository(context))
     findings.append_move(collect_cdk_duplicate_asset_hash_repository(context))
-    findings.append_move(collect_consider_faster_python_type_checker_repository(
+    findings.append_move(collect_consider_faster_python_type_checker_repository_with_cache(
         context,
         workflows,
+        mut cache,
     ))
     findings.append_move(collect_prefer_oxlint_type_check_over_tsc_repository(context))
     findings.append_move(collect_renovate_repository_diagnostics(context))
@@ -12369,10 +12465,10 @@ pub fn collect_repository_diagnostics(
         workflows,
     ))
     if rd_datadog_diagnostics_gate(context, workflows) {
-        findings.append_move(collect_outdated_datadog_lambda_extension_repository(context))
+        findings.append_move(collect_outdated_datadog_lambda_extension_repository_with_cache(context, mut cache))
     }
     findings.append_move(collect_cdk_asset_waste_files_repository(context))
-    findings.append_move(collect_cdk_bucket_deployment_memory_repository(context))
+    findings.append_move(collect_cdk_bucket_deployment_memory_repository_with_cache(context, mut cache))
     findings.append_move(collect_jvm_production_image_uses_jdk_runtime_repository(context))
     findings.append_move(collect_jvm_cds_opportunity_repository(
         context,
@@ -12380,9 +12476,10 @@ pub fn collect_repository_diagnostics(
     ))
     if has_docker_ecosystem {
         findings.append_move(collect_dockerfile_runtime_inherits_build_environment_repository(context))
-        findings.append_move(collect_dockerfile_runtime_copies_builder_rootfs_repository(
+        findings.append_move(collect_dockerfile_runtime_copies_builder_rootfs_repository_with_cache(
             context,
             workflows,
+            mut cache,
         ))
         findings.append_move(collect_dockerfile_extracts_copied_archive_repository(
             context,
@@ -12395,7 +12492,7 @@ pub fn collect_repository_diagnostics(
             workflows,
         ))
     }
-    findings.append_move(collect_playwright_route_disables_http_cache_repository(context))
+    findings.append_move(collect_playwright_route_disables_http_cache_repository_with_cache(context, mut cache))
     findings.append_move(collect_package_json_node_run_repository(
         context,
         workflows,

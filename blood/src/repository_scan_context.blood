@@ -10,6 +10,17 @@ pub struct PackageJsonEntry {
     pub value: Option<YamlValue>
 }
 
+/// Per-scan lazy text snapshot. Kept outside RepositoryScanContext so its clones
+/// stay small; collectors share one cache through a mut parameter.
+pub struct RepositoryTextCache {
+    pub texts: Map<str, str>
+    pub missing: Set<str>
+}
+
+pub fn RepositoryTextCache.new() -> RepositoryTextCache {
+    RepositoryTextCache { texts: Map.new(), missing: Set.new() }
+}
+
 pub struct RepositoryScanContext {
     pub repo_root: str
     pub warnings: Vec<AnalysisWarning>
@@ -846,6 +857,40 @@ pub fn RepositoryScanContext.lazy_text_read(
     }
     let text = std.sys.Fs.read_text(scan.resolve(key)) catch { _ => return .None }
     .Some(text)
+}
+
+/// Lazy text read shared across collectors in one scan. Synthetic text_cache
+/// entries still win; disk reads (including failures) are recorded once.
+pub fn RepositoryScanContext.lazy_text_read_cached(
+    scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
+    relative: str,
+) -> Option<str> needs { std.sys.Fs } {
+    let key = rsc_cache_key(relative)
+    if scan.text_cache.contains(key.clone()) {
+        return scan.cached_text(key)
+    }
+    match cache.texts.get_view(key.clone()) {
+        .Some(text) => return .Some(text.to_owned()),
+        .None => {}
+    }
+    if cache.missing.contains(key.clone()) {
+        return .None
+    }
+    if !scan.known_paths.contains(key.clone()) {
+        return .None
+    }
+    if !rsc_text_preload_matches(key.clone()) {
+        return .None
+    }
+    let read = std.sys.Fs.read_text(scan.resolve(key.clone())) catch {
+        _ => {
+            let _ = cache.missing.insert(key)
+            return .None
+        }
+    }
+    let _ = cache.texts.insert(key, read.clone())
+    .Some(read)
 }
 
 /// Existence check matching the old preloaded text cache: cached entries and

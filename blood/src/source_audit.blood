@@ -399,6 +399,14 @@ pub fn collect_source_audit(mut scan: RepositoryScanContext) -> SourceAuditResul
 }
 
 pub fn collect_source_audit_with_warnings(mut scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_source_audit_with_cache(mut scan, mut cache)
+}
+
+pub fn collect_source_audit_with_cache(
+    mut scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
+) -> SourceAuditResult needs { std.sys.Fs } {
     let imports: Vec<SourceImport> = Vec.new()
     let wildcards: Vec<SourceWildcardExport> = Vec.new()
     let snapshots: Vec<SourceSnapshot> = Vec.new()
@@ -421,14 +429,14 @@ pub fn collect_source_audit_with_warnings(mut scan: RepositoryScanContext) -> So
     let unsupported: u64 = 0
     let first_failure = ""
     for path in files.clone() {
-        if !scan.ensure_text(path.clone()) {
+        let text_opt = scan.lazy_text_read_cached(mut cache, path.clone())
+        let .Some(text) = text_opt else {
             failed += 1
             if first_failure.is_empty() {
                 first_failure = path.clone()
             }
             continue
         }
-        let text = scan.cached_text(path.clone()) ?? ""
         let audit = source_audit_parse_with_file_set(path.clone(), text, known_files)
         if audit.notes.len() > 0 {
             let msg = "SFC audit partial in $path: "
@@ -506,12 +514,21 @@ pub fn collect_external_jest_snapshots(scan: RepositoryScanContext) -> Vec<Sourc
 }
 
 pub fn collect_external_jest_snapshots_with_warnings(mut scan: RepositoryScanContext) -> Vec<SourceExternalSnapshot> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_external_jest_snapshots_with_cache(mut scan, mut cache)
+}
+
+pub fn collect_external_jest_snapshots_with_cache(
+    mut scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<SourceExternalSnapshot> needs { std.sys.Fs } {
     let out: Vec<SourceExternalSnapshot> = Vec.new()
     for path in scan.cached_paths() {
         if !sa_is_snapshot_file(path.clone()) || sa_external_ignored(path.clone()) {
             continue
         }
-        if !scan.ensure_text(path.clone()) {
+        let text_opt = scan.lazy_text_read_cached(mut cache, path.clone())
+        let .Some(text) = text_opt else {
             scan.warnings.push(AnalysisWarning.new(
                 .ScanWarning,
                 "source-audit".clone(),
@@ -519,7 +536,6 @@ pub fn collect_external_jest_snapshots_with_warnings(mut scan: RepositoryScanCon
             ))
             continue
         }
-        let text = scan.cached_text(path.clone()) ?? ""
         match source_audit_parse_external_snapshots_checked(path.clone(), text) {
             .Some(snaps) => {
                 for snap in snaps {

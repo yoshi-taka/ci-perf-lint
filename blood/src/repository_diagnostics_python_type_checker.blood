@@ -313,6 +313,14 @@ fn rptc_manifest_has_alternative(file_name: str, text: str) -> bool {
 }
 
 fn rptc_has_blocker(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    rptc_has_blocker_with_cache(scan, mut cache)
+}
+
+fn rptc_has_blocker_with_cache(
+    scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
+) -> bool needs { std.sys.Fs } {
     for path in scan.cached_paths() {
         let slash = path.rfind("/") ?? path.len()
         let base = if slash < path.len() { path[slash + 1..].clone() } else { path.clone() }
@@ -328,7 +336,7 @@ fn rptc_has_blocker(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
             || base == "requirements.txt" || base == "requirements-dev.txt" || base == "dev-requirements.txt"
             || base == "requirements-test.txt"
         if is_mypy_config || is_manifest {
-            match scan.lazy_text_read(path.clone()) {
+            match scan.lazy_text_read_cached(mut cache, path.clone()) {
                 .Some(text) => {
                     if is_mypy_config && rptc_has_mypy_plugins(text.clone()) {
                         return true
@@ -353,6 +361,16 @@ fn rptc_custom_config_blocks(
     cwd: str,
     config: str,
 ) -> bool needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    rptc_custom_config_blocks_with_cache(scan, mut cache, cwd, config)
+}
+
+fn rptc_custom_config_blocks_with_cache(
+    scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
+    cwd: str,
+    config: str,
+) -> bool needs { std.sys.Fs } {
     if config.starts_with("/") || cwd.starts_with("/") {
         return true
     }
@@ -366,7 +384,7 @@ fn rptc_custom_config_blocks(
     } else {
         "${cwd}/${config}".clone()
     }
-    match scan.lazy_text_read(path) {
+    match scan.lazy_text_read_cached(mut cache, path) {
         .Some(text) => {
             if rptc_has_mypy_plugins(text) {
                 return true
@@ -386,6 +404,15 @@ struct RptcCandidate {
 pub fn collect_consider_faster_python_type_checker_repository(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_consider_faster_python_type_checker_repository_with_cache(context, workflows, mut cache)
+}
+
+pub fn collect_consider_faster_python_type_checker_repository_with_cache(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+    mut cache: RepositoryTextCache,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let candidates: Vec<RptcCandidate> = Vec.new()
@@ -478,7 +505,7 @@ pub fn collect_consider_faster_python_type_checker_repository(
     .Some(scan) => scan,
     .None => return findings
     }
-    if rptc_has_blocker(scan) {
+    if rptc_has_blocker_with_cache(scan, mut cache) {
         return findings
     }
     for candidate in candidates.clone() {
@@ -494,7 +521,7 @@ pub fn collect_consider_faster_python_type_checker_repository(
         }
         match candidate.config.clone() {
             .Some(cfg) => {
-                if rptc_custom_config_blocks(scan, cwd.clone(), cfg) {
+                if rptc_custom_config_blocks_with_cache(scan, mut cache, cwd.clone(), cfg) {
                     return findings
                 }
             }

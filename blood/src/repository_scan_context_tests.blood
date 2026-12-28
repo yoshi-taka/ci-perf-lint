@@ -379,6 +379,34 @@ test "lazy text reads on demand caches first access and preserves synthetic cach
     }
 }
 
+test "shared text cache reads each file once and preserves synthetic caches" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-read-cache")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.write_text("$root/src/a.ts", "first")?
+        let scan = RepositoryScanContext.new(root.clone())
+        let _ = scan.known_paths.insert("src/a.ts".clone())
+        let _ = scan.known_paths.insert("src/missing.ts".clone())
+        let cache = RepositoryTextCache.new()
+        assert scan.lazy_text_read_cached(mut cache, "src/a.ts".clone()) == .Some("first".clone())
+        std.sys.write_text("$root/src/a.ts", "changed")?
+        assert scan.lazy_text_read_cached(mut cache, "src/a.ts".clone()) == .Some("first".clone())
+        assert cache.texts.len() == 1
+        assert !scan.cached_has_text("src/a.ts".clone())
+        assert scan.lazy_text_read_cached(mut cache, "src/missing.ts".clone()).is_none()
+        std.sys.write_text("$root/src/missing.ts", "late")?
+        assert scan.lazy_text_read_cached(mut cache, "src/missing.ts".clone()).is_none()
+        assert cache.missing.len() == 1
+
+        let synthetic = RepositoryScanContext.new(".")
+        let _ = synthetic.known_paths.insert("src/cached.ts".clone())
+        let _ = synthetic.text_cache.insert("src/cached.ts".clone(), "from cache".clone())
+        assert synthetic.lazy_text_read_cached(mut cache, "src/cached.ts".clone()) == .Some("from cache".clone())
+    }
+}
+
 test "repository context preloads configs and defers source file reads" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let tmp = std.r#test.TempDir.with_prefix("apl-lazy-context")?

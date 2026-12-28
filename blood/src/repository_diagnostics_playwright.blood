@@ -468,13 +468,18 @@ fn pw_resolve_local_import(
     .None
 }
 
-fn pw_module_facts_for(scan: RepositoryScanContext, path: str) -> Option<PwModuleFacts> needs { std.sys.Fs } {
-    let text = scan.lazy_text_read(path.clone()) ?? return .None
+fn pw_module_facts_for(
+    scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
+    path: str,
+) -> Option<PwModuleFacts> needs { std.sys.Fs } {
+    let text = scan.lazy_text_read_cached(mut cache, path.clone()) ?? return .None
     .Some(pw_scan_module_facts(text))
 }
 
 fn pw_is_fixture_module(
     scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
     module_path: str,
     require_test_export: bool,
     seen: Vec<str>,
@@ -482,7 +487,7 @@ fn pw_is_fixture_module(
     if seen.contains(module_path.clone()) {
         return false
     }
-    let facts_opt = pw_module_facts_for(scan, module_path.clone())
+    let facts_opt = pw_module_facts_for(scan, mut cache, module_path.clone())
     let .Some(facts) = facts_opt else { return false }
     if require_test_export && !facts.exports_test {
         return false
@@ -495,7 +500,7 @@ fn pw_is_fixture_module(
     for spec in facts.local_imports.clone() {
         match pw_resolve_local_import(scan, module_path.clone(), spec) {
             .Some(target) => {
-                if pw_is_fixture_module(scan, target, false, next_seen.clone()) {
+                if pw_is_fixture_module(scan, mut cache, target, false, next_seen.clone()) {
                     return true
                 }
             }
@@ -717,6 +722,14 @@ fn pw_has_playwright_evidence(scan: RepositoryScanContext) -> bool {
 }
 
 pub fn collect_playwright_route_disables_http_cache_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_playwright_route_disables_http_cache_repository_with_cache(context, mut cache)
+}
+
+pub fn collect_playwright_route_disables_http_cache_repository_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -730,7 +743,7 @@ pub fn collect_playwright_route_disables_http_cache_repository(context: RuleCont
         if !pw_should_scan_path(path.clone()) {
             continue
         }
-        let source = scan.lazy_text_read(path.clone()) ?? continue
+        let source = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
         if !pw_has_route_call_pattern(source.clone()) {
             continue
         }
@@ -746,7 +759,7 @@ pub fn collect_playwright_route_disables_http_cache_repository(context: RuleCont
             for spec in facts.local_test_imports.clone() {
                 match pw_resolve_local_import(scan, path.clone(), spec.clone()) {
                     .Some(target) => {
-                        if pw_is_fixture_module(scan, target, true, Vec.new()) {
+                        if pw_is_fixture_module(scan, mut cache, target, true, Vec.new()) {
                             pw_push_unique(mut local_fixture_specs, spec)
                         }
                     }

@@ -1190,7 +1190,11 @@ fn drs_strip_leading_comments(content: str) -> str {
     content[i..].clone()
 }
 
-fn drs_go_main_module(scan: RepositoryScanContext, context_rel: str) -> Option<str> needs { std.sys.Fs } {
+fn drs_go_main_module(
+    scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
+    context_rel: str,
+) -> Option<str> needs { std.sys.Fs } {
     let go_mod_path = if context_rel == "." || context_rel.len() == 0 {
         "go.mod".clone()
     } else {
@@ -1246,7 +1250,7 @@ fn drs_go_main_module(scan: RepositoryScanContext, context_rel: str) -> Option<s
         if mut_count >= 32 {
             break
         }
-        let content = scan.lazy_text_read(path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
         mut_count += 1
         let stripped = drs_strip_leading_comments(content)
         if stripped.starts_with("package") {
@@ -1741,6 +1745,15 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let cache = RepositoryTextCache.new()
+    collect_dockerfile_runtime_copies_builder_rootfs_repository_with_cache(context, workflows, mut cache)
+}
+
+pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository_with_cache(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
@@ -1767,7 +1780,7 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository(
         let text_opt = scan.cached_text(file.clone())
         let .Some(text) = text_opt else { continue }
         let instructions = rdrt_parse_instructions(text)
-        let go_module = drs_go_main_module(scan, target.context)
+        let go_module = drs_go_main_module(scan, mut cache, target.context)
         let evidence_opt = drs_find_rootfs_evidence(instructions, target.target_stage.clone(), go_module)
         let .Some(evidence) = evidence_opt else { continue }
         let compiler_label = if evidence.compiler == "go" { "Go".clone() } else { "Rust".clone() }
