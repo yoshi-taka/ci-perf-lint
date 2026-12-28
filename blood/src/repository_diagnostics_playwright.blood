@@ -721,7 +721,7 @@ fn pw_has_playwright_evidence(scan: RepositoryScanContext) -> bool {
     false
 }
 
-pub fn collect_playwright_route_disables_http_cache_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+pub fn collect_playwright_route_disables_http_cache_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs, std.tasks.Tasks } {
     let cache = RepositoryTextCache.new()
     collect_playwright_route_disables_http_cache_repository_with_cache(context, mut cache)
 }
@@ -729,20 +729,21 @@ pub fn collect_playwright_route_disables_http_cache_repository(context: RuleCont
 pub fn collect_playwright_route_disables_http_cache_repository_with_cache(
     context: RuleContext,
     mut cache: RepositoryTextCache,
-) -> Vec<Diagnostic> needs { std.sys.Fs } {
+) -> Vec<Diagnostic> needs { std.sys.Fs, std.tasks.Tasks } {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     if !pw_has_playwright_evidence(scan) {
         return findings
     }
     let meta = pw_meta()
+    let candidates: Vec<str> = Vec.new()
     for path in scan.cached_paths() {
         if !pw_should_scan_path(path.clone()) {
             continue
         }
+        candidates.push(path.clone())
+    }
+    for path in scan.texts_containing(mut cache, "route".clone(), candidates) {
         let source = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
         if !pw_has_route_call_pattern(source.clone()) {
             continue

@@ -258,7 +258,7 @@ test "root lockfile upstream pnpm yarn and bun regressions" {
 }
 
 test "build repository context caches all pnpm importers once per scan" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("apl-pnpm-cache")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.r#test.TempDir.path(tmp)
@@ -287,7 +287,7 @@ test "build repository context caches all pnpm importers once per scan" {
         let app_pkg = parse_package_json_object_text(
             "{\"devDependencies\":{\"typescript\":\"5.8.3\"}}",
         ) ?? .Null
-        assert effective_dependency_version_spec(scan.clone(), root_pkg.clone(), "typescript".split("|")) == .Some("5.4.1".clone())
+        assert effective_dependency_version_spec(scan, root_pkg.clone(), "typescript".split("|")) == .Some("5.4.1".clone())
         assert effective_dependency_version_spec_for_manifest(
             scan.clone(),
             app_pkg.clone(),

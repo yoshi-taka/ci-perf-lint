@@ -29,10 +29,7 @@ fn rdc_join(items: Vec<str>, sep: str) -> str {
 
 pub fn collect_cdk_duplicate_asset_hash_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let manifest_text = match scan.cached_text("cdk.out/manifest.json".clone()) {
         .Some(t) => t,
         .None => return findings

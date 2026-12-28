@@ -9,7 +9,7 @@ fn ppc_test_ctx(file_count: u64) -> RuleContext {
         scan.sorted_paths.push("src/file-$i.txt")
         i += 1
     }
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 

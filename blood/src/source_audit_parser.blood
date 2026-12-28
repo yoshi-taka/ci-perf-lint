@@ -1627,20 +1627,20 @@ fn sal_is_type_alias_import(source: str, tokens: Vec<SalToken>, idx: u64) -> boo
         }
         k -= 1
     }
-    if sal_tok_is_ident(source.clone(), tokens.clone(), k, "type".clone()) {
+    if sal_tok_is_ident(source, tokens.clone(), k, "type".clone()) {
         return true
     }
-    if sal_tok_is_ident(source.clone(), tokens.clone(), k, "export".clone())
-        && sal_tok_is_ident(source.clone(), tokens.clone(), k + 1, "type".clone())
+    if sal_tok_is_ident(source, tokens.clone(), k, "export".clone())
+        && sal_tok_is_ident(source, tokens.clone(), k + 1, "type".clone())
     {
         return true
     }
-    if sal_tok_is_ident(source.clone(), tokens.clone(), k, "declare".clone()) {
-        if sal_tok_is_ident(source.clone(), tokens.clone(), k + 1, "type".clone()) {
+    if sal_tok_is_ident(source, tokens.clone(), k, "declare".clone()) {
+        if sal_tok_is_ident(source, tokens.clone(), k + 1, "type".clone()) {
             return true
         }
-        if sal_tok_is_ident(source.clone(), tokens.clone(), k + 1, "export".clone())
-            && sal_tok_is_ident(source.clone(), tokens.clone(), k + 2, "type".clone())
+        if sal_tok_is_ident(source, tokens.clone(), k + 1, "export".clone())
+            && sal_tok_is_ident(source, tokens.clone(), k + 2, "type".clone())
         {
             return true
         }
@@ -1714,14 +1714,14 @@ fn sal_collect_template_token_imports(
         let b = source.byte(p)
         if b == 92 {
             if p + 1 < stop {
-                p = utf8_char_end(source.clone(), p + 1)
+                p = utf8_char_end(source, p + 1)
             } else {
                 p += 1
             }
             continue
         }
         if b == 36 && p + 1 < stop && source.byte(p + 1) == 123 {
-            let br = sal_skip_braced(source.clone(), p + 2, depth + 1, jsx)
+            let br = sal_skip_braced(source, p + 2, depth + 1, jsx)
             if !br.1 {
                 break
             }
@@ -1737,7 +1737,7 @@ fn sal_collect_template_token_imports(
             p = br.0
             continue
         }
-        p = utf8_char_end(source.clone(), p)
+        p = utf8_char_end(source, p)
     }
 }
 
@@ -2285,8 +2285,8 @@ fn sal_parse_component_audit(
         failed: false,
         notes: Vec.new(),
     }
-    let scripts = sfc_extract_scripts(filename.clone(), source_text.clone())
-    let source_line_starts = sal_build_line_starts(source_text.clone())
+    let scripts = sfc_extract_scripts(filename.clone(), source_text)
+    let source_line_starts = sal_build_line_starts(source_text)
     let import_start = audit.imports.len()
     for reference in scripts.references.clone() {
         let (line, column) = sal_position(
@@ -2422,7 +2422,7 @@ pub fn source_audit_parse_with_file_set(
     if lower.ends_with(".vue") || lower.ends_with(".svelte") || lower.ends_with(".astro") {
         return sal_parse_component_audit(filename, source_text, files)
     }
-    let line_starts = sal_build_line_starts(source_text.clone())
+    let line_starts = sal_build_line_starts(source_text)
     let jsx = lower.ends_with(".tsx") || lower.ends_with(".jsx")
     sal_parse_unit_core(
         filename,
@@ -2466,8 +2466,8 @@ fn sal_external_snapshots_checked(
     text: str,
 ) -> Option<Vec<SourceExternalSnapshot>> {
     let out: Vec<SourceExternalSnapshot> = Vec.new()
-    let lex = sal_lex(text.clone(), false)
-    if lex.error || !sal_tokens_plausible(text.clone(), lex.tokens.clone()) {
+    let lex = sal_lex(text, false)
+    if lex.error || !sal_tokens_plausible(text, lex.tokens.clone()) {
         return .None
     }
     let tokens = lex.tokens
@@ -2493,13 +2493,13 @@ fn sal_external_snapshots_checked(
         }
         if brace_depth == 0
             && i + 5 < tokens.len()
-            && sal_tok_is_ident(text.clone(), tokens.clone(), i, "exports".clone())
-            && sal_tok_is_punct(text.clone(), tokens.clone(), i + 1, 91)
+            && sal_tok_is_ident(text, tokens.clone(), i, "exports".clone())
+            && sal_tok_is_punct(text, tokens.clone(), i + 1, 91)
             && tokens[i + 2].kind == .Template
             && tokens[i + 2].closed
             && !tokens[i + 2].has_expr
-            && sal_tok_is_punct(text.clone(), tokens.clone(), i + 3, 93)
-            && sal_tok_is_punct(text.clone(), tokens.clone(), i + 4, 61)
+            && sal_tok_is_punct(text, tokens.clone(), i + 3, 93)
+            && sal_tok_is_punct(text, tokens.clone(), i + 4, 61)
             && tokens[i + 5].kind == .Template
             && tokens[i + 5].closed
             && !tokens[i + 5].has_expr
@@ -2531,11 +2531,11 @@ fn sal_external_snapshots_checked(
             if statement_start && statement_end {
                 let name_tok = tokens[i + 2]
                 let body_tok = tokens[i + 5]
-                let name = sal_token_string_value(text.clone(), name_tok) ?? "".clone()
-                let body = sal_token_string_value(text.clone(), body_tok) ?? "".clone()
+                let name = sal_token_string_value(text, name_tok) ?? "".clone()
+                let body = sal_token_string_value(text, body_tok) ?? "".clone()
                 let lines = sal_external_line_count(body)
                 if lines > 300 {
-                    let (ln, col) = sal_position(text.clone(), line_starts.clone(), tokens[i].start)
+                    let (ln, col) = sal_position(text, line_starts.clone(), tokens[i].start)
                     out.push(SourceExternalSnapshot {
                         relative_path: filename.clone(),
                         line: ln,

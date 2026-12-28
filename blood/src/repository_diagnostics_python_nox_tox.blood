@@ -74,10 +74,7 @@ pub fn collect_nox_without_uv_backend_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let uses_nox = context.python.uses_nox || {
         let found = false
         for name in ["noxfile.py", "pyproject.toml", "requirements.txt", "tox.ini"] {
@@ -218,10 +215,7 @@ pub fn collect_tox_without_tox_uv_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     if !pnt_uses_tox(scan) {
         return findings
     }

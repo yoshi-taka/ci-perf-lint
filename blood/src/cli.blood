@@ -95,6 +95,9 @@ fn cli_scan_gitlab_docs(
     parse_ms: u64,
 ) -> CliGitlabScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let count = docs.len()
+    if count == 0 {
+        return CliGitlabScanResult { findings: Vec.new(), workflow_count: count, parse_ms, eval_ms: 0 }
+    }
     let eval_timer = std.time.Timer.start()
     let scan = RepositoryScanContext.new(repo_root.clone())
     for rel in ["package.json", ".node-version", ".nvmrc", ".npmrc"] {
@@ -169,10 +172,10 @@ fn cli_scan_gitlab_docs(
     for f in collect_prefer_frozen_lockfile_gitlab(docs.clone()) {
         findings.push(f.clone())
     }
-    for f in collect_missing_gradle_build_cache_gitlab(docs.clone(), repo_ctx.clone()) {
+    for f in collect_missing_gradle_build_cache_gitlab(docs.clone(), repo_ctx) {
         findings.push(f.clone())
     }
-    for f in collect_consider_faster_python_type_checker_gitlab(docs.clone(), repo_ctx.clone()) {
+    for f in collect_consider_faster_python_type_checker_gitlab(docs.clone(), repo_ctx) {
         findings.push(f.clone())
     }
     let eval_ms = eval_timer.elapsed_ms()
@@ -391,6 +394,9 @@ fn cli_scan_circleci_docs(
     parse_ms: u64,
 ) -> CliCircleCiScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
     let count = docs.len()
+    if count == 0 {
+        return CliCircleCiScanResult { findings: Vec.new(), workflow_count: count, parse_ms, eval_ms: 0 }
+    }
     let eval_timer = std.time.Timer.start()
     let scan = match repo_ctx.scan_context.clone() {
         .Some(s) => s,
@@ -506,10 +512,10 @@ fn cli_scan_circleci_docs(
     for f in collect_prefer_frozen_lockfile_circleci(docs.clone()) {
         findings.push(f.clone())
     }
-    for f in collect_missing_gradle_build_cache_circleci(docs.clone(), repo_ctx.clone()) {
+    for f in collect_missing_gradle_build_cache_circleci(docs.clone(), repo_ctx) {
         findings.push(f.clone())
     }
-    for f in collect_consider_faster_python_type_checker_circleci(docs.clone(), repo_ctx.clone()) {
+    for f in collect_consider_faster_python_type_checker_circleci(docs.clone(), repo_ctx) {
         findings.push(f.clone())
     }
     let eval_ms = eval_timer.elapsed_ms()
@@ -536,6 +542,9 @@ fn cli_scan_buildkite_docs(
     parse_ms: u64,
 ) -> CliBuildkiteScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
     let count = docs.len()
+    if count == 0 {
+        return CliBuildkiteScanResult { findings: Vec.new(), workflow_count: count, parse_ms, eval_ms: 0 }
+    }
     let eval_timer = std.time.Timer.start()
     let findings: Vec<Diagnostic> = Vec.new()
     for f in collect_missing_timeout_buildkite(docs.clone()) {
@@ -645,10 +654,10 @@ fn cli_scan_buildkite_docs(
     for f in collect_prefer_frozen_lockfile_buildkite(docs.clone()) {
         findings.push(f.clone())
     }
-    for f in collect_missing_gradle_build_cache_buildkite(docs.clone(), repo_ctx.clone()) {
+    for f in collect_missing_gradle_build_cache_buildkite(docs.clone(), repo_ctx) {
         findings.push(f.clone())
     }
-    for f in collect_consider_faster_python_type_checker_buildkite(docs.clone(), repo_ctx.clone()) {
+    for f in collect_consider_faster_python_type_checker_buildkite(docs.clone(), repo_ctx) {
         findings.push(f.clone())
     }
     let eval_ms = eval_timer.elapsed_ms()
@@ -719,7 +728,7 @@ fn cli_scan_paths(
     circleci_docs: Vec<CircleCiDocument>,
     gitlab_docs: Vec<GitlabCiDocument>,
     buildkite_docs: Vec<BuildkitePipeline>,
-) -> CliScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env } {
+) -> CliScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
     let findings: Vec<Diagnostic> = Vec.new()
     let workflows: Vec<WorkflowDocument> = Vec.new()
     let workflow_count: u64 = 0
@@ -776,8 +785,18 @@ fn cli_scan_paths(
         primary_path = cli_primary_path(primary_path, relative)
     }
     let scan_root = if repo_root.trim().len() == 0 { ".".clone() } else { repo_root.clone() }
-    let context = build_repository_context(
+    scope {
+    let (context0, scan0, prefetch_plan) = build_repository_context_prefix(
         scan_root,
+        workflow_count,
+        heavy_count,
+        reusable_count,
+        primary_path,
+    )
+    let prefetch_task = fork { sa_run_disk_plan(prefetch_plan) }
+    let context = finish_repository_context(
+        move context0,
+        move scan0,
         workflow_count,
         heavy_count,
         reusable_count,
@@ -815,10 +834,15 @@ fn cli_scan_paths(
     context.repository.similar_workflows = collect_similar_workflow_signals(workflows)
     context.repository.repo_precedents = collect_repository_precedent_signals(workflows)
     context.all_workflows = workflows.clone()
+    let prefetched_results = prefetch_task.join_ok()
+    context.source_prefetch = .Some(SaPrefetchResult {
+        plan: prefetch_plan,
+        results: prefetched_results,
+    })
     let repo_diagnostics: Vec<Diagnostic> = if workflow_only {
         Vec.new()
     } else {
-        collect_repository_diagnostics(context, workflows)
+        collect_repository_diagnostics(mut context, workflows)
     }
     for workflow in mut workflows {
         let eval_timer = std.time.Timer.start()
@@ -837,6 +861,7 @@ fn cli_scan_paths(
         eval_ms,
         total_ms: total_timer.elapsed_ms(),
         context,
+    }
     }
 }
 
@@ -919,7 +944,7 @@ fn cli_render_report(
     render_text(display_findings, workflow_count)
 }
 
-fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env } {
+fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
     if options.version {
         std.sys.Stdio.write_out("${cli_version()}\n") catch {
             _ => return 2
@@ -1122,7 +1147,7 @@ fn cli_display_target_path(target: str) -> str needs { std.sys.Env } {
     }
 }
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     match parse_cli_args(args) {
         .Help => {
             std.sys.Stdio.write_out("${cli_usage()}\n") catch {

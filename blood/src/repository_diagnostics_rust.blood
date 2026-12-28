@@ -166,10 +166,7 @@ pub fn collect_prefer_nextest_for_heavy_rust_tests_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     if !scan.cached_has_text("Cargo.toml".clone()) {
         return findings
     }

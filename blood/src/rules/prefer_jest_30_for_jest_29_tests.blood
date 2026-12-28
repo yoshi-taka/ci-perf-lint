@@ -73,7 +73,7 @@ fn pj30_compat_scan_ctx(files: Vec<(str, str)>) -> RuleContext {
             scan.workspace_manifests.push(pair.0.clone())
         }
     }
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 

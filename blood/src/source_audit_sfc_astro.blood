@@ -38,7 +38,7 @@ fn sfc_astro_add(mut ast: SfcAstroRun, reg: SfcRegion, attribute: bool) {
 fn sfc_astro_expression_empty(source: str, start: u64, end: u64) -> bool {
     let i = start
     while i < end {
-        let w = sfc_ws_len_at(source.clone(), i)
+        let w = sfc_ws_len_at(source, i)
         if w > 0 {
             i += w
             if i > end {
@@ -49,13 +49,13 @@ fn sfc_astro_expression_empty(source: str, start: u64, end: u64) -> bool {
         let b = source.byte(i)
         if b == 47 && i + 1 < end && source.byte(i + 1) == 47 {
             i += 2
-            while i < end && sfc_line_break_len_at(source.clone(), i) == 0 {
-                i = utf8_char_end(source.clone(), i)
+            while i < end && sfc_line_break_len_at(source, i) == 0 {
+                i = utf8_char_end(source, i)
             }
             continue
         }
         if b == 47 && i + 1 < end && source.byte(i + 1) == 42 {
-            let close_opt = sfc_find_from(source.clone(), i + 2, "*/".clone())
+            let close_opt = sfc_find_from(source, i + 2, "*/".clone())
             match close_opt {
                 .Some(close) => {
                     if close + 2 > end {
@@ -79,7 +79,7 @@ fn sfc_astro_expression(
     end: u64,
     attribute: bool,
 ) {
-    if sfc_astro_expression_empty(source.clone(), start, end) {
+    if sfc_astro_expression_empty(source, start, end) {
         return
     }
     sfc_astro_add(mut ast, SfcRegion {
@@ -164,22 +164,22 @@ fn sfc_astro_attribute_expressions(
             continue
         }
         if attr.name.len() == 0 {
-            let lead = sfc_skip_ws(source.clone(), attr.start)
+            let lead = sfc_skip_ws(source, attr.start)
             let start = if lead > attr.end { attr.end } else { lead }
-            let start = if start + 3 <= attr.end && sfc_bytes_eq(source.clone(), start, "...".clone()) {
+            let start = if start + 3 <= attr.end && sfc_bytes_eq(source, start, "...".clone()) {
                 start + 3
             } else {
                 start
             }
-            sfc_astro_expression(mut ast, source.clone(), start, attr.end, true)
+            sfc_astro_expression(mut ast, source, start, attr.end, true)
         } else {
             let offset = attr.start
             while offset < attr.end {
                 if source.byte(offset) != 123 {
-                    offset = utf8_char_end(source.clone(), offset)
+                    offset = utf8_char_end(source, offset)
                     continue
                 }
-                let end_opt = sfc_expr_end(source.clone(), offset, 0, offset + 1, 0, mut ast)
+                let end_opt = sfc_expr_end(source, offset, 0, offset + 1, 0, mut ast)
                 let end = match end_opt {
                     .Some(v) => v,
                     .None => return false,
@@ -187,7 +187,7 @@ fn sfc_astro_attribute_expressions(
                 if end > attr.end {
                     return false
                 }
-                sfc_astro_expression(mut ast, source.clone(), offset + 1, end - 1, true)
+                sfc_astro_expression(mut ast, source, offset + 1, end - 1, true)
                 offset = end
             }
         }
@@ -216,8 +216,8 @@ pub fn sfc_astro_jsx_end(
     let stack: Vec<str> = Vec.new()
     let index = start
     while index < source.len() {
-        if sfc_bytes_eq(source.clone(), index, "<!--".clone()) {
-            let end_opt = sfc_find_from(source.clone(), index + 4, "-->".clone())
+        if sfc_bytes_eq(source, index, "<!--".clone()) {
+            let end_opt = sfc_find_from(source, index + 4, "-->".clone())
             let end = match end_opt {
                 .Some(v) => v,
                 .None => return .None,
@@ -226,17 +226,17 @@ pub fn sfc_astro_jsx_end(
             continue
         }
         if source.byte(index) == 123 {
-            let end_opt = sfc_expr_end(source.clone(), index, depth + 1, index + 1, 0, mut ast)
+            let end_opt = sfc_expr_end(source, index, depth + 1, index + 1, 0, mut ast)
             let end = match end_opt {
                 .Some(v) => v,
                 .None => return .None,
             }
-            sfc_astro_expression(mut ast, source.clone(), index + 1, end - 1, false)
+            sfc_astro_expression(mut ast, source, index + 1, end - 1, false)
             index = end
             continue
         }
-        if source.byte(index) == 60 && sfc_astro_is_jsx_tag_start(source.clone(), index) {
-            let tag_opt = sfc_astro_tag_at(source.clone(), index, depth, mut ast)
+        if source.byte(index) == 60 && sfc_astro_is_jsx_tag_start(source, index) {
+            let tag_opt = sfc_astro_tag_at(source, index, depth, mut ast)
             let tag = match tag_opt {
                 .Some(v) => v,
                 .None => return .None,
@@ -256,7 +256,7 @@ pub fn sfc_astro_jsx_end(
                 stack.push(tag.name.clone())
             }
             if !tag.closing
-                && !sfc_astro_attribute_expressions(mut ast, source.clone(), tag.clone())
+                && !sfc_astro_attribute_expressions(mut ast, source, tag.clone())
             {
                 return .None
             }
@@ -269,7 +269,7 @@ pub fn sfc_astro_jsx_end(
             }
             continue
         }
-        index = utf8_char_end(source.clone(), index)
+        index = utf8_char_end(source, index)
     }
     .None
 }
@@ -364,7 +364,7 @@ fn sfc_astro_opening_end(source: str) -> Option<u64> {
         i = 3
     }
     while i < source.len() {
-        let w = sfc_ws_len_at(source.clone(), i)
+        let w = sfc_ws_len_at(source, i)
         if w == 0 {
             break
         }
@@ -437,17 +437,17 @@ pub fn sfc_astro_extract(source: str) -> SfcExtractResult {
         jsx_cache_ends: Vec.new(),
     }
     let index: u64 = 0
-    let opening = sfc_astro_opening_end(source.clone())
+    let opening = sfc_astro_opening_end(source)
     match opening {
         .Some(start) => {
-            let listed = sfc_header_tokens(source.clone(), start, source.len())
+            let listed = sfc_header_tokens(source, start, source.len())
             let mut_close_start: Option<u64> = .None
             let mut_close_end: u64 = 0
             for token in listed.tokens {
                 if token.invalid {
                     return sfc_astro_syntax(mut ast)
                 }
-                let fence = sfc_astro_fence_end(source.clone(), token.start)
+                let fence = sfc_astro_fence_end(source, token.start)
                 match fence {
                     .Some(end) => {
                         mut_close_start = .Some(token.start)
@@ -479,8 +479,8 @@ pub fn sfc_astro_extract(source: str) -> SfcExtractResult {
     }
     let stack: Vec<str> = Vec.new()
     while index < source.len() {
-        if sfc_bytes_eq(source.clone(), index, "<!--".clone()) {
-            let end_opt = sfc_find_from(source.clone(), index + 4, "-->".clone())
+        if sfc_bytes_eq(source, index, "<!--".clone()) {
+            let end_opt = sfc_find_from(source, index + 4, "-->".clone())
             let end = match end_opt {
                 .Some(v) => v,
                 .None => return sfc_astro_syntax(mut ast),
@@ -489,20 +489,20 @@ pub fn sfc_astro_extract(source: str) -> SfcExtractResult {
             continue
         }
         if source.byte(index) == 123 {
-            let end_opt = sfc_expr_end(source.clone(), index, 0, index + 1, 0, mut ast)
+            let end_opt = sfc_expr_end(source, index, 0, index + 1, 0, mut ast)
             let end = match end_opt {
                 .Some(v) => v,
                 .None => return sfc_astro_syntax(mut ast),
             }
-            sfc_astro_expression(mut ast, source.clone(), index + 1, end - 1, false)
+            sfc_astro_expression(mut ast, source, index + 1, end - 1, false)
             index = end
             continue
         }
-        if source.byte(index) != 60 || !sfc_astro_is_jsx_tag_start(source.clone(), index) {
-            index = utf8_char_end(source.clone(), index)
+        if source.byte(index) != 60 || !sfc_astro_is_jsx_tag_start(source, index) {
+            index = utf8_char_end(source, index)
             continue
         }
-        let tag_opt = sfc_astro_tag_at(source.clone(), index, 0, mut ast)
+        let tag_opt = sfc_astro_tag_at(source, index, 0, mut ast)
         let tag = match tag_opt {
             .Some(v) => v,
             .None => return sfc_astro_syntax(mut ast),
@@ -518,20 +518,20 @@ pub fn sfc_astro_extract(source: str) -> SfcExtractResult {
             }
             continue
         }
-        if !sfc_astro_attribute_expressions(mut ast, source.clone(), tag.clone()) {
+        if !sfc_astro_attribute_expressions(mut ast, source, tag.clone()) {
             return sfc_astro_syntax(mut ast)
         }
         if tag.name == "script" || tag.name == "style" {
             let end_span = if tag.self_closing {
                 SfcSpan { start: tag.end, end: tag.end }
             } else {
-                match sfc_raw_end(source.clone(), tag.name.clone(), tag.end) {
+                match sfc_raw_end(source, tag.name.clone(), tag.end) {
                     .Some(v) => v,
                     .None => return sfc_astro_syntax(mut ast),
                 }
             }
             if tag.name == "script" {
-                sfc_astro_script(mut ast, source.clone(), tag.clone(), end_span.start)
+                sfc_astro_script(mut ast, source, tag.clone(), end_span.start)
             }
             index = end_span.end
         } else if !tag.self_closing && !sfc_is_void_tag(tag.name.clone()) {

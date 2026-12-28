@@ -17,18 +17,18 @@ fn rd_test_ctx(files: Vec<(str, str)>) -> RuleContext {
         let _ = scan.known_paths.insert(pair.0.clone())
         let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
     }
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 
 test "gradle parallel repository diagnostic flags multi-module build" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = rd_test_ctx([
             ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
         ])
         let wfs = Vec.new()
         wfs.push(rd_test_wf("./gradlew build")?)
-        let findings = collect_repository_diagnostics(ctx, wfs)
+        let findings = collect_repository_diagnostics(mut ctx, wfs)
         assert findings.len() == 1
         assert findings[0].rule_id == "gradle-parallel-not-enabled"
         assert findings[0].scope == .Some(.Repository)
@@ -39,40 +39,40 @@ test "gradle parallel repository diagnostic flags multi-module build" {
 }
 
 test "gradle parallel repository diagnostic respects property and parallel flag" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let configured = rd_test_ctx([
             ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
             ("gradle.properties".clone(), "org.gradle.parallel=true\n".clone()),
         ])
         let wfs = Vec.new()
         wfs.push(rd_test_wf("./gradlew build")?)
-        assert collect_repository_diagnostics(configured, wfs).len() == 0
+        assert collect_repository_diagnostics(mut configured, wfs).len() == 0
 
         let single = rd_test_ctx([
             ("settings.gradle".clone(), "rootProject.name = 'single'\n".clone()),
         ])
         let wfs2 = Vec.new()
         wfs2.push(rd_test_wf("./gradlew build")?)
-        assert collect_repository_diagnostics(single, wfs2).len() == 0
+        assert collect_repository_diagnostics(mut single, wfs2).len() == 0
 
         let flag = rd_test_ctx([
             ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
         ])
         let wfs3 = Vec.new()
         wfs3.push(rd_test_wf("./gradlew --parallel build")?)
-        assert collect_repository_diagnostics(flag, wfs3).len() == 0
+        assert collect_repository_diagnostics(mut flag, wfs3).len() == 0
     }
 }
 
 test "gradle build cache repository diagnostic flags hidden scripts" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = rd_test_ctx([
             ("settings.gradle".clone(), "include 'a'\ninclude 'b'\n".clone()),
             ("scripts/build.sh".clone(), "./gradlew build\n".clone()),
         ])
         let wfs = Vec.new()
         wfs.push(rd_test_wf("bash scripts/build.sh")?)
-        let findings = collect_repository_diagnostics(ctx, wfs)
+        let findings = collect_repository_diagnostics(mut ctx, wfs)
         assert findings.len() == 1
         assert findings[0].rule_id == "missing-gradle-build-cache"
         assert findings[0].score == 48
@@ -84,7 +84,7 @@ test "gradle build cache repository diagnostic flags hidden scripts" {
         ])
         let wfs2 = Vec.new()
         wfs2.push(rd_test_wf("bash scripts/build.sh")?)
-        assert collect_repository_diagnostics(configured, wfs2).len() == 0
+        assert collect_repository_diagnostics(mut configured, wfs2).len() == 0
     }
 }
 
@@ -97,8 +97,8 @@ test "typescript 7 and 5 milestone repository diagnostics use cached package jso
     let _ = scan.known_paths.insert("package.json".clone())
     let _ = scan.text_cache.insert("package.json".clone(), "{\"devDependencies\":{\"typescript\":\"5.6.0\"}}".clone())
     let _ = scan.workspace_manifests.push("package.json".clone())
-    ctx.scan_context = .Some(scan)
-    let ts7 = collect_prefer_typescript_7_native_compiler(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let ts7 = collect_prefer_typescript_7_native_compiler(ctx)
     assert ts7.len() == 1
     assert ts7[0].rule_id == "prefer-typescript-7-native-compiler"
     assert ts7[0].scope == .Some(.Repository)
@@ -112,7 +112,7 @@ test "typescript 7 and 5 milestone repository diagnostics use cached package jso
 }
 
 test "large barrel repository diagnostic flags generated and declaration advisories" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = RuleContext.new()
         ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
         let scan = RepositoryScanContext.new(".")
@@ -127,7 +127,7 @@ test "large barrel repository diagnostic flags generated and declaration advisor
         }
         let _ = scan.text_cache.insert("src/index.ts".clone(), text.clone())
         ctx.scan_context = .Some(scan)
-        let findings = collect_detected_large_barrel_file(ctx.clone())
+        let findings = collect_detected_large_barrel_file(ctx)
         assert findings.len() == 1
         assert findings[0].rule_id == "detected-large-barrel-file"
         assert findings[0].scope == .Some(.Repository)
@@ -157,7 +157,7 @@ test "large barrel repository diagnostic flags generated and declaration advisor
 }
 
 test "explicit import extension diagnostic flags extensionless relative imports" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = RuleContext.new()
         ctx.repository.looks_large_or_complex = true
         ctx.frameworks.uses_vite = true
@@ -171,7 +171,7 @@ test "explicit import extension diagnostic flags extensionless relative imports"
             "import { x } from \"./foo\";\nimport y from \"./bar.ts\";\n".clone(),
         )
         ctx.scan_context = .Some(scan)
-        let findings = collect_prefer_explicit_import_extensions(ctx.clone())
+        let findings = collect_prefer_explicit_import_extensions(ctx)
         assert findings.len() == 1
         assert findings[0].rule_id == "prefer-explicit-import-extensions"
         assert findings[0].scope == .Some(.Repository)
@@ -208,7 +208,7 @@ test "explicit import extension diagnostic flags extensionless relative imports"
 }
 
 test "direct import repository diagnostics match installed package root imports" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = RuleContext.new()
         ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
         let scan = RepositoryScanContext.new(".")
@@ -223,7 +223,7 @@ test "direct import repository diagnostics match installed package root imports"
             "import { format } from \"date-fns\";\nimport debounce from \"lodash-es/debounce\";\n".clone(),
         )
         ctx.scan_context = .Some(scan)
-        let findings = collect_direct_import_repository_diagnostics(ctx.clone())
+        let findings = collect_direct_import_repository_diagnostics(ctx)
         assert findings.len() == 1
         assert findings[0].rule_id == "prefer-direct-date-fns-imports"
         assert findings[0].score == 74
@@ -247,7 +247,7 @@ test "direct import repository diagnostics match installed package root imports"
 }
 
 test "direct import diagnostics cover UI and icon package patterns" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = RuleContext.new()
         ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
         let scan = RepositoryScanContext.new(".")
@@ -276,7 +276,7 @@ test "direct import diagnostics cover UI and icon package patterns" {
 }
 
 test "direct import diagnostics read dependencies from nested workspace manifests" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = RuleContext.new()
         ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
         let scan = RepositoryScanContext.new(".")
@@ -293,13 +293,13 @@ test "direct import diagnostics read dependencies from nested workspace manifest
             "import { format } from \"date-fns\";\nimport { Button } from \"react-bootstrap\";\nimport { Effect } from \"effect\";\nimport { Box } from \"@mui/material\";\n".clone(),
         )
         ctx.scan_context = .Some(scan)
-        let direct = collect_direct_import_repository_diagnostics(ctx.clone())
+        let direct = collect_direct_import_repository_diagnostics(ctx)
         let direct_ids: Vec<str> = Vec.new()
         for f in direct {
             direct_ids.push(f.rule_id.clone())
         }
         assert direct_ids.contains("prefer-direct-date-fns-imports".clone())
-        let extra = collect_extra_direct_import_repository_diagnostics(ctx.clone())
+        let extra = collect_extra_direct_import_repository_diagnostics(ctx)
         let extra_ids: Vec<str> = Vec.new()
         for f in extra {
             extra_ids.push(f.rule_id.clone())
@@ -343,8 +343,8 @@ test "large file repository diagnostic aggregates data and binaries with score t
     let _ = scan.file_sizes.insert("runs/ignored.csv".clone(), 50 * 1024 * 1024)
     let _ = scan.known_paths.insert("node_modules/pkg/blob.zip".clone())
     let _ = scan.file_sizes.insert("node_modules/pkg/blob.zip".clone(), 50 * 1024 * 1024)
-    ctx.scan_context = .Some(scan)
-    let findings = collect_detected_large_files(ctx.clone(), false)
+    ctx.scan_context = .Some(scan.clone())
+    let findings = collect_detected_large_files(ctx, false)
     assert findings.len() == 1
     assert findings[0].rule_id == "detected-large-files"
     assert findings[0].scope == .Some(.Repository)
@@ -362,7 +362,7 @@ test "large file repository diagnostic aggregates data and binaries with score t
     let _ = sparse_scan.known_paths.insert("huge.bin".clone())
     let _ = sparse_scan.file_sizes.insert("huge.bin".clone(), 50 * 1024 * 1024)
     ctx.scan_context = .Some(sparse_scan)
-    let sparse = collect_detected_large_files(ctx.clone(), true)
+    let sparse = collect_detected_large_files(ctx, true)
     assert sparse.len() == 1
     assert sparse[0].score == 92
     assert sparse[0].message.contains("Sparse checkout is already configured in some workflows.")
@@ -376,7 +376,7 @@ test "large file repository diagnostic aggregates data and binaries with score t
 }
 
 test "large Jest snapshot diagnostics cover inline and external snapshots with gates" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = RuleContext.new()
         ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
         let scan = RepositoryScanContext.new(".")
@@ -404,7 +404,7 @@ test "large Jest snapshot diagnostics cover inline and external snapshots with g
         let _ = scan.known_paths.insert("__snapshots__/a.test.js.snap".clone())
         let _ = scan.text_cache.insert("__snapshots__/a.test.js.snap".clone(), external.clone())
         ctx.scan_context = .Some(scan)
-        let findings = collect_large_jest_snapshot(ctx.clone())
+        let findings = collect_large_jest_snapshot(ctx)
         assert findings.len() == 2
         let mut_inline = false
         let mut_external = false
@@ -450,8 +450,8 @@ test "pydantic v1 pin and outdated v2 constraints are reported" {
         "pyproject.toml".clone(),
         "[tool.poetry.dependencies]\npydantic = \"^1.10\"\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let findings = collect_prefer_pydantic_v2(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let findings = collect_prefer_pydantic_v2(ctx)
     assert findings.len() == 1
     assert findings[0].rule_id == "prefer-pydantic-v2"
     assert findings[0].scope == .Some(.Repository)
@@ -467,7 +467,7 @@ test "pydantic v1 pin and outdated v2 constraints are reported" {
         "fastapi>=0.100\npydantic>=2.0,<2.13\n".clone(),
     )
     ctx.scan_context = .Some(bounded.clone())
-    let outdated = collect_outdated_pydantic_v2(ctx.clone())
+    let outdated = collect_outdated_pydantic_v2(ctx)
     assert outdated.len() == 1
     assert outdated[0].rule_id == "outdated-pydantic-v2"
     assert outdated[0].scope == .Some(.Repository)
@@ -485,7 +485,7 @@ test "pydantic v1 pin and outdated v2 constraints are reported" {
         "pydantic>=2.0\n".clone(),
     )
     ctx.scan_context = .Some(floor)
-    assert collect_outdated_pydantic_v2(ctx.clone()).len() == 0
+    assert collect_outdated_pydantic_v2(ctx).len() == 0
 
     let pinned = RepositoryScanContext.new(".")
     let _ = pinned.known_paths.insert("requirements-dev.txt".clone())
@@ -494,7 +494,7 @@ test "pydantic v1 pin and outdated v2 constraints are reported" {
         "pydantic[email]==2.9.2\n".clone(),
     )
     ctx.scan_context = .Some(pinned)
-    let pinned_findings = collect_outdated_pydantic_v2(ctx.clone())
+    let pinned_findings = collect_outdated_pydantic_v2(ctx)
     assert pinned_findings.len() == 1
     assert pinned_findings[0].message.contains("2.9.2")
 
@@ -513,7 +513,7 @@ test "pydantic v1 pin and outdated v2 constraints are reported" {
 }
 
 test "extra direct import diagnostics cover UI, icon, effect, MUI, and SVG rules" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = RuleContext.new()
         ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
         let scan = RepositoryScanContext.new(".")
@@ -543,7 +543,7 @@ test "extra direct import diagnostics cover UI, icon, effect, MUI, and SVG rules
             "import logoReact from \"./icon.svg?react\";\n".clone(),
         )
         ctx.scan_context = .Some(scan)
-        let findings = collect_extra_direct_import_repository_diagnostics(ctx.clone())
+        let findings = collect_extra_direct_import_repository_diagnostics(ctx)
         let ids: Vec<str> = Vec.new()
         for f in findings.clone() {
             ids.push(f.rule_id.clone())
@@ -610,7 +610,7 @@ test "outdated Husky and redundant bootstrap diagnostics use repository hook sig
         path: ".husky/pre-commit".clone(),
         content: "#!/usr/bin/env sh\n. \"$(dirname -- \"$0\")/_/husky.sh\"\n\nnpx lint-staged\n".clone(),
     })
-    let outdated = collect_outdated_husky_version(ctx.clone())
+    let outdated = collect_outdated_husky_version(ctx)
     assert outdated.len() == 1
     assert outdated[0].rule_id == "outdated-husky-version"
     assert outdated[0].scope == .Some(.Repository)
@@ -621,7 +621,7 @@ test "outdated Husky and redundant bootstrap diagnostics use repository hook sig
     assert outdated[0].location.column == 5
     assert outdated[0].message == "The repository uses Husky 9.1.1, which is at or below 9.1.1."
 
-    let redundant = collect_redundant_bootstrap_in_husky_hook(ctx.clone())
+    let redundant = collect_redundant_bootstrap_in_husky_hook(ctx)
     assert redundant.len() == 1
     assert redundant[0].rule_id == "redundant-bootstrap-in-husky-hook"
     assert redundant[0].scope == .Some(.Repository)
@@ -672,7 +672,7 @@ test "scientific Python dependency milestones report declarations and lockfiles"
     let _ = numpy_scan.known_paths.insert("requirements.txt".clone())
     let _ = numpy_scan.text_cache.insert("requirements.txt".clone(), "numpy>=1.26\n".clone())
     ctx.scan_context = .Some(numpy_scan)
-    let numpy = collect_prefer_numpy_2_5(ctx.clone())
+    let numpy = collect_prefer_numpy_2_5(ctx)
     assert numpy.len() == 1
     assert numpy[0].rule_id == "prefer-numpy-2-5"
     assert numpy[0].scope == .Some(.Repository)
@@ -689,7 +689,7 @@ test "scientific Python dependency milestones report declarations and lockfiles"
         "[[package]]\nname = \"numpy\"\nversion = \"2.4.1\"\n".clone(),
     )
     ctx.scan_context = .Some(lock_scan)
-    let locked = collect_prefer_numpy_2_5(ctx.clone())
+    let locked = collect_prefer_numpy_2_5(ctx)
     assert locked.len() == 1
     assert locked[0].location.path == "uv.lock"
     assert locked[0].location.line == 3
@@ -702,7 +702,7 @@ test "scientific Python dependency milestones report declarations and lockfiles"
         "[tool.poetry.dependencies]\npython = \"^3.11\"\npolars = \"2.0.0\"\n".clone(),
     )
     ctx.scan_context = .Some(polars_scan)
-    let polars = collect_prefer_polars_2_1(ctx.clone())
+    let polars = collect_prefer_polars_2_1(ctx)
     assert polars.len() == 1
     assert polars[0].rule_id == "prefer-polars-2-1"
     assert polars[0].location.line == 3
@@ -715,7 +715,7 @@ test "scientific Python dependency milestones report declarations and lockfiles"
         "[project]\ndependencies = [\"scipy>=1.13\", \"numpy>=2.5\"]\n".clone(),
     )
     ctx.scan_context = .Some(scipy_scan)
-    let scipy = collect_prefer_scipy_1_18(ctx.clone())
+    let scipy = collect_prefer_scipy_1_18(ctx)
     assert scipy.len() == 1
     assert scipy[0].rule_id == "prefer-scipy-1-18"
     assert scipy[0].location.line == 2
@@ -725,17 +725,17 @@ test "scientific Python dependency milestones report declarations and lockfiles"
     let _ = pandas_v1.known_paths.insert("requirements.txt".clone())
     let _ = pandas_v1.text_cache.insert("requirements.txt".clone(), "pandas==1.5.3\n".clone())
     ctx.scan_context = .Some(pandas_v1)
-    let v1 = collect_prefer_pandas_v2_or_polars(ctx.clone())
+    let v1 = collect_prefer_pandas_v2_or_polars(ctx)
     assert v1.len() == 1
     assert v1[0].rule_id == "prefer-pandas-v2-or-polars"
     assert v1[0].message.contains("allows pandas versions below 2 (==1.5.3)")
-    assert collect_prefer_pandas_3_1(ctx.clone()).len() == 0
+    assert collect_prefer_pandas_3_1(ctx).len() == 0
 
     let pandas_v2 = RepositoryScanContext.new(".")
     let _ = pandas_v2.known_paths.insert("requirements.txt".clone())
     let _ = pandas_v2.text_cache.insert("requirements.txt".clone(), "pandas>=2.2,<3.1\n".clone())
     ctx.scan_context = .Some(pandas_v2)
-    assert collect_prefer_pandas_v2_or_polars(ctx.clone()).len() == 0
+    assert collect_prefer_pandas_v2_or_polars(ctx).len() == 0
     let v2 = collect_prefer_pandas_3_1(ctx)
     assert v2.len() == 1
     assert v2[0].rule_id == "prefer-pandas-3-1"
@@ -752,7 +752,7 @@ test "package dependency milestones for azurite, msw, nock, and moto" {
         "{\n  \"devDependencies\": {\n    \"azurite\": \"^3.35.0\"\n  }\n}".clone(),
     )
     ctx.scan_context = .Some(az)
-    let azf = collect_prefer_azurite_3_36(ctx.clone())
+    let azf = collect_prefer_azurite_3_36(ctx)
     assert azf.len() == 1
     assert azf[0].rule_id == "prefer-azurite-3-36"
     assert azf[0].scope == .Some(.Repository)
@@ -769,7 +769,7 @@ test "package dependency milestones for azurite, msw, nock, and moto" {
         "{\"dependencies\":{\"msw\":\"^2.4.0\"}}".clone(),
     )
     ctx.scan_context = .Some(msw)
-    let mswf = collect_consider_msw_3_upgrade(ctx.clone())
+    let mswf = collect_consider_msw_3_upgrade(ctx)
     assert mswf.len() == 1
     assert mswf[0].rule_id == "consider-msw-3-upgrade"
     assert mswf[0].severity == .Suggestion
@@ -784,7 +784,7 @@ test "package dependency milestones for azurite, msw, nock, and moto" {
         "{\"dependencies\":{\"nock\":\"^13.5.4\"}}".clone(),
     )
     ctx.scan_context = .Some(nock)
-    let nockf = collect_prefer_nock_memory_fixes(ctx.clone())
+    let nockf = collect_prefer_nock_memory_fixes(ctx)
     assert nockf.len() == 1
     assert nockf[0].rule_id == "prefer-nock-memory-fixes"
     assert nockf[0].score == 50
@@ -798,7 +798,7 @@ test "package dependency milestones for azurite, msw, nock, and moto" {
         "[[package]]\nname = \"moto\"\nversion = \"5.1.20\"\n".clone(),
     )
     ctx.scan_context = .Some(moto)
-    let motof = collect_prefer_moto_5_1_21(ctx.clone())
+    let motof = collect_prefer_moto_5_1_21(ctx)
     assert motof.len() == 1
     assert motof[0].rule_id == "prefer-moto-5-1-21"
     assert motof[0].location.path == "uv.lock"
@@ -812,7 +812,7 @@ test "package dependency milestones for azurite, msw, nock, and moto" {
         "[[package]]\nname = \"moto\"\nversion = \"5.1.20\"\n[[package]]\nname = \"moto\"\nversion = \"5.1.21\"\n".clone(),
     )
     ctx.scan_context = .Some(mixed)
-    assert collect_prefer_moto_5_1_21(ctx.clone()).len() == 0
+    assert collect_prefer_moto_5_1_21(ctx).len() == 0
 
     let req = RepositoryScanContext.new(".")
     let _ = req.known_paths.insert("requirements.txt".clone())
@@ -835,7 +835,7 @@ test "mypy installed version diagnostics cover 1.x and 2.x milestones" {
     let _ = req.known_paths.insert("requirements.txt".clone())
     let _ = req.text_cache.insert("requirements.txt".clone(), "ruff==0.6.0\nmypy==1.10.0\n".clone())
     ctx.scan_context = .Some(req)
-    let u = collect_consider_mypy_2_upgrade(ctx.clone())
+    let u = collect_consider_mypy_2_upgrade(ctx)
     assert u.len() == 1
     assert u[0].rule_id == "consider-mypy-2-upgrade"
     assert u[0].scope == .Some(.Repository)
@@ -843,13 +843,13 @@ test "mypy installed version diagnostics cover 1.x and 2.x milestones" {
     assert u[0].location.path == "requirements.txt"
     assert u[0].location.line == 2
     assert u[0].message.contains("mypy 1.10.0")
-    let m = collect_prefer_mypy_performance_milestone(ctx.clone())
+    let m = collect_prefer_mypy_performance_milestone(ctx)
     assert m.len() == 1
     assert m[0].rule_id == "prefer-mypy-performance-milestone"
     assert m[0].score == 45
     assert m[0].message.contains("at least 1.13") == false
     assert m[0].suggestion.contains("at least 1.13")
-    assert collect_prefer_mypy_2_performance_milestone(ctx.clone()).len() == 0
+    assert collect_prefer_mypy_2_performance_milestone(ctx).len() == 0
 
     let lock = RepositoryScanContext.new(".")
     let _ = lock.known_paths.insert("uv.lock".clone())
@@ -858,9 +858,9 @@ test "mypy installed version diagnostics cover 1.x and 2.x milestones" {
         "[[package]]\nname = \"mypy\"\nversion = \"2.3.0\"\n".clone(),
     )
     ctx.scan_context = .Some(lock)
-    assert collect_consider_mypy_2_upgrade(ctx.clone()).len() == 0
-    assert collect_prefer_mypy_performance_milestone(ctx.clone()).len() == 0
-    let m2 = collect_prefer_mypy_2_performance_milestone(ctx.clone())
+    assert collect_consider_mypy_2_upgrade(ctx).len() == 0
+    assert collect_prefer_mypy_performance_milestone(ctx).len() == 0
+    let m2 = collect_prefer_mypy_2_performance_milestone(ctx)
     assert m2.len() == 1
     assert m2[0].rule_id == "prefer-mypy-2-performance-milestone"
     assert m2[0].score == 40
@@ -875,7 +875,7 @@ test "mypy installed version diagnostics cover 1.x and 2.x milestones" {
         "[tool.poetry.dev-dependencies]\nmypy = \"1.18.0\"\n".clone(),
     )
     ctx.scan_context = .Some(assign.clone())
-    let m18 = collect_prefer_mypy_performance_milestone(ctx.clone())
+    let m18 = collect_prefer_mypy_performance_milestone(ctx)
     assert m18.len() == 1
     assert m18[0].suggestion.contains("at least 1.18.1")
     let fixed = RepositoryScanContext.new(".")
@@ -898,7 +898,7 @@ test "uv and pyright repository diagnostics detect old pins" {
         "[tool.uv]\nrequired-version = \"0.10.0\"\n".clone(),
     )
     ctx.scan_context = .Some(uv)
-    let uvf = collect_prefer_uv_0_12(ctx.clone())
+    let uvf = collect_prefer_uv_0_12(ctx)
     assert uvf.len() == 1
     assert uvf[0].rule_id == "prefer-uv-0-12"
     assert uvf[0].scope == .Some(.Repository)
@@ -912,7 +912,7 @@ test "uv and pyright repository diagnostics detect old pins" {
     let _ = uv_version.known_paths.insert(".uv-version".clone())
     let _ = uv_version.text_cache.insert(".uv-version".clone(), "0.11.2\n".clone())
     ctx.scan_context = .Some(uv_version)
-    assert collect_prefer_uv_0_12(ctx.clone()).len() == 1
+    assert collect_prefer_uv_0_12(ctx).len() == 1
 
     let uv_modern = RepositoryScanContext.new(".")
     let _ = uv_modern.known_paths.insert("pyproject.toml".clone())
@@ -921,7 +921,7 @@ test "uv and pyright repository diagnostics detect old pins" {
         "[tool.uv]\nrequired-version = \">=0.12\"\n".clone(),
     )
     ctx.scan_context = .Some(uv_modern)
-    assert collect_prefer_uv_0_12(ctx.clone()).len() == 0
+    assert collect_prefer_uv_0_12(ctx).len() == 0
 
     let pyright_lock = RepositoryScanContext.new(".")
     let _ = pyright_lock.known_paths.insert("uv.lock".clone())
@@ -930,7 +930,7 @@ test "uv and pyright repository diagnostics detect old pins" {
         "[[package]]\nname = \"pyright\"\nversion = \"1.1.371\"\n".clone(),
     )
     ctx.scan_context = .Some(pyright_lock)
-    let pf = collect_prefer_pyright_performance_milestone(ctx.clone())
+    let pf = collect_prefer_pyright_performance_milestone(ctx)
     assert pf.len() == 1
     assert pf[0].rule_id == "prefer-pyright-performance-milestone"
     assert pf[0].scope == .Some(.Repository)
@@ -947,7 +947,7 @@ test "uv and pyright repository diagnostics detect old pins" {
         "ruff==0.6.0\npyright[all]==1.1.370\n".clone(),
     )
     ctx.scan_context = .Some(pyright_req)
-    let reqf = collect_prefer_pyright_performance_milestone(ctx.clone())
+    let reqf = collect_prefer_pyright_performance_milestone(ctx)
     assert reqf.len() == 1
     assert reqf[0].location.path == "requirements-dev.txt"
     assert reqf[0].location.line == 2
@@ -971,24 +971,24 @@ test "webpack latest patch and MSW 2 memory-fix diagnostics" {
     let _ = wp4.known_paths.insert("package.json".clone())
     let _ = wp4.text_cache.insert("package.json".clone(), "{\"devDependencies\":{\"webpack\":\"^4.46.0\"}}".clone())
     ctx.scan_context = .Some(wp4)
-    let f4 = collect_recommend_webpack_4_latest_patch(ctx.clone())
+    let f4 = collect_recommend_webpack_4_latest_patch(ctx)
     assert f4.len() == 1
     assert f4[0].rule_id == "recommend-webpack-4-latest-patch"
     assert f4[0].scope == .Some(.Repository)
     assert f4[0].score == 30
     assert f4[0].message == "webpack ^4.46.0 is declared below 4.47."
-    assert collect_recommend_webpack_5_latest_patch(ctx.clone()).len() == 0
+    assert collect_recommend_webpack_5_latest_patch(ctx).len() == 0
 
     let wp5 = RepositoryScanContext.new(".")
     let _ = wp5.known_paths.insert("package.json".clone())
     let _ = wp5.text_cache.insert("package.json".clone(), "{\"devDependencies\":{\"webpack\":\"^5.52.0\"}}".clone())
     ctx.scan_context = .Some(wp5)
-    let f5 = collect_recommend_webpack_5_latest_patch(ctx.clone())
+    let f5 = collect_recommend_webpack_5_latest_patch(ctx)
     assert f5.len() == 1
     assert f5[0].rule_id == "recommend-webpack-5-latest-patch"
     assert f5[0].score == 35
     assert f5[0].message == "webpack ^5.52.0 is declared below 5.53."
-    assert collect_recommend_webpack_4_latest_patch(ctx.clone()).len() == 0
+    assert collect_recommend_webpack_4_latest_patch(ctx).len() == 0
 
     let msw = RepositoryScanContext.new(".")
     let _ = msw.known_paths.insert("package.json".clone())
@@ -1007,7 +1007,7 @@ test "webpack latest patch and MSW 2 memory-fix diagnostics" {
         "import type { setupServer } from \"msw/node\";\n".clone(),
     )
     ctx.scan_context = .Some(msw)
-    let mf = collect_prefer_msw_2_memory_fixes(ctx.clone())
+    let mf = collect_prefer_msw_2_memory_fixes(ctx)
     assert mf.len() == 1
     assert mf[0].rule_id == "prefer-msw-2-memory-fixes"
     assert mf[0].scope == .Some(.Repository)
@@ -1043,7 +1043,7 @@ test "Prisma minor performance milestones report the newest major line only" {
         "{\n  \"dependencies\": {\n    \"prisma\": \"^6.15.0\",\n    \"@prisma/client\": \"^6.15.0\"\n  }\n}".clone(),
     )
     ctx.scan_context = .Some(p6)
-    let f6 = collect_prefer_prisma_6_minor_performance_milestone(ctx.clone())
+    let f6 = collect_prefer_prisma_6_minor_performance_milestone(ctx)
     assert f6.len() == 1
     assert f6[0].rule_id == "prefer-prisma-6-minor-performance-milestone"
     assert f6[0].scope == .Some(.Repository)
@@ -1052,7 +1052,7 @@ test "Prisma minor performance milestones report the newest major line only" {
     assert f6[0].location.line == 3
     assert f6[0].message == "Repository is on Prisma 6 at ^6.15.0, below the 6.16.0 performance milestone."
     assert f6[0].ai_handoff.contains("currently ^6.15.0")
-    assert collect_prefer_prisma_5_minor_performance_milestone(ctx.clone()).len() == 0
+    assert collect_prefer_prisma_5_minor_performance_milestone(ctx).len() == 0
 
     let p7 = RepositoryScanContext.new(".")
     let _ = p7.known_paths.insert("package.json".clone())
@@ -1061,7 +1061,7 @@ test "Prisma minor performance milestones report the newest major line only" {
         "{\"devDependencies\":{\"prisma\":\"7.9.0\",\"@prisma/client\":\"^7.9.0\"}}".clone(),
     )
     ctx.scan_context = .Some(p7)
-    let f7 = collect_prefer_prisma_7_minor_performance_milestone(ctx.clone())
+    let f7 = collect_prefer_prisma_7_minor_performance_milestone(ctx)
     assert f7.len() == 1
     assert f7[0].score == 42
     assert f7[0].message.contains("7.9.0")
@@ -1074,8 +1074,8 @@ test "Prisma minor performance milestones report the newest major line only" {
         "{\"dependencies\":{\"prisma\":\"^6.16.0\",\"@prisma/client\":\"^5.16.0\"}}".clone(),
     )
     ctx.scan_context = .Some(mixed)
-    assert collect_prefer_prisma_5_minor_performance_milestone(ctx.clone()).len() == 0
-    assert collect_prefer_prisma_6_minor_performance_milestone(ctx.clone()).len() == 0
+    assert collect_prefer_prisma_5_minor_performance_milestone(ctx).len() == 0
+    assert collect_prefer_prisma_6_minor_performance_milestone(ctx).len() == 0
 
     let p4 = RepositoryScanContext.new(".")
     let _ = p4.known_paths.insert("package.json".clone())
@@ -1100,7 +1100,7 @@ test "Vitest performance milestones cover root and workspace manifests" {
         "{\"devDependencies\":{\"vitest\":\"^2.1.0\"}}".clone(),
     )
     ctx.scan_context = .Some(root)
-    let f2 = collect_prefer_vitest_performance_milestone(ctx.clone())
+    let f2 = collect_prefer_vitest_performance_milestone(ctx)
     assert f2.len() == 1
     assert f2[0].rule_id == "prefer-vitest-performance-milestone"
     assert f2[0].scope == .Some(.Repository)
@@ -1122,7 +1122,7 @@ test "Vitest performance milestones cover root and workspace manifests" {
     )
     let _ = work.workspace_manifests.push("packages/a/package.json".clone())
     ctx.scan_context = .Some(work)
-    let fw = collect_prefer_vitest_performance_milestone(ctx.clone())
+    let fw = collect_prefer_vitest_performance_milestone(ctx)
     assert fw.len() == 1
     assert fw[0].location.path == "packages/a/package.json"
     assert fw[0].location.line == 3
@@ -1145,7 +1145,7 @@ test "Maven parallel repository diagnostic flags multi-module builds" {
     ])
     let wfs = Vec.new()
     wfs.push(rd_test_wf("mvn test")?)
-    let findings = collect_maven_parallel_not_enabled(ctx.clone(), wfs)
+    let findings = collect_maven_parallel_not_enabled(ctx, wfs)
     assert findings.len() == 1
     assert findings[0].rule_id == "maven-parallel-not-enabled"
     assert findings[0].scope == .Some(.Repository)
@@ -1155,7 +1155,7 @@ test "Maven parallel repository diagnostic flags multi-module builds" {
 
     let tuned = Vec.new()
     tuned.push(rd_test_wf("mvn test -T 1C")?)
-    assert collect_maven_parallel_not_enabled(ctx.clone(), tuned).len() == 0
+    assert collect_maven_parallel_not_enabled(ctx, tuned).len() == 0
 
     let config_ctx = rd_test_ctx([
         ("pom.xml".clone(), "<project><modules><module>a</module></modules></project>".clone()),
@@ -1194,7 +1194,7 @@ test "pnpm packageManager, npm workspaces, and tsrs backend diagnostics" {
         "{\"packageManager\":\"pnpm@12.9.0\"}".clone(),
     )
     ctx.scan_context = .Some(pnpm)
-    let pf = collect_prefer_pnpm_12_10(ctx.clone())
+    let pf = collect_prefer_pnpm_12_10(ctx)
     assert pf.len() == 1
     assert pf[0].rule_id == "prefer-pnpm-12-10"
     assert pf[0].scope == .Some(.Repository)
@@ -1208,7 +1208,7 @@ test "pnpm packageManager, npm workspaces, and tsrs backend diagnostics" {
         "{\n  \"packageManager\": \"pnpm@12.11.0\",\n  \"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": \"12.8.0\"}}\n}".clone(),
     )
     ctx.scan_context = .Some(dev_pnpm)
-    let dpf = collect_prefer_pnpm_12_10(ctx.clone())
+    let dpf = collect_prefer_pnpm_12_10(ctx)
     assert dpf.len() == 1
     assert dpf[0].message.contains("devEngines.packageManager")
     assert dpf[0].message.contains("pnpm@12.8.0")
@@ -1222,13 +1222,13 @@ test "pnpm packageManager, npm workspaces, and tsrs backend diagnostics" {
         "{\"workspaces\":[\"packages/*\",\"apps/*\",\"tools/*\"]}".clone(),
     )
     ctx.scan_context = .Some(turbo)
-    let tf = collect_prefer_turborepo_over_npm_workspaces(ctx.clone())
+    let tf = collect_prefer_turborepo_over_npm_workspaces(ctx)
     assert tf.len() == 1
     assert tf[0].rule_id == "prefer-turborepo-over-npm-workspaces"
     assert tf[0].score == 44
     assert tf[0].message.contains("\"packages/*\", \"apps/*\", \"tools/*\"")
     ctx.frameworks.uses_turbo = true
-    assert collect_prefer_turborepo_over_npm_workspaces(ctx.clone()).len() == 0
+    assert collect_prefer_turborepo_over_npm_workspaces(ctx).len() == 0
     ctx.frameworks.uses_turbo = false
 
     let tsrs = RepositoryScanContext.new(".")
@@ -1239,7 +1239,7 @@ test "pnpm packageManager, npm workspaces, and tsrs backend diagnostics" {
     )
     let _ = tsrs.workspace_manifests.push("packages/a/package.json".clone())
     ctx.scan_context = .Some(tsrs)
-    let sf = collect_prefer_tsrs_over_tsgolint(ctx.clone())
+    let sf = collect_prefer_tsrs_over_tsgolint(ctx)
     assert sf.len() == 1
     assert sf[0].rule_id == "prefer-tsrs-over-tsgolint"
     assert sf[0].score == 55
@@ -1270,7 +1270,7 @@ test "Terraform GitHub provider and PagerDuty team membership diagnostics" {
         "provider \"github\" {\n  token = var.token\n}\n".clone(),
     )
     ctx.scan_context = .Some(tf)
-    let app = collect_terraform_github_app_auth(ctx.clone())
+    let app = collect_terraform_github_app_auth(ctx)
     assert app.len() == 1
     assert app[0].rule_id == "terraform-github-app-auth"
     assert app[0].severity == .Suggestion
@@ -1286,8 +1286,8 @@ test "Terraform GitHub provider and PagerDuty team membership diagnostics" {
         "provider \"github\" {\n  app_auth { id = 1 }\n}\n".clone(),
     )
     ctx.scan_context = .Some(tf_app)
-    assert collect_terraform_github_app_auth(ctx.clone()).len() == 0
-    assert collect_terraform_github_parallel_requests(ctx.clone()).len() == 0
+    assert collect_terraform_github_app_auth(ctx).len() == 0
+    assert collect_terraform_github_parallel_requests(ctx).len() == 0
 
     let tf_parallel = RepositoryScanContext.new(".")
     let _ = tf_parallel.known_paths.insert("main.tf".clone())
@@ -1296,7 +1296,7 @@ test "Terraform GitHub provider and PagerDuty team membership diagnostics" {
         "provider \"github\" {\n  base_url = \"https://ghe.example.com\"\n}\n".clone(),
     )
     ctx.scan_context = .Some(tf_parallel)
-    let par = collect_terraform_github_parallel_requests(ctx.clone())
+    let par = collect_terraform_github_parallel_requests(ctx)
     assert par.len() == 1
     assert par[0].rule_id == "terraform-github-parallel-requests"
     assert par[0].severity == .Suggestion
@@ -1311,7 +1311,7 @@ test "Terraform GitHub provider and PagerDuty team membership diagnostics" {
         "provider \"github\" {\n  base_url = \"https://ghe.example.com\"\n  parallel_requests = true\n}\n".clone(),
     )
     ctx.scan_context = .Some(tf_parallel_ok)
-    assert collect_terraform_github_parallel_requests(ctx.clone()).len() == 0
+    assert collect_terraform_github_parallel_requests(ctx).len() == 0
 
     let tf_slow = RepositoryScanContext.new(".")
     let _ = tf_slow.known_paths.insert("main.tf".clone())
@@ -1320,7 +1320,7 @@ test "Terraform GitHub provider and PagerDuty team membership diagnostics" {
         "provider \"github\" {\n  token = var.token\n}\nresource \"github_branch_protection\" \"main\" {\n  repository_id = data.github_repository.repo.repo_id\n}\n".clone(),
     )
     ctx.scan_context = .Some(tf_slow)
-    let slow = collect_terraform_github_slow_resources(ctx.clone())
+    let slow = collect_terraform_github_slow_resources(ctx)
     assert slow.len() == 1
     assert slow[0].rule_id == "terraform-github-slow-resources"
     assert slow[0].severity == .Warning
@@ -1335,7 +1335,7 @@ test "Terraform GitHub provider and PagerDuty team membership diagnostics" {
         "provider \"github\" {}\nresource \"github_branch_protection\" \"main\" {\n  repository_id = github_repository.repo.repo_id\n}\n".clone(),
     )
     ctx.scan_context = .Some(tf_slow_ok)
-    assert collect_terraform_github_slow_resources(ctx.clone()).len() == 0
+    assert collect_terraform_github_slow_resources(ctx).len() == 0
 
     let tf_pd = RepositoryScanContext.new(".")
     let _ = tf_pd.known_paths.insert("main.tf".clone())
@@ -1344,7 +1344,7 @@ test "Terraform GitHub provider and PagerDuty team membership diagnostics" {
         "provider \"pagerduty\" {\n  token = var.pd\n}\nresource \"pagerduty_team_membership\" \"x\" {}\n".clone(),
     )
     ctx.scan_context = .Some(tf_pd)
-    let pd = collect_terraform_pagerduty_team_membership_version(ctx.clone())
+    let pd = collect_terraform_pagerduty_team_membership_version(ctx)
     assert pd.len() == 1
     assert pd[0].rule_id == "terraform-pagerduty-team-membership-version"
     assert pd[0].severity == .Warning
@@ -1374,7 +1374,7 @@ test "AWS CDK package scripts, version policy, and asset concurrency diagnostics
         "{\n  \"scripts\": {\"deploy:dev\": \"cdk deploy\"},\n  \"devDependencies\": {\"aws-cdk\": \"2.1120.0\"}\n}".clone(),
     )
     ctx.scan_context = .Some(express)
-    let ef = collect_prefer_cdk_express_mode_in_development(ctx.clone())
+    let ef = collect_prefer_cdk_express_mode_in_development(ctx)
     assert ef.len() == 1
     assert ef[0].rule_id == "prefer-cdk-express-mode-in-development"
     assert ef[0].score == 38
@@ -1390,7 +1390,7 @@ test "AWS CDK package scripts, version policy, and asset concurrency diagnostics
         "{\"scripts\":{\"deploy:dev\":\"cdk deploy\"},\"devDependencies\":{\"aws-cdk\":\"2.120.0\"}}".clone(),
     )
     ctx.scan_context = .Some(method)
-    let mf = collect_prefer_cdk_method_direct_in_development(ctx.clone())
+    let mf = collect_prefer_cdk_method_direct_in_development(ctx)
     assert mf.len() == 1
     assert mf[0].rule_id == "prefer-cdk-method-direct-in-development"
     assert mf[0].score == 30
@@ -1404,7 +1404,7 @@ test "AWS CDK package scripts, version policy, and asset concurrency diagnostics
         "{\"scripts\":{\"dev\":\"cdk deploy --hotswap\"},\"devDependencies\":{\"aws-cdk\":\"2.1120.0\"}}".clone(),
     )
     ctx.scan_context = .Some(hot)
-    let hf = collect_prefer_aws_cdk_cli_2_1125_for_hotswap(ctx.clone())
+    let hf = collect_prefer_aws_cdk_cli_2_1125_for_hotswap(ctx)
     assert hf.len() == 1
     assert hf[0].rule_id == "prefer-aws-cdk-cli-2-1125-for-hotswap"
     assert hf[0].score == 32
@@ -1420,7 +1420,7 @@ test "AWS CDK package scripts, version policy, and asset concurrency diagnostics
     let _ = reporting.known_paths.insert("cdk.json".clone())
     let _ = reporting.text_cache.insert("cdk.json".clone(), "{}".clone())
     ctx.scan_context = .Some(reporting)
-    let rf = collect_prefer_cdk_version_reporting_disabled(ctx.clone())
+    let rf = collect_prefer_cdk_version_reporting_disabled(ctx)
     assert rf.len() == 1
     assert rf[0].rule_id == "prefer-cdk-version-reporting-disabled"
     assert rf[0].score == 44
@@ -1438,7 +1438,7 @@ test "AWS CDK package scripts, version policy, and asset concurrency diagnostics
         "{\"versionReporting\":false}".clone(),
     )
     ctx.scan_context = .Some(reporting_off)
-    assert collect_prefer_cdk_version_reporting_disabled(ctx.clone()).len() == 0
+    assert collect_prefer_cdk_version_reporting_disabled(ctx).len() == 0
 
     let lib = RepositoryScanContext.new(".")
     let _ = lib.known_paths.insert("package.json".clone())
@@ -1447,11 +1447,11 @@ test "AWS CDK package scripts, version policy, and asset concurrency diagnostics
         "{\"devDependencies\":{\"aws-cdk-lib\":\"2.263.0\"}}".clone(),
     )
     ctx.scan_context = .Some(lib)
-    let l263 = collect_prefer_aws_cdk_lib_2_267(ctx.clone())
+    let l263 = collect_prefer_aws_cdk_lib_2_267(ctx)
     assert l263.len() == 1
     assert l263[0].rule_id == "prefer-aws-cdk-lib-2-267"
     assert l263[0].score == 34
-    assert collect_prefer_aws_cdk_lib_offline_validation(ctx.clone()).len() == 0
+    assert collect_prefer_aws_cdk_lib_offline_validation(ctx).len() == 0
 
     let lib_old = RepositoryScanContext.new(".")
     let _ = lib_old.known_paths.insert("package.json".clone())
@@ -1460,8 +1460,8 @@ test "AWS CDK package scripts, version policy, and asset concurrency diagnostics
         "{\"devDependencies\":{\"aws-cdk-lib\":\"2.200.0\"}}".clone(),
     )
     ctx.scan_context = .Some(lib_old)
-    assert collect_prefer_aws_cdk_lib_2_267(ctx.clone()).len() == 0
-    let lo = collect_prefer_aws_cdk_lib_offline_validation(ctx.clone())
+    assert collect_prefer_aws_cdk_lib_2_267(ctx).len() == 0
+    let lo = collect_prefer_aws_cdk_lib_offline_validation(ctx)
     assert lo.len() == 1
     assert lo[0].rule_id == "prefer-aws-cdk-lib-offline-validation"
     assert lo[0].score == 32
@@ -1493,8 +1493,8 @@ test "Testcontainers Node fixed sleep diagnostic detects awaited padding" {
         "test/db.test.ts".clone(),
         "import { GenericContainer } from \"testcontainers\";\nconst container = new GenericContainer(\"redis:7\");\nawait container.start();\nawait new Promise((resolve) => setTimeout(resolve, 750));\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let findings = collect_testcontainers_node_fixed_sleep_after_start(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let findings = collect_testcontainers_node_fixed_sleep_after_start(ctx)
     assert findings.len() == 1
     assert findings[0].rule_id == "testcontainers-node-fixed-sleep-after-start"
     assert findings[0].scope == .Some(.Repository)
@@ -1527,7 +1527,7 @@ test "Testcontainers Java fixed sleep and shared lifecycle diagnostics" {
         "import org.testcontainers.containers.GenericContainer;\nclass MyTest {\n  GenericContainer<?> redis = new GenericContainer<>(\"redis:7\");\n  void test() throws Exception {\n    redis.start();\n    Thread.sleep(500);\n  }\n}\n".clone(),
     )
     ctx.scan_context = .Some(sleep_scan)
-    let sf = collect_testcontainers_fixed_sleep(ctx.clone())
+    let sf = collect_testcontainers_fixed_sleep(ctx)
     assert sf.len() == 1
     assert sf[0].rule_id == "testcontainers-fixed-sleep-after-start"
     assert sf[0].scope == .Some(.Repository)
@@ -1536,7 +1536,7 @@ test "Testcontainers Java fixed sleep and shared lifecycle diagnostics" {
     assert sf[0].location.line == 6
     assert sf[0].message.contains("sleeps 500 ms")
     assert sf[0].message.contains("redis.start()")
-    assert collect_consider_testcontainers_shared_lifecycle(ctx.clone()).len() == 0
+    assert collect_consider_testcontainers_shared_lifecycle(ctx).len() == 0
 
     let share_scan = RepositoryScanContext.new(".")
     let _ = share_scan.known_paths.insert("src/test/java/com/example/ShareTest.java".clone())
@@ -1545,7 +1545,7 @@ test "Testcontainers Java fixed sleep and shared lifecycle diagnostics" {
         "import org.testcontainers.containers.GenericContainer;\nimport org.testcontainers.junit.jupiter.Container;\nimport org.testcontainers.junit.jupiter.Testcontainers;\nimport org.junit.jupiter.api.Test;\n@Testcontainers\nclass ShareTest {\n  @Container\n  GenericContainer<?> redis = new GenericContainer<>(\"redis:7\");\n  @Test void one() {}\n  @Test void two() {}\n}\n".clone(),
     )
     ctx.scan_context = .Some(share_scan)
-    let hf = collect_consider_testcontainers_shared_lifecycle(ctx.clone())
+    let hf = collect_consider_testcontainers_shared_lifecycle(ctx)
     assert hf.len() == 1
     assert hf[0].rule_id == "consider-testcontainers-shared-lifecycle"
     assert hf[0].severity == .Suggestion
@@ -1589,7 +1589,7 @@ test "Dockerfile consecutive RUN and leading cd diagnostics" {
         "FROM node:20\nRUN npm ci\nRUN npm test\nCMD [\"node\", \"app.js\"]\n".clone(),
     )
     ctx.scan_context = .Some(runs)
-    let rf = collect_dockerfile_consecutive_run_instructions(ctx.clone())
+    let rf = collect_dockerfile_consecutive_run_instructions(ctx)
     assert rf.len() == 1
     assert rf[0].rule_id == "dockerfile-consecutive-run-instructions"
     assert rf[0].scope == .Some(.Repository)
@@ -1598,7 +1598,7 @@ test "Dockerfile consecutive RUN and leading cd diagnostics" {
     assert rf[0].location.path == "Dockerfile"
     assert rf[0].location.line == 2
     assert rf[0].message.contains("consecutive RUN instructions at lines 2, 3")
-    assert collect_dockerfile_run_cd_instead_of_workdir(ctx.clone()).len() == 0
+    assert collect_dockerfile_run_cd_instead_of_workdir(ctx).len() == 0
 
     let separated = RepositoryScanContext.new(".")
     let _ = separated.known_paths.insert("Dockerfile".clone())
@@ -1607,7 +1607,7 @@ test "Dockerfile consecutive RUN and leading cd diagnostics" {
         "FROM node:20\nRUN npm ci\nCOPY . .\nRUN npm test\n".clone(),
     )
     ctx.scan_context = .Some(separated)
-    assert collect_dockerfile_consecutive_run_instructions(ctx.clone()).len() == 0
+    assert collect_dockerfile_consecutive_run_instructions(ctx).len() == 0
 
     let cd = RepositoryScanContext.new(".")
     let _ = cd.known_paths.insert("Dockerfile".clone())
@@ -1616,14 +1616,14 @@ test "Dockerfile consecutive RUN and leading cd diagnostics" {
         "FROM ubuntu:22.04\nRUN cd /app && npm install\nCOPY . .\nRUN echo hi\n".clone(),
     )
     ctx.scan_context = .Some(cd)
-    let cf = collect_dockerfile_run_cd_instead_of_workdir(ctx.clone())
+    let cf = collect_dockerfile_run_cd_instead_of_workdir(ctx)
     assert cf.len() == 1
     assert cf[0].rule_id == "dockerfile-run-cd-instead-of-workdir"
     assert cf[0].severity == .Suggestion
     assert cf[0].score == 40
     assert cf[0].location.line == 2
     assert cf[0].message.contains("line 2: /app")
-    assert collect_dockerfile_consecutive_run_instructions(ctx.clone()).len() == 0
+    assert collect_dockerfile_consecutive_run_instructions(ctx).len() == 0
 
     let workdir = RepositoryScanContext.new(".")
     let _ = workdir.known_paths.insert("Dockerfile".clone())
@@ -1639,7 +1639,7 @@ test "Terraform lockfile and parallelism workflow diagnostics" {
     let ctx = rd_test_ctx([])
     let init_wfs = Vec.new()
     init_wfs.push(rd_test_wf("terraform init")?)
-    let lf = collect_terraform_lockfile_missing(ctx.clone(), init_wfs)
+    let lf = collect_terraform_lockfile_missing(ctx, init_wfs)
     assert lf.len() == 1
     assert lf[0].rule_id == "terraform-lockfile-missing"
     assert lf[0].severity == .Warning
@@ -1744,8 +1744,8 @@ test "ESLint import plugin and Jest 30 repository diagnostics" {
         ".eslintrc.json".clone(),
         "{\n  \"plugins\": [\"eslint-plugin-import\"]\n}\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let ef = collect_prefer_eslint_plugin_import_x(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let ef = collect_prefer_eslint_plugin_import_x(ctx)
     assert ef.len() == 1
     assert ef[0].rule_id == "prefer-eslint-plugin-import-x"
     assert ef[0].scope == .Some(.Repository)
@@ -1761,7 +1761,7 @@ test "ESLint import plugin and Jest 30 repository diagnostics" {
         "{\"devDependencies\":{\"eslint-plugin-import\":\"^2.31.0\",\"eslint-plugin-import-x\":\"^4.0.0\"}}".clone(),
     )
     ctx.scan_context = .Some(modern_scan)
-    assert collect_prefer_eslint_plugin_import_x(ctx.clone()).len() == 0
+    assert collect_prefer_eslint_plugin_import_x(ctx).len() == 0
 
     let jest29 = RuleContext.new()
     jest29.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
@@ -1809,7 +1809,7 @@ test "Dockerfile apt install version pin diagnostic" {
         "FROM ubuntu:22.04\nRUN apt-get update && apt-get install -y --no-install-recommends curl wget\n".clone(),
     )
     ctx.scan_context = .Some(unpinned)
-    let f = collect_dockerfile_apt_install_without_version_pin(ctx.clone())
+    let f = collect_dockerfile_apt_install_without_version_pin(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "dockerfile-apt-install-without-version-pin"
     assert f[0].severity == .Suggestion
@@ -1824,7 +1824,7 @@ test "Dockerfile apt install version pin diagnostic" {
         "FROM ubuntu:22.04\nRUN apt-get install -y curl=7.88.1-10\n".clone(),
     )
     ctx.scan_context = .Some(pinned)
-    assert collect_dockerfile_apt_install_without_version_pin(ctx.clone()).len() == 0
+    assert collect_dockerfile_apt_install_without_version_pin(ctx).len() == 0
 
     let option_ctx = RepositoryScanContext.new(".")
     let _ = option_ctx.known_paths.insert("Dockerfile".clone())
@@ -1848,7 +1848,7 @@ test "Dockerfile runtime heavy base image diagnostic" {
         "FROM node:20\nWORKDIR /app\nCOPY . .\nCMD [\"node\", \"app.js\"]\n".clone(),
     )
     ctx.scan_context = .Some(heavy)
-    let f = collect_dockerfile_runtime_image_uses_heavy_base(ctx.clone())
+    let f = collect_dockerfile_runtime_image_uses_heavy_base(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "dockerfile-runtime-image-uses-heavy-base"
     assert f[0].severity == .Warning
@@ -1866,7 +1866,7 @@ test "Dockerfile runtime heavy base image diagnostic" {
         "FROM node:20-slim\nCMD [\"node\", \"app.js\"]\n".clone(),
     )
     ctx.scan_context = .Some(slim)
-    assert collect_dockerfile_runtime_image_uses_heavy_base(ctx.clone()).len() == 0
+    assert collect_dockerfile_runtime_image_uses_heavy_base(ctx).len() == 0
 
     let tools = RepositoryScanContext.new(".")
     let _ = tools.known_paths.insert("Dockerfile".clone())
@@ -1875,13 +1875,13 @@ test "Dockerfile runtime heavy base image diagnostic" {
         "FROM node:20\nRUN apt-get install -y gcc\nCMD [\"node\", \"app.js\"]\n".clone(),
     )
     ctx.scan_context = .Some(tools)
-    assert collect_dockerfile_runtime_image_uses_heavy_base(ctx.clone()).len() == 0
+    assert collect_dockerfile_runtime_image_uses_heavy_base(ctx).len() == 0
 
     let no_cmd = RepositoryScanContext.new(".")
     let _ = no_cmd.known_paths.insert("Dockerfile".clone())
     let _ = no_cmd.text_cache.insert("Dockerfile".clone(), "FROM node:20\n".clone())
     ctx.scan_context = .Some(no_cmd)
-    assert collect_dockerfile_runtime_image_uses_heavy_base(ctx.clone()).len() == 0
+    assert collect_dockerfile_runtime_image_uses_heavy_base(ctx).len() == 0
 
     let dev = RepositoryScanContext.new(".")
     let _ = dev.known_paths.insert("Dockerfile.dev".clone())
@@ -1902,8 +1902,8 @@ test "Dockerfile high UID useradd diagnostics" {
         "Dockerfile".clone(),
         "FROM ubuntu:22.04\nRUN useradd --uid 100000 appuser\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_dockerfile_useradd_high_uid_without_no_log_init(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_dockerfile_useradd_high_uid_without_no_log_init(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "dockerfile-useradd-high-uid-without-no-log-init"
     assert f[0].severity == .Warning
@@ -1918,7 +1918,7 @@ test "Dockerfile high UID useradd diagnostics" {
         "FROM ubuntu:22.04\nRUN useradd --no-log-init --uid 100000 appuser\n".clone(),
     )
     ctx.scan_context = .Some(no_log)
-    assert collect_dockerfile_useradd_high_uid_without_no_log_init(ctx.clone()).len() == 0
+    assert collect_dockerfile_useradd_high_uid_without_no_log_init(ctx).len() == 0
 
     let system = RepositoryScanContext.new(".")
     let _ = system.known_paths.insert("Dockerfile".clone())
@@ -1927,7 +1927,7 @@ test "Dockerfile high UID useradd diagnostics" {
         "FROM ubuntu:22.04\nRUN useradd -r -u 100001 appuser\n".clone(),
     )
     ctx.scan_context = .Some(system)
-    assert collect_dockerfile_useradd_high_uid_without_no_log_init(ctx.clone()).len() == 1
+    assert collect_dockerfile_useradd_high_uid_without_no_log_init(ctx).len() == 1
 
     let short_opt = RepositoryScanContext.new(".")
     let _ = short_opt.known_paths.insert("Dockerfile".clone())
@@ -1948,8 +1948,8 @@ test "Dockerfile apt cache mount and cleanup diagnostic" {
         "Dockerfile".clone(),
         "FROM ubuntu:22.04\nRUN apt-get update && apt-get install -y curl\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_dockerfile_apt_install_without_cleanup_or_cache_mount(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_dockerfile_apt_install_without_cleanup_or_cache_mount(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "dockerfile-apt-install-without-cleanup-or-cache-mount"
     assert f[0].severity == .Warning
@@ -1964,7 +1964,7 @@ test "Dockerfile apt cache mount and cleanup diagnostic" {
         "FROM ubuntu:22.04\nRUN apt-get update && rm -rf /var/lib/apt/lists/*\n".clone(),
     )
     ctx.scan_context = .Some(cleaned)
-    assert collect_dockerfile_apt_install_without_cleanup_or_cache_mount(ctx.clone()).len() == 0
+    assert collect_dockerfile_apt_install_without_cleanup_or_cache_mount(ctx).len() == 0
 
     let mounted = RepositoryScanContext.new(".")
     let _ = mounted.known_paths.insert("Dockerfile".clone())
@@ -1985,8 +1985,8 @@ test "Dockerfile avoid chown after copy diagnostic" {
         "Dockerfile".clone(),
         "FROM node:20\nCOPY . /app\nRUN chown -R node:node /app\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_avoid_chown_after_copy_add(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_avoid_chown_after_copy_add(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "avoid-chown-after-copy-add"
     assert f[0].severity == .Warning
@@ -2004,7 +2004,7 @@ test "Dockerfile avoid chown after copy diagnostic" {
         "FROM node:20\nCOPY --chown=node:node . /app\nRUN chown -R node:node /app\n".clone(),
     )
     ctx.scan_context = .Some(flag)
-    assert collect_avoid_chown_after_copy_add(ctx.clone()).len() == 0
+    assert collect_avoid_chown_after_copy_add(ctx).len() == 0
 
     let file_copy = RepositoryScanContext.new(".")
     let _ = file_copy.known_paths.insert("Dockerfile".clone())
@@ -2013,7 +2013,7 @@ test "Dockerfile avoid chown after copy diagnostic" {
         "FROM node:20\nCOPY app.js /app/app.js\nRUN chown node:node /app/app.js\n".clone(),
     )
     ctx.scan_context = .Some(file_copy)
-    let ff = collect_avoid_chown_after_copy_add(ctx.clone())
+    let ff = collect_avoid_chown_after_copy_add(ctx)
     assert ff.len() == 1
     assert ff[0].score == 62
 
@@ -2036,8 +2036,8 @@ test "Dockerfile package manager cache diagnostics" {
         "Dockerfile".clone(),
         "FROM node:20\nRUN npm ci\nRUN pnpm install\nRUN yarn install\nRUN bun install\nRUN uv sync\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_dockerfile_package_cache_diagnostics(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_dockerfile_package_cache_diagnostics(ctx)
     assert f.len() == 5
     let ids: Vec<str> = Vec.new()
     for item in f.clone() {
@@ -2071,8 +2071,8 @@ test "Dockerfile pip cache diagnostic" {
         "Dockerfile".clone(),
         "FROM python:3.12\nRUN pip install requests\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_dockerfile_pip_install_without_no_cache_or_cache_mount(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_dockerfile_pip_install_without_no_cache_or_cache_mount(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "dockerfile-pip-install-without-no-cache-or-cache-mount"
     assert f[0].severity == .Warning
@@ -2088,7 +2088,7 @@ test "Dockerfile pip cache diagnostic" {
         "FROM python:3.12\nRUN pip install --no-cache-dir requests\n".clone(),
     )
     ctx.scan_context = .Some(no_cache)
-    assert collect_dockerfile_pip_install_without_no_cache_or_cache_mount(ctx.clone()).len() == 0
+    assert collect_dockerfile_pip_install_without_no_cache_or_cache_mount(ctx).len() == 0
 
     let mounted = RepositoryScanContext.new(".")
     let _ = mounted.known_paths.insert("Dockerfile".clone())
@@ -2097,7 +2097,7 @@ test "Dockerfile pip cache diagnostic" {
         "FROM python:3.12\nRUN --mount=type=cache,target=/root/.cache/pip pip install requests\n".clone(),
     )
     ctx.scan_context = .Some(mounted)
-    assert collect_dockerfile_pip_install_without_no_cache_or_cache_mount(ctx.clone()).len() == 0
+    assert collect_dockerfile_pip_install_without_no_cache_or_cache_mount(ctx).len() == 0
 
     let python_m = RepositoryScanContext.new(".")
     let _ = python_m.known_paths.insert("Dockerfile".clone())
@@ -2121,8 +2121,8 @@ test "Dockerfile language cache mount diagnostics" {
         "Dockerfile".clone(),
         "FROM ubuntu:22.04\nRUN cargo build --release\nRUN go mod download\nRUN go build ./...\nRUN mvn dependency:go-offline\nRUN mvn package\nRUN gradle dependencies\nRUN gradle build\nRUN bundle install\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_dockerfile_install_cache_mounts(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_dockerfile_install_cache_mounts(ctx)
     assert f.len() == 8
     let ids: Vec<str> = Vec.new()
     for item in f.clone() {
@@ -2164,8 +2164,8 @@ test "Dockerfile lockfile install rules" {
         "Dockerfile".clone(),
         "FROM node:20\nRUN npm install\nRUN pnpm install\nRUN yarn install\nRUN bun install\nRUN uv sync\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_dockerfile_lockfile_install_rules(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_dockerfile_lockfile_install_rules(ctx)
     assert f.len() == 5
     let ids: Vec<str> = Vec.new()
     for item in f.clone() {
@@ -2210,8 +2210,8 @@ test "Dockerfile single instruction image size rules" {
         "Dockerfile".clone(),
         "FROM node\nRUN apt-get install -y curl\nRUN apt-get upgrade -y\nRUN apk add curl\nADD app.js /app/app.js\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_dockerfile_single_instruction_rules(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_dockerfile_single_instruction_rules(ctx)
     assert f.len() == 5
     let ids: Vec<str> = Vec.new()
     for item in f.clone() {
@@ -2244,8 +2244,8 @@ test "Dockerfile RPM cache cleanup diagnostic" {
         "Dockerfile".clone(),
         "FROM fedora:40\nRUN dnf install -y curl\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "dockerfile-rpm-install-without-cleanup-or-cache-mount"
     assert f[0].severity == .Warning
@@ -2260,7 +2260,7 @@ test "Dockerfile RPM cache cleanup diagnostic" {
         "FROM fedora:40\nRUN dnf install -y curl && dnf clean all\nRUN --mount=type=cache,target=/var/cache dnf install -y jq\n".clone(),
     )
     ctx.scan_context = .Some(clean)
-    assert collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(ctx.clone()).len() == 0
+    assert collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(ctx).len() == 0
 
     let zypper = RepositoryScanContext.new(".")
     let _ = zypper.known_paths.insert("Dockerfile".clone())
@@ -2284,7 +2284,7 @@ test "Gradle formatter compile and mavenLocal diagnostics" {
         "compileJava.dependsOn(\"spotlessApply\")\n".clone(),
     )
     ctx.scan_context = .Some(fmt)
-    let ff = collect_gradle_formatter_apply_in_compile(ctx.clone())
+    let ff = collect_gradle_formatter_apply_in_compile(ctx)
     assert ff.len() == 1
     assert ff[0].rule_id == "gradle-formatter-apply-in-compile"
     assert ff[0].severity == .Warning
@@ -2299,7 +2299,7 @@ test "Gradle formatter compile and mavenLocal diagnostics" {
         "compileJava.dependsOn(\"spotlessCheck\")\n".clone(),
     )
     ctx.scan_context = .Some(fmt_ok)
-    assert collect_gradle_formatter_apply_in_compile(ctx.clone()).len() == 0
+    assert collect_gradle_formatter_apply_in_compile(ctx).len() == 0
 
     let repo = RepositoryScanContext.new(".")
     let _ = repo.known_paths.insert("settings.gradle".clone())
@@ -2308,9 +2308,9 @@ test "Gradle formatter compile and mavenLocal diagnostics" {
         "dependencyResolutionManagement { repositories { mavenLocal() } }\n".clone(),
     )
     ctx.scan_context = .Some(repo.clone())
-    assert collect_gradle_repositories_without_content_filter(ctx.clone()).len() == 0
+    assert collect_gradle_repositories_without_content_filter(ctx).len() == 0
     ctx.frameworks.uses_gradle = true
-    let rf = collect_gradle_repositories_without_content_filter(ctx.clone())
+    let rf = collect_gradle_repositories_without_content_filter(ctx)
     assert rf.len() == 1
     assert rf[0].rule_id == "gradle-repositories-without-content-filter"
     assert rf[0].score == 44
@@ -2323,13 +2323,13 @@ test "Gradle formatter compile and mavenLocal diagnostics" {
         "repositories { mavenLocal { content { includeGroup(\"com.example\") } } }\n".clone(),
     )
     ctx.scan_context = .Some(filtered)
-    assert collect_gradle_repositories_without_content_filter(ctx.clone()).len() == 0
+    assert collect_gradle_repositories_without_content_filter(ctx).len() == 0
 
     let sub = RepositoryScanContext.new(".")
     let _ = sub.known_paths.insert("sub/build.gradle".clone())
     let _ = sub.text_cache.insert("sub/build.gradle".clone(), "repositories { mavenLocal() }\n".clone())
     ctx.scan_context = .Some(sub)
-    assert collect_gradle_repositories_without_content_filter(ctx.clone()).len() == 0
+    assert collect_gradle_repositories_without_content_filter(ctx).len() == 0
 
     let later_content = RepositoryScanContext.new(".")
     let _ = later_content.known_paths.insert("settings.gradle".clone())
@@ -2338,7 +2338,7 @@ test "Gradle formatter compile and mavenLocal diagnostics" {
         "repositories { mavenLocal() }\nrepositories { content { includeGroup(\"com.example\") } }\n".clone(),
     )
     ctx.scan_context = .Some(later_content)
-    let later = collect_gradle_repositories_without_content_filter(ctx.clone())
+    let later = collect_gradle_repositories_without_content_filter(ctx)
     assert later.len() == 1
     assert later[0].location.line == 1
 
@@ -2349,7 +2349,7 @@ test "Gradle formatter compile and mavenLocal diagnostics" {
         "repositories {\n  mavenLocal() {\n    content {\n      includeGroup(\"com.example\")\n    }\n  }\n}\n".clone(),
     )
     ctx.scan_context = .Some(nested_filtered)
-    assert collect_gradle_repositories_without_content_filter(ctx.clone()).len() == 0
+    assert collect_gradle_repositories_without_content_filter(ctx).len() == 0
 
     let wrong_content_identifier = RepositoryScanContext.new(".")
     let _ = wrong_content_identifier.known_paths.insert("settings.gradle".clone())
@@ -2368,7 +2368,7 @@ test "modern test runner recommendation diagnostic" {
     )])
     let wfs = Vec.new()
     wfs.push(rd_test_wf("npm test")?)
-    let f = collect_recommend_modern_test_runner(ctx.clone(), wfs.clone())
+    let f = collect_recommend_modern_test_runner(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "recommend-modern-test-runner"
     assert f[0].severity == .Suggestion
@@ -2411,8 +2411,8 @@ test "ts-loader without fork-ts-checker diagnostic" {
         "webpack.config.js".clone(),
         "module.exports = {\n  module: {\n    rules: [{ loader: \"ts-loader\", options: { transpileOnly: true } }],\n  },\n};\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_ts_loader_fork_ts_checker(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_ts_loader_fork_ts_checker(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "ts-loader-fork-ts-checker"
     assert f[0].scope == .Some(.Repository)
@@ -2430,7 +2430,7 @@ test "ts-loader without fork-ts-checker diagnostic" {
         "const ForkTsCheckerWebpackPlugin = require(\"fork-ts-checker-webpack-plugin\");\nmodule.exports = { module: { rules: [{ loader: \"ts-loader\", options: { transpileOnly: true } }] }, plugins: [new ForkTsCheckerWebpackPlugin()] };\n".clone(),
     )
     ctx.scan_context = .Some(checker)
-    assert collect_ts_loader_fork_ts_checker(ctx.clone()).len() == 0
+    assert collect_ts_loader_fork_ts_checker(ctx).len() == 0
 
     let no_fast = RepositoryScanContext.new(".")
     let _ = no_fast.known_paths.insert("webpack.config.ts".clone())
@@ -2456,8 +2456,8 @@ test "recommend SWC over Babel diagnostic" {
         "babel.config.json".clone(),
         "{\"presets\":[\"@babel/preset-env\"]}".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_recommend_swc_over_babel(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_recommend_swc_over_babel(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "recommend-swc-over-babel"
     assert f[0].severity == .Suggestion
@@ -2479,7 +2479,7 @@ test "recommend SWC over Babel diagnostic" {
         "{\"plugins\":[\"@babel/plugin-proposal-decorators\"]}".clone(),
     )
     ctx.scan_context = .Some(decorators)
-    assert collect_recommend_swc_over_babel(ctx.clone()).len() == 0
+    assert collect_recommend_swc_over_babel(ctx).len() == 0
 
     let macros = RepositoryScanContext.new(".")
     let _ = macros.known_paths.insert("package.json".clone())
@@ -2488,7 +2488,7 @@ test "recommend SWC over Babel diagnostic" {
         "{\"devDependencies\":{\"@babel/core\":\"^7.25.0\",\"babel-plugin-macros\":\"^3.0.0\"}}".clone(),
     )
     ctx.scan_context = .Some(macros)
-    assert collect_recommend_swc_over_babel(ctx.clone()).len() == 0
+    assert collect_recommend_swc_over_babel(ctx).len() == 0
 
     let plain = RepositoryScanContext.new(".")
     let _ = plain.known_paths.insert("package.json".clone())
@@ -2508,7 +2508,7 @@ test "recommend SWC over Babel diagnostic" {
         "[\"@babel/plugin-transform-arrow-functions\",\"@babel/plugin-syntax-dynamic-import\"]".clone(),
     )
     ctx.scan_context = .Some(safe_prefixes)
-    let safe = collect_recommend_swc_over_babel(ctx.clone())
+    let safe = collect_recommend_swc_over_babel(ctx)
     assert safe.len() == 1
     assert safe[0].rule_id == "recommend-swc-over-babel"
 
@@ -2519,7 +2519,7 @@ test "recommend SWC over Babel diagnostic" {
         "{\"devDependencies\":{\"@babel/core\":\"^7.25.0\",\"@babel/plugin-custom-transform\":\"^1.0.0\"}}".clone(),
     )
     ctx.scan_context = .Some(custom_dep)
-    assert collect_recommend_swc_over_babel(ctx.clone()).len() == 0
+    assert collect_recommend_swc_over_babel(ctx).len() == 0
 
     let custom_config = RepositoryScanContext.new(".")
     let _ = custom_config.known_paths.insert("package.json".clone())
@@ -2546,8 +2546,8 @@ test "Docker cache copy path mismatch diagnostic" {
         "FROM gradle:8\nCOPY build.gradle /app/\n".clone(),
     )
     let _ = scan.known_paths.insert("build.gradle.kts".clone())
-    ctx.scan_context = .Some(scan)
-    let f = collect_docker_cache_copy_path_mismatch(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_docker_cache_copy_path_mismatch(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "docker-cache-copy-path-mismatch"
     assert f[0].severity == .Warning
@@ -2565,7 +2565,7 @@ test "Docker cache copy path mismatch diagnostic" {
     )
     let _ = present.known_paths.insert("build.gradle".clone())
     ctx.scan_context = .Some(present)
-    assert collect_docker_cache_copy_path_mismatch(ctx.clone()).len() == 0
+    assert collect_docker_cache_copy_path_mismatch(ctx).len() == 0
 
     let nested = RepositoryScanContext.new(".")
     let _ = nested.known_paths.insert("Dockerfile".clone())
@@ -2575,7 +2575,7 @@ test "Docker cache copy path mismatch diagnostic" {
     )
     let _ = nested.known_paths.insert("gradle/settings.gradle.kts".clone())
     ctx.scan_context = .Some(nested)
-    let nf = collect_docker_cache_copy_path_mismatch(ctx.clone())
+    let nf = collect_docker_cache_copy_path_mismatch(ctx)
     assert nf.len() == 1
     assert nf[0].message.contains("gradle/settings.gradle.kts")
 
@@ -2600,7 +2600,7 @@ test "Python mypy production dependency and async TestClient diagnostics" {
         "[project]\ndependencies = [\n  \"mypy>=1.10\",\n]\n".clone(),
     )
     ctx.scan_context = .Some(mypy)
-    let mf = collect_avoid_mypy_production_bundle(ctx.clone())
+    let mf = collect_avoid_mypy_production_bundle(ctx)
     assert mf.len() == 1
     assert mf[0].rule_id == "avoid-mypy-production-bundle"
     assert mf[0].severity == .Warning
@@ -2617,13 +2617,13 @@ test "Python mypy production dependency and async TestClient diagnostics" {
         "[tool.poetry.group.dev.dependencies]\nmypy = \"^1.10\"\n".clone(),
     )
     ctx.scan_context = .Some(dev)
-    assert collect_avoid_mypy_production_bundle(ctx.clone()).len() == 0
+    assert collect_avoid_mypy_production_bundle(ctx).len() == 0
 
     let req = RepositoryScanContext.new(".")
     let _ = req.known_paths.insert("requirements.txt".clone())
     let _ = req.text_cache.insert("requirements.txt".clone(), "# dev\nmypy==1.10.0\n".clone())
     ctx.scan_context = .Some(req)
-    let rf = collect_avoid_mypy_production_bundle(ctx.clone())
+    let rf = collect_avoid_mypy_production_bundle(ctx)
     assert rf.len() == 1
     assert rf[0].location.path == "requirements.txt"
     assert rf[0].location.line == 2
@@ -2636,7 +2636,7 @@ test "Python mypy production dependency and async TestClient diagnostics" {
         "import pytest\n\nasync def test_home():\n    client = TestClient(app)\n    assert client.get(\"/\").status_code == 200\n".clone(),
     )
     ctx.scan_context = .Some(tests)
-    let tf = collect_async_test_uses_sync_testclient(ctx.clone())
+    let tf = collect_async_test_uses_sync_testclient(ctx)
     assert tf.len() == 1
     assert tf[0].rule_id == "async-test-uses-sync-testclient"
     assert tf[0].severity == .Warning
@@ -2667,7 +2667,7 @@ test "Dockerfile unused build stage diagnostic" {
         "FROM golang:1.22 AS build\nRUN go build -o /app ./cmd\nFROM alpine:3.20\nCOPY --from=build /app /app\nCMD [\"/app\"]\n".clone(),
     )
     ctx.scan_context = .Some(referenced)
-    assert collect_dockerfile_unused_build_stage(ctx.clone()).len() == 0
+    assert collect_dockerfile_unused_build_stage(ctx).len() == 0
 
     let unused = RepositoryScanContext.new(".")
     let _ = unused.known_paths.insert("Dockerfile".clone())
@@ -2676,7 +2676,7 @@ test "Dockerfile unused build stage diagnostic" {
         "FROM golang:1.22 AS build\nRUN go build\nFROM alpine:3.20\nCMD [\"/app\"]\n".clone(),
     )
     ctx.scan_context = .Some(unused)
-    let f = collect_dockerfile_unused_build_stage(ctx.clone())
+    let f = collect_dockerfile_unused_build_stage(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "dockerfile-unused-build-stage"
     assert f[0].severity == .Warning
@@ -2692,7 +2692,7 @@ test "Dockerfile unused build stage diagnostic" {
         "FROM golang:1.22 AS base\nRUN echo hi\nFROM base\nCMD [\"/app\"]\n".clone(),
     )
     ctx.scan_context = .Some(from_alias)
-    assert collect_dockerfile_unused_build_stage(ctx.clone()).len() == 0
+    assert collect_dockerfile_unused_build_stage(ctx).len() == 0
 
     let numeric = RepositoryScanContext.new(".")
     let _ = numeric.known_paths.insert("Dockerfile".clone())
@@ -2714,8 +2714,8 @@ test "Python Ruff migration repository diagnostics" {
         "pyproject.toml".clone(),
         "[tool.black]\nline-length = 88\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_prefer_ruff_format_over_black_repository(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_prefer_ruff_format_over_black_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "prefer-ruff-format-over-black"
     assert f[0].scope == .Some(.Repository)
@@ -2729,7 +2729,7 @@ test "Python Ruff migration repository diagnostics" {
     assert f[0].docs_path == "docs/rules/prefer-ruff-format-over-black.md"
 
     ctx.python.uses_ruff = true
-    assert collect_prefer_ruff_format_over_black_repository(ctx.clone()).len() == 0
+    assert collect_prefer_ruff_format_over_black_repository(ctx).len() == 0
 
     let isort_ctx = RuleContext.new()
     isort_ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
@@ -2760,8 +2760,8 @@ test "Hatch and PDM uv configuration repository diagnostics" {
         "pyproject.toml".clone(),
         "[tool.hatch.envs.default]\ndependencies = []\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let hf = collect_hatch_without_uv_installer_repository(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let hf = collect_hatch_without_uv_installer_repository(ctx)
     assert hf.len() == 1
     assert hf[0].rule_id == "hatch-without-uv-installer"
     assert hf[0].scope == .Some(.Repository)
@@ -2779,7 +2779,7 @@ test "Hatch and PDM uv configuration repository diagnostics" {
         "[tool.hatch.envs.default]\ninstaller = \"uv\"\n".clone(),
     )
     ctx.scan_context = .Some(uv_scan)
-    assert collect_hatch_without_uv_installer_repository(ctx.clone()).len() == 0
+    assert collect_hatch_without_uv_installer_repository(ctx).len() == 0
 
     let build_only = RepositoryScanContext.new(".")
     let _ = build_only.known_paths.insert("pyproject.toml".clone())
@@ -2788,7 +2788,7 @@ test "Hatch and PDM uv configuration repository diagnostics" {
         "[tool.hatch.build.targets.wheel]\n".clone(),
     )
     ctx.scan_context = .Some(build_only)
-    assert collect_hatch_without_uv_installer_repository(ctx.clone()).len() == 0
+    assert collect_hatch_without_uv_installer_repository(ctx).len() == 0
 
     let pdm_scan = RepositoryScanContext.new(".")
     let _ = pdm_scan.known_paths.insert("pdm.lock".clone())
@@ -2798,7 +2798,7 @@ test "Hatch and PDM uv configuration repository diagnostics" {
         "[tool.pdm]\n".clone(),
     )
     ctx.scan_context = .Some(pdm_scan)
-    let pf = collect_pdm_without_use_uv_repository(ctx.clone())
+    let pf = collect_pdm_without_use_uv_repository(ctx)
     assert pf.len() == 1
     assert pf[0].rule_id == "pdm-without-use-uv"
     assert pf[0].scope == .Some(.Repository)
@@ -2827,7 +2827,7 @@ test "Python mypy num workers repository diagnostic" {
     )?
     let wfs = Vec.new()
     wfs.push(wf)
-    let f = collect_prefer_mypy_num_workers_repository(ctx.clone(), wfs.clone())
+    let f = collect_prefer_mypy_num_workers_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "prefer-mypy-num-workers"
     assert f[0].scope == .Some(.Repository)
@@ -2877,7 +2877,7 @@ test "Python top-level heavy client init repository diagnostic" {
         ("pyproject.toml".clone(), "dependencies = [\"fastapi\"]\n".clone()),
         ("src/app/db.py".clone(), "engine = create_engine(\"sqlite://\")\n".clone()),
     ])
-    let f = collect_python_top_level_heavy_client_init_repository(ctx.clone())
+    let f = collect_python_top_level_heavy_client_init_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "python-top-level-heavy-client-init"
     assert f[0].scope == .Some(.Repository)
@@ -2910,7 +2910,7 @@ test "Pyramid config scan unrestricted repository diagnostic" {
         ("src/app/__init__.py".clone(), "config.scan()\n".clone()),
         ("src/app/tests/test_app.py".clone(), "def test_ok():\n    pass\n".clone()),
     ])
-    let f = collect_pyramid_config_scan_unrestricted_repository(ctx.clone())
+    let f = collect_pyramid_config_scan_unrestricted_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "pyramid-config-scan-unrestricted"
     assert f[0].scope == .Some(.Repository)
@@ -2942,7 +2942,7 @@ test "prefer mise over asdf repository diagnostic" {
     ])
     let wfs = Vec.new()
     wfs.push(rd_test_wf("asdf install nodejs 20.11.0")?)
-    let f = collect_prefer_mise_over_asdf_repository(ctx.clone(), wfs.clone())
+    let f = collect_prefer_mise_over_asdf_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "prefer-mise-over-asdf"
     assert f[0].scope == .Some(.Repository)
@@ -2974,7 +2974,7 @@ test "pytest testpaths and norecursedirs repository diagnostics" {
     )?
     let wfs = Vec.new()
     wfs.push(wf)
-    let f = collect_pytest_diagnostics_repository(ctx.clone(), wfs.clone())
+    let f = collect_pytest_diagnostics_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "pytest-testpaths-unconfigured"
     assert f[0].scope == .Some(.Repository)
@@ -2993,7 +2993,7 @@ test "pytest testpaths and norecursedirs repository diagnostics" {
     )?
     let wfs_path = Vec.new()
     wfs_path.push(with_path)
-    assert collect_pytest_diagnostics_repository(ctx.clone(), wfs_path).len() == 0
+    assert collect_pytest_diagnostics_repository(ctx, wfs_path).len() == 0
 
     let configured_ctx = rd_test_ctx([
         ("pyproject.toml".clone(), "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n".clone()),
@@ -3025,7 +3025,7 @@ test "pytest testpaths and norecursedirs repository diagnostics" {
 }
 
 test "pytest repo diagnostics through dispatch" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = rd_test_ctx([
             ("pyproject.toml".clone(), "[tool.pytest.ini_options]\nnorecursedirs = \"tests\"\n".clone()),
             (".git/config".clone(), "[core]\n".clone()),
@@ -3038,7 +3038,7 @@ test "pytest repo diagnostics through dispatch" {
         )?
         let wfs = Vec.new()
         wfs.push(wf)
-        let all = collect_repository_diagnostics(ctx, wfs)
+        let all = collect_repository_diagnostics(mut ctx, wfs)
         let matched = Vec.new()
         for f in all {
             if f.rule_id == "pytest-norecursedirs-override" {
@@ -3053,7 +3053,7 @@ test "Prettier and ESLint repository diagnostics" {
     let ctx = rd_test_ctx([
         ("eslint.config.js".clone(), "export default [{ rules: { \"prettier/prettier\": \"error\" } }];\n".clone()),
     ])
-    let f = collect_avoid_eslint_plugin_prettier_repository(ctx.clone())
+    let f = collect_avoid_eslint_plugin_prettier_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "avoid-eslint-plugin-prettier"
     assert f[0].scope == .Some(.Repository)
@@ -3106,7 +3106,7 @@ test "prefer bun fmt over prettier repository diagnostic" {
     ])
     ctx.npm.package_manager = .Some("bun".clone())
     ctx.prettier.uses_prettier = true
-    let f = collect_prefer_bun_fmt_over_prettier_repository(ctx.clone())
+    let f = collect_prefer_bun_fmt_over_prettier_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "prefer-bun-fmt-over-prettier"
     assert f[0].scope == .Some(.Repository)
@@ -3139,7 +3139,7 @@ test "prefer unused code check in ci repository diagnostic" {
     let pkg = "{\n  \"dependencies\": {\n    \"a\": \"1\",\n    \"b\": \"1\",\n    \"c\": \"1\"\n  },\n  \"devDependencies\": {\n    \"d\": \"1\",\n    \"e\": \"1\"\n  }\n}\n"
     let ctx = rd_test_ctx([("package.json".clone(), pkg.clone())])
     let wfs: Vec<WorkflowDocument> = Vec.new()
-    let f = collect_prefer_unused_code_check_in_ci_repository(ctx.clone(), wfs.clone())
+    let f = collect_prefer_unused_code_check_in_ci_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "prefer-unused-code-check-in-ci"
     assert f[0].scope == .Some(.Repository)
@@ -3178,7 +3178,7 @@ test "prefer oxlint over eslint repository diagnostic" {
     ])
     ctx.eslint.uses_eslint = true
     ctx.eslint.plugin_names = ["react".clone()].to_vec()
-    let f = collect_prefer_oxlint_over_eslint_repository(ctx.clone())
+    let f = collect_prefer_oxlint_over_eslint_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "prefer-oxlint-over-eslint"
     assert f[0].scope == .Some(.Repository)
@@ -3216,7 +3216,7 @@ test "prefer oxfmt over prettier repository diagnostic" {
     ])
     ctx.npm.package_manager = .Some("npm".clone())
     ctx.prettier.uses_prettier = true
-    let f = collect_prefer_oxfmt_over_prettier_repository(ctx.clone())
+    let f = collect_prefer_oxfmt_over_prettier_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "prefer-oxfmt-over-prettier"
     assert f[0].scope == .Some(.Repository)
@@ -3260,7 +3260,7 @@ test "pytest xdist installed but not used repository diagnostic" {
         let _ = scan.known_paths.insert("tests/test_${i}.py".clone())
         i += 1
     }
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     let wf = parse_workflow(
         ".github/workflows/ci.yml",
         "",
@@ -3268,7 +3268,7 @@ test "pytest xdist installed but not used repository diagnostic" {
     )?
     let wfs = Vec.new()
     wfs.push(wf)
-    let f = collect_pytest_xdist_installed_but_not_used_repository(ctx.clone(), wfs.clone())
+    let f = collect_pytest_xdist_installed_but_not_used_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "pytest-xdist-installed-but-not-used"
     assert f[0].scope == .Some(.Repository)
@@ -3287,7 +3287,7 @@ test "pytest xdist installed but not used repository diagnostic" {
     )?
     let wfs_p = Vec.new()
     wfs_p.push(wf_parallel)
-    assert collect_pytest_xdist_installed_but_not_used_repository(ctx.clone(), wfs_p).len() == 0
+    assert collect_pytest_xdist_installed_but_not_used_repository(ctx, wfs_p).len() == 0
 
     let cfg_ctx = rd_test_ctx([
         ("pyproject.toml".clone(), "[tool.pytest.ini_options]\naddopts = \"-n auto\"\n\n[tool.poetry.dependencies]\npytest-xdist = \"^3.5\"\n".clone()),
@@ -3314,7 +3314,7 @@ test "consider oxlint warning rules off in ci repository diagnostic" {
     )?
     let wfs = Vec.new()
     wfs.push(wf)
-    let f = collect_consider_oxlint_warning_rules_off_in_ci_repository(ctx.clone(), wfs.clone())
+    let f = collect_consider_oxlint_warning_rules_off_in_ci_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "consider-oxlint-warning-rules-off-in-ci"
     assert f[0].scope == .Some(.Repository)
@@ -3359,7 +3359,7 @@ test "nox and tox uv backend repository diagnostics" {
         ("noxfile.py".clone(), "import nox\n".clone()),
     ])
     let empty: Vec<WorkflowDocument> = Vec.new()
-    let f = collect_nox_without_uv_backend_repository(ctx.clone(), empty.clone())
+    let f = collect_nox_without_uv_backend_repository(ctx, empty.clone())
     assert f.len() == 1
     assert f[0].rule_id == "nox-without-uv-backend"
     assert f[0].scope == .Some(.Repository)
@@ -3414,7 +3414,7 @@ test "prefer python 3.11 repository diagnostic" {
     let ctx = rd_test_ctx([
         ("pyproject.toml".clone(), "[project]\nrequires-python = \">=3.9,<3.11\"\n".clone()),
     ])
-    let f = collect_python_version_3_11_repository(ctx.clone())
+    let f = collect_python_version_3_11_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "prefer-python-3-11"
     assert f[0].scope == .Some(.Repository)
@@ -3470,7 +3470,7 @@ test "Next.js minor milestone repository diagnostics" {
     ctx.frameworks.nextjs_version_spec = .Some("12.2.0".clone())
     ctx.frameworks.nextjs_major = .Some(12)
     ctx.frameworks.nextjs_minor = .Some(2)
-    let f = collect_prefer_nextjs_12_minor_performance_milestone_repository(ctx.clone())
+    let f = collect_prefer_nextjs_12_minor_performance_milestone_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "prefer-nextjs-12-minor-performance-milestone"
     assert f[0].scope == .Some(.Repository)
@@ -3512,7 +3512,7 @@ test "Storybook minor milestone repository diagnostics" {
     ctx.frameworks.storybook_version_spec = .Some("6.4.0".clone())
     ctx.frameworks.storybook_major = .Some(6)
     ctx.frameworks.storybook_minor = .Some(4)
-    let f = collect_prefer_storybook_6_minor_performance_milestone_repository(ctx.clone())
+    let f = collect_prefer_storybook_6_minor_performance_milestone_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "prefer-storybook-6-minor-performance-milestone"
     assert f[0].scope == .Some(.Repository)
@@ -3541,7 +3541,7 @@ test "prefer tailwind v4 upgrade tool repository diagnostic" {
     let ctx = rd_test_ctx([])
     ctx.tailwind.version_spec = .Some("^3.4.17".clone())
     ctx.tailwind.major = .Some(3)
-    let f = collect_prefer_tailwind_v4_upgrade_tool_repository(ctx.clone())
+    let f = collect_prefer_tailwind_v4_upgrade_tool_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "prefer-tailwind-v4-upgrade-tool"
     assert f[0].scope == .Some(.Repository)
@@ -3579,7 +3579,7 @@ test "prefer lefthook for complex git hooks repository diagnostic" {
     ctx.husky.uses_lint_staged = true
     ctx.husky.lint_staged_pattern_count = 2
     ctx.husky.lint_staged_command_count = 3
-    let f = collect_prefer_lefthook_for_complex_git_hooks_repository(ctx.clone())
+    let f = collect_prefer_lefthook_for_complex_git_hooks_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "prefer-lefthook-for-complex-git-hooks"
     assert f[0].scope == .Some(.Repository)
@@ -3658,7 +3658,7 @@ test "cypress github action and playwright config npm run repository diagnostics
     )?
     let wfs = Vec.new()
     wfs.push(wf)
-    let f = collect_cypress_github_action_uses_npm_run_repository(ctx.clone(), wfs)
+    let f = collect_cypress_github_action_uses_npm_run_repository(ctx, wfs)
     assert f.len() == 1
     assert f[0].rule_id == "cypress-github-action-uses-npm-run"
     assert f[0].scope == .Some(.Repository)
@@ -3691,7 +3691,7 @@ test "cdk duplicate asset hash repository diagnostic" {
     let ctx = rd_test_ctx([
         ("cdk.out/manifest.json".clone(), manifest.clone()),
     ])
-    let f = collect_cdk_duplicate_asset_hash_repository(ctx.clone())
+    let f = collect_cdk_duplicate_asset_hash_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "cdk-duplicate-asset-hash"
     assert f[0].scope == .Some(.Repository)
@@ -3727,7 +3727,7 @@ test "consider faster python type checker repository diagnostic" {
     )?
     let wfs = Vec.new()
     wfs.push(wf)
-    let f = collect_consider_faster_python_type_checker_repository(ctx.clone(), wfs.clone())
+    let f = collect_consider_faster_python_type_checker_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "consider-faster-python-type-checker"
     assert f[0].scope == .Some(.Repository)
@@ -3774,7 +3774,7 @@ test "consider eslint warning rules off in ci repository diagnostic" {
     )?
     let wfs = Vec.new()
     wfs.push(wf)
-    let f = collect_consider_eslint_warning_rules_off_in_ci_repository(ctx.clone(), wfs.clone())
+    let f = collect_consider_eslint_warning_rules_off_in_ci_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "consider-eslint-warning-rules-off-in-ci"
     assert f[0].scope == .Some(.Repository)
@@ -3841,7 +3841,7 @@ test "renovate configuration repository diagnostics" {
     let ctx = rd_test_ctx([
         ("renovate.json".clone(), "{\n  \"extends\": [\"config:base\"]\n}\n".clone()),
     ])
-    let f = collect_renovate_repository_diagnostics(ctx.clone())
+    let f = collect_renovate_repository_diagnostics(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "renovate-rebase-when-unconfigured"
     assert f[0].scope == .Some(.Repository)
@@ -4028,7 +4028,7 @@ test "recommend rspack over webpack repository diagnostic" {
         ("package.json".clone(), "{\n  \"devDependencies\": {\n    \"webpack\": \"^5.90.0\"\n  }\n}\n".clone()),
         ("webpack.config.js".clone(), "module.exports = { mode: \"production\" };\n".clone()),
     ])
-    let f = collect_recommend_rspack_over_webpack_repository(ctx.clone())
+    let f = collect_recommend_rspack_over_webpack_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "recommend-rspack-over-webpack"
     assert f[0].scope == .Some(.Repository)
@@ -4067,7 +4067,7 @@ test "prefer oxlint type check over tsc repository diagnostic" {
     let ctx = rd_test_ctx([
         ("package.json".clone(), "{\n  \"devDependencies\": {\n    \"oxlint\": \"^1.92.0\",\n    \"typescript\": \"^7.0.0\",\n    \"tsrs\": \"^1.0.0\"\n  },\n  \"scripts\": {\"typecheck\": \"tsc --noEmit\"}\n}\n".clone()),
     ])
-    let f = collect_prefer_oxlint_type_check_over_tsc_repository(ctx.clone())
+    let f = collect_prefer_oxlint_type_check_over_tsc_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "prefer-oxlint-type-check-over-tsc"
     assert f[0].scope == .Some(.Repository)
@@ -4093,7 +4093,7 @@ test "prefer oxlint type check over tsc repository diagnostic" {
 }
 
 test "elixir repository diagnostics (.tool-versions and Dockerfile)" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = rd_test_ctx([
             ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
             (".tool-versions".clone(), "erlang 25.3.2\nelixir 1.14.5\n".clone()),
@@ -4101,7 +4101,7 @@ test "elixir repository diagnostics (.tool-versions and Dockerfile)" {
         ])
         let wfs = Vec.new()
         wfs.push(rd_test_wf("mix test")?)
-        let findings = collect_repository_diagnostics(ctx, wfs)
+        let findings = collect_repository_diagnostics(mut ctx, wfs)
         let otp = findings.filter({ f => f.rule_id == "elixir-otp-version-performance" })
         assert otp.len() == 4
         assert otp[0].location.path == "Dockerfile"
@@ -4124,7 +4124,7 @@ test "elixir repository diagnostics (.tool-versions and Dockerfile)" {
 }
 
 test "elixir parallel deps compile repository diagnostic from CircleCI orb" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let circle = "version: 2.1\norbs:\n  elixir: erlef/elixir@1.0\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - checkout\n      - run: make test\nworkflows:\n  ci:\n    jobs: [build]\n".clone()
         let ctx = rd_test_ctx([
             ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
@@ -4133,7 +4133,7 @@ test "elixir parallel deps compile repository diagnostic from CircleCI orb" {
             ("Makefile".clone(), "test:\n\tmix test\n".clone()),
         ])
         let wfs = Vec.new()
-        let f = collect_repository_diagnostics(ctx, wfs)
+        let f = collect_repository_diagnostics(mut ctx, wfs)
         let hit = f.filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" })
         assert hit.len() == 1
         assert hit[0].location.path == ".tool-versions"
@@ -4149,14 +4149,14 @@ test "elixir parallel deps compile repository diagnostic from CircleCI orb" {
             (".tool-versions".clone(), "erlang 27.0\nelixir 1.19.4\n".clone()),
             (".circleci/config.yml".clone(), "version: 2.1\norbs:\n  elixir: erlef/elixir@1.0\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    environment:\n      MIX_OS_DEPS_COMPILE_PARTITION_COUNT: 4\n    steps:\n      - run: mix deps.compile\nworkflows:\n  ci:\n    jobs: [build]\n".clone()),
         ])
-        assert collect_repository_diagnostics(configured, Vec.new()).filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" }).len() == 0
+        assert collect_repository_diagnostics(mut configured, Vec.new()).filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" }).len() == 0
 
         let no_orb = rd_test_ctx([
             ("mix.exs".clone(), "defmodule Demo.MixProject do\nend\n".clone()),
             (".tool-versions".clone(), "erlang 27.0\nelixir 1.19.4\n".clone()),
             (".circleci/config.yml".clone(), "version: 2.1\njobs:\n  build:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - run: mix deps.compile\nworkflows:\n  ci:\n    jobs: [build]\n".clone()),
         ])
-        assert collect_repository_diagnostics(no_orb, Vec.new()).filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" }).len() == 0
+        assert collect_repository_diagnostics(mut no_orb, Vec.new()).filter({ x => x.rule_id == "prefer-elixir-parallel-deps-compile" }).len() == 0
     }
 }
 
@@ -4167,7 +4167,7 @@ test "bundler external subpath leak repository diagnostic" {
         ("vite.config.js".clone(), "export default {\n  external: [\"react\", \"react-dom\"],\n  build: { target: \"es2020\" },\n};\n".clone()),
         ("src/App.tsx".clone(), "import { jsx } from \"react/jsx-runtime\";\nimport { createRoot } from \"react-dom/client\";\n".clone()),
     ])
-    let f = collect_bundler_external_subpath_leak_repository(ctx.clone())
+    let f = collect_bundler_external_subpath_leak_repository(ctx)
     assert f.len() == 2
     assert f[0].rule_id == "bundler-external-subpath-leak"
     assert f[0].scope == .Some(.Repository)
@@ -4223,7 +4223,7 @@ test "setup-node cache dependency path unset repository diagnostic" {
         ("packages/foo/package.json".clone(), "{\"name\": \"foo\"}".clone()),
         ("packages/foo/package-lock.json".clone(), "{}".clone()),
     ])
-    let f = collect_setup_node_cache_dependency_path_unset_repository(ctx.clone(), wfs.clone())
+    let f = collect_setup_node_cache_dependency_path_unset_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "setup-node-cache-dependency-path-unset"
     assert f[0].scope == .Some(.Repository)
@@ -4276,7 +4276,7 @@ test "prefer nextest repository diagnostic for heavy cargo workspace" {
         ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n".clone()),
         ("b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n".clone()),
     ])
-    let f = collect_prefer_nextest_for_heavy_rust_tests_repository(ctx.clone(), wfs.clone())
+    let f = collect_prefer_nextest_for_heavy_rust_tests_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "prefer-nextest-for-heavy-rust-tests"
     assert f[0].scope == .Some(.Repository)
@@ -4298,7 +4298,7 @@ test "prefer nextest repository diagnostic for heavy cargo workspace" {
     )?
     let nextest_wfs = Vec.new()
     nextest_wfs.push(nextest_wf)
-    assert collect_prefer_nextest_for_heavy_rust_tests_repository(ctx.clone(), nextest_wfs).len() == 0
+    assert collect_prefer_nextest_for_heavy_rust_tests_repository(ctx, nextest_wfs).len() == 0
 
     let ok_ctx = rd_test_ctx([
         ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n".clone()),
@@ -4324,7 +4324,7 @@ test "outdated datadog lambda extension repository diagnostic" {
         ("serverless.yml".clone(), "service: my-app\ncustom:\n  datadog:\n    extensionLayerVersion: 84\n".clone()),
         ("cdk.out/MyStack.template.json".clone(), "{\n  \"Resources\": {\n    \"MyFunction\": {\n      \"Properties\": {\n        \"Layers\": [\n          \"arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension:86\"\n        ]\n      }\n    }\n  }\n}\n".clone()),
     ])
-    let f = collect_outdated_datadog_lambda_extension_repository(ctx.clone())
+    let f = collect_outdated_datadog_lambda_extension_repository(ctx)
     assert f.len() == 4
     assert f[0].rule_id == "outdated-datadog-lambda-extension"
     assert f[0].scope == .Some(.Repository)
@@ -4372,8 +4372,8 @@ test "cdk asset waste files repository diagnostic" {
     let _ = scan.known_paths.insert("cdk.out/asset123/data.csv".clone())
     let _ = scan.text_cache.insert("cdk.out/asset123/data.csv".clone(), "col0,col1\n".clone())
     let _ = scan.file_sizes.insert("cdk.out/asset123/data.csv".clone(), 60000)
-    ctx.scan_context = .Some(scan)
-    let f = collect_cdk_asset_waste_files_repository(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_cdk_asset_waste_files_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "cdk-asset-waste-files"
     assert f[0].scope == .Some(.Repository)
@@ -4389,12 +4389,12 @@ test "cdk asset waste files repository diagnostic" {
 }
 
 test "cdk bucket deployment memory repository diagnostic" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
     let ctx = rd_test_ctx([
         ("package.json".clone(), "{\"name\": \"test-cdk\", \"dependencies\": {\"aws-cdk-lib\": \"2.260.0\"}}\n".clone()),
         ("lib/deployment-stack.ts".clone(), "export class DeploymentStack {\n  constructor() {\n    new BucketDeployment(this, \"WebsiteDeployment\", {\n      sources: [],\n    });\n  }\n}\n".clone()),
     ])
-    let f = collect_cdk_bucket_deployment_memory_repository(ctx.clone())
+    let f = collect_cdk_bucket_deployment_memory_repository(ctx)
     assert f.len() == 1
     assert f[0].rule_id == "cdk-bucket-deployment-memory-unconfigured"
     assert f[0].scope == .Some(.Repository)
@@ -4589,7 +4589,7 @@ test "dockerfile runtime copies builder rootfs repository diagnostic" {
         ("go.mod".clone(), "module example.com/app\n\ngo 1.26\n".clone()),
         ("main.go".clone(), "package main\nfunc main() {}\n".clone()),
     ])
-    let f = collect_dockerfile_runtime_copies_builder_rootfs_repository(ctx.clone(), wfs.clone())
+    let f = collect_dockerfile_runtime_copies_builder_rootfs_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "dockerfile-runtime-copies-builder-rootfs"
     assert f[0].scope == .Some(.Repository)
@@ -4612,7 +4612,7 @@ test "dockerfile runtime copies builder rootfs repository diagnostic" {
 }
 
 test "direct import diagnostics identify literal dynamic imports with lazy advice" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = rd_test_ctx([
             ("package.json".clone(), "{\"dependencies\":{\"date-fns\":\"^4.0.0\"}}".clone()),
             ("src/a.ts".clone(), "import(\"date-fns\");".clone()),
@@ -4630,13 +4630,13 @@ test "direct import diagnostics identify literal dynamic imports with lazy advic
 }
 
 test "gradle comment stripping handles multiple block comments and non-ASCII text" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = rd_test_ctx([
             ("settings.gradle".clone(), "/* 日本 */\ninclude 'a'\n/* 語 */\ninclude 'b'\n".clone()),
         ])
         let wfs = Vec.new()
         wfs.push(rd_test_wf("./gradlew build")?)
-        let findings = collect_repository_diagnostics(ctx, wfs)
+        let findings = collect_repository_diagnostics(mut ctx, wfs)
         assert findings.len() == 1
         assert findings[0].rule_id == "gradle-parallel-not-enabled"
     }
@@ -4668,18 +4668,18 @@ test "Dockerfile targeting audits only CI targets and requested stages" {
     let _ = scan.text_cache.insert("Dockerfile".clone(), "FROM ubuntu:24.04 AS base\nRUN apt-get update\nFROM scratch AS runtime\nCOPY --from=base /app /app\n".clone())
     let _ = scan.text_cache.insert("other/Dockerfile".clone(), "FROM node:latest\n".clone())
     let warnings: Vec<AnalysisWarning> = Vec.new()
-    scan.docker_build_targets = .Some(rdcx_collect_scan_targets(scan.clone(), wfs.clone(), mut warnings))
+    scan.docker_build_targets = .Some(rdcx_collect_scan_targets(scan, wfs.clone(), mut warnings))
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     let targets = ctx.scan_context.clone() ?? RepositoryScanContext.new(".")
     let target_list = targets.docker_build_targets.clone() ?? Vec.new()
     assert target_list.len() == 1
     assert target_list[0].dockerfile == "Dockerfile"
-    let apt = collect_dockerfile_apt_install_without_cleanup_or_cache_mount(ctx.clone())
+    let apt = collect_dockerfile_apt_install_without_cleanup_or_cache_mount(ctx)
     assert apt.len() == 1
     assert apt[0].location.path == "Dockerfile"
-    let single = collect_dockerfile_single_instruction_rules(ctx.clone())
+    let single = collect_dockerfile_single_instruction_rules(ctx)
     assert !single.any({ f => f.location.path == "other/Dockerfile" })
 
     let untargeted = RepositoryScanContext.new(".")
@@ -4687,7 +4687,7 @@ test "Dockerfile targeting audits only CI targets and requested stages" {
     let _ = untargeted.text_cache.insert("Dockerfile".clone(), "FROM node:latest\n".clone())
     untargeted.docker_build_targets = .Some(Vec.new())
     ctx.scan_context = .Some(untargeted)
-    assert collect_dockerfile_single_instruction_rules(ctx.clone()).len() == 0
+    assert collect_dockerfile_single_instruction_rules(ctx).len() == 0
 }
 
 test "Dockerfile consecutive RUN groups emit one finding per Dockerfile" {
@@ -4699,8 +4699,8 @@ test "Dockerfile consecutive RUN groups emit one finding per Dockerfile" {
         "Dockerfile".clone(),
         "FROM alpine:3.22\nRUN --network=none echo first\nRUN --network=none echo second\nRUN --network=default echo third\nRUN --network=default echo fourth\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let f = collect_dockerfile_consecutive_run_instructions(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let f = collect_dockerfile_consecutive_run_instructions(ctx)
     assert f.len() == 1
     assert f[0].location.line == 2
     assert f[0].message == "Dockerfile Dockerfile has consecutive RUN instructions at lines 2, 3; 4, 5."
@@ -4727,8 +4727,8 @@ test "Dockerfile apt update and install rules inspect the install command" {
         "Dockerfile".clone(),
         "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y curl\nRUN apt-get update && apt-get dist-upgrade -y\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let single = collect_dockerfile_single_instruction_rules(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let single = collect_dockerfile_single_instruction_rules(ctx)
     let recommends = single.filter({ f => f.rule_id == "dockerfile-apt-install-without-no-install-recommends" })
     assert recommends.len() == 1
     assert recommends[0].location.line == 2
@@ -4743,7 +4743,7 @@ test "Dockerfile apt update and install rules inspect the install command" {
         "FROM debian:bookworm-slim\nRUN apt-get update && apt-get --no-install-recommends install -y curl\nRUN apt-get update && apt-get install -y curl\n".clone(),
     )
     ctx.scan_context = .Some(suppressed)
-    let s = collect_dockerfile_single_instruction_rules(ctx.clone())
+    let s = collect_dockerfile_single_instruction_rules(ctx)
     let s_rec = s.filter({ f => f.rule_id == "dockerfile-apt-install-without-no-install-recommends" })
     assert s_rec.len() == 1
     assert s_rec[0].location.line == 3
@@ -4755,7 +4755,7 @@ test "Dockerfile apt update and install rules inspect the install command" {
         "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y curl=1.2.* git\n".clone(),
     )
     ctx.scan_context = .Some(version)
-    let vf = collect_dockerfile_apt_install_without_version_pin(ctx.clone())
+    let vf = collect_dockerfile_apt_install_without_version_pin(ctx)
     assert vf.len() == 1
     assert vf[0].location.line == 2
     assert vf[0].message.contains("line 2: git")
@@ -4781,8 +4781,8 @@ test "Gradle comment stripping preserves line numbers and quoted comment markers
         "settings.gradle".clone(),
         "/* first\nsecond\nthird */\ndependencyResolutionManagement {\n  repositories {\n    mavenLocal()\n  }\n}\n".clone(),
     )
-    ctx.scan_context = .Some(scan)
-    let findings = collect_gradle_repositories_without_content_filter(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let findings = collect_gradle_repositories_without_content_filter(ctx)
     assert findings.len() == 1
     assert findings[0].location.line == 6
 

@@ -164,6 +164,7 @@ pub struct RuleContext {
     pub scan_context: Option<RepositoryScanContext>
     pub repository_visibility: Option<str>
     pub inner_loop_activity: Option<Map<str, IlActivity>>
+    pub source_prefetch: Option<SaPrefetchResult>
 }
 
 pub fn RuleContext.new() -> RuleContext {
@@ -253,6 +254,7 @@ pub fn RuleContext.new() -> RuleContext {
         scan_context: .None,
         repository_visibility: .None,
         inner_loop_activity: .None,
+        source_prefetch: .None,
     }
 }
 

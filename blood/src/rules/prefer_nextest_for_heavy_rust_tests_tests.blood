@@ -13,7 +13,7 @@ fn pnx_ctx(cargo_toml: str) -> RuleContext {
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert("Cargo.toml".clone(), cargo_toml.clone())
     let _ = scan.known_paths.insert("Cargo.toml".clone())
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 

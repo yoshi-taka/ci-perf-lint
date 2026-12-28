@@ -449,10 +449,7 @@ pub fn collect_playwright_config_uses_npm_run_repository(context: RuleContext) -
     if manager.len() == 0 {
         return findings
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let names = "playwright.config.ts|playwright.config.js|playwright.config.mts|playwright.config.cts|playwright.config.mjs|playwright.config.cjs"
         .split("|")
     let configs: Vec<str> = Vec.new()

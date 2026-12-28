@@ -53,7 +53,7 @@ fn sfc_test_snapshot_json() -> str {
     out
 }
 
-fn sfc_test_collect(files: Vec<(str, str)>) -> (SourceAuditResult, RepositoryScanContext) needs { std.sys.Fs } {
+fn sfc_test_collect(files: Vec<(str, str)>) -> (SourceAuditResult, RepositoryScanContext) needs { std.sys.Fs, std.tasks.Tasks } {
     let scan = RepositoryScanContext.new(".")
     for entry in files {
         let _ = scan.known_paths.insert(entry.0.clone())
@@ -596,7 +596,7 @@ test "sfc shared captures keep absolute offsets" {
 }
 
 test "sfc external local script contributes barrel graph edge" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let external = ""
         let i: u64 = 0
         while i < 100 {
@@ -646,7 +646,7 @@ test "sfc vue parallel script blocks keep independent collection order" {
 }
 
 test "sfc collect emits source-audit warnings for partial and malformed components" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let cases: [str; 5] = [
             "<script lang=\"coffee\">import {x} from \"date-fns\";</script>",
             "<template><p></template><script>import {x} from \"date-fns\";</script>",
@@ -677,7 +677,7 @@ test "sfc collect emits source-audit warnings for partial and malformed componen
 }
 
 test "sfc collect warns for byte budget and script region budget" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let huge = " ".repeat(4 * 1024 * 1024 + 1)
         let files: Vec<(str, str)> = Vec.new()
         files.push(("Huge.vue".clone(), huge))
@@ -714,7 +714,7 @@ test "sfc collect warns for byte budget and script region budget" {
 }
 
 test "sfc collect does not warn for explicit typescript astro scripts" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let files: Vec<(str, str)> = Vec.new()
         files.push(("Inline.astro".clone(), "<script lang=\"ts\">import {format} from \"date-fns\";</script>".clone()))
         let collected = sfc_test_collect(files)

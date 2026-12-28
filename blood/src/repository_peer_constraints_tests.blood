@@ -26,7 +26,7 @@ fn pc_test_scan(files: Vec<(str, str)>) -> RepositoryScanContext {
 fn pc_ts5_findings_for_files(files: Vec<(str, str)>) -> Vec<Diagnostic> {
     let scan = pc_test_scan(files)
     let ctx = RuleContext.new()
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
     collect_prefer_typescript_5_performance_milestone(ctx)
 }
@@ -304,7 +304,7 @@ test "pnpm v13 exact specifier with peer bindings and no version constrains upgr
 }
 
 test "peer constraints use loaded lockfile fast path on built repository context" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("apl-peer-loaded")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.r#test.TempDir.path(tmp)

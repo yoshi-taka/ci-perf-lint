@@ -828,11 +828,8 @@ pub fn collect_dockerfile_compiled_build_copies_source_layer_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
-    let targets = rdcx_targets_for_context(context.clone(), workflows)
+    let .Some(scan) = context.scan_context else { return findings }
+    let targets = rdcx_targets_for_context(context, workflows)
     let seen: Vec<str> = Vec.new()
     let meta = RuleMeta.new(
         "dockerfile-compiled-build-copies-source-layer",

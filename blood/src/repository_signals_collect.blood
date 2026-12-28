@@ -3094,8 +3094,8 @@ fn rsc_collect_typescript_signals(
         if !rsc_package_declares_typescript(pkg.clone()) {
             continue
         }
-        let spec_opt = effective_dependency_version_spec_for_manifest_mut(
-            mut scan,
+        let spec_opt = effective_dependency_version_spec_for_manifest(
+            scan,
             pkg,
             "typescript".split("|"),
             manifest.clone(),
@@ -3114,21 +3114,89 @@ fn rsc_collect_typescript_signals(
     signals
 }
 
-pub fn build_repository_context(
+struct RscProbeResult {
+    rel: str
+    len: u64
+    text: Option<str>
+}
+
+fn rsc_probe_disk_path(repo_root: str, rel: str) -> str {
+    if rel.starts_with("/") {
+        return rel.clone()
+    }
+    if repo_root == "." || repo_root.len() == 0 {
+        return rel.clone()
+    }
+    "${repo_root}/${rel}"
+}
+
+fn rsc_probe_read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return .None }
+    .Some(text)
+}
+
+fn rsc_probe_one(repo_root: str, rel: str) -> RscProbeResult needs { std.sys.Fs } {
+    let disk = rsc_probe_disk_path(repo_root, rel)
+    let stat_res = std.sys.Fs.stat(disk.clone()) catch {
+        _ => std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }
+    }
+    let len = stat_res.len
+    let base = rsc_text_basename(rel.clone())
+    let text: Option<str> = .None
+    if rsc_text_preload_eager_matches(rel.clone(), base) {
+        match rsc_probe_read_text(disk) {
+            .Some(body) => {
+                text = .Some(body)
+            }
+            .None => {}
+        }
+    }
+    RscProbeResult { rel: rel.clone(), len, text }
+}
+
+fn rsc_probe_inventory_files(
+    repo_root: str,
+    files: Vec<str>,
+) -> Vec<RscProbeResult> needs { std.sys.Fs, std.tasks.Tasks } {
+    let n = files.len()
+    if n == 0 {
+        return Vec.new()
+    }
+    let root = repo_root.clone()
+    let next = std.sync.Atomic.new<u64>(0)
+    let parts = std.tasks.run_workers(parallel_index_workers(n), |_wi| {
+        let claimed: Vec<ParallelIndexed<RscProbeResult>> = Vec.new()
+        loop {
+            let i = next.fetch_add(1u64, std.sync.Ordering.AcqRel)
+            if i >= n {
+                break
+            }
+            let result = rsc_probe_one(root.clone(), files[i].clone())
+            claimed.push(ParallelIndexed { index: i, value: result })
+        }
+        claimed
+    })
+    parallel_index_merge(n, move parts)
+}
+
+pub fn build_repository_context_prefix(
     repo_root: str,
     workflow_count: u64,
     heavy_workflow_count: u64,
     reusable_workflow_job_count: u64,
     primary_workflow_path: Option<str>,
-) -> RuleContext needs { std.sys.Fs, std.sys.Process } {
+) -> (RuleContext, RepositoryScanContext, SaDiskPlan) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+
     let context = RuleContext.new()
     let scan = RepositoryScanContext.new(repo_root)
+    let ref_scan = scan.clone()
+    scope {
+    let ref_task = fork { ref_scan.estimate_ref_count() }
     let inventory = scan.inventory_and_tracked()
     let all_files = inventory.0
     scan.tracked_paths = inventory.1
     rsc_prime_inventory(mut scan, all_files.clone())
     scan.estimated_files = scan.estimate_visible_file_count()
-    scan.estimated_refs = scan.estimate_ref_count()
     if scan.estimated_files.is_none() {
         match scan.tracked_paths.clone() {
             .Some(files) => scan.estimated_files = .Some(files.len()),
@@ -3146,31 +3214,37 @@ pub fn build_repository_context(
             }
         }
     }
-    let idx_f: u64 = 0
-    while idx_f < all_files.len() {
-        let rel = all_files[idx_f]
+    let probes = rsc_probe_inventory_files(scan.repo_root.clone(), all_files.clone())
+    for probe in move probes {
+        let rel = probe.rel
         let _ = scan.known_paths.insert(rel.clone())
-        let stat_res = std.sys.Fs.stat(scan.resolve(rel.clone())) catch {
-            _ => std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }
-        }
-        let _ = scan.file_sizes.insert(rel.clone(), stat_res.len)
+        let _ = scan.file_sizes.insert(rel.clone(), probe.len)
         let slash = rel.rfind("/") ?? rel.len()
         if slash < rel.len() {
             let dir = rel[..slash].clone()
             let _ = scan.known_dirs.insert(dir)
         }
-        let base = if slash < rel.len() { rel[slash + 1..].clone() } else { rel.clone() }
-        let preload = rsc_text_preload_eager_matches(rel.clone(), base.clone())
-        if preload {
-            match scan.read_text_file_or_warn(scan.resolve(rel.clone())) {
-                .Some(text) => {
-                    let _ = scan.text_cache.insert(rel.clone(), text)
-                }
-                .None => {}
+        match probe.text {
+            .Some(text) => {
+                let _ = scan.text_cache.insert(rel.clone(), text)
             }
+            .None => {}
         }
-        idx_f += 1
     }
+    let prefetch_plan = source_audit_disk_plan(scan, rd_source_retain_needles())
+    scan.estimated_refs = ref_task.join_ok()
+    (context, scan, prefetch_plan)
+    }
+}
+
+pub fn finish_repository_context(
+    move context: RuleContext,
+    move scan: RepositoryScanContext,
+    workflow_count: u64,
+    heavy_workflow_count: u64,
+    reusable_workflow_job_count: u64,
+    primary_workflow_path: Option<str>,
+) -> RuleContext needs { std.sys.Fs } {
     let ws_manifests = scan.workspace_package_json_paths()
     scan.workspace_manifests = ws_manifests.clone()
     scan.workspace_manifests_ready = true
@@ -3206,7 +3280,7 @@ pub fn build_repository_context(
     context.primary_workflow_path = primary_workflow_path.clone()
     context.repository.workflow_count = workflow_count
     let composite_actions: u64 = 0
-    for f in all_files.clone() {
+    for f in scan.inventory_files {
         if f.starts_with(".github/actions/")
             && (f.ends_with("/action.yml") || f.ends_with("/action.yaml"))
         {
@@ -3275,4 +3349,37 @@ pub fn build_repository_context(
         || scan.path_exists(scan.resolve("docker-bake.override.hcl"))
     context.scan_context = .Some(scan)
     context
+}
+
+pub fn build_repository_context(
+    repo_root: str,
+    workflow_count: u64,
+    heavy_workflow_count: u64,
+    reusable_workflow_job_count: u64,
+    primary_workflow_path: Option<str>,
+) -> RuleContext needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let (context0, scan0, prefetch_plan) = build_repository_context_prefix(
+        repo_root,
+        workflow_count,
+        heavy_workflow_count,
+        reusable_workflow_job_count,
+        primary_workflow_path,
+    )
+    scope {
+        let prefetch_task = fork { sa_run_disk_plan(prefetch_plan) }
+        let context = finish_repository_context(
+            move context0,
+            move scan0,
+            workflow_count,
+            heavy_workflow_count,
+            reusable_workflow_job_count,
+            primary_workflow_path,
+        )
+        let prefetched_results = prefetch_task.join_ok()
+        context.source_prefetch = .Some(SaPrefetchResult {
+            plan: prefetch_plan,
+            results: prefetched_results,
+        })
+        context
+    }
 }

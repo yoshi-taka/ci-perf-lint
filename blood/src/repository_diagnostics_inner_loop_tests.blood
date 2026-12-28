@@ -12,7 +12,7 @@ fn il_test_context(
         let _ = scan.known_paths.insert(pair.0.clone())
         let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
     }
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 

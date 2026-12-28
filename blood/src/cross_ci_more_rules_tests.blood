@@ -458,7 +458,7 @@ fn cx_gradle_ctx(configured: bool) -> RuleContext {
         "rootProject.name = \"x\"\n".clone()
     }
     let _ = scan.text_cache.insert("settings.gradle".clone(), settings_text)
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 

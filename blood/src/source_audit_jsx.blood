@@ -60,7 +60,7 @@ fn sajx_collect_span(
             continue
         }
         if b == 123 {
-            let skip = sal_skip_braced(source.clone(), i + 1, 0, true)
+            let skip = sal_skip_braced(source, i + 1, 0, true)
             i = skip.0
             continue
         }
@@ -112,7 +112,7 @@ fn sajx_collect_span(
                 let _ = has_attrs
                 if ab == 123 {
                     let expr_start = mut_k
-                    let skip = sal_skip_braced(source.clone(), mut_k + 1, 0, true)
+                    let skip = sal_skip_braced(source, mut_k + 1, 0, true)
                     if component {
                         sajx_collect_expr_idents(
                             source.clone(),
@@ -157,7 +157,7 @@ fn sajx_collect_span(
             continue
         }
         if b >= 128 {
-            i = utf8_char_end(source.clone(), i)
+            i = utf8_char_end(source, i)
         } else {
             i += 1
         }
@@ -188,7 +188,7 @@ pub fn sal_jsx_props_used(source: str, tokens: Vec<SalToken>) -> Vec<str> {
     }
     // Remove names shadowed by local declarations/parameters anywhere in the file.
     let shadowed: Vec<str> = Vec.new()
-    sajx_collect_shadowed(source.clone(), tokens.clone(), mut shadowed)
+    sajx_collect_shadowed(source, tokens.clone(), mut shadowed)
     let out: Vec<str> = Vec.new()
     for name in used {
         if !shadowed.contains(name.clone()) {
@@ -208,20 +208,20 @@ fn sajx_collect_shadowed(
     while i < n {
         let t = tokens[i]
         if t.kind == .Punct && t.end - t.start == 1 && source.byte(t.start) == 61
-            && i + 1 < n && ssa_tok_punct(source.clone(), tokens.clone(), i + 1, 62)
+            && i + 1 < n && ssa_tok_punct(source, tokens.clone(), i + 1, 62)
         {
             let prev = i - 1
             if i > 0 && tokens[prev].kind == .Ident {
                 sajx_push_unique(mut out, source[tokens[prev].start..tokens[prev].end].clone())
-            } else if i > 0 && ssa_tok_punct(source.clone(), tokens.clone(), prev, 41) {
-                match ssa_find_open(source.clone(), tokens.clone(), prev, 40, 41) {
+            } else if i > 0 && ssa_tok_punct(source, tokens.clone(), prev, 41) {
+                match ssa_find_open(source, tokens.clone(), prev, 40, 41) {
                     .Some(open) => {
                         let mut_ps = open + 1
                         while mut_ps < prev {
-                            let pcomma = ssa_top_comma(source.clone(), tokens.clone(), mut_ps, prev) ?? prev
+                            let pcomma = ssa_top_comma(source, tokens.clone(), mut_ps, prev) ?? prev
                             if pcomma > mut_ps {
-                                let pe = ssa_find_top_assign(source.clone(), tokens.clone(), mut_ps, pcomma)
-                                ssa_collect_pattern(source.clone(), tokens.clone(), mut_ps, pe, mut out)
+                                let pe = ssa_find_top_assign(source, tokens.clone(), mut_ps, pcomma)
+                                ssa_collect_pattern(source, tokens.clone(), mut_ps, pe, mut out)
                             }
                             mut_ps = if pcomma < prev { pcomma + 1 } else { prev }
                         }
@@ -238,34 +238,34 @@ fn sajx_collect_shadowed(
         if word == "var" || word == "let" || word == "const" {
             let mut_j = i + 1
             while mut_j < n {
-                if ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 59)
-                    || ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 41)
-                    || ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 125)
+                if ssa_tok_punct(source, tokens.clone(), mut_j, 59)
+                    || ssa_tok_punct(source, tokens.clone(), mut_j, 41)
+                    || ssa_tok_punct(source, tokens.clone(), mut_j, 125)
                 {
                     break
                 }
-                if ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 44) {
+                if ssa_tok_punct(source, tokens.clone(), mut_j, 44) {
                     mut_j += 1
                     continue
                 }
-                let pat_end = ssa_find_decl_boundary(source.clone(), tokens.clone(), mut_j)
+                let pat_end = ssa_find_decl_boundary(source, tokens.clone(), mut_j)
                 if pat_end <= mut_j {
                     mut_j += 1
                     continue
                 }
-                ssa_collect_pattern(source.clone(), tokens.clone(), mut_j, pat_end, mut out)
+                ssa_collect_pattern(source, tokens.clone(), mut_j, pat_end, mut out)
                 let mut_after = pat_end
-                if mut_after < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_after, 58) {
-                    mut_after = ssa_find_type_end(source.clone(), tokens.clone(), mut_after + 1)
+                if mut_after < n && ssa_tok_punct(source, tokens.clone(), mut_after, 58) {
+                    mut_after = ssa_find_type_end(source, tokens.clone(), mut_after + 1)
                 }
-                if mut_after < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_after, 61) {
-                    let init_end = ssa_find_init_end(source.clone(), tokens.clone(), mut_after + 1)
-                    if init_end < n && ssa_tok_punct(source.clone(), tokens.clone(), init_end, 44) {
+                if mut_after < n && ssa_tok_punct(source, tokens.clone(), mut_after, 61) {
+                    let init_end = ssa_find_init_end(source, tokens.clone(), mut_after + 1)
+                    if init_end < n && ssa_tok_punct(source, tokens.clone(), init_end, 44) {
                         mut_j = init_end + 1
                         continue
                     }
                     mut_j = init_end
-                    if mut_j < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 59) {
+                    if mut_j < n && ssa_tok_punct(source, tokens.clone(), mut_j, 59) {
                         break
                     }
                     mut_j += 1
@@ -275,21 +275,21 @@ fn sajx_collect_shadowed(
             }
         } else if word == "function" || word == "class" || word == "catch" {
             let mut_j = i + 1
-            if word == "function" && mut_j < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 42) {
+            if word == "function" && mut_j < n && ssa_tok_punct(source, tokens.clone(), mut_j, 42) {
                 mut_j += 1
             }
             if mut_j < n && tokens[mut_j].kind == .Ident {
                 sajx_push_unique(mut out, source[tokens[mut_j].start..tokens[mut_j].end].clone())
                 mut_j += 1
             }
-            if (word == "function" || word == "catch") && mut_j < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 40) {
-                let close = ssa_find_close(source.clone(), tokens.clone(), mut_j, 40, 41) ?? (n - 1)
+            if (word == "function" || word == "catch") && mut_j < n && ssa_tok_punct(source, tokens.clone(), mut_j, 40) {
+                let close = ssa_find_close(source, tokens.clone(), mut_j, 40, 41) ?? (n - 1)
                 let mut_ps = mut_j + 1
                 while mut_ps < close {
-                    let pcomma = ssa_top_comma(source.clone(), tokens.clone(), mut_ps, close) ?? close
+                    let pcomma = ssa_top_comma(source, tokens.clone(), mut_ps, close) ?? close
                     if pcomma > mut_ps {
-                        let pe = ssa_find_top_assign(source.clone(), tokens.clone(), mut_ps, pcomma)
-                        ssa_collect_pattern(source.clone(), tokens.clone(), mut_ps, pe, mut out)
+                        let pe = ssa_find_top_assign(source, tokens.clone(), mut_ps, pcomma)
+                        ssa_collect_pattern(source, tokens.clone(), mut_ps, pe, mut out)
                     }
                     mut_ps = if pcomma < close { pcomma + 1 } else { close }
                 }

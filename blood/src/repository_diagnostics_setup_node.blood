@@ -189,10 +189,7 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let lock_info = rds_lock_file_info(scan)
     let has_outside = lock_info.0
     let lock_types = lock_info.1

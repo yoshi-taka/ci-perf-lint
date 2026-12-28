@@ -96,10 +96,7 @@ fn rptc_ci_evaluate(
     if candidates.len() == 0 {
         return findings
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     if rptc_has_blocker(scan) {
         return findings
     }

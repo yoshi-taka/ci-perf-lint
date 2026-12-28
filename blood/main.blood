@@ -1,7 +1,9 @@
 namespace actions_performance_lint
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    run(std.os.args())
+    provide { std.tasks.PoolTasks } {
+        run(std.os.args())
+    }
 }
 
 // Smoke: the yaml package reads a workflow document the way the port needs.

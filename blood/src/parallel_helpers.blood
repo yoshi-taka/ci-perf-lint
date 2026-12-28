@@ -1,0 +1,43 @@
+namespace actions_performance_lint
+
+pub struct ParallelIndexed<T> {
+    pub index: u64
+    pub value: T
+}
+
+pub fn parallel_index_workers(n: u64) -> u64 needs { std.tasks.Tasks } {
+    if n == 0 {
+        return 0
+    }
+    let width = std.tasks.Tasks.width()
+    let w = if width == 0 { 1 } else { width }
+    if w > n { n } else { w }
+}
+
+pub fn parallel_index_merge<T>(
+    n: u64,
+    move parts: Vec<Vec<ParallelIndexed<T>>>,
+) -> Vec<T> {
+    let slots: Vec<Option<T>> = Vec.new()
+    let i: u64 = 0
+    while i < n {
+        slots.push(.None)
+        i += 1
+    }
+    for part in move parts {
+        for item in move part {
+            let idx = item.index
+            if idx < n {
+                slots[idx] = .Some(item.value)
+            }
+        }
+    }
+    let out: Vec<T> = Vec.new()
+    for slot in move slots {
+        match slot {
+            .Some(value) => out.push(value)
+            .None => {}
+        }
+    }
+    out
+}

@@ -180,12 +180,12 @@ test "CircleCI explicit orb dockerfile target drives Dockerfile diagnostics" {
         ],
     )
     let scan = scan
-    scan.docker_build_targets = .Some(ccdt_targets(scan.clone()))
+    scan.docker_build_targets = .Some(ccdt_targets(scan))
     assert scan.docker_build_targets.is_some()
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
-    ctx.scan_context = .Some(scan)
-    let mismatch = collect_docker_cache_copy_path_mismatch(ctx.clone())
+    ctx.scan_context = .Some(scan.clone())
+    let mismatch = collect_docker_cache_copy_path_mismatch(ctx)
     assert mismatch.len() == 1
     assert mismatch[0].location.path == "docker/Dockerfile"
     assert mismatch[0].confidence == .Medium
@@ -218,7 +218,7 @@ test "CircleCI opaque orb and setup_remote_docker fall back to repository Docker
             ("examples/Dockerfile".clone(), "FROM ubuntu:latest\n".clone()),
         ],
     )
-    scan.docker_build_targets = .Some(ccdt_targets(scan.clone()))
+    scan.docker_build_targets = .Some(ccdt_targets(scan))
     let targets = scan.docker_build_targets.clone() ?? Vec.new()
     assert targets.len() == 1
     assert targets[0].dockerfile == "Dockerfile"
@@ -226,8 +226,8 @@ test "CircleCI opaque orb and setup_remote_docker fall back to repository Docker
     assert !targets[0].build_context_inferred
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
-    ctx.scan_context = .Some(scan)
-    let ignore = collect_dockerignore_diagnostics(ctx.clone(), Vec.new())
+    ctx.scan_context = .Some(scan.clone())
+    let ignore = collect_dockerignore_diagnostics(ctx, Vec.new())
     assert ignore.len() == 1
     assert ignore[0].rule_id == "missing-dockerignore-for-build-context"
     assert ignore[0].confidence == .Low

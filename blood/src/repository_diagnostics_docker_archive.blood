@@ -1284,10 +1284,7 @@ pub fn collect_dockerfile_extracts_copied_archive_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let targets = drs_collect_scan_targets(workflows, scan)
     if targets.len() == 0 {
         return findings

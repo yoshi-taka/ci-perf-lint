@@ -72,10 +72,7 @@ pub fn collect_prefer_mise_over_asdf_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     if !rdt_has(scan, ".tool-versions".clone()) {
         return findings
     }
@@ -457,10 +454,7 @@ pub fn collect_pytest_diagnostics_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let config_opt = rdt_read_pytest_config(scan)
     let has_ci_path_args = rdt_workflows_have_pytest_paths(workflows);
     let config_path = match config_opt.clone() {

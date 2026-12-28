@@ -16,7 +16,7 @@ test "yaml comment does not trigger avoid-eslint-plugin-prettier" {
     let config = "# \"prettier/prettier\": error\nrules: {}\n"
     let _ = scan.known_paths.insert(".eslintrc.yaml".clone())
     let _ = scan.text_cache.insert(".eslintrc.yaml".clone(), config.clone())
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     assert collect_avoid_eslint_plugin_prettier_repository(ctx).len() == 0
 }
 

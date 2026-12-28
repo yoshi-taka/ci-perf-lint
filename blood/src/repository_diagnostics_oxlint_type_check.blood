@@ -155,10 +155,7 @@ fn otc_script_location(pkg_text: str, script_name: str) -> (u64, u64) {
 
 pub fn collect_prefer_oxlint_type_check_over_tsc_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text.clone())
     let pkg = match pkg_opt {

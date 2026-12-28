@@ -130,10 +130,7 @@ fn rec_script_skipped(command: str) -> bool {
 
 pub fn collect_prefer_eslint_concurrency_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let pkg_text = rec_pkg_text(scan) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text.clone())
     let pkg = match pkg_opt {

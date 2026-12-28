@@ -95,7 +95,7 @@ test "source audit external snapshots require exact top-level syntax and parse e
 }
 
 test "source audit resolves dotted omitted extensions through repository files" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let scan = RepositoryScanContext.new(".")
         let _ = scan.known_paths.insert("src/app.controller.ts".clone())
         let _ = scan.known_paths.insert("src/a.ts".clone())

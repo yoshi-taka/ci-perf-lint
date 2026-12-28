@@ -367,10 +367,7 @@ fn rv_build_finding(
 
 pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     // Config files in documented precedence order.
     let mut_found_any = false
     for relative_path in rv_paths() {

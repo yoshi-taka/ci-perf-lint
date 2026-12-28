@@ -286,7 +286,7 @@ fn SourceTsconfigBuilder.load(
                         for item in items {
                             match source_config_is_str(item.clone()) {
                                 .Some(text) => {
-                                    if !source_config_glob_valid(text.clone()) {
+                                    if !source_config_glob_valid(text) {
                                         mut_valid = false
                                     } else {
                                         values.push(text)
@@ -430,6 +430,7 @@ pub struct SourceTsconfigResolver {
     pub by_directory: Map<str, Vec<SourceTsconfigConfig>>
     pub sources: Set<str>
     pub warned_ownership: Vec<str>
+    pub file_cache: Map<str, Option<SourceTsconfigConfig>>
 }
 
 pub fn source_tsconfig_resolver_disabled(sources: Set<str>) -> SourceTsconfigResolver {
@@ -438,6 +439,7 @@ pub fn source_tsconfig_resolver_disabled(sources: Set<str>) -> SourceTsconfigRes
         by_directory: Map.new(),
         sources: sources.clone(),
         warned_ownership: Vec.new(),
+        file_cache: Map.new(),
     }
 }
 
@@ -575,10 +577,27 @@ pub fn source_tsconfig_references_new(
         by_directory,
         sources: sources.clone(),
         warned_ownership: Vec.new(),
+        file_cache: Map.new(),
     }
 }
 
 fn SourceTsconfigResolver.for_file(
+    mut resolver: SourceTsconfigResolver,
+    mut scan: RepositoryScanContext,
+    filename: str,
+) -> Option<SourceTsconfigConfig> {
+    if resolver.disabled {
+        return .None
+    }
+    if resolver.file_cache.contains(filename.clone()) {
+        return resolver.file_cache.get(filename.clone()) ?? .None
+    }
+    let result = resolver.for_file_compute(mut scan, filename.clone())
+    let _ = resolver.file_cache.insert(filename.clone(), result.clone())
+    result
+}
+
+fn SourceTsconfigResolver.for_file_compute(
     mut resolver: SourceTsconfigResolver,
     mut scan: RepositoryScanContext,
     filename: str,

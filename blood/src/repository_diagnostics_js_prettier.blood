@@ -501,10 +501,7 @@ fn jsp_prettier_config_files() -> Vec<str> {
 
 pub fn collect_avoid_eslint_plugin_prettier_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let evidence_checks: Vec<(str, str)> = Vec.new()
     let tested_files: Vec<str> = Vec.new()
     for name in jsp_eslint_config_files() {
@@ -637,10 +634,7 @@ pub fn collect_avoid_prettier_eslint_repository(context: RuleContext) -> Vec<Dia
     if !context.prettier.uses_prettier_eslint {
         return findings
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let found_path = "".clone()
     let found_line: u64 = 0
     let found_column: u64 = 0
@@ -714,10 +708,7 @@ pub fn collect_prefer_bun_fmt_over_prettier_repository(context: RuleContext) -> 
     {
         return findings
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let found_path = "package.json".clone()
     let found_line: u64 = 1
     let found_column: u64 = 1
@@ -834,10 +825,7 @@ pub fn collect_prefer_unused_code_check_in_ci_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let pkg_text = jsp_cached(scan, "package.json".clone()) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text.clone())
     let pkg = match pkg_opt {

@@ -102,10 +102,7 @@ fn rdc_ignored_asset_path(path: str) -> bool {
 
 pub fn collect_cdk_asset_waste_files_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let manifest_text = scan.cached_text("cdk.out/manifest.json".clone()) ?? return findings
     let manifest_opt = parse_package_json_object_text(manifest_text)
     let manifest = match manifest_opt {
@@ -449,7 +446,7 @@ fn rdc2_extract_call_body(content: str, open_paren: u64) -> Option<str> {
     .Some(content[open_paren..mut_pos].clone())
 }
 
-pub fn collect_cdk_bucket_deployment_memory_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
+pub fn collect_cdk_bucket_deployment_memory_repository(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs, std.tasks.Tasks } {
     let cache = RepositoryTextCache.new()
     collect_cdk_bucket_deployment_memory_repository_with_cache(context, mut cache)
 }
@@ -457,12 +454,9 @@ pub fn collect_cdk_bucket_deployment_memory_repository(context: RuleContext) -> 
 pub fn collect_cdk_bucket_deployment_memory_repository_with_cache(
     context: RuleContext,
     mut cache: RepositoryTextCache,
-) -> Vec<Diagnostic> needs { std.sys.Fs } {
+) -> Vec<Diagnostic> needs { std.sys.Fs, std.tasks.Tasks } {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     if !rdc2_has_cdk_evidence(scan) {
         return findings
     }
@@ -489,14 +483,15 @@ pub fn collect_cdk_bucket_deployment_memory_repository_with_cache(
         .High,
         "docs/rules/cdk-bucket-deployment-memory-unconfigured.md",
     )
+    let candidates: Vec<str> = Vec.new()
     for path in scan.cached_paths() {
         if !rdc2_source_file(path.clone()) || rdc2_ignored_source_path(path.clone()) {
             continue
         }
+        candidates.push(path.clone())
+    }
+    for path in scan.texts_containing(mut cache, "BucketDeployment".clone(), candidates) {
         let content = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? continue
-        if !content.contains("BucketDeployment") {
-            continue
-        }
         let mut_pos: u64 = 0
         while mut_pos < content.len() {
             match rdc2_find_bucket_match(content, mut_pos) {

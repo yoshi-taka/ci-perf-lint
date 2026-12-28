@@ -15,10 +15,19 @@ pub struct PackageJsonEntry {
 pub struct RepositoryTextCache {
     pub texts: Map<str, str>
     pub missing: Set<str>
+    pub retain_needles: Vec<str>
+    pub scanned: Set<str>
+    pub source_prefetch: Option<SaPrefetchResult>
 }
 
 pub fn RepositoryTextCache.new() -> RepositoryTextCache {
-    RepositoryTextCache { texts: Map.new(), missing: Set.new() }
+    RepositoryTextCache {
+        texts: Map.new(),
+        missing: Set.new(),
+        retain_needles: Vec.new(),
+        scanned: Set.new(),
+        source_prefetch: .None,
+    }
 }
 
 pub struct RepositoryScanContext {
@@ -361,14 +370,222 @@ fn rsc_walk_fs_inventory(scan: RepositoryScanContext) -> Vec<str> needs { std.sy
     files
 }
 
+struct RscWalkTask {
+    abs: str
+    prefix: str
+}
+
+fn rsc_walk_join_rel(prefix: str, rel: str) -> str {
+    if prefix.len() == 0 {
+        rel.clone()
+    } else if rel.len() == 0 {
+        prefix.clone()
+    } else {
+        "${prefix}/${rel}"
+    }
+}
+
+fn rsc_walk_parent_dir(dir: str) -> str {
+    if dir.len() == 0 {
+        return "".clone()
+    }
+    let slash = dir.rfind("/") ?? dir.len()
+    if slash >= dir.len() {
+        "".clone()
+    } else {
+        dir[..slash].clone()
+    }
+}
+
+fn rsc_walk_file_dir(file: str) -> str {
+    let slash = file.rfind("/") ?? file.len()
+    if slash < file.len() {
+        file[..slash].clone()
+    } else {
+        "".clone()
+    }
+}
+
+fn rsc_walk_size_inc(mut sizes: Map<str, u64>, dir: str) {
+    let cur = sizes.get(dir.clone()) ?? 0
+    let _ = sizes.insert(dir.clone(), cur + 1)
+}
+
+fn rsc_walk_sizes(tracked: Vec<str>) -> Map<str, u64> {
+    let sizes: Map<str, u64> = Map.new()
+    for file in tracked {
+        let mut_dir = rsc_walk_file_dir(file.clone())
+        loop {
+            rsc_walk_size_inc(mut sizes, mut_dir.clone())
+            if mut_dir.len() == 0 {
+                break
+            }
+            mut_dir = rsc_walk_parent_dir(mut_dir)
+        }
+    }
+    sizes
+}
+
+fn rsc_walk_shallow(
+    abs: str,
+    prefix: str,
+) -> (Vec<str>, Vec<RscWalkTask>) needs { std.sys.Fs } {
+    let opts = walk.Options.new([abs.clone()])
+    opts.hidden = true
+    opts.sorted = false
+    opts.enter_git = false
+    opts.gitignore = walk.GitIgnorePolicy.RepoOnly
+    opts.max_depth = 1
+    let w = walk.Walk.new(opts)
+    let files: Vec<str> = Vec.new()
+    let children: Vec<RscWalkTask> = Vec.new()
+    loop {
+        match w.next() {
+            .Some(entry) => {
+                if entry.kind is std.sys.FileKind.Dir {
+                    if !rsc_is_ignored_dir(entry.name.clone()) {
+                        let child_prefix = rsc_walk_join_rel(prefix, entry.name.clone())
+                        children.push(RscWalkTask {
+                            abs: entry.path.clone(),
+                            prefix: child_prefix,
+                        })
+                    }
+                } else if entry.kind is std.sys.FileKind.File {
+                    let full = rsc_walk_join_rel(prefix, entry.rel)
+                    if !rsc_path_has_ignored_dir(full.clone()) {
+                        files.push(full)
+                    }
+                }
+            }
+            .None => break
+        }
+    }
+    (files, children)
+}
+
+fn rsc_walk_subtree(
+    abs: str,
+    prefix: str,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } {
+    let opts = walk.Options.new([abs.clone()])
+    opts.hidden = true
+    opts.sorted = false
+    opts.enter_git = false
+    opts.gitignore = walk.GitIgnorePolicy.RepoOnly
+    let w = walk.Walk.new(opts)
+    loop {
+        match w.next() {
+            .Some(entry) => {
+                if entry.kind is std.sys.FileKind.File {
+                    let full = rsc_walk_join_rel(prefix, entry.rel)
+                    if !rsc_path_has_ignored_dir(full.clone()) {
+                        out.push(full)
+                    }
+                }
+            }
+            .None => break
+        }
+    }
+}
+
+fn rsc_walk_files_parallel(
+    scan: RepositoryScanContext,
+    tracked: Option<Vec<str>>,
+) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let sizes = match tracked {
+        .Some(files) => rsc_walk_sizes(files),
+        .None => Map.new()
+    }
+    let tracked_total: u64 = match tracked {
+        .Some(files) => files.len(),
+        .None => 0
+    }
+    let raw_width = std.tasks.Tasks.width()
+    let workers = if raw_width == 0 { 1 } else { raw_width }
+    let denom = workers * 4
+    let share = if denom == 0 { tracked_total } else { tracked_total / denom }
+    let split_above = if share > 256 { share } else { 256 }
+    let split_enabled = match tracked {
+        .Some(_) => true,
+        .None => false
+    }
+    let max_rounds: u64 = if split_enabled { 64 } else { 3 }
+    let files: Vec<str> = Vec.new()
+    let frontier: Vec<RscWalkTask> = Vec.new()
+    frontier.push(RscWalkTask {
+        abs: scan.repo_root.clone(),
+        prefix: "".clone(),
+    })
+    let final_tasks: Vec<RscWalkTask> = Vec.new()
+    let rounds: u64 = 0
+    while frontier.len() > 0 && rounds < max_rounds {
+        let next_frontier: Vec<RscWalkTask> = Vec.new()
+        let any_split = false
+        for task in move frontier {
+            let heavy = if split_enabled {
+                (sizes.get(task.prefix.clone()) ?? 0) > split_above
+            } else {
+                true
+            }
+            if heavy && rounds < max_rounds {
+                any_split = true
+                let (shallow_files, children) = rsc_walk_shallow(task.abs.clone(), task.prefix.clone())
+                for file in move shallow_files {
+                    files.push(file)
+                }
+                for child in move children {
+                    next_frontier.push(child)
+                }
+            } else {
+                final_tasks.push(task)
+            }
+        }
+        frontier = next_frontier
+        if !any_split {
+            break
+        }
+        rounds += 1
+    }
+    for task in move frontier {
+        final_tasks.push(task)
+    }
+    let n = final_tasks.len()
+    if n > 0 {
+        let next = std.sync.Atomic.new<u64>(0)
+        let parts = std.tasks.run_workers(parallel_index_workers(n), |_wi| {
+            let claimed: Vec<ParallelIndexed<Vec<str>>> = Vec.new()
+            loop {
+                let i = next.fetch_add(1u64, std.sync.Ordering.AcqRel)
+                if i >= n {
+                    break
+                }
+                let task = final_tasks[i]
+                let found: Vec<str> = Vec.new()
+                rsc_walk_subtree(task.abs.clone(), task.prefix.clone(), mut found)
+                claimed.push(ParallelIndexed { index: i, value: found })
+            }
+            claimed
+        })
+        let subparts = parallel_index_merge(n, move parts)
+        for part in move subparts {
+            for file in move part {
+                files.push(file)
+            }
+        }
+    }
+    files.sort()
+    files
+}
+
 /// Combined full inventory and tracked-only paths for repository context
 /// construction. Visible files come from a single sorted filesystem walk;
 /// tracked-only paths use git ls-files when available.
 pub fn RepositoryScanContext.inventory_and_tracked(
     scan: RepositoryScanContext,
-) -> (Vec<str>, Option<Vec<str>>) needs { std.sys.Fs, std.sys.Process } {
-    let files = scan.walk_files(".")
+) -> (Vec<str>, Option<Vec<str>>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let tracked = scan.tracked_files()
+    let files = rsc_walk_files_parallel(scan, tracked)
     (files, tracked)
 }
 
@@ -975,6 +1192,113 @@ pub fn RepositoryScanContext.lazy_text_read_cached(
         .Some(text) => .Some(text.to_owned()),
         .None => .None
     }
+}
+
+fn rsc_read_text_optional(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return .None }
+    .Some(text)
+}
+
+fn rsc_read_texts_parallel(
+    disk_paths: Vec<str>,
+) -> Vec<Option<str>> needs { std.sys.Fs, std.tasks.Tasks } {
+    let n = disk_paths.len()
+    if n == 0 {
+        return Vec.new()
+    }
+    let next = std.sync.Atomic.new<u64>(0)
+    let parts = std.tasks.run_workers(parallel_index_workers(n), |_wi| {
+        let claimed: Vec<ParallelIndexed<Option<str>>> = Vec.new()
+        loop {
+            let i = next.fetch_add(1u64, std.sync.Ordering.AcqRel)
+            if i >= n {
+                break
+            }
+            let text = rsc_read_text_optional(disk_paths[i].clone())
+            claimed.push(ParallelIndexed { index: i, value: text })
+        }
+        claimed
+    })
+    parallel_index_merge(n, move parts)
+}
+
+/// Paths whose cached text contains `needle`. Files already scanned by the
+/// source audit can be skipped without another read when `needle` is one of the
+/// retained needles, because a matching body would have been kept in the cache.
+pub fn RepositoryScanContext.texts_containing(
+    scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
+    needle: str,
+    candidates: Vec<str>,
+) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let matching: Vec<str> = Vec.new()
+    let retained = cache.retain_needles.contains(needle.clone())
+    let keys: Vec<str> = Vec.new()
+    let matched: Vec<bool> = Vec.new()
+    let pending_indices: Vec<u64> = Vec.new()
+    let pending_disks: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < candidates.len() {
+        let path = candidates[i].clone()
+        let key = rsc_cache_key(path.clone())
+        keys.push(key.clone())
+        let mut_hit = false
+        let mut_done = false
+        if scan.text_cache.index_of_str_opt(key.clone()) is .Some(scan_idx) {
+            let scan_values = scan.text_cache.values_view()
+            if scan_idx < scan_values.len() && scan_values[scan_idx].contains(needle) {
+                mut_hit = true
+            }
+            mut_done = true
+        } else if cache.texts.index_of_str_opt(key.clone()) is .Some(cache_idx) {
+            let cache_values = cache.texts.values_view()
+            if cache_idx < cache_values.len() && cache_values[cache_idx].contains(needle) {
+                mut_hit = true
+            }
+            mut_done = true
+        } else if cache.missing.contains(key.clone()) {
+            mut_done = true
+        } else if retained && cache.scanned.contains(key.clone()) {
+            mut_done = true
+        } else if !scan.known_paths.contains(key.clone())
+            || !rsc_text_preload_matches(key.clone())
+        {
+            mut_done = true
+        }
+        matched.push(mut_hit)
+        if !mut_done {
+            pending_indices.push(i)
+            pending_disks.push(scan.resolve(key))
+        }
+        i += 1
+    }
+    let read_results = rsc_read_texts_parallel(pending_disks)
+    let pi: u64 = 0
+    while pi < pending_indices.len() {
+        let idx = pending_indices[pi]
+        let key = keys[idx].clone()
+        let read_opt = std.mem.replace<Option<str>>(mut read_results[pi], .None)
+        match read_opt {
+            .Some(text) => {
+                if text.contains(needle) {
+                    let _ = cache.texts.insert(key, text)
+                    matched[idx] = true
+                }
+            }
+            .None => {
+                let _ = cache.missing.insert(key)
+            }
+        }
+        pi += 1
+    }
+    let oi: u64 = 0
+    while oi < candidates.len() {
+        if matched[oi] {
+            matching.push(candidates[oi].clone())
+        }
+        oi += 1
+    }
+    matching
 }
 
 /// Existence check matching the old preloaded text cache: cached entries and

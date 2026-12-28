@@ -511,10 +511,7 @@ fn pv_version_file_occurrence(text: str, relative: str) -> Option<PvOccurrence> 
 
 pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let meta = RuleMeta.new(
         "prefer-python-3-11",
         .Warning,

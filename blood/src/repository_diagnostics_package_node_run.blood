@@ -372,10 +372,7 @@ pub fn collect_package_json_node_run_repository(
     if !pnr_workflows_allow_node_run(workflows) {
         return findings
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let mut_manifests: Vec<str> = Vec.new()
     let .Some(root_text) = scan.cached_text("package.json".clone()) else { return findings }
     if parse_package_json_object_text(root_text).is_none() {

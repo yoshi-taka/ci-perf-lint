@@ -34,7 +34,7 @@ fn sa_test_barrel_text(prefix: str, count: u64) -> str {
 }
 
 test "source audit detects large wildcard barrel files" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let scan = RepositoryScanContext.new(".")
         let _ = scan.known_paths.insert("src/index.ts".clone())
         let _ = scan.text_cache.insert("src/index.ts".clone(), sa_test_barrel_text("", 101))
@@ -255,7 +255,7 @@ test "source audit preserves indented import columns and ignores template text" 
 }
 
 test "source audit detects dynamic imports and skips them in barrel graphs" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let audit = source_audit_parse(
             "src/a.ts",
             "// import(\"ignored\");\nexport async function load() { return import(\"antd\"); }\n",
@@ -380,7 +380,7 @@ test "external snapshot parser reports parse failures and checked syntax" {
 }
 
 test "source audit read failures warn and keep scanning other files" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let scan = RepositoryScanContext.new(".")
         let _ = scan.known_paths.insert("a.ts".clone())
         let _ = scan.known_paths.insert("b.ts".clone())
@@ -474,7 +474,7 @@ test "source audit preserves suppression and positions across ECMAScript line te
 }
 
 test "source audit discovers dotted targets and preserves artifact suffix rules" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let audit = source_audit_parse(
             "src/a.ts",
             "import {x} from \"./app.controller\";\nimport(\"./app.controller\");\nimport \"./ambiguous.controller\";\nimport \"./logo.svg\";\n// eslint-disable-next-line import/extensions\nimport \"./app.controller\";\nimport \"./missing.controller\";\nimport \"./app.controller?raw\";".clone(),
@@ -517,7 +517,7 @@ test "source audit discovers dotted targets and preserves artifact suffix rules"
     }
 }
 
-fn sa_test_collect_barrels(files: Vec<(str, str)>) -> SourceAuditResult needs { std.sys.Fs } {
+fn sa_test_collect_barrels(files: Vec<(str, str)>) -> SourceAuditResult needs { std.sys.Fs, std.tasks.Tasks } {
     let scan = RepositoryScanContext.new(".")
     for pair in files {
         let _ = scan.known_paths.insert(pair.0.clone())
@@ -527,7 +527,7 @@ fn sa_test_collect_barrels(files: Vec<(str, str)>) -> SourceAuditResult needs { 
 }
 
 test "barrel graph edge cases keep ambiguity exact paths and canonical deduplication" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let imports = "import \"external-0\";"
         let i: u64 = 1
         while i < 99 {
@@ -582,6 +582,8 @@ test "barrel graph edge cases keep ambiguity exact paths and canonical deduplica
 }
 
 test "source audit size thresholds and snapshot suppression" {
+        provide { std.tasks.PoolTasks } {
+
     provide { std.sys.SystemFs } {
         let large = ""
         let i: u64 = 0
@@ -624,10 +626,12 @@ test "source audit size thresholds and snapshot suppression" {
     let facts = source_audit_parse("a.test.ts", source)
     assert facts.snapshots.len() == 1
     assert facts.snapshots[0].line == 4
-}
+
+        }
+    }
 
 test "source audit ignores generated snapshot source but keeps external snapshot checks" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let source = "import {addDays} from \"date-fns\";\nexpect(addDays).toMatchInlineSnapshot(`"
         let i: u64 = 0
         while i < 60 {
@@ -682,7 +686,7 @@ test "source audit ignores generated snapshot source but keeps external snapshot
 }
 
 test "source audit retains more than 2 MiB of import facts without truncation" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let text = ""
         let i: u64 = 0
         while i < 17000 {
@@ -704,7 +708,7 @@ test "source audit retains more than 2 MiB of import facts without truncation" {
 }
 
 test "source audit collection skips js JSX but keeps jsx imports with failure warning" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let source = "import { Button } from \"antd\";\nexport const A = () => <Button icon={<X />} />;\n"
         let scan = RepositoryScanContext.new(".")
         let _ = scan.known_paths.insert("src/app.js".clone())

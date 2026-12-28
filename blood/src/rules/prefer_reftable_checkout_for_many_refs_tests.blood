@@ -6,7 +6,7 @@ fn rrc_test_ctx(ref_count: u64, file_count: u64) -> RuleContext {
     scan.inventory_ready = true
     scan.estimated_refs = .Some(ref_count)
     scan.estimated_files = .Some(file_count)
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 

@@ -17,7 +17,7 @@ fn cr_repo_eslint_context(config: str) -> RuleContext {
     let scan = RepositoryScanContext.new(".")
     let _ = scan.known_paths.insert("eslint.config.js".clone())
     let _ = scan.text_cache.insert("eslint.config.js".clone(), config.clone())
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 

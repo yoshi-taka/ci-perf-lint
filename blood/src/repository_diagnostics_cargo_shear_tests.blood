@@ -8,7 +8,7 @@ fn cs_test_ctx(files: Vec<(str, str)>) -> RuleContext {
         let _ = scan.known_paths.insert(pair.0.clone())
         let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
     }
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 
@@ -260,8 +260,8 @@ fn cs_prop_candidate_trial(mut t: std.Tape) -> bool {
         i += 1
     }
     let cache = CsCache.new()
-    cs_ensure_candidate_dirs(scan.clone(), mut cache)
-    let expected = cs_test_naive_candidate_dirs(scan.clone())
+    cs_ensure_candidate_dirs(scan, mut cache)
+    let expected = cs_test_naive_candidate_dirs(scan)
     assert cache.candidate_manifest_dirs.len() + cache.candidate_non_manifest_dirs.len()
         == expected.len()
     let seen: Set<str> = Set.new()
@@ -314,7 +314,7 @@ test "prefer cargo shear repository diagnostic: candidate and workspace caches m
     )
     let _ = scan.known_dirs.insert("empty-dir".clone())
     let mut_cache = CsCache.new()
-    cs_ensure_candidate_dirs(scan.clone(), mut mut_cache)
+    cs_ensure_candidate_dirs(scan, mut mut_cache)
     assert mut_cache.candidate_dirs_ready
     assert mut_cache.candidate_manifest_dirs.len() == 1
     assert mut_cache.candidate_manifest_dirs[0] == "crates/a"
@@ -326,7 +326,7 @@ test "prefer cargo shear repository diagnostic: candidate and workspace caches m
         "late/Cargo.toml".clone(),
         "[package]\nname = \"late\"\nversion = \"0.1.0\"\n".clone(),
     )
-    cs_ensure_candidate_dirs(scan.clone(), mut mut_cache)
+    cs_ensure_candidate_dirs(scan, mut mut_cache)
     assert mut_cache.candidate_manifest_dirs.len() == 1
     assert mut_cache.candidate_non_manifest_dirs.len() == non_manifest_count
 

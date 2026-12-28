@@ -215,10 +215,7 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
     if !context.tailwind.uses_tailwind {
         return findings
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let pkg_text_opt = rjt_cached(scan, "package.json".clone())
     let skip_missing = context.frameworks.storybook_version_spec.is_some() || {
         match pkg_text_opt.clone() {

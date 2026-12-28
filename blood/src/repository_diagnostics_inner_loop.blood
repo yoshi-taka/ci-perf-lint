@@ -1112,10 +1112,7 @@ pub fn collect_prefer_inner_loop_activity(
     if context.repository_visibility == .Some("public".clone()) {
         return Map.new()
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return Map.new()
-    }
+    let .Some(scan) = context.scan_context else { return Map.new() }
     let evidence = collect_inner_loop_evidence(scan)
     if evidence.len() == 0 {
         return Map.new()
@@ -1136,10 +1133,7 @@ pub fn collect_prefer_inner_loop_checks_with_activity(
     if context.repository_visibility == .Some("public".clone()) {
         return findings
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let evidence = collect_inner_loop_evidence(scan)
     if evidence.len() == 0 {
         return findings

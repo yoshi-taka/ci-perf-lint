@@ -222,10 +222,7 @@ pub fn collect_outdated_datadog_lambda_extension_repository_with_cache(
     mut cache: RepositoryTextCache,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let _ = rdd_meta();
 
     // Dockerfile FROM images.

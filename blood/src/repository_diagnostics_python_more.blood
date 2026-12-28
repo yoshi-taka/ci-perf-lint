@@ -243,10 +243,7 @@ fn rdp_collect_ruff_migration(
     format_mode: bool,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let rule_id = if format_mode {
         "prefer-ruff-format-over-black".clone()
     } else {
@@ -487,10 +484,7 @@ fn rdp_hatch_location(text: str) -> Option<(u64, u64)> {
 
 pub fn collect_hatch_without_uv_installer_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let meta = RuleMeta.new(
         "hatch-without-uv-installer",
         .Warning,
@@ -630,10 +624,7 @@ fn rdp_pdm_location(text: str) -> Option<(u64, u64)> {
 
 pub fn collect_pdm_without_use_uv_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let meta = RuleMeta.new(
         "pdm-without-use-uv",
         .Warning,

@@ -168,7 +168,7 @@ fn sfc_string_contains(text: str, needle: str) -> bool {
     let i: u64 = 0
     let stop = text.len() - needle.len()
     while i <= stop {
-        if sfc_bytes_eq(text.clone(), i, needle.clone()) {
+        if sfc_bytes_eq(text, i, needle.clone()) {
             return true
         }
         i += 1
@@ -352,12 +352,12 @@ pub fn sfc_build_units(
             if has_shared_blank {
                 shared_blank.clone()
             } else {
-                shared_blank = sfc_blank_range(source.clone(), 0, source.len())
+                shared_blank = sfc_blank_range(source, 0, source.len())
                 has_shared_blank = true
                 shared_blank.clone()
             }
         } else {
-            sfc_blank_range(source.clone(), position_offset, limit)
+            sfc_blank_range(source, position_offset, limit)
         }
         let begin = reg.start - position_offset
         let end = reg.end - position_offset
@@ -465,7 +465,7 @@ pub fn sfc_extract_scripts(filename: str, source: str) -> SfcScripts {
     let lower = ascii_lower(filename.clone())
     if lower.ends_with(".vue") || lower.ends_with(".svelte") {
         let svelte = lower.ends_with(".svelte")
-        let result = sfc_component_extract(source.clone(), svelte)
+        let result = sfc_component_extract(source, svelte)
         return sfc_build_units(
             source,
             result.regions,
@@ -474,7 +474,7 @@ pub fn sfc_extract_scripts(filename: str, source: str) -> SfcScripts {
             result.references,
         )
     }
-    let result = sfc_astro_extract(source.clone())
+    let result = sfc_astro_extract(source)
     sfc_build_units(
         source,
         result.regions,

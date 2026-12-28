@@ -537,10 +537,7 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
     let major_opt = context.eslint.eslint_major
     let .Some(major) = major_opt else { return findings }
     let legacy = major < 9
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let pkg_text = erw_cached(scan, "package.json".clone()) ?? "".clone()
     let pkg_opt = parse_package_json_object_text(pkg_text)
     let pkg = pkg_opt ?? .Null

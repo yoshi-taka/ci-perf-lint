@@ -35,7 +35,7 @@ test "missing gradle build cache detects scanned settings and avrea runners" {
     let scan = RepositoryScanContext.new(".")
     let _ = scan.known_paths.insert("settings.gradle".clone())
     let _ = scan.text_cache.insert("settings.gradle".clone(), "buildCache { local { enabled = true } }".clone())
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     assert check_missing_gradle_build_cache(w, ctx).len() == 0
 
     let configured = mgbc_ctx(false)

@@ -1421,10 +1421,7 @@ pub fn collect_prefer_cargo_shear_in_ci_repository_with_cache(
     mut cache: CsCache,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let coverage = cs_compute_coverage(scan, mut cache, workflows)
     let meta = cs_meta()
     for workspace in coverage.workspaces.clone() {

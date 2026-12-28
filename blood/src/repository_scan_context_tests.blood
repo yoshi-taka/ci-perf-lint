@@ -25,7 +25,7 @@ test "effective dependency spec prefers package-lock resolved version" {
         "{\"lockfileVersion\":3,\"packages\":{\"node_modules/eslint\":{\"version\":\"9.34.0\"}}}".clone(),
     )
     let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
-    let resolved = effective_dependency_version_spec(scan.clone(), pkg.clone(), "eslint".split("|"))
+    let resolved = effective_dependency_version_spec(scan, pkg.clone(), "eslint".split("|"))
     assert resolved == .Some("9.34.0".clone())
     let fallback_scan = RepositoryScanContext.new(".")
     let declared = effective_dependency_version_spec(fallback_scan, pkg.clone(), "eslint".split("|"))
@@ -74,7 +74,7 @@ test "effective dependency spec reads bun lockfile with comments" {
 }
 
 test "walk_files uses git inventory for gitignore hidden and untracked parity" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("apl-git-scan")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.r#test.TempDir.path(tmp)
@@ -187,8 +187,8 @@ test "effective dependency spec reads pnpm lockfile fast path variants" {
     let pkg = parse_package_json_object_text(
         "{\"dependencies\":{\"@scope/pkg\":\"^1.0.0\",\"vitest\":\"^2.0.0\",\"eslint\":\"^9.0.0\"}}",
     ) ?? .Null
-    assert effective_dependency_version_spec(scan.clone(), pkg.clone(), "@scope/pkg".split("|")) == .Some("2.3.4".clone())
-    assert effective_dependency_version_spec(scan.clone(), pkg.clone(), "vitest".split("|")) == .Some("2.1.9".clone())
+    assert effective_dependency_version_spec(scan, pkg.clone(), "@scope/pkg".split("|")) == .Some("2.3.4".clone())
+    assert effective_dependency_version_spec(scan, pkg.clone(), "vitest".split("|")) == .Some("2.1.9".clone())
     // Other importers are not root dependency evidence.
     assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("^9.0.0".clone())
 }
@@ -340,7 +340,7 @@ test "walk_files falls back to filesystem inventory outside git" {
 test "reads an exact pnpm v13 specifier with peer bindings and no version" {
     let text = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky:\n        specifier: 9.1.7\n        with:\n          peer: 1.0.0\n"
     let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text.clone())
-    assert rsc_pnpm_lock_version(scan.clone(), "husky".clone()) == .Some("9.1.7".clone())
+    assert rsc_pnpm_lock_version(scan, "husky".clone()) == .Some("9.1.7".clone())
     let .Some(fast) = rsc_pnpm_fast_versions(text) else { assert false; return }
     assert fast.contains("husky".clone())
     assert (fast.get("husky") ?? "") == "9.1.7".clone()
@@ -359,7 +359,7 @@ test "ignores quotes inside pnpm v13 comments when normalizing tabs" {
 }
 
 test "workspace manifests feed the TypeScript version signal and TS7 diagnostic" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("apl-ws-ts")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.r#test.TempDir.path(tmp)
@@ -500,7 +500,7 @@ test "shared text cache views preserve snapshot and synthetic priority" {
 }
 
 test "repository context preloads configs and defers source file reads" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("apl-lazy-context")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.r#test.TempDir.path(tmp)
@@ -523,7 +523,7 @@ test "repository context preloads configs and defers source file reads" {
 }
 
 test "repository context memoizes dependency names and sorted manifests" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("apl-dep-memo")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.r#test.TempDir.path(tmp)

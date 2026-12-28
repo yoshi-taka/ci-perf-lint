@@ -1645,11 +1645,8 @@ fn rdcx_meta(rule_id: str, docs_path: str) -> RuleMeta {
 
 pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<WorkflowDocument>) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
-    let targets = rdcx_targets_for_context(context.clone(), workflows)
+    let .Some(scan) = context.scan_context else { return findings }
+    let targets = rdcx_targets_for_context(context, workflows)
     let noisy_names = rdcx_noisy_root_names(true)
     let missing_noisy_names = rdcx_noisy_root_names(false)
     for target in targets {
@@ -1811,11 +1808,8 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
 
 pub fn collect_dockerfile_copy_order_diagnostics(context: RuleContext, workflows: Vec<WorkflowDocument>) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
-    let targets = rdcx_targets_for_context(context.clone(), workflows)
+    let .Some(scan) = context.scan_context else { return findings }
+    let targets = rdcx_targets_for_context(context, workflows)
     let seen: Vec<str> = Vec.new()
     for target in targets {
         let dockerfile = target.dockerfile.clone()
@@ -1967,11 +1961,8 @@ fn rdcx_source_looks_whole_context(source: str) -> bool {
 
 pub fn collect_dockerfile_final_stage_broad_copy_diagnostics(context: RuleContext, workflows: Vec<WorkflowDocument>) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
-    let targets = rdcx_targets_for_context(context.clone(), workflows)
+    let .Some(scan) = context.scan_context else { return findings }
+    let targets = rdcx_targets_for_context(context, workflows)
     let seen: Vec<str> = Vec.new()
     for target in targets {
         let dockerfile = target.dockerfile.clone()

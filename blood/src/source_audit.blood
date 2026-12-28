@@ -165,10 +165,10 @@ pub fn source_audit_resolve_reference_in(
     source: str,
     files: Set<str>,
 ) -> str {
-    if !sa_starts_relative(source.clone()) {
+    if !sa_starts_relative(source) {
         return "package:$source"
     }
-    let target = mbc_posix_normalize(mbc_posix_join(sa_posix_dirname(from), source.clone()))
+    let target = mbc_posix_normalize(mbc_posix_join(sa_posix_dirname(from), source))
     if files.contains(target.clone()) {
         return "file:$target"
     }
@@ -279,6 +279,12 @@ pub fn source_audit_resolver_resolve(
     source_audit_resolve_reference_in(from, request, resolver.sources)
 }
 
+fn source_audit_request_uses_tsconfig(request: str) -> bool {
+    !sa_starts_relative(request) && !request.starts_with("/")
+        && !source_config_has_uri_scheme(request)
+        && !source_audit_has_query_or_fragment(request)
+}
+
 pub fn source_audit_find_large_barrels_with_resolver(
     imports: Vec<SourceImport>,
     wildcard_exports: Vec<SourceWildcardExport>,
@@ -289,23 +295,39 @@ pub fn source_audit_find_large_barrels_with_resolver(
     if wildcard_exports.len() == 0 {
         return barrels
     }
-    // Adjacency file:<path> -> target ids.
-    let adjacency: Map<str, Vec<str>> = Map.new()
+    // Group unresolved requests per file in import order. Resolution and
+    // adjacency construction happen only for files reached by the bounded DFS.
+    let request_files: Map<str, u64> = Map.new()
+    let request_lists: Vec<Vec<str>> = Vec.new()
+    let warned_files: Set<str> = Set.new()
     for entry in imports.clone() {
         if entry.dynamic {
             continue
         }
         let from = "file:${entry.relative_path}"
-        let target = source_audit_resolver_resolve(
-            mut resolver,
-            mut scan,
-            entry.relative_path.clone(),
-            entry.source.clone(),
-        )
-        let list = adjacency.get(from.clone()) ?? Vec.new()
-        list.push(target)
-        let _ = adjacency.insert(from, list)
+        match request_files.lookup(from.clone()) {
+            .Some(idx) => {
+                request_lists[idx].push(entry.source.clone())
+            }
+            .None => {
+                let reqs: Vec<str> = Vec.new()
+                reqs.push(entry.source.clone())
+                let new_idx = request_lists.len()
+                request_lists.push(reqs)
+                let _ = request_files.insert(from, new_idx)
+            }
+        }
+        if !resolver.tsconfig.disabled {
+            if source_audit_request_uses_tsconfig(entry.source.clone())
+                && !warned_files.contains(entry.relative_path.clone())
+            {
+                let _ = warned_files.insert(entry.relative_path.clone())
+                let _ = resolver.tsconfig.for_file(mut scan, entry.relative_path.clone())
+            }
+        }
     }
+    let resolved_files: Map<str, u64> = Map.new()
+    let resolved_lists: Vec<Vec<str>> = Vec.new()
     // Group wildcard exports by file.
     let roots: Vec<str> = Vec.new()
     let root_exports: Map<str, Vec<SourceWildcardExport>> = Map.new()
@@ -324,7 +346,7 @@ pub fn source_audit_find_large_barrels_with_resolver(
             continue
         }
         let first = exports[0].clone()
-        let root_id = "file:$root_file"
+        let root_id = "file:${root_file}"
         let seen: Vec<str> = Vec.new()
         seen.push(root_id.clone())
         let stack: Vec<str> = Vec.new()
@@ -351,8 +373,36 @@ pub fn source_audit_find_large_barrels_with_resolver(
             if count > 100 {
                 break
             }
-            let next_list = adjacency.get(target.clone()) ?? Vec.new()
-            for next in next_list {
+            let list_idx_opt = resolved_files.lookup(target.clone())
+            let list_idx: u64 = match list_idx_opt {
+                .Some(idx) => idx
+                .None => {
+                    let next_list: Vec<str> = Vec.new()
+                    if target.starts_with("file:") {
+                        let target_path = target[5..].clone()
+                        let req_idx_opt = request_files.lookup(target.clone())
+                        match req_idx_opt {
+                            .Some(req_idx) => {
+                                for request in request_lists[req_idx] {
+                                    let resolved = source_audit_resolver_resolve(
+                                        mut resolver,
+                                        mut scan,
+                                        target_path.clone(),
+                                        request.clone(),
+                                    )
+                                    next_list.push(resolved)
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                    let idx = resolved_lists.len()
+                    resolved_lists.push(next_list)
+                    let _ = resolved_files.insert(target, idx)
+                    idx
+                }
+            }
+            for next in resolved_lists[list_idx] {
                 if !seen.contains(next.clone()) {
                     seen.push(next.clone())
                     stack.push(next.clone())
@@ -394,11 +444,159 @@ pub fn source_audit_find_large_barrels(
     )
 }
 
-pub fn collect_source_audit(mut scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs } {
+pub fn collect_source_audit(mut scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs, std.tasks.Tasks } {
     collect_source_audit_with_warnings(mut scan)
 }
 
-pub fn collect_source_audit_with_warnings(mut scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs } {
+pub struct SaDiskResult {
+    pub audit: Option<SourceFileAudit>
+    pub retained: Option<str>
+}
+
+pub struct SaDiskPlan {
+    pub files: Vec<str>
+    pub disk_paths: Vec<str>
+    pub known_list: Vec<str>
+    pub known_files: Set<str>
+    pub needles: Vec<str>
+}
+
+pub struct SaPrefetchResult {
+    pub plan: SaDiskPlan
+    pub results: Vec<SaDiskResult>
+}
+
+pub fn rd_source_retain_needles() -> Vec<str> {
+    "BucketDeployment|route".split("|")
+}
+
+fn sa_vec_str_eq(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn sa_disk_plan_eq(a: SaDiskPlan, b: SaDiskPlan) -> bool {
+    sa_vec_str_eq(a.files, b.files)
+        && sa_vec_str_eq(a.disk_paths, b.disk_paths)
+        && sa_vec_str_eq(a.known_list, b.known_list)
+        && sa_vec_str_eq(a.needles, b.needles)
+}
+
+pub fn source_audit_disk_plan(
+    scan: RepositoryScanContext,
+    needles: Vec<str>,
+) -> SaDiskPlan {
+    let known_files: Set<str> = Set.new()
+    let known_list: Vec<str> = Vec.new()
+    if scan.inventory_ready {
+        for path in scan.sorted_paths {
+            if !sa_ignored_path(path.clone()) {
+                let _ = known_files.insert(path.clone())
+                known_list.push(path.clone())
+            }
+        }
+    } else {
+        let mut_known: Vec<str> = Vec.new()
+        scan.known_paths.for_each { p => mut_known.push(p.clone()) }
+        mut_known.sort()
+        for path in move mut_known {
+            if !sa_ignored_path(path.clone()) {
+                let _ = known_files.insert(path.clone())
+                known_list.push(path)
+            }
+        }
+    }
+    let files: Vec<str> = Vec.new()
+    let disk_paths: Vec<str> = Vec.new()
+    for path in known_list.clone() {
+        if sa_is_js_source(path.clone()) || sa_is_component_source(path.clone()) {
+            let key = rsc_cache_key(path.clone())
+            if !scan.text_cache.contains(key.clone())
+                && scan.known_paths.contains(key.clone())
+                && rsc_text_preload_matches(key.clone())
+            {
+                files.push(path.clone())
+                disk_paths.push(scan.resolve(key))
+            }
+        }
+    }
+    SaDiskPlan {
+        files,
+        disk_paths,
+        known_list,
+        known_files,
+        needles: needles.clone(),
+    }
+}
+
+fn sa_parse_disk_source(
+    path: str,
+    disk_path: str,
+    known_files: Set<str>,
+    needles: Vec<str>,
+) -> SaDiskResult needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(disk_path) catch {
+        _ => return SaDiskResult { audit: .None, retained: .None }
+    }
+    let has_needle = false
+    for needle in needles {
+        if text.contains(needle.clone()) {
+            has_needle = true
+        }
+    }
+    let audit = source_audit_parse_with_file_set(path, text, known_files)
+    let retained: Option<str> = if has_needle { .Some(text) } else { .None }
+    SaDiskResult {
+        audit: .Some(audit),
+        retained,
+    }
+}
+
+pub fn sa_run_disk_plan(
+    plan: SaDiskPlan,
+) -> Vec<SaDiskResult> needs { std.sys.Fs, std.tasks.Tasks } {
+    let n = plan.files.len()
+    if n == 0 {
+        return Vec.new()
+    }
+    let next = std.sync.Atomic.new<u64>(0)
+    let parts = std.tasks.run_workers(parallel_index_workers(n), |_wi| {
+        let claimed: Vec<ParallelIndexed<SaDiskResult>> = Vec.new()
+        loop {
+            let i = next.fetch_add(1u64, std.sync.Ordering.AcqRel)
+            if i >= n {
+                break
+            }
+            let result = sa_parse_disk_source(
+                plan.files[i],
+                plan.disk_paths[i],
+                plan.known_files,
+                plan.needles,
+            )
+            claimed.push(ParallelIndexed { index: i, value: result })
+        }
+        claimed
+    })
+    parallel_index_merge(n, move parts)
+}
+
+pub fn source_audit_prefetch_run(
+    move plan: SaDiskPlan,
+) -> SaPrefetchResult needs { std.sys.Fs, std.tasks.Tasks } {
+    let results = sa_run_disk_plan(plan)
+    SaPrefetchResult { plan, results }
+}
+
+pub fn collect_source_audit_with_warnings(mut scan: RepositoryScanContext) -> SourceAuditResult needs { std.sys.Fs, std.tasks.Tasks } {
     let cache = RepositoryTextCache.new()
     collect_source_audit_with_cache(mut scan, mut cache)
 }
@@ -406,38 +604,76 @@ pub fn collect_source_audit_with_warnings(mut scan: RepositoryScanContext) -> So
 pub fn collect_source_audit_with_cache(
     mut scan: RepositoryScanContext,
     mut cache: RepositoryTextCache,
-) -> SourceAuditResult needs { std.sys.Fs } {
+) -> SourceAuditResult needs { std.sys.Fs, std.tasks.Tasks } {
+    let needles = rd_source_retain_needles()
+    cache.retain_needles = needles.clone()
+    let own_plan = source_audit_disk_plan(scan, needles)
+    let prefetched = std.mem.replace<Option<SaPrefetchResult>>(mut cache.source_prefetch, .None)
+    let run = match prefetched {
+        .Some(pf) => {
+            if sa_disk_plan_eq(pf.plan, own_plan) {
+                pf
+            } else {
+                source_audit_prefetch_run(move own_plan)
+            }
+        }
+        .None => source_audit_prefetch_run(move own_plan)
+    }
+    let plan = run.plan
+    let results = run.results
     let imports: Vec<SourceImport> = Vec.new()
     let wildcards: Vec<SourceWildcardExport> = Vec.new()
     let snapshots: Vec<SourceSnapshot> = Vec.new()
-    let known_files: Set<str> = Set.new()
-    let known_list: Vec<str> = Vec.new()
-    for path in scan.cached_paths() {
-        if !sa_ignored_path(path.clone()) {
-            let _ = known_files.insert(path.clone())
-            known_list.push(path.clone())
-        }
-    }
+    let known_files = plan.known_files
+    let known_list = plan.known_list
+    let plan_files = plan.files
     let files: Vec<str> = Vec.new()
-    for path in known_list.clone() {
+    for path in move known_list {
         if sa_is_js_source(path.clone()) || sa_is_component_source(path.clone()) {
-            files.push(path.clone())
+            files.push(path)
         }
     }
     let source_files: Set<str> = Set.new()
     let failed: u64 = 0
     let unsupported: u64 = 0
     let first_failure = ""
+    let disk_idx: u64 = 0
     for path in files.clone() {
-        let text_opt = scan.lazy_text_read_cached_view(mut cache, path.clone())
-        let .Some(text) = text_opt else {
+        let audit_opt: Option<SourceFileAudit> = .None
+        if disk_idx < plan_files.len() && plan_files[disk_idx] == path {
+            let key = rsc_cache_key(path.clone())
+            let result = std.mem.replace<SaDiskResult>(
+                mut results[disk_idx],
+                SaDiskResult { audit: .None, retained: .None },
+            )
+            let has_audit = result.audit.is_some()
+            match result.retained {
+                .Some(retained_text) => {
+                    let _ = cache.texts.insert(key.clone(), retained_text)
+                }
+                .None => {}
+            }
+            let _ = cache.scanned.insert(key.clone())
+            if !has_audit {
+                let _ = cache.missing.insert(key)
+            }
+            audit_opt = result.audit
+            disk_idx += 1
+        } else {
+            match scan.lazy_text_read_cached_view(mut cache, path.clone()) {
+                .Some(text) => {
+                    audit_opt = .Some(source_audit_parse_with_file_set(path.clone(), text, known_files))
+                }
+                .None => {}
+            }
+        }
+        let .Some(audit) = audit_opt else {
             failed += 1
             if first_failure.is_empty() {
                 first_failure = path.clone()
             }
             continue
         }
-        let audit = source_audit_parse_with_file_set(path.clone(), text, known_files)
         if audit.notes.len() > 0 {
             let msg = "SFC audit partial in $path: "
             let ni: u64 = 0

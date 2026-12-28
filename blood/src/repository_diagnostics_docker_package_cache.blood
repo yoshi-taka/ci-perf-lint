@@ -840,10 +840,7 @@ fn rdpc_clean_message_rule(tool: str) -> (str, str) {
 
 pub fn rd_docker_package_cache_collect(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let global_settings = rdpc_load_settings(scan)
     for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue

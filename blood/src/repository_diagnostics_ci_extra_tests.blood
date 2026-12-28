@@ -7,8 +7,8 @@ test "package.json node run repository diagnostic reports script delegation" {
     let text = "{\n  \"scripts\": {\n    \"lint\": \"eslint .\",\n    \"check\": \"npm run lint\"\n  }\n}"
     let _ = scan.text_cache.insert("package.json".clone(), text.clone())
     let _ = scan.known_paths.insert("package.json".clone())
-    ctx.scan_context = .Some(scan)
-    let findings = collect_package_json_node_run_repository(ctx.clone(), Vec.new())
+    ctx.scan_context = .Some(scan.clone())
+    let findings = collect_package_json_node_run_repository(ctx, Vec.new())
     assert findings.len() == 1
     assert findings[0].rule_id == "prefer-node-run-over-npm-run"
     assert findings[0].scope == .Some(.Repository)

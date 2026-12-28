@@ -9,12 +9,12 @@ test "playwright module scanner handles multibyte source and re-exports" {
 }
 
 test "playwright route disables http cache repository diagnostic" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = rd_test_ctx([
             ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
             ("e2e/api.spec.ts".clone(), "import { test } from '@playwright/test';\ntest('api', async ({ page, context }) => {\n  await page.route('**/api/never', r => r.fulfill({ body: '{}' }));\n  await context.route('**/*', r => r.continue());\n});".clone()),
         ])
-        let f = collect_playwright_route_disables_http_cache_repository(ctx.clone())
+        let f = collect_playwright_route_disables_http_cache_repository(ctx)
         assert f.len() == 2
         assert f[0].rule_id == "playwright-route-disables-http-cache"
         assert f[0].scope == .Some(.Repository)
@@ -41,7 +41,7 @@ test "playwright route disables http cache repository diagnostic" {
 }
 
 test "playwright route diagnostic handles computed route calls and local page bindings" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let bracket_ctx = rd_test_ctx([
             ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
             ("tests/a.spec.ts".clone(), "import { test } from \"@playwright/test\";\ntest(\"x\", async ({ page }) => {\n  await page[\"route\"](\"**/api\", async (route) => route.fulfill({ body: \"{}\" }));\n});\n".clone()),

@@ -217,10 +217,7 @@ pub fn collect_pytest_xdist_installed_but_not_used_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     if !pxx_has_xdist_deps(scan) || pxx_config_enables_xdist(scan) {
         return findings
     }

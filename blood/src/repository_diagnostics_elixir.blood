@@ -186,10 +186,7 @@ fn rde_push_otp_finding(
 
 pub fn collect_elixir_otp_version_performance_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let meta = rde_otp_meta()
 
     let docker_sources: Vec<(str, u64, Option<str>, Option<str>)> = Vec.new()
@@ -799,10 +796,7 @@ fn rde_tool_versions_elixir_line(scan: RepositoryScanContext) -> u64 {
 
 pub fn collect_prefer_elixir_parallel_deps_compile_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let tv_text = scan.cached_text(".tool-versions".clone()) ?? return findings
     let tv = rde_parse_tool_versions(tv_text)
     let elixir_version_opt = tv.elixir
@@ -891,10 +885,7 @@ pub fn rd_elixir_diagnostics_gate(
             return true
         }
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return false
-    }
+    let .Some(scan) = context.scan_context else { return false }
     if scan.known_paths.contains("mix.exs") || scan.known_paths.contains(".tool-versions") {
         return true
     }

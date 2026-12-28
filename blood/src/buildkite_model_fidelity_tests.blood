@@ -26,7 +26,7 @@ test "Buildkite command reference tracing follows Makefiles and shell scripts" {
     assert make_trace.delegates
     assert !make_trace.unresolved
     assert make_trace.text.contains("CIRCLE_NODE_INDEX")
-    let script_trace = trace_command_references("./scripts/check.sh", .Some(scan))
+    let script_trace = trace_command_references("./scripts/check.sh", .Some(scan.clone()))
     assert script_trace.delegates
     assert !script_trace.unresolved
     assert script_trace.text.contains("npm run lint")

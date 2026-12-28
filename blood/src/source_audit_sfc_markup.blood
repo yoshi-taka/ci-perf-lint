@@ -29,7 +29,7 @@ pub fn sfc_find_from(source: str, from: u64, needle: str) -> Option<u64> {
         if mut_matched {
             return .Some(i)
         }
-        i = utf8_char_end(source.clone(), i)
+        i = utf8_char_end(source, i)
     }
     .None
 }
@@ -38,11 +38,11 @@ fn sfc_trim_end_only(source: str, start: u64, end: u64) -> u64 {
     let last = start
     let i = start
     while i < end {
-        let w = sfc_ws_len_at(source.clone(), i)
+        let w = sfc_ws_len_at(source, i)
         if w > 0 {
             i += w
         } else {
-            i = utf8_char_end(source.clone(), i)
+            i = utf8_char_end(source, i)
             last = if i > end { end } else { i }
         }
     }
@@ -52,7 +52,7 @@ fn sfc_trim_end_only(source: str, start: u64, end: u64) -> u64 {
 pub fn sfc_trim_range(source: str, start: u64, end: u64) -> (u64, u64) {
     let s = start
     while s < end {
-        let w = sfc_ws_len_at(source.clone(), s)
+        let w = sfc_ws_len_at(source, s)
         if w == 0 {
             break
         }
@@ -126,7 +126,7 @@ fn sfc_line_break_len_at(source: str, i: u64) -> u64 {
 fn sfc_skip_ws(source: str, start: u64) -> u64 {
     let i = start
     while i < source.len() {
-        let w = sfc_ws_len_at(source.clone(), i)
+        let w = sfc_ws_len_at(source, i)
         if w == 0 {
             break
         }
@@ -156,7 +156,7 @@ fn sfc_prev_is_ws(source: str, pos: u64) -> bool {
     while mut_p > 0 && (source.byte(mut_p) & 192) == 128 {
         mut_p -= 1
     }
-    sfc_ws_len_at(source.clone(), mut_p) > 0
+    sfc_ws_len_at(source, mut_p) > 0
 }
 
 fn sfc_expr_keyword(word: str) -> bool {
@@ -174,7 +174,7 @@ fn sfc_regex_end(source: str, start: u64) -> Option<u64> {
     let i = start + 1
     let in_class = false
     while i < source.len() {
-        if sfc_line_break_len_at(source.clone(), i) > 0 {
+        if sfc_line_break_len_at(source, i) > 0 {
             return .None
         }
         let b = source.byte(i)
@@ -182,7 +182,7 @@ fn sfc_regex_end(source: str, start: u64) -> Option<u64> {
             if i + 1 >= source.len() {
                 return .None
             }
-            i = utf8_char_end(source.clone(), i + 1)
+            i = utf8_char_end(source, i + 1)
             continue
         }
         if b == 91 {
@@ -207,7 +207,7 @@ fn sfc_regex_end(source: str, start: u64) -> Option<u64> {
             }
             return .Some(i)
         }
-        i = utf8_char_end(source.clone(), i)
+        i = utf8_char_end(source, i)
     }
     .None
 }
@@ -235,7 +235,7 @@ fn sfc_quoted_end(
             if i + 2 < source.len() && source.byte(i + 1) == 13 && source.byte(i + 2) == 10 {
                 i += 3
             } else {
-                i = utf8_char_end(source.clone(), i + 1)
+                i = utf8_char_end(source, i + 1)
             }
             continue
         }
@@ -243,7 +243,7 @@ fn sfc_quoted_end(
             return .Some(i + 1)
         }
         if quote == 96 && b == 36 && i + 1 < source.len() && source.byte(i + 1) == 123 {
-            let end = sfc_expr_end(source.clone(), i + 1, depth + 1, i + 2, jsx_base, mut ast)
+            let end = sfc_expr_end(source, i + 1, depth + 1, i + 2, jsx_base, mut ast)
             match end {
                 .Some(v) => {
                     i = v
@@ -255,7 +255,7 @@ fn sfc_quoted_end(
         if quote != 96 && (b == 13 || b == 10) {
             return .None
         }
-        i = utf8_char_end(source.clone(), i)
+        i = utf8_char_end(source, i)
     }
     .None
 }
@@ -288,13 +288,13 @@ pub fn sfc_expr_end(
         if b == 125 || b == 93 || b == 41 {
             return .None
         }
-        let w = sfc_ws_len_at(source.clone(), i)
+        let w = sfc_ws_len_at(source, i)
         if w > 0 {
             i += w
             continue
         }
         if b == 39 || b == 34 || b == 96 {
-            let end = sfc_quoted_end(source.clone(), i, depth, jsx_base, mut ast)
+            let end = sfc_quoted_end(source, i, depth, jsx_base, mut ast)
             match end {
                 .Some(v) => {
                     i = v
@@ -306,13 +306,13 @@ pub fn sfc_expr_end(
         }
         if b == 47 && i + 1 < source.len() && source.byte(i + 1) == 47 {
             i += 2
-            while i < source.len() && sfc_line_break_len_at(source.clone(), i) == 0 {
-                i = utf8_char_end(source.clone(), i)
+            while i < source.len() && sfc_line_break_len_at(source, i) == 0 {
+                i = utf8_char_end(source, i)
             }
             continue
         }
         if b == 47 && i + 1 < source.len() && source.byte(i + 1) == 42 {
-            let close_opt = sfc_find_from(source.clone(), i + 2, "*/".clone())
+            let close_opt = sfc_find_from(source, i + 2, "*/".clone())
             match close_opt {
                 .Some(close) => {
                     i = close + 2
@@ -326,7 +326,7 @@ pub fn sfc_expr_end(
                 || (source.byte(i + 1) >= 97 && source.byte(i + 1) <= 122)
                 || source.byte(i + 1) == 62)
         {
-            let end = sfc_astro_jsx_end(source.clone(), i, depth + 1 + jsx_base, mut ast)
+            let end = sfc_astro_jsx_end(source, i, depth + 1 + jsx_base, mut ast)
             match end {
                 .Some(v) => {
                     i = v
@@ -337,7 +337,7 @@ pub fn sfc_expr_end(
             }
         }
         if b == 47 && regex {
-            let end = sfc_regex_end(source.clone(), i)
+            let end = sfc_regex_end(source, i)
             match end {
                 .Some(v) => {
                     i = v
@@ -348,7 +348,7 @@ pub fn sfc_expr_end(
             }
         }
         if b == 123 || b == 91 || b == 40 {
-            let end = sfc_expr_end(source.clone(), i, depth + 1, i + 1, jsx_base, mut ast)
+            let end = sfc_expr_end(source, i, depth + 1, i + 1, jsx_base, mut ast)
             match end {
                 .Some(v) => {
                     i = v
@@ -358,11 +358,11 @@ pub fn sfc_expr_end(
                 .None => return .None,
             }
         }
-        if sfc_is_ident_at(source.clone(), i) {
+        if sfc_is_ident_at(source, i) {
             let begin = i
-            i = utf8_char_end(source.clone(), i)
-            while sfc_is_ident_at(source.clone(), i) {
-                i = utf8_char_end(source.clone(), i)
+            i = utf8_char_end(source, i)
+            while sfc_is_ident_at(source, i) {
+                i = utf8_char_end(source, i)
             }
             let word = source[begin..i].clone()
             regex = sfc_expr_keyword(word)
@@ -377,7 +377,7 @@ pub fn sfc_expr_end(
             continue
         }
         regex = b != 46
-        i = utf8_char_end(source.clone(), i)
+        i = utf8_char_end(source, i)
     }
     .None
 }
@@ -392,15 +392,15 @@ pub fn sfc_header_tokens(source: str, start: u64, limit: u64) -> SfcHeaderList {
     let regex = true
     let i = start
     while i < limit {
-        let w = sfc_ws_len_at(source.clone(), i)
+        let w = sfc_ws_len_at(source, i)
         if w > 0 {
             i += w
             continue
         }
         let b = source.byte(i)
         if b == 47 && i + 1 < limit && source.byte(i + 1) == 47 {
-            while i < limit && sfc_line_break_len_at(source.clone(), i) == 0 {
-                i = utf8_char_end(source.clone(), i)
+            while i < limit && sfc_line_break_len_at(source, i) == 0 {
+                i = utf8_char_end(source, i)
             }
             continue
         }
@@ -412,7 +412,7 @@ pub fn sfc_header_tokens(source: str, start: u64, limit: u64) -> SfcHeaderList {
                     mut_found = true
                     break
                 }
-                mut_k = utf8_char_end(source.clone(), mut_k)
+                mut_k = utf8_char_end(source, mut_k)
             }
             if !mut_found || mut_k + 2 > limit {
                 tokens.push(SfcHeaderToken {
@@ -434,12 +434,12 @@ pub fn sfc_header_tokens(source: str, start: u64, limit: u64) -> SfcHeaderList {
         {
             let group = sfc_header_group_len(b)
             let end_opt = if group {
-                sfc_expr_end_nj(source.clone(), i, 0, i + 1)
+                sfc_expr_end_nj(source, i, 0, i + 1)
             } else if b == 47 {
-                sfc_regex_end(source.clone(), i)
+                sfc_regex_end(source, i)
             } else {
                 let ast = sfc_astro_run_disabled()
-                sfc_quoted_end(source.clone(), i, 0, 0, mut ast)
+                sfc_quoted_end(source, i, 0, 0, mut ast)
             }
             match end_opt {
                 .Some(end) => {
@@ -478,10 +478,10 @@ pub fn sfc_header_tokens(source: str, start: u64, limit: u64) -> SfcHeaderList {
             }
             continue
         }
-        if sfc_is_ident_at(source.clone(), i) {
-            i = utf8_char_end(source.clone(), i)
-            while i < limit && sfc_is_ident_at(source.clone(), i) {
-                i = utf8_char_end(source.clone(), i)
+        if sfc_is_ident_at(source, i) {
+            i = utf8_char_end(source, i)
+            while i < limit && sfc_is_ident_at(source, i) {
+                i = utf8_char_end(source, i)
             }
             let word = source[begin..i].clone()
             tokens.push(SfcHeaderToken {
@@ -548,7 +548,7 @@ fn sfc_tag_core(
     let attributes: Vec<SfcAttribute> = Vec.new()
     let names: Vec<str> = Vec.new()
     while i < source.len() {
-        i = sfc_skip_ws(source.clone(), i)
+        i = sfc_skip_ws(source, i)
         if i >= source.len() {
             return .None
         }
@@ -577,7 +577,7 @@ fn sfc_tag_core(
             return .None
         }
         if svelte && source.byte(i) == 123 {
-            let end_opt = sfc_expr_end(source.clone(), i, 0, i + 1, jsx_base, mut ast)
+            let end_opt = sfc_expr_end(source, i, 0, i + 1, jsx_base, mut ast)
             let end = match end_opt {
                 .Some(v) => v
                 .None => return .None,
@@ -600,7 +600,7 @@ fn sfc_tag_core(
         let begin = i
         let stop_attr = false
         while i < source.len() && !stop_attr {
-            let w = sfc_ws_len_at(source.clone(), i)
+            let w = sfc_ws_len_at(source, i)
             if w > 0 {
                 break
             }
@@ -609,7 +609,7 @@ fn sfc_tag_core(
                 break
             }
             if b == 91 {
-                let end_opt = sfc_expr_end(source.clone(), i, 0, i + 1, jsx_base, mut ast)
+                let end_opt = sfc_expr_end(source, i, 0, i + 1, jsx_base, mut ast)
                 let end = match end_opt {
                     .Some(v) => v
                     .None => return .None,
@@ -620,14 +620,14 @@ fn sfc_tag_core(
             if b == 34 || b == 39 || b == 96 || b == 60 {
                 return .None
             }
-            i = utf8_char_end(source.clone(), i)
+            i = utf8_char_end(source, i)
         }
         let attr_name = source[begin..i].clone()
         if attr_name.len() == 0 || names.contains(attr_name.clone()) {
             return .None
         }
         names.push(attr_name.clone())
-        i = sfc_skip_ws(source.clone(), i)
+        i = sfc_skip_ws(source, i)
         if i >= source.len() || source.byte(i) != 61 {
             attributes.push(SfcAttribute {
                 name: attr_name,
@@ -641,7 +641,7 @@ fn sfc_tag_core(
             continue
         }
         i += 1
-        i = sfc_skip_ws(source.clone(), i)
+        i = sfc_skip_ws(source, i)
         if i >= source.len() {
             return .None
         }
@@ -660,12 +660,12 @@ fn sfc_tag_core(
                     break
                 }
             } else {
-                if source.byte(i) == 62 || sfc_ws_len_at(source.clone(), i) > 0 {
+                if source.byte(i) == 62 || sfc_ws_len_at(source, i) > 0 {
                     break
                 }
             }
             if svelte && source.byte(i) == 123 && (quote == 0 || quoted_expressions) {
-                let end_opt = sfc_expr_end(source.clone(), i, 0, i + 1, jsx_base, mut ast)
+                let end_opt = sfc_expr_end(source, i, 0, i + 1, jsx_base, mut ast)
                 let end = match end_opt {
                     .Some(v) => v
                     .None => return .None,
@@ -677,7 +677,7 @@ fn sfc_tag_core(
                 if quote == 0 && (b == 34 || b == 39 || b == 96 || b == 60 || b == 61) {
                     return .None
                 }
-                i = utf8_char_end(source.clone(), i)
+                i = utf8_char_end(source, i)
             }
         }
         if i >= source.len() || (quote == 0 && value_start == i) {
@@ -741,13 +741,13 @@ pub fn sfc_raw_end(source: str, name: str, start: u64) -> Option<SfcSpan> {
             }
             if mut_matched {
                 let mut_j = i + 2 + name.len()
-                mut_j = sfc_skip_ws(source.clone(), mut_j)
+                mut_j = sfc_skip_ws(source, mut_j)
                 if mut_j < source.len() && source.byte(mut_j) == 62 {
                     return .Some(SfcSpan { start: i, end: mut_j + 1 })
                 }
             }
         }
-        i = utf8_char_end(source.clone(), i)
+        i = utf8_char_end(source, i)
     }
     .None
 }
@@ -762,13 +762,13 @@ pub fn sfc_separator(
         if token.word.len() == 0 || !words.contains(token.word.clone()) {
             continue
         }
-        if token.start == 0 || !sfc_prev_is_ws(source.clone(), token.start) {
+        if token.start == 0 || !sfc_prev_is_ws(source, token.start) {
             continue
         }
         if token.end >= source.len() {
             continue
         }
-        let after_ok = sfc_ws_len_at(source.clone(), token.end) > 0
+        let after_ok = sfc_ws_len_at(source, token.end) > 0
             || source.byte(token.end) == 125
         if !after_ok {
             continue

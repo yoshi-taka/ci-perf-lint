@@ -588,7 +588,7 @@ test "source resolution package memoization separates nearest manifests misses a
 }
 
 test "source resolution module-only workspace packages cannot create false barrel findings" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let fx = sr_fixture()
         fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
         fx.add("packages/a/package.json", "{\"name\":\"a\",\"module\":\"heavy.ts\"}".clone())
@@ -614,7 +614,7 @@ fn sr_test_imports(count: u64) -> str {
 }
 
 test "source resolution analyzer graph canonicalizes aliases packages and relative duplicates" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let counts = [99u64, 100u64]
         for count in counts {
             let fx = sr_fixture()
@@ -981,7 +981,7 @@ test "source resolution workspace pattern budget boundary" {
 }
 
 test "source resolution URI query and fragment imports never traverse alias maps" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let requests = [
             "node:fs".clone(),
             "https://example.com/module".clone(),
@@ -1000,7 +1000,7 @@ test "source resolution URI query and fragment imports never traverse alias maps
 }
 
 test "source resolution collect audit detects alias barrel and warns on invalid tsconfig" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let alias_fx = sr_fixture()
         alias_fx.add("package.json", "{}".clone())
         alias_fx.add("tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"src/*\"]}}}".clone())
@@ -1024,7 +1024,7 @@ test "source resolution collect audit detects alias barrel and warns on invalid 
 }
 
 test "source resolution collect audit excludes pnpm workspace packages" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let fx = sr_fixture()
         fx.add("package.json", "{}".clone())
         fx.add("pnpm-workspace.yaml", "packages:\n - packages/**\n - '!packages/excluded'\n".clone())
@@ -1400,7 +1400,7 @@ test "source resolution packed graph file IDs do not alias leaf targets" {
 }
 
 test "source resolution workspace package and tsconfig paths feed barrel detection" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let fx = sr_fixture()
         fx.add("package.json", "{\"workspaces\":[\"packages/*\"]}".clone())
         fx.add("tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"@alias/*\":[\"packages/shared/src/*\"]}}}".clone())

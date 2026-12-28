@@ -9,7 +9,7 @@ fn psf_test_ctx(gitmodules: str) -> RuleContext {
     if gitmodules.len() > 0 {
         let _ = scan.text_cache.insert(".gitmodules".clone(), gitmodules.clone())
     }
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 

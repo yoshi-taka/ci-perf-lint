@@ -7,7 +7,7 @@ fn hp_test_ctx(files: Vec<(str, str)>) -> RuleContext {
         let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
         let _ = scan.known_paths.insert(pair.0.clone())
     }
-    ctx.scan_context = .Some(scan)
+    ctx.scan_context = .Some(scan.clone())
     ctx
 }
 

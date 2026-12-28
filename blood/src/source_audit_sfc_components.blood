@@ -43,14 +43,14 @@ fn sfc_comp_expression(
 }
 
 fn sfc_comp_binding(mut run: SfcCompRun, source: str, start: u64, end: u64) {
-    let trimmed = sfc_trim_range(source.clone(), start, end)
+    let trimmed = sfc_trim_range(source, start, end)
     let mut_s = trimmed.0
     let mut_e = trimmed.1
     if mut_s == mut_e {
         return
     }
     if source.byte(mut_s) == 40 {
-        if sfc_expr_end_nj(source.clone(), mut_s, 0, mut_s + 1) == .Some(mut_e) {
+        if sfc_expr_end_nj(source, mut_s, 0, mut_s + 1) == .Some(mut_e) {
             mut_s += 1
             mut_e -= 1
         }
@@ -194,7 +194,7 @@ fn sfc_chars_limit(source: str, start: u64, count: u64) -> u64 {
     let i = start
     let c: u64 = 0
     while i < source.len() && c < count {
-        i = utf8_char_end(source.clone(), i)
+        i = utf8_char_end(source, i)
         c += 1
     }
     i
@@ -203,7 +203,7 @@ fn sfc_chars_limit(source: str, start: u64, count: u64) -> u64 {
 fn sfc_comp_svelte_keyword_after(source: str, at: u64, end: u64) -> (str, u64) {
     let keywords = "if|each|await|key|snippet".split("|")
     for kw in keywords {
-        if at + kw.len() <= end && sfc_bytes_eq(source.clone(), at, kw.clone()) {
+        if at + kw.len() <= end && sfc_bytes_eq(source, at, kw.clone()) {
             return (kw.clone(), at + kw.len())
         }
     }
@@ -216,11 +216,11 @@ fn sfc_svelte_close_len(source: str, index: u64) -> Option<u64> {
     {
         return .None
     }
-    let limit = sfc_chars_limit(source.clone(), index, 64)
+    let limit = sfc_chars_limit(source, index, 64)
     for kw in "if|each|await|key|snippet".split("|") {
         let at = index + 2
-        if at + kw.len() <= limit && sfc_bytes_eq(source.clone(), at, kw.clone()) {
-            let p = sfc_skip_ws(source.clone(), at + kw.len())
+        if at + kw.len() <= limit && sfc_bytes_eq(source, at, kw.clone()) {
+            let p = sfc_skip_ws(source, at + kw.len())
             if p < limit && p < source.len() && source.byte(p) == 125 && p + 1 - index <= 64 {
                 return .Some(p + 1 - index)
             }
@@ -233,18 +233,18 @@ fn sfc_svelte_prefix_len(source: str, index: u64) -> Option<u64> {
     if index >= source.len() || source.byte(index) != 123 {
         return .None
     }
-    let limit = sfc_chars_limit(source.clone(), index, 64)
+    let limit = sfc_chars_limit(source, index, 64)
     let at = index + 1
     if at < limit && source.byte(at) == 35 {
-        let kw = sfc_comp_svelte_keyword_after(source.clone(), at + 1, limit)
+        let kw = sfc_comp_svelte_keyword_after(source, at + 1, limit)
         if kw.0.len() == 0 {
             return .None
         }
         let p = kw.1
-        if p >= limit || sfc_ws_len_at(source.clone(), p) == 0 {
+        if p >= limit || sfc_ws_len_at(source, p) == 0 {
             return .None
         }
-        let after = sfc_skip_ws(source.clone(), p)
+        let after = sfc_skip_ws(source, p)
         if after > limit {
             return .Some(limit - index)
         }
@@ -252,14 +252,14 @@ fn sfc_svelte_prefix_len(source: str, index: u64) -> Option<u64> {
     }
     if at < limit && source.byte(at) == 58 {
         // :else\s+if\s+
-        if at + 5 <= limit && sfc_bytes_eq(source.clone(), at, ":else".clone()) {
+        if at + 5 <= limit && sfc_bytes_eq(source, at, ":else".clone()) {
             let p = at + 5
-            if p < limit && sfc_ws_len_at(source.clone(), p) > 0 {
-                let q = sfc_skip_ws(source.clone(), p)
-                if q + 2 <= limit && sfc_bytes_eq(source.clone(), q, "if".clone()) {
+            if p < limit && sfc_ws_len_at(source, p) > 0 {
+                let q = sfc_skip_ws(source, p)
+                if q + 2 <= limit && sfc_bytes_eq(source, q, "if".clone()) {
                     let r = q + 2
-                    if r < limit && sfc_ws_len_at(source.clone(), r) > 0 {
-                        let after = sfc_skip_ws(source.clone(), r)
+                    if r < limit && sfc_ws_len_at(source, r) > 0 {
+                        let after = sfc_skip_ws(source, r)
                         if after > limit {
                             return .Some(limit - index)
                         }
@@ -273,10 +273,10 @@ fn sfc_svelte_prefix_len(source: str, index: u64) -> Option<u64> {
     if at < limit && source.byte(at) == 64 {
         let names = "html|debug|render|const".split("|")
         for kw in names {
-            if at + 1 + kw.len() <= limit && sfc_bytes_eq(source.clone(), at + 1, kw.clone()) {
+            if at + 1 + kw.len() <= limit && sfc_bytes_eq(source, at + 1, kw.clone()) {
                 let p = at + 1 + kw.len()
-                if p < limit && sfc_ws_len_at(source.clone(), p) > 0 {
-                    let after = sfc_skip_ws(source.clone(), p)
+                if p < limit && sfc_ws_len_at(source, p) > 0 {
+                    let after = sfc_skip_ws(source, p)
                     if after > limit {
                         return .Some(limit - index)
                     }
@@ -289,7 +289,7 @@ fn sfc_svelte_prefix_len(source: str, index: u64) -> Option<u64> {
 }
 
 fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end: u64) -> bool {
-    let trimmed = sfc_trim_range(source.clone(), start, end)
+    let trimmed = sfc_trim_range(source, start, end)
     let s = trimmed.0
     let e = trimmed.1
     if s >= e {
@@ -307,16 +307,16 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
         if !frame.block {
             return false
         }
-        let name_trim = sfc_trim_range(source.clone(), s + 1, e)
+        let name_trim = sfc_trim_range(source, s + 1, e)
         return frame.name == source[name_trim.0..name_trim.1]
     }
     if b0 == 35 {
-        let kw = sfc_comp_svelte_keyword_after(source.clone(), s + 1, e)
+        let kw = sfc_comp_svelte_keyword_after(source, s + 1, e)
         if kw.0.len() == 0 {
             return false
         }
         let p = kw.1
-        if p >= e || sfc_ws_len_at(source.clone(), p) == 0 {
+        if p >= e || sfc_ws_len_at(source, p) == 0 {
             return false
         }
         if run.stack.len() >= 256 {
@@ -327,7 +327,7 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
             block: true,
             literal: false,
         })
-        let begin = sfc_skip_ws(source.clone(), p)
+        let begin = sfc_skip_ws(source, p)
         let begin = if begin > e { e } else { begin }
         if kw.0 == "snippet" {
             sfc_comp_add(mut run, SfcRegion {
@@ -344,14 +344,14 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
             return true
         }
         if kw.0 == "each" {
-            let tokens_opt = sfc_header_ok(source.clone(), begin, end)
+            let tokens_opt = sfc_header_ok(source, begin, end)
             let tokens = match tokens_opt {
                 .Some(v) => v,
                 .None => return false,
             }
             let words: Vec<str> = Vec.new()
             words.push("as".clone())
-            let split_opt = sfc_separator(source.clone(), tokens.clone(), words)
+            let split_opt = sfc_separator(source, tokens.clone(), words)
             let split = match split_opt {
                 .Some(v) => v,
                 .None => return false,
@@ -370,14 +370,14 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
             }
             let keyed = key.group == 40 && key.start > split.end
             let bind_end = if keyed { key.start } else { end }
-            sfc_comp_binding(mut run, source.clone(), split.end, bind_end)
+            sfc_comp_binding(mut run, source, split.end, bind_end)
             if keyed {
                 sfc_comp_expression(mut run, key.start + 1, key.end - 1, false, false)
             }
             return true
         }
         if kw.0 == "await" {
-            let tokens_opt = sfc_header_ok(source.clone(), begin, end)
+            let tokens_opt = sfc_header_ok(source, begin, end)
             let tokens = match tokens_opt {
                 .Some(v) => v,
                 .None => return false,
@@ -385,11 +385,11 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
             let words: Vec<str> = Vec.new()
             words.push("then".clone())
             words.push("catch".clone())
-            let split_opt = sfc_separator(source.clone(), tokens, words)
+            let split_opt = sfc_separator(source, tokens, words)
             match split_opt {
                 .Some(split) => {
                     sfc_comp_expression(mut run, begin, split.start, false, false)
-                    sfc_comp_binding(mut run, source.clone(), split.end, end)
+                    sfc_comp_binding(mut run, source, split.end, end)
                 }
                 .None => {
                     sfc_comp_expression(mut run, begin, end, false, false)
@@ -408,14 +408,14 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
         if !frame.block {
             return false
         }
-        if frame.name == "if" && s + 5 <= e && sfc_bytes_eq(source.clone(), s, ":else".clone()) {
+        if frame.name == "if" && s + 5 <= e && sfc_bytes_eq(source, s, ":else".clone()) {
             let p = s + 5
-            if p < e && sfc_ws_len_at(source.clone(), p) > 0 {
-                let q = sfc_skip_ws(source.clone(), p)
-                if q + 2 <= e && sfc_bytes_eq(source.clone(), q, "if".clone()) {
+            if p < e && sfc_ws_len_at(source, p) > 0 {
+                let q = sfc_skip_ws(source, p)
+                if q + 2 <= e && sfc_bytes_eq(source, q, "if".clone()) {
                     let r = q + 2
-                    if r < e && sfc_ws_len_at(source.clone(), r) > 0 {
-                        let after = sfc_skip_ws(source.clone(), r)
+                    if r < e && sfc_ws_len_at(source, r) > 0 {
+                        let after = sfc_skip_ws(source, r)
                         let after = if after > e { e } else { after }
                         sfc_comp_expression(mut run, after, end, false, false)
                         return true
@@ -423,22 +423,22 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
                 }
             }
         }
-        let is_then = s + 5 <= e && sfc_bytes_eq(source.clone(), s, ":then".clone())
-        let is_catch = s + 6 <= e && sfc_bytes_eq(source.clone(), s, ":catch".clone())
+        let is_then = s + 5 <= e && sfc_bytes_eq(source, s, ":then".clone())
+        let is_catch = s + 6 <= e && sfc_bytes_eq(source, s, ":catch".clone())
         if is_then || is_catch {
             let kw_end = if is_then { s + 5 } else { s + 6 }
-            let boundary = kw_end == e || sfc_ws_len_at(source.clone(), kw_end) > 0
+            let boundary = kw_end == e || sfc_ws_len_at(source, kw_end) > 0
             if boundary {
                 if frame.name != "await" {
                     return false
                 }
-                let p = sfc_skip_ws(source.clone(), kw_end)
+                let p = sfc_skip_ws(source, kw_end)
                 let p = if p > e { e } else { p }
-                sfc_comp_binding(mut run, source.clone(), p, end)
+                sfc_comp_binding(mut run, source, p, end)
                 return true
             }
         }
-        if (e - s == 5 && sfc_bytes_eq(source.clone(), s, ":else".clone())) && (frame.name == "if" || frame.name == "each") {
+        if (e - s == 5 && sfc_bytes_eq(source, s, ":else".clone())) && (frame.name == "if" || frame.name == "each") {
             return true
         }
         return false
@@ -448,11 +448,11 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
         let mut_match = ""
         let mut_begin: u64 = 0
         for kw in names {
-            if s + 1 + kw.len() <= e && sfc_bytes_eq(source.clone(), s + 1, kw.clone()) {
+            if s + 1 + kw.len() <= e && sfc_bytes_eq(source, s + 1, kw.clone()) {
                 let p = s + 1 + kw.len()
-                if p < e && sfc_ws_len_at(source.clone(), p) > 0 {
+                if p < e && sfc_ws_len_at(source, p) > 0 {
                     mut_match = kw.clone()
-                    let after = sfc_skip_ws(source.clone(), p)
+                    let after = sfc_skip_ws(source, p)
                     mut_begin = if after > e { e } else { after }
                     break
                 }
@@ -537,8 +537,8 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
     }
     let index: u64 = 0
     while index < source.len() {
-        if sfc_bytes_eq(source.clone(), index, "<!--".clone()) {
-            let end_opt = sfc_find_from(source.clone(), index + 4, "-->".clone())
+        if sfc_bytes_eq(source, index, "<!--".clone()) {
+            let end_opt = sfc_find_from(source, index + 4, "-->".clone())
             let end = match end_opt {
                 .Some(v) => v,
                 .None => return sfc_comp_syntax(svelte),
@@ -562,12 +562,12 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
             if svelte && index + 1 < source.len() && source.byte(index) == 123
                 && source.byte(index + 1) == 47
             {
-                let len_opt = sfc_svelte_close_len(source.clone(), index)
+                let len_opt = sfc_svelte_close_len(source, index)
                 let len = match len_opt {
                     .Some(v) => v,
                     .None => return sfc_comp_syntax(svelte),
                 }
-                if !sfc_comp_svelte_expression(mut run, source.clone(), index + 1, index + len - 1)
+                if !sfc_comp_svelte_expression(mut run, source, index + 1, index + len - 1)
                 {
                     return sfc_comp_syntax(svelte)
                 }
@@ -576,20 +576,20 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
             }
             let open = if svelte { index } else { index + 1 }
             let content_start = if svelte {
-                match sfc_svelte_prefix_len(source.clone(), index) {
+                match sfc_svelte_prefix_len(source, index) {
                     .Some(v) => index + v,
                     .None => open + 1,
                 }
             } else {
                 open + 1
             }
-            let end_opt = sfc_expr_end_nj(source.clone(), open, 0, content_start)
+            let end_opt = sfc_expr_end_nj(source, open, 0, content_start)
             let end = match end_opt {
                 .Some(v) => v,
                 .None => return sfc_comp_syntax(svelte),
             }
             if svelte {
-                if !sfc_comp_svelte_expression(mut run, source.clone(), index + 1, end - 1) {
+                if !sfc_comp_svelte_expression(mut run, source, index + 1, end - 1) {
                     return sfc_comp_syntax(svelte)
                 }
             } else {
@@ -601,14 +601,14 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
             index = end + if svelte { 0 } else { 1 }
             continue
         }
-        if !sfc_comp_is_tag_start(source.clone(), index) {
+        if !sfc_comp_is_tag_start(source, index) {
             if svelte {
                 run.saw_template = true
             }
-            index = utf8_char_end(source.clone(), index)
+            index = utf8_char_end(source, index)
             continue
         }
-        let tag_opt = sfc_tag(source.clone(), index, svelte)
+        let tag_opt = sfc_tag(source, index, svelte)
         let tag = match tag_opt {
             .Some(v) => v,
             .None => return sfc_comp_syntax(svelte),
@@ -636,13 +636,13 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
             let end_span = if tag.self_closing {
                 SfcSpan { start: tag.end, end: tag.end }
             } else {
-                match sfc_raw_end(source.clone(), tag.name.clone(), tag.end) {
+                match sfc_raw_end(source, tag.name.clone(), tag.end) {
                     .Some(v) => v,
                     .None => return sfc_comp_syntax(svelte),
                 }
             }
             if tag.name == "script" {
-                if !sfc_comp_script(mut run, source.clone(), tag.clone(), end_span.start) {
+                if !sfc_comp_script(mut run, source, tag.clone(), end_span.start) {
                     return sfc_comp_syntax(svelte)
                 }
             }
@@ -650,7 +650,7 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
             continue
         }
         if tag.name == "script" || tag.name == "style" {
-            let end_span = match sfc_raw_end(source.clone(), tag.name.clone(), tag.end) {
+            let end_span = match sfc_raw_end(source, tag.name.clone(), tag.end) {
                 .Some(v) => v,
                 .None => return sfc_comp_syntax(svelte),
             }
@@ -672,7 +672,7 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
             match mut_lang_value {
                 .Some(value) => {
                     if value != "html" {
-                        let end_span = match sfc_raw_end(source.clone(), tag.name.clone(), tag.end)
+                        let end_span = match sfc_raw_end(source, tag.name.clone(), tag.end)
                         {
                             .Some(v) => v,
                             .None => return sfc_comp_syntax(svelte),
@@ -700,10 +700,10 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
         if run.template && !mut_static {
             for attr in tag.attributes.clone() {
                 if svelte && attr.name.len() == 0 {
-                    let lead = sfc_skip_ws(source.clone(), attr.start)
+                    let lead = sfc_skip_ws(source, attr.start)
                     let start = if lead > attr.end { attr.end } else { lead }
                     let start = if start + 3 <= attr.end
-                        && sfc_bytes_eq(source.clone(), start, "...".clone())
+                        && sfc_bytes_eq(source, start, "...".clone())
                     {
                         start + 3
                     } else {
@@ -714,10 +714,10 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
                     let offset = attr.start
                     while offset < attr.end {
                         if source.byte(offset) != 123 {
-                            offset = utf8_char_end(source.clone(), offset)
+                            offset = utf8_char_end(source, offset)
                             continue
                         }
-                        let end_opt = sfc_expr_end_nj(source.clone(), offset, 0, offset + 1)
+                        let end_opt = sfc_expr_end_nj(source, offset, 0, offset + 1)
                         let end = match end_opt {
                             .Some(v) => v,
                             .None => return sfc_comp_syntax(svelte),
@@ -733,7 +733,7 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
                     match bracket_opt {
                         .Some(bracket) => {
                             let start = attr.name_start + bracket
-                            let end_opt = sfc_expr_end_nj(source.clone(), start, 0, start + 1)
+                            let end_opt = sfc_expr_end_nj(source, start, 0, start + 1)
                             let end = match end_opt {
                                 .Some(v) => v,
                                 .None => return sfc_comp_syntax(svelte),
@@ -747,7 +747,7 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
                     }
                     if !attr.boolean {
                         if attr.name == "v-for" {
-                            let tokens_opt = sfc_header_ok(source.clone(), attr.start, attr.end)
+                            let tokens_opt = sfc_header_ok(source, attr.start, attr.end)
                             let tokens = match tokens_opt {
                                 .Some(v) => v,
                                 .None => return sfc_comp_syntax(svelte),
@@ -756,15 +756,15 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
                             words.push("in".clone())
                             words.push("of".clone())
                             let split_opt =
-                                sfc_separator(source.clone(), tokens, words)
+                                sfc_separator(source, tokens, words)
                             let split = match split_opt {
                                 .Some(v) => v,
                                 .None => return sfc_comp_syntax(svelte),
                             }
-                            sfc_comp_binding(mut run, source.clone(), attr.start, split.start)
+                            sfc_comp_binding(mut run, source, attr.start, split.start)
                             sfc_comp_expression(mut run, split.end, attr.end, false, false)
                         } else if sfc_comp_is_slot(attr.name.clone()) {
-                            sfc_comp_binding(mut run, source.clone(), attr.start, attr.end)
+                            sfc_comp_binding(mut run, source, attr.start, attr.end)
                         } else {
                             sfc_comp_expression(
                                 mut run,

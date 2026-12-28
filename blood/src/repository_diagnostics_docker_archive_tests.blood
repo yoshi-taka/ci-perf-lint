@@ -32,7 +32,7 @@ test "docker archive copied extraction diagnostic" {
         ("Dockerfile".clone(), "FROM alpine:3.22 AS base\nCOPY bundle.tar.gz /tmp/\nRUN tar -xzf /tmp/bundle.tar.gz -C /app && rm /tmp/bundle.tar.gz\n".clone()),
         ("bundle.tar.gz".clone(), "fixture archive input".clone()),
     ])
-    let f = collect_dockerfile_extracts_copied_archive_repository(ctx.clone(), wfs.clone())
+    let f = collect_dockerfile_extracts_copied_archive_repository(ctx, wfs.clone())
     assert f.len() == 1
     assert f[0].rule_id == "dockerfile-extracts-copied-archive"
     assert f[0].scope == .Some(.Repository)

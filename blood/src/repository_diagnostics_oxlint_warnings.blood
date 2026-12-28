@@ -245,10 +245,7 @@ pub fn collect_consider_oxlint_warning_rules_off_in_ci_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let pkg_text = oxw_cached(scan, "package.json".clone()) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text)
     let pkg = match pkg_opt {

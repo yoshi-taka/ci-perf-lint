@@ -13,6 +13,7 @@ pub struct SourcePackageResolver {
     pub manifests: Map<str, SourcePackageManifest>
     pub packages: Map<str, Vec<SourcePackageManifest>>
     pub sources: Set<str>
+    pub cache: Map<str, Option<str>>
 }
 
 fn source_package_read_text(
@@ -752,19 +753,26 @@ pub fn source_package_resolver_disabled(sources: Set<str>) -> SourcePackageResol
         manifests: Map.new(),
         packages: Map.new(),
         sources: sources.clone(),
+        cache: Map.new(),
     }
 }
 
 pub fn SourcePackageResolver.resolve(
-    resolver: SourcePackageResolver,
+    mut resolver: SourcePackageResolver,
     from: str,
     request: str,
 ) -> Option<str> {
     if resolver.disabled {
         return .None
     }
+    let key = "${source_config_dirname(from.clone())}\0$request"
+    if resolver.cache.contains(key.clone()) {
+        return resolver.cache.get(key) ?? .None
+    }
     let own = source_package_nearest_manifest(resolver, from.clone())
-    source_package_resolve_request(resolver, own, request)
+    let result = source_package_resolve_request(resolver, own, request)
+    let _ = resolver.cache.insert(key, result.clone())
+    result
 }
 
 fn source_package_flush_warnings(loader: SourceConfigLoader, mut scan: RepositoryScanContext) {
@@ -796,6 +804,7 @@ pub fn source_package_references_new(
             manifests: Map.new(),
             packages: Map.new(),
             sources: sources.clone(),
+            cache: Map.new(),
         }
     }
     let manifests: Map<str, SourcePackageManifest> = Map.new()
@@ -845,5 +854,6 @@ pub fn source_package_references_new(
         manifests,
         packages,
         sources: sources.clone(),
+        cache: Map.new(),
     }
 }

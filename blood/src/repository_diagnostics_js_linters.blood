@@ -61,10 +61,7 @@ pub fn collect_prefer_oxlint_over_eslint_repository(context: RuleContext) -> Vec
     if !context.eslint.uses_eslint || context.eslint.uses_oxlint {
         return findings
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let compatible: Vec<str> = Vec.new()
     for name in context.eslint.plugin_names.clone() {
         if !context.eslint.unsupported_plugin_names.contains(name.clone()) {
@@ -172,10 +169,7 @@ pub fn collect_prefer_oxfmt_over_prettier_repository(context: RuleContext) -> Ve
     if pm == "bun" || !context.prettier.uses_prettier || context.prettier.uses_oxfmt {
         return findings
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let has_plugins = context.prettier.plugin_names.len() > 0
     let severity: Severity = if has_plugins { .Suggestion } else { .Warning }
     let plugins_joined = jsl_join(context.prettier.plugin_names.clone(), ", ".clone())

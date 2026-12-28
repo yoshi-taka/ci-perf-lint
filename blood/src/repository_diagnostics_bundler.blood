@@ -427,10 +427,7 @@ pub fn collect_bundler_external_subpath_leak_repository_with_cache(
     mut cache: RepositoryTextCache,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text)
     let pkg = match pkg_opt {

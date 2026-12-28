@@ -340,10 +340,7 @@ fn rdy_extract_amplify_commands(text: str) -> Vec<RdyAmplifyPhase> {
 
 pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
 
     // ── vercel.json ────────────────────────────────
     match scan.cached_text("vercel.json".clone()) {

@@ -501,10 +501,7 @@ pub fn collect_consider_faster_python_type_checker_repository_with_cache(
     if candidates.len() == 0 {
         return findings
     }
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     if rptc_has_blocker_with_cache(scan, mut cache) {
         return findings
     }

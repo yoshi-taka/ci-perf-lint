@@ -196,10 +196,7 @@ pub fn collect_prefer_mypy_num_workers_repository(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let detected_opt = rd_detect_installed_mypy(scan)
     let detected = match detected_opt {
         .Some(d) => d,
@@ -591,10 +588,7 @@ pub fn collect_python_top_level_heavy_client_init_repository_with_cache(
     mut cache: RepositoryTextCache,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     if !rds_uses_web_framework(scan) {
         return findings
     }
@@ -757,10 +751,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
     mut cache: RepositoryTextCache,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
-    let scan = match context.scan_context {
-    .Some(scan) => scan,
-    .None => return findings
-    }
+    let .Some(scan) = context.scan_context else { return findings }
     let meta = RuleMeta.new(
         "pyramid-config-scan-unrestricted",
         .Warning,
