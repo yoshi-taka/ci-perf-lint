@@ -12056,12 +12056,10 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_github_consider_faster_ci_provider(workflows))
     findings.append_move(collect_gradle_parallel_not_enabled(context, workflows))
     findings.append_move(collect_maven_parallel_not_enabled(context, workflows))
-    findings.append_move(collect_prefer_cdk_asset_build_concurrency_with_cache(context, workflows, mut cache))
     if has_terraform_ecosystem {
         findings.append_move(collect_terraform_lockfile_missing(context, workflows))
         findings.append_move(collect_terraform_parallelism_unconfigured(context, workflows))
     }
-    findings.append_move(collect_recommend_modern_test_runner(context, workflows))
     findings.append_move(collect_ts_loader_fork_ts_checker(context))
     findings.append_move(collect_async_test_uses_sync_testclient_with_cache(context, mut cache))
     findings.append_move(collect_recommend_swc_over_babel(context))
@@ -12072,7 +12070,6 @@ pub fn collect_repository_diagnostics(
     if has_js_ecosystem {
         findings.append_move(collect_prefer_typescript_7_native_compiler_with_workflows(context, workflows.clone()))
     }
-    findings.append_move(collect_prefer_typescript_5_performance_milestone_with_workflows(context, workflows.clone()))
     match context.scan_context {
         .Some(scan_value) => {
             let scan = scan_value.clone()
@@ -12090,13 +12087,10 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_outdated_husky_version(context))
     findings.append_move(collect_redundant_bootstrap_in_husky_hook(context))
     findings.append_move(collect_prefer_azurite_3_36(context))
-    findings.append_move(collect_consider_msw_3_upgrade(context))
     findings.append_move(collect_prefer_nock_memory_fixes(context))
     findings.append_move(collect_prefer_msw_2_memory_fixes_with_cache(context, mut cache))
     findings.append_move(collect_recommend_webpack_4_latest_patch(context))
     findings.append_move(collect_recommend_webpack_5_latest_patch(context))
-    findings.append_move(collect_prefer_vitest_performance_milestone(context))
-    findings.append_move(collect_prefer_pnpm_12_10(context))
     findings.append_move(collect_prefer_turborepo_over_npm_workspaces(context))
     findings.append_move(collect_prefer_tsrs_over_tsgolint(context))
     if has_terraform_ecosystem {
@@ -12135,9 +12129,6 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_prefer_cdk_express_mode_in_development(context))
     findings.append_move(collect_prefer_aws_cdk_cli_2_1125_for_hotswap(context))
     findings.append_move(collect_prefer_cdk_method_direct_in_development(context))
-    findings.append_move(collect_prefer_cdk_version_reporting_disabled(context))
-    findings.append_move(collect_prefer_aws_cdk_lib_2_267(context))
-    findings.append_move(collect_prefer_aws_cdk_lib_offline_validation(context))
     findings.append_move(collect_prefer_prisma_4_minor_performance_milestone(context))
     findings.append_move(collect_prefer_prisma_5_minor_performance_milestone(context))
     findings.append_move(collect_prefer_prisma_6_minor_performance_milestone(context))
@@ -12240,22 +12231,12 @@ pub fn collect_repository_diagnostics(
         ))
         findings.append_move(collect_prefer_eslint_concurrency_repository(context))
         findings.append_move(collect_recommend_rspack_over_webpack_repository(context))
-        findings.append_move(collect_bundler_external_subpath_leak_repository_with_cache(context, mut cache))
         findings.append_move(collect_tailwind_content_config_repository(context))
-        findings.append_move(collect_cypress_github_action_uses_npm_run_repository(
-            context,
-            workflows,
-        ))
-        findings.append_move(collect_playwright_config_uses_npm_run_repository(context))
         findings.append_move(collect_setup_node_cache_dependency_path_unset_repository(
             context,
             workflows,
         ))
     }
-    findings.append_move(collect_prefer_unused_code_check_in_ci_repository(
-        context,
-        workflows,
-    ))
     findings.append_move(collect_python_version_3_11_repository(context))
     findings.append_move(collect_prefer_nextjs_12_minor_performance_milestone_repository(context))
     findings.append_move(collect_prefer_nextjs_13_minor_performance_milestone_repository(context))
@@ -12271,8 +12252,33 @@ pub fn collect_repository_diagnostics(
     if has_tailwind_evidence {
         findings.append_move(collect_prefer_tailwind_v4_upgrade_tool_repository(context))
     }
-    findings.append_move(collect_prefer_lefthook_for_complex_git_hooks_repository(context))
     findings.append_move(collect_cdk_duplicate_asset_hash_repository(context))
+    let has_javascript_tooling = rd_has_javascript_tooling(context, workflows.clone())
+    if has_javascript_tooling {
+        findings.append_move(collect_bundler_external_subpath_leak_repository_with_cache(context, mut cache))
+        findings.append_move(collect_cdk_bucket_deployment_memory_repository_with_cache(context, mut cache))
+        findings.append_move(collect_consider_msw_3_upgrade(context))
+        findings.append_move(collect_cypress_github_action_uses_npm_run_repository(
+            context,
+            workflows,
+        ))
+        findings.append_move(collect_playwright_config_uses_npm_run_repository(context))
+        findings.append_move(collect_prefer_aws_cdk_lib_2_267(context))
+        findings.append_move(collect_prefer_aws_cdk_lib_offline_validation(context))
+        findings.append_move(collect_prefer_cdk_asset_build_concurrency_with_cache(context, workflows, mut cache))
+        findings.append_move(collect_prefer_cdk_version_reporting_disabled(context))
+        findings.append_move(collect_prefer_pnpm_12_10(context))
+        findings.append_move(collect_prefer_typescript_5_performance_milestone_with_workflows(context, workflows.clone()))
+        findings.append_move(collect_prefer_unused_code_check_in_ci_repository(
+            context,
+            workflows,
+        ))
+        findings.append_move(collect_prefer_vitest_performance_milestone(context))
+        findings.append_move(collect_recommend_modern_test_runner(context, workflows))
+    }
+    if has_javascript_tooling || context.husky.hook_file_count > 0 || context.husky.uses_husky || context.husky.uses_lint_staged {
+        findings.append_move(collect_prefer_lefthook_for_complex_git_hooks_repository(context))
+    }
     findings.append_move(collect_prefer_oxlint_type_check_over_tsc_repository(context))
     findings.append_move(collect_renovate_repository_diagnostics(context))
     if rd_elixir_diagnostics_gate(context, workflows) {
@@ -12295,7 +12301,6 @@ pub fn collect_repository_diagnostics(
         findings.append_move(collect_outdated_datadog_lambda_extension_repository_with_cache(context, mut cache))
     }
     findings.append_move(collect_cdk_asset_waste_files_repository(context))
-    findings.append_move(collect_cdk_bucket_deployment_memory_repository_with_cache(context, mut cache))
     findings.append_move(collect_jvm_production_image_uses_jdk_runtime_repository(context))
     findings.append_move(collect_jvm_cds_opportunity_repository(
         context,
