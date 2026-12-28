@@ -35,7 +35,19 @@ file. `blood check` and `blood test` must stay green after every slice.
   content-filter detection and gradle gating fixed; Gradle comment stripping
   preserves lines and quoted comment markers; Blood-only rules excluded from
   parity comparisons.
-- Verification (third pass): `blood check` ok; `blood test` 1643 passed /
+- Fourth review pass: memoized cargo-shear candidate/workspace scans
+  (synthetic 2146ms -> 194ms, ~11x), removed hot scan-context clones and
+  memoized dependency/manifest/lock lookup paths, borrowed text-cache views
+  without insert/hit copies, and reused a git ls-files inventory instead of a
+  duplicate filesystem walk (synthetic mono repo 1677ms -> 724ms in branch
+  measurements). Gradle comment stripping now preserves line numbers and
+  quoted markers.
+- Verification (fourth pass): `blood check` ok; `blood test` 1651 passed /
+  0 failed; `blood build --release` ok; parity `--cli` 729 matched /
+  0 mismatched / 0 errors (696 targets); corpus 13 matched / 0 mismatched;
+  `bun run lint`, `bun run audit:static` pass. Local `--lto full` release
+  build output matched corpus; recommended for CI build flags once approved.
+- Earlier third-pass verification: `blood check` ok; `blood test` 1643 passed /
   0 failed; `blood build --release` ok. Synthetic repo (1400 source files,
   ~28k imports, 12 wildcard barrels, 24 workspace packages): median release
   wall time 1323ms -> 250ms (5.3x; 5 interleaved runs) with byte-identical
