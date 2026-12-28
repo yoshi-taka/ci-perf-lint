@@ -437,10 +437,12 @@ fn sal_skip_braced(source: str, start: u64, depth: u64, jsx: bool) -> (u64, bool
             }
             continue
         }
-        if sal_is_ident_start(b) {
+        if sal_is_ident_start(b) && sal_is_lf_at(source, i) == 0 {
             let word_start = i
             i = utf8_char_end(source, i)
-            while i < source.len() && sal_is_ident_continue(source.byte(i)) {
+            while i < source.len() && sal_is_lf_at(source, i) == 0
+                && sal_is_ident_continue(source.byte(i))
+            {
                 i = utf8_char_end(source, i)
             }
             prev_kind = .Ident
@@ -800,7 +802,9 @@ pub fn sal_lex(source: str, jsx: bool) -> SalLexResult {
         if sal_is_ident_start(b) {
             let t_end = utf8_char_end(source, i)
             let mut_j = t_end
-            while mut_j < source.len() && sal_is_ident_continue(source.byte(mut_j)) {
+            while mut_j < source.len() && sal_is_lf_at(source, mut_j) == 0
+                && sal_is_ident_continue(source.byte(mut_j))
+            {
                 mut_j = utf8_char_end(source, mut_j)
             }
             tokens.push(SalToken {
@@ -821,7 +825,7 @@ pub fn sal_lex(source: str, jsx: bool) -> SalLexResult {
             let mut_j = i + 1
             while mut_j < source.len() {
                 let nb = source.byte(mut_j)
-                if sal_is_ident_continue(nb) || nb == 46 {
+                if sal_is_lf_at(source, mut_j) == 0 && (sal_is_ident_continue(nb) || nb == 46) {
                     mut_j = utf8_char_end(source, mut_j)
                 } else {
                     break

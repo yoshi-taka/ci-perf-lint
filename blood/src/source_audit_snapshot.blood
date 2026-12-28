@@ -313,58 +313,58 @@ fn ssa_collect_pattern(
     }
     if first.kind == .Punct && first.end - first.start == 1 {
         let ch = source.byte(first.start)
-        if ch == 46 && start + 2 < end && ssa_tok_punct(source.clone(), tokens.clone(), start + 1, 46)
-            && ssa_tok_punct(source.clone(), tokens.clone(), start + 2, 46)
+        if ch == 46 && start + 2 < end && ssa_tok_punct(source, tokens, start + 1, 46)
+            && ssa_tok_punct(source, tokens, start + 2, 46)
         {
             ssa_collect_pattern(source, tokens, start + 3, end, mut out)
             return
         }
         if ch == 91 {
-            let close = ssa_find_close(source.clone(), tokens.clone(), start, 91, 93) ?? end
+            let close = ssa_find_close(source, tokens, start, 91, 93) ?? end
             let mut_i = start + 1
             while mut_i < close {
-                if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 44) {
+                if ssa_tok_punct(source, tokens, mut_i, 44) {
                     mut_i += 1
                     continue
                 }
-                let mut_j = ssa_top_comma(source.clone(), tokens.clone(), mut_i, close) ?? close
+                let mut_j = ssa_top_comma(source, tokens, mut_i, close) ?? close
                 // Default value in an array pattern: only the binding before `=` matters.
-                let seg_end = ssa_find_top_assign(source.clone(), tokens.clone(), mut_i, mut_j)
+                let seg_end = ssa_find_top_assign(source, tokens, mut_i, mut_j)
                 if seg_end < mut_j {
-                    ssa_collect_pattern(source, tokens.clone(), mut_i, seg_end, mut out)
+                    ssa_collect_pattern(source, tokens, mut_i, seg_end, mut out)
                 } else {
-                    ssa_collect_pattern(source, tokens.clone(), mut_i, mut_j, mut out)
+                    ssa_collect_pattern(source, tokens, mut_i, mut_j, mut out)
                 }
                 mut_i = if mut_j < close { mut_j + 1 } else { close }
             }
             return
         }
         if ch == 123 {
-            let close = ssa_find_close(source.clone(), tokens.clone(), start, 123, 125) ?? end
+            let close = ssa_find_close(source, tokens, start, 123, 125) ?? end
             let mut_i = start + 1
             while mut_i < close {
-                if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 44) {
+                if ssa_tok_punct(source, tokens, mut_i, 44) {
                     mut_i += 1
                     continue
                 }
-                let mut_j = ssa_top_comma(source.clone(), tokens.clone(), mut_i, close) ?? close
-                if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 46) {
+                let mut_j = ssa_top_comma(source, tokens, mut_i, close) ?? close
+                if ssa_tok_punct(source, tokens, mut_i, 46) {
                     // rest property
-                    ssa_collect_pattern(source, tokens.clone(), mut_i + 3, mut_j, mut out)
+                    ssa_collect_pattern(source, tokens, mut_i + 3, mut_j, mut out)
                     mut_i = if mut_j < close { mut_j + 1 } else { close }
                     continue
                 }
                 let mut_k = mut_i
-                if ssa_tok_punct(source.clone(), tokens.clone(), mut_k, 91) {
-                    let c2 = ssa_find_close(source.clone(), tokens.clone(), mut_k, 91, 93) ?? mut_j
+                if ssa_tok_punct(source, tokens, mut_k, 91) {
+                    let c2 = ssa_find_close(source, tokens, mut_k, 91, 93) ?? mut_j
                     mut_k = c2 + 1
                 } else {
                     mut_k += 1
                 }
-                if mut_k < mut_j && ssa_tok_punct(source.clone(), tokens.clone(), mut_k, 58) {
+                if mut_k < mut_j && ssa_tok_punct(source, tokens, mut_k, 58) {
                     let val_start = mut_k + 1
-                    let val_end = ssa_find_top_assign(source.clone(), tokens.clone(), val_start, mut_j)
-                    ssa_collect_pattern(source, tokens.clone(), val_start, val_end, mut out)
+                    let val_end = ssa_find_top_assign(source, tokens, val_start, mut_j)
+                    ssa_collect_pattern(source, tokens, val_start, val_end, mut out)
                 } else if tokens[mut_i].kind == .Ident {
                     // shorthand property name identifies the binding, unless a default/alias follows.
                     out.push(source[tokens[mut_i].start..tokens[mut_i].end].clone())
@@ -391,7 +391,7 @@ fn ssa_find_top_assign(source: str, tokens: Vec<SalToken>, start: u64, end: u64)
                 }
             } else if ch == 61 && depth == 0 {
                 // not `=>` and not `==`
-                let next_is_arrow = i + 1 < end && ssa_tok_punct(source.clone(), tokens.clone(), i + 1, 62)
+                let next_is_arrow = i + 1 < end && ssa_tok_punct(source, tokens, i + 1, 62)
                     && tokens[i].end == tokens[i + 1].start
                 let prev_is_assign = i > start && tokens[i - 1].kind == .Punct
                     && (source.byte(tokens[i - 1].start) == 61 || source.byte(tokens[i - 1].start) == 33
@@ -424,25 +424,25 @@ fn ssa_declare_pattern(
 
 fn ssa_pattern_alias_names(source: str, tokens: Vec<SalToken>, start: u64, end: u64) -> Vec<str> {
     let out: Vec<str> = Vec.new()
-    if start >= end || !ssa_tok_punct(source.clone(), tokens.clone(), start, 123) {
+    if start >= end || !ssa_tok_punct(source, tokens, start, 123) {
         return out
     }
-    let close = ssa_find_close(source.clone(), tokens.clone(), start, 123, 125) ?? end
+    let close = ssa_find_close(source, tokens, start, 123, 125) ?? end
     let mut_i = start + 1
     while mut_i < close {
-        if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 44) {
+        if ssa_tok_punct(source, tokens, mut_i, 44) {
             mut_i += 1
             continue
         }
-        let mut_j = ssa_top_comma(source.clone(), tokens.clone(), mut_i, close) ?? close
-        if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 46) {
+        let mut_j = ssa_top_comma(source, tokens, mut_i, close) ?? close
+        if ssa_tok_punct(source, tokens, mut_i, 46) {
             mut_i = if mut_j < close { mut_j + 1 } else { close }
             continue
         }
         let key_is_expect = if tokens[mut_i].kind == .Ident {
             source[tokens[mut_i].start..tokens[mut_i].end] == "expect"
         } else if tokens[mut_i].kind == .String {
-            match sal_token_string_value(source.clone(), tokens[mut_i]) {
+            match sal_token_string_value(source, tokens[mut_i]) {
                 .Some(v) => v == "expect"
                 .None => false
             }
@@ -450,7 +450,7 @@ fn ssa_pattern_alias_names(source: str, tokens: Vec<SalToken>, start: u64, end: 
             false
         }
         let mut_k = mut_i + 1
-        if key_is_expect && mut_k < mut_j && ssa_tok_punct(source.clone(), tokens.clone(), mut_k, 58) {
+        if key_is_expect && mut_k < mut_j && ssa_tok_punct(source, tokens, mut_k, 58) {
             let val_idx = mut_k + 1
             if val_idx < mut_j && tokens[val_idx].kind == .Ident && val_idx + 1 == mut_j {
                 out.push(source[tokens[val_idx].start..tokens[val_idx].end].clone())
@@ -477,37 +477,37 @@ fn ssa_parse_declaration(
     let n = tokens.len()
     let mut_i = kw_idx + 1
     while mut_i < n {
-        if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 59)
-            || ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 125)
+        if ssa_tok_punct(source, tokens, mut_i, 59)
+            || ssa_tok_punct(source, tokens, mut_i, 125)
         {
             break
         }
-        if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 41) {
+        if ssa_tok_punct(source, tokens, mut_i, 41) {
             break
         }
-        if ssa_tok_ident(source.clone(), tokens.clone(), mut_i, "of".clone())
-            || ssa_tok_ident(source.clone(), tokens.clone(), mut_i, "in".clone())
+        if ssa_tok_ident(source, tokens, mut_i, "of".clone())
+            || ssa_tok_ident(source, tokens, mut_i, "in".clone())
         {
             break
         }
-        if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 44) {
+        if ssa_tok_punct(source, tokens, mut_i, 44) {
             mut_i += 1
             continue
         }
         // Pattern runs until `=`, `,`, `;`, `)`, `of`, `in` at top level.
         let pat_start = mut_i
-        let pat_end = ssa_find_decl_boundary(source.clone(), tokens.clone(), pat_start)
+        let pat_end = ssa_find_decl_boundary(source, tokens, pat_start)
         if pat_end <= pat_start {
             mut_i += 1
             continue
         }
         let alias_start = tokens[pat_start].start
         let is_ident_pattern = tokens[pat_start].kind == .Ident && pat_end == pat_start + 1
-        let is_object_pattern = ssa_tok_punct(source.clone(), tokens.clone(), pat_start, 123)
+        let is_object_pattern = ssa_tok_punct(source, tokens, pat_start, 123)
         ssa_declare_pattern(
             mut c,
-            source.clone(),
-            tokens.clone(),
+            source,
+            tokens,
             pat_start,
             pat_end,
             target_scope,
@@ -515,13 +515,13 @@ fn ssa_parse_declaration(
         )
         // Skip type annotation after pattern.
         let mut_after = pat_end
-        if mut_after < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_after, 58) {
-            mut_after = ssa_find_type_end(source.clone(), tokens.clone(), mut_after + 1)
+        if mut_after < n && ssa_tok_punct(source, tokens, mut_after, 58) {
+            mut_after = ssa_find_type_end(source, tokens, mut_after + 1)
         }
-        if mut_after < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_after, 61) {
+        if mut_after < n && ssa_tok_punct(source, tokens, mut_after, 61) {
             c.skip_eq.push(mut_after)
             let init_start = mut_after + 1
-            let init_end = ssa_find_init_end(source.clone(), tokens.clone(), init_start)
+            let init_end = ssa_find_init_end(source, tokens, init_start)
             if is_ident_pattern {
                 let name = source[tokens[pat_start].start..tokens[pat_start].end].clone()
                 c.aliases.push(SsaAlias {
@@ -534,7 +534,7 @@ fn ssa_parse_declaration(
                     hoisted: false,
                 })
             } else if is_object_pattern {
-                let names = ssa_pattern_alias_names(source.clone(), tokens.clone(), pat_start, pat_end)
+                let names = ssa_pattern_alias_names(source, tokens, pat_start, pat_end)
                 for name in names {
                     c.aliases.push(SsaAlias {
                         name: name.clone(),
@@ -547,25 +547,44 @@ fn ssa_parse_declaration(
                     })
                 }
             }
-            if init_end < n && ssa_tok_punct(source.clone(), tokens.clone(), init_end, 44) {
+            if init_end < n && ssa_tok_punct(source, tokens, init_end, 44) {
                 mut_i = init_end + 1
                 continue
             }
-            if init_end < n && ssa_tok_punct(source.clone(), tokens.clone(), init_end, 59) {
+            if init_end < n && ssa_tok_punct(source, tokens, init_end, 59) {
+                break
+            }
+            if init_end < n
+                && (ssa_tok_punct(source, tokens, init_end, 93)
+                    || ssa_tok_punct(source, tokens, init_end, 125)
+                    || ssa_tok_ident(source, tokens, init_end, "in".clone())
+                    || ssa_asi_boundary_at(source, tokens, init_end))
+            {
                 break
             }
             mut_i = init_end
-            if mut_i < n && (ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 41)
-                || ssa_tok_ident(source.clone(), tokens.clone(), mut_i, "of".clone()))
+            if mut_i < n && (ssa_tok_punct(source, tokens, mut_i, 41)
+                || ssa_tok_ident(source, tokens, mut_i, "of".clone()))
             {
                 break
             }
             mut_i += 1
             continue
         }
-        if mut_after < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_after, 44) {
+        if mut_after < n && ssa_tok_punct(source, tokens, mut_after, 44) {
             mut_i = mut_after + 1
             continue
+        }
+        if mut_after < n
+            && (ssa_tok_punct(source, tokens, mut_after, 59)
+                || ssa_tok_punct(source, tokens, mut_after, 41)
+                || ssa_tok_punct(source, tokens, mut_after, 93)
+                || ssa_tok_punct(source, tokens, mut_after, 125)
+                || ssa_tok_ident(source, tokens, mut_after, "of".clone())
+                || ssa_tok_ident(source, tokens, mut_after, "in".clone())
+                || ssa_asi_boundary_at(source, tokens, mut_after))
+        {
+            break
         }
         mut_i = mut_after + 1
     }
@@ -583,13 +602,13 @@ fn ssa_find_decl_boundary(source: str, tokens: Vec<SalToken>, start: u64) -> u64
     if first.kind == .Punct && first.end - first.start == 1 {
         let ch = source.byte(first.start)
         if ch == 123 {
-            return match ssa_find_close(source.clone(), tokens.clone(), start, 123, 125) {
+            return match ssa_find_close(source, tokens, start, 123, 125) {
                 .Some(v) => v + 1
                 .None => n
             }
         }
         if ch == 91 {
-            return match ssa_find_close(source.clone(), tokens.clone(), start, 91, 93) {
+            return match ssa_find_close(source, tokens, start, 91, 93) {
                 .Some(v) => v + 1
                 .None => n
             }
@@ -598,10 +617,151 @@ fn ssa_find_decl_boundary(source: str, tokens: Vec<SalToken>, start: u64) -> u64
     start + 1
 }
 
+fn ssa_has_line_terminator(source: str, start: u64, end: u64) -> bool {
+    if start >= end || end > source.len() {
+        return false
+    }
+    let i = start
+    while i < end {
+        let b = source.byte(i)
+        if b == 10 || b == 13 {
+            return true
+        }
+        if b == 226 && i + 2 < end && source.byte(i + 1) == 128
+            && (source.byte(i + 2) == 168 || source.byte(i + 2) == 169)
+        {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn ssa_tok_can_end_expr(source: str, tokens: Vec<SalToken>, idx: u64) -> bool {
+    if idx >= tokens.len() {
+        return false
+    }
+    let t = tokens[idx]
+    if t.kind == .Ident {
+        let w = source[t.start..t.end]
+        if w == "typeof" || w == "void" || w == "delete" || w == "new"
+            || w == "yield" || w == "await" || w == "in" || w == "instanceof"
+            || w == "as" || w == "satisfies" || w == "return" || w == "throw"
+            || w == "case" || w == "else" || w == "do" || w == "export"
+            || w == "default" || w == "extends" || w == "const" || w == "let"
+            || w == "var" || w == "function" || w == "class" || w == "if"
+            || w == "for" || w == "while" || w == "switch" || w == "try"
+            || w == "catch" || w == "finally" || w == "with" || w == "import"
+            || w == "debugger" || w == "break" || w == "continue"
+        {
+            return false
+        }
+        return true
+    }
+    if t.kind == .Punct && t.end - t.start == 1 {
+        let ch = source.byte(t.start)
+        if ch == 41 || ch == 93 || ch == 125 {
+            return true
+        }
+        if (ch == 43 || ch == 45) && idx > 0 {
+            let prev = tokens[idx - 1]
+            if prev.kind == .Punct && prev.end - prev.start == 1
+                && prev.end == t.start && source.byte(prev.start) == ch
+            {
+                return true
+            }
+        }
+        if ch == 33 && idx > 0 {
+            let prev = tokens[idx - 1]
+            if prev.end <= t.start
+                && !ssa_has_line_terminator(source, prev.end, t.start)
+                && ssa_tok_can_end_expr(source, tokens, idx - 1)
+            {
+                return true
+            }
+        }
+        return false
+    }
+    true
+}
+
+fn ssa_token_continues_expr(source: str, tokens: Vec<SalToken>, idx: u64) -> bool {
+    if idx >= tokens.len() {
+        return false
+    }
+    let t = tokens[idx]
+    if t.kind == .Template {
+        return true
+    }
+    if t.kind == .Ident {
+        let w = source[t.start..t.end]
+        return w == "in" || w == "instanceof"
+    }
+    if t.kind != .Punct || t.end - t.start != 1 {
+        return false
+    }
+    let ch = source.byte(t.start)
+    if ch == 43 || ch == 45 {
+        if idx + 1 < tokens.len() {
+            let next = tokens[idx + 1]
+            if next.kind == .Punct && next.end - next.start == 1
+                && t.end == next.start && source.byte(next.start) == ch
+            {
+                return false
+            }
+        }
+        return true
+    }
+    if ch == 33 {
+        if idx + 1 < tokens.len() {
+            let next = tokens[idx + 1]
+            if next.kind == .Punct && t.end == next.start && source.byte(next.start) == 61 {
+                return true
+            }
+        }
+        return false
+    }
+    if ch == 126 {
+        return false
+    }
+    if ch == 40 || ch == 91 || ch == 46 || ch == 63
+        || ch == 42 || ch == 47 || ch == 37
+        || ch == 60 || ch == 62 || ch == 61
+        || ch == 38 || ch == 124 || ch == 94 || ch == 58
+    {
+        return true
+    }
+    false
+}
+
+fn ssa_asi_boundary_at(source: str, tokens: Vec<SalToken>, idx: u64) -> bool {
+    if idx == 0 || idx >= tokens.len() {
+        return false
+    }
+    let prev = tokens[idx - 1]
+    let cur = tokens[idx]
+    if prev.end > cur.start {
+        return false
+    }
+    if !ssa_has_line_terminator(source, prev.end, cur.start) {
+        return false
+    }
+    if !ssa_tok_can_end_expr(source, tokens, idx - 1) {
+        return false
+    }
+    if ssa_token_continues_expr(source, tokens, idx) {
+        return false
+    }
+    true
+}
+
 fn ssa_find_type_end(source: str, tokens: Vec<SalToken>, start: u64) -> u64 {
     let depth: u64 = 0
     let i = start
     while i < tokens.len() {
+        if depth == 0 && i > start && ssa_asi_boundary_at(source, tokens, i) {
+            return i
+        }
         if tokens[i].kind == .Punct && tokens[i].end - tokens[i].start == 1 {
             let ch = source.byte(tokens[i].start)
             if ch == 40 || ch == 91 || ch == 123 || ch == 60 {
@@ -623,6 +783,9 @@ fn ssa_find_init_end(source: str, tokens: Vec<SalToken>, start: u64) -> u64 {
     let depth: u64 = 0
     let i = start
     while i < tokens.len() {
+        if depth == 0 && i > start && ssa_asi_boundary_at(source, tokens, i) {
+            return i
+        }
         if tokens[i].kind == .Punct && tokens[i].end - tokens[i].start == 1 {
             let ch = source.byte(tokens[i].start)
             if ch == 40 || ch == 91 || ch == 123 {
@@ -652,11 +815,11 @@ fn ssa_parse_import_bindings(mut c: SsaCtx, source: str, tokens: Vec<SalToken>, 
     if mut_i >= n {
         return
     }
-    if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 40) || ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 46) {
+    if ssa_tok_punct(source, tokens, mut_i, 40) || ssa_tok_punct(source, tokens, mut_i, 46) {
         return
     }
     let decl_type = false
-    if ssa_tok_ident(source.clone(), tokens.clone(), mut_i, "type".clone()) && mut_i + 1 < n {
+    if ssa_tok_ident(source, tokens, mut_i, "type".clone()) && mut_i + 1 < n {
         let nt = tokens[mut_i + 1]
         if nt.kind == .Ident {
             let w = source[nt.start..nt.end].clone()
@@ -690,13 +853,13 @@ fn ssa_parse_import_bindings(mut c: SsaCtx, source: str, tokens: Vec<SalToken>, 
             local_kinds.push(0)
         }
         mut_j += 1
-        if ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 44) {
+        if ssa_tok_punct(source, tokens, mut_j, 44) {
             mut_j += 1
         }
     }
-    if mut_j < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 42) {
+    if mut_j < n && ssa_tok_punct(source, tokens, mut_j, 42) {
         mut_j += 1
-        if ssa_tok_ident(source.clone(), tokens.clone(), mut_j, "as".clone()) && mut_j + 1 < n {
+        if ssa_tok_ident(source, tokens, mut_j, "as".clone()) && mut_j + 1 < n {
             let lt = tokens[mut_j + 1]
             if lt.kind == .Ident {
                 if !decl_type {
@@ -707,21 +870,21 @@ fn ssa_parse_import_bindings(mut c: SsaCtx, source: str, tokens: Vec<SalToken>, 
             }
         }
         end = mut_j
-    } else if mut_j < n && ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 123) {
+    } else if mut_j < n && ssa_tok_punct(source, tokens, mut_j, 123) {
         mut_j += 1
         while mut_j < n {
-            if ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 125) {
+            if ssa_tok_punct(source, tokens, mut_j, 125) {
                 mut_j += 1
                 break
             }
-            if ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 44) {
+            if ssa_tok_punct(source, tokens, mut_j, 44) {
                 mut_j += 1
                 continue
             }
             let spec_type = false
-            if ssa_tok_ident(source.clone(), tokens.clone(), mut_j, "type".clone()) && mut_j + 1 < n {
+            if ssa_tok_ident(source, tokens, mut_j, "type".clone()) && mut_j + 1 < n {
                 let nt = tokens[mut_j + 1]
-                if nt.kind == .Ident && !ssa_tok_ident(source.clone(), tokens.clone(), mut_j + 1, "as".clone()) {
+                if nt.kind == .Ident && !ssa_tok_ident(source, tokens, mut_j + 1, "as".clone()) {
                     spec_type = true
                     mut_j += 1
                 } else if nt.kind == .String {
@@ -736,13 +899,13 @@ fn ssa_parse_import_bindings(mut c: SsaCtx, source: str, tokens: Vec<SalToken>, 
             let imported = if it.kind == .Ident {
                 source[it.start..it.end].clone()
             } else if it.kind == .String {
-                sal_token_string_value(source.clone(), it) ?? "".clone()
+                sal_token_string_value(source, it) ?? "".clone()
             } else {
                 break
             }
             mut_j += 1
             let local = imported.clone()
-            if ssa_tok_ident(source.clone(), tokens.clone(), mut_j, "as".clone()) && mut_j + 1 < n && tokens[mut_j + 1].kind == .Ident {
+            if ssa_tok_ident(source, tokens, mut_j, "as".clone()) && mut_j + 1 < n && tokens[mut_j + 1].kind == .Ident {
                 let lt = tokens[mut_j + 1]
                 local = source[lt.start..lt.end].clone()
                 mut_j += 2
@@ -762,13 +925,13 @@ fn ssa_parse_import_bindings(mut c: SsaCtx, source: str, tokens: Vec<SalToken>, 
             sidx = mut_k
             break
         }
-        if ssa_tok_punct(source.clone(), tokens.clone(), mut_k, 59) || ssa_tok_punct(source.clone(), tokens.clone(), mut_k, 40) {
+        if ssa_tok_punct(source, tokens, mut_k, 59) || ssa_tok_punct(source, tokens, mut_k, 40) {
             break
         }
         mut_k += 1
     }
     let module_name = if sidx < n {
-        sal_token_string_value(source.clone(), tokens[sidx]) ?? "".clone()
+        sal_token_string_value(source, tokens[sidx]) ?? "".clone()
     } else {
         "".clone()
     }
@@ -831,7 +994,7 @@ fn ssa_callee_expect(
         return ssa_identified_ident(c, scope_id, name, offset)
     }
     if end - start == 3 {
-        if tokens[start].kind == .Ident && ssa_tok_punct(source.clone(), tokens.clone(), start + 1, 46)
+        if tokens[start].kind == .Ident && ssa_tok_punct(source, tokens, start + 1, 46)
             && tokens[start + 2].kind == .Ident
         {
             let prop = source[tokens[start + 2].start..tokens[start + 2].end].clone()
@@ -842,10 +1005,10 @@ fn ssa_callee_expect(
         }
     }
     if end - start == 4 && tokens[start].kind == .Ident && tokens[start + 2].kind == .String
-        && ssa_tok_punct(source.clone(), tokens.clone(), start + 1, 91)
-        && ssa_tok_punct(source.clone(), tokens.clone(), start + 3, 93)
+        && ssa_tok_punct(source, tokens, start + 1, 91)
+        && ssa_tok_punct(source, tokens, start + 3, 93)
     {
-        let prop = sal_token_string_value(source.clone(), tokens[start + 2]) ?? "".clone()
+        let prop = sal_token_string_value(source, tokens[start + 2]) ?? "".clone()
         if prop == "expect" {
             let obj = source[tokens[start].start..tokens[start].end].clone()
             return ssa_identified_member(c, scope_id, obj)
@@ -867,16 +1030,16 @@ fn ssa_wrapper_call_tokens(
     // Accept optional `return`, exact `callee(param)` and optional trailing `;`.
     let mut_s = start
     let mut_e = end
-    if mut_s < mut_e && ssa_tok_ident(source.clone(), tokens.clone(), mut_s, "return".clone()) {
+    if mut_s < mut_e && ssa_tok_ident(source, tokens, mut_s, "return".clone()) {
         mut_s += 1
     }
-    if mut_e > mut_s && ssa_tok_punct(source.clone(), tokens.clone(), mut_e - 1, 59) {
+    if mut_e > mut_s && ssa_tok_punct(source, tokens, mut_e - 1, 59) {
         mut_e -= 1
     }
-    if mut_s >= mut_e || !ssa_tok_punct(source.clone(), tokens.clone(), mut_e - 1, 41) {
+    if mut_s >= mut_e || !ssa_tok_punct(source, tokens, mut_e - 1, 41) {
         return false
     }
-    let open = match ssa_find_open(source.clone(), tokens.clone(), mut_e - 1, 40, 41) {
+    let open = match ssa_find_open(source, tokens, mut_e - 1, 40, 41) {
         .Some(v) => v
         .None => return false,
     }
@@ -914,21 +1077,21 @@ fn ssa_transparent_wrapper(
     if start >= end {
         return false
     }
-    if ssa_tok_ident(source.clone(), tokens.clone(), start, "async".clone()) {
+    if ssa_tok_ident(source, tokens, start, "async".clone()) {
         return false
     }
-    if ssa_tok_ident(source.clone(), tokens.clone(), start, "function".clone()) {
+    if ssa_tok_ident(source, tokens, start, "function".clone()) {
         let mut_j = start + 1
-        if mut_j < end && ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 42) {
+        if mut_j < end && ssa_tok_punct(source, tokens, mut_j, 42) {
             return false
         }
         if mut_j < end && tokens[mut_j].kind == .Ident {
             mut_j += 1
         }
-        if mut_j >= end || !ssa_tok_punct(source.clone(), tokens.clone(), mut_j, 40) {
+        if mut_j >= end || !ssa_tok_punct(source, tokens, mut_j, 40) {
             return false
         }
-        let close = match ssa_find_close(source.clone(), tokens.clone(), mut_j, 40, 41) {
+        let close = match ssa_find_close(source, tokens, mut_j, 40, 41) {
             .Some(v) => v
             .None => return false,
         }
@@ -937,10 +1100,10 @@ fn ssa_transparent_wrapper(
         }
         let param = source[tokens[mut_j + 1].start..tokens[mut_j + 1].end].clone()
         let mut_b = close + 1
-        if mut_b >= end || !ssa_tok_punct(source.clone(), tokens.clone(), mut_b, 123) {
+        if mut_b >= end || !ssa_tok_punct(source, tokens, mut_b, 123) {
             return false
         }
-        let body_close = match ssa_find_close(source.clone(), tokens.clone(), mut_b, 123, 125) {
+        let body_close = match ssa_find_close(source, tokens, mut_b, 123, 125) {
             .Some(v) => v
             .None => return false,
         }
@@ -971,7 +1134,7 @@ fn ssa_transparent_wrapper(
                 if depth > 0 {
                     depth -= 1
                 }
-            } else if ch == 61 && depth == 0 && ssa_tok_punct(source.clone(), tokens.clone(), mut_i + 1, 62)
+            } else if ch == 61 && depth == 0 && ssa_tok_punct(source, tokens, mut_i + 1, 62)
                 && tokens[mut_i].end == tokens[mut_i + 1].start
             {
                 mut_arr = mut_i
@@ -985,8 +1148,8 @@ fn ssa_transparent_wrapper(
     }
     let param: str = if mut_arr == start + 1 && tokens[start].kind == .Ident {
         source[tokens[start].start..tokens[start].end].clone()
-    } else if ssa_tok_punct(source.clone(), tokens.clone(), start, 40) {
-        let close = match ssa_find_close(source.clone(), tokens.clone(), start, 40, 41) {
+    } else if ssa_tok_punct(source, tokens, start, 40) {
+        let close = match ssa_find_close(source, tokens, start, 40, 41) {
             .Some(v) => v
             .None => return false,
         };
@@ -1001,8 +1164,8 @@ fn ssa_transparent_wrapper(
     if body_start >= end {
         return false
     }
-    if ssa_tok_punct(source.clone(), tokens.clone(), body_start, 123) {
-        let close = match ssa_find_close(source.clone(), tokens.clone(), body_start, 123, 125) {
+    if ssa_tok_punct(source, tokens, body_start, 123) {
+        let close = match ssa_find_close(source, tokens, body_start, 123, 125) {
             .Some(v) => v
             .None => return false,
         };
@@ -1050,15 +1213,15 @@ fn ssa_eval_alias(
     }
     // namespace member: globals.expect / globals["expect"]
     let ns_obj: Option<str> = if e - s == 3 && tokens[s].kind == .Ident
-        && ssa_tok_punct(source.clone(), tokens.clone(), s + 1, 46)
+        && ssa_tok_punct(source, tokens, s + 1, 46)
         && tokens[s + 2].kind == .Ident
         && source[tokens[s + 2].start..tokens[s + 2].end] == "expect"
     {
         .Some(source[tokens[s].start..tokens[s].end].clone())
     } else if e - s == 4 && tokens[s].kind == .Ident && tokens[s + 2].kind == .String
-        && ssa_tok_punct(source.clone(), tokens.clone(), s + 1, 91)
-        && ssa_tok_punct(source.clone(), tokens.clone(), s + 3, 93)
-        && (sal_token_string_value(source.clone(), tokens[s + 2]) ?? "".clone()) == "expect"
+        && ssa_tok_punct(source, tokens, s + 1, 91)
+        && ssa_tok_punct(source, tokens, s + 3, 93)
+        && (sal_token_string_value(source, tokens[s + 2]) ?? "".clone()) == "expect"
     {
         .Some(source[tokens[s].start..tokens[s].end].clone())
     } else {
@@ -1116,7 +1279,7 @@ fn ssa_resolve_aliases(mut c: SsaCtx, source: str, tokens: Vec<SalToken>) {
                 i += 1
                 continue
             }
-            if ssa_eval_alias(c, source.clone(), tokens.clone(), alias.clone()) {
+            if ssa_eval_alias(c, source, tokens, alias.clone()) {
                 match ssa_find_binding_local(c, alias.scope_id, alias.name.clone()) {
                     .Some(idx) => {
                         let astart = if alias.hoisted { -1 } else { alias.start_offset.to_i64() }
@@ -1146,12 +1309,12 @@ fn ssa_record_snapshot(
 ) {
     // method_ident_idx points at the method identifier (direct) or string (computed).
     let args_open = if is_computed {
-        if method_ident_idx + 2 >= tokens.len() || !ssa_tok_punct(source.clone(), tokens.clone(), method_ident_idx + 2, 40) {
+        if method_ident_idx + 2 >= tokens.len() || !ssa_tok_punct(source, tokens, method_ident_idx + 2, 40) {
             return
         }
         method_ident_idx + 2
     } else {
-        if method_ident_idx + 1 >= tokens.len() || !ssa_tok_punct(source.clone(), tokens.clone(), method_ident_idx + 1, 40) {
+        if method_ident_idx + 1 >= tokens.len() || !ssa_tok_punct(source, tokens, method_ident_idx + 1, 40) {
             return
         }
         method_ident_idx + 1
@@ -1160,10 +1323,10 @@ fn ssa_record_snapshot(
     if dot_idx == 0 {
         return
     }
-    if !is_computed && !ssa_tok_punct(source.clone(), tokens.clone(), dot_idx, 46) {
+    if !is_computed && !ssa_tok_punct(source, tokens, dot_idx, 46) {
         return
     }
-    let args_close = match ssa_find_close(source.clone(), tokens.clone(), args_open, 40, 41) {
+    let args_close = match ssa_find_close(source, tokens, args_open, 40, 41) {
         .Some(v) => v
         .None => return,
     };
@@ -1177,7 +1340,7 @@ fn ssa_record_snapshot(
     let mut_seg_start = arg_start
     while mut_i <= arg_end {
         let at_end = mut_i == arg_end
-        let comma = !at_end && ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 44)
+        let comma = !at_end && ssa_tok_punct(source, tokens, mut_i, 44)
         if at_end || comma {
             // Check top-level comma.
             let mut_depth: u64 = 0
@@ -1219,7 +1382,7 @@ fn ssa_record_snapshot(
     if !(lit.kind == .String || (lit.kind == .Template && !lit.has_expr)) || !lit.closed {
         return
     }
-    let text = sal_token_string_value(source.clone(), lit) ?? return
+    let text = sal_token_string_value(source, lit) ?? return
     let line_count: u64 = 1
     let mut_ln = 0
     while mut_ln < text.len() {
@@ -1249,7 +1412,7 @@ fn ssa_record_snapshot(
         if mut_base_dot >= 2 && tokens[mut_base_dot - 1].kind == .Ident {
             let pname = source[tokens[mut_base_dot - 1].start..tokens[mut_base_dot - 1].end].clone()
             if (pname == "not" || pname == "resolves" || pname == "rejects")
-                && ssa_tok_punct(source.clone(), tokens.clone(), mut_base_dot - 2, 46)
+                && ssa_tok_punct(source, tokens, mut_base_dot - 2, 46)
             {
                 mut_base_dot -= 2
                 mut_chain = true
@@ -1261,10 +1424,10 @@ fn ssa_record_snapshot(
         return
     }
     let receiver_close = mut_base_dot - 1
-    if !ssa_tok_punct(source.clone(), tokens.clone(), receiver_close, 41) {
+    if !ssa_tok_punct(source, tokens, receiver_close, 41) {
         return
     }
-    let receiver_open = match ssa_find_open(source.clone(), tokens.clone(), receiver_close, 40, 41) {
+    let receiver_open = match ssa_find_open(source, tokens, receiver_close, 40, 41) {
         .Some(v) => v
         .None => return,
     };
@@ -1272,18 +1435,18 @@ fn ssa_record_snapshot(
         return
     }
     let callee_end = receiver_open
-    let callee_start = ssa_find_callee_start(source.clone(), tokens.clone(), callee_end)
+    let callee_start = ssa_find_callee_start(source, tokens, callee_end)
     let mut_cs: u64 = 999999
     let mut_ce: u64 = 999999
     // Find callee start/end: scan backwards over one identifier or member chain.
     let last = receiver_open - 1
     if tokens[last].kind == .Ident {
-        if last >= 2 && ssa_tok_punct(source.clone(), tokens.clone(), last - 1, 46) && tokens[last - 2].kind == .Ident {
+        if last >= 2 && ssa_tok_punct(source, tokens, last - 1, 46) && tokens[last - 2].kind == .Ident {
             // namespace.expect
             mut_cs = last - 2
             mut_ce = last + 1
-        } else if last >= 3 && ssa_tok_punct(source.clone(), tokens.clone(), last - 1, 93)
-            && tokens[last - 2].kind == .String && ssa_tok_punct(source.clone(), tokens.clone(), last - 3, 91)
+        } else if last >= 3 && ssa_tok_punct(source, tokens, last - 1, 93)
+            && tokens[last - 2].kind == .String && ssa_tok_punct(source, tokens, last - 3, 91)
             && last >= 4 && tokens[last - 4].kind == .Ident
         {
             // namespace["expect"]
@@ -1293,11 +1456,11 @@ fn ssa_record_snapshot(
             mut_cs = last
             mut_ce = last + 1
         }
-    } else if ssa_tok_punct(source.clone(), tokens.clone(), last, 93) {
-        match ssa_find_open(source.clone(), tokens.clone(), last, 91, 93) {
+    } else if ssa_tok_punct(source, tokens, last, 93) {
+        match ssa_find_open(source, tokens, last, 91, 93) {
             .Some(ob) => {
                 if ob >= 1 && tokens[ob - 1].kind == .Ident && ob + 2 == last
-                    && (sal_token_string_value(source.clone(), tokens[ob + 1]) ?? "".clone()) == "expect"
+                    && (sal_token_string_value(source, tokens[ob + 1]) ?? "".clone()) == "expect"
                 {
                     mut_cs = ob - 1
                     mut_ce = last + 1
@@ -1338,7 +1501,7 @@ fn ssa_is_arrow_start(tokens: Vec<SalToken>, idx: u64) -> bool {
 }
 
 fn ssa_token_is_arrow(source: str, tokens: Vec<SalToken>, idx: u64) -> bool {
-    ssa_is_arrow_start(tokens.clone(), idx)
+    ssa_is_arrow_start(tokens, idx)
         && source.byte(tokens[idx].start) == 61
         && source.byte(tokens[idx + 1].start) == 62
 }
@@ -1372,7 +1535,7 @@ fn ssa_pop_scope(mut scope_stack: Vec<i64>) {
 }
 
 fn ssa_find_brace_back(source: str, tokens: Vec<SalToken>, close_idx: u64, open_ch: u8, close_ch: u8) -> Option<u64> {
-    ssa_find_open(source.clone(), tokens.clone(), close_idx, open_ch, close_ch)
+    ssa_find_open(source, tokens, close_idx, open_ch, close_ch)
 }
 
 fn ssa_template_expr_ranges(
@@ -1387,14 +1550,14 @@ fn ssa_template_expr_ranges(
         let b = source.byte(p)
         if b == 92 {
             if p + 1 < stop {
-                p = utf8_char_end(source.clone(), p + 1)
+                p = utf8_char_end(source, p + 1)
             } else {
                 p += 1
             }
             continue
         }
         if b == 36 && p + 1 < stop && source.byte(p + 1) == 123 {
-            let br = sal_skip_braced(source.clone(), p + 2, 0, true)
+            let br = sal_skip_braced(source, p + 2, 0, true)
             if !br.1 {
                 break
             }
@@ -1403,7 +1566,7 @@ fn ssa_template_expr_ranges(
             p = br.0
             continue
         }
-        p = utf8_char_end(source.clone(), p)
+        p = utf8_char_end(source, p)
     }
 }
 
@@ -1422,7 +1585,7 @@ fn ssa_expand_template_tokens(
             continue
         }
         let ranges: Vec<(u64, u64)> = Vec.new()
-        ssa_template_expr_ranges(source.clone(), tok.start, tok.end, mut ranges)
+        ssa_template_expr_ranges(source, tok.start, tok.end, mut ranges)
         for range in ranges {
             if range.1 <= range.0 || range.1 > source.len() {
                 continue
@@ -1442,7 +1605,7 @@ fn ssa_expand_template_tokens(
                     has_expr: inner.has_expr,
                 })
             }
-            let expanded = ssa_expand_template_tokens(source.clone(), shifted, depth + 1)
+            let expanded = ssa_expand_template_tokens(source, shifted, depth + 1)
             for inner in expanded {
                 out.push(inner)
             }
@@ -1462,7 +1625,7 @@ pub fn ssa_scan_snapshots(
 ) -> Vec<SourceSnapshot> {
     let out: Vec<SourceSnapshot> = Vec.new()
     let line_starts = position_line_starts.clone()
-    let tokens = ssa_expand_template_tokens(parse_content.clone(), tokens, 0)
+    let tokens = ssa_expand_template_tokens(parse_content, tokens, 0)
     let mut_c = ssa_ctx_new()
     let scope_stack: Vec<i64> = Vec.new()
     scope_stack.push(0)
@@ -1493,7 +1656,7 @@ pub fn ssa_scan_snapshots(
         if tok.kind == .Punct && tok.end - tok.start == 1 {
             let ch = parse_content.byte(tok.start)
             if ch == 123 {
-                if ssa_in_vec_u64(body_opens.clone(), i) {
+                if ssa_in_vec_u64(body_opens, i) {
                     brace_scopes.push(false)
                     ssa_remove_vec_u64(mut body_opens, i)
                 } else {
@@ -1511,7 +1674,7 @@ pub fn ssa_scan_snapshots(
                         ssa_pop_scope(mut scope_stack)
                     }
                 }
-                if ssa_in_vec_u64(body_close_pops.clone(), i) {
+                if ssa_in_vec_u64(body_close_pops, i) {
                     ssa_pop_scope(mut scope_stack)
                     ssa_remove_vec_u64(mut body_close_pops, i)
                 }
@@ -1522,16 +1685,16 @@ pub fn ssa_scan_snapshots(
         if tok.kind == .Ident {
             let word = parse_content[tok.start..tok.end].clone()
             if word == "import" {
-                ssa_parse_import_bindings(mut mut_c, parse_content.clone(), tokens.clone(), i, cur_scope)
+                ssa_parse_import_bindings(mut mut_c, parse_content, tokens, i, cur_scope)
             }
             if word == "var" || word == "let" || word == "const" {
-                ssa_parse_declaration(mut mut_c, parse_content.clone(), tokens.clone(), i, cur_scope)
+                ssa_parse_declaration(mut mut_c, parse_content, tokens, i, cur_scope)
             }
             if word == "function" {
                 // Parse a function/arrow wrapper scope and skip parameters to the body.
                 let mut_j = i + 1
                 let mut_gen = false
-                if mut_j < n && ssa_tok_punct(parse_content.clone(), tokens.clone(), mut_j, 42) {
+                if mut_j < n && ssa_tok_punct(parse_content, tokens, mut_j, 42) {
                     mut_gen = true
                     mut_j += 1
                 }
@@ -1540,26 +1703,26 @@ pub fn ssa_scan_snapshots(
                     mut_name = parse_content[tokens[mut_j].start..tokens[mut_j].end].clone()
                     mut_j += 1
                 }
-                if mut_j < n && ssa_tok_punct(parse_content.clone(), tokens.clone(), mut_j, 40) {
-                    let pclose = ssa_find_close(parse_content.clone(), tokens.clone(), mut_j, 40, 41) ?? (n - 1)
+                if mut_j < n && ssa_tok_punct(parse_content, tokens, mut_j, 40) {
+                    let pclose = ssa_find_close(parse_content, tokens, mut_j, 40, 41) ?? (n - 1)
                     let outer_scope = cur_scope
-                    let prev_decl = i == 0 || ssa_tok_punct(parse_content.clone(), tokens.clone(), i - 1, 59)
-                        || ssa_tok_punct(parse_content.clone(), tokens.clone(), i - 1, 125)
-                        || ssa_tok_ident(parse_content.clone(), tokens.clone(), i - 1, "export".clone())
-                        || ssa_tok_ident(parse_content.clone(), tokens.clone(), i - 1, "default".clone())
+                    let prev_decl = i == 0 || ssa_tok_punct(parse_content, tokens, i - 1, 59)
+                        || ssa_tok_punct(parse_content, tokens, i - 1, 125)
+                        || ssa_tok_ident(parse_content, tokens, i - 1, "export".clone())
+                        || ssa_tok_ident(parse_content, tokens, i - 1, "default".clone())
                     let fscope = ssa_push_scope(mut mut_c, outer_scope, true)
                     // Declare parameter patterns.
                     let pstart = mut_j + 1
                     let pend = pclose
                     let mut_ps = pstart
                     while mut_ps < pend {
-                        let pcomma = ssa_top_comma(parse_content.clone(), tokens.clone(), mut_ps, pend) ?? pend
+                        let pcomma = ssa_top_comma(parse_content, tokens, mut_ps, pend) ?? pend
                         if pcomma > mut_ps {
-                            let pe = ssa_find_top_assign(parse_content.clone(), tokens.clone(), mut_ps, pcomma)
+                            let pe = ssa_find_top_assign(parse_content, tokens, mut_ps, pcomma)
                             ssa_declare_pattern(
                                 mut mut_c,
-                                parse_content.clone(),
-                                tokens.clone(),
+                                parse_content,
+                                tokens,
                                 mut_ps,
                                 pe,
                                 fscope,
@@ -1575,10 +1738,10 @@ pub fn ssa_scan_snapshots(
                         ssa_declare(mut mut_c, fscope, mut_name.clone(), -1)
                         if prev_decl && !mut_gen {
                             // Candidate wrapper: init range is function keyword .. body close + 1.
-                            let body_open = mut_find_func_body(parse_content.clone(), tokens.clone(), pclose + 1)
+                            let body_open = mut_find_func_body(parse_content, tokens, pclose + 1)
                             let mut_be: u64 = n
                             if body_open < n {
-                                mut_be = (ssa_find_close(parse_content.clone(), tokens.clone(), body_open, 123, 125) ?? (n - 1)) + 1
+                                mut_be = (ssa_find_close(parse_content, tokens, body_open, 123, 125) ?? (n - 1)) + 1
                             }
                             mut_c.aliases.push(SsaAlias {
                                 name: mut_name.clone(),
@@ -1591,9 +1754,9 @@ pub fn ssa_scan_snapshots(
                             })
                         }
                     }
-                    let body_open = mut_find_func_body(parse_content.clone(), tokens.clone(), pclose + 1)
-                    if body_open < n && ssa_tok_punct(parse_content.clone(), tokens.clone(), body_open, 123) {
-                        let body_close = ssa_find_close(parse_content.clone(), tokens.clone(), body_open, 123, 125) ?? (n - 1)
+                    let body_open = mut_find_func_body(parse_content, tokens, pclose + 1)
+                    if body_open < n && ssa_tok_punct(parse_content, tokens, body_open, 123) {
+                        let body_close = ssa_find_close(parse_content, tokens, body_open, 123, 125) ?? (n - 1)
                         scope_stack.push(fscope)
                         body_opens.push(body_open)
                         body_close_pops.push(body_close)
@@ -1607,24 +1770,24 @@ pub fn ssa_scan_snapshots(
             if word == "class" {
                 let mut_j = i + 1
                 let mut_name = ""
-                if mut_j < n && tokens[mut_j].kind == .Ident && !ssa_tok_ident(parse_content.clone(), tokens.clone(), mut_j, "extends".clone()) {
+                if mut_j < n && tokens[mut_j].kind == .Ident && !ssa_tok_ident(parse_content, tokens, mut_j, "extends".clone()) {
                     mut_name = parse_content[tokens[mut_j].start..tokens[mut_j].end].clone()
                     mut_j += 1
                 }
                 let mut_bo: u64 = n
                 let mut_k = mut_j
                 while mut_k < n {
-                    if ssa_tok_punct(parse_content.clone(), tokens.clone(), mut_k, 123) {
+                    if ssa_tok_punct(parse_content, tokens, mut_k, 123) {
                         mut_bo = mut_k
                         break
                     }
-                    if ssa_tok_punct(parse_content.clone(), tokens.clone(), mut_k, 59) {
+                    if ssa_tok_punct(parse_content, tokens, mut_k, 59) {
                         break
                     }
                     mut_k += 1
                 }
                 if mut_bo < n {
-                    let mut_close = ssa_find_close(parse_content.clone(), tokens.clone(), mut_bo, 123, 125) ?? (n - 1)
+                    let mut_close = ssa_find_close(parse_content, tokens, mut_bo, 123, 125) ?? (n - 1)
                     let cscope = ssa_push_scope(mut mut_c, cur_scope, false)
                     if mut_name.len() > 0 {
                         ssa_declare(mut mut_c, cscope, mut_name.clone(), -1)
@@ -1636,17 +1799,17 @@ pub fn ssa_scan_snapshots(
                 }
             }
             if word == "catch" {
-                if i + 1 < n && ssa_tok_punct(parse_content.clone(), tokens.clone(), i + 1, 40) {
-                    let pclose = ssa_find_close(parse_content.clone(), tokens.clone(), i + 1, 40, 41) ?? (n - 1)
+                if i + 1 < n && ssa_tok_punct(parse_content, tokens, i + 1, 40) {
+                    let pclose = ssa_find_close(parse_content, tokens, i + 1, 40, 41) ?? (n - 1)
                     let mut_bo: u64 = n
-                    if pclose + 1 < n && ssa_tok_punct(parse_content.clone(), tokens.clone(), pclose + 1, 123) {
+                    if pclose + 1 < n && ssa_tok_punct(parse_content, tokens, pclose + 1, 123) {
                         mut_bo = pclose + 1
                     }
                     if mut_bo < n {
-                        let mut_close = ssa_find_close(parse_content.clone(), tokens.clone(), mut_bo, 123, 125) ?? (n - 1)
+                        let mut_close = ssa_find_close(parse_content, tokens, mut_bo, 123, 125) ?? (n - 1)
                         let cscope = ssa_push_scope(mut mut_c, cur_scope, false)
                         if pclose > i + 2 {
-                            ssa_declare_pattern(mut mut_c, parse_content.clone(), tokens.clone(), i + 2, pclose, cscope, -1)
+                            ssa_declare_pattern(mut mut_c, parse_content, tokens, i + 2, pclose, cscope, -1)
                         }
                         scope_stack.push(cscope)
                         body_opens.push(mut_bo)
@@ -1656,8 +1819,8 @@ pub fn ssa_scan_snapshots(
                 }
             }
             if word == "for" {
-                if i + 1 < n && ssa_tok_punct(parse_content.clone(), tokens.clone(), i + 1, 40) {
-                    let close = ssa_find_close(parse_content.clone(), tokens.clone(), i + 1, 40, 41) ?? (n - 1)
+                if i + 1 < n && ssa_tok_punct(parse_content, tokens, i + 1, 40) {
+                    let close = ssa_find_close(parse_content, tokens, i + 1, 40, 41) ?? (n - 1)
                     // Find top-level of/in in loop header.
                     let mut_depth: u64 = 0
                     let mut_k = i + 2
@@ -1683,14 +1846,14 @@ pub fn ssa_scan_snapshots(
                     }
                     if mut_of < n {
                         let mut_start = i + 2
-                        if ssa_tok_ident(parse_content.clone(), tokens.clone(), mut_start, "var".clone())
-                            || ssa_tok_ident(parse_content.clone(), tokens.clone(), mut_start, "let".clone())
-                            || ssa_tok_ident(parse_content.clone(), tokens.clone(), mut_start, "const".clone())
+                        if ssa_tok_ident(parse_content, tokens, mut_start, "var".clone())
+                            || ssa_tok_ident(parse_content, tokens, mut_start, "let".clone())
+                            || ssa_tok_ident(parse_content, tokens, mut_start, "const".clone())
                         {
                             mut_start += 1
                         }
                         let names: Vec<str> = Vec.new()
-                        ssa_collect_pattern(parse_content.clone(), tokens.clone(), mut_start, mut_of, mut names)
+                        ssa_collect_pattern(parse_content, tokens, mut_start, mut_of, mut names)
                         for name in names {
                             ssa_add_write(mut mut_c, cur_scope, name.clone(), false)
                         }
@@ -1700,23 +1863,23 @@ pub fn ssa_scan_snapshots(
         }
         if tok.kind == .Punct && tok.end - tok.start == 1 {
             // Arrow detection at `=` followed by `>`.
-            if parse_content.byte(tok.start) == 61 && ssa_token_is_arrow(parse_content.clone(), tokens.clone(), i) {
+            if parse_content.byte(tok.start) == 61 && ssa_token_is_arrow(parse_content, tokens, i) {
                 // Parameter scope starts at the arrow.
                 let fscope = ssa_push_scope(mut mut_c, cur_scope, true)
                 let prev = i - 1
                 if prev < n && tokens[prev].kind == .Ident {
                     let pname = parse_content[tokens[prev].start..tokens[prev].end].clone()
-                    ssa_declare_pattern(mut mut_c, parse_content.clone(), tokens.clone(), prev, prev + 1, fscope, -1)
+                    ssa_declare_pattern(mut mut_c, parse_content, tokens, prev, prev + 1, fscope, -1)
                     let _ = pname
-                } else if prev < n && ssa_tok_punct(parse_content.clone(), tokens.clone(), prev, 41) {
-                    match ssa_find_open(parse_content.clone(), tokens.clone(), prev, 40, 41) {
+                } else if prev < n && ssa_tok_punct(parse_content, tokens, prev, 41) {
+                    match ssa_find_open(parse_content, tokens, prev, 40, 41) {
                         .Some(op) => {
                             let mut_ps = op + 1
                             while mut_ps < prev {
-                                let pcomma = ssa_top_comma(parse_content.clone(), tokens.clone(), mut_ps, prev) ?? prev
+                                let pcomma = ssa_top_comma(parse_content, tokens, mut_ps, prev) ?? prev
                                 if pcomma > mut_ps {
-                                    let pe = ssa_find_top_assign(parse_content.clone(), tokens.clone(), mut_ps, pcomma)
-                                    ssa_declare_pattern(mut mut_c, parse_content.clone(), tokens.clone(), mut_ps, pe, fscope, -1)
+                                    let pe = ssa_find_top_assign(parse_content, tokens, mut_ps, pcomma)
+                                    ssa_declare_pattern(mut mut_c, parse_content, tokens, mut_ps, pe, fscope, -1)
                                 }
                                 mut_ps = if pcomma < prev { pcomma + 1 } else { prev }
                             }
@@ -1725,8 +1888,8 @@ pub fn ssa_scan_snapshots(
                     }
                 }
                 let body = i + 2
-                if body < n && ssa_tok_punct(parse_content.clone(), tokens.clone(), body, 123) {
-                    let close = ssa_find_close(parse_content.clone(), tokens.clone(), body, 123, 125) ?? (n - 1)
+                if body < n && ssa_tok_punct(parse_content, tokens, body, 123) {
+                    let close = ssa_find_close(parse_content, tokens, body, 123, 125) ?? (n - 1)
                     scope_stack.push(fscope)
                     body_opens.push(body)
                     body_close_pops.push(close)
@@ -1760,13 +1923,13 @@ pub fn ssa_scan_snapshots(
                 continue
             }
             // Assignment / update writes: simple identifiers and namespace members.
-            if i > 0 && ssa_tok_punct(parse_content.clone(), tokens.clone(), i, 61)
-                && !ssa_in_vec_u64(mut_c.skip_eq.clone(), i)
-                && !ssa_token_is_arrow(parse_content.clone(), tokens.clone(), i)
+            if i > 0 && ssa_tok_punct(parse_content, tokens, i, 61)
+                && !ssa_in_vec_u64(mut_c.skip_eq, i)
+                && !ssa_token_is_arrow(parse_content, tokens, i)
             {
                 let prev = i - 1
                 if prev < n && tokens[prev].kind == .Ident {
-                    if prev >= 2 && ssa_tok_punct(parse_content.clone(), tokens.clone(), prev - 1, 46)
+                    if prev >= 2 && ssa_tok_punct(parse_content, tokens, prev - 1, 46)
                         && tokens[prev - 2].kind == .Ident
                     {
                         let obj = parse_content[tokens[prev - 2].start..tokens[prev - 2].end].clone()
@@ -1775,15 +1938,15 @@ pub fn ssa_scan_snapshots(
                         let name = parse_content[tokens[prev].start..tokens[prev].end].clone()
                         ssa_add_write(mut mut_c, cur_scope, name, false)
                     }
-                } else if prev < n && ssa_tok_punct(parse_content.clone(), tokens.clone(), prev, 93) {
-                    match ssa_find_open(parse_content.clone(), tokens.clone(), prev, 91, 93) {
+                } else if prev < n && ssa_tok_punct(parse_content, tokens, prev, 93) {
+                    match ssa_find_open(parse_content, tokens, prev, 91, 93) {
                         .Some(ob) => {
                             if ob > 0 && tokens[ob - 1].kind == .Ident {
                                 let obj = parse_content[tokens[ob - 1].start..tokens[ob - 1].end].clone()
                                 ssa_add_write(mut mut_c, cur_scope, obj, true)
                             } else {
                                 let names: Vec<str> = Vec.new()
-                                ssa_collect_pattern(parse_content.clone(), tokens.clone(), ob, prev + 1, mut names)
+                                ssa_collect_pattern(parse_content, tokens, ob, prev + 1, mut names)
                                 for name in names {
                                     ssa_add_write(mut mut_c, cur_scope, name.clone(), false)
                                 }
@@ -1791,11 +1954,11 @@ pub fn ssa_scan_snapshots(
                         }
                         .None => {}
                     }
-                } else if prev < n && ssa_tok_punct(parse_content.clone(), tokens.clone(), prev, 125) {
-                    match ssa_find_open(parse_content.clone(), tokens.clone(), prev, 123, 125) {
+                } else if prev < n && ssa_tok_punct(parse_content, tokens, prev, 125) {
+                    match ssa_find_open(parse_content, tokens, prev, 123, 125) {
                         .Some(ob) => {
                             let names: Vec<str> = Vec.new()
-                            ssa_collect_pattern(parse_content.clone(), tokens.clone(), ob, prev + 1, mut names)
+                            ssa_collect_pattern(parse_content, tokens, ob, prev + 1, mut names)
                             for name in names {
                                 ssa_add_write(mut mut_c, cur_scope, name.clone(), false)
                             }
@@ -1804,8 +1967,8 @@ pub fn ssa_scan_snapshots(
                     }
                 }
             }
-            if i > 0 && (ssa_tok_punct(parse_content.clone(), tokens.clone(), i, 43)
-                || ssa_tok_punct(parse_content.clone(), tokens.clone(), i, 45))
+            if i > 0 && (ssa_tok_punct(parse_content, tokens, i, 43)
+                || ssa_tok_punct(parse_content, tokens, i, 45))
                 && i + 1 < n && tokens[i + 1].kind == .Punct && tokens[i + 1].end - tokens[i + 1].start == 1
                 && tokens[i + 1].start == tok.start + 1 && parse_content.byte(tokens[i + 1].start) == parse_content.byte(tok.start)
             {
@@ -1822,11 +1985,11 @@ pub fn ssa_scan_snapshots(
         if tok.kind == .Ident {
             let word = parse_content[tok.start..tok.end].clone()
             if word == "toMatchInlineSnapshot" || word == "toThrowErrorMatchingInlineSnapshot" {
-                if i >= 2 && ssa_tok_punct(parse_content.clone(), tokens.clone(), i - 1, 46) {
+                if i >= 2 && ssa_tok_punct(parse_content, tokens, i - 1, 46) {
                     ssa_record_snapshot(
                         mut mut_c,
-                        parse_content.clone(),
-                        tokens.clone(),
+                        parse_content,
+                        tokens,
                         i,
                         false,
                         cur_scope,
@@ -1835,14 +1998,14 @@ pub fn ssa_scan_snapshots(
                 }
             }
         } else if tok.kind == .String {
-            match sal_token_string_value(parse_content.clone(), tok) {
+            match sal_token_string_value(parse_content, tok) {
                 .Some(val) => {
                     if val == "toMatchInlineSnapshot" || val == "toThrowErrorMatchingInlineSnapshot" {
-                        if i >= 1 && ssa_tok_punct(parse_content.clone(), tokens.clone(), i - 1, 91) {
+                        if i >= 1 && ssa_tok_punct(parse_content, tokens, i - 1, 91) {
                             ssa_record_snapshot(
                                 mut mut_c,
-                                parse_content.clone(),
-                                tokens.clone(),
+                                parse_content,
+                                tokens,
                                 i,
                                 true,
                                 cur_scope,
@@ -1857,7 +2020,7 @@ pub fn ssa_scan_snapshots(
         i += 1
     }
     ssa_apply_writes(mut mut_c)
-    ssa_resolve_aliases(mut mut_c, parse_content.clone(), tokens.clone())
+    ssa_resolve_aliases(mut mut_c, parse_content, tokens)
     // Deduplicate by start offset, sort by offset, suppress and emit.
     let mut_snaps = mut_c.snapshots.clone()
     mut_snaps.sort_by { a, b =>
@@ -1876,8 +2039,8 @@ pub fn ssa_scan_snapshots(
         }
         if !ssa_callee_expect(
             mut_c,
-            parse_content.clone(),
-            tokens.clone(),
+            parse_content,
+            tokens,
             s.callee_start,
             s.callee_end,
             s.scope_id,
@@ -1887,9 +2050,9 @@ pub fn ssa_scan_snapshots(
         }
         seen.push(s.start_offset)
         let suppressed = sal_suppressed(
-            parse_content.clone(),
-            line_starts.clone(),
-            directives.clone(),
+            parse_content,
+            line_starts,
+            directives,
             "snapshot".clone(),
             s.start_offset,
             position_offset,
@@ -1898,8 +2061,8 @@ pub fn ssa_scan_snapshots(
             continue
         }
         let (line, column) = sal_position(
-            position_source.clone(),
-            line_starts.clone(),
+            position_source,
+            line_starts,
             s.start_offset + position_offset,
         )
         out.push(SourceSnapshot {
@@ -1921,10 +2084,10 @@ fn ssa_pop_scope_new(mut scope_stack: Vec<i64>) {
 fn mut_find_func_body(source: str, tokens: Vec<SalToken>, start: u64) -> u64 {
     let mut_i = start
     while mut_i < tokens.len() {
-        if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 123) {
+        if ssa_tok_punct(source, tokens, mut_i, 123) {
             return mut_i
         }
-        if ssa_tok_punct(source.clone(), tokens.clone(), mut_i, 59) {
+        if ssa_tok_punct(source, tokens, mut_i, 59) {
             return tokens.len()
         }
         mut_i += 1
