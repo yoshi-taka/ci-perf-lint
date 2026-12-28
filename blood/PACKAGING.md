@@ -19,8 +19,9 @@ Outputs under `blood/dist/` (override with `OUT_DIR`):
 
 The script builds with `blood build --release --lto full --strip-blame`, verifies the host `--version`
 (or reads the pinned version for cross targets), creates the archive and
-checksums, and runs a version smoke check. Optional local PGO can be layered on
-with `BLOOD_PGO_GENERATE=DIR` / `BLOOD_PGO_USE=merged.profdata`.
+checksums, and runs a version smoke check. Release already uses `-O3`; no
+`--opt` override is needed. Optional local PGO can be passed through Blood's
+`BLOOD_PGO_GENERATE=DIR` / `BLOOD_PGO_USE=merged.profdata` environment knobs.
 
 ### Cross-compilation targets
 
@@ -61,7 +62,7 @@ present signature without the corresponding verification key.
 ```sh
 blood check
 blood test
-blood build --release --strip-blame -o /tmp/ci-perf-lint
+blood build --release --lto full --strip-blame -o /tmp/ci-perf-lint
 /tmp/ci-perf-lint --version
 ```
 
@@ -76,7 +77,7 @@ Blood `0.0.25` toolchain and runs native checks on Linux x86_64
 job on `windows-2025` (pinned LLVM 21.1.8, PowerShell installer). All jobs run
 `blood pkg fetch` (to verify and materialize locked dependencies into the
 compiler cache), then `blood check`, `blood test` (Linux/Windows),
-`blood build --release --strip-blame`, and a `--version` + workflow-only self-audit smoke run. `--strip-blame` removes the `__blood_loc` and `__blood_blame` sections (source paths/line metadata), trimming the release binary by about 0.82 MB on macOS arm64.
+`blood build --release --lto full --strip-blame`, and a `--version` + workflow-only self-audit smoke run. `--strip-blame` removes the `__blood_loc` and `__blood_blame` sections (source paths/line metadata), trimming the release binary by about 0.82 MB on macOS arm64.
 
 The macOS arm64 job (`macos-latest`) is build-test only and opt-in via
 `workflow_dispatch` input `macos=true`: GitHub-hosted macOS arm64 standard
