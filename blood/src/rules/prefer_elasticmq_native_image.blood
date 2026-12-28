@@ -46,7 +46,7 @@ fn emq_parse(image: str) -> Option<(bool, Option<str>)> {
     }
     let tag = rest[1..].clone()
     if tag == "latest" {
-        return .Some((is_native, .Some("latest".clone())))
+        return .Some((is_native, .Some("latest")))
     }
     let parts = tag.split(".")
     if parts.len() != 3 || !all_digits(parts[0]) || !all_digits(parts[1]) || !all_digits(parts[2])

@@ -36,7 +36,7 @@ fn jcs_literal_directory(value: str) -> Option<str> {
         parts.push(part.clone())
     }
     if parts.len() == 0 {
-        return .Some(".".clone())
+        return .Some(".")
     }
     .Some(join_strs(parts, "/"))
 }
@@ -107,7 +107,7 @@ pub fn job_component_scope(workflow: WorkflowDocument, job: WorkflowJob) -> Opti
         return .None
     }
     let checkout_step = job.steps[checkouts[0]]
-    let mut_checkout: Option<str> = .Some(".".clone())
+    let mut_checkout: Option<str> = .Some(".")
     match checkout_step.with_node {
         .Some(with_id) => {
             if workflow.doc.get(with_id, "repository") is .Some(_) {

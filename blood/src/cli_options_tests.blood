@@ -26,17 +26,17 @@ test "cli parses major options and defaults" {
     assert !def.top_specified
 
     let args: Vec<str> = Vec.new()
-    args.push("repo".clone())
-    args.push("--format".clone())
-    args.push("sarif".clone())
-    args.push("--mode".clone())
-    args.push("exploratory".clone())
-    args.push("--top".clone())
-    args.push("20".clone())
-    args.push("--fail-on".clone())
-    args.push("warning".clone())
-    args.push("--workflow-only".clone())
-    args.push("--findings-only".clone())
+    args.push("repo")
+    args.push("--format")
+    args.push("sarif")
+    args.push("--mode")
+    args.push("exploratory")
+    args.push("--top")
+    args.push("20")
+    args.push("--fail-on")
+    args.push("warning")
+    args.push("--workflow-only")
+    args.push("--findings-only")
     let parsed = cli_opts(args)
     assert parsed.target_path == "repo"
     assert parsed.format == "sarif"
@@ -50,7 +50,7 @@ test "cli parses major options and defaults" {
 
 test "cli rejects removed/unknown flags with TS resolver messages" {
     let timings: Vec<str> = Vec.new()
-    timings.push("--timings".clone())
+    timings.push("--timings")
     match parse_cli_args(timings) {
         .Error(message) => {
             assert message.contains("unknown option: --timings")
@@ -59,19 +59,19 @@ test "cli rejects removed/unknown flags with TS resolver messages" {
         _ => assert false
     }
     let list_rules: Vec<str> = Vec.new()
-    list_rules.push("--list-rules".clone())
+    list_rules.push("--list-rules")
     match parse_cli_args(list_rules) {
         .Error(message) => assert message == "unknown option: --list-rules"
         _ => assert false
     }
     let ambiguous: Vec<str> = Vec.new()
-    ambiguous.push("--show".clone())
+    ambiguous.push("--show")
     match parse_cli_args(ambiguous) {
         .Error(message) => assert message == "ambiguous option: --show (could be --show-workflows, --show-all-locations)"
         _ => assert false
     }
     let missing_top: Vec<str> = Vec.new()
-    missing_top.push("--top".clone())
+    missing_top.push("--top")
     match parse_cli_args(missing_top) {
         .Error(message) => assert message == "Invalid --top value: undefined"
         _ => assert false
@@ -79,23 +79,23 @@ test "cli rejects removed/unknown flags with TS resolver messages" {
 }
 
 test "cli validates mutually exclusive flags and values" {
-    assert parse_cli_args(["--help".clone()]) is .Help
+    assert parse_cli_args(["--help"]) is .Help
     let version_args: Vec<str> = Vec.new()
-    version_args.push("--version".clone())
+    version_args.push("--version")
     assert cli_opts(version_args).version
 
     let mixed: Vec<str> = Vec.new()
-    mixed.push("--workflow-only".clone())
-    mixed.push("--repository-only".clone())
+    mixed.push("--workflow-only")
+    mixed.push("--repository-only")
     assert parse_cli_args(mixed) is .Error(_)
 
     let bad_format: Vec<str> = Vec.new()
-    bad_format.push("--format".clone())
-    bad_format.push("bogus".clone())
+    bad_format.push("--format")
+    bad_format.push("bogus")
     assert parse_cli_args(bad_format) is .Error(_)
 
     let bad_top: Vec<str> = Vec.new()
-    bad_top.push("--top".clone())
-    bad_top.push("0".clone())
+    bad_top.push("--top")
+    bad_top.push("0")
     assert parse_cli_args(bad_top) is .Error(_)
 }

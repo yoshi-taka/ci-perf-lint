@@ -310,9 +310,9 @@ fn sdc_display_command_word(segment: str) -> bool {
 fn sdc_flush(result: str, segment: str, separator: str) -> str {
     let out = result.clone()
     if !sdc_display_command_word(segment) {
-        out.push(segment.clone())
+        out.push(segment)
     }
-    out.push(separator.clone())
+    out.push(separator)
     out
 }
 

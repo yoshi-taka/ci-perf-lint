@@ -130,15 +130,15 @@ fn pcli_job_uses_cli_after_install(
 
 fn pcli_get_hosted_runner_os(workflow: WorkflowDocument, job: WorkflowJob) -> str {
     if job_runs_on_hosted_ubuntu(workflow.doc, job) {
-        return "ubuntu".clone()
+        return "ubuntu"
     }
     if job_runs_on_hosted_windows(workflow.doc, job) {
-        return "windows".clone()
+        return "windows"
     }
     if job_runs_on_hosted_macos(workflow.doc, job) {
-        return "macos".clone()
+        return "macos"
     }
-    "".clone()
+    ""
 }
 
 fn pcli_supported_on(cli: PreinstalledCli, runner_os: str) -> bool {
@@ -171,11 +171,11 @@ pub fn check_redundant_install_for_preinstalled_cli(
                 continue
             }
             let runner_label = if runner_os == "windows" {
-                "Windows".clone()
+                "Windows"
             } else if runner_os == "macos" {
-                "macOS".clone()
+                "macOS"
             } else {
-                "Ubuntu".clone()
+                "Ubuntu"
             }
             let label = preinstalled_cli_label(cli)
             let cli_name = preinstalled_cli_command(cli)

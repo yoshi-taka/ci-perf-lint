@@ -34,9 +34,9 @@ pub fn check_prefer_eslint_concurrency(
             let env = effective_step_environment(workflow, job, step)
             let flat_config = match env.get("ESLINT_USE_FLAT_CONFIG") ?? .Null {
                 .Str(s) => s.clone(),
-                .Bool(b) => if b { "true".clone() } else { "false".clone() },
+                .Bool(b) => if b { "true" } else { "false" },
                 .Int(i) => "$i",
-                _ => "".clone()
+                _ => ""
             }
             if flat_config == "false" {
                 continue

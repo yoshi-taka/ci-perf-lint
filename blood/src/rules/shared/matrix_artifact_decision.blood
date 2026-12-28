@@ -119,9 +119,9 @@ fn mac_parse_constraint_at(text: str, start: u64) -> Option<(u64, MacMatrixConst
     let axis = ascii_lower(text[axis_start..mut_i].clone())
     mut_i = mac_skip_spaces(text, mut_i)
     let operator = if starts_with_at(text, mut_i, "==") {
-        "==".clone()
+        "=="
     } else if starts_with_at(text, mut_i, "!=") {
-        "!=".clone()
+        "!="
     } else {
         return .None
     }
@@ -171,7 +171,7 @@ fn mac_parse_constraint_at(text: str, start: u64) -> Option<(u64, MacMatrixConst
         if !mac_bare_terminator_ok(text, end) {
             return .None
         }
-        let value = "true".clone()
+        let value = "true"
         mut_i = end
         return .Some((mut_i, MacMatrixConstraint { axis, operator, value }))
     }
@@ -180,7 +180,7 @@ fn mac_parse_constraint_at(text: str, start: u64) -> Option<(u64, MacMatrixConst
         if !mac_bare_terminator_ok(text, end) {
             return .None
         }
-        let value = "false".clone()
+        let value = "false"
         mut_i = end
         return .Some((mut_i, MacMatrixConstraint { axis, operator, value }))
     }
@@ -253,7 +253,7 @@ fn mac_scalar_text(value: YamlValue) -> Option<str> {
         .Str(s) => .Some(ascii_lower(s)),
         .Int(n) => .Some("$n".clone()),
         .Float(f) => .Some("$f".clone()),
-        .Bool(b) => .Some(if b { "true".clone() } else { "false".clone() }),
+        .Bool(b) => .Some(if b { "true" } else { "false" }),
         _ => .None
     }
 }
@@ -263,7 +263,7 @@ pub fn matrix_condition_narrows_to_one_leg(
     matrix: Option<YamlValue>,
     conditions: Vec<Option<str>>,
 ) -> bool {
-    if matrix_expansion_is_unresolved(matrix.clone()) {
+    if matrix_expansion_is_unresolved(matrix) {
         return false
     }
     let combinations = match expand_matrix_combinations(matrix) {
@@ -321,8 +321,8 @@ pub fn matrix_condition_narrows_to_one_leg(
         for constraint in constraints {
             let filtered: Vec<Map<str, str>> = Vec.new()
             for leg in remaining {
-                let keep = if leg.contains(constraint.axis.clone()) {
-                    let current = leg.get(constraint.axis.clone()) ?? ""
+                let keep = if leg.contains(constraint.axis) {
+                    let current = leg.get(constraint.axis) ?? ""
                     if constraint.operator == "==" {
                         current == constraint.value
                     } else {

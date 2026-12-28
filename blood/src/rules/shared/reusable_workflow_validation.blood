@@ -113,14 +113,14 @@ fn rwv_run_default(value: Option<YamlValue>, key: str) -> Option<YamlValue> {
         .Map(_) => {
             let run_opt = v.get("run")
             let .Some(run_value) = run_opt else {
-                return .Some(.Str("$${{ unknown }}".clone()))
+                return .Some(.Str("$${{ unknown }}"))
             }
             match run_value {
                 .Map(_) => run_value.get(key),
-                _ => .Some(.Str("$${{ unknown }}".clone()))
+                _ => .Some(.Str("$${{ unknown }}"))
             }
         }
-        _ => .Some(.Str("$${{ unknown }}".clone()))
+        _ => .Some(.Str("$${{ unknown }}"))
     }
 }
 
@@ -208,7 +208,7 @@ fn rwv_normalize_dir(value: Option<YamlValue>, base: str) -> Option<str> {
         }
         index += 1
     }
-    let out = if base.is_empty() { "".clone() } else { base.clone() }
+    let out = if base.is_empty() { "" } else { base.clone() }
     for segment in segments {
         if !out.is_empty() {
             out.push("/")
@@ -248,7 +248,7 @@ fn rwv_has_task_word(value: Option<str>) -> bool {
             if !token.is_empty() && words.contains(token.clone()) {
                 return true
             }
-            token = "".clone()
+            token = ""
         } else if b >= 97 && b <= 122 {
             push_char_at(mut token, lower, index)
         }
@@ -371,12 +371,12 @@ fn rwv_scripts_for(
 }
 
 fn rwv_word(vec: Vec<str>, index: u64) -> str {
-    if index < vec.len() { vec[index].clone() } else { "".clone() }
+    if index < vec.len() { vec[index].clone() } else { "" }
 }
 
 fn rwv_pass(words: Vec<str>, from: u64) -> str {
     if words.len() <= from {
-        return "".clone()
+        return ""
     }
     let out = ""
     let i = from
@@ -525,7 +525,7 @@ fn rwv_classify_script(
     context: RuleContext,
     mut calls: u64,
 ) -> ReusableWorkflowVerdict {
-    let scripts_opt = rwv_scripts_for(context, ctx.dir.clone())
+    let scripts_opt = rwv_scripts_for(context, ctx.dir)
     let .Some(scripts) = scripts_opt else {
         let quoted = rwv_quote(name)
         return rwv_unknown("script $quoted not resolved", rwv_has_task_word(.Some(name.clone())))
@@ -572,7 +572,7 @@ fn rwv_classify_pm(
     if action.is_empty() {
         return .None
     }
-    let index = rwv_find_word_index(words, action.clone())
+    let index = rwv_find_word_index(words, action)
     if action == "run" || action == "run-script" {
         if task.is_empty() {
             return .Some(rwv_unknown("script without a name", false))
@@ -586,7 +586,7 @@ fn rwv_classify_pm(
         ))
     }
     if tool == "npm" && (action == "test" || action == "t" || action == "start") {
-        let script_name = if action == "t" { "test".clone() } else { action.clone() }
+        let script_name = if action == "t" { "test" } else { action.clone() }
         return .Some(rwv_classify_script(
             script_name,
             ctx,
@@ -600,7 +600,7 @@ fn rwv_classify_pm(
             return .Some(rwv_unknown("$tool install not modeled", false))
         }
         let verdict = rwv_classify_invocation(words)
-        let scripts_opt = rwv_scripts_for(context, ctx.dir.clone())
+        let scripts_opt = rwv_scripts_for(context, ctx.dir)
         let .Some(scripts) = scripts_opt else {
             return .Some(rwv_worst(verdict, rwv_unknown("install package.json not resolved", false)))
         }
@@ -719,7 +719,7 @@ fn rwv_classify_uses(
             }
             ascii_lower(before)
         }
-        .None => "".clone()
+        .None => ""
     }
     let override = false
     match step.with_value(workflow) {
@@ -735,7 +735,7 @@ fn rwv_classify_uses(
     if action == "actions/checkout" && override {
         return rwv_unknown("checkout repository/ref/path override", false)
     }
-    if rwv_safe_setup_action(action.clone()) {
+    if rwv_safe_setup_action(action) {
         return rwv_safe(false)
     }
     let quoted = rwv_quote(action)
@@ -897,7 +897,7 @@ pub fn assess_reusable_workflow_validation(
                 .Some(d) => d.clone(),
                 .None => verdict.safety.label()
             }
-            let quoted = rwv_quote(job.id.clone())
+            let quoted = rwv_quote(job.id)
             bad_detail = .Some("job $quoted: $detail_text")
         }
     }

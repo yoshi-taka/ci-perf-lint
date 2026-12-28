@@ -334,7 +334,7 @@ pub fn collect_storybook_commands(
         let executable = if processed.len() > 0 {
             sbc_last_segment(processed[0])
         } else {
-            "".clone()
+            ""
         }
         let package_build = sbc_package_manager_build(processed)
         let has_package_build = package_build.is_some()

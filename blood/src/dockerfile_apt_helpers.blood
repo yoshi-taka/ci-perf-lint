@@ -34,7 +34,7 @@ fn dfa_is_assignment(token: str) -> bool {
 }
 
 fn dfa_unquote(token: str) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < token.len() {
         let b = token.byte(i)
@@ -172,7 +172,7 @@ fn dfa_collect_command_packages(tokens: Vec<str>) -> Vec<str> {
         if token == "<" || token == ">" {
             break
         }
-        if dfa_apt_option_with_value(token.clone()) {
+        if dfa_apt_option_with_value(token) {
             index += 2
             continue
         }
@@ -203,7 +203,7 @@ fn dfa_tokenize_apt(command: str) -> Vec<str> {
             continue
         }
         if b == 10 {
-            out.push("\n".clone())
+            out.push("\n")
             i += 1
             continue
         }
@@ -212,7 +212,7 @@ fn dfa_tokenize_apt(command: str) -> Vec<str> {
             i += 1
             continue
         }
-        let tok = "".clone()
+        let tok = ""
         while i < n {
             let c = command.byte(i)
             if c == 32 || c == 9 || c == 10 || c == 13 || c == 59 || c == 38 || c == 124
@@ -264,7 +264,7 @@ fn dfa_collect_unpinned_packages(run: RdrtInstr) -> Vec<str> {
         return Vec.new()
     }
     if run.json_strings.len() > 0 {
-        return dfa_collect_command_packages(run.json_strings.clone())
+        return dfa_collect_command_packages(run.json_strings)
     }
     let command = run.args.replace("\\\r\n", " ").replace("\\\n", " ")
     let flags = "--mount --network --security".split(" ")
@@ -287,7 +287,7 @@ fn dfa_collect_unpinned_packages(run: RdrtInstr) -> Vec<str> {
         mut_trimmed = if sp < mut_trimmed.len() {
             mut_trimmed[sp..].trim_start().clone()
         } else {
-            "".clone()
+            ""
         }
     }
     if mut_trimmed.contains("<<") {
@@ -308,8 +308,8 @@ fn dfa_collect_unpinned_packages(run: RdrtInstr) -> Vec<str> {
             in_comment = true
             continue
         }
-        if dfa_apt_separator(token.clone()) {
-            for pkg in dfa_collect_command_packages(segment.clone()) {
+        if dfa_apt_separator(token) {
+            for pkg in dfa_collect_command_packages(segment) {
                 if !out.contains(pkg.clone()) {
                     out.push(pkg.clone())
                 }
@@ -333,7 +333,7 @@ fn dfa_unwrap_onbuild_run(instr: RdrtInstr) -> Option<RdrtInstr> {
     }
     if instr.keyword == "onbuild" {
         let trimmed = instr.args.trim().clone()
-        let lower = ascii_lower(trimmed.clone())
+        let lower = ascii_lower(trimmed)
         if lower == "run" || lower.starts_with("run ") || lower.starts_with("run\t") {
             let parsed = rdrt_parse_instructions(trimmed)
             if parsed.len() > 0 {
@@ -355,11 +355,11 @@ fn dfa_content_unsafe(content: str) -> bool {
     if content.contains("$(") || content.contains("$${") {
         return true
     }
-    let lower = ascii_lower(content.clone())
+    let lower = ascii_lower(content)
     for keyword in ["if", "then", "else", "for", "while", "until", "case", "function"] {
         let mut_pos: u64 = 0
         while mut_pos < lower.len() {
-            let rel = lower[mut_pos..].find(keyword.clone()) ?? lower.len()
+            let rel = lower[mut_pos..].find(keyword) ?? lower.len()
             if rel >= lower.len() {
                 break
             }
@@ -402,7 +402,7 @@ fn dfa_docker_run_commands(instr: RdrtInstr) -> Vec<Vec<str>> {
         return out
     }
     let content = instr.args.clone()
-    if dfa_content_unsafe(content.clone()) {
+    if dfa_content_unsafe(content) {
         return out
     }
     let flags = "--mount --network --security".split(" ")
@@ -425,7 +425,7 @@ fn dfa_docker_run_commands(instr: RdrtInstr) -> Vec<Vec<str>> {
         mut_trimmed = if sp < mut_trimmed.len() {
             mut_trimmed[sp..].trim_start().clone()
         } else {
-            "".clone()
+            ""
         }
     }
     for tokens in shell_commands(mut_trimmed) {
@@ -468,7 +468,7 @@ fn dfa_direct_command(tokens: Vec<str>) -> DfaDirect {
     let executable = if mut_index < tokens.len() {
         tokens[mut_index].clone()
     } else {
-        "".clone()
+        ""
     }
     let name = if executable.contains("/") {
         let allowed = executable.starts_with("/usr/bin/") || executable.starts_with("/bin/")
@@ -476,7 +476,7 @@ fn dfa_direct_command(tokens: Vec<str>) -> DfaDirect {
         if allowed {
             dfa_basename_path(executable)
         } else {
-            "".clone()
+            ""
         }
     } else {
         executable.clone()
@@ -491,7 +491,7 @@ fn dfa_direct_command(tokens: Vec<str>) -> DfaDirect {
 }
 
 fn dfa_apt_simulation_arg(arg: str) -> bool {
-    let lower = ascii_lower(arg.clone())
+    let lower = ascii_lower(arg)
     for prefix in ["--help", "--version", "--simulate", "--just-print", "--dry-run",
         "--recon", "--no-act", "-s", "-h", "-c", "--config-file"] {
         if lower == prefix {
@@ -505,7 +505,7 @@ fn dfa_apt_simulation_arg(arg: str) -> bool {
 }
 
 fn dfa_apt_simulation_strict_arg(arg: str) -> bool {
-    let lower = ascii_lower(arg.clone())
+    let lower = ascii_lower(arg)
     for prefix in ["--help", "--version", "--simulate", "--just-print", "--dry-run",
         "--recon", "--no-act", "-s", "-h"] {
         if lower == prefix {
@@ -519,7 +519,7 @@ fn dfa_apt_simulation_strict_arg(arg: str) -> bool {
 }
 
 fn dfa_apt_recommends_setting(value: str) -> Option<bool> {
-    let lower = ascii_lower(value.clone())
+    let lower = ascii_lower(value)
     for prefix in ["true", "yes", "on", "1"] {
         if lower == "apt::install-recommends=${prefix}".clone() {
             return .Some(true)
@@ -535,7 +535,7 @@ fn dfa_apt_recommends_setting(value: str) -> Option<bool> {
 
 fn dfa_installs_apt_with_recommends(instr: RdrtInstr) -> bool {
     let .Some(run) = dfa_unwrap_onbuild_run(instr) else { return false }
-    for tokens in dfa_docker_run_commands(run.clone()) {
+    for tokens in dfa_docker_run_commands(run) {
         let direct = dfa_direct_command(tokens);
         if direct.name != "apt" && direct.name != "apt-get" {
             continue
@@ -564,7 +564,7 @@ fn dfa_installs_apt_with_recommends(instr: RdrtInstr) -> bool {
             {
                 let value = if arg == "-o" || arg == "--option" {
                     i += 1
-                    if i < direct.args.len() { direct.args[i].clone() } else { "".clone() }
+                    if i < direct.args.len() { direct.args[i].clone() } else { "" }
                 } else if arg.starts_with("--option=") {
                     arg[9..].clone()
                 } else {
@@ -597,22 +597,22 @@ fn dfa_installs_apt_with_recommends(instr: RdrtInstr) -> bool {
 
 fn dfa_upgrades_apt(instr: RdrtInstr) -> bool {
     let .Some(run) = dfa_unwrap_onbuild_run(instr) else { return false }
-    for tokens in dfa_docker_run_commands(run.clone()) {
+    for tokens in dfa_docker_run_commands(run) {
         let direct = dfa_direct_command(tokens);
         if direct.name != "apt" && direct.name != "apt-get" {
             continue
         }
-        let action = "".clone()
+        let action = ""
         let simulated = false
         let i: u64 = 0
         while i < direct.args.len() {
             let arg = direct.args[i].clone()
-            if dfa_apt_simulation_strict_arg(arg.clone()) {
+            if dfa_apt_simulation_strict_arg(arg) {
                 simulated = true
                 i += 1
                 continue
             }
-            if dfa_apt_option_with_value(arg.clone()) {
+            if dfa_apt_option_with_value(arg) {
                 i += 2
                 continue
             }
@@ -629,7 +629,7 @@ fn dfa_upgrades_apt(instr: RdrtInstr) -> bool {
             {
                 action = arg.clone()
             } else {
-                action = "other".clone()
+                action = "other"
             }
             i += 1
         }
@@ -671,7 +671,7 @@ fn dfa_cache_is_mounted(cache: str, instr: RdrtInstr, allow_tmpfs: bool) -> bool
             } else if option.len() > 0 {
                 option[..option.len() - 1].clone()
             } else {
-                "".clone()
+                ""
             }
             let value = if has_eq {
                 option[eq + 1..].clone()
@@ -680,7 +680,7 @@ fn dfa_cache_is_mounted(cache: str, instr: RdrtInstr, allow_tmpfs: bool) -> bool
             }
             options.push((key, value))
         }
-        let type_opt = dfa_option_lookup(options.clone(), "type".clone())
+        let type_opt = dfa_option_lookup(options, "type")
         let type_ok = match type_opt {
             .Some(t) => t == "cache" || (allow_tmpfs && t == "tmpfs"),
             .None => false
@@ -688,18 +688,18 @@ fn dfa_cache_is_mounted(cache: str, instr: RdrtInstr, allow_tmpfs: bool) -> bool
         if !type_ok {
             continue
         }
-        let target_opt: Option<str> = match dfa_option_lookup(options.clone(), "target".clone()) {
+        let target_opt: Option<str> = match dfa_option_lookup(options, "target") {
             .Some(v) => .Some(v),
-            .None => match dfa_option_lookup(options.clone(), "dst".clone()) {
+            .None => match dfa_option_lookup(options, "dst") {
                 .Some(v) => .Some(v),
-                .None => dfa_option_lookup(options.clone(), "destination".clone())
+                .None => dfa_option_lookup(options, "destination")
             }
         }
         let .Some(target) = target_opt else { continue }
         if !target.starts_with("/") || target.contains("$") || target.contains("`") {
             continue
         }
-        let mut_normalized = mbc_posix_normalize(target.clone())
+        let mut_normalized = mbc_posix_normalize(target)
         if mut_normalized.ends_with("/") && mut_normalized.len() > 0 {
             mut_normalized = mut_normalized[..mut_normalized.len() - 1].clone()
         }
@@ -747,7 +747,7 @@ fn dfa_removes_directory(tokens: Vec<str>, directory: str, text: str) -> bool {
     }
     let mut_has_recursive = false
     for arg in direct.args.clone() {
-        let lower = ascii_lower(arg.clone())
+        let lower = ascii_lower(arg)
         if lower == "--recursive" {
             mut_has_recursive = true
             continue
@@ -759,7 +759,7 @@ fn dfa_removes_directory(tokens: Vec<str>, directory: str, text: str) -> bool {
     if !mut_has_recursive {
         return false
     }
-    let quoted_wildcard_cached = dfa_text_has_quoted_wildcard(text.clone())
+    let quoted_wildcard_cached = dfa_text_has_quoted_wildcard(text)
     for arg in direct.args.clone() {
         if !arg.starts_with("/") || arg.contains("$") || arg.contains("`") || arg.contains("?") {
             continue
@@ -795,14 +795,14 @@ fn dfa_describe_later_cleanup(
         if cache.starts_with("/") && !cache.contains("$") && !cache.contains("`")
             && !cache.contains("*") && !cache.contains("?")
         {
-            let normalized = mbc_posix_normalize(cache.clone())
+            let normalized = mbc_posix_normalize(cache)
             if !pending.contains(normalized.clone()) {
                 pending.push(normalized)
             }
         }
     }
     if pending.len() == 0 {
-        return "".clone()
+        return ""
     }
     let origin_index: i64 = -1
     let mut_i: u64 = 0
@@ -814,7 +814,7 @@ fn dfa_describe_later_cleanup(
         mut_i += 1
     }
     if origin_index < 0 {
-        return "".clone()
+        return ""
     }
     let evidence: Vec<str> = Vec.new()
     let remaining: Vec<str> = pending.clone()
@@ -826,7 +826,7 @@ fn dfa_describe_later_cleanup(
         {
             break
         }
-        let commands = dfa_docker_run_commands(instr.clone())
+        let commands = dfa_docker_run_commands(instr)
         let mut_break = false
         for tokens in commands.clone() {
             let direct = dfa_direct_command(tokens);
@@ -858,8 +858,8 @@ fn dfa_describe_later_cleanup(
         let next_remaining: Vec<str> = Vec.new()
         for cache in remaining.clone() {
             let mut_removed = false
-            for tokens in commands.clone() {
-                if dfa_removes_directory(tokens, cache.clone(), instr.text.clone()) {
+            for tokens in commands {
+                if dfa_removes_directory(tokens, cache, instr.text) {
                     mut_removed = true
                     break
                 }
@@ -877,9 +877,9 @@ fn dfa_describe_later_cleanup(
         idx += 1
     }
     if evidence.len() == 0 {
-        return "".clone()
+        return ""
     }
-    let joined = "".clone()
+    let joined = ""
     let ei: u64 = 0
     while ei < evidence.len() {
         if ei > 0 {
@@ -893,7 +893,7 @@ fn dfa_describe_later_cleanup(
 
 fn dfa_installs_apk_without_cache_control(instr: RdrtInstr) -> bool {
     let .Some(run) = dfa_unwrap_onbuild_run(instr) else { return false }
-    for tokens in dfa_docker_run_commands(run.clone()) {
+    for tokens in dfa_docker_run_commands(run) {
         let direct = dfa_direct_command(tokens);
         if direct.name != "apk" {
             continue
@@ -904,7 +904,7 @@ fn dfa_installs_apk_without_cache_control(instr: RdrtInstr) -> bool {
             if arg == "--no-cache" {
                 has_no_cache = true
             }
-            let lower = ascii_lower(arg.clone())
+            let lower = ascii_lower(arg)
             for prefix in ["--help", "--version", "--simulate", "-s", "-h", "-p", "--root"] {
                 if lower == prefix || lower.starts_with("${prefix}=".clone()) {
                     skipped = true
@@ -915,14 +915,14 @@ fn dfa_installs_apk_without_cache_control(instr: RdrtInstr) -> bool {
             continue
         }
         let action: Option<str> = .None
-        let cache = "/var/cache/apk".clone()
+        let cache = "/var/cache/apk"
         let value_options = "-X --repository --repositories-file --arch --keys-dir -t --virtual --wait --timeout".split(" ")
         let i: u64 = 0
         while i < direct.args.len() {
             let arg = direct.args[i].clone()
             if arg == "--cache-dir" {
                 i += 1
-                cache = if i < direct.args.len() { direct.args[i].clone() } else { "".clone() }
+                cache = if i < direct.args.len() { direct.args[i].clone() } else { "" }
             } else if arg.starts_with("--cache-dir=") {
                 cache = arg[12..].clone()
             } else if value_options.contains(arg.clone()) {
@@ -936,7 +936,7 @@ fn dfa_installs_apk_without_cache_control(instr: RdrtInstr) -> bool {
             .Some(a) => {
                 if a == "add" && cache.starts_with("/") && !cache.contains("$")
                     && !cache.contains("`")
-                    && !dfa_cache_is_mounted(cache.clone(), run.clone(), true)
+                    && !dfa_cache_is_mounted(cache, run, true)
                 {
                     return true
                 }
@@ -998,7 +998,7 @@ fn dfa_risky_useradd_uid(tokens: Vec<str>) -> Option<str> {
                     return .None
                 }
                 let short_flag = "-${option}"
-                if option == "u" || dfa_useradd_value_option(short_flag.clone()) {
+                if option == "u" || dfa_useradd_value_option(short_flag) {
                     let value = if pos + 1 < chars.len() {
                         chars[pos + 1..].clone()
                     } else {
@@ -1006,7 +1006,7 @@ fn dfa_risky_useradd_uid(tokens: Vec<str>) -> Option<str> {
                         if index < direct.args.len() {
                             direct.args[index].clone()
                         } else {
-                            "".clone()
+                            ""
                         }
                     }
                     if option == "u" {
@@ -1016,7 +1016,7 @@ fn dfa_risky_useradd_uid(tokens: Vec<str>) -> Option<str> {
                 }
                 pos += option.len()
             }
-        } else if dfa_useradd_value_option(arg.clone()) {
+        } else if dfa_useradd_value_option(arg) {
             index += 1
         } else if arg == "--" {
             login = index + 1 < direct.args.len()
@@ -1041,7 +1041,7 @@ fn dfa_risky_useradd_uid(tokens: Vec<str>) -> Option<str> {
         }
         vi += 1
     }
-    let parsed = std.num.parse_u64(value.clone()) catch { _ => return .None }
+    let parsed = std.num.parse_u64(value) catch { _ => return .None }
     if parsed >= 100000 && parsed <= 9007199254740991 {
         .Some(value)
     } else {
@@ -1082,19 +1082,19 @@ fn dfa_rpm_command(tokens: Vec<str>) -> Option<DfaRpmCommand> {
     let args = direct.args.clone()
     let mut_paths: Vec<str> = Vec.new()
     if name == "yum" || name == "microdnf" {
-        mut_paths.push("/var/cache/yum".clone())
+        mut_paths.push("/var/cache/yum")
     } else if name == "dnf" {
-        mut_paths.push("/var/cache/dnf".clone())
-        mut_paths.push("/var/cache/libdnf5".clone())
+        mut_paths.push("/var/cache/dnf")
+        mut_paths.push("/var/cache/libdnf5")
     } else {
-        mut_paths.push("/var/cache/zypp".clone())
+        mut_paths.push("/var/cache/zypp")
     }
     let mut_cachedir: Option<str> = .None
     let mut_system_cachedir: Option<str> = .None
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i].clone()
-        if dfa_rpm_simulation_arg(arg.clone()) {
+        if dfa_rpm_simulation_arg(arg) {
             return .None
         }
         let option = if arg.contains("=") {
@@ -1109,7 +1109,7 @@ fn dfa_rpm_command(tokens: Vec<str>) -> Option<DfaRpmCommand> {
                 arg[eq + 1..].clone()
             } else {
                 i += 1
-                if i < args.len() { args[i].clone() } else { "".clone() }
+                if i < args.len() { args[i].clone() } else { "" }
             }
             let mut_cache: Option<str> = .None
             if option == "--cache-dir" && name == "zypper" {
@@ -1149,12 +1149,12 @@ fn dfa_rpm_command(tokens: Vec<str>) -> Option<DfaRpmCommand> {
         let mut_next: Vec<str> = Vec.new()
         let first = match mut_cachedir.clone() {
             .Some(v) => v,
-            .None => "/var/cache/dnf".clone()
+            .None => "/var/cache/dnf"
         }
         mut_next.push(first)
         let second = match mut_system_cachedir.clone() {
             .Some(v) => v,
-            .None => "/var/cache/libdnf5".clone()
+            .None => "/var/cache/libdnf5"
         }
         if !mut_next.contains(second.clone()) {
             mut_next.push(second)
@@ -1178,7 +1178,7 @@ fn dfa_rpm_command(tokens: Vec<str>) -> Option<DfaRpmCommand> {
             index += 1
         }
     }
-    let action = if index < args.len() { args[index].clone() } else { "".clone() }
+    let action = if index < args.len() { args[index].clone() } else { "" }
     let parameters: Vec<str> = Vec.new()
     let pi = index + 1
     while pi < args.len() {
@@ -1194,7 +1194,7 @@ fn dfa_rpm_command(tokens: Vec<str>) -> Option<DfaRpmCommand> {
                 if param == "--all" {
                     mut_has_all = true
                 } else if param.starts_with("-") && !param.starts_with("--") {
-                    let lower = ascii_lower(param.clone())
+                    let lower = ascii_lower(param)
                     if lower.contains("a") {
                         mut_has_all = true
                     }
@@ -1229,7 +1229,7 @@ fn dfa_rpm_command(tokens: Vec<str>) -> Option<DfaRpmCommand> {
             || action == "upgrade-minimal" || action == "up-min"
             || action == "reinstall" || action == "rei"
     }
-    if name == "zypper" && parameters.contains("-D".clone()) {
+    if name == "zypper" && parameters.contains("-D") {
         mut_install = false
     }
     .Some(DfaRpmCommand { name, paths: mut_paths, install: mut_install, clean })
@@ -1253,7 +1253,7 @@ fn dfa_describe_later_rpm_cleanup(
         }
     }
     if pending.len() == 0 {
-        return "".clone()
+        return ""
     }
     let origin_index: i64 = -1
     let mut_i: u64 = 0
@@ -1265,7 +1265,7 @@ fn dfa_describe_later_rpm_cleanup(
         mut_i += 1
     }
     if origin_index < 0 {
-        return "".clone()
+        return ""
     }
     let evidence: Vec<str> = Vec.new()
     let remaining: Vec<(str, str)> = pending.clone()
@@ -1277,7 +1277,7 @@ fn dfa_describe_later_rpm_cleanup(
         {
             break
         }
-        let commands = dfa_docker_run_commands(instr.clone())
+        let commands = dfa_docker_run_commands(instr)
         let mut_break = false
         for tokens in commands.clone() {
             let direct = dfa_direct_command(tokens);
@@ -1311,14 +1311,14 @@ fn dfa_describe_later_rpm_cleanup(
             let tool = pair.0.clone()
             let cache = pair.1.clone()
             let mut_cleaned = false
-            for tokens in commands.clone() {
-                if dfa_removes_directory(tokens.clone(), cache.clone(), instr.text.clone()) {
+            for tokens in commands {
+                if dfa_removes_directory(tokens, cache, instr.text) {
                     mut_cleaned = true
                     break
                 }
                 match dfa_rpm_command(tokens) {
                     .Some(cmd) => {
-                        if cmd.name == tool && cmd.clean && cmd.paths.contains(cache.clone()) {
+                        if cmd.name == tool && cmd.clean && cmd.paths.contains(cache) {
                             mut_cleaned = true
                             break
                         }
@@ -1339,9 +1339,9 @@ fn dfa_describe_later_rpm_cleanup(
         idx += 1
     }
     if evidence.len() == 0 {
-        return "".clone()
+        return ""
     }
-    let joined = "".clone()
+    let joined = ""
     let ei: u64 = 0
     while ei < evidence.len() {
         if ei > 0 {

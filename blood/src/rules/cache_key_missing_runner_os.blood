@@ -263,7 +263,7 @@ fn crc_cache_paths(workflow: WorkflowDocument, step: WorkflowStep) -> str {
             }
             join_strs(parts, ", ")
         }
-        _ => "a dependency cache".clone()
+        _ => "a dependency cache"
     }
 }
 

@@ -205,7 +205,7 @@ pub fn find_reusable_workflow_push_overlap(
     let .Some(callee_branches) = rwpo_classify_push_branches(callee) else { return .None }
     if caller_branches.unrestricted {
         if callee_branches.unrestricted {
-            return .Some("*".clone())
+            return .Some("*")
         }
         return rwpo_minimum_branch(callee_branches.branches)
     }

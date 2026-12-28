@@ -94,7 +94,7 @@ test "prefer node run over npm run cross-CI" {
     let dgs = Vec.new()
     dgs.push(dg)
     let scan = RepositoryScanContext.new(".")
-    let _ = scan.text_cache.insert("package.json".clone(), "{\"scripts\": {\"build\": \"echo built\"}}".clone())
+    let _ = scan.text_cache.insert("package.json", "{\"scripts\": {\"build\": \"echo built\"}}")
     let fg = collect_prefer_node_run_over_npm_run_gitlab(dgs, .Some(scan.clone()))
     assert fg.len() == 1
     assert fg[0].rule_id == "prefer-node-run-over-npm-run"
@@ -121,7 +121,7 @@ test "prefer node run over npm run cross-CI" {
     assert fc[0].message == "Job \"build\" step \"npm run build\" runs package script \"build\" through npm run."
 
     let hooks = RepositoryScanContext.new(".")
-    let _ = hooks.text_cache.insert("package.json".clone(), "{\"scripts\": {\"build\": \"echo built\", \"prebuild\": \"echo hook\"}}".clone())
+    let _ = hooks.text_cache.insert("package.json", "{\"scripts\": {\"build\": \"echo built\", \"prebuild\": \"echo hook\"}}")
     let db2 = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bk)?
     let dbs2 = Vec.new()
     dbs2.push(db2)

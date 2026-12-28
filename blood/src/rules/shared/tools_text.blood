@@ -15,7 +15,7 @@ fn tt_word_at(s: str, index: u64, word: str) -> Option<u64> {
     if index > s.len() || s.len() - index < word.len() {
         return .None
     }
-    if !starts_with_at(s, index, word.clone()) {
+    if !starts_with_at(s, index, word) {
         return .None
     }
     if index > 0 && tt_is_word_byte(s.byte(index - 1)) {
@@ -49,9 +49,9 @@ fn tt_starts_sequence(s: str, words: Vec<str>) -> bool {
     let first = true
     for word in words {
         let found: Option<u64> = if first {
-            tt_word_at(s, 0, word.clone())
+            tt_word_at(s, 0, word)
         } else {
-            tt_word_after_spaces(s, pos, word.clone())
+            tt_word_after_spaces(s, pos, word)
         }
         let .Some(next) = found else { return false }
         pos = next
@@ -92,39 +92,39 @@ fn tt_starts_tsc(s: str) -> bool {
 }
 
 fn tt_starts_nx_build(s: str) -> bool {
-    let .Some(after_nx) = tt_word_at(s, 0, "nx".clone()) else { return false }
-    if tt_word_after_spaces(s, after_nx, "build".clone()).is_some() {
+    let .Some(after_nx) = tt_word_at(s, 0, "nx") else { return false }
+    if tt_word_after_spaces(s, after_nx, "build").is_some() {
         return true
     }
-    if tt_word_after_spaces(s, after_nx, "run-many".clone()) is .Some(after_run_many) {
-        if tt_word_after_spaces(s, after_run_many, "build".clone()).is_some() {
+    if tt_word_after_spaces(s, after_nx, "run-many") is .Some(after_run_many) {
+        if tt_word_after_spaces(s, after_run_many, "build").is_some() {
             return true
         }
     }
-    if tt_word_after_spaces(s, after_nx, "affected".clone()) is .Some(after_affected) {
-        return tt_contains_word_from(s, "build".clone(), after_affected)
+    if tt_word_after_spaces(s, after_nx, "affected") is .Some(after_affected) {
+        return tt_contains_word_from(s, "build", after_affected)
     }
     false
 }
 
 fn tt_starts_maven_package(s: str) -> bool {
-    let after: Option<u64> = match tt_word_at(s, 0, "mvn".clone()) {
+    let after: Option<u64> = match tt_word_at(s, 0, "mvn") {
         .Some(end) => .Some(end),
-        .None => tt_word_at(s, 0, "./mvnw".clone())
+        .None => tt_word_at(s, 0, "./mvnw")
     }
     let .Some(after_prefix) = after else { return false }
-    tt_contains_word_from(s, "package".clone(), after_prefix)
-        || tt_contains_word_from(s, "install".clone(), after_prefix)
+    tt_contains_word_from(s, "package", after_prefix)
+        || tt_contains_word_from(s, "install", after_prefix)
 }
 
 fn tt_starts_gradle_build(s: str) -> bool {
-    let after: Option<u64> = match tt_word_at(s, 0, "gradle".clone()) {
+    let after: Option<u64> = match tt_word_at(s, 0, "gradle") {
         .Some(end) => .Some(end),
-        .None => tt_word_at(s, 0, "./gradlew".clone())
+        .None => tt_word_at(s, 0, "./gradlew")
     }
     let .Some(after_prefix) = after else { return false }
-    tt_contains_word_from(s, "build".clone(), after_prefix)
-        || tt_contains_word_from(s, "assemble".clone(), after_prefix)
+    tt_contains_word_from(s, "build", after_prefix)
+        || tt_contains_word_from(s, "assemble", after_prefix)
 }
 
 fn tt_lower_commands(text: str) -> Vec<str> {
@@ -169,12 +169,12 @@ fn lint_tool_matches_token(token: str, tool: str) -> bool {
 pub fn detect_lint_tool_from_text(text: str) -> Option<str> {
     let invocations = shell_invocations(text, true)
     for tool in lint_tool_names() {
-        for words in invocations.clone() {
+        for words in invocations {
             if words.len() == 0 {
                 continue
             }
             let token = ascii_lower(words[0])
-            if lint_tool_matches_token(token, tool.clone()) {
+            if lint_tool_matches_token(token, tool) {
                 return .Some(tool.clone())
             }
         }
@@ -190,7 +190,7 @@ fn python_tool_names() -> Vec<str> {
 pub fn detect_python_tool_from_text(text: str) -> Option<str> {
     let invocations = shell_invocations(text, true)
     for tool in python_tool_names() {
-        for words in invocations.clone() {
+        for words in invocations {
             if words.len() == 0 {
                 continue
             }
@@ -207,89 +207,89 @@ pub fn detect_build_tool_from_text(text: str) -> Option<str> {
     let commands = tt_lower_commands(text)
     for cmd in commands.clone() {
         if tt_starts_sequence(cmd, "npm run build".split(" ")) {
-            return .Some("npm-build".clone())
+            return .Some("npm-build")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_sequence(cmd, "pnpm build".split(" "))
             || tt_starts_sequence(cmd, "pnpm run build".split(" "))
         {
-            return .Some("pnpm-build".clone())
+            return .Some("pnpm-build")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_sequence(cmd, "yarn build".split(" ")) {
-            return .Some("yarn-build".clone())
+            return .Some("yarn-build")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_sequence(cmd, "bun run build".split(" ")) {
-            return .Some("bun-build".clone())
+            return .Some("bun-build")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_tsc(cmd) {
-            return .Some("tsc".clone())
+            return .Some("tsc")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_sequence(cmd, "vite build".split(" ")) {
-            return .Some("vite-build".clone())
+            return .Some("vite-build")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_sequence(cmd, "next build".split(" ")) {
-            return .Some("next-build".clone())
+            return .Some("next-build")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_sequence(cmd, "turbo run build".split(" ")) {
-            return .Some("turbo-build".clone())
+            return .Some("turbo-build")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_nx_build(cmd) {
-            return .Some("nx-build".clone())
+            return .Some("nx-build")
         }
     }
     for cmd in commands.clone() {
-        if tt_word_at(cmd, 0, "webpack".clone()).is_some() {
-            return .Some("webpack".clone())
+        if tt_word_at(cmd, 0, "webpack").is_some() {
+            return .Some("webpack")
         }
     }
     for cmd in commands.clone() {
-        if tt_word_at(cmd, 0, "rollup".clone()).is_some() {
-            return .Some("rollup".clone())
+        if tt_word_at(cmd, 0, "rollup").is_some() {
+            return .Some("rollup")
         }
     }
     for cmd in commands.clone() {
-        if tt_word_at(cmd, 0, "esbuild".clone()).is_some() {
-            return .Some("esbuild".clone())
+        if tt_word_at(cmd, 0, "esbuild").is_some() {
+            return .Some("esbuild")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_maven_package(cmd) {
-            return .Some("maven-package".clone())
+            return .Some("maven-package")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_gradle_build(cmd) {
-            return .Some("gradle-build".clone())
+            return .Some("gradle-build")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_sequence(cmd, "dotnet build".split(" ")) {
-            return .Some("dotnet-build".clone())
+            return .Some("dotnet-build")
         }
     }
     for cmd in commands.clone() {
         if tt_starts_sequence(cmd, "go build".split(" ")) {
-            return .Some("go-build".clone())
+            return .Some("go-build")
         }
     }
     for cmd in commands {
         if tt_starts_sequence(cmd, "cargo build".split(" ")) {
-            return .Some("cargo-build".clone())
+            return .Some("cargo-build")
         }
     }
     .None
@@ -426,7 +426,7 @@ fn install_family_for_command(tokens: Vec<str>, ignore_global: bool) -> Option<D
     let executable_start = if index < tokens.len() { tokens[index] } else { "" }
     index += 1
     let executable = ascii_lower(last_slash_part(executable_start))
-    if is_python_executable(executable.clone()) {
+    if is_python_executable(executable) {
         while index < tokens.len() && is_python_interp_flag(tokens[index]) {
             index += 1
         }
@@ -514,9 +514,9 @@ fn install_family_for_command(tokens: Vec<str>, ignore_global: bool) -> Option<D
     }
 
     let lock_only_flag: Option<str> = if family == .Npm {
-        .Some("--package-lock-only".clone())
+        .Some("--package-lock-only")
     } else if family == .Bun {
-        .Some("--lockfile-only".clone())
+        .Some("--lockfile-only")
     } else {
         .None
     }
@@ -635,6 +635,6 @@ pub fn detect_redundant_bootstrap_tool_from_text(run: str) -> Option<str> {
 /// Flattened `[family, prefix]` pairs of the TS `KNOWN_INSTALLER_ACTIONS`.
 pub fn known_installer_actions() -> Vec<(DependencyFamily, str)> {
     let v = Vec.new()
-    v.push((.Npm, "e18e/action-dependency-diff@".clone()))
+    v.push((.Npm, "e18e/action-dependency-diff@"))
     v
 }

@@ -54,7 +54,7 @@ fn tw_format_node_version(value: Option<YamlValue>) -> str {
         .Some(.Str(s)) => s.clone(),
         .Some(.Int(i)) => "$i",
         .Some(.Float(f)) => "$f",
-        _ => "20+".clone()
+        _ => "20+"
     }
 }
 

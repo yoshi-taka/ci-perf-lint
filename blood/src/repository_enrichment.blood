@@ -11,7 +11,7 @@ fn re_quote_list(items: Vec<str>) -> str {
             out.push(", ")
         }
         out.push("`")
-        out.push(item.clone())
+        out.push(item)
         out.push("`")
         first = false
     }
@@ -63,8 +63,8 @@ fn re_apply(
     score_bonus: u64,
 ) -> Diagnostic {
     let out = diagnostic.clone()
-    out.why = re_append_text(out.why.clone(), why_extra)
-    out.ai_handoff = re_append_text(out.ai_handoff.clone(), ai_extra)
+    out.why = re_append_text(out.why, why_extra)
+    out.ai_handoff = re_append_text(out.ai_handoff, ai_extra)
     out.score += score_bonus
     out
 }
@@ -75,7 +75,7 @@ fn re_apply_why_ai(diagnostic: Diagnostic, why_extra: str, ai_extra: str) -> Dia
 
 fn re_peer_text(paths: Vec<str>, prefix: str) -> str {
     if paths.len() == 0 {
-        return "".clone()
+        return ""
     }
     " $prefix ${re_quote_list(paths)}."
 }
@@ -88,7 +88,7 @@ pub fn enrich_missing_concurrency(
     let mut_diag = diagnostic.clone()
     let precedents = re_workflow_precedents(
         context.repository.repo_precedents.concurrency,
-        workflow.relative_path.clone(),
+        workflow.relative_path,
     )
     if precedents.len() > 0 {
         mut_diag = re_apply_why_ai(
@@ -106,7 +106,7 @@ pub fn enrich_missing_concurrency(
         }
         if evidence.peer_count > 0 {
             let peer_text = re_peer_text(
-                evidence.peer_workflow_paths.clone(),
+                evidence.peer_workflow_paths,
                 "Similar workflows already using concurrency include",
             )
             let why_extra = "That makes this look more like a repository-local normalization gap than a one-off design choice."
@@ -129,8 +129,8 @@ pub fn enrich_timeout_minutes(
     let mut_diag = diagnostic.clone()
     let precedents = re_job_precedents(
         context.repository.repo_precedents.timeout_minutes,
-        workflow.relative_path.clone(),
-        job.id.clone(),
+        workflow.relative_path,
+        job.id,
     )
     if precedents.len() > 0 {
         mut_diag = re_apply_why_ai(
@@ -151,7 +151,7 @@ pub fn enrich_timeout_minutes(
             }
             if evidence.peer_count > 0 {
                 let peer_text = re_peer_text(
-                    evidence.peer_job_labels.clone(),
+                    evidence.peer_job_labels,
                     "Similar jobs already using timeout-minutes include",
                 )
                 let why_extra = "That makes this look less like a consciously unbounded job and more like one timeout policy gap in an otherwise consistent repository."
@@ -176,7 +176,7 @@ pub fn enrich_missing_paths_filter(
     let mut_diag = diagnostic.clone()
     let precedents = re_workflow_precedents(
         context.repository.repo_precedents.paths_filter,
-        workflow.relative_path.clone(),
+        workflow.relative_path,
     )
     if precedents.len() > 0 {
         mut_diag = re_apply_why_ai(
@@ -194,7 +194,7 @@ pub fn enrich_missing_paths_filter(
         }
         if evidence.peer_count > 0 {
             let peer_text = re_peer_text(
-                evidence.peer_workflow_paths.clone(),
+                evidence.peer_workflow_paths,
                 "Similar workflows already using trigger path filters include",
             )
             let why_extra = "That makes this look more like a repository-local trigger-filter gap than a case where the workflow truly needs to run on every change."
@@ -218,7 +218,7 @@ pub fn enrich_missing_path_ignore(
     let mut_diag = diagnostic.clone()
     let precedents = re_workflow_precedents(
         context.repository.repo_precedents.non_code_ignore,
-        workflow.relative_path.clone(),
+        workflow.relative_path,
     )
     if precedents.len() > 0 {
         mut_diag = re_apply_why_ai(
@@ -236,7 +236,7 @@ pub fn enrich_missing_path_ignore(
         }
         if evidence.peer_count > 0 {
             let peer_text = re_peer_text(
-                evidence.peer_workflow_paths.clone(),
+                evidence.peer_workflow_paths,
                 "Similar workflows already ignoring obvious non-code changes include",
             )
             let why_extra = "That makes this look more like one repository-local exception than an intentional policy to run full CI on docs-only changes."
@@ -260,12 +260,12 @@ pub fn enrich_single_cache_precedent(
 ) -> Diagnostic {
     let precedents = re_job_precedents(
         context.repository.repo_precedents.setup_cache,
-        workflow.relative_path.clone(),
-        job.id.clone(),
+        workflow.relative_path,
+        job.id,
     )
     if precedents.len() > 0 {
         return re_apply_why_ai(
-            diagnostic.clone(),
+            diagnostic,
             "This repository already relies on setup-action cache without overlapping manual cache in ${re_quote_list(precedents)}.",
             "Prefer the repository's simpler setup-action cache pattern before keeping overlapping manual cache layers.",
         )
@@ -282,8 +282,8 @@ pub fn enrich_deep_checkout(
     let mut_diag = diagnostic.clone()
     let precedents = re_job_precedents(
         context.repository.repo_precedents.shallow_checkout,
-        workflow.relative_path.clone(),
-        job.id.clone(),
+        workflow.relative_path,
+        job.id,
     )
     if precedents.len() > 0 {
         mut_diag = re_apply_why_ai(
@@ -304,7 +304,7 @@ pub fn enrich_deep_checkout(
             }
             if evidence.peer_count > 0 {
                 let peer_text = re_peer_text(
-                    evidence.peer_job_labels.clone(),
+                    evidence.peer_job_labels,
                     "Similar jobs already using shallow checkout include",
                 )
                 let why_extra = "That makes this look more like an outlier against the repository's usual shallow-checkout practice than a justified history-heavy exception."
@@ -330,8 +330,8 @@ pub fn enrich_dependency_cache(
     let mut_diag = diagnostic.clone()
     let precedents = re_job_precedents(
         context.repository.repo_precedents.dependency_cache,
-        workflow.relative_path.clone(),
-        job.id.clone(),
+        workflow.relative_path,
+        job.id,
     )
     if precedents.len() > 0 {
         mut_diag = re_apply_why_ai(
@@ -352,7 +352,7 @@ pub fn enrich_dependency_cache(
             }
             if evidence.peer_count > 0 {
                 let peer_text = re_peer_text(
-                    evidence.peer_job_labels.clone(),
+                    evidence.peer_job_labels,
                     "Similar jobs already using dependency cache include",
                 )
                 let why_extra = "That makes the missing cache look more like one repository-local drift point than a deliberate no-cache policy."
@@ -377,12 +377,12 @@ pub fn enrich_setup_cache_precedent(
 ) -> Diagnostic {
     let precedents = re_job_precedents(
         context.repository.repo_precedents.setup_cache,
-        workflow.relative_path.clone(),
-        job.id.clone(),
+        workflow.relative_path,
+        job.id,
     )
     if precedents.len() > 0 {
         return re_apply_why_ai(
-            diagnostic.clone(),
+            diagnostic,
             "This repository already uses setup-action cache configuration in ${re_quote_list(precedents)}.",
             "Prefer an existing current setup-action-plus-cache pattern from this repository before introducing a new one.",
         )
@@ -397,11 +397,11 @@ pub fn enrich_throttled_schedule(
 ) -> Diagnostic {
     let precedents = re_workflow_precedents(
         context.repository.repo_precedents.throttled_heavy_schedule,
-        workflow.relative_path.clone(),
+        workflow.relative_path,
     )
     if precedents.len() > 0 {
         return re_apply_why_ai(
-            diagnostic.clone(),
+            diagnostic,
             "This repository already keeps other heavy scheduled workflows at a slower cadence in ${re_quote_list(precedents)}.",
             "Use one of the repository's existing slower heavy-schedule patterns as a baseline if this workflow does not truly need its current frequency.",
         )
@@ -418,8 +418,8 @@ pub fn enrich_missing_release_downstream_success_guard(
     let mut_diag = diagnostic.clone()
     let precedents = re_job_precedents(
         context.repository.repo_precedents.release_downstream_success_guard,
-        workflow.relative_path.clone(),
-        job.id.clone(),
+        workflow.relative_path,
+        job.id,
     )
     if precedents.len() > 0 {
         mut_diag = re_apply_why_ai(
@@ -440,8 +440,8 @@ pub fn enrich_blob_none_release_metadata(
     let mut_diag = diagnostic.clone()
     let precedents = re_job_precedents(
         context.repository.repo_precedents.blob_none_release_metadata,
-        workflow.relative_path.clone(),
-        job.id.clone(),
+        workflow.relative_path,
+        job.id,
     )
     if precedents.len() > 0 {
         mut_diag = re_apply_why_ai(

@@ -27,19 +27,19 @@ fn jtg_workspace_tooling_evidence(scan: RepositoryScanContext) -> bool {
     let linting = false
     let milestones = false
     for manifest in scan.workspace_manifests {
-        let value = jtg_manifest_value(scan, manifest.clone())
+        let value = jtg_manifest_value(scan, manifest)
         if value is .Null {
             continue
         }
-        if jtg_package_has_dep(value.clone(), "eslint")
-            || jtg_package_has_dep(value.clone(), "oxlint")
-            || jtg_package_has_dep(value.clone(), "oxlint-tsgolint")
-            || jtg_package_has_dep(value.clone(), "tsrs")
+        if jtg_package_has_dep(value, "eslint")
+            || jtg_package_has_dep(value, "oxlint")
+            || jtg_package_has_dep(value, "oxlint-tsgolint")
+            || jtg_package_has_dep(value, "tsrs")
         {
             linting = true
         }
-        if jtg_package_has_dep(value.clone(), "typescript")
-            || jtg_package_has_dep(value.clone(), "vitest")
+        if jtg_package_has_dep(value, "typescript")
+            || jtg_package_has_dep(value, "vitest")
         {
             milestones = true
         }
@@ -52,12 +52,12 @@ fn jtg_workspace_tooling_evidence(scan: RepositoryScanContext) -> bool {
 
 fn jtg_package_script_evidence(scan: RepositoryScanContext) -> bool {
     for name in ["vercel.json", "wrangler.toml", "amplify.yml", "amplify.yaml"] {
-        if scan.cached_has(name.clone()) {
+        if scan.cached_has(name) {
             return true
         }
     }
     for manifest in scan.workspace_manifests {
-        let value = jtg_manifest_value(scan, manifest.clone())
+        let value = jtg_manifest_value(scan, manifest)
         if value is .Null {
             continue
         }
@@ -78,12 +78,12 @@ fn jtg_package_script_evidence(scan: RepositoryScanContext) -> bool {
 
 fn jtg_looks_like_javascript_repository(scan: RepositoryScanContext) -> bool {
     for name in ["package.json", "tsconfig.json", "jsconfig.json"] {
-        if scan.cached_has(name.clone()) {
+        if scan.cached_has(name) {
             return true
         }
     }
     for name in ["vercel.json", "wrangler.toml", "amplify.yml", "amplify.yaml"] {
-        if scan.cached_has(name.clone()) {
+        if scan.cached_has(name) {
             return true
         }
     }
@@ -116,15 +116,15 @@ fn jtg_has_babel_signal(scan: RepositoryScanContext) -> bool {
         ".babelrc.cjs",
         ".babelrc.mjs",
     ] {
-        if scan.cached_has(name.clone()) {
+        if scan.cached_has(name) {
             return true
         }
     }
-    let root = jtg_manifest_value(scan, "package.json".clone())
+    let root = jtg_manifest_value(scan, "package.json")
     if root is .Null {
         return false
     }
-    jtg_package_has_dep(root, "@babel/core".clone())
+    jtg_package_has_dep(root, "@babel/core")
 }
 
 fn jtg_workflow_tooling_signal(workflows: Vec<WorkflowDocument>) -> bool {
@@ -168,7 +168,7 @@ pub fn rd_has_javascript_tooling(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
 ) -> bool {
-    if jtg_quick_tooling(context, workflows.clone()) {
+    if jtg_quick_tooling(context, workflows) {
         return true
     }
     let .Some(scan) = context.scan_context else {

@@ -105,7 +105,7 @@ fn mtc_turbo_cache_path_text(workflow: WorkflowDocument, step: WorkflowStep) -> 
             }
             join_strs(parts, "\n")
         }
-        _ => "".clone()
+        _ => ""
     }
 }
 
@@ -188,9 +188,9 @@ fn mtc_is_turbo_cache_artifact_step(workflow: WorkflowDocument, step: WorkflowSt
     let name = match step.with_value(workflow) {
         .Some(v) => match v.get("name") {
             .Some(.Str(s)) => s.clone(),
-            _ => "".clone()
+            _ => ""
         },
-        .None => "".clone()
+        .None => ""
     }
     let path = mtc_turbo_cache_path_text(workflow, step)
     mtc_is_turbo_cache_text("$path\n$name")

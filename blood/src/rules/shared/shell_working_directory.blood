@@ -34,7 +34,7 @@ fn swd_clone_state(state: SwdState) -> SwdState {
 fn swd_normalize_relative(value: str) -> str {
     let normalized = mbc_posix_normalize(value)
     if normalized == "." {
-        return "".clone()
+        return ""
     }
     let end = normalized.len()
     let mut_end = end
@@ -42,7 +42,7 @@ fn swd_normalize_relative(value: str) -> str {
         mut_end -= 1
     }
     if mut_end == 0 {
-        return "".clone()
+        return ""
     }
     normalized[..mut_end].clone()
 }
@@ -85,7 +85,7 @@ fn swd_resolve_directory_target(
         .Some(v) => v,
         .None => return .None
     }
-    let base = if current_dir.is_empty() { ".".clone() } else { current_dir }
+    let base = if current_dir.is_empty() { "." } else { current_dir }
     let joined = "$base/$next".clone()
     .Some(swd_normalize_relative(joined))
 }
@@ -115,7 +115,7 @@ fn swd_apply_directory_command(words: Vec<str>, mut state: SwdState) {
     }
     let tool = words[0]
     if tool == "cd" {
-        let target = swd_directory_target(words.clone(), 1)
+        let target = swd_directory_target(words, 1)
         let previous = state.cwd.clone()
         match target {
             .Some(t) => {
@@ -143,7 +143,7 @@ fn swd_apply_directory_command(words: Vec<str>, mut state: SwdState) {
         }
     }
     if tool == "pushd" {
-        let target = swd_directory_target(words.clone(), 1)
+        let target = swd_directory_target(words, 1)
         let t = match target {
             .Some(v) => v,
             .None => return
@@ -229,22 +229,22 @@ fn swd_process_chunk(
     }
     let control = match swd_control_word(raw_words) {
         .Some(c) => c,
-        .None => "".clone()
+        .None => ""
     }
     if control == "if" {
         scopes.push(SwdScope {
-            kind: "if".clone(),
-            state: swd_clone_state(state.clone()),
+            kind: "if",
+            state: swd_clone_state(state),
         })
     } else if control == "case" {
         scopes.push(SwdScope {
-            kind: "case".clone(),
-            state: swd_clone_state(state.clone()),
+            kind: "case",
+            state: swd_clone_state(state),
         })
     } else if control == "for" || control == "while" || control == "until" {
         scopes.push(SwdScope {
-            kind: "loop".clone(),
-            state: swd_clone_state(state.clone()),
+            kind: "loop",
+            state: swd_clone_state(state),
         })
     } else if control == "elif" || control == "else" {
         if scopes.len() > 0 {
@@ -343,7 +343,7 @@ pub fn shell_invocations_with_working_directory(
     let initial = swd_static_directory_target(initial_raw)
     let initial_cwd: Option<str> = match initial {
         .Some(v) => .Some(v),
-        .None => if initial_directory.len() == 0 { .Some("".clone()) } else { .None }
+        .None => if initial_directory.len() == 0 { .Some("") } else { .None }
     }
     let state = SwdState {
         cwd: initial_cwd,
@@ -388,7 +388,7 @@ pub fn shell_invocations_with_working_directory(
             index = end
             continue
         }
-        if b == 35 && (buffer.is_empty() || swd_ends_with_space(buffer.clone())) {
+        if b == 35 && (buffer.is_empty() || swd_ends_with_space(buffer)) {
             while index + 1 < text.len() && text.byte(index + 1) != 10 {
                 index += 1
             }
@@ -396,24 +396,24 @@ pub fn shell_invocations_with_working_directory(
             continue
         }
         if b == 10 || b == 59 || b == 38 || b == 124 {
-            swd_flush(buffer.clone(), mut state, mut scopes, mut result)
-            buffer = "".clone()
+            swd_flush(buffer, mut state, mut scopes, mut result)
+            buffer = ""
             index += 1
             continue
         }
         if b == 40 {
-            swd_flush(buffer.clone(), mut state, mut scopes, mut result)
-            buffer = "".clone()
+            swd_flush(buffer, mut state, mut scopes, mut result)
+            buffer = ""
             scopes.push(SwdScope {
-                kind: "subshell".clone(),
-                state: swd_clone_state(state.clone()),
+                kind: "subshell",
+                state: swd_clone_state(state),
             })
             index += 1
             continue
         }
         if b == 41 {
-            swd_flush(buffer.clone(), mut state, mut scopes, mut result)
-            buffer = "".clone()
+            swd_flush(buffer, mut state, mut scopes, mut result)
+            buffer = ""
             if scopes.len() > 0 {
                 let idx = scopes.len() - 1
                 let kind = scopes[idx].kind

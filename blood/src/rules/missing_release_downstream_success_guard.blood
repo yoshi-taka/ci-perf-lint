@@ -185,7 +185,7 @@ fn mrdsg_strip_expression_wrapper(if_text: str) -> str {
     if start <= end {
         t[start..end].clone()
     } else {
-        "".clone()
+        ""
     }
 }
 
@@ -411,7 +411,7 @@ fn mrdsg_json_text(value: YamlValue) -> str {
                     out.push(",")
                 }
                 out.push("\"")
-                out.push(p.key.clone())
+                out.push(p.key)
                 out.push("\":")
                 out.push(mrdsg_json_text(YamlValue.dupe(p.value)))
                 first = false
@@ -432,7 +432,7 @@ fn mrdsg_step_env_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
             let env_value: YamlValue = workflow.doc.value(step.node).get("env") ?? .Null
             mrdsg_json_text(env_value)
         }
-        _ => "".clone()
+        _ => ""
     }
 }
 
@@ -506,7 +506,7 @@ fn mrdsg_has_to_json_needs(text: str) -> bool {
 fn mrdsg_get_job_if_text(workflow: WorkflowDocument, job: WorkflowJob) -> str {
     match job.raw(workflow).get("if") {
         .Some(.Str(s)) => s.clone(),
-        _ => "".clone()
+        _ => ""
     }
 }
 

@@ -5,7 +5,7 @@ namespace actions_performance_lint
 
 fn rcp_find_npm_invocations(text: str) -> Vec<str> {
     let out: Vec<str> = Vec.new()
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let n = lower.len()
     let mut_pos: u64 = 0
     while mut_pos < n {
@@ -56,7 +56,7 @@ fn rcp_find_npm_invocations(text: str) -> Vec<str> {
             continue
         }
         for builtin in ["start", "stop", "test", "restart"] {
-            if starts_with_at(lower, mut_i, builtin.clone()) {
+            if starts_with_at(lower, mut_i, builtin) {
                 let after = mut_i + builtin.len()
                 let after_ok = after >= n || {
                     let b = lower.byte(after)
@@ -80,7 +80,7 @@ fn rcp_find_npm_invocations(text: str) -> Vec<str> {
 fn rcp_non_npm_manager(context: RuleContext) -> str {
     let manager = context.npm.package_manager ?? ""
     if manager.len() == 0 || manager == "npm" {
-        "".clone()
+        ""
     } else {
         manager.clone()
     }
@@ -114,7 +114,7 @@ pub fn collect_cypress_github_action_uses_npm_run_repository(
                         for key in ["build", "start", "start-windows", "command"] {
                             match with_value.get(key) ?? .Null {
                                 .Str(s) => {
-                                    for inv in rcp_find_npm_invocations(s.clone()) {
+                                    for inv in rcp_find_npm_invocations(s) {
                                         if !invs.contains(inv.clone()) {
                                             invs.push(inv.clone())
                                         }
@@ -138,7 +138,7 @@ pub fn collect_cypress_github_action_uses_npm_run_repository(
                 }
                 let loc = get_location(workflow, node)
                 let inv_text = {
-                    let out = "".clone()
+                    let out = ""
                     let i: u64 = 0
                     while i < invs.len() {
                         if i > 0 { out.push(", ") }
@@ -149,17 +149,17 @@ pub fn collect_cypress_github_action_uses_npm_run_repository(
                 }
                 let step_name = match step.name {
                     .Some(n) => n.clone(),
-                    .None => "Cypress run".clone()
+                    .None => "Cypress run"
                 }
                 let message = "Step \"${step_name}\" in ${workflow.relative_path} passes ${inv_text} to cypress-io/github-action but this repository uses ${manager}.".clone()
                 let why = "The repository's package manager is ${manager}, so npm may not be installed in CI, and invoking scripts through npm adds an inconsistent extra toolchain startup next to the package manager the rest of the pipeline uses.".clone()
-                let suggestion = "Call package scripts through the repository's package manager, or use node --run, instead of npm run.".clone()
-                let measurement = "Confirm the Cypress job installs and starts the app in an environment where only the repository's package manager is installed.".clone()
+                let suggestion = "Call package scripts through the repository's package manager, or use node --run, instead of npm run."
+                let measurement = "Confirm the Cypress job installs and starts the app in an environment where only the repository's package manager is installed."
                 let ai = "Review the cypress-io/github-action step in ${workflow.relative_path} and replace npm invocations in its build/start inputs with the repository's package manager (${manager}) or node --run, keeping script names and arguments unchanged.".clone()
                 let diagnostic = rd_build_diagnostic(
                     context,
-                    meta.clone(),
-                    loc.path.clone(),
+                    meta,
+                    loc.path,
                     message,
                     why,
                     suggestion,
@@ -214,10 +214,10 @@ fn rcw_find_block_open(text: str, from: u64) -> Option<u64> {
     while mut_i < text.len() {
         let ch = text.byte(mut_i)
         if ch == 39 || ch == 34 || ch == 96 {
-            mut_i = rcw_skip_string(text.clone(), mut_i)
+            mut_i = rcw_skip_string(text, mut_i)
             continue
         }
-        match rcw_skip_comment(text.clone(), mut_i) {
+        match rcw_skip_comment(text, mut_i) {
             .Some(end) => {
                 mut_i = end
                 continue
@@ -241,10 +241,10 @@ fn rcw_find_matching_bracket(text: str, open_index: u64) -> Option<u64> {
     while mut_i < text.len() {
         let ch = text.byte(mut_i)
         if ch == 39 || ch == 34 || ch == 96 {
-            mut_i = rcw_skip_string(text.clone(), mut_i)
+            mut_i = rcw_skip_string(text, mut_i)
             continue
         }
-        match rcw_skip_comment(text.clone(), mut_i) {
+        match rcw_skip_comment(text, mut_i) {
             .Some(end) => {
                 mut_i = end
                 continue
@@ -270,10 +270,10 @@ fn rcw_read_value_expression(block: str, start: u64) -> Option<str> {
     while mut_i < block.len() {
         let ch = block.byte(mut_i)
         if ch == 39 || ch == 34 || ch == 96 {
-            mut_i = rcw_skip_string(block.clone(), mut_i)
+            mut_i = rcw_skip_string(block, mut_i)
             continue
         }
-        match rcw_skip_comment(block.clone(), mut_i) {
+        match rcw_skip_comment(block, mut_i) {
             .Some(end) => {
                 mut_i = end
                 continue
@@ -307,7 +307,7 @@ fn rcw_is_word_byte(b: u8) -> bool {
 fn rcw_find_property_value(text: str, key: str, start: u64) -> Option<u64> {
     let mut_i = start
     while mut_i < text.len() {
-        match rcw_skip_comment(text.clone(), mut_i) {
+        match rcw_skip_comment(text, mut_i) {
             .Some(end) => {
                 mut_i = end
                 continue
@@ -318,14 +318,14 @@ fn rcw_find_property_value(text: str, key: str, start: u64) -> Option<u64> {
         let end = mut_i
         let matched = false
         if ch == 39 || ch == 34 || ch == 96 {
-            end = rcw_skip_string(text.clone(), mut_i)
+            end = rcw_skip_string(text, mut_i)
             if end >= 2 && text[mut_i + 1..end - 1] == key {
                 matched = true
             } else {
                 mut_i = end
                 continue
             }
-        } else if starts_with_at(text, mut_i, key.clone()) {
+        } else if starts_with_at(text, mut_i, key) {
             let before_ok = mut_i == 0 || !rcw_is_word_byte(text.byte(mut_i - 1))
             let after = mut_i + key.len()
             let after_ok = after >= text.len() || !rcw_is_word_byte(text.byte(after))
@@ -378,7 +378,7 @@ fn rcw_resolve_ci_branch(expression: str) -> (str, u64) {
     while mut_i < expression.len() {
         let ch = expression.byte(mut_i)
         if ch == 39 || ch == 34 || ch == 96 {
-            mut_i = rcw_skip_string(expression.clone(), mut_i)
+            mut_i = rcw_skip_string(expression, mut_i)
             continue
         }
         if ch == 40 || ch == 91 || ch == 123 {
@@ -401,26 +401,26 @@ struct RcwWebServerCommand {
 
 fn rcw_extract_web_server_commands(config_text: str) -> Vec<RcwWebServerCommand> {
     let out: Vec<RcwWebServerCommand> = Vec.new()
-    let web_server_value = match rcw_find_property_value(config_text.clone(), "webServer".clone(), 0) {
+    let web_server_value = match rcw_find_property_value(config_text, "webServer", 0) {
         .Some(v) => v,
         .None => return out
     }
-    let open_index = match rcw_find_block_open(config_text.clone(), web_server_value) {
+    let open_index = match rcw_find_block_open(config_text, web_server_value) {
         .Some(v) => v,
         .None => return out
     }
-    let close_index = match rcw_find_matching_bracket(config_text.clone(), open_index) {
+    let close_index = match rcw_find_matching_bracket(config_text, open_index) {
         .Some(v) => v,
         .None => return out
     }
     let block = config_text[open_index..close_index + 1].clone()
     let search_start: u64 = 0
     while search_start < block.len() {
-        let value_start = match rcw_find_property_value(block.clone(), "command".clone(), search_start) {
+        let value_start = match rcw_find_property_value(block, "command", search_start) {
             .Some(v) => v,
             .None => break
         }
-        let expression_opt = rcw_read_value_expression(block.clone(), value_start)
+        let expression_opt = rcw_read_value_expression(block, value_start)
         let expression = match expression_opt {
             .Some(v) => v,
             .None => {
@@ -428,10 +428,10 @@ fn rcw_extract_web_server_commands(config_text: str) -> Vec<RcwWebServerCommand>
                 continue
             }
         }
-        let branch = rcw_resolve_ci_branch(expression.clone())
+        let branch = rcw_resolve_ci_branch(expression)
         let command = rcw_strip_outer_quotes(branch.0)
         if command.len() > 0 {
-            let lc = line_column_for_index(config_text.clone(), open_index + value_start + branch.1)
+            let lc = line_column_for_index(config_text, open_index + value_start + branch.1)
             out.push(RcwWebServerCommand {
                 command,
                 line: lc.0,
@@ -471,7 +471,7 @@ pub fn collect_playwright_config_uses_npm_run_repository(context: RuleContext) -
     )
     for config_path in configs {
         let text = match context.scan_context {
-            .Some(s) => match s.cached_text(config_path.clone()) {
+            .Some(s) => match s.cached_text(config_path) {
                 .Some(t) => t,
                 .None => continue
             },
@@ -495,7 +495,7 @@ pub fn collect_playwright_config_uses_npm_run_repository(context: RuleContext) -
             continue
         }
         let inv_text = {
-            let out = "".clone()
+            let out = ""
             let i: u64 = 0
             while i < invocations.len() {
                 if i > 0 { out.push(", ") }
@@ -506,13 +506,13 @@ pub fn collect_playwright_config_uses_npm_run_repository(context: RuleContext) -
         }
         let message = "Playwright webServer in \"${config_path}\" runs ${inv_text} but this repository uses ${manager}.".clone()
         let why = "The repository's package manager is ${manager}, so npm may not be installed in CI, and invoking scripts through npm adds an inconsistent extra toolchain startup.".clone()
-        let suggestion = "Call package scripts through the repository's package manager, or use node --run, instead of npm run.".clone()
-        let measurement = "Confirm the web server starts in an environment where only the repository's package manager is installed, and compare startup time.".clone()
+        let suggestion = "Call package scripts through the repository's package manager, or use node --run, instead of npm run."
+        let measurement = "Confirm the web server starts in an environment where only the repository's package manager is installed, and compare startup time."
         let ai = "Review ${config_path} webServer.command and replace npm invocations with the repository's package manager (${manager}) or node --run, keeping script names and arguments unchanged.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
-            config_path.clone(),
+            meta,
+            config_path,
             message,
             why,
             suggestion,

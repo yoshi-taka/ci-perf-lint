@@ -41,7 +41,7 @@ fn uco_with_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue>
 fn uco_with_string(d: YamlDoc, step: WorkflowStep, key: str) -> str {
     match uco_with_value(d, step, key) {
         .Some(.Str(s)) => s.clone(),
-        _ => "".clone()
+        _ => ""
     }
 }
 
@@ -141,7 +141,7 @@ fn uco_first_non_flag(words: Vec<str>, start: u64) -> str {
         }
         i += 1
     }
-    "".clone()
+    ""
 }
 
 fn uco_is_path_char(b: u8, allow_glob: bool) -> bool {

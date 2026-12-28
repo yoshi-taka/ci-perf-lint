@@ -62,7 +62,7 @@ fn pdav_is_false(value: Option<YamlValue>) -> bool {
 fn pdav_posix_normalize(raw: str) -> str {
     let trimmed = raw.trim()
     if trimmed.is_empty() {
-        return ".".clone()
+        return "."
     }
     let absolute = trimmed.starts_with("/")
     let trailing = trimmed.ends_with("/")
@@ -79,7 +79,7 @@ fn pdav_posix_normalize(raw: str) -> str {
                 if parts.len() > 0 && parts[parts.len() - 1] != ".." {
                     let _ = parts.try_pop()
                 } else if !absolute {
-                    parts.push("..".clone())
+                    parts.push("..")
                 }
             } else {
                 parts.push(segment.clone())
@@ -92,7 +92,7 @@ fn pdav_posix_normalize(raw: str) -> str {
     }
     if absolute {
         if parts.len() == 0 {
-            return "/".clone()
+            return "/"
         }
         let out = "/"
         let j: u64 = 0
@@ -109,7 +109,7 @@ fn pdav_posix_normalize(raw: str) -> str {
         return out
     }
     if parts.len() == 0 {
-        return if trailing { "./".clone() } else { ".".clone() }
+        return if trailing { "./" } else { "." }
     }
     let out = ""
     let j: u64 = 0
@@ -154,7 +154,7 @@ fn pdav_literal_path(value: Option<YamlValue>) -> Option<str> {
 
 fn pdav_posix_basename(path: str) -> str {
     if path.is_empty() {
-        return "".clone()
+        return ""
     }
     let end = path.len()
     while end > 1 && path.byte(end - 1) == 47 {
@@ -162,7 +162,7 @@ fn pdav_posix_basename(path: str) -> str {
     }
     let trimmed = path[..end]
     if trimmed == "/" {
-        return "".clone()
+        return ""
     }
     if trimmed.contains("/") {
         let idx = trimmed.rfind("/") ?? 0
@@ -234,8 +234,8 @@ fn pdav_needs_list(workflow: WorkflowDocument, job: WorkflowJob) -> Vec<str> {
 
 fn pdav_with_name(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
     match pdav_with_value(workflow, step, "name") {
-        .None => .Some("artifact".clone()),
-        .Some(.Null) => .Some("artifact".clone()),
+        .None => .Some("artifact"),
+        .Some(.Null) => .Some("artifact"),
         .Some(.Str(s)) => .Some(s.clone()),
         .Some(_) => .None
     }
@@ -283,7 +283,7 @@ fn pdav_direct_zip_producer(
                                     } else {
                                         match pdav_with_name(workflow, step) {
                                             .Some(n) => n,
-                                            .None => "".clone()
+                                            .None => ""
                                         }
                                     }
                                     if artifact_name == name {
@@ -343,7 +343,7 @@ fn pdav_step_affected(
     let directory: Option<str> = if pdav_with_has_key(workflow, step, "path") {
         pdav_literal_path(pdav_with_value(workflow, step, "path"))
     } else {
-        .Some(".".clone())
+        .Some(".")
     }
     let .Some(directory_value) = directory else { return false }
     let archive_path = pdav_posix_join(directory_value, name_value)
@@ -369,7 +369,7 @@ pub fn check_prefer_download_artifact_v8_for_archives(
                     .Some(name) => name.clone(),
                     .None => match step.uses {
                         .Some(uses) => uses.clone(),
-                        .None => "".clone()
+                        .None => ""
                     }
                 }
                 labels.push(label)

@@ -36,10 +36,10 @@ test "reftable checkout rule flags full-history checkout with many refs" {
     assert findings[0].location.line == 7
     assert prefer_reftable_checkout_for_many_refs_meta().max_findings == .Some(3)
 
-    let small = check_prefer_reftable_checkout_for_many_refs(w.clone(), rrc_test_ctx(999, 500))
+    let small = check_prefer_reftable_checkout_for_many_refs(w, rrc_test_ctx(999, 500))
     assert small.len() == 0
     let small_repo = check_prefer_reftable_checkout_for_many_refs(
-        w.clone(),
+        w,
         rrc_test_ctx(1500, 500),
     )
     assert small_repo.len() == 1
@@ -50,7 +50,7 @@ test "reftable checkout rule flags full-history checkout with many refs" {
 test "reftable checkout rule ignores shallow or default checkouts" {
     let cases = "      - uses: actions/checkout@v7|      - uses: actions/checkout@v7\n        with:\n          fetch-depth: 1|      - uses: actions/checkout@v7\n        with:\n          fetch-depth: 100".split("|")
     for steps in cases {
-        let w = rrc_test_wf(steps.clone())?
+        let w = rrc_test_wf(steps)?
         assert check_prefer_reftable_checkout_for_many_refs(w, rrc_test_ctx(5000, 5000)).len() == 0
     }
     let string_zero = rrc_test_wf(

@@ -114,7 +114,7 @@ fn wpic_unused_packages_later(
     }
     let unused: Vec<str> = Vec.new()
     for pkg in packages {
-        let evidence = package_usage_evidence(pkg.clone(), later.clone())
+        let evidence = package_usage_evidence(pkg, later)
         if should_flag_unused_installed_package(evidence) {
             unused.push(pkg.clone())
         }
@@ -125,13 +125,13 @@ fn wpic_unused_packages_later(
 fn wpic_container_label(workflow: WorkflowDocument, job: WorkflowJob) -> str {
     match job.raw(workflow).get("container") {
         .Some(.Str(s)) => s.clone(),
-        .Some(.Null) => "null".clone(),
-        .Some(.Bool(b)) => if b { "true".clone() } else { "false".clone() },
+        .Some(.Null) => "null",
+        .Some(.Bool(b)) => if b { "true" } else { "false" },
         .Some(.Int(n)) => "$n",
         .Some(.Float(f)) => "$f",
-        .Some(.Map(_)) => "[object Object]".clone(),
-        .Some(.Seq(_)) => "[object Object]".clone(),
-        .None => "undefined".clone()
+        .Some(.Map(_)) => "[object Object]",
+        .Some(.Seq(_)) => "[object Object]",
+        .None => "undefined"
     }
 }
 
@@ -162,7 +162,7 @@ pub fn check_wasteful_package_install_in_container(
                 continue
             }
 
-            let unused = wpic_unused_packages_later(packages, job.steps.clone(), i)
+            let unused = wpic_unused_packages_later(packages, job.steps, i)
             if unused.len() == 0 {
                 i += 1
                 continue

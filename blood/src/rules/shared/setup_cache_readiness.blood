@@ -57,7 +57,7 @@ fn scr_literal_path(value: str) -> Option<str> {
         out = next
     }
     if out.is_empty() {
-        return .Some(".".clone())
+        return .Some(".")
     }
     .Some(out)
 }
@@ -132,7 +132,7 @@ fn scr_split_lines(text: str) -> Vec<str> {
 fn scr_dependency_paths(d: YamlDoc, step: WorkflowStep) -> Option<Vec<str>> {
     if get_setup_action_kind(d, step) is .Some(.Ruby) {
         let raw_dir: Option<str> = match scr_with_value(d, step, "working-directory") {
-            .None => .Some(".".clone()),
+            .None => .Some("."),
             .Some(.Str(s)) => .Some(s.clone()),
             .Some(_) => .None
         }
@@ -149,7 +149,7 @@ fn scr_dependency_paths(d: YamlDoc, step: WorkflowStep) -> Option<Vec<str>> {
     match scr_with_value(d, step, "cache-dependency-path") {
         .None => {
             let out: Vec<str> = Vec.new()
-            out.push(".".clone())
+            out.push(".")
             .Some(out)
         }
         .Some(.Str(s)) => {
@@ -201,7 +201,7 @@ fn scr_checkout_directory(d: YamlDoc, step: WorkflowStep) -> Option<str> {
         .None => {}
     }
     let raw_path: Option<str> = match scr_with_value(d, step, "path") {
-        .None => .Some(".".clone()),
+        .None => .Some("."),
         .Some(.Str(s)) => .Some(s.clone()),
         .Some(_) => .None
     }

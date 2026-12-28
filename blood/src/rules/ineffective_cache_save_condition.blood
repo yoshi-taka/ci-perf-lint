@@ -463,11 +463,11 @@ fn ics_with_string(d: YamlDoc, step: WorkflowStep, key: str) -> str {
         .Some(id) => match d.get(id, key) {
             .Some(value_node) => match d.value(value_node) {
                 .Str(s) => s.clone(),
-                _ => "".clone()
+                _ => ""
             },
-            .None => "".clone()
+            .None => ""
         },
-        .None => "".clone()
+        .None => ""
     }
 }
 
@@ -552,7 +552,7 @@ pub fn check_ineffective_cache_save_condition(workflow: WorkflowDocument) -> Vec
             if !uses_list.is_empty() {
                 uses_list.push(", ")
             }
-            uses_list.push(uses.clone())
+            uses_list.push(uses)
             match ics_save_target(workflow.doc, offender) {
                 .Some(t) => {
                     if t.condition.len() > 0 {

@@ -5,7 +5,7 @@ test "cross-CI docker bake file unused in CI" {
     let bk = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bk_source)?
     let bks = Vec.new()
     bks.push(bk.clone())
-    let fb = collect_docker_bake_file_unused_in_ci_buildkite(bks.clone(), true)
+    let fb = collect_docker_bake_file_unused_in_ci_buildkite(bks, true)
     assert fb.len() == 1
     assert fb[0].rule_id == "docker-bake-file-unused-in-ci"
     assert fb[0].severity == .Warning
@@ -304,7 +304,7 @@ test "cross-CI mise over nvm and prek over pre-commit" {
     )?
     let gls = Vec.new()
     gls.push(gl)
-    let fnvm = collect_prefer_mise_over_nvm_in_ci_gitlab(gls.clone())
+    let fnvm = collect_prefer_mise_over_nvm_in_ci_gitlab(gls)
     assert fnvm.len() == 1
     assert fnvm[0].rule_id == "prefer-mise-over-nvm-in-ci"
     assert fnvm[0].score == 45
@@ -324,7 +324,7 @@ test "cross-CI mise over nvm and prek over pre-commit" {
     )?
     let bks = Vec.new()
     bks.push(bk)
-    assert collect_prefer_mise_over_nvm_in_ci_buildkite(bks.clone()).len() == 1
+    assert collect_prefer_mise_over_nvm_in_ci_buildkite(bks).len() == 1
     assert collect_prefer_prek_over_pre_commit_buildkite(bks).len() == 0
 }
 
@@ -338,8 +338,8 @@ test "cross-CI avoid duplicate prettier check" {
     gls.push(gl)
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert(
-        "package.json".clone(),
-        "{\"scripts\":{\"lint\":\"prettier --check . && eslint .\",\"format\":\"prettier --check .\"}}".clone(),
+        "package.json",
+        "{\"scripts\":{\"lint\":\"prettier --check . && eslint .\",\"format\":\"prettier --check .\"}}",
     )
     let fg = collect_avoid_duplicate_prettier_check_gitlab(gls, .Some(scan))
     assert fg.len() == 1
@@ -451,13 +451,13 @@ fn cx_gradle_ctx(configured: bool) -> RuleContext {
     ctx.frameworks.uses_gradle = true
     ctx.frameworks.gradle_build_cache_configured = configured
     let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("settings.gradle".clone())
+    let _ = scan.known_paths.insert("settings.gradle")
     let settings_text = if configured {
-        "rootProject.name = \"x\"\nbuildCache { local { enabled = true } }\n".clone()
+        "rootProject.name = \"x\"\nbuildCache { local { enabled = true } }\n"
     } else {
-        "rootProject.name = \"x\"\n".clone()
+        "rootProject.name = \"x\"\n"
     }
-    let _ = scan.text_cache.insert("settings.gradle".clone(), settings_text)
+    let _ = scan.text_cache.insert("settings.gradle", settings_text)
     ctx.scan_context = .Some(scan.clone())
     ctx
 }

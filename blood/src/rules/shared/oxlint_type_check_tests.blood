@@ -66,7 +66,7 @@ test "oxlint suggestion combines prerequisites by scope" {
         false,
         false,
         false,
-        .Some("1.92.0".clone()),
+        .Some("1.92.0"),
     )
     assert package.contains("verify/upgrade oxlint to a current release (>=1.92.0")
     assert package.contains("verify/install a current backend:")

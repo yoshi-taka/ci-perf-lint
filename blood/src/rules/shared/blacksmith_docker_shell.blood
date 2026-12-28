@@ -183,7 +183,7 @@ pub fn blacksmith_shell_preserves_builder(text: str) -> bool {
             } else {
                 Vec.new()
             }
-            let name = if args.len() > 0 { before_first_eq(args[0]) } else { "".clone() }
+            let name = if args.len() > 0 { before_first_eq(args[0]) } else { "" }
             let writes_environment = targets[0].contains("GITHUB_ENV")
             // Unknown expansions/printf formatting could inject more
             // environment lines. Only literal single-line NAME=value writes

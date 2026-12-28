@@ -43,11 +43,11 @@ fn bcw_unwrap_depth(words: Vec<str>, depth: u64) -> Option<Vec<str>> {
     }
     let program = words[0]
     let program_tool = if program == "/usr/bin/xargs" || program == "/bin/xargs" {
-        "xargs".clone()
+        "xargs"
     } else if program == "/usr/bin/timeout" || program == "/bin/timeout" {
-        "timeout".clone()
+        "timeout"
     } else if program == "/usr/bin/nice" || program == "/bin/nice" {
-        "nice".clone()
+        "nice"
     } else {
         program.clone()
     }
@@ -70,7 +70,7 @@ fn bcw_unwrap_depth(words: Vec<str>, depth: u64) -> Option<Vec<str>> {
             && (word == "--replace" || word == "--eof" || word == "--max-lines")
         {
             if word == "--replace" && !has_replacement {
-                replacement = "{}".clone()
+                replacement = "{}"
                 has_replacement = true
             }
             continue
@@ -97,7 +97,7 @@ fn bcw_unwrap_depth(words: Vec<str>, depth: u64) -> Option<Vec<str>> {
                     index += 1
                     v
                 } else {
-                    "".clone()
+                    ""
                 }
             }
         }
@@ -125,7 +125,7 @@ fn bcw_unwrap_depth(words: Vec<str>, depth: u64) -> Option<Vec<str>> {
     if command.len() == 0 {
         if program_tool == "xargs" {
             let echo = Vec.new()
-            echo.push("echo".clone())
+            echo.push("echo")
             return .Some(echo)
         }
         return .None

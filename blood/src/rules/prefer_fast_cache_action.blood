@@ -102,7 +102,7 @@ pub fn check_prefer_fast_cache_action(workflow: WorkflowDocument) -> Vec<Diagnos
             }
         }
         actions.sort()
-        let action_list = join_strs(actions.clone(), ", ")
+        let action_list = join_strs(actions, ", ")
         let quoted_actions: Vec<str> = Vec.new()
         for action in actions {
             quoted_actions.push("`$action`")

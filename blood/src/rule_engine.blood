@@ -381,7 +381,7 @@ pub fn should_evaluate_rule(
     warnings_enabled: bool,
 ) -> bool {
     let quarantined = match context.singularities.clone() {
-        .Some(tracker) => tracker.is_quarantined(rule.id.clone()),
+        .Some(tracker) => tracker.is_quarantined(rule.id),
         .None => false
     }
     if quarantined {

@@ -32,8 +32,8 @@ fn sfc_comp_expression(
     sfc_comp_add(mut run, SfcRegion {
         start: start,
         end: end,
-        language: "tsx".clone(),
-        role: "template".clone(),
+        language: "tsx",
+        role: "template",
         statements: statements,
         declaration: declaration,
         prefix: .None,
@@ -58,35 +58,35 @@ fn sfc_comp_binding(mut run: SfcCompRun, source: str, start: u64, end: u64) {
     sfc_comp_add(mut run, SfcRegion {
         start: mut_s,
         end: mut_e,
-        language: "tsx".clone(),
-        role: "template".clone(),
+        language: "tsx",
+        role: "template",
         statements: false,
         declaration: false,
-        prefix: .Some("((".clone()),
-        suffix: .Some(")=>{})".clone()),
+        prefix: .Some("(("),
+        suffix: .Some(")=>{})"),
         omit: Vec.new(),
     })
 }
 
 fn sfc_comp_script(mut run: SfcCompRun, source: str, tag: SfcTag, end: u64) -> bool {
     let attrs = tag.attributes.clone()
-    let mut_role = "instance".clone()
+    let mut_role = "instance"
     let mut_has_module = false
     let mut_module_boolean = false
     let mut_has_context = false
-    let mut_context_value = "".clone()
+    let mut_context_value = ""
     let mut_has_src = false
-    let mut_src_value = "".clone()
+    let mut_src_value = ""
     let mut_src_boolean = false
     let mut_has_type = false
-    let mut_type_value = "".clone()
+    let mut_type_value = ""
     let mut_type_boolean = false
     let mut_has_lang = false
-    let mut_lang_value = "".clone()
+    let mut_lang_value = ""
     let mut_lang_boolean = false
     let mut_has_setup = false
     let mut_has_dynamic = false
-    for attr in attrs.clone() {
+    for attr in attrs {
         if attr.dynamic {
             mut_has_dynamic = true
         }
@@ -119,15 +119,15 @@ fn sfc_comp_script(mut run: SfcCompRun, source: str, tag: SfcTag, end: u64) -> b
     }
     if run.svelte {
         if mut_has_module || (mut_has_context && mut_context_value == "module") {
-            mut_role = "module".clone()
+            mut_role = "module"
         } else {
-            mut_role = "instance".clone()
+            mut_role = "instance"
         }
     } else {
         if mut_has_setup {
-            mut_role = "instance".clone()
+            mut_role = "instance"
         } else {
-            mut_role = "module".clone()
+            mut_role = "module"
         }
     }
     if run.scripts.contains(mut_role.clone()) {
@@ -138,7 +138,7 @@ fn sfc_comp_script(mut run: SfcCompRun, source: str, tag: SfcTag, end: u64) -> b
         || (run.svelte && mut_has_module && !mut_module_boolean)
         || (run.svelte && mut_has_context && mut_context_value != "module")
     {
-        sfc_comp_note(mut run, "external or dynamic script attributes".clone())
+        sfc_comp_note(mut run, "external or dynamic script attributes")
         return true
     }
     if mut_has_src && (run.svelte || mut_src_value.len() > 0 || mut_src_boolean) {
@@ -149,9 +149,9 @@ fn sfc_comp_script(mut run: SfcCompRun, source: str, tag: SfcTag, end: u64) -> b
             })
         }
         if run.svelte {
-            sfc_comp_note(mut run, "external or dynamic script attributes".clone())
+            sfc_comp_note(mut run, "external or dynamic script attributes")
         } else {
-            sfc_comp_note(mut run, "external script source".clone())
+            sfc_comp_note(mut run, "external script source")
         }
         return true
     }
@@ -162,19 +162,19 @@ fn sfc_comp_script(mut run: SfcCompRun, source: str, tag: SfcTag, end: u64) -> b
                     || mut_type_value == "text/javascript"
                     || mut_type_value == "application/javascript")))
     {
-        if !sfc_string_contains(mut_type_value.clone(), "json".clone()) {
-            sfc_comp_note(mut run, "unsupported script type".clone())
+        if !sfc_string_contains(mut_type_value, "json") {
+            sfc_comp_note(mut run, "unsupported script type")
         }
         return true
     }
     let language = if mut_has_lang {
         if mut_lang_boolean {
-            "unsupported".clone()
+            "unsupported"
         } else {
             mut_lang_value.clone()
         }
     } else {
-        "js".clone()
+        "js"
     }
     sfc_comp_add(mut run, SfcRegion {
         start: tag.end,
@@ -203,11 +203,11 @@ fn sfc_chars_limit(source: str, start: u64, count: u64) -> u64 {
 fn sfc_comp_svelte_keyword_after(source: str, at: u64, end: u64) -> (str, u64) {
     let keywords = "if|each|await|key|snippet".split("|")
     for kw in keywords {
-        if at + kw.len() <= end && sfc_bytes_eq(source, at, kw.clone()) {
+        if at + kw.len() <= end && sfc_bytes_eq(source, at, kw) {
             return (kw.clone(), at + kw.len())
         }
     }
-    ("".clone(), at)
+    ("", at)
 }
 
 fn sfc_svelte_close_len(source: str, index: u64) -> Option<u64> {
@@ -219,7 +219,7 @@ fn sfc_svelte_close_len(source: str, index: u64) -> Option<u64> {
     let limit = sfc_chars_limit(source, index, 64)
     for kw in "if|each|await|key|snippet".split("|") {
         let at = index + 2
-        if at + kw.len() <= limit && sfc_bytes_eq(source, at, kw.clone()) {
+        if at + kw.len() <= limit && sfc_bytes_eq(source, at, kw) {
             let p = sfc_skip_ws(source, at + kw.len())
             if p < limit && p < source.len() && source.byte(p) == 125 && p + 1 - index <= 64 {
                 return .Some(p + 1 - index)
@@ -252,11 +252,11 @@ fn sfc_svelte_prefix_len(source: str, index: u64) -> Option<u64> {
     }
     if at < limit && source.byte(at) == 58 {
         // :else\s+if\s+
-        if at + 5 <= limit && sfc_bytes_eq(source, at, ":else".clone()) {
+        if at + 5 <= limit && sfc_bytes_eq(source, at, ":else") {
             let p = at + 5
             if p < limit && sfc_ws_len_at(source, p) > 0 {
                 let q = sfc_skip_ws(source, p)
-                if q + 2 <= limit && sfc_bytes_eq(source, q, "if".clone()) {
+                if q + 2 <= limit && sfc_bytes_eq(source, q, "if") {
                     let r = q + 2
                     if r < limit && sfc_ws_len_at(source, r) > 0 {
                         let after = sfc_skip_ws(source, r)
@@ -273,7 +273,7 @@ fn sfc_svelte_prefix_len(source: str, index: u64) -> Option<u64> {
     if at < limit && source.byte(at) == 64 {
         let names = "html|debug|render|const".split("|")
         for kw in names {
-            if at + 1 + kw.len() <= limit && sfc_bytes_eq(source, at + 1, kw.clone()) {
+            if at + 1 + kw.len() <= limit && sfc_bytes_eq(source, at + 1, kw) {
                 let p = at + 1 + kw.len()
                 if p < limit && sfc_ws_len_at(source, p) > 0 {
                     let after = sfc_skip_ws(source, p)
@@ -302,7 +302,7 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
             return false
         }
         let frame = run.stack.pop() catch {
-            _ => SfcCompFrame { name: "".clone(), block: false, literal: false }
+            _ => SfcCompFrame { name: "", block: false, literal: false }
         }
         if !frame.block {
             return false
@@ -333,12 +333,12 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
             sfc_comp_add(mut run, SfcRegion {
                 start: begin,
                 end: end,
-                language: "tsx".clone(),
-                role: "template".clone(),
+                language: "tsx",
+                role: "template",
                 statements: false,
                 declaration: false,
-                prefix: .Some("function ".clone()),
-                suffix: .Some("{}".clone()),
+                prefix: .Some("function "),
+                suffix: .Some("{}"),
                 omit: Vec.new(),
             })
             return true
@@ -350,7 +350,7 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
                 .None => return false,
             }
             let words: Vec<str> = Vec.new()
-            words.push("as".clone())
+            words.push("as")
             let split_opt = sfc_separator(source, tokens, words)
             let split = match split_opt {
                 .Some(v) => v,
@@ -363,7 +363,7 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
                 SfcHeaderToken {
                     start: 0,
                     end: 0,
-                    word: "".clone(),
+                    word: "",
                     group: 0,
                     invalid: false,
                 }
@@ -383,8 +383,8 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
                 .None => return false,
             }
             let words: Vec<str> = Vec.new()
-            words.push("then".clone())
-            words.push("catch".clone())
+            words.push("then")
+            words.push("catch")
             let split_opt = sfc_separator(source, tokens, words)
             match split_opt {
                 .Some(split) => {
@@ -408,11 +408,11 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
         if !frame.block {
             return false
         }
-        if frame.name == "if" && s + 5 <= e && sfc_bytes_eq(source, s, ":else".clone()) {
+        if frame.name == "if" && s + 5 <= e && sfc_bytes_eq(source, s, ":else") {
             let p = s + 5
             if p < e && sfc_ws_len_at(source, p) > 0 {
                 let q = sfc_skip_ws(source, p)
-                if q + 2 <= e && sfc_bytes_eq(source, q, "if".clone()) {
+                if q + 2 <= e && sfc_bytes_eq(source, q, "if") {
                     let r = q + 2
                     if r < e && sfc_ws_len_at(source, r) > 0 {
                         let after = sfc_skip_ws(source, r)
@@ -423,8 +423,8 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
                 }
             }
         }
-        let is_then = s + 5 <= e && sfc_bytes_eq(source, s, ":then".clone())
-        let is_catch = s + 6 <= e && sfc_bytes_eq(source, s, ":catch".clone())
+        let is_then = s + 5 <= e && sfc_bytes_eq(source, s, ":then")
+        let is_catch = s + 6 <= e && sfc_bytes_eq(source, s, ":catch")
         if is_then || is_catch {
             let kw_end = if is_then { s + 5 } else { s + 6 }
             let boundary = kw_end == e || sfc_ws_len_at(source, kw_end) > 0
@@ -438,7 +438,7 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
                 return true
             }
         }
-        if (e - s == 5 && sfc_bytes_eq(source, s, ":else".clone())) && (frame.name == "if" || frame.name == "each") {
+        if (e - s == 5 && sfc_bytes_eq(source, s, ":else")) && (frame.name == "if" || frame.name == "each") {
             return true
         }
         return false
@@ -448,7 +448,7 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
         let mut_match = ""
         let mut_begin: u64 = 0
         for kw in names {
-            if s + 1 + kw.len() <= e && sfc_bytes_eq(source, s + 1, kw.clone()) {
+            if s + 1 + kw.len() <= e && sfc_bytes_eq(source, s + 1, kw) {
                 let p = s + 1 + kw.len()
                 if p < e && sfc_ws_len_at(source, p) > 0 {
                     mut_match = kw.clone()
@@ -459,7 +459,7 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
             }
         }
         if mut_match.len() == 0 {
-            sfc_comp_note(mut run, "unsupported Svelte template tag".clone())
+            sfc_comp_note(mut run, "unsupported Svelte template tag")
             return true
         }
         if mut_match == "const" {
@@ -476,9 +476,9 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
 fn sfc_comp_syntax(svelte: bool) -> SfcExtractResult {
     let incomplete: Vec<str> = Vec.new()
     if svelte {
-        incomplete.push("Svelte syntax errors or unsupported boundaries".clone())
+        incomplete.push("Svelte syntax errors or unsupported boundaries")
     } else {
-        incomplete.push("Vue syntax errors or unsupported boundaries".clone())
+        incomplete.push("Vue syntax errors or unsupported boundaries")
     }
     SfcExtractResult {
         regions: Vec.new(),
@@ -537,8 +537,8 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
     }
     let index: u64 = 0
     while index < source.len() {
-        if sfc_bytes_eq(source, index, "<!--".clone()) {
-            let end_opt = sfc_find_from(source, index + 4, "-->".clone())
+        if sfc_bytes_eq(source, index, "<!--") {
+            let end_opt = sfc_find_from(source, index + 4, "-->")
             let end = match end_opt {
                 .Some(v) => v,
                 .None => return sfc_comp_syntax(svelte),
@@ -619,7 +619,7 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
                 return sfc_comp_syntax(svelte)
             }
             let frame = run.stack.pop() catch {
-                _ => SfcCompFrame { name: "".clone(), block: false, literal: false }
+                _ => SfcCompFrame { name: "", block: false, literal: false }
             }
             if frame.block || frame.name != tag.name {
                 return sfc_comp_syntax(svelte)
@@ -636,13 +636,13 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
             let end_span = if tag.self_closing {
                 SfcSpan { start: tag.end, end: tag.end }
             } else {
-                match sfc_raw_end(source, tag.name.clone(), tag.end) {
+                match sfc_raw_end(source, tag.name, tag.end) {
                     .Some(v) => v,
                     .None => return sfc_comp_syntax(svelte),
                 }
             }
             if tag.name == "script" {
-                if !sfc_comp_script(mut run, source, tag.clone(), end_span.start) {
+                if !sfc_comp_script(mut run, source, tag, end_span.start) {
                     return sfc_comp_syntax(svelte)
                 }
             }
@@ -650,7 +650,7 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
             continue
         }
         if tag.name == "script" || tag.name == "style" {
-            let end_span = match sfc_raw_end(source, tag.name.clone(), tag.end) {
+            let end_span = match sfc_raw_end(source, tag.name, tag.end) {
                 .Some(v) => v,
                 .None => return sfc_comp_syntax(svelte),
             }
@@ -672,12 +672,12 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
             match mut_lang_value {
                 .Some(value) => {
                     if value != "html" {
-                        let end_span = match sfc_raw_end(source, tag.name.clone(), tag.end)
+                        let end_span = match sfc_raw_end(source, tag.name, tag.end)
                         {
                             .Some(v) => v,
                             .None => return sfc_comp_syntax(svelte),
                         }
-                        sfc_comp_note(mut run, "template preprocessing unavailable".clone())
+                        sfc_comp_note(mut run, "template preprocessing unavailable")
                         index = end_span.end
                         run.template = false
                         continue
@@ -703,7 +703,7 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
                     let lead = sfc_skip_ws(source, attr.start)
                     let start = if lead > attr.end { attr.end } else { lead }
                     let start = if start + 3 <= attr.end
-                        && sfc_bytes_eq(source, start, "...".clone())
+                        && sfc_bytes_eq(source, start, "...")
                     {
                         start + 3
                     } else {
@@ -728,8 +728,8 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
                         sfc_comp_expression(mut run, offset + 1, end - 1, false, false)
                         offset = end
                     }
-                } else if !svelte && sfc_comp_is_directive(attr.name.clone()) {
-                    let bracket_opt = sfc_find_from(attr.name.clone(), 0, "[".clone())
+                } else if !svelte && sfc_comp_is_directive(attr.name) {
+                    let bracket_opt = sfc_find_from(attr.name, 0, "[")
                     match bracket_opt {
                         .Some(bracket) => {
                             let start = attr.name_start + bracket
@@ -753,8 +753,8 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
                                 .None => return sfc_comp_syntax(svelte),
                             }
                             let words: Vec<str> = Vec.new()
-                            words.push("in".clone())
-                            words.push("of".clone())
+                            words.push("in")
+                            words.push("of")
                             let split_opt =
                                 sfc_separator(source, tokens, words)
                             let split = match split_opt {
@@ -763,14 +763,14 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
                             }
                             sfc_comp_binding(mut run, source, attr.start, split.start)
                             sfc_comp_expression(mut run, split.end, attr.end, false, false)
-                        } else if sfc_comp_is_slot(attr.name.clone()) {
+                        } else if sfc_comp_is_slot(attr.name) {
                             sfc_comp_binding(mut run, source, attr.start, attr.end)
                         } else {
                             sfc_comp_expression(
                                 mut run,
                                 attr.start,
                                 attr.end,
-                                sfc_comp_is_event(attr.name.clone()),
+                                sfc_comp_is_event(attr.name),
                                 false,
                             )
                         }
@@ -778,7 +778,7 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
                 }
             }
         }
-        if !tag.self_closing && !sfc_is_void_tag(tag.name.clone()) {
+        if !tag.self_closing && !sfc_is_void_tag(tag.name) {
             if run.stack.len() >= 256 {
                 return sfc_comp_syntax(svelte)
             }
@@ -793,15 +793,15 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
         return sfc_comp_syntax(svelte)
     }
     if run.script_count > 16 {
-        sfc_comp_note(mut run, "more than 16 script regions".clone())
+        sfc_comp_note(mut run, "more than 16 script regions")
     }
     if run.expression_count > 128 {
-        sfc_comp_note(mut run, "more than 128 template expressions".clone())
+        sfc_comp_note(mut run, "more than 128 template expressions")
     }
     if run.saw_template {
         sfc_comp_note(
             mut run,
-            "template imports audited; template snapshot provenance is not inferred".clone(),
+            "template imports audited; template snapshot provenance is not inferred",
         )
     }
     SfcExtractResult {

@@ -17,51 +17,51 @@ pub fn dbio_server_names(db_type: DbType) -> Vec<str> {
 
 pub fn dbio_config_advice(db_type: DbType) -> str {
     match db_type {
-        .Mysql => "Alternatively, configure innodb_flush_log_at_trx_commit=2 in the server configuration.".clone(),
-        .Postgres => "Alternatively, configure fsync=off in postgresql.conf or the PostgreSQL server command line, not client PGOPTIONS.".clone(),
-        .Mongodb => "MongoDB 6.1 and later always keep journaling enabled, so there is no supported server flag to disable it.".clone(),
-        .Clickhouse => "ClickHouse has no single server flag that avoids its disk writes; tmpfs is the lever.".clone(),
-        .Cockroachdb => "Alternatively, run CockroachDB with --store=type=mem for disposable data.".clone(),
-        .Minio => "MinIO has no supported flag that avoids disk writes; tmpfs is the lever.".clone(),
-        .Kafka => "Kafka has no single CI flag for this; tmpfs is the lever.".clone(),
-        .Rabbitmq => "RabbitMQ has no single CI flag for this; tmpfs is the lever.".clone()
+        .Mysql => "Alternatively, configure innodb_flush_log_at_trx_commit=2 in the server configuration.",
+        .Postgres => "Alternatively, configure fsync=off in postgresql.conf or the PostgreSQL server command line, not client PGOPTIONS.",
+        .Mongodb => "MongoDB 6.1 and later always keep journaling enabled, so there is no supported server flag to disable it.",
+        .Clickhouse => "ClickHouse has no single server flag that avoids its disk writes; tmpfs is the lever.",
+        .Cockroachdb => "Alternatively, run CockroachDB with --store=type=mem for disposable data.",
+        .Minio => "MinIO has no supported flag that avoids disk writes; tmpfs is the lever.",
+        .Kafka => "Kafka has no single CI flag for this; tmpfs is the lever.",
+        .Rabbitmq => "RabbitMQ has no single CI flag for this; tmpfs is the lever."
     }
 }
 
 pub fn dbio_docker_config_advice(db_type: DbType) -> str {
     match db_type {
-        .Mysql => "Alternatively, pass --innodb_flush_log_at_trx_commit=2 as a MySQL server argument after the image.".clone(),
-        .Postgres => "Alternatively, pass -c fsync=off as a PostgreSQL server argument after the image.".clone(),
-        .Mongodb => "MongoDB 6.1 and later always keep journaling enabled, so there is no supported server flag to disable it.".clone(),
-        .Clickhouse => "ClickHouse has no single server flag that avoids its disk writes; tmpfs is the lever.".clone(),
-        .Cockroachdb => "Alternatively, pass --store=type=mem as a CockroachDB start argument.".clone(),
-        .Minio => "MinIO has no supported flag that avoids disk writes; tmpfs is the lever.".clone(),
-        .Kafka => "Kafka has no single CI flag for this; tmpfs is the lever.".clone(),
-        .Rabbitmq => "RabbitMQ has no single CI flag for this; tmpfs is the lever.".clone()
+        .Mysql => "Alternatively, pass --innodb_flush_log_at_trx_commit=2 as a MySQL server argument after the image.",
+        .Postgres => "Alternatively, pass -c fsync=off as a PostgreSQL server argument after the image.",
+        .Mongodb => "MongoDB 6.1 and later always keep journaling enabled, so there is no supported server flag to disable it.",
+        .Clickhouse => "ClickHouse has no single server flag that avoids its disk writes; tmpfs is the lever.",
+        .Cockroachdb => "Alternatively, pass --store=type=mem as a CockroachDB start argument.",
+        .Minio => "MinIO has no supported flag that avoids disk writes; tmpfs is the lever.",
+        .Kafka => "Kafka has no single CI flag for this; tmpfs is the lever.",
+        .Rabbitmq => "RabbitMQ has no single CI flag for this; tmpfs is the lever."
     }
 }
 
 pub fn dbio_handoff_config_note(db_type: DbType) -> str {
     match db_type {
-        .Mysql => "Review innodb_flush_log_at_trx_commit in server configuration.".clone(),
-        .Postgres => "Configure fsync=off only in postgresql.conf or the server command line, never through client PGOPTIONS.".clone(),
-        .Mongodb => "Do not try to disable journaling: MongoDB 6.1 and later removed --nojournal and storage.journal.enabled.".clone(),
-        .Clickhouse => "Do not change ClickHouse durability settings; keep the change to the disposable data directory.".clone(),
-        .Cockroachdb => "Prefer --store=type=mem for disposable data and keep durability tests on disk.".clone(),
-        .Minio => "Do not change MinIO durability settings; keep the change to the disposable data directory.".clone(),
-        .Kafka => "Do not change Kafka durability settings; keep the change to the disposable log directory.".clone(),
-        .Rabbitmq => "Do not change RabbitMQ durability settings; keep the change to the disposable data directory.".clone()
+        .Mysql => "Review innodb_flush_log_at_trx_commit in server configuration.",
+        .Postgres => "Configure fsync=off only in postgresql.conf or the server command line, never through client PGOPTIONS.",
+        .Mongodb => "Do not try to disable journaling: MongoDB 6.1 and later removed --nojournal and storage.journal.enabled.",
+        .Clickhouse => "Do not change ClickHouse durability settings; keep the change to the disposable data directory.",
+        .Cockroachdb => "Prefer --store=type=mem for disposable data and keep durability tests on disk.",
+        .Minio => "Do not change MinIO durability settings; keep the change to the disposable data directory.",
+        .Kafka => "Do not change Kafka durability settings; keep the change to the disposable log directory.",
+        .Rabbitmq => "Do not change RabbitMQ durability settings; keep the change to the disposable data directory."
     }
 }
 
 pub fn dbio_handoff_service_note(db_type: DbType) -> str {
     if db_type is .Postgres {
-        return "GitHub service options are Docker options, not postgres server arguments.".clone()
+        return "GitHub service options are Docker options, not postgres server arguments."
     }
     if db_type is .Mongodb {
-        return "GitHub service options are Docker options, not mongod arguments.".clone()
+        return "GitHub service options are Docker options, not mongod arguments."
     }
-    "GitHub service options are Docker options, not server arguments.".clone()
+    "GitHub service options are Docker options, not server arguments."
 }
 
 pub fn dbio_postgres_tmpfs_advice(image: str, env: Option<YamlValue>) -> str {
@@ -70,9 +70,9 @@ pub fn dbio_postgres_tmpfs_advice(image: str, env: Option<YamlValue>) -> str {
         .None => {}
     }
     if dbio_env_has_key(env, "PGDATA") {
-        return "a tmpfs mount at the resolved PGDATA directory".clone()
+        return "a tmpfs mount at the resolved PGDATA directory"
     }
-    "a tmpfs mount at the image's verified data directory (official PostgreSQL 18+: /var/lib/postgresql; 17 and earlier: /var/lib/postgresql/data); check PGDATA overrides".clone()
+    "a tmpfs mount at the image's verified data directory (official PostgreSQL 18+: /var/lib/postgresql; 17 and earlier: /var/lib/postgresql/data); check PGDATA overrides"
 }
 
 fn dbio_env_has_key(env: Option<YamlValue>, key: str) -> bool {
@@ -95,7 +95,7 @@ pub fn dbio_mongodb_tmpfs_advice(server_args: str, image: str) -> str {
         .None => {}
     }
     if server_args.contains("--dbpath") {
-        return "a tmpfs mount at the resolved --dbpath directory".clone()
+        return "a tmpfs mount at the resolved --dbpath directory"
     }
     let data_dir = dbio_default_data_dir(.Mongodb, image)
     "--tmpfs $data_dir".clone()

@@ -442,7 +442,7 @@ pub fn YamlDoc.scalar_comment(
     let comment: Option<str> = .None
     if j < line_end && src.byte(j) == 35 {
         let raw = src[j + 1u64..line_end]
-        comment = .Some(if raw.len() == 0u64 { " ".clone() } else { raw.clone() })
+        comment = .Some(if raw.len() == 0u64 { " " } else { raw.clone() })
     }
     let next = yd_after_break(src, line_end)
     while next < n {
@@ -465,7 +465,7 @@ pub fn YamlDoc.scalar_comment(
         if col.to_i32() <= parent_indent { break }
         let le = yd_line_end(src, probe)
         let raw = src[probe + 1u64..le]
-        let text = if raw.len() == 0u64 { " ".clone() } else { raw.clone() }
+        let text = if raw.len() == 0u64 { " " } else { raw.clone() }
         comment = match comment {
             .Some(existing) => .Some("${existing}\n${text}"),
             .None => .Some(text)

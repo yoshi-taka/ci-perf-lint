@@ -179,10 +179,10 @@ fn nco_preset_workspace_paths(workflow: WorkflowDocument, step: WorkflowStep) ->
     let out = Vec.new()
     for mode in nco_cache_presets(workflow, step) {
         if mode == "cocoapods" {
-            out.push("./Pods".clone())
+            out.push("./Pods")
         }
         if mode == "swiftpm" {
-            out.push("./.build".clone())
+            out.push("./.build")
         }
     }
     out

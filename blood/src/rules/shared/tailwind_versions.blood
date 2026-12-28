@@ -30,11 +30,11 @@ pub fn prefer_tailwind_v4_upgrade_tool_meta() -> RuleMeta {
 }
 
 pub fn tailwind_v4_suggestion() -> str {
-    "Run `npx @tailwindcss/upgrade` on a branch, review the diff carefully, and verify the app in a browser. Keep Tailwind v3.4 if the project must support browsers older than Safari 16.4, Chrome 111, or Firefox 128.".clone()
+    "Run `npx @tailwindcss/upgrade` on a branch, review the diff carefully, and verify the app in a browser. Keep Tailwind v3.4 if the project must support browsers older than Safari 16.4, Chrome 111, or Firefox 128."
 }
 
 pub fn tailwind_v4_measurement_hint() -> str {
-    "Compare frontend build time, CSS rebuild time, and representative page rendering before and after the Tailwind v4 migration.".clone()
+    "Compare frontend build time, CSS rebuild time, and representative page rendering before and after the Tailwind v4 migration."
 }
 
 pub fn tailwind_v4_score(uses_vite: bool) -> u64 {
@@ -61,8 +61,8 @@ pub fn check_tailwind_v4_upgrade_candidate(tailwind: TailwindSignals) -> Option<
 
 pub fn tailwind_v4_vite_note(uses_vite: bool) -> str {
     if uses_vite {
-        " This repository also appears to use Vite, where Tailwind recommends the dedicated @tailwindcss/vite plugin for v4.".clone()
+        " This repository also appears to use Vite, where Tailwind recommends the dedicated @tailwindcss/vite plugin for v4."
     } else {
-        "".clone()
+        ""
     }
 }

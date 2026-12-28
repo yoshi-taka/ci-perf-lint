@@ -21,7 +21,7 @@ fn die_option_names() -> Vec<str> {
     for name in die_value_options() {
         names.push(name.clone())
     }
-    names.push("--option".clone())
+    names.push("--option")
     names
 }
 
@@ -88,7 +88,7 @@ pub fn dependency_install_commands(
             for name in declared_shell_environment_names(segment) {
                 let existing = declared.get(name) ?? "__die_absent__"
                 if existing == "__die_absent__" {
-                    let _ = declared.insert(name.clone(), "$$__unknown_environment__".clone())
+                    let _ = declared.insert(name.clone(), "$$__unknown_environment__")
                 }
             }
 

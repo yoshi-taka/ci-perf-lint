@@ -25,13 +25,13 @@ fn ung_cache_to_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
                 if pair.key == "cache-to" {
                     match pair.value {
                         .Str(s) => return s.clone(),
-                        _ => return "".clone()
+                        _ => return ""
                     }
                 }
             }
-            "".clone()
+            ""
         }
-        _ => "".clone()
+        _ => ""
     }
 }
 

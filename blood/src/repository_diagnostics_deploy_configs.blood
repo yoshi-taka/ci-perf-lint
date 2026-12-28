@@ -128,7 +128,7 @@ fn rdy_json_field_location(text: str, field_name: str) -> (u64, u64) {
                 .Some(kn) => {
                     let name = match doc.scalar_text(kn) {
                         .Some(s) => s.clone(),
-                        .None => "".clone()
+                        .None => ""
                     }
                     if name == parts[pi] {
                         mut_found_idx = .Some(i)
@@ -148,11 +148,11 @@ fn rdy_json_field_location(text: str, field_name: str) -> (u64, u64) {
                 if pi + 1 == parts.len() {
                     match doc.pair_key(mut_node, idx) {
                         .Some(kn) => {
-                            let loc = doc.location("vercel.json".clone(), kn)
+                            let loc = doc.location("vercel.json", kn)
                             let mut_line = loc.line
                             let mut_col = loc.column
                             let lines: Vec<str> = Vec.new()
-                            for line in text.clone().split("\n") {
+                            for line in text.split("\n") {
                                 lines.push(line.clone())
                             }
                             if mut_line >= 1 && mut_line <= lines.len() && mut_col >= 2 {
@@ -251,7 +251,7 @@ fn rdy_extract_amplify_commands(text: str) -> Vec<RdyAmplifyPhase> {
     while i < lines.len() {
         let line = lines[i].clone()
         let trimmed = line.trim().clone()
-        let clean_indent = rdy_amplify_line_indent(line.clone())
+        let clean_indent = rdy_amplify_line_indent(line)
         if trimmed.len() == 0 || trimmed.starts_with("#") {
             i += 1
             continue
@@ -306,7 +306,7 @@ fn rdy_extract_amplify_commands(text: str) -> Vec<RdyAmplifyPhase> {
                 let cmd = trimmed[2..].trim().clone()
                 let phase_name = match mut_phase.clone() {
                     .Some(p) => p.clone(),
-                    .None => "".clone()
+                    .None => ""
                 }
                 let mut_found_idx: Option<u64> = .None
                 let ri: u64 = 0
@@ -343,39 +343,39 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
     let .Some(scan) = context.scan_context else { return findings }
 
     // ── vercel.json ────────────────────────────────
-    match scan.cached_text("vercel.json".clone()) {
+    match scan.cached_text("vercel.json") {
         .Some(text) => {
-            let parsed_opt = parse_package_json_object_text(text.clone())
+            let parsed_opt = parse_package_json_object_text(text)
             match parsed_opt {
                 .Some(config) => {
-                    let install_command = rdy_string(config.clone(), "installCommand".clone())
-                        let build_command = rdy_string(config.clone(), "buildCommand".clone())
-                        let ci: YamlValue = match rdy_get(config.clone(), "ci".clone()) {
+                    let install_command = rdy_string(config, "installCommand")
+                        let build_command = rdy_string(config, "buildCommand")
+                        let ci: YamlValue = match rdy_get(config, "ci") {
                             .Some(v) => v,
                             .None => .Null
                         }
-                        let boot: YamlValue = match rdy_get(ci, "bootstrapping".clone()) {
+                        let boot: YamlValue = match rdy_get(ci, "bootstrapping") {
                             .Some(v) => v,
                             .None => .Null
                         }
-                        let ci_install = rdy_string(boot.clone(), "installCommand".clone())
-                        let install_env = match rdy_get(boot, "installEnv".clone()) {
+                        let ci_install = rdy_string(boot, "installCommand")
+                        let install_env = match rdy_get(boot, "installEnv") {
                             .Some(v) => rdy_env_map(v),
                             .None => Map.new()
                         }
                         if install_command.is_some() && build_command.is_some() {
-                            let install = install_command ?? "".clone()
-                            let build_cmd = build_command ?? "".clone()
-                            if uses_language_install(install.clone()) {
-                                match detect_redundant_bootstrap_tool_from_text(build_cmd.clone()) {
+                            let install = install_command ?? ""
+                            let build_cmd = build_command ?? ""
+                            if uses_language_install(install) {
+                                match detect_redundant_bootstrap_tool_from_text(build_cmd) {
                                     .Some(tool) => {
-                                        let loc = rdy_json_field_location(text.clone(), "buildCommand".clone())
+                                        let loc = rdy_json_field_location(text, "buildCommand")
                                         let message = "vercel.json buildCommand invokes ${tool} through an x-runner after installCommand installs dependencies.".clone()
-                                        let why = "After the installCommand installs dependencies, local CLIs are usually already available from node_modules. Running them through an x-runner can trigger another resolution path, temporary package lookup or install, and wrapper startup before the actual tool starts.".clone()
-                                        let suggestion = "If the tool is already available from the installed dependencies, run the local binary directly, use the package-manager exec command that reuses the install, or call an existing package script instead of bootstrapping it again.".clone()
-                                        let measurement = "Compare the Vercel build step startup time and total duration before and after removing the extra CLI bootstrap path.".clone()
+                                        let why = "After the installCommand installs dependencies, local CLIs are usually already available from node_modules. Running them through an x-runner can trigger another resolution path, temporary package lookup or install, and wrapper startup before the actual tool starts."
+                                        let suggestion = "If the tool is already available from the installed dependencies, run the local binary directly, use the package-manager exec command that reuses the install, or call an existing package script instead of bootstrapping it again."
+                                        let measurement = "Compare the Vercel build step startup time and total duration before and after removing the extra CLI bootstrap path."
                                         let ai = "Review vercel.json buildCommand \"${build_cmd}\" and replace the x-runner-based tool invocation with a direct command if the tool is already installed by installCommand.".clone()
-                                        rdy_push_finding(mut findings, context, "redundant-npx-or-bootstrap".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 72);
+                                        rdy_push_finding(mut findings, context, "redundant-npx-or-bootstrap", "vercel.json", loc.0, loc.1, message, why, suggestion, measurement, ai, 72);
                                     }
                                     .None => {}
                                 }
@@ -384,15 +384,15 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                         for pair in [("buildCommand", build_command.clone()), ("ci.bootstrapping.installCommand", ci_install.clone())] {
                             match pair.1 {
                                 .Some(command) => {
-                                    match detect_simple_npm_run_from_text(command.clone()) {
+                                    match detect_simple_npm_run_from_text(command) {
                                         .Some(det) => {
-                                            let loc = rdy_json_field_location(text.clone(), pair.0.clone())
+                                            let loc = rdy_json_field_location(text, pair.0)
                                             let message = "vercel.json ${pair.0} runs package script \"${det.script}\" through npm run.".clone()
-                                            let why = "For simple package-script execution on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required.".clone()
-                                            let suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed.".clone()
-                                            let measurement = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs.".clone()
+                                            let why = "For simple package-script execution on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required."
+                                            let suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed."
+                                            let measurement = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs."
                                             let ai = "Review vercel.json ${pair.0} \"${command}\". Only replace it with `${det.replacement}` after checking npm compatibility.".clone()
-                                            rdy_push_finding(mut findings, context, "prefer-node-run-over-npm-run".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 30);
+                                            rdy_push_finding(mut findings, context, "prefer-node-run-over-npm-run", "vercel.json", loc.0, loc.1, message, why, suggestion, measurement, ai, 30);
                                         }
                                         .None => {}
                                     }
@@ -403,26 +403,26 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                         for pair in [("installCommand", install_command.clone()), ("buildCommand", build_command.clone()), ("ci.bootstrapping.installCommand", ci_install.clone())] {
                             match pair.1 {
                                 .Some(command) => {
-                                    let loc = rdy_json_field_location(text.clone(), pair.0.clone())
-                                    match detect_plain_pip_install(command.clone()) {
+                                    let loc = rdy_json_field_location(text, pair.0)
+                                    match detect_plain_pip_install(command) {
                                         .Some(pip_install) => {
                                             let message = "vercel.json ${pair.0} uses pip install; prefer \"uv pip install\" for faster installs.".clone()
-                                            let why = "uv pip install can reduce dependency installation time. Verify the selected Python environment, option compatibility and resolved dependencies when migrating from pip.".clone()
+                                            let why = "uv pip install can reduce dependency installation time. Verify the selected Python environment, option compatibility and resolved dependencies when migrating from pip."
                                             let suggestion = pip_install_suggestion(pip_install)
-                                            let measurement = "Compare pip install vs uv pip install wall-clock time for the same package set.".clone()
+                                            let measurement = "Compare pip install vs uv pip install wall-clock time for the same package set."
                                             let ai = "Review vercel.json ${pair.0} \"${command}\" and migrate the identified pip install command to uv. Preserve surrounding commands and the Python environment, translate pip-specific options and ensure uv is available.".clone()
-                                            rdy_push_finding(mut findings, context, "prefer-uv-pip-over-pip".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 56);
+                                            rdy_push_finding(mut findings, context, "prefer-uv-pip-over-pip", "vercel.json", loc.0, loc.1, message, why, suggestion, measurement, ai, 56);
                                         }
                                         .None => {}
                                     }
-                                    let env = if pair.0 == "ci.bootstrapping.installCommand" { install_env.clone() } else { Map.new() }
-                                    if rdy_make_untrusted(command.clone(), env) {
+                                    let env = if pair.0 == "ci.bootstrapping.installCommand" { install_env } else { Map.new() }
+                                    if rdy_make_untrusted(command, env) {
                                         let message = "vercel.json ${pair.0} runs make/gmake without parallelization flag.".clone()
-                                        let why = "Make defaults to serial execution. Explicit parallelization matches runner CPU count and cuts build wall time significantly.".clone()
-                                        let suggestion = "Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in the command.".clone()
-                                        let measurement = "Compare build step duration before and after adding parallel flags.".clone()
+                                        let why = "Make defaults to serial execution. Explicit parallelization matches runner CPU count and cuts build wall time significantly."
+                                        let suggestion = "Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in the command."
+                                        let measurement = "Compare build step duration before and after adding parallel flags."
                                         let ai = "Review vercel.json ${pair.0} \"${command}\" and add -j$(nproc) to the make/gmake command.".clone()
-                                        rdy_push_finding(mut findings, context, "missing-make-j-flag".clone(), "vercel.json".clone(), loc.0, loc.1, message, why, suggestion, measurement, ai, 55);
+                                        rdy_push_finding(mut findings, context, "missing-make-j-flag", "vercel.json", loc.0, loc.1, message, why, suggestion, measurement, ai, 55);
                                     }
                                 }
                                 .None => {}
@@ -436,54 +436,54 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
     }
 
     // ── wrangler.toml ──────────────────────────────
-    match scan.cached_text("wrangler.toml".clone()) {
+    match scan.cached_text("wrangler.toml") {
         .Some(text) => {
             match rdy_wrangler_build_command(text) {
                 .Some(hit) => {
                     let command = hit.0
                     let line = hit.1
-                    if uses_language_install(command.clone()) {
-                        match detect_redundant_bootstrap_tool_from_text(command.clone()) {
+                    if uses_language_install(command) {
+                        match detect_redundant_bootstrap_tool_from_text(command) {
                             .Some(tool) => {
                                 let message = "wrangler.toml [build] command invokes ${tool} through an x-runner when dependencies should already be installed.".clone()
-                                let why = "If dependencies are already installed, local CLIs are usually available from node_modules. Running them through an x-runner can trigger another resolution path, temporary package lookup or install, and wrapper startup before the actual tool starts.".clone()
-                                let suggestion = "If the tool is already available from the installed dependencies, run the local binary directly or call an existing package script instead of bootstrapping it again.".clone()
-                                let measurement = "Compare the build step startup time and total duration before and after removing the extra CLI bootstrap path.".clone()
+                                let why = "If dependencies are already installed, local CLIs are usually available from node_modules. Running them through an x-runner can trigger another resolution path, temporary package lookup or install, and wrapper startup before the actual tool starts."
+                                let suggestion = "If the tool is already available from the installed dependencies, run the local binary directly or call an existing package script instead of bootstrapping it again."
+                                let measurement = "Compare the build step startup time and total duration before and after removing the extra CLI bootstrap path."
                                 let ai = "Review wrangler.toml [build] command \"${command}\" and replace the x-runner-based tool invocation with a direct command.".clone()
-                                rdy_push_finding(mut findings, context, "redundant-npx-or-bootstrap".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 72);
+                                rdy_push_finding(mut findings, context, "redundant-npx-or-bootstrap", "wrangler.toml", line, 1, message, why, suggestion, measurement, ai, 72);
                             }
                             .None => {}
                         }
                     }
-                    match detect_simple_npm_run_from_text(command.clone()) {
+                    match detect_simple_npm_run_from_text(command) {
                         .Some(det) => {
                             let message = "wrangler.toml [build] command runs package script \"${det.script}\" through npm run.".clone()
-                            let why = "For simple package-script execution on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required.".clone()
-                            let suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed.".clone()
-                            let measurement = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs.".clone()
+                            let why = "For simple package-script execution on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required."
+                            let suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed."
+                            let measurement = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs."
                             let ai = "Review wrangler.toml [build] command \"${command}\". Only replace it with `${det.replacement}` after checking npm compatibility.".clone()
-                            rdy_push_finding(mut findings, context, "prefer-node-run-over-npm-run".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 30);
+                            rdy_push_finding(mut findings, context, "prefer-node-run-over-npm-run", "wrangler.toml", line, 1, message, why, suggestion, measurement, ai, 30);
                         }
                         .None => {}
                     }
-                    match detect_plain_pip_install(command.clone()) {
+                    match detect_plain_pip_install(command) {
                         .Some(pip_install) => {
-                            let message = "wrangler.toml [build] command uses pip install; prefer \"uv pip install\" for faster installs.".clone()
-                            let why = "uv pip install can reduce dependency installation time. Verify the selected Python environment, option compatibility and resolved dependencies when migrating from pip.".clone()
+                            let message = "wrangler.toml [build] command uses pip install; prefer \"uv pip install\" for faster installs."
+                            let why = "uv pip install can reduce dependency installation time. Verify the selected Python environment, option compatibility and resolved dependencies when migrating from pip."
                             let suggestion = pip_install_suggestion(pip_install)
-                            let measurement = "Compare pip install vs uv pip install wall-clock time for the same package set.".clone()
+                            let measurement = "Compare pip install vs uv pip install wall-clock time for the same package set."
                             let ai = "Review wrangler.toml [build] command \"${command}\" and migrate the identified pip install command to uv. Preserve surrounding commands and the Python environment, translate pip-specific options and ensure uv is available.".clone()
-                            rdy_push_finding(mut findings, context, "prefer-uv-pip-over-pip".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 56);
+                            rdy_push_finding(mut findings, context, "prefer-uv-pip-over-pip", "wrangler.toml", line, 1, message, why, suggestion, measurement, ai, 56);
                         }
                         .None => {}
                     }
-                    if rdy_make_untrusted(command.clone(), Map.new()) {
-                        let message = "wrangler.toml [build] command runs make/gmake without parallelization flag.".clone()
-                        let why = "Make defaults to serial execution. Explicit parallelization matches runner CPU count and cuts build wall time significantly.".clone()
-                        let suggestion = "Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in the command.".clone()
-                        let measurement = "Compare build step duration before and after adding parallel flags.".clone()
+                    if rdy_make_untrusted(command, Map.new()) {
+                        let message = "wrangler.toml [build] command runs make/gmake without parallelization flag."
+                        let why = "Make defaults to serial execution. Explicit parallelization matches runner CPU count and cuts build wall time significantly."
+                        let suggestion = "Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in the command."
+                        let measurement = "Compare build step duration before and after adding parallel flags."
                         let ai = "Review wrangler.toml [build] command \"${command}\" and add -j$(nproc) to the make/gmake command.".clone()
-                        rdy_push_finding(mut findings, context, "missing-make-j-flag".clone(), "wrangler.toml".clone(), line, 1, message, why, suggestion, measurement, ai, 55);
+                        rdy_push_finding(mut findings, context, "missing-make-j-flag", "wrangler.toml", line, 1, message, why, suggestion, measurement, ai, 55);
                     }
                 }
                 .None => {}
@@ -493,21 +493,21 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
     }
 
     // ── amplify.yml / amplify.yaml ─────────────────
-    let amplify_text_opt: Option<str> = match scan.cached_text("amplify.yml".clone()) {
+    let amplify_text_opt: Option<str> = match scan.cached_text("amplify.yml") {
         .Some(t) => .Some(t),
-        .None => scan.cached_text("amplify.yaml".clone())
+        .None => scan.cached_text("amplify.yaml")
     }
     match amplify_text_opt {
         .Some(text) => {
-            let relative_path = if scan.cached_has("amplify.yml".clone()) || scan.cached_has_text("amplify.yml".clone()) {
-                "amplify.yml".clone()
+            let relative_path = if scan.cached_has("amplify.yml") || scan.cached_has_text("amplify.yml") {
+                "amplify.yml"
             } else {
-                "amplify.yaml".clone()
+                "amplify.yaml"
             }
             let phases = rdy_extract_amplify_commands(text)
             for phase in phases {
                 let all_commands = {
-                    let out = "".clone()
+                    let out = ""
                     let ci: u64 = 0
                     while ci < phase.commands.len() {
                         if ci > 0 { out.push(" ") }
@@ -520,40 +520,40 @@ pub fn collect_deploy_config_repository_diagnostics(context: RuleContext) -> Vec
                 let line = phase.line
                 if has_install {
                     for cmd in phase.commands.clone() {
-                        match detect_redundant_bootstrap_tool_from_text(cmd.clone()) {
+                        match detect_redundant_bootstrap_tool_from_text(cmd) {
                             .Some(tool) => {
                                 let message = "amplify.yml ${phase.phase} phase command invokes ${tool} through an x-runner after dependencies are installed.".clone()
-                                let why = "After dependencies are installed, local CLIs are usually available from node_modules. Running them through an x-runner can trigger another resolution path, temporary package lookup or install, and wrapper startup before the actual tool starts.".clone()
-                                let suggestion = "If the tool is already available from the installed dependencies, run the local binary directly or call an existing package script instead of bootstrapping it again.".clone()
-                                let measurement = "Compare the build step startup time and total duration before and after removing the extra CLI bootstrap path.".clone()
+                                let why = "After dependencies are installed, local CLIs are usually available from node_modules. Running them through an x-runner can trigger another resolution path, temporary package lookup or install, and wrapper startup before the actual tool starts."
+                                let suggestion = "If the tool is already available from the installed dependencies, run the local binary directly or call an existing package script instead of bootstrapping it again."
+                                let measurement = "Compare the build step startup time and total duration before and after removing the extra CLI bootstrap path."
                                 let ai = "Review amplify.yml ${phase.phase} phase command \"${cmd}\" and replace x-runner-based tool invocation with a direct command.".clone()
-                                rdy_push_finding(mut findings, context, "redundant-npx-or-bootstrap".clone(), relative_path.clone(), line, 1, message, why, suggestion, measurement, ai, 72);
+                                rdy_push_finding(mut findings, context, "redundant-npx-or-bootstrap", relative_path, line, 1, message, why, suggestion, measurement, ai, 72);
                             }
                             .None => {}
                         }
                     }
                 }
                 for cmd in phase.commands.clone() {
-                    match detect_simple_npm_run_from_text(cmd.clone()) {
+                    match detect_simple_npm_run_from_text(cmd) {
                         .Some(det) => {
                             let message = "amplify.yml ${phase.phase} phase command runs package script \"${det.script}\" through npm run.".clone()
-                            let why = "For simple package-script execution on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required.".clone()
-                            let suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed.".clone()
-                            let measurement = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs.".clone()
+                            let why = "For simple package-script execution on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required."
+                            let suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed."
+                            let measurement = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs."
                             let ai = "Review amplify.yml ${phase.phase} phase command \"${cmd}\". Only replace it with `${det.replacement}` after checking npm compatibility.".clone()
-                            rdy_push_finding(mut findings, context, "prefer-node-run-over-npm-run".clone(), relative_path.clone(), line, 1, message, why, suggestion, measurement, ai, 30);
+                            rdy_push_finding(mut findings, context, "prefer-node-run-over-npm-run", relative_path, line, 1, message, why, suggestion, measurement, ai, 30);
                         }
                         .None => {}
                     }
                 }
                 for cmd in phase.commands {
-                    if rdy_make_untrusted(cmd.clone(), Map.new()) {
+                    if rdy_make_untrusted(cmd, Map.new()) {
                         let message = "amplify.yml ${phase.phase} phase command runs make/gmake without parallelization flag.".clone()
-                        let why = "Make defaults to serial execution. Explicit parallelization matches runner CPU count and cuts build wall time significantly.".clone()
-                        let suggestion = "Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in the command.".clone()
-                        let measurement = "Compare build step duration before and after adding parallel flags.".clone()
+                        let why = "Make defaults to serial execution. Explicit parallelization matches runner CPU count and cuts build wall time significantly."
+                        let suggestion = "Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in the command."
+                        let measurement = "Compare build step duration before and after adding parallel flags."
                         let ai = "Review amplify.yml ${phase.phase} phase command \"${cmd}\" and add -j$(nproc) to the make/gmake command.".clone()
-                        rdy_push_finding(mut findings, context, "missing-make-j-flag".clone(), relative_path.clone(), line, 1, message, why, suggestion, measurement, ai, 55);
+                        rdy_push_finding(mut findings, context, "missing-make-j-flag", relative_path, line, 1, message, why, suggestion, measurement, ai, 55);
                     }
                 }
             }

@@ -62,7 +62,7 @@ fn matches_phrases_after(s: str, prefix: str, phrases: Vec<str>) -> bool {
 /// First matching API-bound CLI in a lowercased joined command.
 fn api_tool_name(s: str) -> Option<str> {
     if matches_command_after(s, "terraform", ["init", "plan", "apply", "destroy"]) {
-        return .Some("Terraform".clone())
+        return .Some("Terraform")
     }
     let cdk_text = if starts_with_word(s, "npx") {
         match next_word(s, "npx") {
@@ -79,10 +79,10 @@ fn api_tool_name(s: str) -> Option<str> {
             ["synth", "diff", "deploy", "destroy", "bootstrap"],
         )
     {
-        return .Some("AWS CDK".clone())
+        return .Some("AWS CDK")
     }
     if matches_command_after(s, "pulumi", ["preview", "up", "destroy", "refresh", "stack", "config"]) {
-        return .Some("Pulumi".clone())
+        return .Some("Pulumi")
     }
     if starts_with_word(s, "aws cloudformation") {
         let .Some(w) = next_words(s, "aws cloudformation", 1) else { return .None }
@@ -99,19 +99,19 @@ fn api_tool_name(s: str) -> Option<str> {
             ],
             w,
         ) {
-            return .Some("CloudFormation".clone())
+            return .Some("CloudFormation")
         }
     }
     if matches_command_after(s, "sam", ["validate", "build", "package", "deploy", "delete"]) {
-        return .Some("AWS SAM".clone())
+        return .Some("AWS SAM")
     }
     if matches_command_after(s, "serverless", ["package", "deploy", "remove", "info"])
         || matches_command_after(s, "sls", ["package", "deploy", "remove", "info"])
     {
-        return .Some("Serverless Framework".clone())
+        return .Some("Serverless Framework")
     }
     if matches_command_after(s, "sst", ["deploy", "diff", "remove", "refresh", "bind"]) {
-        return .Some("SST".clone())
+        return .Some("SST")
     }
     if starts_with_word(s, "kubectl") {
         for phrase in [
@@ -126,7 +126,7 @@ fn api_tool_name(s: str) -> Option<str> {
             "kubectl scale",
         ] {
             if starts_with_word(s, phrase) {
-                return .Some("Kubernetes".clone())
+                return .Some("Kubernetes")
             }
         }
     }
@@ -135,7 +135,7 @@ fn api_tool_name(s: str) -> Option<str> {
         "helm",
         ["template", "lint", "diff", "upgrade", "install", "uninstall", "status", "list"],
     ) {
-        return .Some("Helm".clone())
+        return .Some("Helm")
     }
     .None
 }

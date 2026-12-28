@@ -127,14 +127,14 @@ fn cc_scalar_text(doc: YamlDoc, node: Option<yaml.NodeId>) -> str {
     match node {
         .Some(id) => match doc.scalar_text(id) {
             .Some(v) => v.clone(),
-            .None => "".clone()
+            .None => ""
         },
-        .None => "".clone()
+        .None => ""
     }
 }
 
 fn cc_map_scalar(doc: YamlDoc, node: yaml.NodeId, key: str) -> str {
-    cc_scalar_text(doc, doc.get(node, key.clone()))
+    cc_scalar_text(doc, doc.get(node, key))
 }
 
 fn cc_collect_strings(value: YamlValue) -> Vec<str> {
@@ -188,7 +188,7 @@ fn cc_collect_docker_images(
                                         .Some(image_node) => {
                                             let image = cc_scalar_text(doc, .Some(image_node))
                                             if image.len() > 0 {
-                                                let loc = doc.location(relative_path.clone(), image_node)
+                                                let loc = doc.location(relative_path, image_node)
                                                 out.push(CircleCiImageRef {
                                                     image,
                                                     line: loc.line,
@@ -202,7 +202,7 @@ fn cc_collect_docker_images(
                                 .Scalar => {
                                     let image = cc_scalar_text(doc, .Some(item))
                                     if image.len() > 0 {
-                                        let loc = doc.location(relative_path.clone(), item)
+                                        let loc = doc.location(relative_path, item)
                                         out.push(CircleCiImageRef {
                                             image,
                                             line: loc.line,
@@ -258,7 +258,7 @@ fn cc_parse_step(
     relative_path: str,
     item: yaml.NodeId,
 ) -> Option<CircleCiStep> {
-    let loc = doc.location(relative_path.clone(), item)
+    let loc = doc.location(relative_path, item)
     let step_type = match doc.kind(item) {
         .Scalar => cc_scalar_text(doc, .Some(item)),
         .Map => {
@@ -283,28 +283,28 @@ fn cc_parse_step(
     }
     let step = CircleCiStep {
         step_type: step_type.clone(),
-        name: "".clone(),
-        command: "".clone(),
+        name: "",
+        command: "",
         command_line: loc.line,
         command_column: loc.column,
-        shell: "".clone(),
-        working_directory: "".clone(),
-        checkout_method: "".clone(),
-        checkout_path: "".clone(),
+        shell: "",
+        working_directory: "",
+        checkout_method: "",
+        checkout_path: "",
         checkout_method_line: loc.line,
         checkout_method_column: loc.column,
-        cache_key: "".clone(),
+        cache_key: "",
         cache_paths: Vec.new(),
         restore_keys: Vec.new(),
         restore_keys_line: loc.line,
         restore_keys_column: loc.column,
-        workspace_root: "".clone(),
+        workspace_root: "",
         workspace_paths: Vec.new(),
-        attach_at: "".clone(),
+        attach_at: "",
         docker_layer_caching: false,
-        orb_dockerfile: "".clone(),
-        orb_path: "".clone(),
-        orb_docker_context: "".clone(),
+        orb_dockerfile: "",
+        orb_path: "",
+        orb_docker_context: "",
         conditional: false,
         line: loc.line,
         column: loc.column,
@@ -317,7 +317,7 @@ fn cc_parse_step(
                     .Scalar => {
                         if step_type == "run" {
                             step.command = cc_scalar_text(doc, .Some(val))
-                            let cloc = cc_node_location(doc, relative_path.clone(), val)
+                            let cloc = cc_node_location(doc, relative_path, val)
                             step.command_line = cloc.0
                             step.command_column = cloc.1
                         }
@@ -330,7 +330,7 @@ fn cc_parse_step(
                             step.command = cc_map_scalar(doc, val, "command")
                             match doc.get(val, "command") {
                                 .Some(cn) => {
-                                    let cloc = cc_node_location(doc, relative_path.clone(), cn)
+                                    let cloc = cc_node_location(doc, relative_path, cn)
                                     step.command_line = cloc.0
                                     step.command_column = cloc.1
                                 }
@@ -341,7 +341,7 @@ fn cc_parse_step(
                             step.checkout_path = cc_map_scalar(doc, val, "path")
                             match doc.get(val, "method") {
                                 .Some(method_node) => {
-                                    let mloc = doc.location(relative_path.clone(), method_node)
+                                    let mloc = doc.location(relative_path, method_node)
                                     step.checkout_method_line = mloc.line
                                     step.checkout_method_column = mloc.column
                                 }
@@ -366,7 +366,7 @@ fn cc_parse_step(
                             }
                             match keys_node {
                                 .Some(kn) => {
-                                    let kloc = cc_node_location(doc, relative_path.clone(), kn)
+                                    let kloc = cc_node_location(doc, relative_path, kn)
                                     step.restore_keys_line = kloc.0
                                     step.restore_keys_column = kloc.1
                                 }
@@ -410,7 +410,7 @@ fn cc_parse_steps(
                 while i < count && out.len() < 2000 {
                     match doc.at(id, i) {
                         .Some(item) => {
-                            match cc_parse_step(doc, relative_path.clone(), item) {
+                            match cc_parse_step(doc, relative_path, item) {
                                 .Some(step) => out.push(step),
                                 .None => {}
                             }
@@ -453,23 +453,23 @@ fn cc_parse_executors(doc: YamlDoc, relative_path: str, node: Option<yaml.NodeId
                                             .Some(machine) => if doc.kind(machine) == .Map {
                                                 cc_map_scalar(doc, machine, "image")
                                             } else {
-                                                "".clone()
+                                                ""
                                             },
-                                            .None => "".clone()
+                                            .None => ""
                                         }
                                         let macos_xcode = match doc.get(val, "macos") {
                                             .Some(macos) => if doc.kind(macos) == .Map {
                                                 cc_map_scalar(doc, macos, "xcode")
                                             } else {
-                                                "".clone()
+                                                ""
                                             },
-                                            .None => "".clone()
+                                            .None => ""
                                         }
                                         out.push(CircleCiExecutor {
                                             name,
                                             docker_images: cc_collect_docker_images(
                                                 doc,
-                                                relative_path.clone(),
+                                                relative_path,
                                                 doc.get(val, "docker"),
                                             ),
                                             working_directory: cc_map_scalar(doc, val, "working_directory"),
@@ -532,7 +532,7 @@ fn cc_plain_text_node(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<str> {
     let .Some(id) = node else { return .None }
     match doc.scalar_value(id) {
         .Str(v) => .Some(v),
-        .Bool(v) => .Some(if v { "true".clone() } else { "false".clone() }),
+        .Bool(v) => .Some(if v { "true" } else { "false" }),
         .Int(v) => .Some("$v".clone()),
         .Float(v) => .Some("$v".clone()),
         _ => .None
@@ -578,18 +578,18 @@ fn cc_string_defaults(doc: YamlDoc, node: Option<yaml.NodeId>) -> Map<str, str> 
 }
 
 fn cc_substitute_parameters(text: str, params: Map<str, str>) -> Option<str> {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     let mut_failed = false
     while i < text.len() {
-        let rel = text[i..].find("<<".clone()) ?? text.len()
+        let rel = text[i..].find("<<") ?? text.len()
         if rel >= text.len() {
             out.push(text[i..].clone())
             break
         }
         let open = i + rel
         out.push(text[i..open].clone())
-        let close_rel = text[open + 2..].find(">>".clone()) ?? (text.len() - (open + 2))
+        let close_rel = text[open + 2..].find(">>") ?? (text.len() - (open + 2))
         if open + 2 + close_rel + 2 > text.len() {
             out.push(text[open..].clone())
             break
@@ -598,7 +598,7 @@ fn cc_substitute_parameters(text: str, params: Map<str, str>) -> Option<str> {
         let inner = text[open + 2..close].trim().clone()
         if inner.starts_with("parameters.") {
             let name = inner[11..].trim().clone()
-            match params.lookup(name.clone()) {
+            match params.lookup(name) {
                 .Some(value) => {
                     out.push(value)
                     i = close + 2
@@ -622,7 +622,7 @@ fn cc_substitute_parameters(text: str, params: Map<str, str>) -> Option<str> {
 fn cc_has_unresolved_parameter_placeholder(text: str) -> bool {
     let i: u64 = 0
     while i < text.len() {
-        let rel = text[i..].find("<<".clone()) ?? text.len()
+        let rel = text[i..].find("<<") ?? text.len()
         if rel >= text.len() {
             return false
         }
@@ -640,15 +640,15 @@ fn cc_has_unresolved_parameter_placeholder(text: str) -> bool {
 }
 
 fn cc_resolve_template(text: str, params: Map<str, str>) -> Option<str> {
-    let out = cc_substitute_parameters(text.clone(), params)?;
-    if cc_has_unresolved_parameter_placeholder(out.clone()) {
+    let out = cc_substitute_parameters(text, params)?;
+    if cc_has_unresolved_parameter_placeholder(out) {
         return .None
     }
     .Some(out)
 }
 
 fn cc_resolve_expression(text: str, params: Map<str, str>) -> Option<str> {
-    let out = cc_resolve_template(text.clone(), params)?;
+    let out = cc_resolve_template(text, params)?;
     if out.contains("<<") || out.contains("$(") || out.contains("$${") {
         return .None
     }
@@ -714,7 +714,7 @@ fn cc_re_atom_matches(atom: CcReAtom, b: u8) -> bool {
         0 => b == atom.ch,
         1 => b != 10,
         2 => {
-            let raw = cc_re_class_matches_raw(atom.class_text.clone(), b)
+            let raw = cc_re_class_matches_raw(atom.class_text, b)
             if atom.negated { !raw } else { raw }
         }
         _ => false
@@ -760,7 +760,7 @@ fn cc_re_parse_class(pat: str, start: u64) -> Option<(CcReAtom, u64)> {
 fn cc_re_parse_atom(pat: str, pi: u64) -> Option<(CcReAtom, u64)> {
     let b = pat.byte(pi)
     if b == 46 {
-        return .Some((CcReAtom { kind: 1, ch: 0, class_text: "".clone(), negated: false, min: 1, max: 1 }, pi + 1))
+        return .Some((CcReAtom { kind: 1, ch: 0, class_text: "", negated: false, min: 1, max: 1 }, pi + 1))
     }
     if b == 91 {
         return cc_re_parse_class(pat, pi)
@@ -778,12 +778,12 @@ fn cc_re_parse_atom(pat: str, pi: u64) -> Option<(CcReAtom, u64)> {
             else if spec == 116 { 9 }
             else if spec == 114 { 13 }
             else { spec }
-        return .Some((CcReAtom { kind: 0, ch, class_text: "".clone(), negated: false, min: 1, max: 1 }, pi + 2))
+        return .Some((CcReAtom { kind: 0, ch, class_text: "", negated: false, min: 1, max: 1 }, pi + 2))
     }
     if b == 40 || b == 41 || b == 123 || b == 125 || b == 42 || b == 43 || b == 63 || b == 124 {
         return .None
     }
-    .Some((CcReAtom { kind: 0, ch: b, class_text: "".clone(), negated: false, min: 1, max: 1 }, pi + 1))
+    .Some((CcReAtom { kind: 0, ch: b, class_text: "", negated: false, min: 1, max: 1 }, pi + 1))
 }
 
 fn cc_re_split_alternatives(pat: str) -> Option<Vec<str>> {
@@ -838,12 +838,12 @@ fn cc_re_parse_pattern(pat: str) -> Option<Vec<CcReAtom>> {
     while i < pat.len() {
         let b = pat.byte(i)
         if b == 94 {
-            atoms.push(CcReAtom { kind: 4, ch: 0, class_text: "".clone(), negated: false, min: 1, max: 1 })
+            atoms.push(CcReAtom { kind: 4, ch: 0, class_text: "", negated: false, min: 1, max: 1 })
             i += 1
             continue
         }
         if b == 36 {
-            atoms.push(CcReAtom { kind: 3, ch: 0, class_text: "".clone(), negated: false, min: 1, max: 1 })
+            atoms.push(CcReAtom { kind: 3, ch: 0, class_text: "", negated: false, min: 1, max: 1 })
             i += 1
             continue
         }
@@ -895,13 +895,13 @@ fn cc_re_match_atoms(
     let atom = atoms[ai].clone()
     if atom.kind == 3 {
         if ti == text.len() {
-            return cc_re_match_atoms(atoms, ai + 1, text.clone(), ti)
+            return cc_re_match_atoms(atoms, ai + 1, text, ti)
         }
         return false
     }
     if atom.kind == 4 {
         if ti == 0 {
-            return cc_re_match_atoms(atoms, ai + 1, text.clone(), ti)
+            return cc_re_match_atoms(atoms, ai + 1, text, ti)
         }
         return false
     }
@@ -910,7 +910,7 @@ fn cc_re_match_atoms(
     let pos = ti
     let count: u64 = 0
     while (atom.max == 0 || count < atom.max) && pos < text.len()
-        && cc_re_atom_matches(atom.clone(), text.byte(pos))
+        && cc_re_atom_matches(atom, text.byte(pos))
     {
         pos += 1
         count += 1
@@ -921,7 +921,7 @@ fn cc_re_match_atoms(
     }
     let use_count = count
     loop {
-        if cc_re_match_atoms(atoms.clone(), ai + 1, text.clone(), positions[use_count]) {
+        if cc_re_match_atoms(atoms, ai + 1, text, positions[use_count]) {
             return true
         }
         if use_count == 0 || use_count <= atom.min {
@@ -933,12 +933,12 @@ fn cc_re_match_atoms(
 }
 
 fn cc_regex_test(pattern: str, value: str) -> Option<bool> {
-    let parts = cc_re_split_alternatives(pattern.clone())?
+    let parts = cc_re_split_alternatives(pattern)?
     for part in parts {
-        let atoms = cc_re_parse_pattern(part.clone())?
+        let atoms = cc_re_parse_pattern(part)?
         let start: u64 = 0
         while start <= value.len() {
-            if cc_re_match_atoms(atoms.clone(), 0, value.clone(), start) {
+            if cc_re_match_atoms(atoms, 0, value, start) {
                 return .Some(true)
             }
             start += 1
@@ -960,7 +960,7 @@ fn cc_resolve_yaml_value(value: YamlValue, params: Map<str, str>) -> Option<Yaml
         .Seq(items) => {
             let out: Vec<YamlValue> = Vec.new()
             for item in items {
-                match cc_resolve_yaml_value(item, params.clone()) {
+                match cc_resolve_yaml_value(item, params) {
                     .Some(v) => out.push(v),
                     .None => return .None
                 }
@@ -970,7 +970,7 @@ fn cc_resolve_yaml_value(value: YamlValue, params: Map<str, str>) -> Option<Yaml
         .Map(pairs) => {
             let out: Vec<YamlPair> = Vec.new()
             for p in pairs {
-                match cc_resolve_yaml_value(p.value, params.clone()) {
+                match cc_resolve_yaml_value(p.value, params) {
                     .Some(v) => out.push(YamlPair { key: p.key.clone(), value: v }),
                     .None => return .None
                 }
@@ -1198,11 +1198,11 @@ fn cc_expand_steps(
         if doc.kind(item) == .Seq {
             let nested = cc_expand_steps(
                 doc,
-                relative_path.clone(),
+                relative_path,
                 .Some(item),
-                commands.clone(),
-                params.clone(),
-                active.clone(),
+                commands,
+                params,
+                active,
                 depth + 1,
                 conditional,
             )
@@ -1234,7 +1234,7 @@ fn cc_expand_steps(
                 }
                 .None => (.None, .None)
             }
-            let condition = cc_eval_condition_node(doc, condition_node, params.clone())
+            let condition = cc_eval_condition_node(doc, condition_node, params)
             let include = if step_type == "when" {
                 condition != .Some(false)
             } else {
@@ -1248,11 +1248,11 @@ fn cc_expand_steps(
                 .Some(nested_node) => {
                     let nested = cc_expand_steps(
                         doc,
-                        relative_path.clone(),
+                        relative_path,
                         .Some(nested_node),
-                        commands.clone(),
-                        params.clone(),
-                        active.clone(),
+                        commands,
+                        params,
+                        active,
                         depth + 1,
                         child_conditional,
                     )
@@ -1264,7 +1264,7 @@ fn cc_expand_steps(
             }
             continue
         }
-        let .Some(mut_step) = cc_parse_step(doc, relative_path.clone(), item) else { continue }
+        let .Some(mut_step) = cc_parse_step(doc, relative_path, item) else { continue }
         if step_type.contains("/") {
             mut_step.conditional = mut_step.conditional || conditional
             out.push(mut_step)
@@ -1286,9 +1286,9 @@ fn cc_expand_steps(
                 next_active.push(step_type.clone())
                 let nested = cc_expand_steps(
                     doc,
-                    relative_path.clone(),
-                    def.steps_node.clone(),
-                    commands.clone(),
+                    relative_path,
+                    def.steps_node,
+                    commands,
                     next_params,
                     next_active,
                     depth + 1,
@@ -1350,8 +1350,8 @@ fn cc_parse_param_defaults_map(
     let i: u64 = 0
     while i < count {
         let key = match doc.pair_key(cfg_node, i) {
-            .Some(k) => cc_plain_text_node(doc, .Some(k)) ?? "".clone(),
-            .None => "".clone()
+            .Some(k) => cc_plain_text_node(doc, .Some(k)) ?? "",
+            .None => ""
         }
         if key.len() > 0 && !reserved.contains(key.clone()) {
             match doc.pair_value(cfg_node, i) {
@@ -1551,8 +1551,8 @@ fn cc_raw_invocation_from_config(
         .None => {}
     }
     let matrix = false
-    let override_with = "".clone()
-    let serial_group = "".clone()
+    let override_with = ""
+    let serial_group = ""
     let pre_node: Option<yaml.NodeId> = .None
     let post_node: Option<yaml.NodeId> = .None
     match cfg {
@@ -1560,8 +1560,8 @@ fn cc_raw_invocation_from_config(
             if doc.get(c, "matrix") is .Some(_) {
                 matrix = true
             }
-            override_with = cc_plain_text_node(doc, doc.get(c, "override-with")) ?? "".clone()
-            serial_group = cc_plain_text_node(doc, doc.get(c, "serial-group")) ?? "".clone()
+            override_with = cc_plain_text_node(doc, doc.get(c, "override-with")) ?? ""
+            serial_group = cc_plain_text_node(doc, doc.get(c, "serial-group")) ?? ""
             pre_node = doc.get(c, "pre-steps")
             post_node = doc.get(c, "post-steps")
         }
@@ -1588,7 +1588,7 @@ fn cc_raw_invocation_from_config(
         matrix,
         override_with,
         serial_group,
-        group_name: "".clone(),
+        group_name: "",
         parameters,
         uncertain,
         filters,
@@ -1623,9 +1623,9 @@ fn cc_parse_jobs_node(
             }
             out.push(cc_raw_invocation_from_config(
                 doc,
-                relative_path.clone(),
-                workflow_name.clone(),
-                name.clone(),
+                relative_path,
+                workflow_name,
+                name,
                 .None,
                 .None,
             ))
@@ -1641,8 +1641,8 @@ fn cc_parse_jobs_node(
         if explicit.len() > 0 {
             out.push(cc_raw_invocation_from_config(
                 doc,
-                relative_path.clone(),
-                workflow_name.clone(),
+                relative_path,
+                workflow_name,
                 explicit,
                 .Some(item),
                 .Some(item),
@@ -1663,8 +1663,8 @@ fn cc_parse_jobs_node(
                 }
                 out.push(cc_raw_invocation_from_config(
                     doc,
-                    relative_path.clone(),
-                    workflow_name.clone(),
+                    relative_path,
+                    workflow_name,
                     key,
                     cfg,
                     .Some(item),
@@ -1732,8 +1732,8 @@ fn cc_parse_invocations_graph(
                             if workflow_name.len() > 0 && doc.kind(workflow_node) == .Map {
                                 let invs = cc_parse_jobs_node(
                                     doc,
-                                    relative_path.clone(),
-                                    workflow_name.clone(),
+                                    relative_path,
+                                    workflow_name,
                                     doc.get(workflow_node, "jobs"),
                                 )
                                 for inv in invs {
@@ -1758,7 +1758,7 @@ fn cc_parse_invocations_graph(
             result_raw.push(inv.clone())
             continue
         }
-        let inner = cc_parse_jobs_node(doc, relative_path.clone(), inv.workflow_name.clone(), .Some(group_jobs_node))
+        let inner = cc_parse_jobs_node(doc, relative_path, inv.workflow_name, .Some(group_jobs_node))
         let required_inside: Vec<str> = Vec.new()
         for item in inner.clone() {
             for req in item.requires_jobs.clone() {
@@ -1851,10 +1851,10 @@ fn cc_parse_invocations_graph(
             let body_steps = match job_steps_nodes.lookup(inv.job_name.clone()) {
                 .Some(node) => cc_expand_steps(
                     doc,
-                    relative_path.clone(),
+                    relative_path,
                     .Some(node),
-                    commands.clone(),
-                    params.clone(),
+                    commands,
+                    params,
                     Vec.new(),
                     0,
                     false,
@@ -1863,20 +1863,20 @@ fn cc_parse_invocations_graph(
             };
             let pre_steps = cc_expand_steps(
                 doc,
-                relative_path.clone(),
+                relative_path,
                 inv.pre_node,
-                commands.clone(),
-                params.clone(),
+                commands,
+                params,
                 Vec.new(),
                 0,
                 false,
             );
             let post_steps = cc_expand_steps(
                 doc,
-                relative_path.clone(),
+                relative_path,
                 inv.post_node,
-                commands.clone(),
-                params.clone(),
+                commands,
+                params,
                 Vec.new(),
                 0,
                 false,
@@ -1895,7 +1895,7 @@ fn cc_parse_invocations_graph(
         };
         let (line, column): (u64, u64) = match inv.node {
             .Some(n) => {
-                let loc = doc.location(relative_path.clone(), n)
+                let loc = doc.location(relative_path, n)
                 (loc.line, loc.column)
             }
             .None => (0, 0)
@@ -1969,8 +1969,8 @@ fn cc_parse_orbs(doc: YamlDoc, root: yaml.NodeId) -> Map<str, str> {
                                 let special = path_part == "circleci/continuation"
                                     || path_part == "circleci/path-filtering"
                                 if !special
-                                    && (ascii_lower(alias.clone()).contains("gradle")
-                                        || cc_node_contains_gradle(reference.clone()))
+                                    && (ascii_lower(alias).contains("gradle")
+                                        || cc_node_contains_gradle(reference))
                                 {
                                     let _ = aliases.insert(alias.clone(), reference.clone())
                                 }
@@ -2004,7 +2004,7 @@ fn cc_parse_orb_aliases(doc: YamlDoc, root: yaml.NodeId) -> Map<str, str> {
                         if doc.kind(val_node) == .Scalar {
                             let reference = cc_scalar_text(doc, .Some(val_node))
                             if alias.len() > 0 && reference.len() > 0 {
-                                let path_part = cc_orb_path_part(reference.clone())
+                                let path_part = cc_orb_path_part(reference)
                                 let special = path_part == "circleci/continuation"
                                     || path_part == "circleci/path-filtering"
                                 if !special {
@@ -2053,11 +2053,11 @@ fn cc_add_docker_evidence(
 ) {
     let dockerfile = match entry.dockerfile.clone() {
         .Some(v) => v.clone(),
-        .None => "".clone()
+        .None => ""
     }
     let context = match entry.context.clone() {
         .Some(v) => v.clone(),
-        .None => "~none~".clone()
+        .None => "~none~"
     }
     let key = entry.reason.clone()
     key.push("::")
@@ -2074,9 +2074,9 @@ fn cc_resolve_dockerfile_argument(raw: str, params: Map<str, str>) -> Option<str
     if raw.len() == 0 {
         return .None
     }
-    match cc_resolve_template(raw.clone(), params) {
+    match cc_resolve_template(raw, params) {
         .Some(resolved) => {
-            if cc_has_unresolved_parameter_placeholder(resolved.clone()) {
+            if cc_has_unresolved_parameter_placeholder(resolved) {
                 .None
             } else {
                 .Some(resolved)
@@ -2087,9 +2087,9 @@ fn cc_resolve_dockerfile_argument(raw: str, params: Map<str, str>) -> Option<str
 }
 
 fn cc_resolve_docker_context_argument(raw: str, params: Map<str, str>) -> Option<str> {
-    match cc_resolve_template(raw.clone(), params) {
+    match cc_resolve_template(raw, params) {
         .Some(resolved) => {
-            if cc_has_unresolved_parameter_placeholder(resolved.clone()) {
+            if cc_has_unresolved_parameter_placeholder(resolved) {
                 .None
             } else {
                 .Some(resolved)
@@ -2107,7 +2107,7 @@ fn cc_evidence_from_step(
 ) {
     if step.step_type == "setup_remote_docker" {
         cc_add_docker_evidence(mut out, mut seen, CircleCiDockerEvidence {
-            reason: "setup_remote_docker".clone(),
+            reason: "setup_remote_docker",
             dockerfile: .None,
             context: .None,
         })
@@ -2116,7 +2116,7 @@ fn cc_evidence_from_step(
     if !step.step_type.contains("/") {
         return
     }
-    let dockerfile = match cc_resolve_dockerfile_argument(step.orb_dockerfile.clone(), params.clone()) {
+    let dockerfile = match cc_resolve_dockerfile_argument(step.orb_dockerfile, params) {
         .Some(v) => v,
         .None => return
     }
@@ -2131,7 +2131,7 @@ fn cc_evidence_from_step(
         .None
     }
     cc_add_docker_evidence(mut out, mut seen, CircleCiDockerEvidence {
-        reason: "orb-dockerfile-parameter".clone(),
+        reason: "orb-dockerfile-parameter",
         dockerfile: .Some(dockerfile),
         context,
     })
@@ -2145,14 +2145,14 @@ fn cc_compute_docker_evidence(
     let seen: Vec<str> = Vec.new()
     for job in jobs.clone() {
         let matched: Vec<CircleCiInvocation> = Vec.new()
-        for inv in invocations.clone() {
+        for inv in invocations {
             if inv.job_name == job.name {
                 matched.push(inv.clone())
             }
         }
         if matched.len() == 0 {
             for step in job.steps.clone() {
-                cc_evidence_from_step(step, job.parameters.clone(), mut out, mut seen)
+                cc_evidence_from_step(step, job.parameters, mut out, mut seen)
             }
             continue
         }
@@ -2161,8 +2161,8 @@ fn cc_compute_docker_evidence(
             inv.parameters.for_each { key, value =>
                 let _ = params.insert(key.clone(), value.clone())
             }
-            for step in job.steps.clone() {
-                cc_evidence_from_step(step, params.clone(), mut out, mut seen)
+            for step in job.steps {
+                cc_evidence_from_step(step, params, mut out, mut seen)
             }
         }
     }
@@ -2171,19 +2171,19 @@ fn cc_compute_docker_evidence(
             continue
         }
         let params = inv.parameters.clone()
-        let raw = match params.lookup("dockerfile".clone()) {
+        let raw = match params.lookup("dockerfile") {
             .Some(v) => v.clone(),
             .None => continue
         }
-        let dockerfile = match cc_resolve_dockerfile_argument(raw, params.clone()) {
+        let dockerfile = match cc_resolve_dockerfile_argument(raw, params) {
             .Some(v) => v,
             .None => continue
         }
-        let raw_context = match params.lookup("path".clone()) {
+        let raw_context = match params.lookup("path") {
             .Some(v) => v.clone(),
-            .None => match params.lookup("docker_context".clone()) {
+            .None => match params.lookup("docker_context") {
                 .Some(v) => v.clone(),
-                .None => "".clone()
+                .None => ""
             }
         }
         let context: Option<str> = if raw_context.len() > 0 {
@@ -2192,7 +2192,7 @@ fn cc_compute_docker_evidence(
             .None
         }
         cc_add_docker_evidence(mut out, mut seen, CircleCiDockerEvidence {
-            reason: "orb-dockerfile-parameter".clone(),
+            reason: "orb-dockerfile-parameter",
             dockerfile: .Some(dockerfile),
             context,
         })
@@ -2206,7 +2206,7 @@ fn cc_alias_used(alias: str, source: str) -> bool {
     }
     let from: u64 = 0
     while from < source.len() {
-        let rel = source[from..].find(alias.clone()) ?? source.len()
+        let rel = source[from..].find(alias) ?? source.len()
         if rel >= source.len() {
             return false
         }
@@ -2244,7 +2244,7 @@ fn cc_parse_unresolved_orbs(
                 match doc.pair_value(orbs, i) {
                     .Some(val_node) => {
                         if doc.kind(val_node) == .Scalar && alias.len() > 0
-                            && cc_alias_used(alias.clone(), source.clone())
+                            && cc_alias_used(alias, source)
                         {
                             match doc.scalar_value(val_node) {
                                 .Str(reference) => {
@@ -2292,7 +2292,7 @@ fn cc_parse_workflow_orb_refs(
     while wi < wcount {
         let workflow_name = match doc.pair_key(workflows, wi) {
             .Some(k) => cc_scalar_text(doc, .Some(k)),
-            .None => "".clone()
+            .None => ""
         }
         match doc.pair_value(workflows, wi) {
             .Some(workflow_node) => {
@@ -2307,7 +2307,7 @@ fn cc_parse_workflow_orb_refs(
                                 while ji < jcount {
                                     match doc.at(jobs_node, ji) {
                                         .Some(item) => {
-                                            let iloc = doc.location(relative_path.clone(), item)
+                                            let iloc = doc.location(relative_path, item)
                                             match doc.kind(item) {
                                                 .Scalar => {
                                                     let name = cc_scalar_text(doc, .Some(item))
@@ -2370,8 +2370,8 @@ fn cc_parse_job_entry(
     mut job_steps_nodes: Map<str, yaml.NodeId>,
 ) {
     if job_name.len() > 0 && doc.kind(job_node) == .Map {
-let loc = doc.location(relative_path.clone(), key_node)
-let nloc = doc.location(relative_path.clone(), job_node)
+let loc = doc.location(relative_path, key_node)
+let nloc = doc.location(relative_path, job_node)
 let executor_node = doc.get(job_node, "executor")
 let has_executor = executor_node.is_some()
 let executor_name = match executor_node {
@@ -2379,10 +2379,10 @@ let executor_name = match executor_node {
         match doc.kind(eid) {
             .Scalar => cc_scalar_text(doc, .Some(eid)),
             .Map => cc_map_scalar(doc, eid, "name"),
-            _ => "".clone()
+            _ => ""
         }
     }
-    .None => "".clone()
+    .None => ""
 }
 let executor_arguments: Map<str, str> = Map.new()
 match executor_node {
@@ -2393,7 +2393,7 @@ match executor_node {
             while ei < ecount {
                 let key = match doc.pair_key(eid, ei) {
                     .Some(k) => cc_scalar_text(doc, .Some(k)),
-                    .None => "".clone()
+                    .None => ""
                 }
                 if key.len() > 0 && key != "name" {
                     match doc.pair_value(eid, ei) {
@@ -2418,12 +2418,12 @@ match executor_node {
 }
 let images = cc_collect_docker_images(
     doc,
-    relative_path.clone(),
+    relative_path,
     doc.get(job_node, "docker"),
 )
-let executor_wd = "".clone()
+let executor_wd = ""
 if executor_name.len() > 0 {
-    match cc_find_executor(executors.clone(), executor_name.clone()) {
+    match cc_find_executor(executors, executor_name) {
         .Some(ex) => {
             executor_wd = ex.working_directory.clone()
         }
@@ -2434,17 +2434,17 @@ let machine_image = match doc.get(job_node, "machine") {
     .Some(machine) => if doc.kind(machine) == .Map {
         cc_map_scalar(doc, machine, "image")
     } else {
-        "".clone()
+        ""
     },
-    .None => "".clone()
+    .None => ""
 }
 let macos_xcode = match doc.get(job_node, "macos") {
     .Some(macos) => if doc.kind(macos) == .Map {
         cc_map_scalar(doc, macos, "xcode")
     } else {
-        "".clone()
+        ""
     },
-    .None => "".clone()
+    .None => ""
 }
 let job_parameters = cc_string_defaults(doc, doc.get(job_node, "parameters"))
 let direct_wd = cc_map_scalar(doc, job_node, "working_directory")
@@ -2469,7 +2469,7 @@ if parallelism_text.len() > 0 {
     }
     match parallelism_node {
         .Some(pn) => {
-            let ploc = doc.location(relative_path.clone(), pn)
+            let ploc = doc.location(relative_path, pn)
             parallelism_line = ploc.line
             parallelism_column = ploc.column
         }
@@ -2498,10 +2498,10 @@ match steps_node {
 }
 let expanded_steps = cc_expand_steps(
     doc,
-    relative_path.clone(),
+    relative_path,
     steps_node,
-    commands.clone(),
-    job_parameters.clone(),
+    commands,
+    job_parameters,
     Vec.new(),
     0,
     false,
@@ -2575,19 +2575,19 @@ fn cc_parse_document(
         fail WorkflowParseError.new("Expected mapping in $full_path")
     }
     let version = cc_map_scalar(doc, root, "version")
-    let executors = cc_parse_executors(doc, relative_path.clone(), doc.get(root, "executors"))
+    let executors = cc_parse_executors(doc, relative_path, doc.get(root, "executors"))
     let commands = cc_parse_commands(doc, root)
     let job_steps_nodes: Map<str, yaml.NodeId> = Map.new()
     let jobs: Vec<CircleCiJob> = Vec.new()
     if fragment_job_name.len() > 0 && jobs.len() < 500 {
         cc_parse_job_entry(
             doc,
-            relative_path.clone(),
-            fragment_job_name.clone(),
+            relative_path,
+            fragment_job_name,
             root,
             root,
-            executors.clone(),
-            commands.clone(),
+            executors,
+            commands,
             mut jobs,
             mut job_steps_nodes,
         )
@@ -2607,12 +2607,12 @@ fn cc_parse_document(
                                         if job_name.len() > 0 && doc.kind(job_node) == .Map {
                                             cc_parse_job_entry(
                                                 doc,
-                                                relative_path.clone(),
+                                                relative_path,
                                                 job_name,
                                                 key_node,
                                                 job_node,
-                                                executors.clone(),
-                                                commands.clone(),
+                                                executors,
+                                                commands,
                                                 mut jobs,
                                                 mut job_steps_nodes,
                                             )
@@ -2632,18 +2632,18 @@ fn cc_parse_document(
     }
     let invocations = cc_parse_invocations_graph(
         doc,
-        relative_path.clone(),
+        relative_path,
         root,
         commands,
         job_steps_nodes,
     )
     let orbs = cc_parse_orbs(doc, root)
     let orb_aliases = cc_parse_orb_aliases(doc, root)
-    let unresolved_orbs = cc_parse_unresolved_orbs(doc, root, source.clone())
-    let workflow_orb_refs = cc_parse_workflow_orb_refs(doc, relative_path.clone(), root)
+    let unresolved_orbs = cc_parse_unresolved_orbs(doc, root, source)
+    let workflow_orb_refs = cc_parse_workflow_orb_refs(doc, relative_path, root)
     let docker_evidence = cc_compute_docker_evidence(
-        jobs.clone(),
-        invocations.clone(),
+        jobs,
+        invocations,
     )
     let mut_doc = CircleCiDocument {
         path: full_path.clone(),
@@ -2664,12 +2664,12 @@ fn cc_parse_document(
 }
 
 fn cc_lower_contains_word(text: str, word: str) -> bool {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let wlen = word.len()
     let n = lower.len()
     let pos: u64 = 0
     while pos < n {
-        let rel = lower[pos..].find(word.clone()) ?? n
+        let rel = lower[pos..].find(word) ?? n
         if rel >= n { return false }
         let idx = pos + rel
         let before_ok = idx == 0 || {
@@ -2688,16 +2688,16 @@ fn cc_lower_contains_word(text: str, word: str) -> bool {
 }
 
 fn cc_command_mentions_docker(command: str) -> bool {
-    cc_lower_contains_word(command.clone(), "docker")
-        || cc_lower_contains_word(command.clone(), "docker-compose")
-        || cc_lower_contains_word(command.clone(), "depot")
+    cc_lower_contains_word(command, "docker")
+        || cc_lower_contains_word(command, "docker-compose")
+        || cc_lower_contains_word(command, "depot")
 }
 
 fn cc_command_has_opaque_runner(command: str) -> bool {
-    let lower = ascii_lower(command.clone())
+    let lower = ascii_lower(command)
     let rest = "just|task|rake|invoke|nox|tox".split("|")
     for word in rest {
-        let idx = lower.find(word.clone()) ?? lower.len()
+        let idx = lower.find(word) ?? lower.len()
         if idx < lower.len() {
             let after = idx + word.len()
             if after < lower.len() {
@@ -2732,7 +2732,7 @@ pub fn collect_circleci_unnecessary_setup_remote_docker_with_scan(
             }
             let skip = false
             for step in mut_other.clone() {
-                let lower_type = ascii_lower(step.step_type.clone())
+                let lower_type = ascii_lower(step.step_type)
                 if lower_type.contains("docker") {
                     skip = true
                 }
@@ -2747,14 +2747,14 @@ pub fn collect_circleci_unnecessary_setup_remote_docker_with_scan(
             for step in job.steps.clone() {
                 let command = step.command
                 if command.len() == 0 { continue }
-                if cc_command_has_opaque_runner(command.clone())
-                    || cc_command_mentions_docker(command.clone())
+                if cc_command_has_opaque_runner(command)
+                    || cc_command_mentions_docker(command)
                 {
                     possible_docker = true
                     break
                 }
-                let trace = trace_command_references(command.clone(), scan_opt)
-                if trace.unresolved || cc_command_mentions_docker(trace.text.clone()) {
+                let trace = trace_command_references(command, scan_opt)
+                if trace.unresolved || cc_command_mentions_docker(trace.text) {
                     possible_docker = true
                     break
                 }
@@ -2766,15 +2766,15 @@ pub fn collect_circleci_unnecessary_setup_remote_docker_with_scan(
             let diagnostic = Diagnostic.new(
                 "circleci-unnecessary-setup-remote-docker",
                 .Suggestion,
-                doc.relative_path.clone(),
-                SourceLocation.new(doc.relative_path.clone(), first.line, first.column),
+                doc.relative_path,
+                SourceLocation.new(doc.relative_path, first.line, first.column),
                 "Job \"${job.name}\" runs setup_remote_docker but no Docker command is visible.".clone(),
             )
             diagnostic.confidence = .Medium
-            diagnostic.docs_path = "docs/rules/circleci-unnecessary-setup-remote-docker.md".clone()
-            diagnostic.why = "setup_remote_docker starts a remote Docker environment for the job and can affect resource allocation and setup time. A job that never invokes Docker does not need it.".clone()
-            diagnostic.suggestion = "Remove setup_remote_docker unless a referenced orb or script actually uses Docker. If Docker is used indirectly, document the evidence or make the dependency explicit.".clone()
-            diagnostic.measurement_hint = "Compare job setup time and resource usage with and without setup_remote_docker.".clone()
+            diagnostic.docs_path = "docs/rules/circleci-unnecessary-setup-remote-docker.md"
+            diagnostic.why = "setup_remote_docker starts a remote Docker environment for the job and can affect resource allocation and setup time. A job that never invokes Docker does not need it."
+            diagnostic.suggestion = "Remove setup_remote_docker unless a referenced orb or script actually uses Docker. If Docker is used indirectly, document the evidence or make the dependency explicit."
+            diagnostic.measurement_hint = "Compare job setup time and resource usage with and without setup_remote_docker."
             diagnostic.ai_handoff = "Review ${doc.relative_path} job \"${job.name}\". Remove setup_remote_docker if no visible Docker command or orb needs a remote Docker daemon; verify the job still passes.".clone()
             diagnostic.score = 24
             findings.push(diagnostic)
@@ -2797,8 +2797,8 @@ fn cc_no_next_gen(name: str) -> bool {
 }
 
 fn cc_next_gen_target(name: str) -> str {
-    if name == "golang" { return "go".clone() }
-    if name == "buildpack-deps" { return "base".clone() }
+    if name == "golang" { return "go" }
+    if name == "buildpack-deps" { return "base" }
     name.clone()
 }
 
@@ -2807,9 +2807,9 @@ fn cc_is_digit(ch: u8) -> bool {
 }
 
 fn cc_strip_os_suffix(tag: str) -> str {
-    let lower = ascii_lower(tag.clone())
+    let lower = ascii_lower(tag)
     let suffixes = "-stretch|-buster|-jessie|-bullseye".split("|")
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     let n = lower.len()
     while i < n {
@@ -2844,14 +2844,14 @@ fn cc_strip_os_suffix(tag: str) -> str {
 }
 
 fn cc_node_major_minor(major: str) -> str {
-    if major == "10" { return "10.24".clone() }
-    if major == "12" { return "12.22".clone() }
-    if major == "14" { return "14.21".clone() }
-    if major == "16" { return "16.20".clone() }
-    if major == "18" { return "18.20".clone() }
-    if major == "20" { return "20.20".clone() }
-    if major == "22" { return "22.23".clone() }
-    if major == "24" { return "24.22".clone() }
+    if major == "10" { return "10.24" }
+    if major == "12" { return "12.22" }
+    if major == "14" { return "14.21" }
+    if major == "16" { return "16.20" }
+    if major == "18" { return "18.20" }
+    if major == "20" { return "20.20" }
+    if major == "22" { return "22.23" }
+    if major == "24" { return "24.22" }
     "$major.0".clone()
 }
 
@@ -2897,17 +2897,17 @@ fn cc_parse_legacy_image(image: str) -> Option<CcLegacyImage> {
 
 fn cc_legacy_replacement(image: CcLegacyImage) -> str {
     let name = image.name.clone()
-    if cc_no_next_gen(name.clone()) {
+    if cc_no_next_gen(name) {
         return "There is no next-gen equivalent; use a third-party image or install ${name} on cimg/base.".clone()
     }
-    let target = cc_next_gen_target(name.clone())
+    let target = cc_next_gen_target(name)
     let raw_tag = match image.tag.clone() {
         .Some(t) => t,
-        .None => "".clone()
+        .None => ""
     }
     let browsers = raw_tag.ends_with("-browsers") || raw_tag.ends_with("-node-browsers")
         || raw_tag.ends_with("-browsers-legacy") || raw_tag.ends_with("-node-browsers-legacy")
-    let stripped = if raw_tag.len() > 0 { cc_strip_os_suffix(raw_tag.clone()) } else { raw_tag.clone() }
+    let stripped = if raw_tag.len() > 0 { cc_strip_os_suffix(raw_tag) } else { raw_tag.clone() }
     let stripped = if browsers {
         let t = stripped.clone()
         if t.ends_with("-browsers") {
@@ -2922,8 +2922,8 @@ fn cc_legacy_replacement(image: CcLegacyImage) -> str {
     } else {
         stripped.clone()
     }
-    let version = if stripped.len() == 0 || ascii_lower(stripped.clone()) == "latest" {
-        if name == "node" { "lts".clone() } else { "current".clone() }
+    let version = if stripped.len() == 0 || ascii_lower(stripped) == "latest" {
+        if name == "node" { "lts" } else { "current" }
     } else if name == "node" {
         let all_digits = true
         let i: u64 = 0
@@ -2932,7 +2932,7 @@ fn cc_legacy_replacement(image: CcLegacyImage) -> str {
             i += 1
         }
         if all_digits && stripped.len() > 0 {
-            cc_node_major_minor(stripped.clone())
+            cc_node_major_minor(stripped)
         } else {
             stripped.clone()
         }
@@ -2941,14 +2941,14 @@ fn cc_legacy_replacement(image: CcLegacyImage) -> str {
     }
     let tag = if browsers { "${version}-browsers".clone() } else { version.clone() }
     let browser_note = if browsers {
-        " Add the circleci/browser-tools orb; browsers are no longer preinstalled.".clone()
+        " Add the circleci/browser-tools orb; browsers are no longer preinstalled."
     } else {
-        "".clone()
+        ""
     }
     let floating_note = if name == "node" && version == "lts" {
-        " cimg/node:current is another valid floating tag.".clone()
+        " cimg/node:current is another valid floating tag."
     } else {
-        "".clone()
+        ""
     }
     "Replace it with cimg/${target}:${tag}.${browser_note}${floating_note} If cimg does not publish this tag, choose the nearest supported version.".clone()
 }
@@ -2969,7 +2969,7 @@ pub fn collect_circleci_legacy_convenience_image(docs: Vec<CircleCiDocument>) ->
                 if job.executor_name.len() == 0 {
                     .None
                 } else {
-                    cc_find_executor(doc.executors.clone(), job.executor_name.clone())
+                    cc_find_executor(doc.executors, job.executor_name)
                 }
             } else {
                 .None
@@ -2984,7 +2984,7 @@ pub fn collect_circleci_legacy_convenience_image(docs: Vec<CircleCiDocument>) ->
             if job.has_executor {
                 if executor_opt.is_some() {
                     job.executor_arguments.for_each { key, raw =>
-                        match cc_resolve_template(raw.clone(), job.parameters.clone()) {
+                        match cc_resolve_template(raw, job.parameters.clone()) {
                             .Some(v) => {
                                 let _ = mut_params.insert(key.clone(), v)
                             }
@@ -2998,7 +2998,7 @@ pub fn collect_circleci_legacy_convenience_image(docs: Vec<CircleCiDocument>) ->
                 .None => job.docker_images.clone()
             }
             for image_ref in images {
-                let image_opt = cc_resolve_template(image_ref.image.clone(), mut_params.clone())
+                let image_opt = cc_resolve_template(image_ref.image, mut_params)
                 let .Some(image) = image_opt else { continue }
                 if image.len() == 0 {
                     continue
@@ -3010,7 +3010,7 @@ pub fn collect_circleci_legacy_convenience_image(docs: Vec<CircleCiDocument>) ->
                         && groups[gi].line == image_ref.line
                         && groups[gi].column == image_ref.column
                     {
-                        if !groups[gi].jobs.contains(job.name.clone()) {
+                        if !groups[gi].jobs.contains(job.name) {
                             groups[gi].jobs.push(job.name.clone())
                         }
                         found = true
@@ -3031,14 +3031,14 @@ pub fn collect_circleci_legacy_convenience_image(docs: Vec<CircleCiDocument>) ->
             }
         }
         for group in groups {
-            match cc_parse_legacy_image(group.image.clone()) {
+            match cc_parse_legacy_image(group.image) {
                 .Some(parsed) => {
                     let jobs = group.jobs.clone()
                     jobs.sort()
                     let job_text = if jobs.len() == 1 {
                         "job \"${jobs[0]}\"".clone()
                     } else {
-                        let quoted = "".clone()
+                        let quoted = ""
                         let ji: u64 = 0
                         while ji < jobs.len() {
                             if ji > 0 { quoted.push(", ") }
@@ -3047,19 +3047,19 @@ pub fn collect_circleci_legacy_convenience_image(docs: Vec<CircleCiDocument>) ->
                         }
                         "jobs ${quoted}".clone()
                     }
-                    let replacement = cc_legacy_replacement(parsed.clone())
+                    let replacement = cc_legacy_replacement(parsed)
                     let diagnostic = Diagnostic.new(
                         "circleci-legacy-convenience-image",
                         .Warning,
-                        doc.relative_path.clone(),
-                        SourceLocation.new(doc.relative_path.clone(), group.line, group.column),
+                        doc.relative_path,
+                        SourceLocation.new(doc.relative_path, group.line, group.column),
                         "Image ${group.image} is a legacy CircleCI convenience image used by ${job_text}. ${replacement}".clone(),
                     )
                     diagnostic.confidence = .High
-                    diagnostic.docs_path = "docs/rules/circleci-legacy-convenience-image.md".clone()
-                    diagnostic.why = "CircleCI's next-gen cimg images are designed to be faster, more efficient, and more reliable, and legacy convenience images are being deprecated.".clone()
+                    diagnostic.docs_path = "docs/rules/circleci-legacy-convenience-image.md"
+                    diagnostic.why = "CircleCI's next-gen cimg images are designed to be faster, more efficient, and more reliable, and legacy convenience images are being deprecated."
                     diagnostic.suggestion = replacement
-                    diagnostic.measurement_hint = "Compare the \"Spin up environment\" step time and total job time before and after switching images.".clone()
+                    diagnostic.measurement_hint = "Compare the \"Spin up environment\" step time and total job time before and after switching images."
                     diagnostic.ai_handoff = "Review ${doc.relative_path}. Replace ${group.image} for ${job_text} with the suggested cimg image, or a third-party image when no next-gen equivalent exists. Verify the image tag is supported.".clone()
                     diagnostic.score = 52
                     findings.push(diagnostic)
@@ -3075,14 +3075,14 @@ fn cc_is_modeled_shell(shell: str) -> bool {
     if shell.len() == 0 {
         return true
     }
-    let words_opt = static_shell_words(shell.clone())
+    let words_opt = static_shell_words(shell)
     let .Some(words) = words_opt else { return false }
     if words.len() == 0 {
         return false
     }
     let first = words[0].clone()
     let shells = "bash|sh|/bin/bash|/bin/sh|/usr/bin/bash|/usr/bin/sh".split("|")
-    if !shells.contains(first.clone()) {
+    if !shells.contains(first) {
         return false
     }
     let i: u64 = 1
@@ -3116,7 +3116,7 @@ fn cc_job_has_unresolved_checkout_needs(job: CircleCiJob) -> bool {
     if job.has_executor {
         return true
     }
-    if job.shell.len() > 0 && !cc_is_modeled_shell(job.shell.clone()) {
+    if job.shell.len() > 0 && !cc_is_modeled_shell(job.shell) {
         return true
     }
     let modeled = "checkout run save_cache restore_cache store_artifacts store_test_results persist_to_workspace attach_workspace add_ssh_keys setup_remote_docker"
@@ -3134,17 +3134,17 @@ fn cc_job_has_unresolved_checkout_needs(job: CircleCiJob) -> bool {
             if step.command.len() == 0 {
                 return true
             }
-            if step.shell.len() > 0 && !cc_is_modeled_shell(step.shell.clone()) {
+            if step.shell.len() > 0 && !cc_is_modeled_shell(step.shell) {
                 return true
             }
             if step.shell.len() == 0 {
-                let rc = ascii_lower(job.resource_class.clone())
+                let rc = ascii_lower(job.resource_class)
                 if rc.starts_with("win.") || rc.starts_with("windows/") || rc.starts_with("win/") {
                     return true
                 }
             }
-            if text_has_history_dependent_execution(step.command.clone())
-                || text_has_opaque_repository_execution(step.command.clone())
+            if text_has_history_dependent_execution(step.command)
+                || text_has_opaque_repository_execution(step.command)
             {
                 return true
             }
@@ -3167,21 +3167,21 @@ pub fn collect_circleci_checkout_uses_full_clone(docs: Vec<CircleCiDocument>) ->
                 .Some(s) => s,
                 .None => continue
             }
-            if cc_job_has_unresolved_checkout_needs(job.clone()) {
+            if cc_job_has_unresolved_checkout_needs(job) {
                 continue
             }
             let diagnostic = Diagnostic.new(
                 "circleci-checkout-uses-full-clone",
                 .Suggestion,
-                doc.relative_path.clone(),
-                SourceLocation.new(doc.relative_path.clone(), target.checkout_method_line, target.checkout_method_column),
+                doc.relative_path,
+                SourceLocation.new(doc.relative_path, target.checkout_method_line, target.checkout_method_column),
                 "Job \"${job.name}\" explicitly requests a full checkout without a visible need for eager historical file blobs.".clone(),
             )
             diagnostic.confidence = .Medium
-            diagnostic.docs_path = "docs/rules/circleci-checkout-uses-full-clone.md".clone()
-            diagnostic.why = "A blobless clone retains commit and tree metadata but fetches file contents lazily. A full clone downloads historical file blobs eagerly, which can add transfer time and storage. No visible command establishes that this job needs those blobs downloaded up front.".clone()
-            diagnostic.suggestion = "Keep the checkout step. If the job supports lazy blob fetching, test method: blobless (or omit method) and verify the same tools and repository-file operations still work.".clone()
-            diagnostic.measurement_hint = "Compare checkout transfer size, lazy blob fetches, and total job time with the same commit history and checkout contents.".clone()
+            diagnostic.docs_path = "docs/rules/circleci-checkout-uses-full-clone.md"
+            diagnostic.why = "A blobless clone retains commit and tree metadata but fetches file contents lazily. A full clone downloads historical file blobs eagerly, which can add transfer time and storage. No visible command establishes that this job needs those blobs downloaded up front."
+            diagnostic.suggestion = "Keep the checkout step. If the job supports lazy blob fetching, test method: blobless (or omit method) and verify the same tools and repository-file operations still work."
+            diagnostic.measurement_hint = "Compare checkout transfer size, lazy blob fetches, and total job time with the same commit history and checkout contents."
             diagnostic.ai_handoff = "Review ${doc.relative_path} job \"${job.name}\" and test whether method: blobless avoids eager historical blob transfer. Preserve the checkout step and verify all repository-file and history operations.".clone()
             diagnostic.score = 60
             findings.push(diagnostic)

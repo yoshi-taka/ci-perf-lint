@@ -17,10 +17,10 @@ pub fn prefer_submodule_filter_propagation_meta() -> RuleMeta {
 fn psp_checkout_input(step: WorkflowStep, input_name: str) -> Option<YamlValue> {
     match step.with_cache {
         .Map(pairs) => {
-            let needle = ascii_lower(input_name.clone())
+            let needle = ascii_lower(input_name)
             let found: Option<YamlValue> = .None
             for pair in pairs {
-                if found.is_none() && ascii_lower(pair.key.clone()) == needle {
+                if found.is_none() && ascii_lower(pair.key) == needle {
                     found = .Some(YamlValue.dupe(pair.value))
                 }
             }
@@ -105,16 +105,16 @@ pub fn check_prefer_submodule_filter_propagation(
             .Some(step) => step,
             .None => continue
         }
-        let filter = psp_explicit_filter(checkout.clone()) ?? "blob:none".clone()
-        let uses_label = checkout.uses ?? "actions/checkout".clone()
+        let filter = psp_explicit_filter(checkout) ?? "blob:none"
+        let uses_label = checkout.uses ?? "actions/checkout"
         let anchor_node: Option<yaml.NodeId> = match checkout.uses_node {
             .Some(n) => .Some(n),
             .None => .Some(checkout.node)
         }
         let message = "Job \"${job.id}\" runs ${uses_label} with explicit filter \"${filter}\" and submodules enabled, but actions/checkout does not propagate the filter to git submodule update.".clone()
-        let why = "actions/checkout applies `--filter` to the parent repository fetch, but current git submodule update only runs `--init --force` (plus optional `--depth` and `--recursive`) without the configured filter (actions/checkout#1714; PR #2508 is still open). Submodules are therefore fetched with full blobs, so the intended partial-clone transfer savings do not extend to submodule contents. Git 2.36+ supports a filter option on git submodule update.".clone()
-        let suggestion = "actions/checkout currently does not propagate an explicit filter input to git submodule update. Track or upgrade actions/checkout when PR #2508 lands, or disable the checkout `submodules` input and run `git submodule update --init --recursive --filter=<same-filter>` manually after checkout when the runner uses Git 2.36+ and authentication, token persistence, LFS and submodule semantics are handled. Preserve fetch-depth and existing submodule behavior.".clone()
-        let measurement = "Compare checkout step duration, transferred data and total job time between actions/checkout submodules and a manual filtered git submodule update on the same runner and repository, and confirm every submodule is checked out at the expected commit with working authentication.".clone()
+        let why = "actions/checkout applies `--filter` to the parent repository fetch, but current git submodule update only runs `--init --force` (plus optional `--depth` and `--recursive`) without the configured filter (actions/checkout#1714; PR #2508 is still open). Submodules are therefore fetched with full blobs, so the intended partial-clone transfer savings do not extend to submodule contents. Git 2.36+ supports a filter option on git submodule update."
+        let suggestion = "actions/checkout currently does not propagate an explicit filter input to git submodule update. Track or upgrade actions/checkout when PR #2508 lands, or disable the checkout `submodules` input and run `git submodule update --init --recursive --filter=<same-filter>` manually after checkout when the runner uses Git 2.36+ and authentication, token persistence, LFS and submodule semantics are handled. Preserve fetch-depth and existing submodule behavior."
+        let measurement = "Compare checkout step duration, transferred data and total job time between actions/checkout submodules and a manual filtered git submodule update on the same runner and repository, and confirm every submodule is checked out at the expected commit with working authentication."
         let ai = "Review ${workflow.relative_path} job \"${job.id}\" and its ${uses_label} checkout. Because it sets explicit filter \"${filter}\" together with submodules, either track or upgrade actions/checkout once PR #2508 lands, or disable the submodules input and run git submodule update --init --recursive --filter=<same-filter> manually where Git 2.36+ and auth/submodule semantics allow. Preserve fetch-depth, submodule recursion and other checkout inputs, and verify submodule commits and timing.".clone()
         let details = LegacyWorkflowDiagnosticDetails.new(
             message,

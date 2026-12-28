@@ -15,7 +15,7 @@ fn ics_rust_cache(condition: str) -> str {
 }
 
 fn ics_tag_and_pr() -> str {
-    "  push:\n    tags: [v*]\n  pull_request:".clone()
+    "  push:\n    tags: [v*]\n  pull_request:"
 }
 
 test "ineffective-cache-save-condition flags an unreachable branch save-if" {

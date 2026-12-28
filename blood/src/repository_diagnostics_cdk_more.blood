@@ -17,10 +17,10 @@ fn rdc_get(value: YamlValue, key: str) -> Option<YamlValue> {
 }
 
 fn rdc_join(items: Vec<str>, sep: str) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < items.len() {
-        if i > 0 { out.push(sep.clone()) }
+        if i > 0 { out.push(sep) }
         out.push(items[i].clone())
         i += 1
     }
@@ -30,7 +30,7 @@ fn rdc_join(items: Vec<str>, sep: str) -> str {
 pub fn collect_cdk_duplicate_asset_hash_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let manifest_text = match scan.cached_text("cdk.out/manifest.json".clone()) {
+    let manifest_text = match scan.cached_text("cdk.out/manifest.json") {
         .Some(t) => t,
         .None => return findings
     }
@@ -39,7 +39,7 @@ pub fn collect_cdk_duplicate_asset_hash_repository(context: RuleContext) -> Vec<
         .Some(v) => v,
         .None => return findings
     }
-    let artifacts = match rdc_get(manifest, "artifacts".clone()) {
+    let artifacts = match rdc_get(manifest, "artifacts") {
         .Some(v) => v,
         .None => return findings
     }
@@ -52,30 +52,30 @@ pub fn collect_cdk_duplicate_asset_hash_repository(context: RuleContext) -> Vec<
     let paths_by_hash: Vec<Vec<str>> = Vec.new()
     for pair in pairs {
         let artifact = pair.value.clone()
-        let artifact_type = match rdc_get(artifact.clone(), "type".clone()) {
+        let artifact_type = match rdc_get(artifact, "type") {
             .Some(.Str(s)) => s,
             _ => continue
         }
         if artifact_type != "aws:cdk:asset" {
             continue
         }
-        let properties = match rdc_get(artifact, "properties".clone()) {
+        let properties = match rdc_get(artifact, "properties") {
             .Some(v) => v,
             .None => continue
         }
-        let mut_hash = "".clone()
-        match rdc_get(properties.clone(), "sourceHash".clone()) {
+        let mut_hash = ""
+        match rdc_get(properties, "sourceHash") {
             .Some(.Str(s)) => { mut_hash = s }
             _ => {
-                match rdc_get(properties.clone(), "assetHash".clone()) {
+                match rdc_get(properties, "assetHash") {
                     .Some(.Str(s)) => { mut_hash = s }
                     _ => {}
                 }
             }
         }
-        let asset_path = match rdc_get(properties, "path".clone()) {
+        let asset_path = match rdc_get(properties, "path") {
             .Some(.Str(s)) => s,
-            _ => "".clone()
+            _ => ""
         }
         if mut_hash.len() == 0 || asset_path.len() == 0 {
             continue
@@ -120,18 +120,18 @@ pub fn collect_cdk_duplicate_asset_hash_repository(context: RuleContext) -> Vec<
         }
         let hash = hashes[mut_gi].clone()
         let paths = paths_by_hash[mut_gi].clone()
-        let ids_text = rdc_join(ids.clone(), ", ".clone())
-        let paths_text = rdc_join(paths.clone(), ", ".clone())
+        let ids_text = rdc_join(ids, ", ")
+        let paths_text = rdc_join(paths, ", ")
         let short_hash = if hash.len() > 12 { hash[..12].clone() } else { hash.clone() }
         let message = "${ids.len()} CDK assets share the same source hash (${short_hash}...): ${ids_text}".clone()
-        let why = "CDK assets with identical source hashes contain exactly the same bundled files (source code + dependencies). This often indicates duplicated Lambda function code or copy-pasted construct configurations. Each unique deployment package adds to cold-start risk surface and makes updates harder to audit.".clone()
-        let suggestion = "Review the duplicate assets for potential reuse. Consider extracting shared logic into a Lambda Layer or a shared library. If the functions are meant to be identical, use a single construct instantiated with different input parameters instead of duplicating the bundling configuration.".clone()
-        let measurement = "After refactoring, re-run cdk synth and verify that the number of unique CDK asset hashes in cdk.out/manifest.json decreases.".clone()
+        let why = "CDK assets with identical source hashes contain exactly the same bundled files (source code + dependencies). This often indicates duplicated Lambda function code or copy-pasted construct configurations. Each unique deployment package adds to cold-start risk surface and makes updates harder to audit."
+        let suggestion = "Review the duplicate assets for potential reuse. Consider extracting shared logic into a Lambda Layer or a shared library. If the functions are meant to be identical, use a single construct instantiated with different input parameters instead of duplicating the bundling configuration."
+        let measurement = "After refactoring, re-run cdk synth and verify that the number of unique CDK asset hashes in cdk.out/manifest.json decreases."
         let ai = "Review the following CDK assets with identical source hash ${hash}: ${ids_text} at paths: ${paths_text}. Consolidate duplicate function code.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
-            "cdk.out/manifest.json".clone(),
+            meta,
+            "cdk.out/manifest.json",
             message,
             why,
             suggestion,

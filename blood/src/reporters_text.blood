@@ -60,7 +60,7 @@ pub fn render_findings_only_text(report: ReportData, options: RenderOptions) -> 
         } else {
             ""
         }
-        let location = ho_render_source_location(finding.clone(), options)
+        let location = ho_render_source_location(finding, options)
         lines.push("${prefix}${rule_id} ($location)${scope_note}")
         lines.push("   ${rr_highlight_message(finding.message, options)}")
         lines.push("   ${rr_maybe_color(rr_ansi("90"), "Why it matters:", options)} ${rr_highlight_message(finding.why, options)}")

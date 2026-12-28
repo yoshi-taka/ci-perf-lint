@@ -187,8 +187,8 @@ fn rof_has_bounded_ci(text: str, token: str) -> bool {
 
 fn rof_label_has_matrix_reference(label: str) -> bool {
     let lower = ascii_lower(label)
-    if rof_has_bounded_ci(lower.clone(), "strategy.job-index")
-        || rof_has_bounded_ci(lower.clone(), "strategy.job_index")
+    if rof_has_bounded_ci(lower, "strategy.job-index")
+        || rof_has_bounded_ci(lower, "strategy.job_index")
     {
         return true
     }
@@ -313,7 +313,7 @@ pub fn get_runs_on_label_spec(d: YamlDoc, job: WorkflowJob) -> RunsOnLabelSpec {
         pool: key_counts.contains("pool"),
         runner,
         sticky: key_counts.contains("sticky"),
-        runtime_dynamic: rof_has_runtime_dynamic_label(labels.clone()),
+        runtime_dynamic: rof_has_runtime_dynamic_label(labels),
         has_matrix_reference: has_matrix_reference(labels),
         unknown_keys,
         repeated_keys,
@@ -544,7 +544,7 @@ pub fn job_runs_on_standard_hosted_macos(d: YamlDoc, job: WorkflowJob) -> bool {
         for l in variant {
             lowered.push(ascii_lower(l))
         }
-        if is_standard_hosted(lowered.clone()) && detect_os(lowered) == .Macos {
+        if is_standard_hosted(lowered) && detect_os(lowered) == .Macos {
             return true
         }
     }

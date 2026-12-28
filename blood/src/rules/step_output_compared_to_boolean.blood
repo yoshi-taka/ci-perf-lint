@@ -58,11 +58,11 @@ fn step_output_comparisons(text: str) -> Vec<StepOutputComparison> {
                         let literal: Option<str> = if starts_with_at_ci(text, mut_i, "true")
                             && word_boundary_after(text, mut_i + 4)
                         {
-                            .Some("true".clone())
+                            .Some("true")
                         } else if starts_with_at_ci(text, mut_i, "false")
                             && word_boundary_after(text, mut_i + 5)
                         {
-                            .Some("false".clone())
+                            .Some("false")
                         } else {
                             .None
                         };

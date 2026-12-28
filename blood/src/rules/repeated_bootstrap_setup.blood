@@ -22,7 +22,7 @@ fn rbs_canon_str(text: str) -> str {
 fn rbs_canon_opt_str(value: Option<str>) -> str {
     match value {
         .Some(text) => rbs_canon_str(text),
-        .None => "n".clone()
+        .None => "n"
     }
 }
 
@@ -37,8 +37,8 @@ fn rbs_map_lookup(pairs: Vec<YamlPair>, key: str) -> Option<YamlValue> {
 
 fn rbs_canon_value(value: YamlValue) -> str {
     match value {
-        .Null => "n".clone(),
-        .Bool(b) => if b { "t".clone() } else { "f".clone() },
+        .Null => "n",
+        .Bool(b) => if b { "t" } else { "f" },
         .Int(v) => "i$v",
         .Float(v) => "f$v",
         .Str(s) => rbs_canon_str(s),
@@ -72,7 +72,7 @@ fn rbs_canon_value(value: YamlValue) -> str {
 fn rbs_canon_opt_value(value: Option<YamlValue>) -> str {
     match value {
         .Some(v) => rbs_canon_value(v),
-        .None => "n".clone()
+        .None => "n"
     }
 }
 
@@ -239,18 +239,18 @@ pub fn check_repeated_bootstrap_setup(workflow: WorkflowDocument) -> Vec<Diagnos
 
         let step_types: Vec<str> = Vec.new()
         if group.has_lint {
-            step_types.push("lint".clone())
+            step_types.push("lint")
         }
         if group.has_test {
-            step_types.push("test".clone())
+            step_types.push("test")
         }
         if group.has_build {
-            step_types.push("build".clone())
+            step_types.push("build")
         }
         let step_desc = if step_types.len() > 0 {
             " — they run ${join_strs(step_types, ", ")} respectively"
         } else {
-            "".clone()
+            ""
         }
         let message = "$total_jobs jobs share the same bootstrap setup: $job_list$step_desc."
         let details = LegacyWorkflowDiagnosticDetails.new(

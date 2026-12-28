@@ -22,7 +22,7 @@ test "oxfmt adoption and bun repos suppress the finding" {
 
     let w2 = parse_workflow("wf.yml", "", "on: push\njobs:\n  a:\n    steps:\n      - run: prettier --check .\n")?
     let bun_ctx = RuleContext.new()
-    bun_ctx.npm.package_manager = .Some("bun".clone())
+    bun_ctx.npm.package_manager = .Some("bun")
     assert check_prefer_oxfmt_over_prettier(w2, bun_ctx).len() == 0
 
     let ctx = RuleContext.new()

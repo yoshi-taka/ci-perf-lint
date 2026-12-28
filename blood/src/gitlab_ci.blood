@@ -60,10 +60,10 @@ fn gl_collect_script_entries(
 ) {
     match doc.kind(node) {
         .Scalar => {
-            let loc = doc.location(relative_path.clone(), node)
+            let loc = doc.location(relative_path, node)
             let text = match doc.scalar_text(node) {
                 .Some(v) => v.clone(),
-                .None => "".clone()
+                .None => ""
             }
             out.push(GitlabScriptLine {
                 text,
@@ -76,7 +76,7 @@ fn gl_collect_script_entries(
             let i: u64 = 0
             while i < count {
                 match doc.at(node, i) {
-                    .Some(child) => gl_collect_script_entries(doc, relative_path.clone(), child, mut out),
+                    .Some(child) => gl_collect_script_entries(doc, relative_path, child, mut out),
                     .None => {}
                 }
                 i += 1
@@ -114,7 +114,7 @@ pub fn parse_gitlab_ci(
                 let name_opt = doc.scalar_text(key_node)
                 match name_opt {
                     .Some(name) => {
-                        if !gl_reserved_key(name.clone()) {
+                        if !gl_reserved_key(name) {
                             match val_opt {
                                 .Some(job_node) => {
                                     if doc.kind(job_node) == .Map && jobs.len() < 500 {
@@ -123,12 +123,12 @@ pub fn parse_gitlab_ci(
                                         let mut_script_column = 0
                                         match doc.get(job_node, "script") {
                                             .Some(script_node) => {
-                                                let sloc = doc.location(relative_path.clone(), script_node)
+                                                let sloc = doc.location(relative_path, script_node)
                                                 mut_script_line = sloc.line
                                                 mut_script_column = sloc.column
                                                 gl_collect_script_entries(
                                                     doc,
-                                                    relative_path.clone(),
+                                                    relative_path,
                                                     script_node,
                                                     mut script_entries,
                                                 )
@@ -140,25 +140,25 @@ pub fn parse_gitlab_ci(
                                                 match doc.kind(img_node) {
                                                     .Scalar => match doc.scalar_text(img_node) {
                                                         .Some(v) => v.clone(),
-                                                        .None => "".clone()
+                                                        .None => ""
                                                     },
                                                     .Map => match doc.get(img_node, "name") {
                                                         .Some(name_node) => match doc.scalar_text(name_node) {
                                                             .Some(v) => v.clone(),
-                                                            .None => "".clone()
+                                                            .None => ""
                                                         },
-                                                        .None => "".clone()
+                                                        .None => ""
                                                     },
-                                                    _ => "".clone()
+                                                    _ => ""
                                                 }
                                             }
-                                            .None => "".clone()
+                                            .None => ""
                                         }
                                         let script: Vec<str> = Vec.new()
                                         for entry in script_entries.clone() {
                                             script.push(entry.text.clone())
                                         }
-                                        let loc = doc.location(relative_path.clone(), job_node)
+                                        let loc = doc.location(relative_path, job_node)
                                         jobs.push(GitlabCiJob {
                                             name: name.clone(),
                                             script,
@@ -201,10 +201,10 @@ pub fn parse_gitlab_ci(
 }
 
 fn gl_job_looks_heavy(job: GitlabCiJob) -> bool {
-    let name = ascii_lower(job.name.clone())
+    let name = ascii_lower(job.name)
     let name_tokens = "build|publish|release|deploy|upload|test|lint|integration|e2e|package|bundle|compile|docker".split("|")
     for token in name_tokens {
-        if name.contains(token.clone()) {
+        if name.contains(token) {
             return true
         }
     }
@@ -213,12 +213,12 @@ fn gl_job_looks_heavy(job: GitlabCiJob) -> bool {
         if joined.len() > 0 {
             joined.push(" ")
         }
-        joined.push(s.clone())
+        joined.push(s)
     }
     let script = ascii_lower(joined)
     let script_tokens = "npm|pnpm|yarn|bun|cargo|gradle|maven|pytest|jest|vitest|docker|build|test|lint|deploy|release|publish".split("|")
     for token in script_tokens {
-        if script.contains(token.clone()) {
+        if script.contains(token) {
             return true
         }
     }
@@ -229,21 +229,21 @@ pub fn collect_missing_timeout_gitlab_ci(docs: Vec<GitlabCiDocument>) -> Vec<Dia
     let findings: Vec<Diagnostic> = Vec.new()
     for doc in docs {
         for job in doc.jobs.clone() {
-            if job.name.starts_with(".") || job.timeout_present || !gl_job_looks_heavy(job.clone()) {
+            if job.name.starts_with(".") || job.timeout_present || !gl_job_looks_heavy(job) {
                 continue
             }
             let diagnostic = Diagnostic.new(
                 "missing-timeout-in-minutes-gitlab-ci",
                 .Warning,
-                doc.relative_path.clone(),
-                SourceLocation.new(doc.relative_path.clone(), job.line, job.column),
+                doc.relative_path,
+                SourceLocation.new(doc.relative_path, job.line, job.column),
                 "Job \"${job.name}\" does not define timeout.".clone(),
             )
             diagnostic.confidence = .Medium
-            diagnostic.docs_path = "docs/rules/missing-timeout-in-minutes-gitlab-ci.md".clone()
-            diagnostic.why = "GitLab CI uses a project-level default timeout (60 minutes). Heavy jobs should explicitly declare a timeout to prevent runaway builds and wasted CI minutes.".clone()
-            diagnostic.suggestion = "Add a timeout to the job, e.g. timeout: 30m.".clone()
-            diagnostic.measurement_hint = "Monitor the job's typical duration and set timeout to a value that allows for normal variance but catches hangs.".clone()
+            diagnostic.docs_path = "docs/rules/missing-timeout-in-minutes-gitlab-ci.md"
+            diagnostic.why = "GitLab CI uses a project-level default timeout (60 minutes). Heavy jobs should explicitly declare a timeout to prevent runaway builds and wasted CI minutes."
+            diagnostic.suggestion = "Add a timeout to the job, e.g. timeout: 30m."
+            diagnostic.measurement_hint = "Monitor the job's typical duration and set timeout to a value that allows for normal variance but catches hangs."
             diagnostic.ai_handoff = "Review ${doc.relative_path} job \"${job.name}\" and add a sensible timeout value.".clone()
             diagnostic.score = 65
             findings.push(diagnostic)

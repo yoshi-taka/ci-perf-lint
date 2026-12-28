@@ -53,7 +53,7 @@ fn rrc_checkout_major_from_comment(
         .Some(n) => n,
         .None => return .None
     }
-    let loc = workflow.doc.location(workflow.relative_path.clone(), node)
+    let loc = workflow.doc.location(workflow.relative_path, node)
     if loc.line < 1 {
         return .None
     }
@@ -72,7 +72,7 @@ fn rrc_checkout_major_from_comment(
 
 fn rrc_checkout_major(workflow: WorkflowDocument, step: WorkflowStep) -> Option<u64> {
     let uses = step.uses ?? ""
-    if !starts_with_ci(uses.clone(), "actions/checkout@") {
+    if !starts_with_ci(uses, "actions/checkout@") {
         return .None
     }
     let at = uses.rfind("@") ?? uses.len()
@@ -80,7 +80,7 @@ fn rrc_checkout_major(workflow: WorkflowDocument, step: WorkflowStep) -> Option<
         return .None
     }
     let tag = uses[at + 1..].trim().clone()
-    match rrc_parse_major_version(tag.clone()) {
+    match rrc_parse_major_version(tag) {
         .Some(major) => return .Some(major),
         .None => {}
     }
@@ -174,10 +174,10 @@ fn rrc_update_reftable_state(run: str, current: bool) -> bool {
             continue
         }
         let args = words.slice(2, words.len())
-        if !rrc_args_have_global_scope(args.clone()) {
+        if !rrc_args_have_global_scope(args) {
             continue
         }
-        match rrc_reftable_config_assignment(args.clone()) {
+        match rrc_reftable_config_assignment(args) {
             .Some(enabled) => state = enabled,
             .None => {}
         }
@@ -262,15 +262,15 @@ fn rrc_check_prefer_reftable_checkout_for_many_refs_scan(
             .None => continue
         }
         let major = rrc_checkout_major(workflow, checkout) ?? 0
-        let uses_label = checkout.uses ?? "actions/checkout".clone()
+        let uses_label = checkout.uses ?? "actions/checkout"
         let anchor_node: Option<yaml.NodeId> = match checkout.uses_node {
             .Some(n) => .Some(n),
             .None => .Some(checkout.node)
         }
         let message = "Job \"${job.id}\" runs ${uses_label} with fetch-depth: 0 while the repository has ${ref_count} refs without reftable ref storage.".clone()
-        let why = "Git's reftable backend stores many branches, remote-tracking refs and tags compactly and reduces the cost of ref updates and reads. A full-history actions/checkout fetches all branches and tags, so repositories with many refs can spend noticeable time in files-format ref handling. Verified actions/checkout v2.7.0 through v7.0.1 initialize with plain git init and copy ~/.gitconfig (v6+ only adds an optional --object-format=sha256 flag), so a pre-checkout global config applies across those majors; v1 and unknown future majors are skipped. Reftable requires Git 2.45+ on the runner.".clone()
-        let suggestion = "Before actions/checkout, configure reftable for newly initialized repositories: run `git config --global init.defaultRefStorageFormat reftable` and, for Git versions before 2.54, `git config --global init.defaultRefFormat reftable`. Keep fetch-depth: 0 only when all history/refs are actually required. Verify `git --version` is 2.45+ and that downstream Git tooling supports reftable.".clone()
-        let measurement = "Compare checkout step duration, ref update time and git operation time with and without reftable on the same runner and repository, and verify fetch/status/log integrity.".clone()
+        let why = "Git's reftable backend stores many branches, remote-tracking refs and tags compactly and reduces the cost of ref updates and reads. A full-history actions/checkout fetches all branches and tags, so repositories with many refs can spend noticeable time in files-format ref handling. Verified actions/checkout v2.7.0 through v7.0.1 initialize with plain git init and copy ~/.gitconfig (v6+ only adds an optional --object-format=sha256 flag), so a pre-checkout global config applies across those majors; v1 and unknown future majors are skipped. Reftable requires Git 2.45+ on the runner."
+        let suggestion = "Before actions/checkout, configure reftable for newly initialized repositories: run `git config --global init.defaultRefStorageFormat reftable` and, for Git versions before 2.54, `git config --global init.defaultRefFormat reftable`. Keep fetch-depth: 0 only when all history/refs are actually required. Verify `git --version` is 2.45+ and that downstream Git tooling supports reftable."
+        let measurement = "Compare checkout step duration, ref update time and git operation time with and without reftable on the same runner and repository, and verify fetch/status/log integrity."
         let ai = "Review ${workflow.relative_path} job \"${job.id}\" and its ${uses_label} checkout (major version ${major}). Because it uses fetch-depth: 0 in a repository with ${ref_count} refs, consider adding a pre-checkout step that sets both init.defaultRefStorageFormat and init.defaultRefFormat to reftable when the runner Git is 2.45+ and downstream tools are compatible. Preserve fetch-depth: 0 if full history is truly required; verify checkout behavior and timing.".clone()
         let details = LegacyWorkflowDiagnosticDetails.new(
             message,

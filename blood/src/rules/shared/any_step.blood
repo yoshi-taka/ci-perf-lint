@@ -84,7 +84,7 @@ pub fn step_display_name(step: WorkflowStep) -> str {
             }
             .None => match step.uses {
                 .Some(uses) => strip_ansi(uses),
-                .None => "(unnamed)".clone()
+                .None => "(unnamed)"
             }
         }
     }

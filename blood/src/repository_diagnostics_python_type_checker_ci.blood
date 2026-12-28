@@ -29,12 +29,12 @@ fn rptc_ci_evaluate(
         if text.len() == 0 {
             continue
         }
-        if rptc_has_alternative_tool_invocation(text.clone())
-            || rptc_installs_alternative(text.clone())
+        if rptc_has_alternative_tool_invocation(text)
+            || rptc_installs_alternative(text)
         {
             return findings
         }
-        let calls = rptc_python_type_checker_calls(text.clone())
+        let calls = rptc_python_type_checker_calls(text)
         for call in calls.clone() {
             if call.len() > 0 && call[0] != "mypy" {
                 return findings
@@ -42,7 +42,7 @@ fn rptc_ci_evaluate(
         }
         let has_directory_change = {
             let found = false
-            for words in shell_invocations(text.clone(), false) {
+            for words in shell_invocations(text, false) {
                 if words.len() > 0 && (words[0] == "cd" || words[0] == "pushd" || words[0] == "popd") {
                     found = true
                 }
@@ -103,7 +103,7 @@ fn rptc_ci_evaluate(
     for candidate in candidates.clone() {
         let cwd = match candidate.cwd.clone() {
             .Some(w) => w.clone(),
-            .None => ".".clone()
+            .None => "."
         }
         if cwd.contains("$") || cwd.contains("`") || cwd.contains("__shell_substitution__") {
             continue
@@ -113,7 +113,7 @@ fn rptc_ci_evaluate(
         }
         match candidate.config.clone() {
             .Some(cfg) => {
-                if rptc_custom_config_blocks(scan, cwd.clone(), cfg) {
+                if rptc_custom_config_blocks(scan, cwd, cfg) {
                     return findings
                 }
             }
@@ -125,15 +125,15 @@ fn rptc_ci_evaluate(
             .Medium,
             "docs/rules/consider-faster-python-type-checker.md",
         )
-        let message = "CI runs mypy without a detected mypy plugin or alternative Python type checker.".clone()
-        let why = "ty, Pyright and Pyrefly offer alternative type-checking engines with potential CI speed and memory benefits. Static evidence does not establish that this job is slow or that another checker is faster on this project.".clone()
-        let suggestion = "Evaluate ty (Astral), Pyright (Microsoft), or Pyrefly (Meta) alongside mypy. Keep the same checked files and review differences in inference, strictness, stubs, ignores and framework support before choosing a checker.".clone()
-        let measurement = "Compare wall-clock time and peak memory on the same runner, dependencies and checked files, including the current mypy cache/worker settings. Review added and missing diagnostics; do not compare reduced coverage.".clone()
+        let message = "CI runs mypy without a detected mypy plugin or alternative Python type checker."
+        let why = "ty, Pyright and Pyrefly offer alternative type-checking engines with potential CI speed and memory benefits. Static evidence does not establish that this job is slow or that another checker is faster on this project."
+        let suggestion = "Evaluate ty (Astral), Pyright (Microsoft), or Pyrefly (Meta) alongside mypy. Keep the same checked files and review differences in inference, strictness, stubs, ignores and framework support before choosing a checker."
+        let measurement = "Compare wall-clock time and peak memory on the same runner, dependencies and checked files, including the current mypy cache/worker settings. Review added and missing diagnostics; do not compare reduced coverage."
         let ai = "Review ${candidate.path} and trial ty, Pyright or Pyrefly alongside mypy in a branch. Preserve the existing required check and checked-file coverage. Compare time, peak memory and diagnostic differences; mypy configuration and plugins are not drop-in compatible. Do not remove mypy, suppress errors in bulk, or change CI gates until compatibility is validated.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
             meta,
-            candidate.path.clone(),
+            candidate.path,
             message,
             why,
             suggestion,

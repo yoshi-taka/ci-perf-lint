@@ -54,7 +54,7 @@ pub fn check_prefer_oxlint_type_check_over_tsc(
                 .Some(n) => n.clone(),
                 .None => match step.run {
                     .Some(r) => r.clone(),
-                    .None => "".clone()
+                    .None => ""
                 }
             }
             names.push(name)

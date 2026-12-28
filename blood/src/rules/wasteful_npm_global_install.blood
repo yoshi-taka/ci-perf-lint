@@ -24,8 +24,8 @@ fn wng_is_word_byte(b: u8) -> bool {
 
 fn wng_json_text(v: YamlValue) -> str {
     match v {
-        .Null => "null".clone(),
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Null => "null",
+        .Bool(b) => if b { "true" } else { "false" },
         .Int(i) => "$i",
         .Float(f) => "$f",
         .Str(s) => {
@@ -77,14 +77,14 @@ fn wng_env_value_text(v: YamlValue) -> str {
     if is_object {
         wng_json_text(v)
     } else {
-        "".clone()
+        ""
     }
 }
 
 fn wng_permissions_text(value: Option<YamlValue>) -> str {
     match value {
         .Some(v) => wng_json_text(v),
-        .None => "".clone()
+        .None => ""
     }
 }
 

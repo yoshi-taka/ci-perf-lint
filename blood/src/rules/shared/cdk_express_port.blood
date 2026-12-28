@@ -69,7 +69,7 @@ fn pcdk_after_eq(word: str) -> str {
     if word.contains("=") {
         word[(word.find("=") ?? 0) + 1..].clone()
     } else {
-        "".clone()
+        ""
     }
 }
 
@@ -204,7 +204,7 @@ fn pcdk_parse_deployment_command(words: Vec<str>) -> Option<PcdkDeploymentComman
         }
         let attached_method = pcdk_is_attached_method(word)
         let name = if attached_method {
-            "-m".clone()
+            "-m"
         } else {
             before_first_eq(word)
         }
@@ -372,9 +372,9 @@ fn pcdk_cdk_at_prefix(word: str) -> Option<str> {
         i += 1
     }
     if word.starts_with("aws-cdk@") {
-        .Some("aws-cdk".clone())
+        .Some("aws-cdk")
     } else {
-        .Some("cdk".clone())
+        .Some("cdk")
     }
 }
 
@@ -561,7 +561,7 @@ pub fn pcdk_step_label(s: PcdkStepRef) -> str {
 
 pub fn pcdk_quote_label(label: str) -> str {
     let out = "\""
-    out.push(label.clone())
+    out.push(label)
     out.push("\"")
     out
 }
@@ -619,7 +619,7 @@ pub fn pcdk_group_cdk_steps_by_cli_version(
             }
             let key = match version {
                 .Some(v) => pcdk_format_semver(v),
-                .None => "unknown".clone()
+                .None => "unknown"
             }
             if !order.contains(key) {
                 order.push(key.clone())

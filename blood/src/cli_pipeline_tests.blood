@@ -20,7 +20,7 @@ test "cli filters strict mode and scope" {
     )
     suggestions.push(warning)
     suggestions.push(suggestion)
-    let strict = cli_filter_findings(suggestions.clone(), "strict", false, false)
+    let strict = cli_filter_findings(suggestions, "strict", false, false)
     assert strict.len() == 1
     assert strict[0].severity == .Warning
     let exploratory = cli_filter_findings(suggestions, "exploratory", false, false)
@@ -29,8 +29,8 @@ test "cli filters strict mode and scope" {
 
 test "cli renders workflow selection" {
     let paths: Vec<str> = Vec.new()
-    paths.push("a.yml".clone())
-    paths.push("b.yml".clone())
+    paths.push("a.yml")
+    paths.push("b.yml")
     let text = cli_render_workflow_selection(paths)
     assert text.contains("Workflows selected:")
     assert text.contains("- a.yml")
@@ -54,10 +54,10 @@ test "cli applies top limit and fail-on severity" {
         SourceLocation.new("wf.yml", 2, 1),
         "b",
     ))
-    assert cli_limit_top(findings.clone(), 1).len() == 1
-    assert !cli_fails_on_findings(findings.clone(), "none")
-    assert cli_fails_on_findings(findings.clone(), "suggestion")
-    assert cli_fails_on_findings(findings.clone(), "warning")
+    assert cli_limit_top(findings, 1).len() == 1
+    assert !cli_fails_on_findings(findings, "none")
+    assert cli_fails_on_findings(findings, "suggestion")
+    assert cli_fails_on_findings(findings, "warning")
     assert !cli_fails_on_findings(findings, "error")
 }
 
@@ -72,7 +72,7 @@ test "cli applies strict fallback promotion and actions priority bonus" {
     )
     fallback.score = 60
     suggestions.push(fallback)
-    let promoted = cli_apply_severity_promotion(suggestions.clone(), "strict")
+    let promoted = cli_apply_severity_promotion(suggestions, "strict")
     assert promoted[0].severity == .Warning
     let exploratory = cli_apply_severity_promotion(suggestions, "exploratory")
     assert exploratory[0].severity == .Suggestion
@@ -131,7 +131,7 @@ test "cli repository-only excludes workflow rules that only set repository scope
     )
     repo.scope = .Some(.Repository)
     repo.source = .Some(DiagnosticSource.repository_source(
-        ".github/workflows/ci.yml".clone(),
+        ".github/workflows/ci.yml",
         SourceLocation.new("pyproject.toml", 1, 1),
     ))
     assert cli_scope_included(repo, false, true)
@@ -140,13 +140,13 @@ test "cli repository-only excludes workflow rules that only set repository scope
 test "cli primary workflow path includes lexicographically earlier non-GHA CI documents" {
     let primary: Option<str> = .None
     let root = "/repo"
-    let gha = relative_workflow_path("/repo/.github/workflows/ci.yml".clone(), root.clone())
-    let circleci = relative_workflow_path("/repo/.circleci/config.yml".clone(), root.clone())
-    let gitlab = relative_workflow_path("/repo/.gitlab-ci.yml".clone(), root.clone())
+    let gha = relative_workflow_path("/repo/.github/workflows/ci.yml", root)
+    let circleci = relative_workflow_path("/repo/.circleci/config.yml", root)
+    let gitlab = relative_workflow_path("/repo/.gitlab-ci.yml", root)
     primary = cli_primary_path(primary, gha)
-    assert primary == .Some(".github/workflows/ci.yml".clone())
+    assert primary == .Some(".github/workflows/ci.yml")
     primary = cli_primary_path(primary, gitlab)
-    assert primary == .Some(".github/workflows/ci.yml".clone())
+    assert primary == .Some(".github/workflows/ci.yml")
     primary = cli_primary_path(primary, circleci)
-    assert primary == .Some(".circleci/config.yml".clone())
+    assert primary == .Some(".circleci/config.yml")
 }

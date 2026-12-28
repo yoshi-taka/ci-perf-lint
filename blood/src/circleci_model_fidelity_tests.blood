@@ -7,7 +7,7 @@ test "CircleCI job groups expand aliases parameters and duplicate findings" {
     assert doc.invocations[0].job_name == "checks"
     assert doc.invocations[0].alias == "checks-group/a"
     assert doc.invocations[0].group_name == "checks-group"
-    assert doc.invocations[0].parameters.lookup("version") == .Some("21".clone())
+    assert doc.invocations[0].parameters.lookup("version") == .Some("21")
     assert doc.invocations[1].alias == "checks-group/b"
     assert doc.invocations[0].effective_steps.len() == 2
     let docs = Vec.new()
@@ -75,18 +75,18 @@ test "CircleCI legacy images resolve job parameters and executor parameters" {
     let source = "version: 2.1\nexecutors:\n  node:\n    parameters:\n      version:\n        type: string\n        default: \"14\"\n    docker:\n      - image: circleci/node:<< parameters.version >>\njobs:\n  direct:\n    parameters:\n      image:\n        type: string\n        default: circleci/python:3.9\n    docker:\n      - image: << parameters.image >>\n    steps:\n      - checkout\n  via-executor:\n    parameters:\n      node_version:\n        type: string\n        default: \"18\"\n    executor:\n      name: node\n      version: << parameters.node_version >>\n    steps:\n      - checkout\nworkflows:\n  ci:\n    jobs: [direct, via-executor]\n"
     let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
     assert doc.executors.len() == 1
-    assert doc.executors[0].parameters.lookup("version") == .Some("14".clone())
+    assert doc.executors[0].parameters.lookup("version") == .Some("14")
     assert doc.jobs[0].docker_images.len() == 1
     assert doc.jobs[1].docker_images.len() == 0
     assert doc.jobs[1].executor_name == "node"
-    assert doc.jobs[1].executor_arguments.lookup("version") == .Some("<< parameters.node_version >>".clone())
+    assert doc.jobs[1].executor_arguments.lookup("version") == .Some("<< parameters.node_version >>")
     let docs = Vec.new()
     docs.push(doc)
     let findings = collect_circleci_legacy_convenience_image(docs)
     assert findings.len() == 2
     let messages = ""
     for f in findings.clone() {
-        messages.push(f.message.clone())
+        messages.push(f.message)
         messages.push("\n")
     }
     assert messages.contains("circleci/python:3.9")
@@ -153,5 +153,5 @@ test "CircleCI unresolved orb references track used non-special orbs determinist
     assert doc.unresolved_orbs.len() == 2
     assert doc.unresolved_orbs[0] == "acme/private-orb@1"
     assert doc.unresolved_orbs[1] == "circleci/gradle@3.0.0"
-    assert doc.unresolved_orbs.contains("unused".clone()) == false
+    assert doc.unresolved_orbs.contains("unused") == false
 }

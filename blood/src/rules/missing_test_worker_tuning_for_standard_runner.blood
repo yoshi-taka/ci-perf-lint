@@ -13,18 +13,18 @@ pub fn missing_test_worker_tuning_for_standard_runner_meta() -> RuleMeta {
 
 fn mtw_worker_examples(tool: str) -> str {
     if tool == "jest" {
-        return "`--maxWorkers` or `--runInBand`".clone()
+        return "`--maxWorkers` or `--runInBand`"
     }
     if tool == "vitest" {
-        return "`--maxWorkers` or `--minWorkers`".clone()
+        return "`--maxWorkers` or `--minWorkers`"
     }
     if tool == "playwright" {
-        return "`--workers`".clone()
+        return "`--workers`"
     }
     if tool == "pytest" {
-        return "`-n auto` or `--numprocesses`".clone()
+        return "`-n auto` or `--numprocesses`"
     }
-    "worker flags".clone()
+    "worker flags"
 }
 
 fn mtw_has_applicable_config(command: TestWorkerCommand, context: RuleContext) -> bool {
@@ -43,13 +43,13 @@ fn mtw_has_applicable_config(command: TestWorkerCommand, context: RuleContext) -
             if cfg.starts_with("/") {
                 return false
             }
-            let normalized = mbc_posix_normalize(mbc_posix_join(directory.clone(), cfg))
+            let normalized = mbc_posix_normalize(mbc_posix_join(directory, cfg))
             if configs.contains(normalized) {
                 return true
             }
         }
         .Unset => {
-            if mbc_posix_normalize(directory.clone()) == "." && configs.len() > 0 {
+            if mbc_posix_normalize(directory) == "." && configs.len() > 0 {
                 return true
             }
         }
@@ -74,11 +74,11 @@ fn mtw_has_applicable_config(command: TestWorkerCommand, context: RuleContext) -
     match context.scan_context {
         .Some(scan) => {
             for candidate in candidates {
-                let relative_path = mbc_posix_normalize(mbc_posix_join(directory.clone(), candidate))
+                let relative_path = mbc_posix_normalize(mbc_posix_join(directory, candidate))
                 if relative_path == ".." || relative_path.starts_with("../") {
                     continue
                 }
-                if scan.cached_has_text(relative_path.clone()) {
+                if scan.cached_has_text(relative_path) {
                     match scan.cached_text(relative_path) {
                         .Some(text) => return playwright_config_tunes_workers(text),
                         .None => return false
@@ -108,7 +108,7 @@ fn mtw_get_untuned_step(
             let env = workflow_step_env(workflow, job, step)
             let dir = workflow_working_directory(workflow, job, step)
             for command in collect_test_worker_commands(step.run ?? "", env, .Some(dir)) {
-                if !command.tuned && !mtw_has_applicable_config(command.clone(), context) {
+                if !command.tuned && !mtw_has_applicable_config(command, context) {
                     return .Some(MtwUntuned { step_index: si, tool: command.tool.clone() })
                 }
             }
@@ -133,7 +133,7 @@ pub fn check_missing_test_worker_tuning_for_standard_runner(
             .None => continue
         }
         let step = job.steps[untuned.step_index]
-        let examples = mtw_worker_examples(untuned.tool.clone())
+        let examples = mtw_worker_examples(untuned.tool)
         let details = LegacyWorkflowDiagnosticDetails.new(
             "Job \"${job.id}\" runs ${untuned.tool} on a standard GitHub-hosted runner without visible worker tuning.",
             "Standard GitHub-hosted runners have known CPU limits, so explicitly tuning test worker count can make runtime and contention behavior easier to reason about than relying on defaults alone.",

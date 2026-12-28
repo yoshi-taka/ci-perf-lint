@@ -132,9 +132,9 @@ fn fe_render_diff(
     let starts = fe_line_starts(before)
     let ranges: Vec<FeRange> = Vec.new()
     for edit in edits.clone() {
-        let start_line = fe_line_index_at(starts.clone(), edit.start)
+        let start_line = fe_line_index_at(starts, edit.start)
         let end_base = if edit.end > edit.start { edit.end - 1 } else { edit.start }
-        let end_line = fe_line_index_at(starts.clone(), end_base)
+        let end_line = fe_line_index_at(starts, end_base)
         ranges.push(FeRange { start_line, end_line, edit: edit.clone() })
     }
     ranges.sort_by { a, b => fe_compare_range(a, b) }
@@ -182,7 +182,7 @@ fn fe_render_diff(
             let before_slice = if edit.start <= before.len() && edit.end <= before.len() && edit.start <= edit.end {
                 before[edit.start..edit.end].clone()
             } else {
-                "".clone()
+                ""
             }
             mut_delta += fe_newline_count(edit.replacement).to_i64()
                 - fe_newline_count(before_slice).to_i64()
@@ -268,7 +268,7 @@ pub fn apply_suggested_edits(
     let seen: Set<str> = Set.new()
     for finding in findings {
         for edit in finding.edits {
-            let key = fe_edit_key(edit.clone())
+            let key = fe_edit_key(edit)
             if seen.contains(key.clone()) {
                 continue
             }
@@ -308,15 +308,15 @@ pub fn apply_suggested_edits(
         if accepted.len() == 0 {
             continue
         }
-        let full_path = fe_join_path(repo_root.clone(), relative_path.clone())
-        let before = std.sys.Fs.read_text(full_path.clone()) catch { _ => continue }
-        let after = fe_apply_edits(before.clone(), accepted.clone())
+        let full_path = fe_join_path(repo_root, relative_path)
+        let before = std.sys.Fs.read_text(full_path) catch { _ => continue }
+        let after = fe_apply_edits(before, accepted)
         if after == before {
             continue
         }
         changed.push(relative_path.clone())
         mut_applied += accepted.len()
-        diffs.push(fe_render_diff(relative_path.clone(), before.clone(), after.clone(), accepted.clone()))
+        diffs.push(fe_render_diff(relative_path, before, after, accepted))
         if write {
             let _ = std.sys.write_text(full_path, after) catch { _ => {} }
         }

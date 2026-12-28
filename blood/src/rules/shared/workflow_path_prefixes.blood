@@ -72,19 +72,19 @@ fn wpp_normalize_prefix(raw_path: str) -> Option<str> {
 
 fn wpp_option_allowed(tool: str, arg: str) -> bool {
     let chars = if tool == "cd" {
-        "LPe".clone()
+        "LPe"
     } else if tool == "cat" {
-        "AbEenstTuv".clone()
+        "AbEenstTuv"
     } else if tool == "cp" {
-        "abdfiLnprRsTvux".clone()
+        "abdfiLnprRsTvux"
     } else if tool == "mv" {
-        "bfinTuv".clone()
+        "bfinTuv"
     } else if tool == "rm" {
-        "dfiIrRv".clone()
+        "dfiIrRv"
     } else if tool == "ln" {
-        "bdfinrsTv".clone()
+        "bdfinrsTv"
     } else if tool == "tee" {
-        "ai".clone()
+        "ai"
     } else {
         return true
     }

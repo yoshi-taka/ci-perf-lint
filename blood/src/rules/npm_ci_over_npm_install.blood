@@ -85,7 +85,7 @@ pub fn check_prefer_npm_ci_with_context(workflow: WorkflowDocument, context: Rul
                     match mut_cwd.clone() {
                         .Some(cwd) => {
                             if !words[1].contains("$${{") {
-                                mut_cwd = .Some(mbc_posix_normalize(mbc_posix_join(cwd.clone(), words[1].clone())))
+                                mut_cwd = .Some(mbc_posix_normalize(mbc_posix_join(cwd, words[1].clone())))
                             } else {
                                 mut_cwd = .None
                             }
@@ -107,18 +107,18 @@ pub fn check_prefer_npm_ci_with_context(workflow: WorkflowDocument, context: Rul
                             continue
                         }
                         let lock_rel = if cwd == "." || cwd.len() == 0 {
-                            "package-lock.json".clone()
+                            "package-lock.json"
                         } else {
-                            mbc_posix_join(cwd.clone(), "package-lock.json".clone())
+                            mbc_posix_join(cwd, "package-lock.json")
                         }
                         let shrink_rel = if cwd == "." || cwd.len() == 0 {
-                            "npm-shrinkwrap.json".clone()
+                            "npm-shrinkwrap.json"
                         } else {
-                            mbc_posix_join(cwd.clone(), "npm-shrinkwrap.json".clone())
+                            mbc_posix_join(cwd, "npm-shrinkwrap.json")
                         }
-                        let has_lock = scan.cached_has(lock_rel.clone())
-                            || scan.cached_has_text(lock_rel.clone())
-                            || scan.cached_has(shrink_rel.clone())
+                        let has_lock = scan.cached_has(lock_rel)
+                            || scan.cached_has_text(lock_rel)
+                            || scan.cached_has(shrink_rel)
                             || scan.cached_has_text(shrink_rel)
                         if !has_lock {
                             continue

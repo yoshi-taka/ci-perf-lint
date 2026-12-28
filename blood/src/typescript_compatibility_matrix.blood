@@ -31,7 +31,7 @@ fn tcm_literal(value: YamlValue) -> Option<str> {
 
 fn tcm_matrix_rows(job: WorkflowJob) -> Vec<Map<str, str>> {
     let empty: Vec<Map<str, str>> = Vec.new()
-    let strategy = match job.raw_value.clone().get("strategy") {
+    let strategy = match job.raw_value.get("strategy") {
         .Some(v) => v,
         .None => return empty
     }
@@ -170,7 +170,7 @@ fn tcm_substitute(text: str, row: Map<str, str>) -> str {
             if key.len() > 0 && mut_i + 1 < n && text.byte(mut_i) == 125 && text.byte(mut_i + 1) == 125 {
                 match row.lookup(key.clone()) {
                     .Some(value) => {
-                        out.push(value.clone())
+                        out.push(value)
                         mut_pos = mut_i + 2
                         continue
                     }
@@ -223,13 +223,13 @@ fn tcm_compiler_word_rejected(word: str) -> bool {
     if word.starts_with("/") {
         return true
     }
-    if tcm_parent_segment(word.clone()) {
+    if tcm_parent_segment(word) {
         return true
     }
-    let lower = ascii_lower(word.clone())
+    let lower = ascii_lower(word)
     let flags = "--version|--help|--init|--showconfig|--listfilesonly|-v|-h".split("|")
     for flag in flags {
-        if lower.starts_with(flag.clone()) {
+        if lower.starts_with(flag) {
             let rest = lower[flag.len()..]
             if rest.len() == 0 || rest.byte(0) == 61 {
                 return true
@@ -322,7 +322,7 @@ fn tcm_script_name(words: Vec<str>) -> Option<str> {
         return .None
     }
     if words.len() == 2 && words[1] == "test" {
-        return .Some("test".clone())
+        return .Some("test")
     }
     if words.len() == 3 && words[1] == "run" {
         return .Some(words[2].clone())
@@ -375,7 +375,7 @@ fn tcm_valid_directory(directory: str) -> bool {
 
 fn tcm_join_manifest(directory: str) -> str {
     if directory == "." {
-        return "package.json".clone()
+        return "package.json"
     }
     if directory.ends_with("/") {
         return "${directory}package.json"
@@ -384,7 +384,7 @@ fn tcm_join_manifest(directory: str) -> str {
 }
 
 fn tcm_file_present(scan: RepositoryScanContext, name: str) -> bool {
-    scan.cached_has(name.clone()) || scan.cached_text(name.clone()).is_some()
+    scan.cached_has(name) || scan.cached_text(name).is_some()
 }
 
 fn tcm_manifest_pkg(scan: RepositoryScanContext, manifest_path: str) -> Option<YamlValue> {
@@ -448,7 +448,7 @@ fn tcm_run_matches_axis(run: str, row: Map<str, str>, version: str) -> bool {
 }
 
 fn tcm_script_value(pkg: YamlValue, name: str) -> Option<YamlValue> {
-    let scripts = match pkg.clone().get("scripts") {
+    let scripts = match pkg.get("scripts") {
         .Some(v) => v,
         .None => return .None
     }
@@ -475,8 +475,8 @@ fn tcm_tested_versions(
     let tested: Map<str, str> = Map.new()
     for step in job.steps.clone() {
         if step.if_node.is_some()
-            || workflow_has_unmodeled_shell(workflow.clone(), job.clone(), step.clone())
-            || tcm_env_has_non_ci(workflow.clone(), job.clone(), step.clone())
+            || workflow_has_unmodeled_shell(workflow, job, step)
+            || tcm_env_has_non_ci(workflow, job, step)
         {
             return empty
         }
@@ -485,12 +485,12 @@ fn tcm_tested_versions(
                 installed = Map.new()
                 if uses.starts_with("actions/checkout@") {
                     let with = step.with_cache.clone()
-                    let repository_truthy = tcm_truthy(with.clone().get("repository"))
-                    let ref_truthy = tcm_truthy(with.clone().get("ref"))
-                    let path_truthy = tcm_truthy(with.clone().get("path"))
+                    let repository_truthy = tcm_truthy(with.get("repository"))
+                    let ref_truthy = tcm_truthy(with.get("ref"))
+                    let path_truthy = tcm_truthy(with.get("path"))
                     let mut_path_ok = !path_truthy
                     if path_truthy {
-                        match with.clone().get("path") {
+                        match with.get("path") {
                             .Some(.Str(s)) => if s == "." { mut_path_ok = true },
                             _ => {}
                         }
@@ -509,36 +509,36 @@ fn tcm_tested_versions(
             continue
         }
         let directory = tcm_substitute(
-            workflow_working_directory(workflow.clone(), job.clone(), step.clone()),
-            row.clone(),
+            workflow_working_directory(workflow, job, step),
+            row,
         )
-        if !tcm_valid_directory(directory.clone()) {
+        if !tcm_valid_directory(directory) {
             installed = Map.new()
             continue
         }
-        let manifest_path = tcm_join_manifest(directory.clone())
+        let manifest_path = tcm_join_manifest(directory)
         if !manifests.contains(manifest_path.clone()) {
             installed = Map.new()
             continue
         }
-        let root_npmrc = tcm_file_present(scan, ".npmrc".clone())
+        let root_npmrc = tcm_file_present(scan, ".npmrc")
         let dir_npmrc = if directory == "." {
-            tcm_file_present(scan, ".npmrc".clone())
+            tcm_file_present(scan, ".npmrc")
         } else {
             tcm_file_present(scan, "$directory/.npmrc")
         }
         if root_npmrc || dir_npmrc {
             return empty
         }
-        let words_opt = tcm_simple_command(tcm_substitute(run.clone(), row.clone()))
+        let words_opt = tcm_simple_command(tcm_substitute(run, row))
         let .Some(words) = words_opt else {
             installed = Map.new()
             continue
         }
-        let version_opt = tcm_installed_version(words.clone())
+        let version_opt = tcm_installed_version(words)
         match version_opt {
             .Some(version) => {
-                if tcm_run_matches_axis(run.clone(), row.clone(), version.clone()) {
+                if tcm_run_matches_axis(run, row, version) {
                     let _ = installed.insert(manifest_path.clone(), version.clone())
                 } else {
                     installed = Map.new()
@@ -548,7 +548,7 @@ fn tcm_tested_versions(
             .None => {}
         }
         let current_opt = installed.lookup(manifest_path.clone())
-        let script_opt = tcm_script_name(words.clone())
+        let script_opt = tcm_script_name(words)
         let .Some(current) = current_opt else {
             installed = Map.new()
             continue
@@ -557,19 +557,19 @@ fn tcm_tested_versions(
             installed = Map.new()
             continue
         }
-        let pkg_opt = tcm_manifest_pkg(scan, manifest_path.clone())
+        let pkg_opt = tcm_manifest_pkg(scan, manifest_path)
         let .Some(pkg) = pkg_opt else {
             installed = Map.new()
             continue
         }
-        let pre_truthy = tcm_script_truthy(pkg.clone(), "pre$name")
-        let post_truthy = tcm_script_truthy(pkg.clone(), "post$name")
-        let script_opt2 = tcm_script_value(pkg.clone(), name.clone())
+        let pre_truthy = tcm_script_truthy(pkg, "pre$name")
+        let post_truthy = tcm_script_truthy(pkg, "post$name")
+        let script_opt2 = tcm_script_value(pkg, name)
         let mut_matched = false
         if !pre_truthy && !post_truthy {
             match script_opt2 {
                 .Some(.Str(script)) => {
-                    match tcm_simple_command(script.clone()) {
+                    match tcm_simple_command(script) {
                         .Some(script_words) => {
                             if tcm_compiler_command(script_words) {
                                 let _ = tested.insert(manifest_path.clone(), current.clone())
@@ -594,7 +594,7 @@ fn tcm_normalize_manifest_path(scan: RepositoryScanContext, path: str) -> str {
     let replaced = path.replace("\\", "/")
     let root = scan.repo_root.replace("\\", "/")
     let mut_trim = replaced.trim().clone()
-    if root != "." && root.len() > 0 && mut_trim.starts_with(root.clone())
+    if root != "." && root.len() > 0 && mut_trim.starts_with(root)
         && mut_trim.len() > root.len() && mut_trim.byte(root.len()) == 47
     {
         mut_trim = mut_trim[root.len() + 1..].clone()
@@ -614,27 +614,27 @@ pub fn collect_typescript_compatibility_tests(
     for manifest in manifest_paths.clone() {
         let _ = manifests.insert(tcm_normalize_manifest_path(scan, manifest))
     }
-    if manifests.len() == 0 && scan.cached_has("package.json".clone()) {
-        let _ = manifests.insert("package.json".clone())
+    if manifests.len() == 0 && scan.cached_has("package.json") {
+        let _ = manifests.insert("package.json")
     }
     let evidence: Map<str, Vec<CompatibilityTestEvidence>> = Map.new()
     for workflow in workflows.clone() {
         for job in workflow.jobs.clone() {
-            let runner = get_runs_on_spec(workflow.doc.clone(), job.clone())
+            let runner = get_runs_on_spec(workflow.doc, job)
             if job.uses_reusable_workflow || job.if_node.is_some()
-                || job.raw_value.clone().get("container").is_some()
+                || job.raw_value.get("container").is_some()
                 || !runner.is_standard_hosted || (!runner.is_ubuntu && !runner.is_macos)
             {
                 continue
             }
             let versions: Map<str, Set<str>> = Map.new()
-            for row in tcm_matrix_rows(job.clone()) {
+            for row in tcm_matrix_rows(job) {
                 let tested = tcm_tested_versions(
-                    workflow.clone(),
-                    job.clone(),
+                    workflow,
+                    job,
                     row,
                     scan,
-                    manifests.clone(),
+                    manifests,
                 )
                 tested.for_each { manifest_path, version =>
                     let inner = match versions.lookup(manifest_path.clone()) {
@@ -653,7 +653,7 @@ pub fn collect_typescript_compatibility_tests(
                 }
                 let all_exact = true
                 for v in vals.clone() {
-                    if tcm_exact_three(v.clone()).is_none() {
+                    if tcm_exact_three(v).is_none() {
                         all_exact = false
                     }
                 }
@@ -666,7 +666,7 @@ pub fn collect_typescript_compatibility_tests(
                     .None => Vec.new()
                 }
                 entries.push(CompatibilityTestEvidence {
-                    tool: "typescript".clone(),
+                    tool: "typescript",
                     workflow: workflow.relative_path.clone(),
                     job: job.id.clone(),
                     versions: vals.clone(),

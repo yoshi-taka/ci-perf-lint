@@ -36,13 +36,13 @@ fn normalize_posix(p: str) -> str {
             if parts.len() > 0 && parts[parts.len() - 1] != ".." {
                 let _ = parts.try_pop()
             } else if !p.starts_with("/") {
-                parts.push("..".clone())
+                parts.push("..")
             }
         } else {
             parts.push(seg.clone())
         }
     }
-    let out = if p.starts_with("/") { "/" } else { "".clone() }
+    let out = if p.starts_with("/") { "/" } else { "" }
     let first = true
     for part in parts {
         if !first {
@@ -148,13 +148,13 @@ fn archive_paths(d: YamlDoc, step: WorkflowStep, npm_config_unknown: bool) -> Ve
     }
     let uses = match step.uses {
         .Some(u) => ascii_lower(u),
-        .None => "".clone()
+        .None => ""
     }
     if uses.starts_with("actions/setup-node@") {
         match setup_node_major(uses) {
             .Some(major) => {
                 if major >= 3 && step_with_str(d, step, "cache") == .Some("npm") && !npm_config_unknown {
-                    out.push("~/.npm".clone())
+                    out.push("~/.npm")
                 }
             }
             .None => {}
@@ -231,7 +231,7 @@ pub fn check_blacksmith_sticky_disk_cache_overlap(
             // workspace paths. Abstain for the remaining job.
             let uses = match step.uses {
                 .Some(u) => ascii_lower(u),
-                .None => "".clone()
+                .None => ""
             }
             let environment = effective_step_environment(workflow, job, step)
             let env_unknown = false

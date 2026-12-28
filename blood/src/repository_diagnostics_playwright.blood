@@ -70,7 +70,7 @@ fn pw_has_route_call_pattern(source: str) -> bool {
 fn pw_path_segment_exists(source: str, segment: str) -> bool {
     let mut_from: u64 = 0
     while mut_from <= source.len() {
-        let rel = source[mut_from..].find(segment.clone()) ?? source.len()
+        let rel = source[mut_from..].find(segment) ?? source.len()
         if rel >= source.len() {
             return false
         }
@@ -89,7 +89,7 @@ fn pw_path_segment_exists(source: str, segment: str) -> bool {
 fn pw_test_path(path: str) -> bool {
     let lower = ascii_lower(path)
     for seg in ["e2e", "test", "tests", "__tests__", "playwright", "support", "fixtures", "test-utils"] {
-        if pw_path_segment_exists(lower.clone(), seg.clone()) {
+        if pw_path_segment_exists(lower, seg) {
             return true
         }
     }
@@ -105,7 +105,7 @@ fn pw_local_import_pattern(source: str) -> bool {
     let lower = source.clone()
     let mut_from: u64 = 0
     while mut_from < lower.len() {
-        let rel = lower[mut_from..].find("from".clone()) ?? lower.len()
+        let rel = lower[mut_from..].find("from") ?? lower.len()
         if rel >= lower.len() {
             break
         }
@@ -138,7 +138,7 @@ fn pw_local_import_pattern(source: str) -> bool {
 }
 
 fn pw_should_scan_path(path: str) -> bool {
-    let lower = ascii_lower(path.clone())
+    let lower = ascii_lower(path)
     let mut_ok = false
     for suffix in [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".mtsx", ".ctsx"] {
         if lower.ends_with(suffix) {
@@ -154,7 +154,7 @@ fn pw_should_scan_path(path: str) -> bool {
         }
     }
     for seg in ["node_modules", "vendor", "dist", "build", "coverage", ".next", ".turbo", ".yarn", "assets"] {
-        if pw_path_segment_exists(lower.clone(), seg.clone()) {
+        if pw_path_segment_exists(lower, seg) {
             return false
         }
     }
@@ -193,35 +193,35 @@ fn pw_utf16_len(text: str) -> u64 {
 }
 
 fn pw_mask_source(source: str) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < source.len() {
         let b = source.byte(i)
         if b == 47 && i + 1 < source.len() && source.byte(i + 1) == 47 {
-            out.push(" ".clone())
-            out.push(" ".clone())
+            out.push(" ")
+            out.push(" ")
             i += 2
             while i < source.len() && source.byte(i) != 10 {
-                out.push(" ".clone())
+                out.push(" ")
                 i += 1
             }
             continue
         }
         if b == 47 && i + 1 < source.len() && source.byte(i + 1) == 42 {
-            out.push(" ".clone())
-            out.push(" ".clone())
+            out.push(" ")
+            out.push(" ")
             i += 2
             while i < source.len() {
                 if source.byte(i) == 42 && i + 1 < source.len() && source.byte(i + 1) == 47 {
-                    out.push(" ".clone())
-                    out.push(" ".clone())
+                    out.push(" ")
+                    out.push(" ")
                     i += 2
                     break
                 }
                 if source.byte(i) == 10 {
-                    out.push("\n".clone())
+                    out.push("\n")
                 } else {
-                    out.push(" ".clone())
+                    out.push(" ")
                 }
                 i += 1
             }
@@ -229,31 +229,31 @@ fn pw_mask_source(source: str) -> str {
         }
         if b == 39 || b == 34 || b == 96 {
             let quote = b
-            out.push(" ".clone())
+            out.push(" ")
             i += 1
             while i < source.len() {
                 let c = source.byte(i)
                 if c == 92 && i + 1 < source.len() {
-                    out.push(" ".clone())
-                    out.push(" ".clone())
+                    out.push(" ")
+                    out.push(" ")
                     i += 2
                     continue
                 }
                 let end = utf8_char_end(source, i)
                 if c == quote {
-                    out.push(" ".clone())
+                    out.push(" ")
                     i = end
                     break
                 }
                 if c == 10 {
-                    out.push("\n".clone())
+                    out.push("\n")
                     i += 1
                     continue
                 }
                 let width = end - i
                 let k: u64 = 0
                 while k < width {
-                    out.push(" ".clone())
+                    out.push(" ")
                     k += 1
                 }
                 i = end
@@ -276,7 +276,7 @@ fn pw_push_unique(mut items: Vec<str>, value: str) {
 fn pw_import_clause_has_test(clause: str) -> bool {
     let mut_from: u64 = 0
     while mut_from < clause.len() {
-        let rel = clause[mut_from..].find("test".clone()) ?? clause.len()
+        let rel = clause[mut_from..].find("test") ?? clause.len()
         if rel >= clause.len() {
             return false
         }
@@ -298,7 +298,7 @@ fn pw_scan_module_facts(source: str) -> PwModuleFacts {
     let local_test_imports: Vec<str> = Vec.new()
     let mut_pos: u64 = 0
     while mut_pos < source.len() {
-        let rel = source[mut_pos..].find("from".clone()) ?? source.len()
+        let rel = source[mut_pos..].find("from") ?? source.len()
         if rel >= source.len() {
             break
         }
@@ -323,7 +323,7 @@ fn pw_scan_module_facts(source: str) -> PwModuleFacts {
                     let mut_start: i64 = -1
                     let mut_s = mut_pos
                     while mut_s < idx {
-                        let r2 = source[mut_s..idx].find("import".clone()) ?? (idx - mut_s)
+                        let r2 = source[mut_s..idx].find("import") ?? (idx - mut_s)
                         if r2 >= idx - mut_s {
                             break
                         }
@@ -347,9 +347,9 @@ fn pw_scan_module_facts(source: str) -> PwModuleFacts {
                                 }
                             }
                             if spec.starts_with(".") {
-                                pw_push_unique(mut local_imports, spec.clone())
-                                if pw_import_clause_has_test(clause.clone()) {
-                                    pw_push_unique(mut local_test_imports, spec.clone())
+                                pw_push_unique(mut local_imports, spec)
+                                if pw_import_clause_has_test(clause) {
+                                    pw_push_unique(mut local_test_imports, spec)
                                 }
                             }
                         }
@@ -363,7 +363,7 @@ fn pw_scan_module_facts(source: str) -> PwModuleFacts {
         let mut_found = false
         let mut_from: u64 = 0
         while mut_from < source.len() {
-            let rel = source[mut_from..].find("export".clone()) ?? source.len()
+            let rel = source[mut_from..].find("export") ?? source.len()
             if rel >= source.len() {
                 break
             }
@@ -412,7 +412,7 @@ fn pw_dirname(path: str) -> str {
     if slash < path.len() {
         path[..slash].clone()
     } else {
-        ".".clone()
+        "."
     }
 }
 
@@ -432,11 +432,11 @@ fn pw_resolve_local_import(
     if !specifier.starts_with(".") {
         return .None
     }
-    let base = pw_posix_join(pw_dirname(from_path), specifier.clone())
+    let base = pw_posix_join(pw_dirname(from_path), specifier)
     let suffixes = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]
     for suffix in suffixes {
         let candidate = "${base}${suffix}".clone()
-        if scan.lazy_has_text(candidate.clone()) {
+        if scan.lazy_has_text(candidate) {
             return .Some(candidate)
         }
     }
@@ -454,14 +454,14 @@ fn pw_resolve_local_import(
     if mut_replaced != base {
         for suffix in suffixes {
             let candidate = "${mut_replaced}${suffix}".clone()
-            if scan.lazy_has_text(candidate.clone()) {
+            if scan.lazy_has_text(candidate) {
                 return .Some(candidate)
             }
         }
     }
     for suffix in suffixes {
-        let candidate = pw_posix_join(base.clone(), "index${suffix}".clone())
-        if scan.lazy_has_text(candidate.clone()) {
+        let candidate = pw_posix_join(base, "index${suffix}".clone())
+        if scan.lazy_has_text(candidate) {
             return .Some(candidate)
         }
     }
@@ -487,7 +487,7 @@ fn pw_is_fixture_module(
     if seen.contains(module_path.clone()) {
         return false
     }
-    let facts_opt = pw_module_facts_for(scan, mut cache, module_path.clone())
+    let facts_opt = pw_module_facts_for(scan, mut cache, module_path)
     let .Some(facts) = facts_opt else { return false }
     if require_test_export && !facts.exports_test {
         return false
@@ -498,9 +498,9 @@ fn pw_is_fixture_module(
     let next_seen = seen.clone()
     next_seen.push(module_path.clone())
     for spec in facts.local_imports.clone() {
-        match pw_resolve_local_import(scan, module_path.clone(), spec) {
+        match pw_resolve_local_import(scan, module_path, spec) {
             .Some(target) => {
-                if pw_is_fixture_module(scan, mut cache, target, false, next_seen.clone()) {
+                if pw_is_fixture_module(scan, mut cache, target, false, next_seen) {
                     return true
                 }
             }
@@ -518,7 +518,7 @@ fn pw_masked_has_fake_binding(masked: str, name: str) -> bool {
     let n = masked.len()
     let pos: u64 = 0
     while pos < n {
-        let rel = masked[pos..].find(name.clone()) ?? n
+        let rel = masked[pos..].find(name) ?? n
         if rel >= n {
             return false
         }
@@ -595,7 +595,7 @@ fn pw_call_has_two_args(masked: str, open_paren: u64) -> bool {
 
 fn pw_receiver_allows_route(masked: str, receiver: str) -> bool {
     (receiver == "page" || receiver == "context")
-        && !pw_masked_has_fake_binding(masked.clone(), receiver.clone())
+        && !pw_masked_has_fake_binding(masked, receiver)
 }
 
 fn pw_analyze_route_calls(masked: str, source: str) -> Vec<u64> {
@@ -625,8 +625,8 @@ fn pw_analyze_route_calls(masked: str, source: str) -> Vec<u64> {
                         mut_r -= 1
                     }
                     let receiver = masked[mut_r..end].clone()
-                    if pw_receiver_allows_route(masked.clone(), receiver.clone())
-                        && pw_call_has_two_args(masked.clone(), mut_p)
+                    if pw_receiver_allows_route(masked, receiver)
+                        && pw_call_has_two_args(masked, mut_p)
                     {
                         positions.push(mut_r)
                     }
@@ -675,8 +675,8 @@ fn pw_analyze_route_calls(masked: str, source: str) -> Vec<u64> {
                                 mut_r -= 1
                             }
                             let receiver = masked[mut_r..end].clone()
-                            if pw_receiver_allows_route(masked.clone(), receiver.clone())
-                                && pw_call_has_two_args(masked.clone(), mut_call)
+                            if pw_receiver_allows_route(masked, receiver)
+                                && pw_call_has_two_args(masked, mut_call)
                             {
                                 positions.push(mut_r)
                             }
@@ -702,9 +702,9 @@ fn pw_meta() -> RuleMeta {
 }
 
 fn pw_has_playwright_evidence(scan: RepositoryScanContext) -> bool {
-    match scan.cached_text("package.json".clone()) {
+    match scan.cached_text("package.json") {
         .Some(text) => {
-            let lower = ascii_lower(text.clone())
+            let lower = ascii_lower(text)
             if lower.contains("@playwright/test") || lower.contains("\"playwright\"") {
                 return true
             }
@@ -738,27 +738,27 @@ pub fn collect_playwright_route_disables_http_cache_repository_with_cache(
     let meta = pw_meta()
     let candidates: Vec<str> = Vec.new()
     for path in scan.cached_paths() {
-        if !pw_should_scan_path(path.clone()) {
+        if !pw_should_scan_path(path) {
             continue
         }
         candidates.push(path.clone())
     }
-    for path in scan.texts_containing(mut cache, "route".clone(), candidates) {
-        let source = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
-        if !pw_has_route_call_pattern(source.clone()) {
+    for path in scan.texts_containing(mut cache, "route", candidates) {
+        let source = scan.lazy_text_read_cached(mut cache, path) ?? continue
+        if !pw_has_route_call_pattern(source) {
             continue
         }
-        if !pw_test_path(path.clone()) && !ascii_lower(source.clone()).contains("playwright")
-            && !pw_local_import_pattern(source.clone())
+        if !pw_test_path(path) && !ascii_lower(source).contains("playwright")
+            && !pw_local_import_pattern(source)
         {
             continue
         }
-        let facts = pw_scan_module_facts(source.clone())
+        let facts = pw_scan_module_facts(source)
         let local_fixture_specs: Vec<str> = Vec.new()
-        if ascii_lower(source.clone()).contains("playwright/test") || facts.local_test_imports.len() > 0
+        if ascii_lower(source).contains("playwright/test") || facts.local_test_imports.len() > 0
         {
             for spec in facts.local_test_imports.clone() {
-                match pw_resolve_local_import(scan, path.clone(), spec.clone()) {
+                match pw_resolve_local_import(scan, path, spec) {
                     .Some(target) => {
                         if pw_is_fixture_module(scan, mut cache, target, true, Vec.new()) {
                             pw_push_unique(mut local_fixture_specs, spec)
@@ -767,7 +767,7 @@ pub fn collect_playwright_route_disables_http_cache_repository_with_cache(
                     .None => {}
                 }
             }
-            if !ascii_lower(source.clone()).contains("playwright/test")
+            if !ascii_lower(source).contains("playwright/test")
                 && local_fixture_specs.len() == 0
             {
                 continue
@@ -775,22 +775,22 @@ pub fn collect_playwright_route_disables_http_cache_repository_with_cache(
         } else if facts.local_test_imports.len() == 0 {
             continue
         }
-        if pw_utf16_len(source.clone()) > 262144 {
+        if pw_utf16_len(source) > 262144 {
             continue
         }
-        let masked = pw_mask_source(source.clone())
-        let positions = pw_analyze_route_calls(masked, source.clone())
+        let masked = pw_mask_source(source)
+        let positions = pw_analyze_route_calls(masked, source)
         for offset in positions {
-            let lc = line_column_for_index(source.clone(), offset)
-            let message = "Playwright route registration disables the browser HTTP cache, even for a narrow API URL pattern.".clone()
-            let why = "While routing is active, repeated navigations can refetch JavaScript, CSS, and fonts instead of reusing cached assets. Static detection does not establish the route lifetime or actual slowdown.".clone()
-            let suggestion = "First, await page.unroute() or context.unroute() with the matching URL/handler as soon as the mocks are no longer needed. In Chromium, HTTP cache reuse resumes when the last page/context route is removed and no HTTP/proxy authentication keeps interception active. If mocks must remain active, consider an addInitScript fetch/XHR patch only after checking interception coverage; retain routing where required for correctness.".clone()
-            let measurement = "Compare warm navigations in the same context before routing, during routing, and after awaiting removal of the last route. Measure asset server hits and transferred bytes using the same build and browser. Check remaining page/context routes and HTTP/proxy authentication if cache reuse does not resume. Fresh contexts may have no cache reuse to recover.".clone()
+            let lc = line_column_for_index(source, offset)
+            let message = "Playwright route registration disables the browser HTTP cache, even for a narrow API URL pattern."
+            let why = "While routing is active, repeated navigations can refetch JavaScript, CSS, and fonts instead of reusing cached assets. Static detection does not establish the route lifetime or actual slowdown."
+            let suggestion = "First, await page.unroute() or context.unroute() with the matching URL/handler as soon as the mocks are no longer needed. In Chromium, HTTP cache reuse resumes when the last page/context route is removed and no HTTP/proxy authentication keeps interception active. If mocks must remain active, consider an addInitScript fetch/XHR patch only after checking interception coverage; retain routing where required for correctness."
+            let measurement = "Compare warm navigations in the same context before routing, during routing, and after awaiting removal of the last route. Measure asset server hits and transferred bytes using the same build and browser. Check remaining page/context routes and HTTP/proxy authentication if cache reuse does not resume. Fresh contexts may have no cache reuse to recover."
             let ai = "Review routing at ${path} without changing test assertions. First identify when each mock is no longer needed and await unroute with its matching URL/handler before subsequent navigations; do not remove mocks still required by background requests or unrelated routes. Benchmark cache reuse and check remaining page/context routes and HTTP/proxy authentication. Only consider an addInitScript fetch/XHR patch if early cleanup is insufficient; it does not cover navigation, workers, or every network API. Do not replace routing automatically.".clone()
             let diagnostic = rd_build_diagnostic(
                 context,
-                meta.clone(),
-                path.clone(),
+                meta,
+                path,
                 message,
                 why,
                 suggestion,

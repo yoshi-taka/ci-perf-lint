@@ -100,7 +100,7 @@ fn rsc_strip_trailing_slash(value: str) -> str {
 
 pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
     let root = rsc_strip_trailing_slash(repo_root.trim().clone())
-    let normalized = if root.len() == 0 { ".".clone() } else { root }
+    let normalized = if root.len() == 0 { "." } else { root }
     RepositoryScanContext {
         repo_root: normalized,
         warnings: Vec.new(),
@@ -204,15 +204,15 @@ pub fn RepositoryScanContext.load_package_json(
     relative_path: str,
 ) -> PackageJsonEntry needs { std.sys.Fs } {
     let resolved = scan.resolve(relative_path)
-    let key = rsc_cache_key(relative_path.clone())
+    let key = rsc_cache_key(relative_path)
     let final_key = if key.starts_with("./") { key[2..].clone() } else { key }
     if scan.package_json_values.contains(final_key.clone()) {
         let value = scan.package_json_values.get(final_key.clone()) ?? .Null
         return PackageJsonEntry { path: resolved, text: .None, value: .Some(value) }
     }
-    if scan.cached_text(final_key.clone()) is .Some(cached) {
+    if scan.cached_text(final_key) is .Some(cached) {
         let text = cached.clone()
-        let value = parse_package_json_object_text(text.clone())
+        let value = parse_package_json_object_text(text)
         return PackageJsonEntry { path: resolved, text: .Some(text), value }
     }
     let exists = scan.path_exists(resolved)
@@ -309,7 +309,7 @@ fn rsc_git_ls_files_raw(
     extra_args: Vec<str>,
 ) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process } {
     let marker = if root == "." {
-        ".git".clone()
+        ".git"
     } else {
         "${root}/.git".clone()
     }
@@ -321,13 +321,13 @@ fn rsc_git_ls_files_raw(
     if !has_git {
         return .None
     }
-    let cmd = std.sys.command("git".clone())
-    std.sys.arg(mut cmd, "-C".clone())
+    let cmd = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
     std.sys.arg(mut cmd, root)
-    std.sys.arg(mut cmd, "ls-files".clone())
-    std.sys.arg(mut cmd, "-z".clone())
+    std.sys.arg(mut cmd, "ls-files")
+    std.sys.arg(mut cmd, "-z")
     for arg in extra_args {
-        std.sys.arg(mut cmd, arg.clone())
+        std.sys.arg(mut cmd, arg)
     }
     let out = std.sys.Process.run(cmd) catch { _ => return .None }
     let records: Vec<str> = Vec.new()
@@ -358,7 +358,7 @@ fn rsc_walk_fs_inventory(scan: RepositoryScanContext) -> Vec<str> needs { std.sy
         match w.next() {
             .Some(entry) => {
                 if entry.kind is std.sys.FileKind.File
-                    && !rsc_path_has_ignored_dir(entry.rel.clone())
+                    && !rsc_path_has_ignored_dir(entry.rel)
                 {
                     files.push(entry.rel.clone())
                 }
@@ -387,11 +387,11 @@ fn rsc_walk_join_rel(prefix: str, rel: str) -> str {
 
 fn rsc_walk_parent_dir(dir: str) -> str {
     if dir.len() == 0 {
-        return "".clone()
+        return ""
     }
     let slash = dir.rfind("/") ?? dir.len()
     if slash >= dir.len() {
-        "".clone()
+        ""
     } else {
         dir[..slash].clone()
     }
@@ -402,7 +402,7 @@ fn rsc_walk_file_dir(file: str) -> str {
     if slash < file.len() {
         file[..slash].clone()
     } else {
-        "".clone()
+        ""
     }
 }
 
@@ -414,9 +414,9 @@ fn rsc_walk_size_inc(mut sizes: Map<str, u64>, dir: str) {
 fn rsc_walk_sizes(tracked: Vec<str>) -> Map<str, u64> {
     let sizes: Map<str, u64> = Map.new()
     for file in tracked {
-        let mut_dir = rsc_walk_file_dir(file.clone())
+        let mut_dir = rsc_walk_file_dir(file)
         loop {
-            rsc_walk_size_inc(mut sizes, mut_dir.clone())
+            rsc_walk_size_inc(mut sizes, mut_dir)
             if mut_dir.len() == 0 {
                 break
             }
@@ -443,8 +443,8 @@ fn rsc_walk_shallow(
         match w.next() {
             .Some(entry) => {
                 if entry.kind is std.sys.FileKind.Dir {
-                    if !rsc_is_ignored_dir(entry.name.clone()) {
-                        let child_prefix = rsc_walk_join_rel(prefix, entry.name.clone())
+                    if !rsc_is_ignored_dir(entry.name) {
+                        let child_prefix = rsc_walk_join_rel(prefix, entry.name)
                         children.push(RscWalkTask {
                             abs: entry.path.clone(),
                             prefix: child_prefix,
@@ -452,7 +452,7 @@ fn rsc_walk_shallow(
                     }
                 } else if entry.kind is std.sys.FileKind.File {
                     let full = rsc_walk_join_rel(prefix, entry.rel)
-                    if !rsc_path_has_ignored_dir(full.clone()) {
+                    if !rsc_path_has_ignored_dir(full) {
                         files.push(full)
                     }
                 }
@@ -479,7 +479,7 @@ fn rsc_walk_subtree(
             .Some(entry) => {
                 if entry.kind is std.sys.FileKind.File {
                     let full = rsc_walk_join_rel(prefix, entry.rel)
-                    if !rsc_path_has_ignored_dir(full.clone()) {
+                    if !rsc_path_has_ignored_dir(full) {
                         out.push(full)
                     }
                 }
@@ -515,7 +515,7 @@ fn rsc_walk_files_parallel(
     let frontier: Vec<RscWalkTask> = Vec.new()
     frontier.push(RscWalkTask {
         abs: scan.repo_root.clone(),
-        prefix: "".clone(),
+        prefix: "",
     })
     let final_tasks: Vec<RscWalkTask> = Vec.new()
     let rounds: u64 = 0
@@ -530,7 +530,7 @@ fn rsc_walk_files_parallel(
             }
             if heavy && rounds < max_rounds {
                 any_split = true
-                let (shallow_files, children) = rsc_walk_shallow(task.abs.clone(), task.prefix.clone())
+                let (shallow_files, children) = rsc_walk_shallow(task.abs, task.prefix)
                 for file in move shallow_files {
                     files.push(file)
                 }
@@ -617,24 +617,24 @@ pub fn RepositoryScanContext.walk_files(
     let rel = relative_dir.trim().clone()
     if scan.inventory_ready {
         let file_prefix = if rel == "." || rel.len() == 0 {
-            "".clone()
+            ""
         } else {
             "${rel}/"
         }
         for file in scan.inventory_files {
-            if file_prefix.len() == 0 || file.starts_with(file_prefix.clone()) {
+            if file_prefix.len() == 0 || file.starts_with(file_prefix) {
                 out.push(file.clone())
             }
         }
         return out
     }
     let prefix = if rel == "." || rel.len() == 0 {
-        "".clone()
+        ""
     } else {
         "${rel}/".clone()
     }
     for file in rsc_walk_inventory(scan) {
-        if prefix.len() == 0 || file.starts_with(prefix.clone()) {
+        if prefix.len() == 0 || file.starts_with(prefix) {
             out.push(file.clone())
         }
     }
@@ -691,7 +691,7 @@ fn rsc_collect_workspace_manifests_under(
     let abs = if relative_dir.len() == 0 {
         scan.repo_root.clone()
     } else {
-        scan.resolve(relative_dir.clone())
+        scan.resolve(relative_dir)
     }
     let entries = std.sys.Fs.list(abs) catch { _ => return }
     for entry in entries {
@@ -715,14 +715,14 @@ fn rsc_workspace_dirs(scan: RepositoryScanContext, pattern: str) -> Vec<str> nee
     }
     if !cleaned.contains("*") {
         let manifest = "${cleaned}/package.json"
-        if scan.path_exists(scan.resolve(manifest.clone())) {
+        if scan.path_exists(scan.resolve(manifest)) {
             out.push(manifest)
         }
         return out
     }
     if cleaned.contains("**") {
         let base = if cleaned == "**" {
-            "".clone()
+            ""
         } else if cleaned.ends_with("/**") {
             cleaned[..cleaned.len() - 3].clone()
         } else if cleaned.ends_with("**") {
@@ -741,12 +741,12 @@ fn rsc_workspace_dirs(scan: RepositoryScanContext, pattern: str) -> Vec<str> nee
     }
     if cleaned.ends_with("/*") {
         let base = cleaned[..cleaned.len() - 2].clone()
-        let dir = scan.resolve(base.clone())
+        let dir = scan.resolve(base)
         let entries = std.sys.Fs.list(dir) catch { _ => return out }
         for entry in entries {
             if entry.kind == .Dir && !rsc_is_ignored_dir(entry.name) {
                 let manifest = "${base}/${entry.name}/package.json"
-                if scan.path_exists(scan.resolve(manifest.clone())) {
+                if scan.path_exists(scan.resolve(manifest)) {
                     out.push(manifest)
                 }
             }
@@ -755,7 +755,7 @@ fn rsc_workspace_dirs(scan: RepositoryScanContext, pattern: str) -> Vec<str> nee
     }
     // Unsupported middle globs: fall back to exact directory when present.
     let manifest = "${cleaned}/package.json"
-    if scan.path_exists(scan.resolve(manifest.clone())) {
+    if scan.path_exists(scan.resolve(manifest)) {
         out.push(manifest)
     }
     out
@@ -763,9 +763,9 @@ fn rsc_workspace_dirs(scan: RepositoryScanContext, pattern: str) -> Vec<str> nee
 
 fn rsc_pnpm_workspace_patterns(scan: RepositoryScanContext) -> Vec<str> needs { std.sys.Fs } {
     let patterns: Vec<str> = Vec.new()
-    let text = match scan.cached_text("pnpm-workspace.yaml".clone()) {
+    let text = match scan.cached_text("pnpm-workspace.yaml") {
         .Some(t) => t,
-        .None => std.sys.Fs.read_text(scan.resolve("pnpm-workspace.yaml".clone())) catch { _ => return patterns }
+        .None => std.sys.Fs.read_text(scan.resolve("pnpm-workspace.yaml")) catch { _ => return patterns }
     }
     let in_packages = false
     for raw in text.split("\n") {
@@ -782,7 +782,7 @@ fn rsc_pnpm_workspace_patterns(scan: RepositoryScanContext) -> Vec<str> needs { 
                 if inline.starts_with("[") && inline.ends_with("]") {
                     let inside = inline[1..inline.len() - 1].clone()
                     for part in inside.split(",") {
-                        let p = rsc_clean_workspace_pattern(part.clone())
+                        let p = rsc_clean_workspace_pattern(part)
                         if p.len() > 0 {
                             patterns.push(p)
                         }
@@ -818,7 +818,7 @@ pub fn RepositoryScanContext.workspace_package_json_paths(
     }
     let manifests: Vec<str> = Vec.new()
     if scan.path_exists(scan.resolve("package.json")) {
-        manifests.push("package.json".clone())
+        manifests.push("package.json")
     }
     let patterns: Vec<str> = Vec.new()
     let entry = scan.load_package_json("package.json")
@@ -1069,14 +1069,14 @@ fn rsc_text_deferred_source(rel: str, base: str) -> bool {
 
 /// Whether the old eager preload would have indexed this repository path.
 pub fn rsc_text_preload_matches(rel: str) -> bool {
-    let base = rsc_text_basename(rel.clone())
+    let base = rsc_text_basename(rel)
     rsc_text_preload_candidate(rel, base)
 }
 
 /// Small config files keep the eager cache so rules and signal collection stay
 /// sync-capability-free. Source trees and other bulk files load lazily.
 pub fn rsc_text_preload_eager_matches(rel: str, base: str) -> bool {
-    rsc_text_preload_candidate(rel.clone(), base.clone())
+    rsc_text_preload_candidate(rel, base)
         && !rsc_text_deferred_source(rel, base)
 }
 
@@ -1094,10 +1094,10 @@ pub fn RepositoryScanContext.ensure_text(
     if !scan.known_paths.contains(key.clone()) {
         return false
     }
-    if !rsc_text_preload_matches(key.clone()) {
+    if !rsc_text_preload_matches(key) {
         return false
     }
-    let text = std.sys.Fs.read_text(scan.resolve(key.clone())) catch { _ => return false }
+    let text = std.sys.Fs.read_text(scan.resolve(key)) catch { _ => return false }
     let _ = scan.text_cache.insert(key, text)
     true
 }
@@ -1107,7 +1107,7 @@ pub fn RepositoryScanContext.lazy_text(
     relative: str,
 ) -> Option<str> needs { std.sys.Fs } {
     let key = rsc_cache_key(relative)
-    if scan.ensure_text(key.clone()) {
+    if scan.ensure_text(key) {
         return scan.cached_text(key)
     }
     .None
@@ -1124,7 +1124,7 @@ pub fn RepositoryScanContext.lazy_text_read(
     if !scan.known_paths.contains(key.clone()) {
         return .None
     }
-    if !rsc_text_preload_matches(key.clone()) {
+    if !rsc_text_preload_matches(key) {
         return .None
     }
     let text = std.sys.Fs.read_text(scan.resolve(key)) catch { _ => return .None }
@@ -1160,10 +1160,10 @@ pub fn RepositoryScanContext.lazy_text_read_cached_view(
     if !scan.known_paths.contains(key.clone()) {
         return .None
     }
-    if !rsc_text_preload_matches(key.clone()) {
+    if !rsc_text_preload_matches(key) {
         return .None
     }
-    let read = std.sys.Fs.read_text(scan.resolve(key.clone())) catch {
+    let read = std.sys.Fs.read_text(scan.resolve(key)) catch {
         _ => {
             let _ = cache.missing.insert(key)
             return .None
@@ -1252,7 +1252,7 @@ pub fn RepositoryScanContext.texts_containing(
     let i: u64 = 0
     while i < candidates.len() {
         let path = candidates[i].clone()
-        let key = rsc_cache_key(path.clone())
+        let key = rsc_cache_key(path)
         keys.push(key.clone())
         let mut_hit = false
         let mut_done = false
@@ -1273,7 +1273,7 @@ pub fn RepositoryScanContext.texts_containing(
         } else if retained && cache.scanned.contains(key.clone()) {
             mut_done = true
         } else if !scan.known_paths.contains(key.clone())
-            || !rsc_text_preload_matches(key.clone())
+            || !rsc_text_preload_matches(key)
         {
             mut_done = true
         }
@@ -1383,7 +1383,7 @@ fn rsc_relative_to_root(scan: RepositoryScanContext, line: str) -> str {
         }
         return normalized
     }
-    if normalized.starts_with(root.clone()) {
+    if normalized.starts_with(root) {
         let rest = normalized[root.len()..]
         if rest.starts_with("/") {
             return rest[1..].clone()
@@ -1414,10 +1414,10 @@ pub fn RepositoryScanContext.estimate_visible_file_count(
 pub fn RepositoryScanContext.estimate_ref_count(
     scan: RepositoryScanContext,
 ) -> Option<u64> needs { std.sys.Fs } {
-    let repo = git.open(scan.repo_root.clone()) catch { _ => return .None }
-    let heads = git.refs.list_refs(repo.clone(), "refs/heads".clone()) catch { _ => return .None }
-    let remotes = git.refs.list_refs(repo.clone(), "refs/remotes".clone()) catch { _ => return .None }
-    let tags = git.refs.list_refs(repo, "refs/tags".clone()) catch { _ => return .None }
+    let repo = git.open(scan.repo_root) catch { _ => return .None }
+    let heads = git.refs.list_refs(repo, "refs/heads") catch { _ => return .None }
+    let remotes = git.refs.list_refs(repo, "refs/remotes") catch { _ => return .None }
+    let tags = git.refs.list_refs(repo, "refs/tags") catch { _ => return .None }
     .Some(heads.len() + remotes.len() + tags.len())
 }
 

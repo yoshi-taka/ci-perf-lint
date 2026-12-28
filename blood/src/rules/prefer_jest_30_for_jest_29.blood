@@ -22,7 +22,7 @@ struct Pj30OptionRule {
 
 fn pj30_rule_flags(workspace_root: bool, workspace_all: bool, include_workspace_root: bool) -> Pj30OptionRule {
     Pj30OptionRule {
-        kind: "flag".clone(),
+        kind: "flag",
         selector: .None,
         directory: false,
         workspace_root,
@@ -37,7 +37,7 @@ fn pj30_rule_flag() -> Pj30OptionRule {
 
 fn pj30_rule_value() -> Pj30OptionRule {
     Pj30OptionRule {
-        kind: "value".clone(),
+        kind: "value",
         selector: .None,
         directory: false,
         workspace_root: false,
@@ -48,7 +48,7 @@ fn pj30_rule_value() -> Pj30OptionRule {
 
 fn pj30_rule_dir() -> Pj30OptionRule {
     Pj30OptionRule {
-        kind: "value".clone(),
+        kind: "value",
         selector: .None,
         directory: true,
         workspace_root: false,
@@ -59,7 +59,7 @@ fn pj30_rule_dir() -> Pj30OptionRule {
 
 fn pj30_rule_selector(selector: str) -> Pj30OptionRule {
     Pj30OptionRule {
-        kind: "value".clone(),
+        kind: "value",
         selector: .Some(selector.clone()),
         directory: false,
         workspace_root: false,
@@ -88,7 +88,7 @@ fn pj30_option_rule(manager: str, name: str) -> Option<Pj30OptionRule> {
     }
     if manager == "npm" {
         if name == "-w" || name == "--workspace" {
-            return .Some(pj30_rule_selector("workspace".clone()))
+            return .Some(pj30_rule_selector("workspace"))
         }
         if name == "--workspaces" {
             return .Some(pj30_rule_flags(false, true, false))
@@ -120,7 +120,7 @@ fn pj30_option_rule(manager: str, name: str) -> Option<Pj30OptionRule> {
             return .Some(pj30_rule_flags(false, false, true))
         }
         if name == "--filter" || name == "-F" {
-            return .Some(pj30_rule_selector("filter".clone()))
+            return .Some(pj30_rule_selector("filter"))
         }
         if pj30_common_boolean_flag(name)
             || in_strs(
@@ -145,16 +145,16 @@ fn pj30_option_rule(manager: str, name: str) -> Option<Pj30OptionRule> {
     }
     if manager == "yarn" {
         if name == "--filter" || name == "-F" {
-            return .Some(pj30_rule_selector("filter".clone()))
+            return .Some(pj30_rule_selector("filter"))
         }
         if name == "-A" || name == "--all" {
             return .Some(pj30_rule_flags(false, true, false))
         }
         if name == "--from" || name == "--include" {
-            return .Some(pj30_rule_selector("filter".clone()))
+            return .Some(pj30_rule_selector("filter"))
         }
         if name == "--exclude" {
-            return .Some(pj30_rule_selector("exclude".clone()))
+            return .Some(pj30_rule_selector("exclude"))
         }
         if in_strs(
             ["--silent", "--verbose", "--json", "--immutable", "--inline-builds", "--no-immutable", "--check-cache", "--no-progress", "--offline", "--prefer-offline", "--immutable-cache", "--no-immutable-cache", "--recursive", "-R", "--parallel", "-p", "--topological", "-t", "--interactive", "-i"],
@@ -172,7 +172,7 @@ fn pj30_option_rule(manager: str, name: str) -> Option<Pj30OptionRule> {
     }
     if manager == "bun" {
         if name == "--filter" || name == "-F" {
-            return .Some(pj30_rule_selector("filter".clone()))
+            return .Some(pj30_rule_selector("filter"))
         }
         if in_strs(
             ["--silent", "--bail", "--watch", "--smol", "--hot", "--dry-run", "--no-install", "--frozen-lockfile", "--yarn", "--production"],
@@ -313,7 +313,7 @@ fn pj30_parse_option_token(
         let value = if has_inline {
             match inline {
                 .Some(v) => v,
-                .None => "".clone()
+                .None => ""
             }
         } else {
             if index + 1 >= words.len() {
@@ -347,7 +347,7 @@ fn pj30_script_for_action(manager: str, action: str, explicit_run: bool) -> Opti
         if manager == "bun" && !explicit_run {
             return .None
         }
-        return .Some("test".clone())
+        return .Some("test")
     }
     if action == "start" || action == "stop" || action == "restart" {
         return .Some(action.clone())
@@ -383,7 +383,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
         return .None
     }
     let manager = ascii_lower(words[0])
-    if !pj30_is_package_manager(manager.clone()) {
+    if !pj30_is_package_manager(manager) {
         return .None
     }
     let state = pj30_initial_state()
@@ -392,7 +392,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
         state.workspace_selectors.push(words[2].clone())
         let index = 3
         while index < words.len() && words[index].starts_with("-") {
-            match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+            match pj30_parse_option_token(manager, words, index, mut state) {
                 .Some(next) => index = next,
                 .None => return .None
             }
@@ -405,7 +405,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
         let script_opt: Option<str> = .None
         if action == "run" || action == "run-script" {
             while index < words.len() && words[index].starts_with("-") {
-                match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+                match pj30_parse_option_token(manager, words, index, mut state) {
                     .Some(next) => index = next,
                     .None => return .None
                 }
@@ -414,7 +414,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
                 script_opt = .Some(words[index].clone())
             }
         } else {
-            script_opt = pj30_script_for_action(manager.clone(), action.clone(), false)
+            script_opt = pj30_script_for_action(manager, action, false)
         }
         return .Some(pj30_build_command(manager, script_opt, state))
     }
@@ -427,7 +427,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
         state.workspace_all = true
         let index = 3
         while index < words.len() && words[index].starts_with("-") {
-            match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+            match pj30_parse_option_token(manager, words, index, mut state) {
                 .Some(next) => index = next,
                 .None => return .None
             }
@@ -441,7 +441,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
             if index + 1 < words.len() {
                 script_opt = .Some(words[index + 1].clone())
             }
-        } else if pj30_is_package_manager(ascii_lower(action.clone())) {
+        } else if pj30_is_package_manager(ascii_lower(action)) {
             let nested_words: Vec<str> = Vec.new()
             let wi = index
             while wi < words.len() {
@@ -453,7 +453,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
                 .None => {}
             }
         } else {
-            script_opt = pj30_script_for_action(manager.clone(), action.clone(), false)
+            script_opt = pj30_script_for_action(manager, action, false)
         }
         return .Some(pj30_build_command(manager, script_opt, state))
     }
@@ -468,7 +468,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
         if !word.starts_with("-") || word == "-" {
             break
         }
-        match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+        match pj30_parse_option_token(manager, words, index, mut state) {
             .Some(next) => index = next,
             .None => return .None
         }
@@ -483,7 +483,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
     if action == "run" || action == "run-script" {
         explicit_run = true
         while index < words.len() && words[index].starts_with("-") {
-            match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+            match pj30_parse_option_token(manager, words, index, mut state) {
                 .Some(next) => index = next,
                 .None => return .None
             }
@@ -493,7 +493,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
             index += 1
         }
     } else {
-        script_opt = pj30_script_for_action(manager.clone(), action.clone(), false)
+        script_opt = pj30_script_for_action(manager, action, false)
     }
     while index < words.len() {
         let word = words[index]
@@ -501,7 +501,7 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
             break
         }
         if word.starts_with("-") && word != "-" {
-            match pj30_parse_option_token(manager.clone(), words.clone(), index, mut state) {
+            match pj30_parse_option_token(manager, words, index, mut state) {
                 .Some(next) => index = next,
                 .None => index += 1
             }
@@ -515,11 +515,11 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
 fn pj30_normalize_relative_directory(value: Option<str>) -> str {
     let raw = match value {
         .Some(v) => v.clone(),
-        .None => ".".clone()
+        .None => "."
     }
     let normalized = mbc_posix_normalize(raw.replace("\\", "/"))
     if normalized == "." || normalized == "./" {
-        return "".clone()
+        return ""
     }
     let mut_out = normalized.clone()
     if mut_out.starts_with("./") {
@@ -535,11 +535,11 @@ fn pj30_manifest_directory(manifest_path: str) -> str {
     let normalized = manifest_path.replace("\\", "/")
     let slash = normalized.rfind("/") ?? normalized.len()
     if slash >= normalized.len() {
-        return "".clone()
+        return ""
     }
     let dir = normalized[..slash].clone()
     if dir == "." {
-        "".clone()
+        ""
     } else {
         dir
     }
@@ -553,7 +553,7 @@ struct Pj30ManifestEntry {
 
 fn pj30_normalize_workspace_selector(raw: str) -> str {
     let text = raw.trim().clone()
-    let mut_out = text.clone()
+    let mut_out = text
     if mut_out.starts_with("{") && mut_out.ends_with("}") && mut_out.len() >= 2 {
         mut_out = mut_out[1..mut_out.len() - 1].clone()
     }
@@ -589,7 +589,7 @@ fn pj30_glob_match_from(value: str, vi: u64, pattern: str, pi: u64) -> bool {
         let next_pi = if double_star { pi + 2 } else { pi + 1 }
         let cur = vi
         while cur <= value.len() {
-            if pj30_glob_match_from(value.clone(), cur, pattern.clone(), next_pi) {
+            if pj30_glob_match_from(value, cur, pattern, next_pi) {
                 return true
             }
             if cur >= value.len() {
@@ -598,7 +598,7 @@ fn pj30_glob_match_from(value: str, vi: u64, pattern: str, pi: u64) -> bool {
             if !double_star && value.byte(cur) == 47 {
                 break
             }
-            cur = utf8_char_end(value.clone(), cur)
+            cur = utf8_char_end(value, cur)
         }
         return false
     }
@@ -609,12 +609,12 @@ fn pj30_glob_match_from(value: str, vi: u64, pattern: str, pi: u64) -> bool {
         if value.byte(vi) == 47 {
             return false
         }
-        return pj30_glob_match_from(value.clone(), utf8_char_end(value.clone(), vi), pattern.clone(), pi + 1)
+        return pj30_glob_match_from(value, utf8_char_end(value, vi), pattern, pi + 1)
     }
-    let vend = utf8_char_end(value.clone(), vi)
-    let pend = utf8_char_end(pattern.clone(), pi)
+    let vend = utf8_char_end(value, vi)
+    let pend = utf8_char_end(pattern, pi)
     if value[vi..vend] == pattern[pi..pend] {
-        pj30_glob_match_from(value.clone(), vend, pattern.clone(), pend)
+        pj30_glob_match_from(value, vend, pattern, pend)
     } else {
         false
     }
@@ -638,7 +638,7 @@ fn pj30_selector_matches_entry(entry: Pj30ManifestEntry, raw: str) -> bool {
     match entry.package_json {
         .Some(pkg) => match pkg.get("name") {
             .Some(.Str(name)) => {
-                if name.len() > 0 && pj30_matches_selector_pattern(name.clone(), pattern.clone()) {
+                if name.len() > 0 && pj30_matches_selector_pattern(name, pattern) {
                     return true
                 }
             }
@@ -649,7 +649,7 @@ fn pj30_selector_matches_entry(entry: Pj30ManifestEntry, raw: str) -> bool {
     if entry.directory.len() > 0 {
         if entry.directory == pattern
             || entry.directory.ends_with("/$pattern")
-            || pj30_matches_selector_pattern(entry.directory.clone(), pattern)
+            || pj30_matches_selector_pattern(entry.directory, pattern)
         {
             return true
         }
@@ -663,8 +663,8 @@ fn pj30_combine_working_directory(base: str, relative_opt: Option<str>) -> Optio
         .None => return .None
     }
     let normalized_base = pj30_normalize_relative_directory(.Some(base.clone()))
-    let base_part = if normalized_base.is_empty() { ".".clone() } else { normalized_base }
-    let rel_part = if relative.is_empty() { ".".clone() } else { relative.clone() }
+    let base_part = if normalized_base.is_empty() { "." } else { normalized_base }
+    let rel_part = if relative.is_empty() { "." } else { relative.clone() }
     let joined = mbc_posix_normalize("$base_part/$rel_part")
     if !relative.is_empty()
         && (joined == ".." || joined.starts_with("../") || joined.starts_with("/"))
@@ -676,7 +676,7 @@ fn pj30_combine_working_directory(base: str, relative_opt: Option<str>) -> Optio
 
 fn pj30_load_manifest_entries(context: RuleContext) -> Vec<Pj30ManifestEntry> {
     let paths: Vec<str> = Vec.new()
-    paths.push("package.json".clone())
+    paths.push("package.json")
     match context.scan_context {
         .Some(scan) => {
             for mp in scan.cached_workspace_package_json_paths() {
@@ -690,7 +690,7 @@ fn pj30_load_manifest_entries(context: RuleContext) -> Vec<Pj30ManifestEntry> {
     let entries: Vec<Pj30ManifestEntry> = Vec.new()
     for mp in paths {
         let pkg: Option<YamlValue> = match context.scan_context {
-            .Some(scan) => scan.cached_package_json(mp.clone()),
+            .Some(scan) => scan.cached_package_json(mp),
             .None => .None
         }
         entries.push(Pj30ManifestEntry {
@@ -758,7 +758,7 @@ fn pj30_select_manifests(
             } else {
                 let matched = false
                 for selector in positives.clone() {
-                    if pj30_selector_matches_entry(entry.clone(), selector) {
+                    if pj30_selector_matches_entry(entry, selector) {
                         matched = true
                     }
                 }
@@ -767,7 +767,7 @@ fn pj30_select_manifests(
             let mut_negative = false
             if pos_ok {
                 for selector in negatives.clone() {
-                    if pj30_selector_matches_entry(entry.clone(), selector) {
+                    if pj30_selector_matches_entry(entry, selector) {
                         mut_negative = true
                     }
                 }
@@ -847,16 +847,16 @@ fn pj30_script_chain_runs_jest(
     let next_stack = pj30_clone_set(stack)
     let _ = next_stack.insert(name.clone())
     for segment in shell_command_segments(command) {
-        if text_runs_tool(segment.clone(), "jest", Vec.new()) {
+        if text_runs_tool(segment, "jest", Vec.new()) {
             return true
         }
         for scoped in shell_invocations_with_working_directory(segment, "") {
-            let parsed = parse_package_manager_command(scoped.words.clone())
+            let parsed = parse_package_manager_command(scoped.words)
             match parsed {
                 .Some(parsed_cmd) => match parsed_cmd.script {
                     .Some(next_script) => {
                         if pj30_script_chain_runs_jest(
-                            scripts.clone(),
+                            scripts,
                             .Some(next_script.clone()),
                             pj30_clone_set(next_stack),
                             depth + 1,
@@ -880,12 +880,12 @@ fn pj30_job_runs_jest(
 ) -> bool {
     for step in job.steps {
         let run = step.run ?? ""
-        if text_runs_tool(run.clone(), "jest", Vec.new()) {
+        if text_runs_tool(run, "jest", Vec.new()) {
             return true
         }
         let base_directory = workflow_working_directory(workflow, job, step)
         for scoped in shell_invocations_with_working_directory(run, "") {
-            let parsed = match parse_package_manager_command(scoped.words.clone()) {
+            let parsed = match parse_package_manager_command(scoped.words) {
                 .Some(p) => p,
                 .None => continue
             }
@@ -894,14 +894,14 @@ fn pj30_job_runs_jest(
                 .None => continue
             }
             let directory = match pj30_combine_working_directory(
-                base_directory.clone(),
-                scoped.working_directory.clone(),
+                base_directory,
+                scoped.working_directory,
             ) {
                 .Some(d) => d,
                 .None => continue
             }
             let entries = pj30_load_manifest_entries(context)
-            for entry in pj30_select_manifests(entries, parsed.clone(), directory) {
+            for entry in pj30_select_manifests(entries, parsed, directory) {
                 match entry.package_json {
                     .Some(pkg) => {
                         let scripts = package_script_map(pkg)
@@ -966,7 +966,7 @@ pub fn check_prefer_jest_30_for_jest_29(
     let minor = context.jest.minor
     let ts_spec = match context.typescript.version_spec {
         .Some(ts) => ts.clone(),
-        .None => "".clone()
+        .None => ""
     }
     let from_jest29 = major == .Some(29)
         && pj30_typescript_meets_minimum(context)
@@ -974,7 +974,7 @@ pub fn check_prefer_jest_30_for_jest_29(
     let from_jest30x = major == .Some(30)
         && minor.is_some()
         && (minor ?? 0) < 5
-        && version_spec_is_below(version_spec.clone(), (30, 5, 0)) == .Some(true)
+        && version_spec_is_below(version_spec, (30, 5, 0)) == .Some(true)
     if !from_jest29 && !from_jest30x {
         return Vec.new()
     }
@@ -993,7 +993,7 @@ pub fn check_prefer_jest_30_for_jest_29(
             .Some(s) => s.clone(),
             .None => match context.jest.jsdom_environment_version_spec {
                 .Some(s) => s.clone(),
-                .None => "".clone()
+                .None => ""
             }
         }
         let details = LegacyWorkflowDiagnosticDetails.new(

@@ -15,7 +15,7 @@ pub fn ungated_heavy_job_meta() -> RuleMeta {
 fn uhj_condition(workflow: WorkflowDocument, job: WorkflowJob) -> str {
     let raw = match job.field_value(workflow, "if") {
         .Some(v) => v,
-        .None => return "".clone()
+        .None => return ""
     }
     match raw {
         .Str(s) => {
@@ -37,9 +37,9 @@ fn uhj_condition(workflow: WorkflowDocument, job: WorkflowJob) -> str {
             }
             out
         }
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
-        .Null => "".clone(),
-        _ => "unknown".clone()
+        .Bool(b) => if b { "true" } else { "false" },
+        .Null => "",
+        _ => "unknown"
     }
 }
 

@@ -68,7 +68,7 @@ fn rdrt_parse_json_string_array(raw: str) -> Option<Vec<str>> {
             return .None
         }
         i += 1
-        let value = "".clone()
+        let value = ""
         let closed = false
         while i < n {
             let b = inner.byte(i)
@@ -141,7 +141,7 @@ fn rdrt_heredoc_markers(header: str) -> Option<Vec<(str, bool)>> {
                 mut_j += 1
             }
             let start = mut_j
-            let mut_delim = "".clone()
+            let mut_delim = ""
             let mut_quote: u8 = 0
             while mut_j < header.len() {
                 let c = header.byte(mut_j)
@@ -223,7 +223,7 @@ fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
         }
         let space = combined.find(" ") ?? combined.find("\t") ?? combined.len()
         let keyword = ascii_lower(combined[..space].trim().clone())
-        let raw = if space < combined.len() { combined[space..].trim().clone() } else { "".clone() }
+        let raw = if space < combined.len() { combined[space..].trim().clone() } else { "" }
         let text_value = if raw.len() > 0 { "${keyword} ${raw}".clone() } else { keyword.clone() }
         let flags: Vec<(str, str)> = Vec.new()
         let mut_rest = raw.clone()
@@ -235,19 +235,19 @@ fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
                 let sp = mut_rest.find(" ") ?? mut_rest.find("\t") ?? mut_rest.len()
                 let flag_token = mut_rest[..sp].clone()
                 if flag_token == "--" {
-                    mut_rest = if sp < mut_rest.len() { mut_rest[sp..].trim().clone() } else { "".clone() }
+                    mut_rest = if sp < mut_rest.len() { mut_rest[sp..].trim().clone() } else { "" }
                     break
                 }
                 let eq = flag_token.find("=") ?? flag_token.len()
                 let name = flag_token[2..eq].clone()
-                let value = if eq < flag_token.len() { flag_token[eq + 1..].clone() } else { "".clone() }
+                let value = if eq < flag_token.len() { flag_token[eq + 1..].clone() } else { "" }
                 flags.push((ascii_lower(name), value))
-                mut_rest = if sp < mut_rest.len() { mut_rest[sp..].trim().clone() } else { "".clone() }
+                mut_rest = if sp < mut_rest.len() { mut_rest[sp..].trim().clone() } else { "" }
             }
         }
         let json_strings: Vec<str> = Vec.new()
         if mut_rest.starts_with("[") {
-            match rdrt_parse_json_string_array(mut_rest.clone()) {
+            match rdrt_parse_json_string_array(mut_rest) {
                 .Some(values) => {
                     for v in values {
                         json_strings.push(v.clone())
@@ -266,10 +266,10 @@ fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
                 raw.clone()
             }
         } else {
-            "".clone()
+            ""
         }
         if header_for_heredoc.contains("<<") && !header_for_heredoc.starts_with("[") {
-            match rdrt_heredoc_markers(header_for_heredoc.clone()) {
+            match rdrt_heredoc_markers(header_for_heredoc) {
                 .None => {}
                 .Some(markers) => {
                     let body: Vec<str> = Vec.new()
@@ -348,17 +348,17 @@ fn rdrt_tokens(text: str) -> Vec<str> {
             continue
         }
         if b == 10 {
-            out.push("\n".clone())
+            out.push("\n")
             i += 1
             continue
         }
         if b == 38 && i + 1 < n && text.byte(i + 1) == 38 {
-            out.push("&&".clone())
+            out.push("&&")
             i += 2
             continue
         }
         if b == 124 && i + 1 < n && text.byte(i + 1) == 124 {
-            out.push("||".clone())
+            out.push("||")
             i += 2
             continue
         }
@@ -420,7 +420,7 @@ fn rdrt_absolute_path(value: str, workdir: Option<str>) -> Option<str> {
 fn rdrt_command_arguments(instr: RdrtInstr) -> Option<Vec<str>> {
     let text = instr.args.trim().clone()
     let json: Vec<str> = if text.starts_with("[") {
-        match rdrt_parse_json_string_array(text.clone()) {
+        match rdrt_parse_json_string_array(text) {
             .Some(values) => values,
             .None => return .None
         }
@@ -456,15 +456,15 @@ fn rdrt_compiler_for_image(image: str) -> str {
     }
     let ref2 = if reference.starts_with("library/") { reference[8..].clone() } else { reference }
     if ref2.len() == 0 || ref2.contains("$") {
-        return "".clone()
+        return ""
     }
     if ref2 == "golang" || ref2.starts_with("golang:") {
-        return "go".clone()
+        return "go"
     }
     if ref2 == "rust" || ref2.starts_with("rust:") {
-        return "rustc".clone()
+        return "rustc"
     }
-    "".clone()
+    ""
 }
 
 fn rdrt_compiled_artifacts(instr: RdrtInstr, stage: RdrtStage) -> Vec<RdrtArtifact> {
@@ -472,7 +472,7 @@ fn rdrt_compiled_artifacts(instr: RdrtInstr, stage: RdrtStage) -> Vec<RdrtArtifa
     if stage.compiler.len() == 0 {
         return out
     }
-    let args_opt = rdrt_command_arguments(instr.clone())
+    let args_opt = rdrt_command_arguments(instr)
     let .Some(args) = args_opt else { return out }
     for arg in args.clone() {
         if arg == "if" || arg == "then" || arg == "else" || arg == "fi" || arg == "for"
@@ -554,10 +554,10 @@ fn rdrt_compiled_artifacts(instr: RdrtInstr, stage: RdrtStage) -> Vec<RdrtArtifa
         };
         let output = match output_index {
             .Some(oi) => {
-                if oi + 1 < command.len() { command[oi + 1].clone() } else { "".clone() }
+                if oi + 1 < command.len() { command[oi + 1].clone() } else { "" }
             }
             .None => {
-                let mut_found = "".clone()
+                let mut_found = ""
                 let k: u64 = mut_start + 1
                 while k < command.len() {
                     if command[k].starts_with("-o=") {
@@ -572,7 +572,7 @@ fn rdrt_compiled_artifacts(instr: RdrtInstr, stage: RdrtStage) -> Vec<RdrtArtifa
         if output.len() == 0 || output.ends_with("/") {
             continue
         }
-        match rdrt_absolute_path(output.clone(), stage.workdir.clone()) {
+        match rdrt_absolute_path(output, stage.workdir) {
             .Some(path) => out.push(RdrtArtifact { path: path.clone(), line: instr.start_line }),
             .None => {}
         }
@@ -581,7 +581,7 @@ fn rdrt_compiled_artifacts(instr: RdrtInstr, stage: RdrtStage) -> Vec<RdrtArtifa
 }
 
 fn rdrt_alias_from_args(instr: RdrtInstr) -> Option<str> {
-    let tokens = rdrt_tokens(instr.args.clone())
+    let tokens = rdrt_tokens(instr.args)
     if tokens.len() >= 3 && ascii_lower(tokens[tokens.len() - 2].clone()) == "as" {
         let alias = ascii_lower(tokens[tokens.len() - 1].clone())
         if alias.len() > 0 {
@@ -619,17 +619,17 @@ fn rdrt_find_runtime_evidence(instructions: Vec<RdrtInstr>) -> Option<RdrtEviden
     let current: Option<u64> = .None
     for instr in instructions {
         if instr.keyword == "from" {
-            let image_opt = rdrt_from_image(instr.clone())
+            let image_opt = rdrt_from_image(instr)
             let .Some(image) = image_opt else {
                 current = .None
                 continue
             }
-            let lower_image = ascii_lower(image.clone())
+            let lower_image = ascii_lower(image)
             let parent_index: Option<u64> = {
                 let k: u64 = 0
                 let found: Option<u64> = .None
                 while k < stages.len() {
-                    if rdrt_stage_matches_image(stages[k].clone(), lower_image.clone()) {
+                    if rdrt_stage_matches_image(stages[k].clone(), lower_image) {
                         found = .Some(k)
                         break
                     }
@@ -637,8 +637,8 @@ fn rdrt_find_runtime_evidence(instructions: Vec<RdrtInstr>) -> Option<RdrtEviden
                 }
                 found
             }
-            let alias = rdrt_alias_from_args(instr.clone())
-            let compiler = "".clone()
+            let alias = rdrt_alias_from_args(instr)
+            let compiler = ""
             let workdir: Option<str> = .None
             let artifacts: Vec<RdrtArtifact> = Vec.new()
             let entrypoint: Option<Vec<str>> = .None
@@ -646,7 +646,7 @@ fn rdrt_find_runtime_evidence(instructions: Vec<RdrtInstr>) -> Option<RdrtEviden
             match parent_index {
                 .Some(pi) => {
                     let p = stages[pi].clone()
-                    compiler = if p.compiler.len() > 0 { p.compiler } else { rdrt_compiler_for_image(image.clone()) }
+                    compiler = if p.compiler.len() > 0 { p.compiler } else { rdrt_compiler_for_image(image) }
                     workdir = p.workdir
                     for a in p.artifacts {
                         artifacts.push(a.clone())
@@ -655,7 +655,7 @@ fn rdrt_find_runtime_evidence(instructions: Vec<RdrtInstr>) -> Option<RdrtEviden
                     cmd = p.cmd
                 }
                 .None => {
-                    compiler = rdrt_compiler_for_image(image.clone())
+                    compiler = rdrt_compiler_for_image(image)
                     workdir = .None
                 }
             }
@@ -674,23 +674,23 @@ fn rdrt_find_runtime_evidence(instructions: Vec<RdrtInstr>) -> Option<RdrtEviden
         let .Some(ci) = current else { continue }
         let mut_stage = stages[ci].clone()
         if instr.keyword == "workdir" {
-            let wd = rdrt_absolute_path(instr.args.trim().clone(), mut_stage.workdir.clone())
+            let wd = rdrt_absolute_path(instr.args.trim().clone(), mut_stage.workdir)
             stages[ci].workdir = wd
             continue
         }
         if instr.keyword == "run" {
-            let found = rdrt_compiled_artifacts(instr.clone(), stages[ci].clone())
+            let found = rdrt_compiled_artifacts(instr, stages[ci].clone())
             for a in found {
                 stages[ci].artifacts.push(a.clone())
             }
             continue
         }
         if instr.keyword == "cmd" {
-            stages[ci].cmd = rdrt_command_arguments(instr.clone())
+            stages[ci].cmd = rdrt_command_arguments(instr)
             continue
         }
         if instr.keyword == "entrypoint" {
-            stages[ci].entrypoint = rdrt_command_arguments(instr.clone())
+            stages[ci].entrypoint = rdrt_command_arguments(instr)
             stages[ci].cmd = .None
             continue
         }
@@ -713,14 +713,14 @@ fn rdrt_find_runtime_evidence(instructions: Vec<RdrtInstr>) -> Option<RdrtEviden
         }
     }
     let executable = if cmd[0] == "exec" {
-        if cmd.len() > 1 { cmd[1].clone() } else { "".clone() }
+        if cmd.len() > 1 { cmd[1].clone() } else { "" }
     } else {
         cmd[0].clone()
     }
     if !executable.contains("/") {
         return .None
     }
-    let executable_path = match rdrt_absolute_path(executable.clone(), last.workdir.clone()) {
+    let executable_path = match rdrt_absolute_path(executable, last.workdir) {
         .Some(p) => p,
         .None => return .None
     }
@@ -798,10 +798,10 @@ fn rdrt_meta() -> RuleMeta {
 }
 
 fn rdrt_find_for_path(scan: RepositoryScanContext, path: str) -> Option<RdrtEvidence> {
-    if rdrt_is_non_production_path(path.clone()) {
+    if rdrt_is_non_production_path(path) {
         return .None
     }
-    let text = scan.cached_text(path.clone()) ?? return .None
+    let text = scan.cached_text(path) ?? return .None
     let instructions = rdrt_parse_instructions(text)
     let evidence_opt = rdrt_find_runtime_evidence(instructions)
     let .Some(evidence) = evidence_opt else { return .None }
@@ -825,18 +825,18 @@ pub fn collect_dockerfile_runtime_inherits_build_environment_repository(context:
     let .Some(scan) = context.scan_context else { return findings }
     let meta = rdrt_meta()
     for path in rd_dockerfile_paths(scan) {
-        let evidence_opt = rdrt_find_for_path(scan, path.clone())
+        let evidence_opt = rdrt_find_for_path(scan, path)
         let .Some(evidence) = evidence_opt else { continue }
-        let compiler_label = if evidence.compiler == "go" { "Go".clone() } else { "Rust".clone() }
+        let compiler_label = if evidence.compiler == "go" { "Go" } else { "Rust" }
         let message = "The final runtime stage in ${path} executes ${evidence.artifact_path}, compiled at line ${evidence.artifact_line}, while retaining its ${compiler_label} build environment.".clone()
-        let why = "Compiling and running an artifact in the same stage ancestry retains the compiler base and build layers in the shipped image. A separate runtime stage can reduce image size, transfer, and extraction costs.".clone()
-        let suggestion = "Compile in a builder stage, then start an independent compatible runtime stage and COPY --from=<builder> only the executable and required runtime assets. FROM <builder> inherits the build environment rather than separating it.".clone()
-        let measurement = "Compare final image size and cold pull, extraction, and push times. Verify startup, dynamic libraries, CA certificates, timezone data, and application behavior; use scratch only for a verified static executable.".clone()
+        let why = "Compiling and running an artifact in the same stage ancestry retains the compiler base and build layers in the shipped image. A separate runtime stage can reduce image size, transfer, and extraction costs."
+        let suggestion = "Compile in a builder stage, then start an independent compatible runtime stage and COPY --from=<builder> only the executable and required runtime assets. FROM <builder> inherits the build environment rather than separating it."
+        let measurement = "Compare final image size and cold pull, extraction, and push times. Verify startup, dynamic libraries, CA certificates, timezone data, and application behavior; use scratch only for a verified static executable."
         let ai = "Review ${path}: ${evidence.artifact_path} is compiled at line ${evidence.artifact_line} and executed by the final stage. Keep compilation in a builder, create an independent runtime FROM, and copy the executable plus required assets. Preserve ABI compatibility and runtime behavior; do not assume static linkage or remove tools needed by the application.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
-            path.clone(),
+            meta,
+            path,
             message,
             why,
             suggestion,

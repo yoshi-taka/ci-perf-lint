@@ -45,7 +45,7 @@ fn il_has_command(text: str) -> bool {
     for tool in "bun npm pnpm yarn npx uv ruff cargo go make just".split(" ") {
         let mut_from: u64 = 0
         while mut_from < lower.len() {
-            let rel = lower[mut_from..].find(tool.clone()) ?? lower.len()
+            let rel = lower[mut_from..].find(tool) ?? lower.len()
             if rel >= lower.len() {
                 break
             }
@@ -68,11 +68,11 @@ fn il_has_command(text: str) -> bool {
 }
 
 fn il_strip_html_comments(text: str) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < text.len() {
         if i + 4 <= text.len() && text.byte(i) == 60 && text.byte(i + 1) == 33 && text.byte(i + 2) == 45 && text.byte(i + 3) == 45 {
-            let close = text[i + 4..].find("-->".clone()) ?? (text.len() - (i + 4))
+            let close = text[i + 4..].find("-->") ?? (text.len() - (i + 4))
             if i + 4 + close + 3 <= text.len() {
                 i = i + 4 + close + 3
             } else {
@@ -95,7 +95,7 @@ fn il_has_timing(text: str) -> bool {
     for line in lower.split("\n") {
         let mut_from: u64 = 0
         while mut_from < line.len() {
-            let rel = line[mut_from..].find("before".clone()) ?? line.len()
+            let rel = line[mut_from..].find("before") ?? line.len()
             if rel >= line.len() {
                 break
             }
@@ -126,13 +126,13 @@ fn il_has_timing(text: str) -> bool {
 
 fn il_policy_qualifies(text: str) -> bool {
     let cleaned = il_strip_html_comments(text)
-    il_has_timing(cleaned.clone()) && il_has_command(cleaned.clone()) && il_has_verification(cleaned)
+    il_has_timing(cleaned) && il_has_command(cleaned) && il_has_verification(cleaned)
 }
 
 fn il_hook_runs_validation(text: str) -> bool {
     for words in tool_invocations(text) {
         let mut_help = false
-        for option in invocation_options(words.clone(), Vec.new()) {
+        for option in invocation_options(words, Vec.new()) {
             if in_strs(["--help", "-h", "--version", "-V", "-v"], option.name) {
                 mut_help = true
             }
@@ -153,13 +153,13 @@ fn il_hook_runs_validation(text: str) -> bool {
         let work = tool.clone()
         if !action.is_empty() {
             work.push(" ")
-            work.push(action.clone())
+            work.push(action)
         }
         if (action == "run" || action == "run-script") && !task.is_empty() {
             work.push(" ")
-            work.push(task.clone())
+            work.push(task)
         }
-        if il_has_command(work.clone()) && il_has_verification(work) {
+        if il_has_command(work) && il_has_verification(work) {
             return true
         }
     }
@@ -180,12 +180,12 @@ fn il_settings_has_hook(text: str) -> bool {
                                     for hook in hook_list {
                                         let hook_type = match hook.get("type") {
                                             .Some(.Str(s)) => s.clone(),
-                                            _ => "".clone()
+                                            _ => ""
                                         }
                                         if hook_type == "command" {
                                             match hook.get("command") {
                                                 .Some(.Str(command)) => {
-                                                    if il_hook_runs_validation(command.clone()) {
+                                                    if il_hook_runs_validation(command) {
                                                         return true
                                                     }
                                                 }
@@ -210,7 +210,7 @@ fn il_settings_has_hook(text: str) -> bool {
 pub fn collect_inner_loop_evidence(scan: RepositoryScanContext) -> Vec<str> {
     let policies: Vec<str> = Vec.new()
     for file in "AGENTS.md|CLAUDE.md|.claude/CLAUDE.md|.github/copilot-instructions.md".split("|") {
-        let text = scan.cached_text(file.clone()) ?? ""
+        let text = scan.cached_text(file) ?? ""
         if text.len() > 0 && il_policy_qualifies(text) {
             policies.push(file.clone())
         }
@@ -235,15 +235,15 @@ pub fn collect_inner_loop_evidence(scan: RepositoryScanContext) -> Vec<str> {
         if slash == 0 || slash != rest.len() - 9 || !rest.ends_with("/SKILL.md") {
             continue
         }
-        let text = scan.cached_text(path.clone()) ?? ""
-        if il_has_command(text.clone()) && il_has_verification(text) {
+        let text = scan.cached_text(path) ?? ""
+        if il_has_command(text) && il_has_verification(text) {
             automation.push(path.clone())
         }
     }
-    match scan.cached_text(".claude/settings.json".clone()) {
+    match scan.cached_text(".claude/settings.json") {
         .Some(settings) => {
             if il_settings_has_hook(settings) {
-                automation.push(".claude/settings.json".clone())
+                automation.push(".claude/settings.json")
             }
         }
         .None => {}
@@ -314,41 +314,41 @@ fn il_direct_check(text: str) -> bool {
     let t = text.trim()
     let mut_rest = t.clone()
     for prefix in ["npx ", "bunx ", "pnpm exec ", "yarn exec ", "uv run "] {
-        if rest_starts_prefix(prefix.clone(), mut_rest.clone()) {
-            let ws = skip_spaces(mut_rest.clone(), prefix.trim().len())
+        if rest_starts_prefix(prefix, mut_rest) {
+            let ws = skip_spaces(mut_rest, prefix.trim().len())
             mut_rest = mut_rest[ws..].clone()
             break
         }
     }
     let rest = mut_rest
     for cmd in ["eslint", "oxlint", "prettier", "oxfmt", "black", "isort", "gofmt"] {
-        if rest == cmd || il_followed_space(rest.clone(), cmd.clone()) {
+        if rest == cmd || il_followed_space(rest, cmd) {
             return true
         }
     }
-    if il_followed_sub(rest.clone(), "biome".clone(), "check")
-        || il_followed_sub(rest.clone(), "biome".clone(), "format")
-        || il_followed_sub(rest.clone(), "biome".clone(), "lint")
+    if il_followed_sub(rest, "biome", "check")
+        || il_followed_sub(rest, "biome", "format")
+        || il_followed_sub(rest, "biome", "lint")
     {
         return true
     }
-    if il_followed_sub(rest.clone(), "ruff".clone(), "check")
-        || il_followed_sub(rest.clone(), "ruff".clone(), "format")
+    if il_followed_sub(rest, "ruff", "check")
+        || il_followed_sub(rest, "ruff", "format")
     {
         return true
     }
-    if il_followed_sub(rest.clone(), "cargo".clone(), "fmt") || il_followed_sub(rest.clone(), "cargo".clone(), "clippy") {
+    if il_followed_sub(rest, "cargo", "fmt") || il_followed_sub(rest, "cargo", "clippy") {
         return true
     }
-    il_followed_sub(rest.clone(), "golangci-lint".clone(), "run")
+    il_followed_sub(rest, "golangci-lint", "run")
 }
 
 fn rest_starts_prefix(prefix: str, text: str) -> bool {
-    text.starts_with(prefix.clone())
+    text.starts_with(prefix)
 }
 
 fn il_followed_space(text: str, cmd: str) -> bool {
-    if !text.starts_with(cmd.clone()) {
+    if !text.starts_with(cmd) {
         return false
     }
     let after = cmd.len()
@@ -356,7 +356,7 @@ fn il_followed_space(text: str, cmd: str) -> bool {
 }
 
 fn il_followed_sub(text: str, tool: str, sub: str) -> bool {
-    if !text.starts_with(tool.clone()) {
+    if !text.starts_with(tool) {
         return false
     }
     let mut_i = tool.len()
@@ -366,7 +366,7 @@ fn il_followed_sub(text: str, tool: str, sub: str) -> bool {
     while mut_i < text.len() && il_is_ws(text.byte(mut_i)) {
         mut_i += 1
     }
-    if !starts_with_at(text, mut_i, sub.clone()) {
+    if !starts_with_at(text, mut_i, sub) {
         return false
     }
     let end = mut_i + sub.len()
@@ -436,13 +436,13 @@ fn il_is_check(text: str, scripts: Map<str, str>, seen: Vec<str>) -> bool {
         }
         i += 1
     }
-    if il_has_help_option(text.clone()) {
+    if il_has_help_option(text) {
         return false
     }
-    if il_direct_check(text.clone()) {
+    if il_direct_check(text) {
         return true
     }
-    let .Some(name) = il_script_call_name(text.clone()) else { return false }
+    let .Some(name) = il_script_call_name(text) else { return false }
     if seen.contains(name.clone()) {
         return false
     }
@@ -490,7 +490,7 @@ fn il_check_only_job(
             if line.is_empty() {
                 continue
             }
-            if il_is_check(line.clone(), scripts.clone(), Vec.new()) {
+            if il_is_check(line, scripts, Vec.new()) {
                 mut_checks += 1
             } else if !il_install_line(line) {
                 return false
@@ -505,7 +505,7 @@ fn il_workflow_has_top_defaults(workflow: WorkflowDocument) -> bool {
 }
 
 fn il_package_scripts(scan: RepositoryScanContext) -> Map<str, str> {
-    let .Some(text) = scan.cached_text("package.json".clone()) else { return Map.new() }
+    let .Some(text) = scan.cached_text("package.json") else { return Map.new() }
     let .Some(value) = parse_package_json_object_text(text) else { return Map.new() }
     package_script_map(value)
 }
@@ -521,16 +521,16 @@ fn il_process_out(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
 fn il_curl_json(token: str, url: str) -> Option<YamlValue> needs { std.sys.Process } {
     let header = "Authorization: Bearer ${token}"
     let cmd = std.sys.argv_command([
-        "curl".clone(),
-        "--silent".clone(),
-        "--show-error".clone(),
-        "--fail".clone(),
-        "--max-time".clone(),
-        "10".clone(),
-        "--header".clone(),
+        "curl",
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--max-time",
+        "10",
+        "--header",
         header,
-        "--header".clone(),
-        "Accept: application/vnd.github+json".clone(),
+        "--header",
+        "Accept: application/vnd.github+json",
         url.clone(),
     ])
     let out = std.sys.Process.run(cmd) catch { _ => return .None }
@@ -558,7 +558,7 @@ fn il_env_nonempty(name: str) -> Option<str> needs { std.sys.Env } {
 fn il_env_str(name: str) -> str needs { std.sys.Env } {
     match std.sys.Env.var(name) {
         .Some(v) => v,
-        .None => "".clone()
+        .None => ""
     }
 }
 
@@ -595,7 +595,7 @@ fn il_remote_matches(remote: str, server_host: str, repository: str) -> bool {
         let rest = remote[4..].clone()
         let colon = rest.find(":") ?? rest.len()
         host = rest[..colon].clone()
-        let raw_path = if colon < rest.len() { rest[colon + 1..].clone() } else { "".clone() }
+        let raw_path = if colon < rest.len() { rest[colon + 1..].clone() } else { "" }
         path = if raw_path.starts_with("/") { raw_path } else { "/${raw_path}".clone() }
     } else if remote.starts_with("https://") || remote.starts_with("http://") || remote.starts_with("ssh://") {
         let scheme_end = remote.find("://") ?? 0
@@ -611,28 +611,28 @@ fn il_remote_matches(remote: str, server_host: str, repository: str) -> bool {
         } else {
             host = mut_authority.clone()
         }
-        path = if slash < rest.len() { rest[slash..].clone() } else { "/".clone() }
+        path = if slash < rest.len() { rest[slash..].clone() } else { "/" }
     } else {
         return false
     }
-    if ascii_lower(host) != ascii_lower(server_host.clone()) {
+    if ascii_lower(host) != ascii_lower(server_host) {
         return false
     }
     let mut_path = if path.starts_with("/") { path[1..].clone() } else { path }
     if mut_path.ends_with(".git") {
         mut_path = mut_path[..mut_path.len() - 4].clone()
     }
-    ascii_lower(mut_path) == ascii_lower(repository.clone())
+    ascii_lower(mut_path) == ascii_lower(repository)
 }
 
 fn il_same_repository(root: str, workspace: str, repository: str, server_origin: str, server_host: str) -> bool needs { std.sys.Process } {
-    let top_opt = il_process_out(["git".clone(), "-C".clone(), root.clone(), "rev-parse".clone(), "--show-toplevel".clone()])
+    let top_opt = il_process_out(["git", "-C", root.clone(), "rev-parse", "--show-toplevel"])
     let .Some(top_raw) = top_opt else { return false }
     let top = top_raw.trim()
-    if il_trim_trailing_slash(top) != il_trim_trailing_slash(workspace.clone()) {
+    if il_trim_trailing_slash(top) != il_trim_trailing_slash(workspace) {
         return false
     }
-    let remote_opt = il_process_out(["git".clone(), "-C".clone(), root.clone(), "config".clone(), "--get".clone(), "remote.origin.url".clone()])
+    let remote_opt = il_process_out(["git", "-C", root.clone(), "config", "--get", "remote.origin.url"])
     let .Some(remote_raw) = remote_opt else { return false }
     let _ = server_origin
     il_remote_matches(remote_raw.trim(), server_host, repository)
@@ -741,13 +741,13 @@ fn il_setup_duration(api_job: YamlValue, job_steps: Vec<WorkflowStep>) -> Option
                         let first = r.split("\n")[0].clone()
                         "Run ${first}".clone()
                     }
-                    .None => "Run ".clone()
+                    .None => "Run "
                 }
             }
         }
         let match_count: u64 = 0
         let matched: Option<YamlValue> = .None
-        for entry in api_steps.clone() {
+        for entry in api_steps {
             match entry.get("name") {
                 .Some(.Str(entry_name)) => {
                     if entry_name == name {
@@ -801,7 +801,7 @@ fn il_fetch_activity(
     visibility: Option<str>,
 ) -> Map<str, IlActivity> needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     let out: Map<str, IlActivity> = Map.new()
-    if visibility == .Some("public".clone()) {
+    if visibility == .Some("public") {
         return out
     }
     if candidates.len() == 0 {
@@ -824,27 +824,27 @@ fn il_fetch_activity(
     if workspace.len() == 0 || repository.len() == 0 || server.len() == 0 {
         return out
     }
-    let .Some(origin_pair) = il_url_origin_and_host(server.clone()) else { return out }
+    let .Some(origin_pair) = il_url_origin_and_host(server) else { return out }
     let server_origin = origin_pair.0
     let server_host = origin_pair.1
-    if !il_same_repository(root, workspace, repository.clone(), server_origin.clone(), server_host.clone()) {
+    if !il_same_repository(root, workspace, repository, server_origin, server_host) {
         return out
     }
     let expected = if server_host == "github.com" {
-        "https://api.github.com".clone()
+        "https://api.github.com"
     } else {
         "${server_origin}/api/v3".clone()
     }
     let api_raw = match std.sys.Env.var("GITHUB_API_URL") {
         .Some(v) => v,
-        .None => "https://api.github.com".clone()
+        .None => "https://api.github.com"
     }
     if il_trim_trailing_slash(api_raw) != il_trim_trailing_slash(expected) {
         return out
     }
     let timezone = match std.sys.Env.var("TZ") {
         .Some(v) => v,
-        .None => "UTC".clone()
+        .None => "UTC"
     }
     let today = il_current_utc_date()
     let days = il_completed_weekdays(today)
@@ -858,7 +858,7 @@ fn il_fetch_activity(
     let mut_requests: u64 = 0
 
     mut_requests += 1
-    let repo_opt = il_curl_json(token.clone(), "${expected}${repo_path}")
+    let repo_opt = il_curl_json(token, "${expected}${repo_path}")
     let .Some(repo_val) = repo_opt else { return out }
     match repo_val.get("private") {
         .Some(.Bool(true)) => {}
@@ -883,7 +883,7 @@ fn il_fetch_activity(
         }
         mut_requests += 1
         let url = "${expected}${repo_path}/actions/runs?created=${since}&per_page=100&page=${page}"
-        let page_opt = il_curl_json(token.clone(), url)
+        let page_opt = il_curl_json(token, url)
         let .Some(page_val) = page_opt else { return out }
         let .Some(.Seq(runs_seq)) = page_val.get("workflow_runs") else { return out }
         let total_count = match page_val.get("total_count") {
@@ -905,20 +905,20 @@ fn il_fetch_activity(
                 .Some(.Str(s)) => s.clone(),
                 _ => return out
             }
-            let created_ns = il_timestamp_ns(created_at.clone()) ?? return out
+            let created_ns = il_timestamp_ns(created_at) ?? return out
             let event = match entry.get("event") {
                 .Some(.Str(s)) => s.clone(),
-                _ => "".clone()
+                _ => ""
             }
             let status = match entry.get("status") {
                 .Some(.Str(s)) => s.clone(),
-                _ => "".clone()
+                _ => ""
             }
             let run_path = match entry.get("path") {
                 .Some(.Str(s)) => s.clone(),
-                _ => "".clone()
+                _ => ""
             }
-            let day_opt = il_date_key_from_rfc3339(created_at.clone())
+            let day_opt = il_date_key_from_rfc3339(created_at)
             let .Some(day) = day_opt else { return out }
             if (event == "push" || event == "pull_request" || event == "merge_group")
                 && days.contains(day)
@@ -939,7 +939,7 @@ fn il_fetch_activity(
         seen_runs.for_each { _, run =>
             mut_unique_count += 1
             mut_runs.push(run.clone())
-            let day_opt = il_date_key_from_rfc3339(run.created_at.clone())
+            let day_opt = il_date_key_from_rfc3339(run.created_at)
             match day_opt {
                 .Some(day) => {
                     if !active_days.contains(day.clone()) {
@@ -951,8 +951,8 @@ fn il_fetch_activity(
         }
         mut_complete = mut_retrieved >= total_count.to_u64()
         let same_path = false
-        for c in candidates.clone() {
-            for run in mut_runs.clone() {
+        for c in candidates {
+            for run in mut_runs {
                 if run.path == c.workflow_path && run.status == "completed" {
                     same_path = true
                 }
@@ -972,7 +972,7 @@ fn il_fetch_activity(
     seen_runs.for_each { _, run =>
         mut_unique_count += 1
         mut_runs.push(run.clone())
-        let day_opt = il_date_key_from_rfc3339(run.created_at.clone())
+        let day_opt = il_date_key_from_rfc3339(run.created_at)
         match day_opt {
             .Some(day) => {
                 if !active_days.contains(day.clone()) {
@@ -991,7 +991,7 @@ fn il_fetch_activity(
             continue
         }
         let candidate_path = false
-        for c in candidates.clone() {
+        for c in candidates {
             if c.workflow_path == run.path {
                 candidate_path = true
             }
@@ -1016,7 +1016,7 @@ fn il_fetch_activity(
     }
     mut_requests += 1
     let jobs_url = "${expected}${repo_path}/actions/runs/${run.id}/jobs?per_page=100&filter=latest"
-    let jobs_opt = il_curl_json(token.clone(), jobs_url)
+    let jobs_opt = il_curl_json(token, jobs_url)
     let .Some(jobs_val) = jobs_opt else { return out }
     let .Some(.Seq(jobs_seq)) = jobs_val.get("jobs") else { return out }
     let total_jobs = match jobs_val.get("total_count") {
@@ -1034,7 +1034,7 @@ fn il_fetch_activity(
             continue
         }
         let matching_jobs: Vec<YamlValue> = Vec.new()
-        for api_job in jobs_seq.clone() {
+        for api_job in jobs_seq {
             match api_job.get("name") {
                 .Some(.Str(job_name)) => {
                     if job_name == c.api_name {
@@ -1047,7 +1047,7 @@ fn il_fetch_activity(
         if matching_jobs.len() != 1 {
             continue
         }
-        let duration_opt = il_setup_duration(matching_jobs[0].clone(), c.steps.clone())
+        let duration_opt = il_setup_duration(matching_jobs[0].clone(), c.steps)
         let .Some(duration) = duration_opt else { continue }
         if duration < 60 {
             continue
@@ -1086,7 +1086,7 @@ fn il_collect_candidates(
             if job.raw(workflow).get("defaults") is .Some(_) {
                 continue
             }
-            if !il_check_only_job(workflow, job, scripts.clone()) {
+            if !il_check_only_job(workflow, job, scripts) {
                 continue
             }
             let api_name = match job.raw(workflow).get("name") {
@@ -1109,7 +1109,7 @@ pub fn collect_prefer_inner_loop_activity(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
 ) -> Map<str, IlActivity> needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
-    if context.repository_visibility == .Some("public".clone()) {
+    if context.repository_visibility == .Some("public") {
         return Map.new()
     }
     let .Some(scan) = context.scan_context else { return Map.new() }
@@ -1121,7 +1121,7 @@ pub fn collect_prefer_inner_loop_activity(
     if candidates.len() == 0 {
         return Map.new()
     }
-    il_fetch_activity(scan.repo_root.clone(), candidates, context.repository_visibility.clone())
+    il_fetch_activity(scan.repo_root, candidates, context.repository_visibility)
 }
 
 pub fn collect_prefer_inner_loop_checks_with_activity(
@@ -1130,7 +1130,7 @@ pub fn collect_prefer_inner_loop_checks_with_activity(
     activity: Map<str, IlActivity>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    if context.repository_visibility == .Some("public".clone()) {
+    if context.repository_visibility == .Some("public") {
         return findings
     }
     let .Some(scan) = context.scan_context else { return findings }
@@ -1142,7 +1142,7 @@ pub fn collect_prefer_inner_loop_checks_with_activity(
     if candidates.len() == 0 || activity.len() == 0 {
         return findings
     }
-    let evidence_text = join_strs(evidence, ", ".clone())
+    let evidence_text = join_strs(evidence, ", ")
     let meta = il_meta()
     for workflow in workflows {
         if il_workflow_has_top_defaults(workflow) {
@@ -1159,13 +1159,13 @@ pub fn collect_prefer_inner_loop_checks_with_activity(
             let message = "Job \"${job.id}\" runs only lint/format checks and setup in a verified private repository with agent validation policy and automation (${evidence_text}). Over the last five complete weekdays (${observed.timezone}): ${lower_prefix}${runs_text} repository workflow runs/day across ${lower_prefix}${observed.active_days} active days; recognized setup ${observed.setup_seconds}s (single job observation, not a median).".clone()
             let details = LegacyWorkflowDiagnosticDetails.new(
                 message,
-                "A dedicated check job pays runner/container startup, checkout, and dependency setup costs even when fast checks can run inside the agent's development loop.".clone(),
-                "Consider moving lint/format checks exclusively to the agent inner loop and retiring the dedicated CI job after verifying enforcement and contributor trust. Formatting is the lowest-risk starting point; keep CI checks where independent validation is required.".clone(),
-                "Compare total runner minutes and startup/setup time before and after consolidation; monitor escaped lint/format failures and verify required-check and contributor policies.".clone(),
+                "A dedicated check job pays runner/container startup, checkout, and dependency setup costs even when fast checks can run inside the agent's development loop.",
+                "Consider moving lint/format checks exclusively to the agent inner loop and retiring the dedicated CI job after verifying enforcement and contributor trust. Formatting is the lowest-risk starting point; keep CI checks where independent validation is required.",
+                "Compare total runner minutes and startup/setup time before and after consolidation; monitor escaped lint/format failures and verify required-check and contributor policies.",
                 "Review ${workflow.relative_path} job ${job.id} against ${evidence_text}. Confirm equivalent checks actually run before submission for every contributor. Only retire the dedicated job with approval; preserve security checks, tests, required checks, and dependent jobs. Do not assume agent instructions guarantee execution.".clone(),
                 35,
             )
-            findings.push(build_diagnostic(workflow, meta.clone(), job.id_node, .Legacy(details)))
+            findings.push(build_diagnostic(workflow, meta, job.id_node, .Legacy(details)))
         }
     }
     findings

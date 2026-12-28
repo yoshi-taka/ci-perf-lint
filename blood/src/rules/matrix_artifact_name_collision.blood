@@ -98,26 +98,26 @@ fn mac_uploads_artifact(step: WorkflowStep) -> bool {
 fn mac_artifact_name(d: YamlDoc, step: WorkflowStep) -> MacArtifactName {
     let .Some(with_node) = step.with_node else {
         return MacArtifactName {
-            name: "artifact".clone(),
+            name: "artifact",
             is_static: true,
         }
     }
     let .Some(name_node) = d.get(with_node, "name") else {
         return MacArtifactName {
-            name: "artifact".clone(),
+            name: "artifact",
             is_static: true,
         }
     }
     match d.value(name_node) {
         .Str(s) => {
-            let name = if s.len() > 0 { s.clone() } else { "artifact".clone() }
+            let name = if s.len() > 0 { s.clone() } else { "artifact" }
             MacArtifactName {
                 name,
                 is_static: !s.contains("$${{"),
             }
         }
         _ => MacArtifactName {
-            name: "artifact".clone(),
+            name: "artifact",
             is_static: false,
         }
     }
@@ -149,7 +149,7 @@ pub fn check_matrix_artifact_name_collision(workflow: WorkflowDocument) -> Vec<D
 
         let shape = mac_matrix_shape(mac_job_matrix(workflow.doc, job))
         let job_if = wf_scalar_string(workflow.doc, job.if_node)
-        let job_narrows = mac_narrows(workflow.doc, job, job_if.clone(), .None, false)
+        let job_narrows = mac_narrows(workflow.doc, job, job_if, .None, false)
         let names: Vec<str> = Vec.new()
         let found = false
         let first_anchor: Option<yaml.NodeId> = .None
@@ -159,10 +159,10 @@ pub fn check_matrix_artifact_name_collision(workflow: WorkflowDocument) -> Vec<D
                 continue
             }
             let step_if = step.if_cond
-            let gated_by_matrix = (mac_mentions_matrix(job_if.clone())
-                || mac_mentions_matrix(step_if.clone()))
+            let gated_by_matrix = (mac_mentions_matrix(job_if)
+                || mac_mentions_matrix(step_if))
                 && (job_narrows
-                    || mac_narrows(workflow.doc, job, job_if.clone(), step_if.clone(), true))
+                    || mac_narrows(workflow.doc, job, job_if, step_if, true))
             let artifact = mac_artifact_name(workflow.doc, step)
             let flagged = should_flag_matrix_artifact_name(MatrixArtifactDecisionInput {
                 has_matrix: shape.present,

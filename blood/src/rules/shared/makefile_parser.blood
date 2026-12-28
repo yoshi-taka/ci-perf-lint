@@ -102,7 +102,7 @@ pub fn expand_makefile_expression(expr: str, variables: Map<str, str>) -> str {
                     let name = current[j..mut_j].clone()
                     let found: Option<str> = variables.lookup(name.clone())
                     match found {
-                        .Some(value) => out.push(value.clone()),
+                        .Some(value) => out.push(value),
                         .None => out.push("$(${name})".clone()),
                     }
                     i = mut_j + 1
@@ -188,9 +188,9 @@ fn mfp_parse_variable_line(trimmed: str) -> Option<(str, str)> {
     while mut_i < trimmed.len() && (trimmed.byte(mut_i) == 32 || trimmed.byte(mut_i) == 9) {
         mut_i += 1
     }
-    let op_len: u64 = if mfp_word_equals(trimmed.clone(), mut_i, "::")
-        || mfp_word_equals(trimmed.clone(), mut_i, ":=")
-        || mfp_word_equals(trimmed.clone(), mut_i, "?=")
+    let op_len: u64 = if mfp_word_equals(trimmed, mut_i, "::")
+        || mfp_word_equals(trimmed, mut_i, ":=")
+        || mfp_word_equals(trimmed, mut_i, "?=")
     {
         2
     } else if mut_i < trimmed.len() && trimmed.byte(mut_i) == 61 {
@@ -259,7 +259,7 @@ fn mfp_parse_target_line(trimmed: str) -> Option<(str, Vec<str>)> {
     }
     let name = mfp_replace_backslash(trimmed[..colon].trim().clone())
     let rest = mfp_strip_target_comment(trimmed[colon + 1..].clone())
-    let rest_no_bs = mfp_replace_backslash(rest.clone())
+    let rest_no_bs = mfp_replace_backslash(rest)
     let prereqs: Vec<str> = Vec.new()
     if rest_no_bs.len() > 0 {
         for part in rest_no_bs.split(" ") {
@@ -291,11 +291,11 @@ pub fn parse_makefile(source: str) -> ParsedMakefile {
         let raw = physical[index]
         let mut_line = raw.clone()
         let mut_index = index
-        while mfp_has_line_continuation(mut_line.clone()) && mut_index + 1 < physical.len() {
+        while mfp_has_line_continuation(mut_line) && mut_index + 1 < physical.len() {
             mut_index += 1
             let next = physical[mut_index]
-            let trimmed_next = mfp_trim_start(next.clone())
-            let head = if mut_line.len() > 0 { mut_line[..mut_line.len() - 1].clone() } else { "".clone() }
+            let trimmed_next = mfp_trim_start(next)
+            let head = if mut_line.len() > 0 { mut_line[..mut_line.len() - 1].clone() } else { "" }
             mut_line = "$head $trimmed_next"
         }
         lines.push(mut_line.clone())
@@ -315,16 +315,16 @@ pub fn parse_makefile(source: str) -> ParsedMakefile {
         }
         let tabbed = raw.starts_with("\t")
         if !tabbed {
-            match mfp_parse_include_line(trimmed.clone()) {
+            match mfp_parse_include_line(trimmed) {
                 .Some(inc) => {
                     includes.push(inc.clone())
                     if current_target.len() > 0 {
                         let _ = prereqs.insert(current_target.clone(), current_prereqs.clone())
                         if in_recipe && recipe_lines.len() > 0 {
-                            let _ = targets.insert(current_target.clone(), join_strs(recipe_lines.clone(), "\n"))
+                            let _ = targets.insert(current_target.clone(), join_strs(recipe_lines, "\n"))
                         }
                     }
-                    current_target = "".clone()
+                    current_target = ""
                     current_prereqs = Vec.new()
                     recipe_lines = Vec.new()
                     in_recipe = false
@@ -332,15 +332,15 @@ pub fn parse_makefile(source: str) -> ParsedMakefile {
                 }
                 .None => {}
             }
-            match mfp_parse_variable_line(trimmed.clone()) {
+            match mfp_parse_variable_line(trimmed) {
                 .Some(pair) => {
                     if current_target.len() > 0 {
                         let _ = prereqs.insert(current_target.clone(), current_prereqs.clone())
                         if in_recipe && recipe_lines.len() > 0 {
-                            let _ = targets.insert(current_target.clone(), join_strs(recipe_lines.clone(), "\n"))
+                            let _ = targets.insert(current_target.clone(), join_strs(recipe_lines, "\n"))
                         }
                     }
-                    current_target = "".clone()
+                    current_target = ""
                     current_prereqs = Vec.new()
                     recipe_lines = Vec.new()
                     in_recipe = false
@@ -349,12 +349,12 @@ pub fn parse_makefile(source: str) -> ParsedMakefile {
                 }
                 .None => {}
             }
-            match mfp_parse_target_line(trimmed.clone()) {
+            match mfp_parse_target_line(trimmed) {
                 .Some(pair) => {
                     if current_target.len() > 0 {
                         let _ = prereqs.insert(current_target.clone(), current_prereqs.clone())
                         if in_recipe && recipe_lines.len() > 0 {
-                            let _ = targets.insert(current_target.clone(), join_strs(recipe_lines.clone(), "\n"))
+                            let _ = targets.insert(current_target.clone(), join_strs(recipe_lines, "\n"))
                         }
                     }
                     current_target = pair.0.clone()
@@ -373,10 +373,10 @@ pub fn parse_makefile(source: str) -> ParsedMakefile {
         if current_target.len() > 0 {
             let _ = prereqs.insert(current_target.clone(), current_prereqs.clone())
             if in_recipe && recipe_lines.len() > 0 {
-                let _ = targets.insert(current_target.clone(), join_strs(recipe_lines.clone(), "\n"))
+                let _ = targets.insert(current_target.clone(), join_strs(recipe_lines, "\n"))
             }
         }
-        current_target = "".clone()
+        current_target = ""
         current_prereqs = Vec.new()
         recipe_lines = Vec.new()
         in_recipe = false
@@ -384,7 +384,7 @@ pub fn parse_makefile(source: str) -> ParsedMakefile {
     if current_target.len() > 0 {
         let _ = prereqs.insert(current_target.clone(), current_prereqs.clone())
         if in_recipe && recipe_lines.len() > 0 {
-            let _ = targets.insert(current_target.clone(), join_strs(recipe_lines.clone(), "\n"))
+            let _ = targets.insert(current_target.clone(), join_strs(recipe_lines, "\n"))
         }
     }
 
@@ -392,8 +392,8 @@ pub fn parse_makefile(source: str) -> ParsedMakefile {
     for name in targets.keys() {
         if name.contains("$") {
             let recipe = targets.get(name.clone()) ?? ""
-            let expanded = mfp_expand_expression(name.clone(), variables.clone()).trim().clone()
-            if expanded != name && mfp_valid_target_name(expanded.clone()) && !targets.contains(expanded.clone()) {
+            let expanded = mfp_expand_expression(name, variables).trim().clone()
+            if expanded != name && mfp_valid_target_name(expanded) && !targets.contains(expanded.clone()) {
                 let _ = targets.insert(expanded, recipe.clone())
             }
         }
@@ -412,13 +412,13 @@ fn mfp_walk_edges(
     let limit = if edges.len() < 64 { edges.len() } else { 64 }
     let ei: u64 = 0
     while ei < limit {
-        let expanded = mfp_expand_expression(edges[ei].clone(), parsed.variables.clone()).trim().clone()
+        let expanded = mfp_expand_expression(edges[ei].clone(), parsed.variables).trim().clone()
         let tokens: Vec<str> = expanded.split(" ")
         let ti: u64 = 0
         while ti < tokens.len() && ti < 64 {
             let token = tokens[ti].trim().clone()
-            if token.len() > 0 && mfp_valid_target_name(token.clone()) {
-                mfp_walk_chain(token, parsed.clone(), mut visited, mut recipes)
+            if token.len() > 0 && mfp_valid_target_name(token) {
+                mfp_walk_chain(token, parsed, mut visited, mut recipes)
             }
             ti += 1
         }
@@ -441,10 +441,10 @@ fn mfp_find_sub_makes(recipe: str) -> Vec<str> {
     while i < recipe.len() {
         let mut_match = false
         let start_len: u64 = 0
-        if mfp_word_equals(recipe.clone(), i, "$(MAKE)") {
+        if mfp_word_equals(recipe, i, "$(MAKE)") {
             mut_match = true
             start_len = 7
-        } else if mfp_word_equals(recipe.clone(), i, "make") {
+        } else if mfp_word_equals(recipe, i, "make") {
             let before_ok = i == 0 || !mfp_chain_char(recipe.byte(i - 1))
             let after_ok = i + 4 >= recipe.len()
                 || recipe.byte(i + 4) == 32 || recipe.byte(i + 4) == 9 || recipe.byte(i + 4) == 10
@@ -460,7 +460,7 @@ fn mfp_find_sub_makes(recipe: str) -> Vec<str> {
                     mut_j += 1
                 }
                 // Optional `-C <dir> `.
-                if mfp_word_equals(recipe.clone(), mut_j, "-C")
+                if mfp_word_equals(recipe, mut_j, "-C")
                     && mut_j + 2 < recipe.len()
                     && (recipe.byte(mut_j + 2) == 32 || recipe.byte(mut_j + 2) == 9)
                 {
@@ -491,7 +491,7 @@ fn mfp_find_target_vars(recipe: str) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     let i: u64 = 0
     while i < recipe.len() {
-        if mfp_word_equals(recipe.clone(), i, "TARGET") {
+        if mfp_word_equals(recipe, i, "TARGET") {
             let before_ok = i == 0 || !mfp_is_word_byte(recipe.byte(i - 1))
             if before_ok {
                 let mut_j = i + 6
@@ -536,12 +536,12 @@ fn mfp_walk_chain(
         .None => mfp_walk_edges(target, parsed, mut visited, mut recipes),
         .Some(recipe) => {
             recipes.push(recipe.clone())
-            mfp_walk_edges(target, parsed.clone(), mut visited, mut recipes)
-            for sub in mfp_find_sub_makes(recipe.clone()) {
-                mfp_walk_chain(sub, parsed.clone(), mut visited, mut recipes)
+            mfp_walk_edges(target, parsed, mut visited, mut recipes)
+            for sub in mfp_find_sub_makes(recipe) {
+                mfp_walk_chain(sub, parsed, mut visited, mut recipes)
             }
-            for sub in mfp_find_target_vars(recipe.clone()) {
-                mfp_walk_chain(sub, parsed.clone(), mut visited, mut recipes)
+            for sub in mfp_find_target_vars(recipe) {
+                mfp_walk_chain(sub, parsed, mut visited, mut recipes)
             }
         }
     }
@@ -598,7 +598,7 @@ fn mfp_detect_tool_in_text(text: str) -> Option<MfpToolMatch> {
                     break
                 }
             }
-            let chunk = if mut_i > 0 { mut_cmd[..mut_i].clone() } else { "".clone() }
+            let chunk = if mut_i > 0 { mut_cmd[..mut_i].clone() } else { "" }
             if chunk.len() == 0 {
                 mut_prefix = false
             } else {
@@ -612,7 +612,7 @@ fn mfp_detect_tool_in_text(text: str) -> Option<MfpToolMatch> {
                 }
             }
         }
-        let commands = shell_commands(mut_cmd.clone())
+        let commands = shell_commands(mut_cmd)
         let tokens: Vec<str> = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
         let mut_words = tokens.clone()
         if mut_words.len() > 0 && (mut_words[0] == "env" || mut_words[0] == "export") {
@@ -706,11 +706,11 @@ fn mfp_detect_tool_in_text(text: str) -> Option<MfpToolMatch> {
 
 pub fn detect_internal_parallel_tool(recipes: Vec<str>, variables: Map<str, str>) -> bool {
     for recipe in recipes.clone() {
-        match mfp_detect_tool_in_text(recipe.clone()) {
+        match mfp_detect_tool_in_text(recipe) {
             .Some(_) => return true,
             .None => {}
         }
-        let expanded = mfp_expand_expression(recipe.clone(), variables.clone())
+        let expanded = mfp_expand_expression(recipe, variables)
         if expanded != recipe {
             match mfp_detect_tool_in_text(expanded) {
                 .Some(_) => return true,

@@ -96,13 +96,13 @@ test "nox commands track noxfile paths and opaque directories" {
 test "nox commands combine environment and command evidence" {
     let env_true = collect_nox_commands(
         "nox -s tests",
-        nxc_env_with("NOX_DEFAULT_VENV_BACKEND", .Str("uv".clone())),
+        nxc_env_with("NOX_DEFAULT_VENV_BACKEND", .Str("uv")),
     )
     assert env_true.len() == 1 && !env_true[0].needs_uv
 
     let env_empty = collect_nox_commands(
         "nox -s tests",
-        nxc_env_with("NOX_DEFAULT_VENV_BACKEND", .Str("".clone())),
+        nxc_env_with("NOX_DEFAULT_VENV_BACKEND", .Str("")),
     )
     assert env_empty[0].needs_uv
 

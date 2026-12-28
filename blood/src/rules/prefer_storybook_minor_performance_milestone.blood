@@ -4,13 +4,13 @@ namespace actions_performance_lint
 
 fn psm_job_runs_storybook_build(job: WorkflowJob) -> bool {
     let build_tasks = Vec.new()
-    build_tasks.push("build".clone())
+    build_tasks.push("build")
     for step in job.steps {
         let run = step.run ?? ""
         if text_runs_tool(run, "build-storybook", Vec.new()) {
             return true
         }
-        if text_runs_tool(run, "storybook", build_tasks.clone()) {
+        if text_runs_tool(run, "storybook", build_tasks) {
             return true
         }
         for words in tool_invocations(run) {
@@ -45,26 +45,26 @@ fn psm_check(
     if minor >= target_minor {
         return Vec.new()
     }
-    if version_spec_is_below(spec.clone(), (major, target_minor, 0)) != .Some(true) {
+    if version_spec_is_below(spec, (major, target_minor, 0)) != .Some(true) {
         return Vec.new()
     }
     let (why_text, score): (str, u64) = if major == 6 {
         if minor <= 1 {
-            ("Storybook 6.1 improved startup and story-loading paths, but the strongest 6.x CI target is 6.5 because it added Webpack 5 support, filesystem cache support, lazy compilation support, and an experimental Vite builder path.".clone(), 49)
+            ("Storybook 6.1 improved startup and story-loading paths, but the strongest 6.x CI target is 6.5 because it added Webpack 5 support, filesystem cache support, lazy compilation support, and an experimental Vite builder path.", 49)
         } else if minor == 2 {
-            ("Storybook 6.2 introduced Story Store v6 and more efficient story management, but 6.5 is the higher-value 6.x CI milestone because Webpack 5 and filesystem cache support can reduce repeated build work.".clone(), 49)
+            ("Storybook 6.2 introduced Story Store v6 and more efficient story management, but 6.5 is the higher-value 6.x CI milestone because Webpack 5 and filesystem cache support can reduce repeated build work.", 49)
         } else if minor == 3 {
-            ("Storybook 6.3 optimized CSF and reduced Docs and Controls rerendering, but 6.5 adds the more direct CI build levers: Webpack 5 support, filesystem cache support, and an experimental Vite builder.".clone(), 49)
+            ("Storybook 6.3 optimized CSF and reduced Docs and Controls rerendering, but 6.5 adds the more direct CI build levers: Webpack 5 support, filesystem cache support, and an experimental Vite builder.", 49)
         } else {
-            ("Storybook 6.4 moved public Storybook output further toward code splitting and Docs/Canvas separation, but 6.5 is the stronger 6.x CI target because it adds Webpack 5 support and filesystem cache support that can materially affect build-storybook time.".clone(), 51)
+            ("Storybook 6.4 moved public Storybook output further toward code splitting and Docs/Canvas separation, but 6.5 is the stronger 6.x CI target because it adds Webpack 5 support and filesystem cache support that can materially affect build-storybook time.", 51)
         }
     } else {
         if minor <= 0 {
-            ("Storybook 7.0 is below several 7.x CI-relevant build improvements. The 7.1 through 7.3 line stabilized story index, lazy loading, Vite builder, and unnecessary reprocessing paths, while 7.6 is the stronger generic target because it substantially improved Webpack builder and module processing performance.".clone(), 49)
+            ("Storybook 7.0 is below several 7.x CI-relevant build improvements. The 7.1 through 7.3 line stabilized story index, lazy loading, Vite builder, and unnecessary reprocessing paths, while 7.6 is the stronger generic target because it substantially improved Webpack builder and module processing performance.", 49)
         } else if minor <= 3 {
-            ("Storybook 7.1 through 7.3 improved story index, lazy loading, Vite builder maturity, and unnecessary reprocessing paths, but 7.6 is the stronger 7.x CI target because it adds much larger Webpack builder, build pipeline, and module processing optimizations.".clone(), 49)
+            ("Storybook 7.1 through 7.3 improved story index, lazy loading, Vite builder maturity, and unnecessary reprocessing paths, but 7.6 is the stronger 7.x CI target because it adds much larger Webpack builder, build pipeline, and module processing optimizations.", 49)
         } else {
-            ("Storybook 7.4 and 7.5 improved the Docs and MDX pipeline, TypeScript handling, and addon processing, but 7.6 is the higher-value 7.x CI milestone because it significantly speeds up the Webpack builder and build/module processing path.".clone(), 51)
+            ("Storybook 7.4 and 7.5 improved the Docs and MDX pipeline, TypeScript handling, and addon processing, but 7.6 is the higher-value 7.x CI milestone because it significantly speeds up the Webpack builder and build/module processing path.", 51)
         }
     }
     let findings = Vec.new()
@@ -83,9 +83,9 @@ fn psm_check(
         }
         let details = LegacyWorkflowDiagnosticDetails.new(
             "Job \"${job.id}\" runs Storybook builds while the repository is on Storybook $spec, below the ${major}.${target_minor} build-performance milestone.",
-            why_text.clone(),
+            why_text,
             "If a major-version upgrade is not feasible yet, move Storybook from $spec to at least ${major}.${target_minor}.x as the highest-value ${major}.x CI build target.",
-            measurement_hint.clone(),
+            measurement_hint,
             ai_handoff,
             score,
         )
@@ -116,7 +116,7 @@ pub fn check_prefer_storybook_6_minor_performance_milestone(
     context: RuleContext,
 ) -> Vec<Diagnostic> {
     let meta = prefer_storybook_6_minor_performance_milestone_meta()
-    psm_check(workflow, context, meta, 6, 5, "Compare `build-storybook` wall-clock time, output size, Webpack cache hit behavior, and peak memory before and after upgrading to Storybook 6.5.x.".clone())
+    psm_check(workflow, context, meta, 6, 5, "Compare `build-storybook` wall-clock time, output size, Webpack cache hit behavior, and peak memory before and after upgrading to Storybook 6.5.x.")
 }
 
 pub fn check_prefer_storybook_7_minor_performance_milestone(
@@ -124,5 +124,5 @@ pub fn check_prefer_storybook_7_minor_performance_milestone(
     context: RuleContext,
 ) -> Vec<Diagnostic> {
     let meta = prefer_storybook_7_minor_performance_milestone_meta()
-    psm_check(workflow, context, meta, 7, 6, "Compare `build-storybook` wall-clock time, Docs and MDX build time, Webpack builder time, module processing time, and peak memory before and after upgrading to Storybook 7.6.x.".clone())
+    psm_check(workflow, context, meta, 7, 6, "Compare `build-storybook` wall-clock time, Docs and MDX build time, Webpack builder time, module processing time, and peak memory before and after upgrading to Storybook 7.6.x.")
 }

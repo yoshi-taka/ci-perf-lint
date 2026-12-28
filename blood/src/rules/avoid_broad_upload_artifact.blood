@@ -62,7 +62,7 @@ fn json_label(value: Option<YamlValue>) -> str {
             out.push("]")
             out
         }
-        _ => "null".clone()
+        _ => "null"
     }
 }
 

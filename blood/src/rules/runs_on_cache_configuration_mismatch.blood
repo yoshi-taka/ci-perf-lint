@@ -90,10 +90,10 @@ pub fn check_runs_on_cache_configuration_mismatch(workflow: WorkflowDocument) ->
         })
         let problems = Vec.new()
         if issues.missing_disk {
-            problems.push("`sticky_cache` is requested without a `sticky=` label".clone())
+            problems.push("`sticky_cache` is requested without a `sticky=` label")
         }
         if issues.container {
-            problems.push("`sticky_cache` is not supported in container jobs".clone())
+            problems.push("`sticky_cache` is not supported in container jobs")
         }
         if problems.len() == 0 {
             continue

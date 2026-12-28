@@ -4,7 +4,7 @@ namespace actions_performance_lint
 
 fn cfp_has_prefix(text: str, prefixes: Vec<str>) -> bool {
     for prefix in prefixes {
-        if text.starts_with(prefix.clone()) {
+        if text.starts_with(prefix) {
             return true
         }
     }
@@ -13,53 +13,53 @@ fn cfp_has_prefix(text: str, prefixes: Vec<str>) -> bool {
 
 fn cfp_provider_for_label(lower: str) -> str {
     let has_expr = lower.contains("$${{")
-    if cfp_has_prefix(lower.clone(), "archil- codebuild- beam- bitrise- buildkite- celesto- checklane- circleci- flamewill- groundbox- heaven- homemade- instabox- jog- latchkey- luxor- monkci- runcloud- runloft- puzl- runs-on= runs-on/ starsling- tuist- ubicloud- warp-ubuntu- warp-macos-".split(" ")) {
+    if cfp_has_prefix(lower, "archil- codebuild- beam- bitrise- buildkite- celesto- checklane- circleci- flamewill- groundbox- heaven- homemade- instabox- jog- latchkey- luxor- monkci- runcloud- runloft- puzl- runs-on= runs-on/ starsling- tuist- ubicloud- warp-ubuntu- warp-macos-".split(" ")) {
         if lower.starts_with("circleci-") {
-            return "circleci".clone()
+            return "circleci"
         }
-        if lower.starts_with("archil-") { return "archil".clone() }
-        if lower.starts_with("codebuild-") { return "aws-codebuild".clone() }
-        if lower.starts_with("beam-") { return "beam".clone() }
-        if lower.starts_with("bitrise-") { return "bitrise".clone() }
-        if lower.starts_with("buildkite-") { return "buildkite".clone() }
-        if lower.starts_with("celesto-") { return "celesto".clone() }
-        if lower.starts_with("checklane-") { return "checklane".clone() }
-        if lower.starts_with("flamewill-") { return "flamewill".clone() }
-        if lower.starts_with("groundbox-") { return "groundbox".clone() }
-        if lower.starts_with("heaven-") { return "heaven".clone() }
-        if lower.starts_with("homemade-") { return "homemade".clone() }
-        if lower.starts_with("instabox-") { return "instabox".clone() }
-        if lower.starts_with("jog-") { return "jog".clone() }
-        if lower.starts_with("latchkey-") { return "latchkey".clone() }
-        if lower.starts_with("luxor-") { return "luxor".clone() }
-        if lower.starts_with("monkci-") { return "monk-ci".clone() }
-        if lower.starts_with("runcloud-") { return "run-cloud".clone() }
-        if lower.starts_with("runloft-") { return "runloft".clone() }
-        if lower.starts_with("puzl-") { return "runjob".clone() }
-        if lower.starts_with("runs-on=") || lower.starts_with("runs-on/") { return "runs-on".clone() }
-        if lower.starts_with("starsling-") { return "starsling".clone() }
-        if lower.starts_with("tuist-") { return "tuist".clone() }
-        if lower.starts_with("ubicloud-") { return "ubicloud".clone() }
-        if lower.starts_with("warp-ubuntu-") || lower.starts_with("warp-macos-") { return "warpbuild".clone() }
+        if lower.starts_with("archil-") { return "archil" }
+        if lower.starts_with("codebuild-") { return "aws-codebuild" }
+        if lower.starts_with("beam-") { return "beam" }
+        if lower.starts_with("bitrise-") { return "bitrise" }
+        if lower.starts_with("buildkite-") { return "buildkite" }
+        if lower.starts_with("celesto-") { return "celesto" }
+        if lower.starts_with("checklane-") { return "checklane" }
+        if lower.starts_with("flamewill-") { return "flamewill" }
+        if lower.starts_with("groundbox-") { return "groundbox" }
+        if lower.starts_with("heaven-") { return "heaven" }
+        if lower.starts_with("homemade-") { return "homemade" }
+        if lower.starts_with("instabox-") { return "instabox" }
+        if lower.starts_with("jog-") { return "jog" }
+        if lower.starts_with("latchkey-") { return "latchkey" }
+        if lower.starts_with("luxor-") { return "luxor" }
+        if lower.starts_with("monkci-") { return "monk-ci" }
+        if lower.starts_with("runcloud-") { return "run-cloud" }
+        if lower.starts_with("runloft-") { return "runloft" }
+        if lower.starts_with("puzl-") { return "runjob" }
+        if lower.starts_with("runs-on=") || lower.starts_with("runs-on/") { return "runs-on" }
+        if lower.starts_with("starsling-") { return "starsling" }
+        if lower.starts_with("tuist-") { return "tuist" }
+        if lower.starts_with("ubicloud-") { return "ubicloud" }
+        if lower.starts_with("warp-ubuntu-") || lower.starts_with("warp-macos-") { return "warpbuild" }
     }
     if !has_expr {
         if lower == "jog" {
-            return "jog".clone()
+            return "jog"
         }
         if lower == "boat" || lower.starts_with("boat-") && (lower == "boat-small" || lower == "boat-large" || lower == "boat-xlarge" || lower == "boat-small/debug" || lower == "boat-large/debug" || lower == "boat-xlarge/debug" || lower == "boat/debug") {
-            return "boat".clone()
+            return "boat"
         }
         if lower.starts_with("avrea-") && (lower.starts_with("avrea-ubuntu-") || lower.starts_with("avrea-windows-") || lower.starts_with("avrea-macos-")) {
-            return "avrea".clone()
+            return "avrea"
         }
         if lower.starts_with("blacksmith-") || lower == "blacksmith" || lower.starts_with("blacksmith;") {
-            return "blacksmith".clone()
+            return "blacksmith"
         }
         if lower.starts_with("depot-") && (lower.starts_with("depot-ubuntu-") || lower.starts_with("depot-windows-") || lower.starts_with("depot-macos-")) {
-            return "depot".clone()
+            return "depot"
         }
         if lower.starts_with("nscloud-") && (lower.starts_with("nscloud-ubuntu-") || lower.starts_with("nscloud-windows-") || lower.starts_with("nscloud-macos-")) {
-            return "namespace".clone()
+            return "namespace"
         }
         if lower.starts_with("namespace-profile-") && lower.len() > 18 {
             let rest = lower[18..]
@@ -77,11 +77,11 @@ fn cfp_provider_for_label(lower: str) -> str {
                 ok
             }
             if all_ok {
-                return "namespace".clone()
+                return "namespace"
             }
         }
     }
-    "".clone()
+    ""
 }
 
 fn cfp_provider_for_labels(labels: Vec<str>) -> str {
@@ -91,32 +91,32 @@ fn cfp_provider_for_labels(labels: Vec<str>) -> str {
             return provider
         }
     }
-    "".clone()
+    ""
 }
 
 fn cfp_provider_for_workflow(path: str) -> str {
     let lower = ascii_lower(path)
     if lower.contains(".avrea/workflows/") {
-        return "avrea".clone()
+        return "avrea"
     }
     if lower.contains(".depot/workflows/") {
-        return "depot".clone()
+        return "depot"
     }
-    "".clone()
+    ""
 }
 
 fn cfp_provider_for_action(uses: str) -> str {
     let lower = ascii_lower(uses)
-    if lower.starts_with("bitrise-io/") { return "bitrise".clone() }
-    if lower.starts_with("useblacksmith/") { return "blacksmith".clone() }
-    if lower.starts_with("buildkite/") { return "buildkite".clone() }
-    if lower.starts_with("circleci-public/") { return "circleci".clone() }
-    if lower.starts_with("depot/") { return "depot".clone() }
-    if lower.starts_with("namespacelabs/") || lower.starts_with("namespace-actions/") { return "namespace".clone() }
-    if lower.starts_with("runs-on/") { return "runs-on".clone() }
-    if lower.starts_with("tuist/") { return "tuist".clone() }
-    if lower.starts_with("warpbuilds/") { return "warpbuild".clone() }
-    "".clone()
+    if lower.starts_with("bitrise-io/") { return "bitrise" }
+    if lower.starts_with("useblacksmith/") { return "blacksmith" }
+    if lower.starts_with("buildkite/") { return "buildkite" }
+    if lower.starts_with("circleci-public/") { return "circleci" }
+    if lower.starts_with("depot/") { return "depot" }
+    if lower.starts_with("namespacelabs/") || lower.starts_with("namespace-actions/") { return "namespace" }
+    if lower.starts_with("runs-on/") { return "runs-on" }
+    if lower.starts_with("tuist/") { return "tuist" }
+    if lower.starts_with("warpbuilds/") { return "warpbuild" }
+    ""
 }
 
 fn cfp_job_action_vendor(job: WorkflowJob) -> str {
@@ -131,7 +131,7 @@ fn cfp_job_action_vendor(job: WorkflowJob) -> str {
             .None => {}
         }
     }
-    "".clone()
+    ""
 }
 
 fn cfp_is_standard_label(label: str) -> bool {
@@ -169,7 +169,7 @@ fn cfp_has_digit_core(lower: str, start: u64) -> bool {
 fn cfp_larger_pattern(lower: str) -> bool {
     if lower.ends_with("large") {
         for suffix in "xxlarge xlarge large".split(" ") {
-            if lower.ends_with(suffix.clone()) {
+            if lower.ends_with(suffix) {
                 let prefix_start = lower.len() - suffix.len()
                 if prefix_start == 0 || lower.byte(prefix_start - 1) == 45 {
                     return true
@@ -180,7 +180,7 @@ fn cfp_larger_pattern(lower: str) -> bool {
     let i: u64 = 0
     while i < lower.len() {
         if i == 0 || lower.byte(i - 1) == 45 {
-            if cfp_has_digit_core(lower.clone(), i) {
+            if cfp_has_digit_core(lower, i) {
                 return true
             }
         }
@@ -194,7 +194,7 @@ fn cfp_is_larger_label(label: str) -> bool {
     if lower.contains("$${{") {
         return false
     }
-    if cfp_is_standard_label(lower.clone()) {
+    if cfp_is_standard_label(lower) {
         return false
     }
     cfp_larger_pattern(lower)
@@ -250,11 +250,11 @@ struct CfpTarget {
 
 fn cfp_reason_text(reason: str) -> str {
     if reason == "larger" {
-        "estimated as GitHub larger runners".clone()
+        "estimated as GitHub larger runners"
     } else if reason == "unknown" {
-        "not identifiable as standard GitHub-hosted, external-provider, or self-hosted runners, so they may be larger runners".clone()
+        "not identifiable as standard GitHub-hosted, external-provider, or self-hosted runners, so they may be larger runners"
     } else {
-        "CircleCI runner labels".clone()
+        "CircleCI runner labels"
     }
 }
 
@@ -288,10 +288,10 @@ fn cfp_classify_labels(labels: Vec<str>) -> Option<CfpTarget> {
     for label in labels.clone() {
         lowered.push(ascii_lower(label))
     }
-    let provider = cfp_provider_for_labels(lowered.clone())
+    let provider = cfp_provider_for_labels(lowered)
     if provider.len() > 0 {
         if provider == "circleci" {
-            return .Some(CfpTarget { labels: labels.clone(), reason: "circleci".clone() })
+            return .Some(CfpTarget { labels: labels.clone(), reason: "circleci" })
         }
         return .None
     }
@@ -322,7 +322,7 @@ fn cfp_classify_labels(labels: Vec<str>) -> Option<CfpTarget> {
         found
     }
     if larger {
-        return .Some(CfpTarget { labels: labels.clone(), reason: "larger".clone() })
+        return .Some(CfpTarget { labels: labels.clone(), reason: "larger" })
     }
     let has_expr = {
         let found = false
@@ -344,24 +344,24 @@ fn cfp_classify_labels(labels: Vec<str>) -> Option<CfpTarget> {
             found
         }
         if fixed_larger {
-            return .Some(CfpTarget { labels: labels.clone(), reason: "larger".clone() })
+            return .Some(CfpTarget { labels: labels.clone(), reason: "larger" })
         }
         return .None
     }
-    .Some(CfpTarget { labels: labels.clone(), reason: "unknown".clone() })
+    .Some(CfpTarget { labels: labels.clone(), reason: "unknown" })
 }
 
 pub fn collect_github_consider_faster_ci_provider(workflows: Vec<WorkflowDocument>) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let recommendation = "Consider alternative CI providers for better performance and cost efficiency. Compare runner performance and pricing at https://runnersbench.com/."
     for workflow in workflows {
-        let workflow_vendor = cfp_provider_for_workflow(workflow.relative_path.clone())
+        let workflow_vendor = cfp_provider_for_workflow(workflow.relative_path)
         for job in workflow.jobs {
             if job.uses_reusable_workflow {
                 continue
             }
             let job_vendor = cfp_job_action_vendor(job)
-            let vendor = if workflow_vendor.len() > 0 { workflow_vendor.clone() } else { job_vendor.clone() }
+            let vendor = if workflow_vendor.len() > 0 { workflow_vendor } else { job_vendor.clone() }
             if vendor.len() > 0 && vendor != "circleci" {
                 continue
             }
@@ -390,8 +390,8 @@ pub fn collect_github_consider_faster_ci_provider(workflows: Vec<WorkflowDocumen
                 }
                 if !has_circle {
                     let labels: Vec<str> = Vec.new()
-                    labels.push("CircleCI".clone())
-                    targets.push(CfpTarget { labels: labels.clone(), reason: "circleci".clone() })
+                    labels.push("CircleCI")
+                    targets.push(CfpTarget { labels: labels.clone(), reason: "circleci" })
                 }
             }
             if targets.len() == 0 {
@@ -405,18 +405,18 @@ pub fn collect_github_consider_faster_ci_provider(workflows: Vec<WorkflowDocumen
             let diagnostic = Diagnostic.new(
                 "consider-faster-ci-provider",
                 .Warning,
-                workflow.relative_path.clone(),
-                SourceLocation.new(workflow.relative_path.clone(), 1, 1),
+                workflow.relative_path,
+                SourceLocation.new(workflow.relative_path, 1, 1),
                 message,
             )
             let loc = get_location(workflow, .Some(location_node))
             diagnostic.location.line = loc.line
             diagnostic.location.column = loc.column
             diagnostic.confidence = .Medium
-            diagnostic.docs_path = "docs/rules/consider-faster-ci-provider.md".clone()
-            diagnostic.why = "Runner choice affects both queue time and price per minute. Standard GitHub-hosted runners are excluded because public repositories can use them for free, while external provider runners and explicit self-hosted runners are already deliberate infrastructure choices. Larger and unclassified runners are the cases worth comparing across providers.".clone()
-            diagnostic.suggestion = "Compare the current runner labels, queue time, and cost against another CI provider before changing anything. Keep external provider runners and self-hosted runners unchanged.".clone()
-            diagnostic.measurement_hint = "Compare median queue time, job wall-clock time, and cost per run for the same workload on both providers. Verify cache, artifact, secret, networking, and hardware requirements before migrating.".clone()
+            diagnostic.docs_path = "docs/rules/consider-faster-ci-provider.md"
+            diagnostic.why = "Runner choice affects both queue time and price per minute. Standard GitHub-hosted runners are excluded because public repositories can use them for free, while external provider runners and explicit self-hosted runners are already deliberate infrastructure choices. Larger and unclassified runners are the cases worth comparing across providers."
+            diagnostic.suggestion = "Compare the current runner labels, queue time, and cost against another CI provider before changing anything. Keep external provider runners and self-hosted runners unchanged."
+            diagnostic.measurement_hint = "Compare median queue time, job wall-clock time, and cost per run for the same workload on both providers. Verify cache, artifact, secret, networking, and hardware requirements before migrating."
             diagnostic.ai_handoff = "Review ${workflow.relative_path} job \"${job.id}\" and its runner labels. Confirm whether the labels are larger or genuinely unclassified before recommending a provider migration. Do not change required checks or runner-specific steps blindly; compare queue time, wall-clock time, and cost.".clone()
             diagnostic.score = 30
             findings.push(diagnostic)

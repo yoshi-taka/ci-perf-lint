@@ -83,8 +83,8 @@ fn mbc_has_blood_cache_step(workflow: WorkflowDocument, job: WorkflowJob) -> boo
         if step_is_statically_disabled(workflow.doc, step) || !mbc_is_cache_step(step) {
             continue
         }
-        for path in mbc_cache_paths(step.clone()) {
-            if mbc_path_covers_blood_cache(path.clone()) {
+        for path in mbc_cache_paths(step) {
+            if mbc_path_covers_blood_cache(path) {
                 return true
             }
         }
@@ -118,24 +118,24 @@ pub fn check_missing_blood_cache(
                 .None => {}
             }
         }
-        if !mut_runs_blood || mbc_has_blood_cache_step(workflow, job.clone()) {
+        if !mut_runs_blood || mbc_has_blood_cache_step(workflow, job) {
             continue
         }
         let spec = get_runs_on_spec(workflow.doc, job)
         let windows = spec.is_windows
         let cache_path = if windows {
-            "D:\\blood-cache\\objs, D:\\blood-cache\\v1\\pkgs".clone()
+            "D:\\blood-cache\\objs, D:\\blood-cache\\v1\\pkgs"
         } else {
-            "~/.cache/blood/objs, ~/.cache/blood/v1/pkgs".clone()
+            "~/.cache/blood/objs, ~/.cache/blood/v1/pkgs"
         }
         let message = "Job \"${job.id}\" runs Blood without caching its compiler cache (`$cache_path`).".clone()
-        let why = "Since Blood 0.0.23 the compiler cache/store lives outside the toolchain directory: ~/.cache/blood on Linux/macOS and %LOCALAPPDATA%\\blood\\cache on Windows. Caching only ~/.blood or D:\\blood-toolchain restores the executable but leaves objs/, v1/pkgs/ and test/cohort artifacts cold, so check/test/build recompute or relink work on every fresh runner. Cache the portable compiler-cache subpaths instead of the whole cache; avoid caching v1/ws on Windows because its workspace key includes the checkout path's FileId and is reset on a fresh runner.".clone()
+        let why = "Since Blood 0.0.23 the compiler cache/store lives outside the toolchain directory: ~/.cache/blood on Linux/macOS and %LOCALAPPDATA%\\blood\\cache on Windows. Caching only ~/.blood or D:\\blood-toolchain restores the executable but leaves objs/, v1/pkgs/ and test/cohort artifacts cold, so check/test/build recompute or relink work on every fresh runner. Cache the portable compiler-cache subpaths instead of the whole cache; avoid caching v1/ws on Windows because its workspace key includes the checkout path's FileId and is reset on a fresh runner."
         let suggestion = if windows {
-            "Set BLOOD_CACHE_DIR: D:\\blood-cache and cache only D:\\blood-cache\\objs and D:\\blood-cache\\v1\\pkgs with a key containing OS/arch, the Blood version and a lockfile/source hash plus restore-keys. Keep the toolchain cache (D:\\blood-toolchain or ~/.blood) separate, do not cache the workspace store (v1/ws), and optionally prune with `blood cache prune --max-gb`.".clone()
+            "Set BLOOD_CACHE_DIR: D:\\blood-cache and cache only D:\\blood-cache\\objs and D:\\blood-cache\\v1\\pkgs with a key containing OS/arch, the Blood version and a lockfile/source hash plus restore-keys. Keep the toolchain cache (D:\\blood-toolchain or ~/.blood) separate, do not cache the workspace store (v1/ws), and optionally prune with `blood cache prune --max-gb`."
         } else {
-            "Cache ~/.cache/blood/objs and ~/.cache/blood/v1/pkgs (or equivalent BLOOD_CACHE_DIR subpaths) with a key containing OS/arch, the Blood version and a lockfile/source hash plus restore-keys. The ~/.blood toolchain cache alone does not include the compiler cache/store; optionally prune with `blood cache prune --max-gb`.".clone()
+            "Cache ~/.cache/blood/objs and ~/.cache/blood/v1/pkgs (or equivalent BLOOD_CACHE_DIR subpaths) with a key containing OS/arch, the Blood version and a lockfile/source hash plus restore-keys. The ~/.blood toolchain cache alone does not include the compiler cache/store; optionally prune with `blood cache prune --max-gb`."
         }
-        let measurement = "Compare blood check/test/build wall time on a cold vs restored cache, and measure cache restore/save time and archive size on the same runner. Verify changed sources still rebuild the affected objects/tests and that cached binaries work.".clone()
+        let measurement = "Compare blood check/test/build wall time on a cold vs restored cache, and measure cache restore/save time and archive size on the same runner. Verify changed sources still rebuild the affected objects/tests and that cached binaries work."
         let ai = "Review ${workflow.relative_path} job \"${job.id}\": it runs Blood check/test/build but no cache covers the Blood compiler cache. Add a cache step for portable compiler-cache subpaths (${cache_path}) keyed by OS/arch, Blood version, package/lock hash and restore-keys; on Windows set BLOOD_CACHE_DIR to a D: path and avoid caching v1/ws. Preserve existing toolchain caches and measure cold vs warm restore/total time.".clone()
         let details = LegacyWorkflowDiagnosticDetails.new(
             message,
@@ -145,7 +145,7 @@ pub fn check_missing_blood_cache(
             ai,
             40,
         )
-        findings.push(build_diagnostic(workflow, meta.clone(), .Some(job.node), .Legacy(details)))
+        findings.push(build_diagnostic(workflow, meta, .Some(job.node), .Legacy(details)))
     }
     findings
 }

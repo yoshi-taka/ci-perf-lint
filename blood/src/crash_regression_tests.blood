@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 test "blank comment scanner preserves non-ASCII strings and offsets" {
     let text = "const s = \"日本語\"; // コメント\n/* 絵文字 🙂 */\nconst t = 'é';\n"
-    let blanked = jsp_blank_comments(text.clone())
+    let blanked = jsp_blank_comments(text)
     assert blanked.len() == text.len()
     assert blanked.contains("日本語")
     assert blanked.contains("'é'")
@@ -15,8 +15,8 @@ test "blank comment scanner preserves non-ASCII strings and offsets" {
 fn cr_repo_eslint_context(config: str) -> RuleContext {
     let ctx = RuleContext.new()
     let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("eslint.config.js".clone())
-    let _ = scan.text_cache.insert("eslint.config.js".clone(), config.clone())
+    let _ = scan.known_paths.insert("eslint.config.js")
+    let _ = scan.text_cache.insert("eslint.config.js", config.clone())
     ctx.scan_context = .Some(scan.clone())
     ctx
 }

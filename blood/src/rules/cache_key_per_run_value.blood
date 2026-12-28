@@ -178,7 +178,7 @@ fn prc_offender_path(workflow: WorkflowDocument, step: WorkflowStep) -> str {
     let paths = prc_cache_path_entries(workflow, step)
     let text = join_strs(paths, ", ")
     if text.is_empty() {
-        "dependency cache".clone()
+        "dependency cache"
     } else {
         text
     }

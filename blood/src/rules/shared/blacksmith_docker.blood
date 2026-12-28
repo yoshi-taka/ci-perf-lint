@@ -70,7 +70,7 @@ pub fn blacksmith_docker_builds(workflow: WorkflowDocument) -> Vec<BlacksmithDoc
             }
             let uses = match step.uses {
                 .Some(u) => ascii_lower(u),
-                .None => "".clone()
+                .None => ""
             }
             let environment = effective_step_environment(workflow, job, step)
             let override = environment_has_builder_env(environment)

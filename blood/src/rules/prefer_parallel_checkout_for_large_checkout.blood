@@ -81,10 +81,10 @@ fn ppc_checkout_workers_value(args: Vec<str>) -> Option<bool> {
         .None
     }
     let .Some(raw) = raw_value else { return .None }
-    if raw.len() == 0 || !all_digits(raw.clone()) {
+    if raw.len() == 0 || !all_digits(raw) {
         return .None
     }
-    let workers = std.num.parse_u64(raw.clone()) catch { _ => return .None }
+    let workers = std.num.parse_u64(raw) catch { _ => return .None }
     .Some(workers == 0 || workers >= 2)
 }
 
@@ -104,7 +104,7 @@ fn ppc_update_parallel_checkout_state(run: str, current: bool) -> bool {
             continue
         }
         let args = words.slice(2, words.len())
-        if !ppc_args_have_global_scope(args.clone()) {
+        if !ppc_args_have_global_scope(args) {
             continue
         }
         match ppc_checkout_workers_value(args) {
@@ -168,7 +168,7 @@ fn ppc_job_checkout_evidence(workflow: WorkflowDocument, job: WorkflowJob) -> Pp
             i += 1
             continue
         }
-        if !ppc_parallel_checkout_enabled_at_checkout(enabled_steps.clone(), i) {
+        if !ppc_parallel_checkout_enabled_at_checkout(enabled_steps, i) {
             parallel_enabled = false
         }
         i += 1

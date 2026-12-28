@@ -80,7 +80,7 @@ fn nam_uses_release_publishing(step: WorkflowStep) -> bool {
 /// Only a literal artifact name can be matched to a consumer.
 fn nam_artifact_name(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> {
     match nam_with_get(workflow, step, "name") {
-        .None => .Some("artifact".clone()),
+        .None => .Some("artifact"),
         .Some(.Str(name)) => {
             if name.contains("$${{") {
                 .None

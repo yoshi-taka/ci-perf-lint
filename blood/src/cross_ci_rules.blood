@@ -9,8 +9,8 @@ fn cx_has_non_depot_build_command(text: str) -> bool {
             continue
         }
         let tool = inv[0].clone()
-        let action = if inv.len() > 1 { inv[1].clone() } else { "".clone() }
-        let sub = if inv.len() > 2 { inv[2].clone() } else { "".clone() }
+        let action = if inv.len() > 1 { inv[1].clone() } else { "" }
+        let sub = if inv.len() > 2 { inv[2].clone() } else { "" }
         if tool == "docker" && (action == "build" || (action == "buildx" && sub == "build")) {
             return true
         }
@@ -19,16 +19,16 @@ fn cx_has_non_depot_build_command(text: str) -> bool {
 }
 
 fn cx_uses_only_depot_commands(text: str) -> bool {
-    depot_command_arguments(text.clone()).len() > 0 && !cx_has_non_depot_build_command(text)
+    depot_command_arguments(text).len() > 0 && !cx_has_non_depot_build_command(text)
 }
 
 fn cx_has_layer_cache(args: Vec<str>) -> bool {
-    for value in docker_build_option_values(args.clone(), "--cache-from".clone()) {
+    for value in docker_build_option_values(args, "--cache-from") {
         if value.trim().len() > 0 {
             return true
         }
     }
-    for value in docker_build_option_values(args, "--cache-to".clone()) {
+    for value in docker_build_option_values(args, "--cache-to") {
         if value.trim().len() > 0 {
             return true
         }
@@ -50,38 +50,38 @@ fn cx_push_docker_finding(
         "Job \"${job_name}\" runs a Docker build without visible layer cache configuration.".clone()
     }
     let why = if missing_remote_docker_cache {
-        "CircleCI's remote Docker environment starts without layer caching unless `docker_layer_caching: true` is set. The build then repeats unchanged COPY and RUN work on every run.".clone()
+        "CircleCI's remote Docker environment starts without layer caching unless `docker_layer_caching: true` is set. The build then repeats unchanged COPY and RUN work on every run."
     } else {
-        "Docker layer caches avoid repeating unchanged COPY and RUN work. Without an explicit cache backend, CI runners that start clean rebuild all layers on every run.".clone()
+        "Docker layer caches avoid repeating unchanged COPY and RUN work. Without an explicit cache backend, CI runners that start clean rebuild all layers on every run."
     }
     let suggestion = if missing_remote_docker_cache {
-        "Set `docker_layer_caching: true` on the setup_remote_docker step if the plan and Docker version support it, or add an explicit `--cache-from`/`--cache-to` backend.".clone()
+        "Set `docker_layer_caching: true` on the setup_remote_docker step if the plan and Docker version support it, or add an explicit `--cache-from`/`--cache-to` backend."
     } else {
-        "Add a cache backend appropriate for this runner: `docker buildx build --cache-from type=registry,ref=<cache-image>` (add `--cache-to type=registry,ref=<cache-image>,mode=max` when exporting), or a CI-provider cache volume/mount. Keep authentication and registry support in mind.".clone()
+        "Add a cache backend appropriate for this runner: `docker buildx build --cache-from type=registry,ref=<cache-image>` (add `--cache-to type=registry,ref=<cache-image>,mode=max` when exporting), or a CI-provider cache volume/mount. Keep authentication and registry support in mind."
     }
     let diagnostic = Diagnostic.new(
         "docker-build-without-layer-cache",
         .Warning,
-        relative_path.clone(),
-        SourceLocation.new(relative_path.clone(), line, column),
+        relative_path,
+        SourceLocation.new(relative_path, line, column),
         message,
     )
     diagnostic.confidence = .Medium
-    diagnostic.docs_path = "docs/rules/docker-build-without-layer-cache.md".clone()
+    diagnostic.docs_path = "docs/rules/docker-build-without-layer-cache.md"
     diagnostic.why = why
     diagnostic.suggestion = suggestion
-    diagnostic.measurement_hint = "Compare Docker build wall-clock time and cache-hit output before and after enabling a remote or persistent cache backend.".clone()
+    diagnostic.measurement_hint = "Compare Docker build wall-clock time and cache-hit output before and after enabling a remote or persistent cache backend."
     diagnostic.ai_handoff = "Review ${relative_path} job \"${job_name}\" and add an explicit Docker layer cache backend if the runner starts clean. Verify the registry, remote Docker caching, or cache volume is available to this CI provider.".clone()
     diagnostic.score = 72
     findings.push(diagnostic)
 }
 
 fn cx_command_is_offending_docker_build(text: str) -> bool {
-    if cx_uses_only_depot_commands(text.clone()) {
+    if cx_uses_only_depot_commands(text) {
         return false
     }
     for args in docker_build_arguments(text) {
-        if docker_build_flag(args.clone(), "--no-cache".clone()) || cx_has_layer_cache(args) {
+        if docker_build_flag(args, "--no-cache") || cx_has_layer_cache(args) {
             continue
         }
         return true
@@ -114,7 +114,7 @@ pub fn collect_docker_build_without_layer_cache_buildkite(
             } else if step.key.len() > 0 {
                 step.key.clone()
             } else {
-                "(unnamed)".clone()
+                "(unnamed)"
             }
             let line = if step.command_line > 0 { step.command_line } else { step.line }
             let column = if step.command_column > 0 { step.command_column } else { step.column }
@@ -128,7 +128,7 @@ pub fn collect_docker_build_without_layer_cache_buildkite(
             if mut_offending {
                 cx_push_docker_finding(
                     mut findings,
-                    doc.relative_path.clone(),
+                    doc.relative_path,
                     line,
                     column,
                     label,
@@ -175,7 +175,7 @@ pub fn collect_docker_build_without_layer_cache_circleci(
                 if step.command.len() == 0 {
                     continue
                 }
-                if cx_command_is_offending_docker_build(step.command.clone()) {
+                if cx_command_is_offending_docker_build(step.command) {
                     mut_offending = true
                     mut_line = if step.command_line > 0 { step.command_line } else { step.line }
                     mut_column = if step.command_column > 0 { step.command_column } else { step.column }
@@ -185,7 +185,7 @@ pub fn collect_docker_build_without_layer_cache_circleci(
             if mut_offending {
                 cx_push_docker_finding(
                     mut findings,
-                    doc.relative_path.clone(),
+                    doc.relative_path,
                     mut_line,
                     mut_column,
                     job.name.clone(),
@@ -207,7 +207,7 @@ pub fn collect_docker_build_without_layer_cache_gitlab(
             let mut_line: u64 = job.line
             let mut_column: u64 = job.column
             for entry in job.script_entries.clone() {
-                if cx_command_is_offending_docker_build(entry.text.clone()) {
+                if cx_command_is_offending_docker_build(entry.text) {
                     mut_offending = true
                     mut_line = entry.line
                     mut_column = entry.column
@@ -217,10 +217,10 @@ pub fn collect_docker_build_without_layer_cache_gitlab(
             if mut_offending {
                 cx_push_docker_finding(
                     mut findings,
-                    doc.relative_path.clone(),
+                    doc.relative_path,
                     mut_line,
                     mut_column,
-                    job.name.clone(),
+                    job.name,
                     false,
                 )
             }
@@ -241,19 +241,19 @@ fn cx_push_missing_cache_finding(
     let diagnostic = Diagnostic.new(
         "missing-dependency-cache",
         .Suggestion,
-        relative_path.clone(),
-        SourceLocation.new(relative_path.clone(), line, column),
+        relative_path,
+        SourceLocation.new(relative_path, line, column),
         "Job \"${job_name}\" installs dependencies (${family_labels}) without a visible dependency cache.".clone(),
     )
     diagnostic.confidence = .Medium
-    diagnostic.docs_path = "docs/rules/missing-dependency-cache.md".clone()
-    diagnostic.why = "Clean CI runners re-download and re-install dependencies on every run when the provider cache is not configured. The relative benefit depends on install duration and cache restore/save overhead.".clone()
+    diagnostic.docs_path = "docs/rules/missing-dependency-cache.md"
+    diagnostic.why = "Clean CI runners re-download and re-install dependencies on every run when the provider cache is not configured. The relative benefit depends on install duration and cache restore/save overhead."
     diagnostic.suggestion = if is_circleci {
-        "If this install path is expensive, add `save_cache`/`restore_cache` steps keyed on the lockfile and verify total job time improves.".clone()
+        "If this install path is expensive, add `save_cache`/`restore_cache` steps keyed on the lockfile and verify total job time improves."
     } else {
-        "If this install path is expensive, configure GitLab CI `cache:` keyed on the lockfile and verify total job time improves.".clone()
+        "If this install path is expensive, configure GitLab CI `cache:` keyed on the lockfile and verify total job time improves."
     }
-    diagnostic.measurement_hint = "Compare total job duration, not just install duration, before and after enabling dependency caching.".clone()
+    diagnostic.measurement_hint = "Compare total job duration, not just install duration, before and after enabling dependency caching."
     diagnostic.ai_handoff = "Review ${relative_path} job \"${job_name}\" and test whether the CI provider cache improves total job time before keeping it.".clone()
     diagnostic.score = 38
     findings.push(diagnostic)
@@ -307,7 +307,7 @@ pub fn collect_missing_dependency_cache_circleci(docs: Vec<CircleCiDocument>) ->
                 if step.command.len() == 0 {
                     continue
                 }
-                match detect_install_command_from_text(step.command.clone()) {
+                match detect_install_command_from_text(step.command) {
                     .Some(family) => {
                         if mut_first {
                             mut_line = if step.command_line > 0 { step.command_line } else { step.line }
@@ -321,7 +321,7 @@ pub fn collect_missing_dependency_cache_circleci(docs: Vec<CircleCiDocument>) ->
                     .None => {}
                 }
             }
-            if families.len() == 0 || cx_circleci_job_cache_covered(doc.clone(), job.clone()) {
+            if families.len() == 0 || cx_circleci_job_cache_covered(doc, job) {
                 continue
             }
             let labels: Vec<str> = Vec.new()
@@ -330,11 +330,11 @@ pub fn collect_missing_dependency_cache_circleci(docs: Vec<CircleCiDocument>) ->
             }
             cx_push_missing_cache_finding(
                 mut findings,
-                doc.relative_path.clone(),
+                doc.relative_path,
                 mut_line,
                 mut_column,
-                job.name.clone(),
-                join_strs(labels, ", ".clone()),
+                job.name,
+                join_strs(labels, ", "),
                 true,
             )
         }
@@ -351,7 +351,7 @@ pub fn collect_missing_dependency_cache_gitlab(docs: Vec<GitlabCiDocument>) -> V
             let mut_column: u64 = job.column
             let mut_first = true
             for entry in job.script_entries.clone() {
-                match detect_install_command_from_text(entry.text.clone()) {
+                match detect_install_command_from_text(entry.text) {
                     .Some(family) => {
                         if mut_first {
                             mut_line = entry.line
@@ -377,11 +377,11 @@ pub fn collect_missing_dependency_cache_gitlab(docs: Vec<GitlabCiDocument>) -> V
             }
             cx_push_missing_cache_finding(
                 mut findings,
-                doc.relative_path.clone(),
+                doc.relative_path,
                 mut_line,
                 mut_column,
-                job.name.clone(),
-                join_strs(labels, ", ".clone()),
+                job.name,
+                join_strs(labels, ", "),
                 false,
             )
         }
@@ -415,7 +415,7 @@ fn cx_parse_node_major(version: str) -> Option<u64> {
 
 fn cx_extract_node_major(text: str) -> Option<u64> {
     let trimmed = text.trim().clone()
-    match cx_parse_node_major(trimmed.clone()) {
+    match cx_parse_node_major(trimmed) {
         .Some(v) => return .Some(v),
         .None => {}
     }
@@ -437,7 +437,7 @@ fn cx_extract_node_major(text: str) -> Option<u64> {
 }
 
 fn cx_pkg_value(scan: RepositoryScanContext) -> YamlValue {
-    match scan.cached_text("package.json".clone()) {
+    match scan.cached_text("package.json") {
         .Some(text) => match parse_package_json_object_text(text) {
             .Some(v) => v,
             .None => .Null
@@ -447,7 +447,7 @@ fn cx_pkg_value(scan: RepositoryScanContext) -> YamlValue {
 }
 
 fn cx_repo_node_version(scan: RepositoryScanContext) -> Option<u64> {
-    match scan.cached_text(".node-version".clone()) {
+    match scan.cached_text(".node-version") {
         .Some(text) => {
             if text.trim().len() > 0 {
                 match cx_extract_node_major(text) {
@@ -458,7 +458,7 @@ fn cx_repo_node_version(scan: RepositoryScanContext) -> Option<u64> {
         }
         .None => {}
     }
-    match scan.cached_text(".nvmrc".clone()) {
+    match scan.cached_text(".nvmrc") {
         .Some(text) => {
             if text.trim().len() > 0 {
                 match cx_extract_node_major(text) {
@@ -475,7 +475,7 @@ fn cx_repo_node_version(scan: RepositoryScanContext) -> Option<u64> {
             for pair in pairs {
                 if pair.key == "node" {
                     match pair.value {
-                        .Str(s) => return cx_extract_node_major(s.clone()),
+                        .Str(s) => return cx_extract_node_major(s),
                         _ => return .None
                     }
                 }
@@ -498,7 +498,7 @@ fn cx_node_version_from_image(image: str) -> Option<u64> {
     let lower = ascii_lower(image.trim().clone())
     let mut_pos: u64 = 0
     while mut_pos < lower.len() {
-        let rel = lower[mut_pos..].find("node".clone()) ?? lower.len()
+        let rel = lower[mut_pos..].find("node") ?? lower.len()
         if rel >= lower.len() {
             return .None
         }
@@ -534,7 +534,7 @@ fn cx_has_known_hooks_in_scan(
     }
     let .Some(scan) = scan_opt else { return false }
     let manifest = if directory == "." || directory.len() == 0 {
-        "package.json".clone()
+        "package.json"
     } else {
         let joined = mbc_posix_normalize("${directory}/package.json".clone())
         if joined.starts_with("../") {
@@ -631,10 +631,10 @@ fn cx_compatibility_evidence(scan_opt: Option<RepositoryScanContext>, script: st
         _ => {}
     }
     ctx.npm.package_script_env_references.sort()
-    match scan.cached_text(".npmrc".clone()) {
+    match scan.cached_text(".npmrc") {
         .Some(content) => {
             ctx.npm_npmrc_present = true
-            ctx.npm.npmrc_files.push(".npmrc".clone())
+            ctx.npm.npmrc_files.push(".npmrc")
             for line in content.split("\n") {
                 match cx_npmrc_relevant_key(line) {
                     .Some(key) => {
@@ -663,15 +663,15 @@ fn cx_push_npm_run_finding(
     let diagnostic = Diagnostic.new(
         "prefer-node-run-over-npm-run",
         .Warning,
-        relative_path.clone(),
-        SourceLocation.new(relative_path.clone(), line, column),
+        relative_path,
+        SourceLocation.new(relative_path, line, column),
         message,
     )
     diagnostic.confidence = .Medium
-    diagnostic.docs_path = "docs/rules/prefer-node-run-over-npm-run.md".clone()
-    diagnostic.why = "For simple package-script execution on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required.".clone()
-    diagnostic.suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed.".clone()
-    diagnostic.measurement_hint = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs.".clone()
+    diagnostic.docs_path = "docs/rules/prefer-node-run-over-npm-run.md"
+    diagnostic.why = "For simple package-script execution on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required."
+    diagnostic.suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed."
+    diagnostic.measurement_hint = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs."
     diagnostic.ai_handoff = ai_handoff.clone()
     diagnostic.score = 30
     findings.push(diagnostic)
@@ -708,26 +708,26 @@ pub fn collect_prefer_node_run_over_npm_run_buildkite(
                 let .Some(npm_run) = npm_run_opt else { continue }
                 if cx_has_known_hooks_in_scan(
                     scan_opt,
-                    npm_run.script.clone(),
-                    ".".clone(),
+                    npm_run.script,
+                    ".",
                 ) {
                     continue
                 }
                 let label = if step.label.len() > 0 {
-                    step.label.clone()
+                    step.label
                 } else if step.key.len() > 0 {
-                    step.key.clone()
+                    step.key
                 } else {
-                    "(unnamed)".clone()
+                    "(unnamed)"
                 }
-                let evidence = cx_compatibility_evidence(scan_opt, npm_run.script.clone())
+                let evidence = cx_compatibility_evidence(scan_opt, npm_run.script)
                 let message = "Step \"${label}\" runs package script \"${npm_run.script}\" through npm run.".clone()
                 let ai = "Review ${doc.relative_path} step \"${label}\" running `npm run ${npm_run.script}`. Only replace it with `${npm_run.replacement}` after checking the collected compatibility evidence: ${evidence}".clone()
                 let line = if step.command_line > 0 { step.command_line } else { step.line }
                 let column = if step.command_column > 0 { step.command_column } else { step.column }
                 cx_push_npm_run_finding(
                     mut findings,
-                    doc.relative_path.clone(),
+                    doc.relative_path,
                     line,
                     column,
                     message,
@@ -770,16 +770,16 @@ pub fn collect_prefer_node_run_over_npm_run_circleci(
                 .None => {}
             }
             for step in job.steps.clone() {
-                let npm_run_opt = detect_simple_npm_run_from_text(step.command.clone())
+                let npm_run_opt = detect_simple_npm_run_from_text(step.command)
                 let .Some(npm_run) = npm_run_opt else { continue }
                 let directory = if step.working_directory.len() > 0 {
                     step.working_directory.clone()
                 } else {
-                    ".".clone()
+                    "."
                 }
                 if cx_has_known_hooks_in_scan(
                     scan_opt,
-                    npm_run.script.clone(),
+                    npm_run.script,
                     directory,
                 ) {
                     continue
@@ -789,16 +789,16 @@ pub fn collect_prefer_node_run_over_npm_run_circleci(
                 } else if step.command.len() > 0 {
                     step.command.clone()
                 } else {
-                    "(unnamed)".clone()
+                    "(unnamed)"
                 }
-                let evidence = cx_compatibility_evidence(scan_opt, npm_run.script.clone())
+                let evidence = cx_compatibility_evidence(scan_opt, npm_run.script)
                 let message = "Job \"${job.name}\" step \"${step_label}\" runs package script \"${npm_run.script}\" through npm run.".clone()
                 let ai = "Review ${doc.relative_path} job \"${job.name}\" step running `npm run ${npm_run.script}`. Only replace it with `${npm_run.replacement}` after checking the collected compatibility evidence: ${evidence}".clone()
                 let line = if step.command_line > 0 { step.command_line } else { step.line }
                 let column = if step.command_column > 0 { step.command_column } else { step.column }
                 cx_push_npm_run_finding(
                     mut findings,
-                    doc.relative_path.clone(),
+                    doc.relative_path,
                     line,
                     column,
                     message,
@@ -819,7 +819,7 @@ pub fn collect_prefer_node_run_over_npm_run_gitlab(
     for doc in docs {
         for job in doc.jobs.clone() {
             let image_node: Option<u64> = if job.image.len() > 0 {
-                cx_node_version_from_image(job.image.clone())
+                cx_node_version_from_image(job.image)
             } else {
                 .None
             }
@@ -829,23 +829,23 @@ pub fn collect_prefer_node_run_over_npm_run_gitlab(
                 .None => {}
             }
             for entry in job.script_entries.clone() {
-                let npm_run_opt = detect_simple_npm_run_from_text(entry.text.clone())
+                let npm_run_opt = detect_simple_npm_run_from_text(entry.text)
                 let .Some(npm_run) = npm_run_opt else { continue }
                 if cx_has_known_hooks_in_scan(
                     scan_opt,
-                    npm_run.script.clone(),
-                    ".".clone(),
+                    npm_run.script,
+                    ".",
                 ) {
                     continue
                 }
-                let evidence = cx_compatibility_evidence(scan_opt, npm_run.script.clone())
+                let evidence = cx_compatibility_evidence(scan_opt, npm_run.script)
                 let message = "Job \"${job.name}\" runs package script \"${npm_run.script}\" through npm run.".clone()
                 let ai = "Review ${doc.relative_path} job \"${job.name}\" running `npm run ${npm_run.script}`. Only replace it with `${npm_run.replacement}` after checking the collected compatibility evidence: ${evidence}".clone()
                 let line = if job.script_line > 0 { job.script_line } else { entry.line }
                 let column = if job.script_column > 0 { job.script_column } else { entry.column }
                 cx_push_npm_run_finding(
                     mut findings,
-                    doc.relative_path.clone(),
+                    doc.relative_path,
                     line,
                     column,
                     message,

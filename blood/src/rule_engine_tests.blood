@@ -61,25 +61,25 @@ test "singularity tracker classifies and quarantines essential failures" {
     let essential = classify_singularity(
         "non-deterministic mutation detected",
         "missing-concurrency",
-        .Some("wf.yml".clone()),
+        .Some("wf.yml"),
     )
     assert essential.class == .Essential
     let tracker = SingularityTracker.new()
     tracker.record(essential)
-    assert tracker.is_quarantined("missing-concurrency".clone())
-    assert !tracker.is_quarantined("missing-timeout-minutes".clone())
+    assert tracker.is_quarantined("missing-concurrency")
+    assert !tracker.is_quarantined("missing-timeout-minutes")
 
     let pole = classify_singularity(
         "Maximum call stack size exceeded",
         "missing-timeout-minutes",
-        .Some("job:build".clone()),
+        .Some("job:build"),
     )
     assert pole.class == .Pole
     tracker.record(pole)
-    assert !tracker.is_quarantined("missing-timeout-minutes".clone())
+    assert !tracker.is_quarantined("missing-timeout-minutes")
     assert tracker.has_pole_trigger(
-        "missing-timeout-minutes".clone(),
-        "workflow wf.yml job:build".clone(),
+        "missing-timeout-minutes",
+        "workflow wf.yml job:build",
     )
     assert tracker.failures.len() == 2
 

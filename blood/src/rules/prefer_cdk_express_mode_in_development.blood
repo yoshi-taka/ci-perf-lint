@@ -17,7 +17,7 @@ pub fn check_prefer_cdk_express_mode_in_development(
     context: RuleContext,
 ) -> Vec<Diagnostic> {
     let fallback_version: Option<PcdkSemver> = match context.scan_context {
-        .Some(scan) => rd_cdk_version_for_dep(scan, "aws-cdk".clone()),
+        .Some(scan) => rd_cdk_version_for_dep(scan, "aws-cdk"),
         .None => .None
     }
     let findings = Vec.new()
@@ -46,7 +46,7 @@ pub fn check_prefer_cdk_express_mode_in_development(
             job,
             candidates,
             .Express,
-            fallback_version.clone(),
+            fallback_version,
         ) {
             let needs_upgrade = pcdk_cdk_version_is_below_express_floor(group.version)
             let version_label: Option<str> = match group.version {
@@ -55,11 +55,11 @@ pub fn check_prefer_cdk_express_mode_in_development(
             }
             let version_text = match version_label {
                 .Some(label) => label.clone(),
-                .None => "".clone()
+                .None => ""
             }
             let step_list = pcdk_step_list_text(group.steps)
             let version_clause = if version_text.is_empty() {
-                "".clone()
+                ""
             } else {
                 " (aws-cdk $version_text)".clone()
             }
@@ -75,14 +75,14 @@ pub fn check_prefer_cdk_express_mode_in_development(
                 "Job \"${job.id}\" runs development CDK deploy commands without express mode$version_clause: $step_list.".clone()
             }
             let suggestion = if needs_upgrade {
-                "Upgrade the aws-cdk CLI to 2.1138.0 or later, then add --express to development cdk deploy, destroy, and bootstrap commands.".clone()
+                "Upgrade the aws-cdk CLI to 2.1138.0 or later, then add --express to development cdk deploy, destroy, and bootstrap commands."
             } else {
-                "Add --express to development cdk deploy, destroy, and bootstrap commands to use CloudFormation express mode.".clone()
+                "Add --express to development cdk deploy, destroy, and bootstrap commands to use CloudFormation express mode."
             }
             let upgrade_clause = if needs_upgrade {
                 "First bump the aws-cdk CLI to 2.1138.0 or later (currently $version_text), then ".clone()
             } else {
-                "".clone()
+                ""
             }
             let details = LegacyWorkflowDiagnosticDetails.new(
                 message,

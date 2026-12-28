@@ -12,8 +12,8 @@ pub fn depot_xcode_deriveddata_restore_meta() -> RuleMeta {
 }
 
 fn dxdr_cache_path_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
-    let .Some(with_id) = step.with_node else { return "".clone() }
-    let .Some(path_id) = workflow.doc.get(with_id, "path") else { return "".clone() }
+    let .Some(with_id) = step.with_node else { return "" }
+    let .Some(path_id) = workflow.doc.get(with_id, "path") else { return "" }
     let value = workflow.doc.value(path_id)
     match value {
         .Str(s) => s.clone(),
@@ -25,14 +25,14 @@ fn dxdr_cache_path_text(workflow: WorkflowDocument, step: WorkflowStep) -> str {
                         if !out.is_empty() {
                             out.push("\n")
                         }
-                        out.push(s.clone())
+                        out.push(s)
                     }
                     _ => {}
                 }
             }
             out
         }
-        _ => "".clone()
+        _ => ""
     }
 }
 

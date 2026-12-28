@@ -6,23 +6,23 @@ namespace actions_performance_lint
 fn rjf_nextjs_why(major: u64, minor: u64) -> str {
     if major == 12 {
         if minor <= 0 {
-            return "Next.js 12.0 is below the 12.3 build-performance milestone. The 12.1 and 12.2 lines added more SWC compiler coverage, SWC minification work, on-demand ISR stabilization, and standalone output improvements, while 12.3 made SWC minification stable and continued image and compiler stabilization.".clone()
+            return "Next.js 12.0 is below the 12.3 build-performance milestone. The 12.1 and 12.2 lines added more SWC compiler coverage, SWC minification work, on-demand ISR stabilization, and standalone output improvements, while 12.3 made SWC minification stable and continued image and compiler stabilization."
         }
         if minor == 1 {
-            return "Next.js 12.1 already has early SWC minification and compiler stabilization work, but it is still below the 12.2 and 12.3 CI-relevant milestones. Next.js 12.2 stabilized on-demand ISR and improved the compiler path, while 12.3 made SWC minification stable and continued image and compiler stabilization.".clone()
+            return "Next.js 12.1 already has early SWC minification and compiler stabilization work, but it is still below the 12.2 and 12.3 CI-relevant milestones. Next.js 12.2 stabilized on-demand ISR and improved the compiler path, while 12.3 made SWC minification stable and continued image and compiler stabilization."
         }
-        return "Next.js 12.2 is close, but 12.3 is the stronger 12.x CI target because it makes SWC minification stable and includes additional image and compiler stabilization without requiring a major-version jump.".clone()
+        return "Next.js 12.2 is close, but 12.3 is the stronger 12.x CI target because it makes SWC minification stable and includes additional image and compiler stabilization without requiring a major-version jump."
     }
     if major == 13 {
         if minor <= 0 {
-            return "Next.js 13.0 is below the 13.3 build-performance milestone. The 13.1 line brought built-in module transpilation, SWC import-resolution, memory, HMR, and chunking improvements; 13.2 added the Next.js Cache beta and Rust MDX parser; and 13.3 added static export support for the App Router plus metadata and routing features that can matter for static-heavy builds.".clone()
+            return "Next.js 13.0 is below the 13.3 build-performance milestone. The 13.1 line brought built-in module transpilation, SWC import-resolution, memory, HMR, and chunking improvements; 13.2 added the Next.js Cache beta and Rust MDX parser; and 13.3 added static export support for the App Router plus metadata and routing features that can matter for static-heavy builds."
         }
         if minor == 1 {
-            return "Next.js 13.1 has the first CI-relevant 13.x improvements, including built-in module transpilation and SWC import-resolution work, but it is still below the 13.2 and 13.3 build milestones. Next.js 13.2 added the Next.js Cache beta and Rust MDX parser, while 13.3 added App Router static export support and related routing and metadata features.".clone()
+            return "Next.js 13.1 has the first CI-relevant 13.x improvements, including built-in module transpilation and SWC import-resolution work, but it is still below the 13.2 and 13.3 build milestones. Next.js 13.2 added the Next.js Cache beta and Rust MDX parser, while 13.3 added App Router static export support and related routing and metadata features."
         }
-        return "Next.js 13.2 includes cache and Rust MDX work, but 13.3 is the stronger generic CI target for 13.x static-heavy repositories because it adds App Router static export support plus metadata and routing features. Next.js 13.4 is more of an App Router stability line than a generic build-performance target.".clone()
+        return "Next.js 13.2 includes cache and Rust MDX work, but 13.3 is the stronger generic CI target for 13.x static-heavy repositories because it adds App Router static export support plus metadata and routing features. Next.js 13.4 is more of an App Router stability line than a generic build-performance target."
     }
-    "Next.js 14.2 is the main 14.x CI/build milestone: it explicitly targets lower build memory usage, CSS optimizations, and production and caching improvements. Those map directly to common CI pain points such as memory-heavy builds and slow CSS processing.".clone()
+    "Next.js 14.2 is the main 14.x CI/build milestone: it explicitly targets lower build memory usage, CSS optimizations, and production and caching improvements. Those map directly to common CI pain points such as memory-heavy builds and slow CSS processing."
 }
 
 fn rjf_nextjs_collect(
@@ -42,15 +42,15 @@ fn rjf_nextjs_collect(
     if minor >= target_minor {
         return findings
     }
-    if version_spec_is_below(spec.clone(), (major, target_minor, 0)) != .Some(true) {
+    if version_spec_is_below(spec, (major, target_minor, 0)) != .Some(true) {
         return findings
     }
     let id = if major == 12 {
-        "prefer-nextjs-12-minor-performance-milestone".clone()
+        "prefer-nextjs-12-minor-performance-milestone"
     } else if major == 13 {
-        "prefer-nextjs-13-minor-performance-milestone".clone()
+        "prefer-nextjs-13-minor-performance-milestone"
     } else {
-        "prefer-nextjs-14-minor-performance-milestone".clone()
+        "prefer-nextjs-14-minor-performance-milestone"
     }
     let docs = "docs/rules/${id}.md".clone()
     let meta = RuleMeta.new(id, .Warning, .Medium, docs)
@@ -63,11 +63,11 @@ fn rjf_nextjs_collect(
         "If a major-version upgrade is not feasible yet, move Next.js from ${spec} to at least 14.2.x as the highest-value 14.x CI build target.".clone()
     }
     let measurement = if major == 12 {
-        "Compare `next build` wall-clock time, minification time, generated JavaScript size, and image-related build warnings before and after upgrading to Next.js 12.3.x.".clone()
+        "Compare `next build` wall-clock time, minification time, generated JavaScript size, and image-related build warnings before and after upgrading to Next.js 12.3.x."
     } else if major == 13 {
-        "Compare `next build` wall-clock time, SSG/static export time, cache behavior, and bundle size before and after upgrading to Next.js 13.3.x.".clone()
+        "Compare `next build` wall-clock time, SSG/static export time, cache behavior, and bundle size before and after upgrading to Next.js 13.3.x."
     } else {
-        "Compare `next build` wall-clock time, peak memory usage, CSS processing time, and production cache behavior before and after upgrading to Next.js 14.2.x.".clone()
+        "Compare `next build` wall-clock time, peak memory usage, CSS processing time, and production cache behavior before and after upgrading to Next.js 14.2.x."
     }
     let ai = if major == 12 {
         "Review the repository Next.js version. If compatibility allows, upgrade Next.js from ${spec} to at least 12.3.x before considering a later major-version migration.".clone()
@@ -86,7 +86,7 @@ fn rjf_nextjs_collect(
     let diagnostic = rd_build_diagnostic(
         context,
         meta,
-        "package.json".clone(),
+        "package.json",
         message,
         rjf_nextjs_why(major, minor),
         suggestion,
@@ -117,23 +117,23 @@ pub fn collect_prefer_nextjs_14_minor_performance_milestone_repository(context: 
 fn rjf_storybook_why(major: u64, minor: u64) -> str {
     if major == 6 {
         if minor <= 1 {
-            return "Storybook 6.1 improved startup and story-loading paths, but the strongest 6.x CI target is 6.5 because it added Webpack 5 support, filesystem cache support, lazy compilation support, and an experimental Vite builder path.".clone()
+            return "Storybook 6.1 improved startup and story-loading paths, but the strongest 6.x CI target is 6.5 because it added Webpack 5 support, filesystem cache support, lazy compilation support, and an experimental Vite builder path."
         }
         if minor == 2 {
-            return "Storybook 6.2 introduced Story Store v6 and more efficient story management, but 6.5 is the higher-value 6.x CI milestone because Webpack 5 and filesystem cache support can reduce repeated build work.".clone()
+            return "Storybook 6.2 introduced Story Store v6 and more efficient story management, but 6.5 is the higher-value 6.x CI milestone because Webpack 5 and filesystem cache support can reduce repeated build work."
         }
         if minor == 3 {
-            return "Storybook 6.3 optimized CSF and reduced Docs and Controls rerendering, but 6.5 adds the more direct CI build levers: Webpack 5 support, filesystem cache support, and an experimental Vite builder.".clone()
+            return "Storybook 6.3 optimized CSF and reduced Docs and Controls rerendering, but 6.5 adds the more direct CI build levers: Webpack 5 support, filesystem cache support, and an experimental Vite builder."
         }
-        return "Storybook 6.4 moved public Storybook output further toward code splitting and Docs/Canvas separation, but 6.5 is the stronger 6.x CI target because it adds Webpack 5 support and filesystem cache support that can materially affect build-storybook time.".clone()
+        return "Storybook 6.4 moved public Storybook output further toward code splitting and Docs/Canvas separation, but 6.5 is the stronger 6.x CI target because it adds Webpack 5 support and filesystem cache support that can materially affect build-storybook time."
     }
     if minor <= 0 {
-        return "Storybook 7.0 is below several 7.x CI-relevant build improvements. The 7.1 through 7.3 line stabilized story index, lazy loading, Vite builder, and unnecessary reprocessing paths, while 7.6 is the stronger generic target because it substantially improved Webpack builder and module processing performance.".clone()
+        return "Storybook 7.0 is below several 7.x CI-relevant build improvements. The 7.1 through 7.3 line stabilized story index, lazy loading, Vite builder, and unnecessary reprocessing paths, while 7.6 is the stronger generic target because it substantially improved Webpack builder and module processing performance."
     }
     if minor <= 3 {
-        return "Storybook 7.1 through 7.3 improved story index, lazy loading, Vite builder maturity, and unnecessary reprocessing paths, but 7.6 is the stronger 7.x CI target because it adds much larger Webpack builder, build pipeline, and module processing optimizations.".clone()
+        return "Storybook 7.1 through 7.3 improved story index, lazy loading, Vite builder maturity, and unnecessary reprocessing paths, but 7.6 is the stronger 7.x CI target because it adds much larger Webpack builder, build pipeline, and module processing optimizations."
     }
-    "Storybook 7.4 and 7.5 improved the Docs and MDX pipeline, TypeScript handling, and addon processing, but 7.6 is the higher-value 7.x CI milestone because it significantly speeds up the Webpack builder and build/module processing path.".clone()
+    "Storybook 7.4 and 7.5 improved the Docs and MDX pipeline, TypeScript handling, and addon processing, but 7.6 is the higher-value 7.x CI milestone because it significantly speeds up the Webpack builder and build/module processing path."
 }
 
 fn rjf_storybook_collect(
@@ -153,22 +153,22 @@ fn rjf_storybook_collect(
     if minor >= target_minor {
         return findings
     }
-    if version_spec_is_below(spec.clone(), (major, target_minor, 0)) != .Some(true) {
+    if version_spec_is_below(spec, (major, target_minor, 0)) != .Some(true) {
         return findings
     }
     let id = if major == 6 {
-        "prefer-storybook-6-minor-performance-milestone".clone()
+        "prefer-storybook-6-minor-performance-milestone"
     } else {
-        "prefer-storybook-7-minor-performance-milestone".clone()
+        "prefer-storybook-7-minor-performance-milestone"
     }
     let docs = "docs/rules/${id}.md".clone()
     let meta = RuleMeta.new(id, .Warning, .Medium, docs)
     let message = "The repository is on Storybook ${spec}, below the ${major}.${target_minor} build-performance milestone.".clone()
     let suggestion = "If a major-version upgrade is not feasible yet, move Storybook from ${spec} to at least ${major}.${target_minor}.x as the highest-value ${major}.x CI build target.".clone()
     let measurement = if major == 6 {
-        "Compare `build-storybook` wall-clock time, output size, Webpack cache hit behavior, and peak memory before and after upgrading to Storybook 6.5.x.".clone()
+        "Compare `build-storybook` wall-clock time, output size, Webpack cache hit behavior, and peak memory before and after upgrading to Storybook 6.5.x."
     } else {
-        "Compare `build-storybook` wall-clock time, Docs and MDX build time, Webpack builder time, module processing time, and peak memory before and after upgrading to Storybook 7.6.x.".clone()
+        "Compare `build-storybook` wall-clock time, Docs and MDX build time, Webpack builder time, module processing time, and peak memory before and after upgrading to Storybook 7.6.x."
     }
     let ai = if major == 6 {
         "Review the repository Storybook version. If compatibility allows, upgrade Storybook from ${spec} to at least 6.5.x, then compare build-storybook time, output size, Webpack cache behavior, and peak memory.".clone()
@@ -183,7 +183,7 @@ fn rjf_storybook_collect(
     let diagnostic = rd_build_diagnostic(
         context,
         meta,
-        "package.json".clone(),
+        "package.json",
         message,
         rjf_storybook_why(major, minor),
         suggestion,

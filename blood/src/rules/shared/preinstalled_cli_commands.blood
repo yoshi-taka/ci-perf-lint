@@ -29,40 +29,40 @@ pub fn preinstalled_clis() -> Vec<PreinstalledCli> {
 
 pub fn preinstalled_cli_command(cli: PreinstalledCli) -> str {
     match cli {
-        .Aws => "aws".clone(),
-        .Az => "az".clone(),
-        .Azcopy => "azcopy".clone(),
-        .Gh => "gh".clone(),
-        .Helm => "helm".clone(),
-        .Jq => "jq".clone(),
-        .Kubectl => "kubectl".clone(),
-        .Yq => "yq".clone()
+        .Aws => "aws",
+        .Az => "az",
+        .Azcopy => "azcopy",
+        .Gh => "gh",
+        .Helm => "helm",
+        .Jq => "jq",
+        .Kubectl => "kubectl",
+        .Yq => "yq"
     }
 }
 
 pub fn preinstalled_cli_label(cli: PreinstalledCli) -> str {
     match cli {
-        .Aws => "AWS CLI".clone(),
-        .Az => "Azure CLI".clone(),
-        .Azcopy => "AzCopy".clone(),
-        .Gh => "GitHub CLI".clone(),
-        .Helm => "Helm".clone(),
-        .Jq => "jq".clone(),
-        .Kubectl => "kubectl".clone(),
-        .Yq => "yq".clone()
+        .Aws => "AWS CLI",
+        .Az => "Azure CLI",
+        .Azcopy => "AzCopy",
+        .Gh => "GitHub CLI",
+        .Helm => "Helm",
+        .Jq => "jq",
+        .Kubectl => "kubectl",
+        .Yq => "yq"
     }
 }
 
 pub fn preinstalled_cli_version_env_var(cli: PreinstalledCli) -> str {
     match cli {
-        .Aws => "AWS_CLI_VERSION".clone(),
-        .Az => "AZ_VERSION".clone(),
-        .Azcopy => "AZCOPY_VERSION".clone(),
-        .Gh => "GH_VERSION".clone(),
-        .Helm => "HELM_VERSION".clone(),
-        .Jq => "JQ_VERSION".clone(),
-        .Kubectl => "KUBECTL_VERSION".clone(),
-        .Yq => "YQ_VERSION".clone()
+        .Aws => "AWS_CLI_VERSION",
+        .Az => "AZ_VERSION",
+        .Azcopy => "AZCOPY_VERSION",
+        .Gh => "GH_VERSION",
+        .Helm => "HELM_VERSION",
+        .Jq => "JQ_VERSION",
+        .Kubectl => "KUBECTL_VERSION",
+        .Yq => "YQ_VERSION"
     }
 }
 

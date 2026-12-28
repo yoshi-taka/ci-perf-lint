@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 fn cs_test_ctx(files: Vec<(str, str)>) -> RuleContext {
     let ctx = RuleContext.new()
-    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
     let scan = RepositoryScanContext.new(".")
     for pair in files {
         let _ = scan.known_paths.insert(pair.0.clone())
@@ -18,9 +18,9 @@ fn cs_test_workflow(path: str, yaml_text: str) -> WorkflowDocument fails { Workf
 
 test "prefer cargo shear repository diagnostic: member shear covers workspace, machete only directory" {
     let root = [
-        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n".clone()),
-        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
-        ("b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
+        ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
     ].to_vec()
     let shear_wf = cs_test_workflow(
         "shear.yml",
@@ -28,7 +28,7 @@ test "prefer cargo shear repository diagnostic: member shear covers workspace, m
     )?
     let shear_wfs = Vec.new()
     shear_wfs.push(shear_wf)
-    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(root.clone()), shear_wfs).len() == 0
+    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(root), shear_wfs).len() == 0
 
     let machete_wf = cs_test_workflow(
         "machete.yml",
@@ -54,10 +54,10 @@ test "prefer cargo shear repository diagnostic: member shear covers workspace, m
 
 test "prefer cargo shear repository diagnostic: glob member resolution and exclusions" {
     let files = [
-        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/excluded\"]\n".clone()),
-        ("crates/a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
-        ("crates/b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
-        ("crates/excluded/Cargo.toml".clone(), "[package]\nname = \"excluded\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/excluded\"]\n"),
+        ("crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
+        ("crates/b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
+        ("crates/excluded/Cargo.toml", "[package]\nname = \"excluded\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
     ].to_vec()
     let wf = cs_test_workflow(
         "glob.yml",
@@ -70,9 +70,9 @@ test "prefer cargo shear repository diagnostic: glob member resolution and exclu
 
 test "prefer cargo shear repository diagnostic: printed commands and member metadata do not suppress" {
     let root = [
-        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n".clone()),
-        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n[package.metadata.cargo-shear]\nignored = [\"serde\"]\n".clone()),
-        ("b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n[package.metadata.cargo-shear]\nignored = [\"serde\"]\n"),
+        ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
     ].to_vec()
     let wf = cs_test_workflow(
         "printed.yml",
@@ -88,9 +88,9 @@ test "prefer cargo shear repository diagnostic: printed commands and member meta
 
 test "prefer cargo shear repository diagnostic: config and workspace metadata exemption" {
     let configured = [
-        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.metadata.cargo-shear]\nignored = [\"serde\"]\n".clone()),
-        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
-        ("b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n[workspace.metadata.cargo-shear]\nignored = [\"serde\"]\n"),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
+        ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
     ].to_vec()
     let wf = cs_test_workflow(
         "check.yml",
@@ -98,22 +98,22 @@ test "prefer cargo shear repository diagnostic: config and workspace metadata ex
     )?
     let wfs = Vec.new()
     wfs.push(wf)
-    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(configured), wfs.clone()).len() == 0
+    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(configured), wfs).len() == 0
 
     let member_config = [
-        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n".clone()),
-        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
-        ("b/Cargo.toml".clone(), "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
-        ("a/shear.toml".clone(), "".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
+        ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
+        ("a/shear.toml", ""),
     ].to_vec()
-    let f = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(member_config), wfs.clone())
+    let f = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(member_config), wfs)
     assert f.len() == 1
     assert f[0].ai_handoff.contains("b/Cargo.toml")
     assert !f[0].ai_handoff.contains("a/Cargo.toml")
 
     let workspace_dep = [
-        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\"]\n[workspace.dependencies]\nserde = \"1\"\n".clone()),
-        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\n[workspace.dependencies]\nserde = \"1\"\n"),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n"),
     ].to_vec()
     let machete_member_wf = cs_test_workflow(
         "machete.yml",
@@ -121,7 +121,7 @@ test "prefer cargo shear repository diagnostic: config and workspace metadata ex
     )?
     let machete_wfs = Vec.new()
     machete_wfs.push(machete_member_wf)
-    let dep_f = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(workspace_dep.clone()), machete_wfs)
+    let dep_f = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(workspace_dep), machete_wfs)
     assert dep_f.len() == 1
     assert dep_f[0].location.path == "Cargo.toml"
     assert dep_f[0].ai_handoff.contains("at Cargo.toml")
@@ -136,8 +136,8 @@ test "prefer cargo shear repository diagnostic: config and workspace metadata ex
 
 test "prefer cargo shear repository diagnostic: invalid membership and unknown coverage abstain" {
     let invalid = cs_test_ctx([
-        ("Cargo.toml".clone(), "[workspace]\nmembers = {a = true}\n".clone()),
-        ("a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = {a = true}\n"),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n"),
     ])
     let wf = cs_test_workflow(
         "check.yml",
@@ -145,10 +145,10 @@ test "prefer cargo shear repository diagnostic: invalid membership and unknown c
     )?
     let wfs = Vec.new()
     wfs.push(wf)
-    assert collect_prefer_cargo_shear_in_ci_repository(invalid, wfs.clone()).len() == 0
+    assert collect_prefer_cargo_shear_in_ci_repository(invalid, wfs).len() == 0
 
     let unknown = cs_test_ctx([
-        ("Cargo.toml".clone(), "[package]\nname = \"root\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("Cargo.toml", "[package]\nname = \"root\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
     ])
     let unknown_wf = cs_test_workflow(
         "unknown.yml",
@@ -161,9 +161,9 @@ test "prefer cargo shear repository diagnostic: invalid membership and unknown c
 
 test "prefer cargo shear repository diagnostic: multi-segment member globs resolve" {
     let files = [
-        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"crates/*/fuzz\"]\n".clone()),
-        ("crates/a/fuzz/Cargo.toml".clone(), "[package]\nname = \"afuzz\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
-        ("crates/b/fuzz/Cargo.toml".clone(), "[package]\nname = \"bfuzz\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*/fuzz\"]\n"),
+        ("crates/a/fuzz/Cargo.toml", "[package]\nname = \"afuzz\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
+        ("crates/b/fuzz/Cargo.toml", "[package]\nname = \"bfuzz\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
     ].to_vec()
     let shear_wf = cs_test_workflow(
         "shear.yml",
@@ -171,7 +171,7 @@ test "prefer cargo shear repository diagnostic: multi-segment member globs resol
     )?
     let shear_wfs = Vec.new()
     shear_wfs.push(shear_wf)
-    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(files.clone()), shear_wfs).len() == 0
+    assert collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(files), shear_wfs).len() == 0
 
     let machete_wf = cs_test_workflow(
         "machete.yml",
@@ -190,7 +190,7 @@ fn cs_test_naive_candidate_dirs(scan: RepositoryScanContext) -> Vec<str> {
     for path in scan.cached_paths() {
         let trimmed = path.trim().clone()
         let slash = trimmed.rfind("/") ?? trimmed.len()
-        let mut_dir = if slash < trimmed.len() { trimmed[..slash].clone() } else { ".".clone() }
+        let mut_dir = if slash < trimmed.len() { trimmed[..slash].clone() } else { "." }
         while mut_dir.len() > 0 && mut_dir != "." {
             if !dirs.contains(mut_dir.clone()) {
                 dirs.push(mut_dir.clone())
@@ -222,12 +222,12 @@ fn cs_test_naive_candidate_dirs(scan: RepositoryScanContext) -> Vec<str> {
 fn cs_prop_candidate_trial(mut t: std.Tape) -> bool {
     let scan = RepositoryScanContext.new(".")
     let parts: [str; 6] = [
-        "a".clone(),
-        "b".clone(),
-        "crates".clone(),
-        "src".clone(),
-        "pkg".clone(),
-        "deep".clone(),
+        "a",
+        "b",
+        "crates",
+        "src",
+        "pkg",
+        "deep",
     ]
     let count = t.pick(32) + 1
     let i: u64 = 0
@@ -251,7 +251,7 @@ fn cs_prop_candidate_trial(mut t: std.Tape) -> bool {
             if kind == 1 {
                 let _ = scan.text_cache.insert(
                     path,
-                    "[package]\nname = \"x\"\nversion = \"0.1.0\"\n".clone(),
+                    "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
                 )
             }
         } else {
@@ -268,14 +268,14 @@ fn cs_prop_candidate_trial(mut t: std.Tape) -> bool {
     for dir in cache.candidate_manifest_dirs.clone() {
         assert !seen.contains(dir.clone())
         let _ = seen.insert(dir.clone())
-        let manifest = cs_manifest_path(dir.clone())
-        assert scan.cached_has(manifest.clone()) || scan.cached_has_text(manifest)
+        let manifest = cs_manifest_path(dir)
+        assert scan.cached_has(manifest) || scan.cached_has_text(manifest)
     }
     for dir in cache.candidate_non_manifest_dirs.clone() {
         assert !seen.contains(dir.clone())
         let _ = seen.insert(dir.clone())
-        let manifest = cs_manifest_path(dir.clone())
-        assert !(scan.cached_has(manifest.clone()) || scan.cached_has_text(manifest))
+        let manifest = cs_manifest_path(dir)
+        assert !(scan.cached_has(manifest) || scan.cached_has_text(manifest))
     }
     for dir in expected {
         assert seen.contains(dir.clone())
@@ -299,41 +299,41 @@ test "prefer cargo shear repository diagnostic: candidate and workspace caches m
         let dir = "packages/p${i % 30}/s${i % 12}/sub${i % 5}"
         let path = "${dir}/file${i}.txt"
         let _ = scan.known_paths.insert(path.clone())
-        let _ = scan.text_cache.insert(path, "x\n".clone())
+        let _ = scan.text_cache.insert(path, "x\n")
         i += 1
     }
-    let _ = scan.known_paths.insert("Cargo.toml".clone())
+    let _ = scan.known_paths.insert("Cargo.toml")
     let _ = scan.text_cache.insert(
-        "Cargo.toml".clone(),
-        "[workspace]\nmembers = [\"crates/*\"]\n".clone(),
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\n",
     )
-    let _ = scan.known_paths.insert("crates/a/Cargo.toml".clone())
+    let _ = scan.known_paths.insert("crates/a/Cargo.toml")
     let _ = scan.text_cache.insert(
-        "crates/a/Cargo.toml".clone(),
-        "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone(),
+        "crates/a/Cargo.toml",
+        "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n",
     )
-    let _ = scan.known_dirs.insert("empty-dir".clone())
+    let _ = scan.known_dirs.insert("empty-dir")
     let mut_cache = CsCache.new()
     cs_ensure_candidate_dirs(scan, mut mut_cache)
     assert mut_cache.candidate_dirs_ready
     assert mut_cache.candidate_manifest_dirs.len() == 1
     assert mut_cache.candidate_manifest_dirs[0] == "crates/a"
-    assert mut_cache.candidate_non_manifest_dirs.contains("empty-dir".clone())
-    assert mut_cache.candidate_non_manifest_dirs.contains("packages".clone())
+    assert mut_cache.candidate_non_manifest_dirs.contains("empty-dir")
+    assert mut_cache.candidate_non_manifest_dirs.contains("packages")
     let non_manifest_count = mut_cache.candidate_non_manifest_dirs.len()
-    let _ = scan.known_paths.insert("late/Cargo.toml".clone())
+    let _ = scan.known_paths.insert("late/Cargo.toml")
     let _ = scan.text_cache.insert(
-        "late/Cargo.toml".clone(),
-        "[package]\nname = \"late\"\nversion = \"0.1.0\"\n".clone(),
+        "late/Cargo.toml",
+        "[package]\nname = \"late\"\nversion = \"0.1.0\"\n",
     )
     cs_ensure_candidate_dirs(scan, mut mut_cache)
     assert mut_cache.candidate_manifest_dirs.len() == 1
     assert mut_cache.candidate_non_manifest_dirs.len() == non_manifest_count
 
     let ctx = cs_test_ctx([
-        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"crates/*\"]\n".clone()),
-        ("crates/a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
-        ("packages/p1/s1/.keep".clone(), "".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+        ("crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
+        ("packages/p1/s1/.keep", ""),
     ])
     let yaml = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n"
     let step: u64 = 0
@@ -357,11 +357,11 @@ test "prefer cargo shear repository diagnostic: candidate and workspace caches m
 @timeout(ms: 5000)
 test "prefer cargo shear repository diagnostic: scaled path landscape stays bounded" {
     let files: Vec<(str, str)> = Vec.new()
-    files.push(("Cargo.toml".clone(), "[workspace]\nmembers = [\"crates/*\"]\n".clone()))
-    files.push(("crates/a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()))
+    files.push(("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"))
+    files.push(("crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"))
     let i: u64 = 0
     while i < 800 {
-        files.push(("packages/p${i % 40}/s${i % 20}/f${i}.txt".clone(), "x\n".clone()))
+        files.push(("packages/p${i % 40}/s${i % 20}/f${i}.txt".clone(), "x\n"))
         i += 1
     }
     let yaml = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n"
@@ -380,9 +380,9 @@ test "prefer cargo shear repository diagnostic: scaled path landscape stays boun
 
 test "prefer cargo shear repository diagnostic: glob member with missing manifest abstains" {
     let files = [
-        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"crates/*\"]\n".clone()),
-        ("crates/a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
-        ("crates/missing/.keep".clone(), "".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+        ("crates/a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n"),
+        ("crates/missing/.keep", ""),
     ].to_vec()
     let wf = cs_test_workflow(
         "missing-glob.yml",
@@ -396,14 +396,14 @@ test "prefer cargo shear repository diagnostic: glob member with missing manifes
 
 test "prefer cargo shear repository diagnostic: member array-of-tables keep workspace metadata" {
     let files = [
-        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n".clone()),
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
         (
-            "a/Cargo.toml".clone(),
-            "[package]\nname = \"a\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"a\"\npath = \"src/main.rs\"\n\n[dependencies]\nserde = \"1\"\n".clone(),
+            "a/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"a\"\npath = \"src/main.rs\"\n\n[dependencies]\nserde = \"1\"\n",
         ),
         (
-            "b/Cargo.toml".clone(),
-            "[package]\nname = \"b\"\nversion = \"0.1.0\"\n\n[[bench]]\nname = \"b-bench\"\nharness = false\n\n[dependencies]\nserde = \"1\"\n".clone(),
+            "b/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\n\n[[bench]]\nname = \"b-bench\"\nharness = false\n\n[dependencies]\nserde = \"1\"\n",
         ),
     ].to_vec()
     let machete_wf = cs_test_workflow(

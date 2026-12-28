@@ -39,31 +39,31 @@ fn vs_parse_digits(text: str, start: u64) -> Option<(u64, u64)> {
 
 fn vs_parse_comparator(token: str) -> Option<(str, (u64, u64, u64))> {
     let op = if token.starts_with(">=") {
-        ">=".clone()
+        ">="
     } else if token.starts_with("<=") {
-        "<=".clone()
+        "<="
     } else if token.starts_with(">") {
-        ">".clone()
+        ">"
     } else if token.starts_with("<") {
-        "<".clone()
+        "<"
     } else if token.starts_with("=") {
-        "=".clone()
+        "="
     } else {
         return .None
     };
     let mut_i = op.len()
-    let (major, after_major) = match vs_parse_digits(token.clone(), mut_i) { .Some(v) => v, .None => return .None }
+    let (major, after_major) = match vs_parse_digits(token, mut_i) { .Some(v) => v, .None => return .None }
     mut_i = after_major
     let minor: u64 = 0
     let patch: u64 = 0
     if mut_i < token.len() && token.byte(mut_i) == 46 {
         mut_i += 1
-        let (m, after_m) = match vs_parse_digits(token.clone(), mut_i) { .Some(v) => v, .None => return .None }
+        let (m, after_m) = match vs_parse_digits(token, mut_i) { .Some(v) => v, .None => return .None }
         minor = m
         mut_i = after_m
         if mut_i < token.len() && token.byte(mut_i) == 46 {
             mut_i += 1
-            let (p, after_p) = match vs_parse_digits(token.clone(), mut_i) { .Some(v) => v, .None => return .None }
+            let (p, after_p) = match vs_parse_digits(token, mut_i) { .Some(v) => v, .None => return .None }
             patch = p
             mut_i = after_p
         }
@@ -92,17 +92,17 @@ fn vs_comparator_bounds(spec: str) -> Option<VersionBounds> {
     let mut_lower_exclusive = false
     let mut_upper_exclusive = false
     for token in token_list {
-        let parsed_opt = vs_parse_comparator(token.clone())
+        let parsed_opt = vs_parse_comparator(token)
         let .Some(parsed) = parsed_opt else { return .None }
         let op = parsed.0.clone()
-        let version = parsed.1.clone()
+        let version = parsed.1
         if op == "=" {
             return .None
         }
         if op == ">" || op == ">=" {
-            let order = vs_cmp(version.clone(), mut_lower.clone())
+            let order = vs_cmp(version, mut_lower)
             if order > 0 {
-                mut_lower = version.clone()
+                mut_lower = version
                 mut_lower_exclusive = op == ">"
             } else if order == 0 && op == ">" {
                 mut_lower_exclusive = true
@@ -111,13 +111,13 @@ fn vs_comparator_bounds(spec: str) -> Option<VersionBounds> {
         }
         match mut_upper.clone() {
             .None => {
-                mut_upper = .Some(version.clone())
+                mut_upper = .Some(version)
                 mut_upper_exclusive = op == "<"
             }
             .Some(upper) => {
-                let order = vs_cmp(version.clone(), upper.clone())
+                let order = vs_cmp(version, upper)
                 if order < 0 {
-                    mut_upper = .Some(version.clone())
+                    mut_upper = .Some(version)
                     mut_upper_exclusive = op == "<"
                 } else if order == 0 && op == "<" {
                     mut_upper_exclusive = true
@@ -127,7 +127,7 @@ fn vs_comparator_bounds(spec: str) -> Option<VersionBounds> {
     }
     match mut_upper.clone() {
         .Some(upper) => {
-            let order = vs_cmp(mut_lower.clone(), upper.clone())
+            let order = vs_cmp(mut_lower, upper)
             if order > 0 || (order == 0 && (mut_lower_exclusive || mut_upper_exclusive)) {
                 return .None
             }
@@ -149,24 +149,24 @@ fn vs_simple_bounds(trimmed: str) -> Option<VersionBounds> {
         return .None
     }
     let mut_i: u64 = 0
-    let mut_prefix = "".clone()
+    let mut_prefix = ""
     let first = trimmed.byte(0)
     if first == 126 || first == 94 || first == 61 || first == 118 {
         mut_prefix = trimmed[..1].clone()
         mut_i = 1
     }
-    let (major, after_major) = match vs_parse_digits(trimmed.clone(), mut_i) { .Some(v) => v, .None => return .None }
+    let (major, after_major) = match vs_parse_digits(trimmed, mut_i) { .Some(v) => v, .None => return .None }
     mut_i = after_major
     let mut_minor: Option<u64> = .None
     let mut_patch: Option<u64> = .None
     if mut_i < trimmed.len() && trimmed.byte(mut_i) == 46 {
         mut_i += 1
-        let (m, after_m) = match vs_parse_digits(trimmed.clone(), mut_i) { .Some(v) => v, .None => return .None }
+        let (m, after_m) = match vs_parse_digits(trimmed, mut_i) { .Some(v) => v, .None => return .None }
         mut_minor = .Some(m)
         mut_i = after_m
         if mut_i < trimmed.len() && trimmed.byte(mut_i) == 46 {
             mut_i += 1
-            let (p, after_p) = match vs_parse_digits(trimmed.clone(), mut_i) { .Some(v) => v, .None => return .None }
+            let (p, after_p) = match vs_parse_digits(trimmed, mut_i) { .Some(v) => v, .None => return .None }
             mut_patch = .Some(p)
             mut_i = after_p
         }
@@ -195,7 +195,7 @@ fn vs_simple_bounds(trimmed: str) -> Option<VersionBounds> {
     }
     .Some(VersionBounds {
         lower,
-        upper: mut_upper.clone(),
+        upper: mut_upper,
         lower_exclusive: false,
         upper_exclusive: mut_upper.is_some(),
         exact: mut_upper.is_none(),
@@ -204,7 +204,7 @@ fn vs_simple_bounds(trimmed: str) -> Option<VersionBounds> {
 
 fn version_bounds(spec: str) -> Option<VersionBounds> {
     let trimmed = spec.trim().clone()
-    match vs_comparator_bounds(trimmed.clone()) {
+    match vs_comparator_bounds(trimmed) {
         .Some(b) => return .Some(b),
         .None => {}
     }
@@ -216,9 +216,9 @@ pub fn version_spec_is_below(version: str, minimum: (u64, u64, u64)) -> Option<b
     let bounds_opt = version_bounds(version)
     let .Some(bounds) = bounds_opt else { return .None }
     if bounds.exact {
-        return .Some(vs_cmp(bounds.lower.clone(), minimum) < 0)
+        return .Some(vs_cmp(bounds.lower, minimum) < 0)
     }
-    if vs_cmp(bounds.lower.clone(), minimum) >= 0 {
+    if vs_cmp(bounds.lower, minimum) >= 0 {
         return .Some(false)
     }
     match bounds.upper.clone() {
@@ -259,20 +259,20 @@ pub fn version_spec_allows_locked(spec: str, locked: str) -> bool {
     let minor = std.num.parse_u64(parts[1].clone()) catch { _ => return false }
     let patch = std.num.parse_u64(parts[2].clone()) catch { _ => return false }
     let version = (major, minor, patch)
-    let lower_order = vs_cmp(version.clone(), bounds.lower.clone())
+    let lower_order = vs_cmp(version, bounds.lower)
     if lower_order < 0 || (lower_order == 0 && bounds.lower_exclusive) {
         return false
     }
     match bounds.upper.clone() {
         .Some(upper) => {
-            let upper_order = vs_cmp(version.clone(), upper)
+            let upper_order = vs_cmp(version, upper)
             if upper_order > 0 || (upper_order == 0 && bounds.upper_exclusive) {
                 return false
             }
         }
         .None => {}
     }
-    if bounds.exact && vs_cmp(version, bounds.lower.clone()) != 0 {
+    if bounds.exact && vs_cmp(version, bounds.lower) != 0 {
         return false
     }
     true
@@ -308,37 +308,37 @@ fn vsr_ws_tokens(text: str) -> Vec<str> {
 
 fn vsr_parse_comparator_token(token: str) -> Option<(str, u64, Option<u64>, Option<u64>)> {
     let mut_i: u64 = 0
-    let op = "".clone()
+    let op = ""
     if token.starts_with(">=") {
-        op = ">=".clone()
+        op = ">="
         mut_i = 2
     } else if token.starts_with("<=") {
-        op = "<=".clone()
+        op = "<="
         mut_i = 2
     } else if token.starts_with(">") {
-        op = ">".clone()
+        op = ">"
         mut_i = 1
     } else if token.starts_with("<") {
-        op = "<".clone()
+        op = "<"
         mut_i = 1
     } else if token.starts_with("=") {
-        op = "=".clone()
+        op = "="
         mut_i = 1
     } else {
         return .None
     }
-    let (major, after_major) = vs_parse_digits(token.clone(), mut_i) ?? return .None
+    let (major, after_major) = vs_parse_digits(token, mut_i) ?? return .None
     mut_i = after_major
     let mut_minor: Option<u64> = .None
     let mut_patch: Option<u64> = .None
     if mut_i < token.len() && token.byte(mut_i) == 46 {
         mut_i += 1
-        let (minor, after_minor) = vs_parse_digits(token.clone(), mut_i) ?? return .None
+        let (minor, after_minor) = vs_parse_digits(token, mut_i) ?? return .None
         mut_minor = .Some(minor)
         mut_i = after_minor
         if mut_i < token.len() && token.byte(mut_i) == 46 {
             mut_i += 1
-            let (patch, after_patch) = vs_parse_digits(token.clone(), mut_i) ?? return .None
+            let (patch, after_patch) = vs_parse_digits(token, mut_i) ?? return .None
             mut_patch = .Some(patch)
             mut_i = after_patch
         }
@@ -366,7 +366,7 @@ fn vsr_peer_range_bounds(spec: str) -> Option<Vec<VersionBounds>> {
         let normalized = ""
         for token in vsr_ws_tokens(range) {
             let mut_next = token.clone()
-            match vsr_parse_comparator_token(token.clone()) {
+            match vsr_parse_comparator_token(token) {
                 .Some(parsed) => {
                     let op = parsed.0.clone()
                     let major = parsed.1
@@ -386,7 +386,7 @@ fn vsr_peer_range_bounds(spec: str) -> Option<Vec<VersionBounds>> {
             }
             normalized.push(mut_next)
         }
-        let bounds_opt = version_bounds(normalized.clone())
+        let bounds_opt = version_bounds(normalized)
         match bounds_opt {
             .Some(bounds) => {
                 ranges.push(bounds)
@@ -395,7 +395,7 @@ fn vsr_peer_range_bounds(spec: str) -> Option<Vec<VersionBounds>> {
             .None => {}
         }
         let fallback = if normalized.len() == 0 {
-            ">=0.0.0".clone()
+            ">=0.0.0"
         } else {
             "$normalized >=0.0.0"
         }
@@ -409,7 +409,7 @@ fn vsr_peer_range_bounds(spec: str) -> Option<Vec<VersionBounds>> {
 }
 
 fn vsr_bounds_contain(bounds: VersionBounds, version: (u64, u64, u64)) -> bool {
-    let lower_order = vs_cmp(version.clone(), bounds.lower.clone())
+    let lower_order = vs_cmp(version, bounds.lower)
     let lower_ok = if bounds.exact {
         lower_order == 0
     } else {
@@ -418,7 +418,7 @@ fn vsr_bounds_contain(bounds: VersionBounds, version: (u64, u64, u64)) -> bool {
     if !lower_ok {
         return false
     }
-    match bounds.upper.clone() {
+    match bounds.upper {
         .Some(upper) => {
             let upper_order = vs_cmp(version, upper)
             upper_order < 0 || (upper_order == 0 && !bounds.upper_exclusive)
@@ -428,7 +428,7 @@ fn vsr_bounds_contain(bounds: VersionBounds, version: (u64, u64, u64)) -> bool {
 }
 
 pub fn version_range_allows_version(spec: str, version: str) -> Option<bool> {
-    let validated = rlf_exact_version(version.clone()) ?? return .None
+    let validated = rlf_exact_version(version) ?? return .None
     let ranges_opt = vsr_peer_range_bounds(spec)
     let .Some(ranges) = ranges_opt else { return .None }
     let core = if validated.contains("+") {
@@ -460,22 +460,22 @@ pub fn peer_range_blocks_minor(
 ) -> Option<bool> {
     let ranges_opt = vsr_peer_range_bounds(spec)
     let .Some(ranges) = ranges_opt else { return .None }
-    if version_range_allows_version(spec.clone(), current) != .Some(true) {
+    if version_range_allows_version(spec, current) != .Some(true) {
         return .None
     }
     let lower: (u64, u64, u64) = (target.0, target.1, 0)
     let upper: (u64, u64, u64) = (target.0, target.1 + 1, 0)
     for range in ranges {
         let blocks = if range.exact {
-            vs_cmp(range.lower.clone(), lower.clone()) < 0
-                || vs_cmp(range.lower.clone(), upper.clone()) >= 0
+            vs_cmp(range.lower, lower) < 0
+                || vs_cmp(range.lower, upper) >= 0
         } else {
-            if vs_cmp(range.lower.clone(), upper.clone()) >= 0 {
+            if vs_cmp(range.lower, upper) >= 0 {
                 true
             } else {
                 match range.upper.clone() {
                     .Some(range_upper) => {
-                        let order = vs_cmp(range_upper, lower.clone())
+                        let order = vs_cmp(range_upper, lower)
                         order < 0 || (order == 0 && range.upper_exclusive)
                     }
                     .None => false

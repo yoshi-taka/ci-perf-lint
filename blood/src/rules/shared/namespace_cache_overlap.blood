@@ -87,7 +87,7 @@ fn ncov_as_strings(value: Option<YamlValue>) -> Vec<str> {
                     if !trimmed.is_empty() {
                         out.push(trimmed)
                     }
-                    token = "".clone()
+                    token = ""
                 } else {
                     push_char_at(mut token, s, i)
                 }
@@ -162,26 +162,26 @@ pub fn ncov_built_in_cache_families(
 fn ncov_namespace_names_for_family(family: DependencyFamily) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     match family {
-        .Npm => out.push("npm".clone()),
-        .Pnpm => out.push("pnpm".clone()),
-        .Yarn => out.push("yarn".clone()),
-        .Bun => out.push("bun".clone()),
+        .Npm => out.push("npm"),
+        .Pnpm => out.push("pnpm"),
+        .Yarn => out.push("yarn"),
+        .Bun => out.push("bun"),
         .Pip => {
-            out.push("python".clone())
-            out.push("poetry".clone())
-            out.push("uv".clone())
+            out.push("python")
+            out.push("poetry")
+            out.push("uv")
         }
         .Pipenv => {
-            out.push("python".clone())
-            out.push("poetry".clone())
-            out.push("uv".clone())
+            out.push("python")
+            out.push("poetry")
+            out.push("uv")
         }
-        .Poetry => out.push("poetry".clone()),
-        .Uv => out.push("uv".clone()),
-        .Go => out.push("go".clone()),
-        .Maven => out.push("maven".clone()),
-        .Gradle => out.push("gradle".clone()),
-        .Bundler => out.push("ruby".clone()),
+        .Poetry => out.push("poetry"),
+        .Uv => out.push("uv"),
+        .Go => out.push("go"),
+        .Maven => out.push("maven"),
+        .Gradle => out.push("gradle"),
+        .Bundler => out.push("ruby"),
         _ => {}
     }
     out

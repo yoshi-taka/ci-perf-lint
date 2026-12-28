@@ -14,10 +14,10 @@ pub fn prefer_storybook_test_flag_meta() -> RuleMeta {
 fn psf_yaml_env_string(value: YamlValue) -> str {
     match value {
         .Str(s) => s.clone(),
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Bool(b) => if b { "true" } else { "false" },
         .Int(i) => "$i",
         .Float(f) => "$f",
-        _ => "".clone()
+        _ => ""
     }
 }
 

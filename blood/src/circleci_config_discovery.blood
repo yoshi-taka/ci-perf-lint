@@ -51,7 +51,7 @@ pub fn CcdRefs.new() -> CcdRefs {
 fn ccd_push_warning(mut warnings: Vec<AnalysisWarning>, source: str, message: str) {
     warnings.push(AnalysisWarning.new(
         .ScanWarning,
-        source.clone(),
+        source,
         "CircleCI config: ${message}",
     ))
 }
@@ -69,7 +69,7 @@ fn ccd_is_dynamic_or_external(value: str) -> bool {
             return true
         }
     }
-    let lower = ascii_lower(value.clone())
+    let lower = ascii_lower(value)
     // scheme prefix: [a-z][a-z0-9+.-]*:
     let mut_scheme = false
     let sb = lower.byte(0)
@@ -108,14 +108,14 @@ fn ccd_is_dynamic_or_external(value: str) -> bool {
 
 fn ccd_rel_from_root(root_abs: str, target_abs: str) -> str {
     if target_abs == root_abs {
-        return ".".clone()
+        return "."
     }
     let prefix = if root_abs == "/" {
-        "/".clone()
+        "/"
     } else {
         "${root_abs}/".clone()
     }
-    if target_abs.starts_with(prefix.clone()) {
+    if target_abs.starts_with(prefix) {
         return target_abs[prefix.len()..].clone()
     }
     target_abs.clone()
@@ -126,7 +126,7 @@ fn ccd_path_inside(root_abs: str, target_abs: str) -> bool {
         return true
     }
     let prefix = if root_abs == "/" {
-        "/".clone()
+        "/"
     } else {
         "${root_abs}/".clone()
     }
@@ -165,7 +165,7 @@ fn ccd_literal_path(
     root_abs: str,
     mut warnings: Vec<AnalysisWarning>,
 ) -> Option<(str, str)> {
-    if ccd_is_dynamic_or_external(value.clone()) {
+    if ccd_is_dynamic_or_external(value) {
         ccd_push_warning(
             mut warnings,
             source_rel,
@@ -175,7 +175,7 @@ fn ccd_literal_path(
     }
     let joined = "${root_abs}/${value}"
     let target = mbc_posix_normalize(joined)
-    if !ccd_path_inside(root_abs.clone(), target.clone()) {
+    if !ccd_path_inside(root_abs, target) {
         ccd_push_warning(
             mut warnings,
             source_rel,
@@ -183,8 +183,8 @@ fn ccd_literal_path(
         )
         return .None
     }
-    let rel = ccd_rel_from_root(root_abs.clone(), target.clone())
-    if ccd_has_git_segment(rel.clone()) {
+    let rel = ccd_rel_from_root(root_abs, target)
+    if ccd_has_git_segment(rel) {
         ccd_push_warning(
             mut warnings,
             source_rel,
@@ -202,12 +202,12 @@ fn ccd_local_path(
     directory: bool,
     mut warnings: Vec<AnalysisWarning>,
 ) -> Option<(str, str)> needs { std.sys.Fs } {
-    let literal = match ccd_literal_path(value.clone(), source_rel.clone(), root_abs.clone(), mut warnings) {
+    let literal = match ccd_literal_path(value, source_rel, root_abs, mut warnings) {
         .Some(v) => v,
         .None => return .None
     }
     let target = literal.0.clone()
-    let stat_result = try std.sys.Fs.stat(target.clone())
+    let stat_result = try std.sys.Fs.stat(target)
     match stat_result {
         .Ok(st) => {
             let kind_ok = if directory {
@@ -233,7 +233,7 @@ fn ccd_local_path(
             return .None
         }
     }
-    let resolved = std.path.resolve(target.clone()) catch { _ => {
+    let resolved = std.path.resolve(target) catch { _ => {
         ccd_push_warning(
             mut warnings,
             source_rel,
@@ -241,7 +241,7 @@ fn ccd_local_path(
         )
         return .None
     } }
-    if !ccd_path_inside(root_abs.clone(), resolved.clone()) {
+    if !ccd_path_inside(root_abs, resolved) {
         ccd_push_warning(
             mut warnings,
             source_rel,
@@ -249,8 +249,8 @@ fn ccd_local_path(
         )
         return .None
     }
-    let resolved_rel = ccd_rel_from_root(root_abs.clone(), resolved)
-    if ccd_has_git_segment(resolved_rel.clone()) {
+    let resolved_rel = ccd_rel_from_root(root_abs, resolved)
+    if ccd_has_git_segment(resolved_rel) {
         ccd_push_warning(
             mut warnings,
             source_rel,
@@ -297,9 +297,9 @@ fn ccd_steps_invoke(
         && (command == "filter" || command == "set-parameters")
     {
         let config_path = match args.get("config-path") {
-            .None => ".circleci/continue_config.yml".clone(),
+            .None => ".circleci/continue_config.yml",
             .Some(.Str(s)) => s.clone(),
-            .Some(_) => "".clone()
+            .Some(_) => ""
         }
         refs.paths.push(CcdPathRef { value: config_path, scope: scope.clone() })
         match args.get("mapping") {
@@ -316,7 +316,7 @@ fn ccd_steps_invoke(
                             scope: scope.clone(),
                         })
                     } else if columns.len() != 3 {
-                        refs.warnings.push("complex path-filtering mapping was not resolved.".clone())
+                        refs.warnings.push("complex path-filtering mapping was not resolved.")
                     }
                 }
             }
@@ -386,11 +386,11 @@ fn ccd_process_run(
         }
     }
     for words in commands {
-        let redirect = words.index_of(">".clone()) ?? words.len()
+        let redirect = words.index_of(">") ?? words.len()
         if redirect < words.len() {
             let next_is_redirect = redirect + 1 < words.len() && words[redirect + 1] == ">"
             let idx = redirect + if next_is_redirect { 2 } else { 1 }
-            let target = if idx < words.len() { words[idx].clone() } else { "".clone() }
+            let target = if idx < words.len() { words[idx].clone() } else { "" }
             refs.generated.push(CcdGeneratedRef { value: target, scope: scope.clone() })
         }
         if words.len() < 3 || words[0] != "circleci" || words[1] != "config"
@@ -416,7 +416,7 @@ fn ccd_process_run(
             })
         } else {
             refs.warnings.push(
-                "pack command with changed/unknown cwd or without a single literal redirected output was not resolved.".clone(),
+                "pack command with changed/unknown cwd or without a single literal redirected output was not resolved.",
             )
         }
     }
@@ -437,19 +437,19 @@ fn ccd_walk_steps(
             for step in items {
                 match step {
                     .Str(name) => {
-                        ccd_steps_invoke(name.clone(), .Null, scope.clone(), aliases.clone(), mut refs)
+                        ccd_steps_invoke(name, .Null, scope, aliases, mut refs)
                     }
                     .Map(pairs) => {
                         for pair in pairs {
                             let name = pair.key.clone()
                             let args = pair.value.clone()
-                            ccd_steps_invoke(name.clone(), args.clone(), scope.clone(), aliases.clone(), mut refs)
+                            ccd_steps_invoke(name, args, scope, aliases, mut refs)
                             if (name == "when" || name == "unless") && args is .Map(_) {
                                 match args.get("steps") {
                                     .Some(nested) => ccd_walk_steps(
                                         nested,
-                                        scope.clone(),
-                                        aliases.clone(),
+                                        scope,
+                                        aliases,
                                         mut refs,
                                         depth + 1,
                                     ),
@@ -457,7 +457,7 @@ fn ccd_walk_steps(
                                 }
                             }
                             if name == "run" {
-                                ccd_process_run(name.clone(), args, scope.clone(), mut refs)
+                                ccd_process_run(name, args, scope, mut refs)
                             }
                         }
                     }
@@ -503,9 +503,9 @@ fn ccd_collect_references(source: str) -> CcdRefs {
                             let suffix = reference[at + 1..].clone()
                             if suffix.len() > 0 && !ccd_split_whitespace(suffix).is_empty() {
                                 let kind = if full == "circleci/continuation" {
-                                    "continuation".clone()
+                                    "continuation"
                                 } else {
-                                    "path-filtering".clone()
+                                    "path-filtering"
                                 }
                                 let _ = aliases.insert(pair.key.clone(), kind)
                             }
@@ -547,12 +547,12 @@ fn ccd_collect_references(source: str) -> CcdRefs {
                         }
                         if mut_custom_checkout {
                             refs.warnings.push(
-                                "references under a custom checkout path were not resolved.".clone(),
+                                "references under a custom checkout path were not resolved.",
                             )
                             continue
                         }
                         let scope = "job:${job.key}"
-                        ccd_walk_steps(steps, scope, aliases.clone(), mut refs, 0)
+                        ccd_walk_steps(steps, scope, aliases, mut refs, 0)
                     }
                     _ => {}
                 }
@@ -566,7 +566,7 @@ fn ccd_collect_references(source: str) -> CcdRefs {
                 match workflow.value.get("jobs") {
                     .Some(jobs) => {
                         let scope = "workflow:${workflow.key}"
-                        ccd_walk_steps(jobs, scope, aliases.clone(), mut refs, 0)
+                        ccd_walk_steps(jobs, scope, aliases, mut refs, 0)
                     }
                     .None => {}
                 }
@@ -576,7 +576,7 @@ fn ccd_collect_references(source: str) -> CcdRefs {
     }
     if refs.paths.len() == 0 {
         refs.warnings.push(
-            "setup continuation was not statically resolved; generators and reusable commands are not executed.".clone(),
+            "setup continuation was not statically resolved; generators and reusable commands are not executed.",
         )
     }
     refs
@@ -615,10 +615,10 @@ fn ccd_packed_jobs(
     directory: str,
     source_abs: str,
 ) needs { std.sys.Fs } {
-    let source_rel = ccd_rel_from_root(state.root_abs.clone(), source_abs.clone())
+    let source_rel = ccd_rel_from_root(state.root_abs, source_abs)
     let pack_root = match ccd_local_path(
-        directory.clone(),
-        source_rel.clone(),
+        directory,
+        source_rel,
         state.root_abs.clone(),
         true,
         mut state.warnings,
@@ -628,13 +628,13 @@ fn ccd_packed_jobs(
     }
     ccd_push_warning(
         mut state.warnings,
-        source_rel.clone(),
+        source_rel,
         "pack job fragments are audited separately; commands, executors and workflow/parameter composition are not expanded.",
     )
     let jobs_value = mbc_posix_normalize("${directory}/jobs")
     let jobs_dir = match ccd_local_path(
         jobs_value,
-        source_rel.clone(),
+        source_rel,
         state.root_abs.clone(),
         true,
         mut state.warnings,
@@ -644,29 +644,29 @@ fn ccd_packed_jobs(
     }
     let jobs_abs = jobs_dir.0.clone()
     let jobs_rel = jobs_dir.1.clone()
-    let entries = std.sys.Fs.list(jobs_abs.clone()) catch { _ => return }
+    let entries = std.sys.Fs.list(jobs_abs) catch { _ => return }
     let names: Vec<str> = Vec.new()
     let counts: Map<str, u64> = Map.new()
     for entry in entries {
         if entry.kind != .File {
             continue
         }
-        let lower = ascii_lower(entry.name.clone())
+        let lower = ascii_lower(entry.name)
         if !(lower.ends_with(".yml") || lower.ends_with(".yaml")) {
             continue
         }
         names.push(entry.name.clone())
-        let stem_name = ccd_stem(entry.name.clone())
+        let stem_name = ccd_stem(entry.name)
         let prev = counts.lookup(stem_name.clone()) ?? 0
         let _ = counts.insert(stem_name, prev + 1)
     }
     names.sort()
     for name in names {
-        let stem = ccd_stem(name.clone())
+        let stem = ccd_stem(name)
         if (counts.lookup(stem.clone()) ?? 0) > 1 {
             ccd_push_warning(
                 mut state.warnings,
-                source_rel.clone(),
+                source_rel,
                 "duplicate pack job definition was not audited: ${stem}",
             )
             continue
@@ -674,19 +674,19 @@ fn ccd_packed_jobs(
         if state.inputs.len() >= 150 {
             ccd_push_warning(
                 mut state.warnings,
-                source_rel.clone(),
+                source_rel,
                 "configuration traversal limit reached; analysis is incomplete.",
             )
             break
         }
         let abs = "${jobs_abs}/${name}"
-        let display = ccd_display_path(state.repo_root.clone(), state.root_abs.clone(), abs.clone())
+        let display = ccd_display_path(state.repo_root, state.root_abs, abs)
         ccd_add_input(mut state, abs, display, stem, true)
     }
 }
 
 fn ccd_stem(name: str) -> str {
-    let lower = ascii_lower(name.clone())
+    let lower = ascii_lower(name)
     if lower.ends_with(".yaml") {
         name[..name.len() - 5].clone()
     } else if lower.ends_with(".yml") {
@@ -698,7 +698,7 @@ fn ccd_stem(name: str) -> str {
 
 fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs } {
     if state.active.contains(file_abs.clone()) {
-        let rel = ccd_rel_from_root(state.root_abs.clone(), file_abs.clone())
+        let rel = ccd_rel_from_root(state.root_abs, file_abs)
         ccd_push_warning(
             mut state.warnings,
             rel,
@@ -709,7 +709,7 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
     if state.input_abs.contains(file_abs.clone()) {
         return
     }
-    let file_rel = ccd_rel_from_root(state.root_abs.clone(), file_abs.clone())
+    let file_rel = ccd_rel_from_root(state.root_abs, file_abs)
     if depth > 30 || state.inputs.len() >= 150 {
         ccd_push_warning(
             mut state.warnings,
@@ -719,34 +719,34 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
         return
     }
     let is_entry = file_abs == state.entry_abs
-    let display = ccd_display_path(state.repo_root.clone(), state.root_abs.clone(), file_abs.clone())
-    ccd_add_input(mut state, file_abs.clone(), display, "".clone(), !is_entry)
+    let display = ccd_display_path(state.repo_root, state.root_abs, file_abs)
+    ccd_add_input(mut state, file_abs, display, "", !is_entry)
     state.active.push(file_abs.clone())
-    let stat_result = try std.sys.Fs.stat(file_abs.clone())
+    let stat_result = try std.sys.Fs.stat(file_abs)
     let size = match stat_result {
         .Ok(st) => st.len,
         .Err(_) => 0
     }
     if size > 5_000_000 {
-        let _ = state.active.pop() catch { _ => "".clone() }
+        let _ = state.active.pop() catch { _ => "" }
         return
     }
-    let source = std.sys.Fs.read_text(file_abs.clone()) catch { _ => {
-        let _ = state.active.pop() catch { _ => "".clone() }
+    let source = std.sys.Fs.read_text(file_abs) catch { _ => {
+        let _ = state.active.pop() catch { _ => "" }
         return
     } }
     let refs = ccd_collect_references(source)
     if !refs.setup {
-        let _ = state.active.pop() catch { _ => "".clone() }
+        let _ = state.active.pop() catch { _ => "" }
         return
     }
     for msg in refs.warnings.clone() {
-        ccd_push_warning(mut state.warnings, file_rel.clone(), msg)
+        ccd_push_warning(mut state.warnings, file_rel, msg)
     }
     if refs.paths.len() > 0 {
         ccd_push_warning(
             mut state.warnings,
-            file_rel.clone(),
+            file_rel,
             "static continuation candidates are inspected; runtime conditions, parameters and orb expansion are not evaluated.",
         )
     }
@@ -762,7 +762,7 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
     if candidates.len() > 150 {
         ccd_push_warning(
             mut state.warnings,
-            file_rel.clone(),
+            file_rel,
             "configuration reference limit reached; analysis is incomplete.",
         )
     }
@@ -773,8 +773,8 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
         }
         mut_limit += 1
         let literal = match ccd_literal_path(
-            ref.value.clone(),
-            file_rel.clone(),
+            ref.value,
+            file_rel,
             state.root_abs.clone(),
             mut state.warnings,
         ) {
@@ -783,7 +783,7 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
         }
         let candidate = literal.0.clone()
         let mut_producers: Vec<CcdPackRef> = Vec.new()
-        for pack in refs.packs.clone() {
+        for pack in refs.packs {
             if pack.scope != ref.scope {
                 continue
             }
@@ -793,7 +793,7 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
             }
         }
         let mut_generated_count: u64 = 0
-        for output in refs.generated.clone() {
+        for output in refs.generated {
             if output.scope != ref.scope {
                 continue
             }
@@ -805,7 +805,7 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
         if mut_producers.len() > 1 {
             ccd_push_warning(
                 mut state.warnings,
-                file_rel.clone(),
+                file_rel,
                 "multiple pack producers for a configuration were not resolved.",
             )
             continue
@@ -815,35 +815,35 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
             if mut_generated_count != 1 {
                 ccd_push_warning(
                     mut state.warnings,
-                    file_rel.clone(),
+                    file_rel,
                     "configuration with multiple output writers was not resolved.",
                 )
                 continue
             }
             if producer.append {
-                if std.sys.Fs.exists(candidate.clone()) catch { _ => false } {
+                if std.sys.Fs.exists(candidate) catch { _ => false } {
                     ccd_push_warning(
                         mut state.warnings,
-                        file_rel.clone(),
+                        file_rel,
                         "pack appends to existing configuration; composition was not resolved.",
                     )
                     continue
                 }
             }
-            ccd_packed_jobs(mut state, producer.directory.clone(), file_abs.clone())
+            ccd_packed_jobs(mut state, producer.directory, file_abs)
             continue
         }
         if mut_generated_count > 0 {
             ccd_push_warning(
                 mut state.warnings,
-                file_rel.clone(),
+                file_rel,
                 "runtime-generated configuration was not read as a checked-in static file: ${ref.value}",
             )
             continue
         }
         let target = match ccd_local_path(
-            ref.value.clone(),
-            file_rel.clone(),
+            ref.value,
+            file_rel,
             state.root_abs.clone(),
             false,
             mut state.warnings,
@@ -853,7 +853,7 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
         }
         ccd_visit(mut state, target, depth + 1)
     }
-    let _ = state.active.pop() catch { _ => "".clone() }
+    let _ = state.active.pop() catch { _ => "" }
 }
 
 /// Discover local static CircleCI configuration continuations and pack jobs.
@@ -878,11 +878,11 @@ pub fn circleci_discover_configs(
     entry_path: str,
     repo_root: str,
 ) -> CircleciDiscoveryResult needs { std.sys.Fs } {
-    let root_abs = std.path.resolve(repo_root.clone()) catch {
-        _ => mbc_posix_normalize(repo_root.clone())
+    let root_abs = std.path.resolve(repo_root) catch {
+        _ => mbc_posix_normalize(repo_root)
     }
-    let entry_abs = std.path.resolve(entry_path.clone()) catch {
-        _ => mbc_posix_normalize(entry_path.clone())
+    let entry_abs = std.path.resolve(entry_path) catch {
+        _ => mbc_posix_normalize(entry_path)
     }
     let state = CcdState {
         repo_root: repo_root.clone(),
@@ -941,7 +941,7 @@ pub fn prepare_discovered_circleci_config(
                 if raw.contains("/") {
                     continue
                 }
-                if !ccd_simple_step_name(raw.clone()) {
+                if !ccd_simple_step_name(raw) {
                     mut_skip = true
                     break
                 }
@@ -965,7 +965,7 @@ pub fn prepare_discovered_circleci_config(
         }
         warnings.push(AnalysisWarning.new(
             .ScanWarning,
-            doc.relative_path.clone(),
+            doc.relative_path,
             "CircleCI config: jobs requiring executor/custom-step/conditional expansion were not audited: ${names}.",
         ))
     }

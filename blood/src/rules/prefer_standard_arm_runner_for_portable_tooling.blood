@@ -17,31 +17,31 @@ pub fn prefer_standard_arm_runner_for_portable_tooling_meta() -> RuleMeta {
 fn portable_tool_name(tool: str) -> Option<str> {
     let t = ascii_lower(tool)
     if t == "oxlint" {
-        return .Some("Oxlint".clone())
+        return .Some("Oxlint")
     }
     if t == "oxfmt" {
-        return .Some("Oxfmt".clone())
+        return .Some("Oxfmt")
     }
     if t == "ruff" {
-        return .Some("Ruff".clone())
+        return .Some("Ruff")
     }
     if t == "biome" || t == "@biomejs/biome" {
-        return .Some("Biome".clone())
+        return .Some("Biome")
     }
     if t == "actionlint" || t == "--actionlint" {
-        return .Some("actionlint".clone())
+        return .Some("actionlint")
     }
     if t == "shellcheck" || t == "--shellcheck" {
-        return .Some("ShellCheck".clone())
+        return .Some("ShellCheck")
     }
     if t == "yamllint" || t == "--yamllint" {
-        return .Some("yamllint".clone())
+        return .Some("yamllint")
     }
     if t == "markdownlint" || t == "markdownlint-cli" || t == "markdownlint-cli2" {
-        return .Some("markdownlint".clone())
+        return .Some("markdownlint")
     }
     if t == "cspell" {
-        return .Some("cspell".clone())
+        return .Some("cspell")
     }
     .None
 }

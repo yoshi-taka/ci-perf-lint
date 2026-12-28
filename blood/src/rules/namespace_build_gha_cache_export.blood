@@ -123,7 +123,7 @@ fn nbgh_step_label(step: WorkflowStep, index: u64) -> str {
                 if step.run is .Some(_) {
                     "step ${index + 1}"
                 } else {
-                    "step".clone()
+                    "step"
                 }
             }
         }

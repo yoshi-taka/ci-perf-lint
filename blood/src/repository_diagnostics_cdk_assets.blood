@@ -27,7 +27,7 @@ fn rdc_contains_any(text: str, needles: Vec<str>) -> bool {
 
 fn rdc_is_waste_name(relative_path: str) -> bool {
     let lower = ascii_lower(relative_path.trim().clone())
-    if rdc_contains_any(lower.clone(), [
+    if rdc_contains_any(lower, [
         ".test.", ".spec.", ".test/", ".spec/", "/tests/", "/test/",
         "/__tests__/", "/__snapshots__/", "/doc/", "/docs/",
         "/example/", "/examples/", "/fixture/", "/fixtures/",
@@ -103,7 +103,7 @@ fn rdc_ignored_asset_path(path: str) -> bool {
 pub fn collect_cdk_asset_waste_files_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let manifest_text = scan.cached_text("cdk.out/manifest.json".clone()) ?? return findings
+    let manifest_text = scan.cached_text("cdk.out/manifest.json") ?? return findings
     let manifest_opt = parse_package_json_object_text(manifest_text)
     let manifest = match manifest_opt {
         .Some(v) => v,
@@ -136,31 +136,31 @@ pub fn collect_cdk_asset_waste_files_repository(context: RuleContext) -> Vec<Dia
         let waste_files: Vec<RdcWasteFile> = Vec.new()
         let total_size: u64 = 0
         for relative_path in scan.cached_paths() {
-            if !relative_path.starts_with(prefix.clone()) {
+            if !relative_path.starts_with(prefix) {
                 continue
             }
-            if rdc_ignored_asset_path(relative_path.clone()) {
+            if rdc_ignored_asset_path(relative_path) {
                 continue
             }
             let asset_relative = relative_path[prefix.len()..].clone()
-            let is_waste = rdc_is_waste_name(asset_relative.clone())
-            let data_like = rdc_looks_like_data_or_doc(asset_relative.clone())
+            let is_waste = rdc_is_waste_name(asset_relative)
+            let data_like = rdc_looks_like_data_or_doc(asset_relative)
             if !is_waste && !data_like {
                 continue
             }
-            let size = rdc_file_size(scan, relative_path.clone())
+            let size = rdc_file_size(scan, relative_path)
             if is_waste {
                 waste_files.push(RdcWasteFile {
                     path: relative_path.clone(),
                     size,
-                    reason: "waste-name".clone(),
+                    reason: "waste-name",
                 })
                 total_size += size
             } else if size > 51200 && data_like {
-                let reason = if rdc_is_large_binary(asset_relative.clone()) {
-                    "large-binary".clone()
+                let reason = if rdc_is_large_binary(asset_relative) {
+                    "large-binary"
                 } else {
-                    "large-data".clone()
+                    "large-data"
                 }
                 waste_files.push(RdcWasteFile {
                     path: relative_path.clone(),
@@ -196,21 +196,21 @@ pub fn collect_cdk_asset_waste_files_repository(context: RuleContext) -> Vec<Dia
             top_parts.push("${wf.path} (${rdc_format_size(wf.size)})".clone())
             wi += 1
         }
-        let top_waste_files = rbd_join(top_parts, ", ".clone())
+        let top_waste_files = rbd_join(top_parts, ", ")
         let total_waste_files = asset.waste_files.len()
         let total_size_text = rdc_format_size(asset.total_size)
         let quoted_id = "\"${asset.id}\"".clone()
         let message = "CDK asset ${quoted_id} (${asset.path}) contains ${total_waste_files} unnecessary file(s) totaling ${total_size_text}. Examples: ${top_waste_files}".clone()
-        let why = "CDK assets are uploaded to AWS as-is. Including test files, documentation, examples, and large data files inflates asset size, increasing upload time, Lambda cold-start latency (for Lambda functions), and deployment costs.".clone()
-        let suggestion = "Use a .cdkignore file in the asset directory, or configure bundling to exclude unnecessary files. Common excludes: tests, __tests__, docs, examples, and large data/binary files not needed at runtime.".clone()
-        let measurement = "Compare asset size and deployment time before and after adding .cdkignore or bundling exclusions.".clone()
+        let why = "CDK assets are uploaded to AWS as-is. Including test files, documentation, examples, and large data files inflates asset size, increasing upload time, Lambda cold-start latency (for Lambda functions), and deployment costs."
+        let suggestion = "Use a .cdkignore file in the asset directory, or configure bundling to exclude unnecessary files. Common excludes: tests, __tests__, docs, examples, and large data/binary files not needed at runtime."
+        let measurement = "Compare asset size and deployment time before and after adding .cdkignore or bundling exclusions."
         let ai = "Review asset ${quoted_id} at cdk.out/${asset.path}. Add a .cdkignore file or configure bundling exclusions to remove ${total_waste_files} unnecessary files (${total_size_text}) including: ${top_waste_files}.".clone()
         let raw_score = 50 + (asset.total_size / 1024)
         let score = if raw_score > 85 { 85 } else { raw_score }
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
-            "cdk.out/manifest.json".clone(),
+            meta,
+            "cdk.out/manifest.json",
             message,
             why,
             suggestion,
@@ -257,17 +257,17 @@ fn rdc2_exact_version_spec(raw: str) -> Option<PcdkSemver> {
     if mut_text.starts_with("=") || mut_text.starts_with("v") {
         mut_text = mut_text[1..].clone()
     }
-    let .Some(major_hit) = rdc2_parse_digits(mut_text.clone(), 0) else { return .None }
+    let .Some(major_hit) = rdc2_parse_digits(mut_text, 0) else { return .None }
     let mut_i = major_hit.1
     if mut_i >= mut_text.len() || mut_text.byte(mut_i) != 46 {
         return .None
     }
-    let .Some(minor_hit) = rdc2_parse_digits(mut_text.clone(), mut_i + 1) else { return .None }
+    let .Some(minor_hit) = rdc2_parse_digits(mut_text, mut_i + 1) else { return .None }
     mut_i = minor_hit.1
     let patch: u64 = 0
     let mut_patch = 0
     if mut_i < mut_text.len() && mut_text.byte(mut_i) == 46 {
-        let .Some(patch_hit) = rdc2_parse_digits(mut_text.clone(), mut_i + 1) else { return .None }
+        let .Some(patch_hit) = rdc2_parse_digits(mut_text, mut_i + 1) else { return .None }
         mut_patch = patch_hit.0
         mut_i = patch_hit.1
     }
@@ -295,10 +295,10 @@ fn rdc2_exact_version_spec(raw: str) -> Option<PcdkSemver> {
 }
 
 fn rdc2_cdk_lib_version(scan: RepositoryScanContext) -> Option<PcdkSemver> {
-    if scan.cached_has_text("package-lock.json".clone()) {
-        match rsc_package_lock_version(scan, "aws-cdk-lib".clone()) {
+    if scan.cached_has_text("package-lock.json") {
+        match rsc_package_lock_version(scan, "aws-cdk-lib") {
             .Some(v) => {
-                match rdc2_exact_version_spec(v.clone()) {
+                match rdc2_exact_version_spec(v) {
                     .Some(parsed) => return .Some(parsed),
                     .None => {}
                 }
@@ -306,7 +306,7 @@ fn rdc2_cdk_lib_version(scan: RepositoryScanContext) -> Option<PcdkSemver> {
             .None => {}
         }
     }
-    let pkg_text = scan.cached_text("package.json".clone()) ?? return .None
+    let pkg_text = scan.cached_text("package.json") ?? return .None
     let pkg_opt = parse_package_json_object_text(pkg_text)
     let .Some(pkg) = pkg_opt else { return .None }
     for section in ["dependencies", "devDependencies"] {
@@ -315,7 +315,7 @@ fn rdc2_cdk_lib_version(scan: RepositoryScanContext) -> Option<PcdkSemver> {
                 for pair in pairs {
                     if pair.key == "aws-cdk-lib" {
                         match pair.value {
-                            .Str(spec) => return rdc2_exact_version_spec(spec.clone()),
+                            .Str(spec) => return rdc2_exact_version_spec(spec),
                             _ => return .None
                         }
                     }
@@ -328,10 +328,10 @@ fn rdc2_cdk_lib_version(scan: RepositoryScanContext) -> Option<PcdkSemver> {
 }
 
 fn rdc2_has_cdk_evidence(scan: RepositoryScanContext) -> bool {
-    if scan.cached_has("cdk.json".clone()) || scan.cached_has_text("cdk.json".clone()) {
+    if scan.cached_has("cdk.json") || scan.cached_has_text("cdk.json") {
         return true
     }
-    match scan.cached_text("package.json".clone()) {
+    match scan.cached_text("package.json") {
         .Some(text) => {
             if text.contains("aws-cdk-lib") || text.contains("@aws-cdk/") {
                 return true
@@ -343,7 +343,7 @@ fn rdc2_has_cdk_evidence(scan: RepositoryScanContext) -> bool {
 }
 
 fn rdc2_ignored_source_path(path: str) -> bool {
-    let lower = ascii_lower(path.clone())
+    let lower = ascii_lower(path)
     if lower.starts_with("cdk.out/") || lower.contains("/cdk.out/") {
         return true
     }
@@ -461,7 +461,7 @@ pub fn collect_cdk_bucket_deployment_memory_repository_with_cache(
         return findings
     }
     let version_opt = rdc2_cdk_lib_version(scan)
-    let version_label_opt: Option<str> = match version_opt.clone() {
+    let version_label_opt: Option<str> = match version_opt {
         .Some(v) => {
             if pcdk_compare_semver(v, PcdkSemver.new(2, 267, 0)) >= 0 {
                 return findings
@@ -471,11 +471,11 @@ pub fn collect_cdk_bucket_deployment_memory_repository_with_cache(
         .None => .None
     }
     let needs_upgrade = version_label_opt.is_some()
-    let version_label = version_label_opt ?? "".clone()
+    let version_label = version_label_opt ?? ""
     let version_clause = if needs_upgrade {
         " on aws-cdk-lib ${version_label}".clone()
     } else {
-        "".clone()
+        ""
     }
     let meta = RuleMeta.new(
         "cdk-bucket-deployment-memory-unconfigured",
@@ -485,12 +485,12 @@ pub fn collect_cdk_bucket_deployment_memory_repository_with_cache(
     )
     let candidates: Vec<str> = Vec.new()
     for path in scan.cached_paths() {
-        if !rdc2_source_file(path.clone()) || rdc2_ignored_source_path(path.clone()) {
+        if !rdc2_source_file(path) || rdc2_ignored_source_path(path) {
             continue
         }
         candidates.push(path.clone())
     }
-    for path in scan.texts_containing(mut cache, "BucketDeployment".clone(), candidates) {
+    for path in scan.texts_containing(mut cache, "BucketDeployment", candidates) {
         let content = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? continue
         let mut_pos: u64 = 0
         while mut_pos < content.len() {
@@ -507,19 +507,19 @@ pub fn collect_cdk_bucket_deployment_memory_repository_with_cache(
                     let lc = line_column_for_index(content, match_start)
                     let line = lc.0
                     let column = lc.1
-                    let rel_path = path.clone()
+                    let rel_path = path
                     let message = "BucketDeployment at ${rel_path}:${line} is created without memoryLimit${version_clause}.".clone()
                     let why = if needs_upgrade {
                         "BucketDeployment uses a Lambda-backed custom resource. This project declares aws-cdk-lib ${version_label}, whose 128 MB default can throttle S3 sync to tens of KB/s and cause slow deploys or timeouts. aws-cdk-lib 2.267.0 raises the default memory limit to 1024 MB.".clone()
                     } else {
-                        "BucketDeployment uses a Lambda-backed custom resource. A low default memory limit can throttle S3 sync to tens of KB/s and cause slow deploys or timeouts, so a larger explicit memoryLimit is safer.".clone()
+                        "BucketDeployment uses a Lambda-backed custom resource. A low default memory limit can throttle S3 sync to tens of KB/s and cause slow deploys or timeouts, so a larger explicit memoryLimit is safer."
                     };
                     let suggestion = if needs_upgrade {
-                        "Upgrade aws-cdk-lib to 2.267.0 or later so BucketDeployment defaults to 1024 MB, or set memoryLimit explicitly (1024 MB or higher for large assets).".clone()
+                        "Upgrade aws-cdk-lib to 2.267.0 or later so BucketDeployment defaults to 1024 MB, or set memoryLimit explicitly (1024 MB or higher for large assets)."
                     } else {
-                        "Set memoryLimit on BucketDeployment (for example 1024 MB or higher for large assets).".clone()
+                        "Set memoryLimit on BucketDeployment (for example 1024 MB or higher for large assets)."
                     };
-                    let measurement = "Compare the deploy step duration before and after upgrading aws-cdk-lib or setting memoryLimit.".clone()
+                    let measurement = "Compare the deploy step duration before and after upgrading aws-cdk-lib or setting memoryLimit."
                     let ai = if needs_upgrade {
                         "Upgrade aws-cdk-lib to 2.267.0 or later, or set memoryLimit on the BucketDeployment in ${rel_path}:${line}. This project is on ${version_label}.".clone()
                     } else {
@@ -527,7 +527,7 @@ pub fn collect_cdk_bucket_deployment_memory_repository_with_cache(
                     };
                     let diagnostic = rd_build_diagnostic(
                         context,
-                        meta.clone(),
+                        meta,
                         rel_path,
                         message,
                         why,

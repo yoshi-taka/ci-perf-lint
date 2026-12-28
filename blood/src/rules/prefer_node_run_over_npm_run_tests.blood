@@ -22,12 +22,12 @@ test "node run rule flags npm run on visible node 22 plus ready" {
 test "node run rule skips hooks and unsupported scripts" {
     let with_scan = RuleContext.new()
     let scan = RepositoryScanContext.new(".")
-    let _ = scan.text_cache.insert("package.json".clone(), "{\"scripts\":{\"pretest\":\"echo pre\",\"test\":\"echo test\"}}".clone())
+    let _ = scan.text_cache.insert("package.json", "{\"scripts\":{\"pretest\":\"echo pre\",\"test\":\"echo test\"}}")
     with_scan.scan_context = .Some(scan)
     assert check_prefer_node_run_over_npm_run(pnr_test_wf(22, "npm run test")?, with_scan).len() == 0
 
     let hooks = RuleContext.new()
-    hooks.npm.lifecycle_hook_scripts.push("pretest".clone())
+    hooks.npm.lifecycle_hook_scripts.push("pretest")
     assert check_prefer_node_run_over_npm_run(pnr_test_wf(22, "npm run test")?, hooks).len() == 0
 
     let complex = pnr_test_wf(22, "npm run build && echo done")?

@@ -242,17 +242,17 @@ pub fn check_reusable_workflow_duplicate_trigger(
         if heavy_job_ids.len() == 0 {
             continue
         }
-        if rwdt_callee_can_reach_caller(adjacency, edge.callee_path.clone(), edge.caller_path.clone()) {
+        if rwdt_callee_can_reach_caller(adjacency, edge.callee_path, edge.caller_path) {
             continue
         }
         let witness_text = ""
         if witness == "*" {
-            witness_text = "pushes on any branch".clone()
+            witness_text = "pushes on any branch"
         } else {
-            let witness_quoted = rwdt_quote(witness.clone())
+            let witness_quoted = rwdt_quote(witness)
             witness_text = "pushes to $witness_quoted"
         }
-        let heavy_text = rwdt_quote_ids_limit(heavy_job_ids.clone(), 3)
+        let heavy_text = rwdt_quote_ids_limit(heavy_job_ids, 3)
         let quoted_job = "\"${job.id}\""
         let quoted_callee = "\"${callee.relative_path}\""
         let message = "Job $quoted_job calls $quoted_callee on $witness_text, but that workflow also runs directly on $witness_text and contains unconditional heavy work (job $heavy_text), so one push can create two execution routes that may repeat build/test work."
@@ -280,12 +280,12 @@ pub fn check_reusable_workflow_duplicate_trigger(
         )
         let sources: Vec<DiagnosticSource> = Vec.new()
         sources.push(rwdt_workflow_source(
-            workflow.relative_path.clone(),
-            diagnostic.location.clone(),
+            workflow.relative_path,
+            diagnostic.location,
         ))
         let callee_location = get_location(callee, rwdt_get_push_node(callee))
         sources.push(rwdt_workflow_source(
-            callee.relative_path.clone(),
+            callee.relative_path,
             callee_location,
         ))
         diagnostic.source = .Some(compose_diagnostic_sources(move sources))

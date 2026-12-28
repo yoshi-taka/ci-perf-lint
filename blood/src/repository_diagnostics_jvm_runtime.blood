@@ -11,7 +11,7 @@ fn rdj_contains_word_ci(text: str, word: str) -> bool {
     let needle = ascii_lower(word)
     let mut_pos: u64 = 0
     while mut_pos < lower.len() {
-        let rel = lower[mut_pos..].find(needle.clone()) ?? lower.len()
+        let rel = lower[mut_pos..].find(needle) ?? lower.len()
         if rel >= lower.len() {
             return false
         }
@@ -39,9 +39,9 @@ fn rdj_is_jdk_image(image: str) -> bool {
     let lower = ascii_lower(image.trim().clone())
     let colon = lower.find(":") ?? lower.len()
     let name = if colon < lower.len() { lower[..colon].clone() } else { lower.clone() }
-    let tag = if colon < lower.len() { lower[colon + 1..].clone() } else { "".clone() }
-    if tag.contains("-jre") || rdj_contains_word_ci(tag.clone(), "runtime".clone())
-        || rdj_contains_word_ci(tag.clone(), "distroless".clone())
+    let tag = if colon < lower.len() { lower[colon + 1..].clone() } else { "" }
+    if tag.contains("-jre") || rdj_contains_word_ci(tag, "runtime")
+        || rdj_contains_word_ci(tag, "distroless")
     {
         return false
     }
@@ -65,10 +65,10 @@ fn rdj_is_jdk_image(image: str) -> bool {
     if tag.contains("-jdk") || tag.starts_with("jdk-") {
         return true
     }
-    if name.contains("liberica-runtime-container") && rdj_contains_word_ci(tag.clone(), "jdk".clone()) {
+    if name.contains("liberica-runtime-container") && rdj_contains_word_ci(tag, "jdk") {
         return true
     }
-    if name.contains("ibm-semeru-runtimes") && rdj_contains_word_ci(tag.clone(), "jdk".clone()) {
+    if name.contains("ibm-semeru-runtimes") && rdj_contains_word_ci(tag, "jdk") {
         return true
     }
     false
@@ -101,11 +101,11 @@ fn rdj_stage_alias(args: str) -> Option<str> {
 }
 
 fn rdj_is_non_production_path(relative_path: str) -> bool {
-    let lower = ascii_lower(relative_path.clone())
+    let lower = ascii_lower(relative_path)
     let tokens: Vec<str> = Vec.new()
     let mut_pos: u64 = 0
     let mut_start: u64 = 0
-    let mut_tok = "".clone()
+    let mut_tok = ""
     let _ = mut_tok;
     while mut_pos <= lower.len() {
         let at_end = mut_pos == lower.len()
@@ -131,7 +131,7 @@ fn rdj_is_non_production_path(relative_path: str) -> bool {
 }
 
 fn rdj_is_non_production_alias(alias: str) -> bool {
-    let lower = ascii_lower(alias.clone())
+    let lower = ascii_lower(alias)
     if lower.contains("build") || lower.contains("test") || lower.contains("dev") || lower.contains("debug")
         || lower.contains("tool") || lower.contains("bench")
     {
@@ -182,7 +182,7 @@ fn rdj_copies_java_artifact(text: str) -> bool {
     for prefix in ["target/", "build/libs/"] {
         let mut_from: u64 = 0
         while mut_from < lower.len() {
-            let rel = lower[mut_from..].find(prefix.clone()) ?? lower.len()
+            let rel = lower[mut_from..].find(prefix) ?? lower.len()
             if rel >= lower.len() {
                 break
             }
@@ -201,7 +201,7 @@ fn rdj_copies_java_artifact(text: str) -> bool {
 
 fn rdj_is_package_manager_install(text: str) -> bool {
     for word in ["apt-get", "apk", "yum", "dnf", "apt"] {
-        if rdj_contains_word_ci(text.clone(), word) {
+        if rdj_contains_word_ci(text, word) {
             return true
         }
     }
@@ -210,7 +210,7 @@ fn rdj_is_package_manager_install(text: str) -> bool {
 
 fn rdj_runs_java(keyword: str, args: str) -> bool {
     let trimmed = args.trim().clone()
-    let lower = ascii_lower(trimmed.clone())
+    let lower = ascii_lower(trimmed)
     let target = "org.springframework.boot.loader"
     if trimmed.starts_with("[") {
         if lower.contains("java") || lower.contains(target) {
@@ -240,7 +240,7 @@ fn rdj_runs_java(keyword: str, args: str) -> bool {
             }
             let rest = lower[mut_i..].clone()
             for goal in ["-jar", "-cp"] {
-                let goal_idx = rest.find(goal.clone()) ?? rest.len()
+                let goal_idx = rest.find(goal) ?? rest.len()
                 if goal_idx < rest.len() {
                     return true
                 }
@@ -265,10 +265,10 @@ pub fn collect_jvm_production_image_uses_jdk_runtime_repository(context: RuleCon
     let .Some(scan) = context.scan_context else { return findings }
     let meta = rdj_meta()
     for path in rd_dockerfile_paths(scan) {
-        if rdj_is_non_production_path(path.clone()) {
+        if rdj_is_non_production_path(path) {
             continue
         }
-        let text = scan.cached_text(path.clone()) ?? continue
+        let text = scan.cached_text(path) ?? continue
         let instructions = rd_docker_parse_instructions(text)
         let final_index: i64 = -1
         let from_count: u64 = 0
@@ -284,12 +284,12 @@ pub fn collect_jvm_production_image_uses_jdk_runtime_repository(context: RuleCon
             continue
         }
         let final_from = instructions[final_index.to_u64()]
-        let image_opt = rde_dockerfile_from_image(final_from.args.clone())
+        let image_opt = rde_dockerfile_from_image(final_from.args)
         let .Some(image) = image_opt else { continue }
         if !rdj_is_jdk_image(image) {
             continue
         }
-        match rdj_stage_alias(final_from.args.clone()) {
+        match rdj_stage_alias(final_from.args) {
             .Some(alias) => {
                 if rdj_is_non_production_alias(alias) {
                     continue
@@ -308,15 +308,15 @@ pub fn collect_jvm_production_image_uses_jdk_runtime_repository(context: RuleCon
             let ins = instructions[idx].clone()
             let keyword = ins.keyword
             if keyword == "entrypoint" || keyword == "cmd" {
-                if rdj_runs_java(keyword.clone(), ins.args.clone()) {
+                if rdj_runs_java(keyword, ins.args) {
                     has_java_run = true
-                    if ascii_lower(ins.args.clone()).contains("org.springframework.boot.loader") {
+                    if ascii_lower(ins.args).contains("org.springframework.boot.loader") {
                         has_spring_boot = true
                     }
                 }
             }
             if keyword == "run" {
-                if rdj_instruction_needs_jdk_tools(keyword.clone(), ins.args.clone()) {
+                if rdj_instruction_needs_jdk_tools(keyword, ins.args) {
                     has_jdk_tools = true
                     break
                 }
@@ -340,17 +340,17 @@ pub fn collect_jvm_production_image_uses_jdk_runtime_repository(context: RuleCon
         if !has_package_manager_install { mut_score += 5 }
         if has_spring_boot { mut_score += 5 }
         if context.frameworks.uses_gradle { mut_score += 5 }
-        if scan.cached_has("pom.xml".clone()) { mut_score += 5 }
+        if scan.cached_has("pom.xml") { mut_score += 5 }
         let score = if mut_score < 40 { 40 } else if mut_score > 85 { 85 } else { mut_score }
         let message = "The final Docker image in ${path} appears to use a full JDK even though it only runs a JVM application.".clone()
-        let why = "A JDK includes development tools that are usually unnecessary in production runtime images. Keeping them in the final image can increase image size, push/pull time, vulnerability scanner findings, and runtime attack surface.".clone()
-        let suggestion = "Use a compatible JRE/runtime image, distroless Java image, or jlink-generated custom runtime for the final stage. Keep the builder stage on a JDK if compilation or packaging is needed.".clone()
-        let measurement = "Compare final image size, image push/pull time, vulnerability scanner findings, and deployment startup time before and after switching the final stage from a JDK image to a runtime/JRE image.".clone()
+        let why = "A JDK includes development tools that are usually unnecessary in production runtime images. Keeping them in the final image can increase image size, push/pull time, vulnerability scanner findings, and runtime attack surface."
+        let suggestion = "Use a compatible JRE/runtime image, distroless Java image, or jlink-generated custom runtime for the final stage. Keep the builder stage on a JDK if compilation or packaging is needed."
+        let measurement = "Compare final image size, image push/pull time, vulnerability scanner findings, and deployment startup time before and after switching the final stage from a JDK image to a runtime/JRE image."
         let ai = "Review the final stage of ${path}. If it only runs a Java application, replace the final JDK base image with a compatible JRE/runtime image or custom jlink runtime. Keep compilation and packaging in an earlier JDK builder stage. Measure image size, push/pull time, and vulnerability scan results before adopting the change.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
-            path.clone(),
+            meta,
+            path,
             message,
             why,
             suggestion,

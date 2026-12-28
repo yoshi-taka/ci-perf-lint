@@ -8,7 +8,7 @@ fn pnr_dirname(path: str) -> str {
     if slash < path.len() {
         path[..slash].clone()
     } else {
-        ".".clone()
+        "."
     }
 }
 
@@ -32,21 +32,21 @@ fn pnr_requires_node22(spec: str) -> bool {
                 continue
             }
             let (op, rest) = if t.starts_with(">=") {
-                (">=".clone(), t[2..].trim().clone())
+                (">=", t[2..].trim().clone())
             } else if t.starts_with("<=") {
-                ("<=".clone(), t[2..].trim().clone())
+                ("<=", t[2..].trim().clone())
             } else if t.starts_with(">") {
-                (">".clone(), t[1..].trim().clone())
+                (">", t[1..].trim().clone())
             } else if t.starts_with("<") {
-                ("<".clone(), t[1..].trim().clone())
+                ("<", t[1..].trim().clone())
             } else if t.starts_with("^") {
-                ("^".clone(), t[1..].trim().clone())
+                ("^", t[1..].trim().clone())
             } else if t.starts_with("~") {
-                ("~".clone(), t[1..].trim().clone())
+                ("~", t[1..].trim().clone())
             } else if t.starts_with("=") {
-                ("=".clone(), t[1..].trim().clone())
+                ("=", t[1..].trim().clone())
             } else {
-                ("".clone(), t.clone())
+                ("", t.clone())
             };
             let v = rest.clone()
             if v.starts_with("v") || v.starts_with("V") {
@@ -97,7 +97,7 @@ fn pnr_workflows_allow_node_run(workflows: Vec<WorkflowDocument>) -> bool {
             for step in job.steps.clone() {
                 let uses = match step.uses {
                     .Some(u) => ascii_lower(u),
-                    .None => "".clone()
+                    .None => ""
                 }
                 if !uses.starts_with("actions/setup-node@") {
                     continue
@@ -151,7 +151,7 @@ fn pnr_package_allows_node_run(
     let root_value: YamlValue = if manifest_path == "package.json" {
         package_value.clone()
     } else {
-        match scan.cached_text("package.json".clone()) {
+        match scan.cached_text("package.json") {
             .Some(text) => match parse_package_json_object_text(text) {
                 .Some(v) => v,
                 .None => YamlValue.Null
@@ -178,7 +178,7 @@ fn pnr_package_allows_node_run(
         }
         .None => {}
     }
-    let dir = pnr_dirname(manifest_path.clone())
+    let dir = pnr_dirname(manifest_path)
     let mut_dir = dir.clone()
     let mut_seen_node: Vec<str> = Vec.new()
     let mut_seen_nvm: Vec<str> = Vec.new()
@@ -194,7 +194,7 @@ fn pnr_package_allows_node_run(
             let seen = if name == ".node-version" { mut_seen_node.clone() } else { mut_seen_nvm.clone() };
             if !seen.contains(key.clone()) {
                 // Only ancestor files from root are cached; check root and current dir.
-                match scan.cached_text(mut_path.clone()) {
+                match scan.cached_text(mut_path) {
                     .Some(text) => {
                         if name == ".node-version" {
                             mut_seen_node.push(key)
@@ -219,7 +219,7 @@ fn pnr_package_allows_node_run(
 
 fn pnr_script_locations(scan: RepositoryScanContext, manifest_path: str) -> Map<str, (u64, u64)> {
     let out: Map<str, (u64, u64)> = Map.new()
-    let .Some(text) = scan.cached_text(manifest_path.clone()) else { return out }
+    let .Some(text) = scan.cached_text(manifest_path) else { return out }
     let doc = YamlDoc.parse(text) catch { _ => return out }
     let .Some(root) = doc.root() else { return out }
     let .Some(scripts_node) = doc.get(root, "scripts") else { return out }
@@ -233,7 +233,7 @@ fn pnr_script_locations(scan: RepositoryScanContext, manifest_path: str) -> Map<
             .Some(k) => {
                 match doc.scalar_text(k) {
                     .Some(name) => {
-                        let loc = doc.location(manifest_path.clone(), k)
+                        let loc = doc.location(manifest_path, k)
                         let _ = out.insert(name.clone(), (loc.line, loc.column))
                     }
                     .None => {}
@@ -248,7 +248,7 @@ fn pnr_script_locations(scan: RepositoryScanContext, manifest_path: str) -> Map<
 
 fn pnr_references(script_command: str, scripts: Map<str, str>) -> Vec<NpmRunDetection> {
     let out: Vec<NpmRunDetection> = Vec.new()
-    for words in shell_non_display_invocations(script_command.clone(), false) {
+    for words in shell_non_display_invocations(script_command, false) {
         if words.len() > 0 && in_strs(["cd", "pushd", "popd", "source", "."], words[0]) {
             return out
         }
@@ -273,23 +273,23 @@ fn pnr_references(script_command: str, scripts: Map<str, str>) -> Vec<NpmRunDete
 
 fn pnr_npm_compat_evidence(scan: RepositoryScanContext, manifest_path: str, scripts: Map<str, str>) -> str {
     let parts: Vec<str> = Vec.new()
-    let dir = pnr_dirname(manifest_path.clone())
+    let dir = pnr_dirname(manifest_path)
     let npmrc_path = if dir == "." || dir.len() == 0 {
-        ".npmrc".clone()
+        ".npmrc"
     } else {
         "${dir}/.npmrc".clone()
     };
     let mut_files: Vec<str> = Vec.new()
-    if scan.cached_has(npmrc_path.clone()) || scan.cached_text(npmrc_path.clone()).is_some() {
+    if scan.cached_has(npmrc_path) || scan.cached_text(npmrc_path).is_some() {
         mut_files.push(npmrc_path.clone())
     }
-    if !mut_files.contains(".npmrc".clone()) && scan.cached_text(".npmrc".clone()).is_some() {
-        mut_files.push(".npmrc".clone())
+    if !mut_files.contains(".npmrc") && scan.cached_text(".npmrc").is_some() {
+        mut_files.push(".npmrc")
     }
     if mut_files.len() > 0 {
         let settings: Vec<str> = Vec.new()
         for file in mut_files.clone() {
-            match scan.cached_text(file.clone()) {
+            match scan.cached_text(file) {
                 .Some(content) => {
                     for line in content.split("\n") {
                     let trimmed = line.trim().clone()
@@ -311,14 +311,14 @@ fn pnr_npm_compat_evidence(scan: RepositoryScanContext, manifest_path: str, scri
             }
         }
         if settings.len() > 0 {
-            let mut_list = "".clone()
+            let mut_list = ""
             let si: u64 = 0
             while si < settings.len() {
                 if si > 0 { mut_list.push(", ") }
                 mut_list.push("`${settings[si]}`")
                 si += 1
             }
-            let mut_file_text = "".clone()
+            let mut_file_text = ""
             let fi: u64 = 0
             while fi < mut_files.len() {
                 if fi > 0 { mut_file_text.push(", ") }
@@ -327,7 +327,7 @@ fn pnr_npm_compat_evidence(scan: RepositoryScanContext, manifest_path: str, scri
             }
             parts.push("npmrc settings ${mut_list} in ${mut_file_text}".clone())
         } else {
-            let mut_file_text = "".clone()
+            let mut_file_text = ""
             let fi: u64 = 0
             while fi < mut_files.len() {
                 if fi > 0 { mut_file_text.push(", ") }
@@ -347,7 +347,7 @@ fn pnr_npm_compat_evidence(scan: RepositoryScanContext, manifest_path: str, scri
     }
     env_scripts.sort()
     if env_scripts.len() > 0 {
-        let quoted = "".clone()
+        let quoted = ""
         let mut_q = quoted
         let qi: u64 = 0
         while qi < env_scripts.len() {
@@ -358,10 +358,10 @@ fn pnr_npm_compat_evidence(scan: RepositoryScanContext, manifest_path: str, scri
         parts.push("package scripts reference npm-provided env in ${mut_q}".clone())
     }
     if parts.len() > 0 {
-        let parts_text = join_strs(parts, "; ".clone())
+        let parts_text = join_strs(parts, "; ")
         return "Visible npm-specific compatibility evidence: ${parts_text}.".clone()
     }
-    "Package scan found no visible ancestor/local .npmrc file, matching pre/post lifecycle script, or npm-specific script environment reference.".clone()
+    "Package scan found no visible ancestor/local .npmrc file, matching pre/post lifecycle script, or npm-specific script environment reference."
 }
 
 pub fn collect_package_json_node_run_repository(
@@ -374,11 +374,11 @@ pub fn collect_package_json_node_run_repository(
     }
     let .Some(scan) = context.scan_context else { return findings }
     let mut_manifests: Vec<str> = Vec.new()
-    let .Some(root_text) = scan.cached_text("package.json".clone()) else { return findings }
+    let .Some(root_text) = scan.cached_text("package.json") else { return findings }
     if parse_package_json_object_text(root_text).is_none() {
         return findings
     }
-    mut_manifests.push("package.json".clone())
+    mut_manifests.push("package.json")
     for m in scan.workspace_manifests.clone() {
         if !mut_manifests.contains(m.clone()) {
             mut_manifests.push(m.clone())
@@ -391,25 +391,25 @@ pub fn collect_package_json_node_run_repository(
         "docs/rules/prefer-node-run-over-npm-run.md",
     )
     for manifest in mut_manifests {
-        let .Some(pkg_text) = scan.cached_text(manifest.clone()) else { continue }
+        let .Some(pkg_text) = scan.cached_text(manifest) else { continue }
         let .Some(pkg_val) = parse_package_json_object_text(pkg_text) else { continue }
-        let scripts = package_script_map(pkg_val.clone())
+        let scripts = package_script_map(pkg_val)
         if scripts.len() == 0 {
             continue
         }
-        let locations = pnr_script_locations(scan, manifest.clone())
-        let allow_package = pnr_package_allows_node_run(scan, manifest.clone(), pkg_val)
+        let locations = pnr_script_locations(scan, manifest)
+        let allow_package = pnr_package_allows_node_run(scan, manifest, pkg_val)
         if !allow_package {
             continue
         }
-        let evidence = pnr_npm_compat_evidence(scan, manifest.clone(), scripts.clone())
+        let evidence = pnr_npm_compat_evidence(scan, manifest, scripts)
         let script_names: Vec<str> = Vec.new()
         scripts.for_each { name, _ =>
             script_names.push(name.clone())
         }
         for name in script_names {
             let .Some(command) = scripts.lookup(name.clone()) else { continue }
-            let refs = pnr_references(command, scripts.clone())
+            let refs = pnr_references(command, scripts)
             if refs.len() == 0 {
                 continue
             }
@@ -423,29 +423,29 @@ pub fn collect_package_json_node_run_repository(
             let message = if refs.len() == 1 {
                 "package.json script \"${name}\" invokes package script ${script_list[0]} through npm run.".clone()
             } else {
-                let script_list_text = join_strs(script_list, ", ".clone())
+                let script_list_text = join_strs(script_list, ", ")
                 "package.json script \"${name}\" invokes package scripts through npm run: ${script_list_text}.".clone()
             }
-            let replacement_text = join_strs(replacements, " and ".clone())
-            let why = "For simple package-script delegation on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required.".clone()
+            let replacement_text = join_strs(replacements, " and ")
+            let why = "For simple package-script delegation on recent Node.js, node --run can avoid npm startup overhead. It is not a drop-in replacement when npm-specific behavior is required."
             let ai = "Review ${manifest} script \"${name}\". Only replace its npm run delegation(s) with ${replacement_text} after checking the collected compatibility evidence. ${evidence} Ancestor/local npmrc files are potential evidence, not resolved effective configuration. Verify this package's Node.js version, workflow environment and user/global npm configuration separately.".clone()
             let diagnostic = Diagnostic.new(
                 "prefer-node-run-over-npm-run",
                 .Warning,
-                context.primary_workflow_path.clone() ?? ".github/workflows/ci.yml".clone(),
-                SourceLocation.new(manifest.clone(), loc.0, loc.1),
+                context.primary_workflow_path ?? ".github/workflows/ci.yml",
+                SourceLocation.new(manifest, loc.0, loc.1),
                 message,
             )
             diagnostic.scope = .Some(.Repository)
             diagnostic.source = .Some(DiagnosticSource.repository_source(
-                context.primary_workflow_path.clone() ?? ".github/workflows/ci.yml".clone(),
-                SourceLocation.new(manifest.clone(), loc.0, loc.1),
+                context.primary_workflow_path ?? ".github/workflows/ci.yml",
+                SourceLocation.new(manifest, loc.0, loc.1),
             ))
             diagnostic.confidence = .Medium
             diagnostic.docs_path = meta.docs_path.clone()
             diagnostic.why = why
-            diagnostic.suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed.".clone()
-            diagnostic.measurement_hint = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs.".clone()
+            diagnostic.suggestion = "Replace npm run with node --run for simple package-script execution when no npm-specific behavior is needed."
+            diagnostic.measurement_hint = "Compare the step duration before and after the change, and verify that the script still receives the same arguments and environment it needs."
             diagnostic.ai_handoff = ai
             diagnostic.score = 30
             findings.push(diagnostic)

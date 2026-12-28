@@ -48,8 +48,8 @@ pub fn check_repeated_build_in_same_workflow(workflow: WorkflowDocument) -> Vec<
                 tool: build.tool.clone(),
                 anchor_node: build.anchor_node,
             }
-            if group.job_index.contains(job.id.clone()) {
-                let idx = group.job_index.get(job.id.clone()) ?? 0
+            if group.job_index.contains(job.id) {
+                let idx = group.job_index.get(job.id) ?? 0
                 group.occurrences[idx] = occurrence
             } else {
                 let idx = group.occurrences.len()

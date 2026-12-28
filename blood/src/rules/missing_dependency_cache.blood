@@ -42,7 +42,7 @@ fn mdc_step_cache_path_text(workflow: WorkflowDocument, step: WorkflowStep) -> s
     let path_value = with_value.get("path") ?? .Null
     let out = ""
     match path_value {
-        .Str(s) => out.push(s.clone()),
+        .Str(s) => out.push(s),
         .Seq(items) => {
             let first = true
             for item in items {
@@ -51,7 +51,7 @@ fn mdc_step_cache_path_text(workflow: WorkflowDocument, step: WorkflowStep) -> s
                         if !first {
                             out.push("\n")
                         }
-                        out.push(s.clone())
+                        out.push(s)
                         first = false
                     }
                     _ => {}
@@ -290,7 +290,7 @@ fn check_missing_dependency_cache_inner(
         if install_families.len() == 0 {
             continue
         }
-        let cached_by_manual = mdc_compute_manual_coverage(workflow, job, install_families.clone())
+        let cached_by_manual = mdc_compute_manual_coverage(workflow, job, install_families)
         for step in job.steps {
             let .Some(action) = get_setup_action_kind(workflow.doc, step) else { continue }
             let supported: Vec<DependencyFamily> = Vec.new()

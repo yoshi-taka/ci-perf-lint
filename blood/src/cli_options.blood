@@ -35,13 +35,13 @@ pub enum CliParseResult {
 
 pub fn cli_default_options() -> CliOptions {
     CliOptions {
-        target_path: ".".clone(),
-        format: "handoff".clone(),
-        fail_on: "suggestion".clone(),
+        target_path: ".",
+        format: "handoff",
+        fail_on: "suggestion",
         exit_zero: false,
         top: 5,
         top_specified: false,
-        mode: "strict".clone(),
+        mode: "strict",
         workflow_only: false,
         repository_only: false,
         findings_only: false,
@@ -273,7 +273,7 @@ fn cli_value_or_undefined(args: Vec<str>, index: u64) -> str {
     if index + 1 < args.len() {
         args[index + 1].clone()
     } else {
-        "undefined".clone()
+        "undefined"
     }
 }
 
@@ -284,7 +284,7 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
     while i < args.len() {
         let raw = args[i]
         let mut_arg = raw.clone()
-        match cli_resolve_flag(raw.clone()) {
+        match cli_resolve_flag(raw) {
             .Ok(resolved) => {
                 mut_arg = resolved.flag.clone()
                 match resolved.resolved_from {
@@ -306,8 +306,8 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
             continue
         }
         if mut_arg == "--format" {
-            let value = cli_value_or_undefined(args.clone(), i)
-            if !cli_format_valid(value.clone()) {
+            let value = cli_value_or_undefined(args, i)
+            if !cli_format_valid(value) {
                 return CliParseResult.Error("Unsupported format: $value".clone())
             }
             options.format = value.clone()
@@ -315,8 +315,8 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
             continue
         }
         if mut_arg == "--fail-on" {
-            let value = cli_value_or_undefined(args.clone(), i)
-            if !cli_fail_on_valid(value.clone()) {
+            let value = cli_value_or_undefined(args, i)
+            if !cli_fail_on_valid(value) {
                 return CliParseResult.Error("Unsupported fail-on severity: $value".clone())
             }
             options.fail_on = value.clone()
@@ -329,8 +329,8 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
             continue
         }
         if mut_arg == "--top" {
-            let value = cli_value_or_undefined(args.clone(), i)
-            match cli_parse_number_integer(value.clone()) {
+            let value = cli_value_or_undefined(args, i)
+            match cli_parse_number_integer(value) {
                 .Some(n) => {
                     options.top = n
                     options.top_specified = true
@@ -341,8 +341,8 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
             continue
         }
         if mut_arg == "--mode" {
-            let value = cli_value_or_undefined(args.clone(), i)
-            if !cli_mode_valid(value.clone()) {
+            let value = cli_value_or_undefined(args, i)
+            if !cli_mode_valid(value) {
                 return CliParseResult.Error("Unsupported mode: $value".clone())
             }
             options.mode = value.clone()
@@ -365,7 +365,7 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
             continue
         }
         if mut_arg == "--assume-visibility" {
-            let value = cli_value_or_undefined(args.clone(), i)
+            let value = cli_value_or_undefined(args, i)
             if value != "private" && value != "public" {
                 return CliParseResult.Error("Unsupported repository visibility: $value".clone())
             }
@@ -404,13 +404,13 @@ pub fn parse_cli_args(args: Vec<str>) -> CliParseResult {
         i += 1
     }
     if options.workflow_only && options.repository_only {
-        return CliParseResult.Error("--workflow-only and --repository-only cannot be used together".clone())
+        return CliParseResult.Error("--workflow-only and --repository-only cannot be used together")
     }
     if options.fix && options.diff {
-        return CliParseResult.Error("--fix and --diff cannot be used together".clone())
+        return CliParseResult.Error("--fix and --diff cannot be used together")
     }
     if options.exit_zero {
-        options.fail_on = "none".clone()
+        options.fail_on = "none"
     }
     .Options(options)
 }

@@ -70,7 +70,7 @@ fn localstack_add(
     let _ = reported_jobs.insert(job_label.clone())
     let subject = match service_label {
         .Some(service) => "uses LocalStack service \"$service\"".clone(),
-        .None => "runs LocalStack via docker run".clone()
+        .None => "runs LocalStack via docker run"
     }
     let details = LegacyWorkflowDiagnosticDetails.new(
         "Job \"$job_label\" $subject ($image); evaluate AWS Emulator, Floci, MiniStack, or fakecloud for local AWS emulation.",

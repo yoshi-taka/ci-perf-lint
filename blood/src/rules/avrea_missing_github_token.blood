@@ -107,7 +107,7 @@ fn amg_step_supplies_token(
 fn amg_resolve_env_reference(value: Option<YamlValue>, env: Map<str, YamlValue>) -> str {
     let text = match value {
         .Some(.Str(s)) => s.clone(),
-        _ => return "".clone()
+        _ => return ""
     }
     let out = ""
     let i: u64 = 0
@@ -121,7 +121,7 @@ fn amg_resolve_env_reference(value: Option<YamlValue>, env: Map<str, YamlValue>)
                     let name = inner[4..].trim()
                     let resolved = match env.get(name) ?? .Null {
                         .Str(s) => s.clone(),
-                        _ => "".clone()
+                        _ => ""
                     }
                     out.push(resolved)
                 } else {
@@ -210,7 +210,7 @@ pub fn check_avrea_missing_github_token(workflow: WorkflowDocument) -> Vec<Diagn
                 .Some(name) => name.clone(),
                 .None => match step.uses {
                     .Some(uses) => uses.clone(),
-                    .None => "a run step".clone()
+                    .None => "a run step"
                 }
             }
             labels.push(label)

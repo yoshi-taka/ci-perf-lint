@@ -170,11 +170,11 @@ pub fn check_reusable_workflow_redundant_matrix(
         }
         let dynamic_matrix = matrix_kind == 1
             || (matrix_kind == 2
-                && matrix_expansion_is_unresolved(matrix_record.clone()))
+                && matrix_expansion_is_unresolved(matrix_record))
         let combinations: Option<Vec<Map<str, YamlValue>>> = if matrix_kind == 2
             && !dynamic_matrix
         {
-            expand_matrix_combinations(matrix_record.clone())
+            expand_matrix_combinations(matrix_record)
         } else {
             Option<Vec<Map<str, YamlValue>>>.None
         }
@@ -247,7 +247,7 @@ pub fn check_reusable_workflow_redundant_matrix(
 
         let legs_text = match literal_legs {
             .Some(count) => "$count",
-            .None => "multiple".clone()
+            .None => "multiple"
         }
         let anchor = match workflow.doc.get(job.node, "strategy") {
             .Some(node) => node,

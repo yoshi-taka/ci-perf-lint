@@ -54,7 +54,7 @@ pub fn docker_run_image(words: Vec<str>) -> Option<ParsedDockerRun> {
             continue
         }
         if in_strs(docker_flag_options(), word) {
-            let _ = options.insert(word.clone(), "true".clone())
+            let _ = options.insert(word.clone(), "true")
             index += 1
             continue
         }
@@ -63,7 +63,7 @@ pub fn docker_run_image(words: Vec<str>) -> Option<ParsedDockerRun> {
             return .None
         }
         index += 1
-        let value = if index < command.len() { command[index].clone() } else { "".clone() }
+        let value = if index < command.len() { command[index].clone() } else { "" }
         let _ = options.insert(word.clone(), value)
         index += 1
     }

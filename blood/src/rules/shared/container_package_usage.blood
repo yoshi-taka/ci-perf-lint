@@ -33,7 +33,7 @@ fn cpu_nonempty(parts: Vec<str>) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     for part in parts {
         if part.len() > 0 {
-            out.push(ascii_lower(part.clone()))
+            out.push(ascii_lower(part))
         }
     }
     out
@@ -54,7 +54,7 @@ fn cpu_profile(
     headers_raw: str,
 ) -> CpuPackageProfile {
     let executables: Vec<str> = Vec.new()
-    executables.push(ascii_lower(key.clone()))
+    executables.push(ascii_lower(key))
     for item in cpu_spec(executables_raw) {
         if !executables.contains(item.clone()) {
             executables.push(item.clone())
@@ -80,7 +80,7 @@ fn cpu_dev_profile(key: str, exes: str, modules: str, libraries: str, configure:
 }
 
 fn cpu_package_key(package_name: str) -> str {
-    let lower = ascii_lower(package_name.clone())
+    let lower = ascii_lower(package_name)
     let colon = if lower.contains(":") { lower.find(":") ?? lower.len() } else { lower.len() }
     let no_colon = lower[..colon].clone()
     let eq = if no_colon.contains("=") { no_colon.find("=") ?? no_colon.len() } else { no_colon.len() }
@@ -140,7 +140,7 @@ fn cpu_derived_dev_profile(key: str) -> Option<CpuPackageProfile> {
             j += 1
         }
         if mut_valid {
-            list.push(ascii_lower(name.clone()))
+            list.push(ascii_lower(name))
         }
     }
     let headers: Vec<str> = Vec.new()
@@ -155,7 +155,7 @@ fn cpu_derived_dev_profile(key: str) -> Option<CpuPackageProfile> {
         }
     }
     let dev: Vec<str> = Vec.new()
-    dev.push(ascii_lower(key.clone()))
+    dev.push(ascii_lower(key))
     .Some(CpuPackageProfile {
         build_related: true,
         dev_library: true,
@@ -324,9 +324,9 @@ fn cpu_explicit_profile(key: str) -> Option<CpuPackageProfile> {
 
 fn cpu_package_profile(package_name: str) -> CpuPackageProfile {
     let key = cpu_package_key(package_name)
-    match cpu_explicit_profile(key.clone()) {
+    match cpu_explicit_profile(key) {
         .Some(profile) => profile,
-        .None => match cpu_derived_dev_profile(key.clone()) {
+        .None => match cpu_derived_dev_profile(key) {
             .Some(profile) => profile,
             .None => cpu_empty_profile(key),
         }
@@ -344,7 +344,7 @@ fn cpu_build_activity_tools() -> Vec<str> {
 }
 
 fn cpu_tool_name(value: str) -> str {
-    let lower = ascii_lower(value.clone())
+    let lower = ascii_lower(value)
     let base = if lower.contains("/") {
         let slash = lower.rfind("/") ?? 0
         lower[slash + 1..].clone()
@@ -411,7 +411,7 @@ fn cpu_effective_invocation(words: Vec<str>) -> Vec<str> {
 }
 
 fn cpu_library_flag_matches(flag: str, libraries: Vec<str>) -> bool {
-    let mut_norm = ascii_lower(flag.clone())
+    let mut_norm = ascii_lower(flag)
     if mut_norm.starts_with("-l") && mut_norm.len() > 2 {
         mut_norm = mut_norm[2..].clone()
     } else if mut_norm.starts_with(":lib") && mut_norm.len() > 4 {
@@ -431,7 +431,7 @@ fn cpu_argument_evidence(args: Vec<str>, profile: CpuPackageProfile) -> bool {
     let index: u64 = 0
     while index < args.len() {
         let arg = args[index]
-        let lower = ascii_lower(arg.clone())
+        let lower = ascii_lower(arg)
         if lower.starts_with("--with-") && lower.len() > 7 {
             let rest = lower[7..].clone()
             let feature = if rest.contains("=") {
@@ -440,20 +440,20 @@ fn cpu_argument_evidence(args: Vec<str>, profile: CpuPackageProfile) -> bool {
             } else {
                 rest.clone()
             }
-            for alias in profile.configure.clone() {
+            for alias in profile.configure {
                 if feature == alias || feature.starts_with("${alias}-") {
                     return true
                 }
             }
         }
         if lower.starts_with("-l") && lower.len() > 2 {
-            if cpu_library_flag_matches(lower.clone(), profile.libraries.clone()) {
+            if cpu_library_flag_matches(lower, profile.libraries) {
                 return true
             }
         }
         if lower.starts_with("-wl,") {
             for part in lower.split(",") {
-                if part.starts_with("-l") && cpu_library_flag_matches(part.clone(), profile.libraries.clone()) {
+                if part.starts_with("-l") && cpu_library_flag_matches(part, profile.libraries) {
                     return true
                 }
             }
@@ -494,7 +494,7 @@ pub fn package_usage_evidence(
         }
         for raw_words in tool_invocations(run) {
             let words = cpu_effective_invocation(raw_words)
-            let tool = if words.len() > 0 { cpu_tool_name(words[0]) } else { "".clone() }
+            let tool = if words.len() > 0 { cpu_tool_name(words[0]) } else { "" }
             if tool.len() == 0 {
                 continue
             }
@@ -509,13 +509,13 @@ pub fn package_usage_evidence(
             }
             let args = if words.len() > 1 { words.slice(1, words.len()) } else { Vec.new() }
             if tool == "pkg-config" || tool == "pkgconf" {
-                for operand in invocation_operands(words.clone(), Vec.new()) {
-                    if profile.modules.contains(ascii_lower(operand.clone())) {
+                for operand in invocation_operands(words, Vec.new()) {
+                    if profile.modules.contains(ascii_lower(operand)) {
                         direct_use = true
                     }
                 }
             }
-            if opaque_tools.contains(tool.clone()) && cpu_argument_evidence(args, profile.clone()) {
+            if opaque_tools.contains(tool.clone()) && cpu_argument_evidence(args, profile) {
                 direct_use = true
             }
         }

@@ -83,11 +83,11 @@ pub fn push_char_at(mut out: str, s: str, at: u64) {
 /// Owned form of the same character read; empty at continuation bytes.
 pub fn char_at(s: str, at: u64) -> str {
     if at >= s.len() {
-        return "".clone()
+        return ""
     }
     let b = s.byte(at)
     if b >= 128 && b < 192 {
-        return "".clone()
+        return ""
     }
     let mut_end = at + utf8_width(b)
     if mut_end > s.len() {

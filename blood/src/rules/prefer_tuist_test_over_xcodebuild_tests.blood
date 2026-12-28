@@ -12,7 +12,7 @@ fn tu_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
 
 fn tu_generate(path: str) -> str {
     if path.is_empty() {
-        "      - run: tuist generate\n".clone()
+        "      - run: tuist generate\n"
     } else {
         "      - run: tuist generate --path $path\n"
     }

@@ -376,7 +376,7 @@ pub fn SingularityTracker.has_pole_trigger(
     let triggers_opt = t.pole_triggers.get(rule_id) ?? Set.new()
     let matched = false
     triggers_opt.for_each { trigger =>
-        if trigger_descriptor.contains(trigger.clone())
+        if trigger_descriptor.contains(trigger)
             || trigger.contains(trigger_descriptor.clone())
         {
             matched = true
@@ -386,7 +386,7 @@ pub fn SingularityTracker.has_pole_trigger(
 }
 
 fn singularity_message_contains(lower: str, indicator: str) -> bool {
-    lower.contains(ascii_lower(indicator.clone()))
+    lower.contains(ascii_lower(indicator))
 }
 
 pub fn classify_singularity(
@@ -394,10 +394,10 @@ pub fn classify_singularity(
     rule_id: str,
     triggered_by: Option<str>,
 ) -> SingularityFailure {
-    let lower = ascii_lower(message.clone())
+    let lower = ascii_lower(message)
     let recursion = "Maximum call stack size exceeded|too much recursion|stack overflow|Recursive".split("|")
     for indicator in recursion {
-        if singularity_message_contains(lower.clone(), indicator.clone()) {
+        if singularity_message_contains(lower, indicator) {
             return SingularityFailure {
                 class: .Pole,
                 rule_id: rule_id.clone(),
@@ -417,7 +417,7 @@ pub fn classify_singularity(
     let catastrophic = "Regex match timeout|catastrophic backtrack|exponential|Runaway regex|regex"
         .split("|")
     for indicator in catastrophic {
-        if singularity_message_contains(lower.clone(), indicator.clone()) {
+        if singularity_message_contains(lower, indicator) {
             return SingularityFailure {
                 class: .Pole,
                 rule_id: rule_id.clone(),
@@ -429,7 +429,7 @@ pub fn classify_singularity(
     let nondeterministic = "non-deterministic|state corruption|unstable|concurrent modification|race condition|mutation"
         .split("|")
     for indicator in nondeterministic {
-        if singularity_message_contains(lower.clone(), indicator.clone()) {
+        if singularity_message_contains(lower, indicator) {
             return SingularityFailure {
                 class: .Essential,
                 rule_id: rule_id.clone(),

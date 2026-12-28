@@ -11,15 +11,15 @@ fn rmcs_workflow(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
 }
 
 fn rmcs_checkout() -> str {
-    "      - uses: actions/checkout@v4\n".clone()
+    "      - uses: actions/checkout@v4\n"
 }
 
 fn rmcs_setup() -> str {
-    "      - uses: actions/setup-go@v5\n        with:\n          go-version: '1.22'\n".clone()
+    "      - uses: actions/setup-go@v5\n        with:\n          go-version: '1.22'\n"
 }
 
 fn rmcs_manual() -> str {
-    "      - uses: actions/cache@v4\n        with:\n          path: ~/go/pkg/mod\n          key: go\n".clone()
+    "      - uses: actions/cache@v4\n        with:\n          path: ~/go/pkg/mod\n          key: go\n"
 }
 
 test "redundant-manual-cache flags overlapping go manual cache" {

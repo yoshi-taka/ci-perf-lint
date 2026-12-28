@@ -59,9 +59,9 @@ fn cfb_metadata_evidence(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<
         if cfb_words_has_help(words) {
             continue
         }
-        let tool = if words.len() > 0 { words[0].clone() } else { "".clone() }
-        let action = if words.len() > 1 { words[1].clone() } else { "".clone() }
-        let task = if words.len() > 2 { words[2].clone() } else { "".clone() }
+        let tool = if words.len() > 0 { words[0].clone() } else { "" }
+        let action = if words.len() > 1 { words[1].clone() } else { "" }
+        let task = if words.len() > 2 { words[2].clone() } else { "" }
         let mut_tool = tool.clone()
         if tool == "npm" && (action == "run" || action == "run-script") {
             mut_tool = task.clone()
@@ -282,10 +282,10 @@ fn cfb_step_blob_hungry_release(workflow: WorkflowDocument, step: WorkflowStep) 
         let head = repository_command_head(words)
         let first = if head.len() > 0 { head[0] } else { "" }
         let action = if head.len() > 1 { head[1] } else { "" }
-        if invocation_work_name(head.clone()) == "release:publish" {
+        if invocation_work_name(head) == "release:publish" {
             return true
         }
-        let head_text = cfb_join_words(head.clone(), 0, head.len())
+        let head_text = cfb_join_words(head, 0, head.len())
         if cfb_starts_blob_hungry(head, head_text) {
             return true
         }
@@ -524,7 +524,7 @@ fn cfb_job_is_repo_editing_agentic_docs(workflow: WorkflowDocument, job: Workflo
         }
         let with_text = match step.with_value(workflow) {
             .Some(v) => cfb_value_text(v),
-            .None => "".clone()
+            .None => ""
         }
         let text = ascii_lower("${step.name ?? ""} ${step.run ?? ""} $uses $with_text")
         if cfb_contains_any(
@@ -541,7 +541,7 @@ fn cfb_job_is_repo_editing_agentic_docs(workflow: WorkflowDocument, job: Workflo
 fn cfb_value_text(value: YamlValue) -> str {
     match value {
         .Str(s) => s.clone(),
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Bool(b) => if b { "true" } else { "false" },
         .Int(i) => "$i",
         .Float(f) => "$f",
         .Seq(items) => {
@@ -555,14 +555,14 @@ fn cfb_value_text(value: YamlValue) -> str {
         .Map(pairs) => {
             let out = ""
             for p in pairs {
-                out.push(p.key.clone())
+                out.push(p.key)
                 out.push(":")
                 out.push(cfb_value_text(p.value))
                 out.push(" ")
             }
             out
         }
-        .Null => "".clone()
+        .Null => ""
     }
 }
 
@@ -758,13 +758,13 @@ fn cfb_evaluate_diff_based_job(
         return .None
     }
     let checkout = cfb_checkout_step(workflow, job) ?? return .None
-    if cfb_has_blob_none_filter(checkout.clone()) {
+    if cfb_has_blob_none_filter(checkout) {
         return .None
     }
-    if cfb_has_sparse_checkout(checkout.clone()) {
+    if cfb_has_sparse_checkout(checkout) {
         return .None
     }
-    if !cfb_has_deep_history(checkout.clone()) {
+    if !cfb_has_deep_history(checkout) {
         return .None
     }
     if cfb_job_has_wide_repo_access(job)
@@ -815,7 +815,7 @@ pub fn check_consider_filter_blob_none_for_release_metadata_with_context(
             workflow,
             job,
             context,
-            meta.clone(),
+            meta,
         )
         match metadata_opt {
             .Some(finding) => findings.push(finding),
@@ -823,7 +823,7 @@ pub fn check_consider_filter_blob_none_for_release_metadata_with_context(
                 workflow,
                 job,
                 context,
-                meta.clone(),
+                meta,
             ) {
                 .Some(finding) => findings.push(finding),
                 .None => {}

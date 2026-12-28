@@ -56,12 +56,12 @@ fn rdn_workspace_members(text: str) -> Vec<str> {
         if !collecting {
             if trimmed.starts_with("members") && trimmed.contains("=") {
                 let eq = trimmed.find("=") ?? trimmed.len()
-                let segment = if eq < trimmed.len() { trimmed[eq + 1..].trim().clone() } else { "".clone() }
-                rdn_collect_quoted_strings(segment.clone(), mut out)
+                let segment = if eq < trimmed.len() { trimmed[eq + 1..].trim().clone() } else { "" }
+                rdn_collect_quoted_strings(segment, mut out)
                 collecting = !segment.contains("]")
             }
         } else {
-            rdn_collect_quoted_strings(trimmed.clone(), mut out)
+            rdn_collect_quoted_strings(trimmed, mut out)
             if trimmed.contains("]") {
                 collecting = false
             }
@@ -89,11 +89,11 @@ fn rdn_glob_match(pattern: str, value: str) -> bool {
 }
 
 fn rdn_member_count(scan: RepositoryScanContext, text: str) -> Option<u64> {
-    let has_workspace = rdn_toml_has_section(text.clone(), "workspace".clone())
+    let has_workspace = rdn_toml_has_section(text, "workspace")
     if !has_workspace {
         return .Some(0)
     }
-    let has_package = rdn_toml_has_section(text.clone(), "package".clone())
+    let has_package = rdn_toml_has_section(text, "package")
     let mut_count: u64 = if has_package { 1 } else { 0 }
     let members = rdn_workspace_members(text)
     for member in members {
@@ -109,7 +109,7 @@ fn rdn_member_count(scan: RepositoryScanContext, text: str) -> Option<u64> {
                     continue
                 }
                 let dir = path[..path.len() - 11].clone()
-                if rdn_glob_match(member.clone(), dir.clone()) {
+                if rdn_glob_match(member, dir) {
                     matched += 1
                 }
             }
@@ -136,14 +136,14 @@ fn rdn_member_count(scan: RepositoryScanContext, text: str) -> Option<u64> {
 }
 
 fn rdn_workspace_info(scan: RepositoryScanContext) -> Option<RdnWorkspaceInfo> {
-    let root_text = scan.cached_text("Cargo.toml".clone()) ?? return .None
-    let has_workspace = rdn_toml_has_section(root_text.clone(), "workspace".clone())
-    let member_count = rdn_member_count(scan, root_text.clone())
+    let root_text = scan.cached_text("Cargo.toml") ?? return .None
+    let has_workspace = rdn_toml_has_section(root_text, "workspace")
+    let member_count = rdn_member_count(scan, root_text)
     if has_workspace && member_count.is_none() {
         return .None
     }
-    let uses_nextest = scan.cached_has_text(".config/nextest.toml".clone())
-        || scan.cached_has_text("nextest.toml".clone())
+    let uses_nextest = scan.cached_has_text(".config/nextest.toml")
+        || scan.cached_has_text("nextest.toml")
         || ascii_lower(pnx_strip_toml_comments(root_text)).contains("nextest")
     .Some(RdnWorkspaceInfo {
         has_workspace,
@@ -167,7 +167,7 @@ pub fn collect_prefer_nextest_for_heavy_rust_tests_repository(
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    if !scan.cached_has_text("Cargo.toml".clone()) {
+    if !scan.cached_has_text("Cargo.toml") {
         return findings
     }
     let info_opt = rdn_workspace_info(scan)
@@ -191,15 +191,15 @@ pub fn collect_prefer_nextest_for_heavy_rust_tests_repository(
         return findings
     }
     let meta = rdn_meta()
-    let message = "Repository has a heavy-looking Rust test setup without visible cargo-nextest adoption.".clone()
-    let why = "cargo-nextest can reduce Rust test wall-clock time on larger workspaces and multi-binary test suites by running tests with a CI-oriented execution model. It does not replace doctests, so doctest coverage may need a separate cargo test --doc step.".clone()
-    let suggestion = "Trial cargo-nextest for this Rust test path, for example by installing cargo-nextest and replacing the heavy cargo test command with cargo nextest run while keeping cargo test --doc if doctests matter.".clone()
-    let measurement = "Compare cargo test versus cargo nextest run wall-clock time on the same runner, target set, and feature set before changing the default CI path.".clone()
+    let message = "Repository has a heavy-looking Rust test setup without visible cargo-nextest adoption."
+    let why = "cargo-nextest can reduce Rust test wall-clock time on larger workspaces and multi-binary test suites by running tests with a CI-oriented execution model. It does not replace doctests, so doctest coverage may need a separate cargo test --doc step."
+    let suggestion = "Trial cargo-nextest for this Rust test path, for example by installing cargo-nextest and replacing the heavy cargo test command with cargo nextest run while keeping cargo test --doc if doctests matter."
+    let measurement = "Compare cargo test versus cargo nextest run wall-clock time on the same runner, target set, and feature set before changing the default CI path."
     let ai = "Review the repository Cargo.toml and Rust test setup. If the workspace has ${member_count} member(s), trial cargo nextest run with equivalent feature/workspace flags, and keep a separate cargo test --doc step if doctests are required.".clone()
     let diagnostic = rd_build_diagnostic(
         context,
         meta,
-        "Cargo.toml".clone(),
+        "Cargo.toml",
         message,
         why,
         suggestion,

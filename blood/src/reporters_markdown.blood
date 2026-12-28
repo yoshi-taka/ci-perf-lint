@@ -419,11 +419,11 @@ fn rr_affected_package_count(finding: AggregatedFinding) -> u64 {
     if finding.scope != .Some(.Repository) {
         return 0
     }
-    summarize_locations(finding.locations.clone()).package_count
+    summarize_locations(finding.locations).package_count
 }
 
 fn rr_render_aggregated_context(finding: AggregatedFinding) -> str {
-    let summary = summarize_locations(finding.locations.clone())
+    let summary = summarize_locations(finding.locations)
     let package_count = summary.package_count
     let other_location_count = summary.other_location_count
     if finding.scope == .Some(.Repository) && package_count >= 2 {
@@ -457,7 +457,7 @@ fn rr_render_aggregated_context(finding: AggregatedFinding) -> str {
     if finding.messages.len() > 0 {
         finding.messages[0].clone()
     } else {
-        "".clone()
+        ""
     }
 }
 
@@ -487,7 +487,7 @@ fn rr_first_location(locations: Vec<str>) -> str {
     if locations.len() > 0 {
         locations[0].clone()
     } else {
-        "".clone()
+        ""
     }
 }
 
@@ -499,7 +499,7 @@ fn rr_join_backticked_plain(values: Vec<str>) -> str {
             out.push(", ")
         }
         out.push("`")
-        out.push(value.clone())
+        out.push(value)
         out.push("`")
         first = false
     }
@@ -514,7 +514,7 @@ fn rr_join_quoted_plain(values: Vec<str>) -> str {
             out.push(", ")
         }
         out.push("\"")
-        out.push(value.clone())
+        out.push(value)
         out.push("\"")
         first = false
     }
@@ -569,36 +569,36 @@ pub fn render_markdown(report: ReportData, options: RenderOptions) -> str {
         if finding.scope != .Some(.Repository) {
             lines.push("- Workflow: `${finding.workflow}`")
         }
-        lines.push("- Location: `${rr_first_location(finding.locations.clone())}`")
+        lines.push("- Location: `${rr_first_location(finding.locations)}`")
         if finding.scope == .Some(.Repository) {
             lines.push("- Scope: `repository-wide source/tooling`")
         }
         if finding.scope == .Some(.Repository) && finding.locations.len() >= 2 {
             let list = rr_render_backticked_list_with_remainder(
-                finding.locations.clone(),
+                finding.locations,
                 rr_affected_location_limit(options),
                 RenderOptions.new(),
             )
             lines.push("- Affected locations: ${list}")
         }
         if finding.workflows.len() >= 2 {
-            lines.push("- Affected workflows: ${rr_join_backticked_plain(finding.workflows.clone())}")
+            lines.push("- Affected workflows: ${rr_join_backticked_plain(finding.workflows)}")
             let list = rr_render_backticked_list_with_remainder(
-                finding.locations.clone(),
+                finding.locations,
                 rr_affected_location_limit(options),
                 RenderOptions.new(),
             )
             lines.push("- Affected locations: ${list}")
         }
         if finding.jobs.len() >= 1 {
-            lines.push("- Affected jobs: ${rr_join_quoted_plain(finding.jobs.clone())}")
+            lines.push("- Affected jobs: ${rr_join_quoted_plain(finding.jobs)}")
         }
         if finding.locations.len() >= 2
             && finding.scope != .Some(.Repository)
             && finding.workflows.len() < 2
         {
             let list = rr_render_backticked_list_with_remainder(
-                finding.locations.clone(),
+                finding.locations,
                 rr_affected_location_limit(options),
                 RenderOptions.new(),
             )

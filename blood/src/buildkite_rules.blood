@@ -3,11 +3,11 @@ namespace actions_performance_lint
 // Buildkite pipeline rules beyond missing-timeout.
 
 fn br_join(items: Vec<str>, sep: str) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < items.len() {
         if i > 0 {
-            out.push(sep.clone())
+            out.push(sep)
         }
         out.push(items[i].clone())
         i += 1
@@ -29,7 +29,7 @@ fn br_step_text(step: BuildkiteStep) -> str {
     let out = step.command.clone()
     for command in step.commands.clone() {
         out.push("\n")
-        out.push(command.clone())
+        out.push(command)
     }
     out
 }
@@ -76,7 +76,7 @@ fn br_plugin_cached_node_modules_paths(step: BuildkiteStep) -> Vec<str> {
         }
         for raw in plugin.paths.clone() {
             let normalized = raw.replace("\\", "/")
-            let has_node_modules = normalized.split("/").contains("node_modules".clone())
+            let has_node_modules = normalized.split("/").contains("node_modules")
             if has_node_modules {
                 out.push(raw.clone())
             }
@@ -103,31 +103,31 @@ pub fn collect_buildkite_node_modules_cache_with_npm_ci(pipelines: Vec<Buildkite
             if step.is_wait || step.is_block || step.is_trigger || step.is_group || step.skip {
                 continue
             }
-            let cached_paths = br_plugin_cached_node_modules_paths(step.clone())
+            let cached_paths = br_plugin_cached_node_modules_paths(step)
             if cached_paths.len() == 0 {
                 continue
             }
-            let text = br_step_text(step.clone())
-            if !br_has_npm_ci(text.clone())
-                || npm_ci_is_guarded(text.clone(), cached_paths.clone())
+            let text = br_step_text(step)
+            if !br_has_npm_ci(text)
+                || npm_ci_is_guarded(text, cached_paths)
             {
                 continue
             }
-            let label = br_step_label(step.clone(), "unnamed".clone())
-            let paths = br_join(br_unique(cached_paths), ", ".clone())
-            let loc = br_step_buildkite_rule_location(step.clone())
+            let label = br_step_label(step, "unnamed")
+            let paths = br_join(br_unique(cached_paths), ", ")
+            let loc = br_step_buildkite_rule_location(step)
             let diagnostic = Diagnostic.new(
                 "buildkite-node-modules-cache-with-npm-ci",
                 .Warning,
-                pipeline.relative_path.clone(),
-                SourceLocation.new(pipeline.relative_path.clone(), loc.0, loc.1),
+                pipeline.relative_path,
+                SourceLocation.new(pipeline.relative_path, loc.0, loc.1),
                 "Step \"${label}\" restores node_modules from cache and runs npm ci, which deletes node_modules before installing (${paths}).".clone(),
             )
             diagnostic.confidence = .High
-            diagnostic.docs_path = "docs/rules/buildkite-node-modules-cache-with-npm-ci.md".clone()
-            diagnostic.why = "npm ci removes node_modules first so the install matches the lockfile exactly. A restored node_modules cache is therefore discarded, while the cache plugin's restore and save still cost time and storage.".clone()
-            diagnostic.suggestion = "Cache the package manager's download cache instead (for example `~/.npm` keyed on the lockfile) and keep npm ci, or remove the node_modules cache. Keep a node_modules cache only with an install guarded by a node_modules existence check.".clone()
-            diagnostic.measurement_hint = "Compare cache restore time plus install time before and after, and confirm dependency resolution and the installed tree are unchanged.".clone()
+            diagnostic.docs_path = "docs/rules/buildkite-node-modules-cache-with-npm-ci.md"
+            diagnostic.why = "npm ci removes node_modules first so the install matches the lockfile exactly. A restored node_modules cache is therefore discarded, while the cache plugin's restore and save still cost time and storage."
+            diagnostic.suggestion = "Cache the package manager's download cache instead (for example `~/.npm` keyed on the lockfile) and keep npm ci, or remove the node_modules cache. Keep a node_modules cache only with an install guarded by a node_modules existence check."
+            diagnostic.measurement_hint = "Compare cache restore time plus install time before and after, and confirm dependency resolution and the installed tree are unchanged."
             diagnostic.ai_handoff = "Review ${pipeline.relative_path} step \"${label}\". Remove node_modules from the cache plugin paths or switch the cache to the npm download cache, and keep npm ci unguarded unless a node_modules existence guard is intentional. Do not change the lockfile.".clone()
             diagnostic.score = 58
             findings.push(diagnostic)
@@ -137,18 +137,18 @@ pub fn collect_buildkite_node_modules_cache_with_npm_ci(pipelines: Vec<Buildkite
 }
 
 fn br_plugin_text(step: BuildkiteStep) -> str {
-    let out = "".clone()
+    let out = ""
     for plugin in step.plugins.clone() {
-        out.push(plugin.name.clone())
+        out.push(plugin.name)
         out.push("\n")
-        out.push(plugin.config_text.clone())
+        out.push(plugin.config_text)
     }
     out
 }
 
 fn br_collapse_spaces(text: str) -> str {
-    let lower = ascii_lower(text.clone())
-    let out = "".clone()
+    let lower = ascii_lower(text)
+    let out = ""
     let mut_last = false
     let i: u64 = 0
     while i < lower.len() {
@@ -210,7 +210,7 @@ fn br_has_split_signal(text: str) -> bool {
 
 fn br_plugin_may_split(step: BuildkiteStep) -> bool {
     for plugin in step.plugins.clone() {
-        let lower = ascii_lower(plugin.name.clone())
+        let lower = ascii_lower(plugin.name)
         if lower.contains("split") || lower.contains("knapsack") || lower.contains("bktec")
             || lower.contains("parallel")
         {
@@ -230,11 +230,11 @@ pub fn collect_buildkite_parallelism_without_test_splitting(pipelines: Vec<Build
             if !step.has_parallelism || step.parallelism < 2 {
                 continue
             }
-            let visible = "${br_step_text(step.clone())}\n${br_plugin_text(step.clone())}".clone()
-            if br_has_split_signal(visible.clone()) || br_plugin_may_split(step.clone()) {
+            let visible = "${br_step_text(step)}\n${br_plugin_text(step)}".clone()
+            if br_has_split_signal(visible) || br_plugin_may_split(step) {
                 continue
             }
-            let mut_opaque = br_step_text(step.clone()).trim().len() == 0 && step.plugins.len() > 0
+            let mut_opaque = br_step_text(step).trim().len() == 0 && step.plugins.len() > 0
             let traced = visible.clone()
             let command_list: Vec<str> = {
                 let list: Vec<str> = Vec.new()
@@ -250,7 +250,7 @@ pub fn collect_buildkite_parallelism_without_test_splitting(pipelines: Vec<Build
             }
             for command in command_list {
                 traced.push("\n")
-                traced.push(command.clone())
+                traced.push(command)
                 if text_has_opaque_repository_execution(command) {
                     mut_opaque = true
                 }
@@ -259,19 +259,19 @@ pub fn collect_buildkite_parallelism_without_test_splitting(pipelines: Vec<Build
                 continue
             }
             let agents = step.parallelism
-            let label = br_step_label(step.clone(), "step".clone())
+            let label = br_step_label(step, "step")
             let diagnostic = Diagnostic.new(
                 "buildkite-parallelism-without-test-splitting",
                 if mut_opaque { .Suggestion } else { .Warning },
-                pipeline.relative_path.clone(),
-                SourceLocation.new(pipeline.relative_path.clone(), step.parallelism_line, step.parallelism_column),
+                pipeline.relative_path,
+                SourceLocation.new(pipeline.relative_path, step.parallelism_line, step.parallelism_column),
                 "Step \"${label}\" uses parallelism: ${agents}. Each of the ${agents} agents repeats the same command.".clone(),
             )
             diagnostic.confidence = if mut_opaque { .Low } else { .High }
-            diagnostic.docs_path = "docs/rules/buildkite-parallelism-without-test-splitting.md".clone()
+            diagnostic.docs_path = "docs/rules/buildkite-parallelism-without-test-splitting.md"
             diagnostic.why = "Buildkite starts ${agents} identical jobs for this step. Without reading BUILDKITE_PARALLEL_JOB / BUILDKITE_PARALLEL_JOB_COUNT or a test splitter, every agent runs the full command and the agent cost multiplies by ${agents}.".clone()
-            diagnostic.suggestion = "Remove parallelism for this step, or split the work so each agent handles a distinct shard (for example by passing `--shard=$$((BUILDKITE_PARALLEL_JOB + 1))/$$BUILDKITE_PARALLEL_JOB_COUNT` or using a duration-based splitter).".clone()
-            diagnostic.measurement_hint = "Compare total agent minutes, wall-clock time and the merged test report before and after removing or sharding parallelism.".clone()
+            diagnostic.suggestion = "Remove parallelism for this step, or split the work so each agent handles a distinct shard (for example by passing `--shard=$$((BUILDKITE_PARALLEL_JOB + 1))/$$BUILDKITE_PARALLEL_JOB_COUNT` or using a duration-based splitter)."
+            diagnostic.measurement_hint = "Compare total agent minutes, wall-clock time and the merged test report before and after removing or sharding parallelism."
             diagnostic.ai_handoff = "Review ${pipeline.relative_path} step \"${label}\". If the command does not divide work across BUILDKITE_PARALLEL_JOB legs, remove parallelism or add explicit sharding. Verify the same tests still run exactly once.".clone()
             diagnostic.score = if mut_opaque { 50 } else { 64 }
             findings.push(diagnostic)
@@ -300,11 +300,11 @@ fn br_family_cache_matchers(family: DependencyFamily) -> Vec<str> {
 }
 
 fn br_custom_cache_text(step: BuildkiteStep) -> str {
-    let out = br_step_text(step.clone())
+    let out = br_step_text(step)
     out.push("\n")
-    out.push(br_plugin_text(step.clone()))
+    out.push(br_plugin_text(step))
     out.push("\n")
-    out.push(step.label.clone())
+    out.push(step.label)
     out
 }
 
@@ -326,10 +326,10 @@ fn br_has_known_cache_surface(step: BuildkiteStep, family: DependencyFamily) -> 
             }
         }
     }
-    let cache_text = br_custom_cache_text(step.clone())
-    let lower = ascii_lower(cache_text.clone())
-    for matcher in br_family_cache_matchers(family.clone()) {
-        if lower.contains(matcher.clone()) {
+    let cache_text = br_custom_cache_text(step)
+    let lower = ascii_lower(cache_text)
+    for matcher in br_family_cache_matchers(family) {
+        if lower.contains(matcher) {
             return true
         }
     }
@@ -359,7 +359,7 @@ fn br_install_only_step(source: str) -> bool {
         return false
     }
     for tokens in invocations {
-        let text = br_join(tokens, " ".clone())
+        let text = br_join(tokens, " ")
         if detect_install_command_from_text(text).is_none() {
             return false
         }
@@ -393,10 +393,10 @@ pub fn collect_missing_dependency_cache_buildkite(pipelines: Vec<BuildkitePipeli
                 mut_index += 1
                 continue
             }
-            let source = br_step_text(step.clone())
+            let source = br_step_text(step)
             let families: Vec<DependencyFamily> = Vec.new()
             for line in source.split("\n") {
-                match detect_install_command_from_text(line.clone()) {
+                match detect_install_command_from_text(line) {
                     .Some(f) => {
                         if !families.contains(f) {
                             families.push(f)
@@ -412,7 +412,7 @@ pub fn collect_missing_dependency_cache_buildkite(pipelines: Vec<BuildkitePipeli
             let covered = pipeline.has_cache_attribute || {
                 let all_covered = true
                 for f in families.clone() {
-                    if !br_has_known_cache_surface(step.clone(), f) {
+                    if !br_has_known_cache_surface(step, f) {
                         all_covered = false
                         break
                     }
@@ -423,9 +423,9 @@ pub fn collect_missing_dependency_cache_buildkite(pipelines: Vec<BuildkitePipeli
                 mut_index += 1
                 continue
             }
-            let label = br_step_label(step.clone(), "unnamed".clone())
-            let standalone = br_install_only_step(source.clone())
-            if standalone && !br_pipeline_has_consumer_step(pipeline.clone(), mut_index) {
+            let label = br_step_label(step, "unnamed")
+            let standalone = br_install_only_step(source)
+            if standalone && !br_pipeline_has_consumer_step(pipeline, mut_index) {
                 mut_index += 1
                 continue
             }
@@ -433,34 +433,34 @@ pub fn collect_missing_dependency_cache_buildkite(pipelines: Vec<BuildkitePipeli
             for f in families {
                 family_names.push(f.label())
             }
-            let families_text = br_join(family_names, ", ".clone())
+            let families_text = br_join(family_names, ", ")
             let mut_message = if standalone {
                 "Step \"${label}\" only installs dependencies; later steps run on other agents with clean checkouts.".clone()
             } else {
                 "Step \"${label}\" installs dependencies without a cache.".clone()
             }
             let _ = families_text
-            let loc = br_step_location(step.clone())
+            let loc = br_step_location(step)
             let diagnostic = Diagnostic.new(
                 "missing-dependency-cache-buildkite",
                 .Suggestion,
-                pipeline.relative_path.clone(),
-                SourceLocation.new(pipeline.relative_path.clone(), loc.0, loc.1),
+                pipeline.relative_path,
+                SourceLocation.new(pipeline.relative_path, loc.0, loc.1),
                 mut_message,
             )
             diagnostic.confidence = .Medium
-            diagnostic.docs_path = "docs/rules/missing-dependency-cache-buildkite.md".clone()
+            diagnostic.docs_path = "docs/rules/missing-dependency-cache-buildkite.md"
             diagnostic.why = if standalone {
-                "Every step gets a fresh checkout, so dependency directories installed in this step do not exist in the steps that use them. The install work is wasted unless it is handed off or colocated.".clone()
+                "Every step gets a fresh checkout, so dependency directories installed in this step do not exist in the steps that use them. The install work is wasted unless it is handed off or colocated."
             } else {
-                "Every build starts from a clean checkout, so dependency directories are re-downloaded and re-installed on every run.".clone()
+                "Every build starts from a clean checkout, so dependency directories are re-downloaded and re-installed on every run."
             }
             diagnostic.suggestion = if standalone {
-                "Install dependencies in the same step that consumes them (the Buildkite-recommended layout), or hand them off explicitly: a pipeline `cache:` attribute on hosted agents, the official cache plugin, or `buildkite-agent cache save/restore` keyed on the lockfile.".clone()
+                "Install dependencies in the same step that consumes them (the Buildkite-recommended layout), or hand them off explicitly: a pipeline `cache:` attribute on hosted agents, the official cache plugin, or `buildkite-agent cache save/restore` keyed on the lockfile."
             } else {
-                "Add dependency caching: a pipeline `cache:` attribute on hosted agents, the official cache plugin, or `buildkite-agent cache save/restore` keyed on the lockfile.".clone()
+                "Add dependency caching: a pipeline `cache:` attribute on hosted agents, the official cache plugin, or `buildkite-agent cache save/restore` keyed on the lockfile."
             }
-            diagnostic.measurement_hint = "Compare the install command's duration across builds before and after adding the cache, and expect a cache miss after lockfile changes.".clone()
+            diagnostic.measurement_hint = "Compare the install command's duration across builds before and after adding the cache, and expect a cache miss after lockfile changes."
             diagnostic.ai_handoff = "Review ${pipeline.relative_path} step \"${label}\": add dependency caching or colocate the install with the step that consumes it.".clone()
             diagnostic.score = 40
             findings.push(diagnostic)
@@ -494,7 +494,7 @@ fn br_compose_info(step: BuildkiteStep) -> BrComposeInfo {
     let pushes: Vec<str> = Vec.new()
     let config_paths: Vec<str> = Vec.new()
     let uses_run_image = false
-    for plugin in br_filter_docker_compose_plugins(step.plugins.clone()) {
+    for plugin in br_filter_docker_compose_plugins(step.plugins) {
         for service in plugin.run_services.clone() {
             if !runs.contains(service.clone()) {
                 runs.push(service.clone())
@@ -675,7 +675,7 @@ pub fn collect_buildkite_docker_compose_run_without_prebuild(
             let executions: u64 = {
                 let total: u64 = 0
                 for entry in group.entries.clone() {
-                    total += br_step_execution_count(entry.step.clone())
+                    total += br_step_execution_count(entry.step)
                 }
                 total
             }
@@ -689,13 +689,13 @@ pub fn collect_buildkite_docker_compose_run_without_prebuild(
                     candidates.push(cp.clone())
                 }
             }
-            for cp in br_env_compose_files(first.step.env_compose_file.clone()) {
+            for cp in br_env_compose_files(first.step.env_compose_file) {
                 if !candidates.contains(cp.clone()) {
                     candidates.push(cp.clone())
                 }
             }
             if candidates.len() == 0 {
-                for cp in br_env_compose_files(pipeline.env_compose_file.clone()) {
+                for cp in br_env_compose_files(pipeline.env_compose_file) {
                     if !candidates.contains(cp.clone()) {
                         candidates.push(cp.clone())
                     }
@@ -712,7 +712,7 @@ pub fn collect_buildkite_docker_compose_run_without_prebuild(
             while ci < max_len {
                 match br_scan_cached_text(scan_opt, candidates[ci].clone()) {
                     .Some(text) => {
-                        if br_compose_declares_build(text, group.service.clone()) {
+                        if br_compose_declares_build(text, group.service) {
                             has_build = true
                             break
                         }
@@ -726,23 +726,23 @@ pub fn collect_buildkite_docker_compose_run_without_prebuild(
             }
             let labels: Vec<str> = Vec.new()
             for entry in group.entries.clone() {
-                labels.push(br_step_label(entry.step, "unnamed".clone()))
+                labels.push(br_step_label(entry.step, "unnamed"))
             }
-            let labels_text = br_join(labels, ", ".clone())
-            let loc = br_step_location(first.step.clone())
+            let labels_text = br_join(labels, ", ")
+            let loc = br_step_location(first.step)
             let service = group.service.clone()
             let diagnostic = Diagnostic.new(
                 "buildkite-docker-compose-run-without-prebuild",
                 .Warning,
-                pipeline.relative_path.clone(),
-                SourceLocation.new(pipeline.relative_path.clone(), loc.0, loc.1),
+                pipeline.relative_path,
+                SourceLocation.new(pipeline.relative_path, loc.0, loc.1),
                 "Service \"${service}\" is built by docker-compose run in ${executions} step executions (${labels_text}) and no step prebuilds and pushes it.".clone(),
             )
             diagnostic.confidence = .Medium
-            diagnostic.docs_path = "docs/rules/buildkite-docker-compose-run-without-prebuild.md".clone()
+            diagnostic.docs_path = "docs/rules/buildkite-docker-compose-run-without-prebuild.md"
             diagnostic.why = "Each docker-compose run step executes on its own agent, so the image for \"${service}\" is rebuilt locally on every agent instead of being pulled once from a registry. Buildkite agents do not share a Docker layer cache.".clone()
             diagnostic.suggestion = "Add one step with build: ${service} and push: ${service}:<registry>/<repo>:<tag> (and the registry login plugin the pipeline already uses), put wait or depends_on before the run steps, and keep run: ${service} in those steps; the plugin reads the pushed image from build metadata.".clone()
-            diagnostic.measurement_hint = "Compare the docker-compose build time inside each run step and total build time before and after adding the prebuild step.".clone()
+            diagnostic.measurement_hint = "Compare the docker-compose build time inside each run step and total build time before and after adding the prebuild step."
             diagnostic.ai_handoff = "Review ${pipeline.relative_path}: prebuild and push \"${service}\" once, then let the ${executions} run steps pull the published image.".clone()
             diagnostic.score = 50
             findings.push(diagnostic)
@@ -775,7 +775,7 @@ pub fn collect_buildkite_skip_checkout_on_annotation_steps(
             if !all_summary || step.checkout_present {
                 continue
             }
-            let label = br_step_label(step.clone(), "unnamed".clone())
+            let label = br_step_label(step, "unnamed")
             let loc = if step.label_line > 0 {
                 (step.label_line, step.label_column)
             } else {
@@ -784,15 +784,15 @@ pub fn collect_buildkite_skip_checkout_on_annotation_steps(
             let diagnostic = Diagnostic.new(
                 "skip-checkout-on-annotation-steps",
                 .Suggestion,
-                pipeline.relative_path.clone(),
-                SourceLocation.new(pipeline.relative_path.clone(), loc.0, loc.1),
+                pipeline.relative_path,
+                SourceLocation.new(pipeline.relative_path, loc.0, loc.1),
                 "Step \"${label}\" never reads the repository and can skip the git checkout.".clone(),
             )
             diagnostic.confidence = .Medium
-            diagnostic.docs_path = "docs/rules/skip-checkout-on-annotation-steps.md".clone()
-            diagnostic.why = "Buildkite checks out the repository before every step by default. An annotation step that only consumes build artifacts pays that cost for nothing.".clone()
-            diagnostic.suggestion = "Add a step-level checkout block with `skip: true` so the agent omits the git checkout phase for this step (requires an agent version that supports step-level checkout configuration).".clone()
-            diagnostic.measurement_hint = "Compare the step's duration before and after. On agents that reuse the working directory the saving is seconds; on clean agents it is the full clone time.".clone()
+            diagnostic.docs_path = "docs/rules/skip-checkout-on-annotation-steps.md"
+            diagnostic.why = "Buildkite checks out the repository before every step by default. An annotation step that only consumes build artifacts pays that cost for nothing."
+            diagnostic.suggestion = "Add a step-level checkout block with `skip: true` so the agent omits the git checkout phase for this step (requires an agent version that supports step-level checkout configuration)."
+            diagnostic.measurement_hint = "Compare the step's duration before and after. On agents that reuse the working directory the saving is seconds; on clean agents it is the full clone time."
             diagnostic.ai_handoff = "Review ${pipeline.relative_path} step \"${label}\": add `checkout: { skip: true }` unless the step needs the source tree.".clone()
             diagnostic.score = 35
             findings.push(diagnostic)
@@ -812,8 +812,8 @@ fn bk_lower_contains_any(text: str, needles: Vec<str>) -> bool {
 }
 
 fn bk_label_deploys(label: str) -> bool {
-    let lower = ascii_lower(label.clone())
-    if bk_lower_contains_any(lower.clone(), [
+    let lower = ascii_lower(label)
+    if bk_lower_contains_any(lower, [
         "deploy", "kubectl", "helm", "argocd", "publish", "release", "testflight",
         "app store", "app-store", "app_store",
     ]) {
@@ -825,7 +825,7 @@ fn bk_label_deploys(label: str) -> bool {
     if (lower.contains("purge") || lower.contains("invalidate")) && lower.contains("cloudfront") {
         return true
     }
-    if lower.contains("fastlane") && bk_lower_contains_any(lower.clone(), [
+    if lower.contains("fastlane") && bk_lower_contains_any(lower, [
         "upload", "beta", "pilot", "deliver", "deploy", "publish", "release", "testflight",
     ]) {
         return true
@@ -864,7 +864,7 @@ fn bk_aws_flags() -> Vec<str> {
 
 fn bk_aws_publishes(words: Vec<str>) -> bool {
     let value_opts = bk_aws_value_options()
-    let options = invocation_options(words.clone(), value_opts.clone())
+    let options = invocation_options(words, value_opts)
     let flags = bk_aws_flags()
     for option in options.clone() {
         if !flags.contains(option.name.clone()) && !value_opts.contains(option.name.clone()) {
@@ -914,7 +914,7 @@ fn bk_docker_build_pushes(args: Vec<str>) -> bool {
 }
 
 fn bk_is_deploy_script_word(word: str) -> bool {
-    let lower = ascii_lower(word.clone())
+    let lower = ascii_lower(word)
     let has_name = lower.contains("deploy") || lower.contains("publish") || lower.contains("release")
     if !has_name {
         return false
@@ -934,18 +934,18 @@ fn bk_words_deploy(words: Vec<str>) -> bool {
     let lower: Vec<str> = {
         let out: Vec<str> = Vec.new()
         for w in words.clone() {
-            out.push(ascii_lower(w.clone()))
+            out.push(ascii_lower(w))
         }
         out
     }
     let tool = lower[0].clone()
-    let action = if lower.len() > 1 { lower[1].clone() } else { "".clone() }
-    let task = if lower.len() > 2 { lower[2].clone() } else { "".clone() }
+    let action = if lower.len() > 1 { lower[1].clone() } else { "" }
+    let task = if lower.len() > 2 { lower[2].clone() } else { "" }
     if tool == "aws" {
         return bk_aws_publishes(lower)
     }
     if tool == "docker" {
-        if lower.len() < 2 || lower.contains("--help".clone()) || lower.contains("-h".clone()) {
+        if lower.len() < 2 || lower.contains("--help") || lower.contains("-h") {
             return false
         }
         if action == "push" {
@@ -996,7 +996,7 @@ fn bk_words_deploy(words: Vec<str>) -> bool {
         return true
     }
     if tool == "fastlane" || (tool == "bundle" && action == "exec" && task == "fastlane") {
-        let joined = br_join(lower.clone(), " ".clone())
+        let joined = br_join(lower, " ")
         if bk_lower_contains_any(joined, [
             "upload", "beta", "pilot", "deliver", "deploy", "publish", "release", "testflight",
         ]) {
@@ -1042,10 +1042,10 @@ fn bk_shell_reference(words: Vec<str>) -> Option<str> {
         if index < words.len() {
             return .Some(words[index].clone())
         }
-        return .Some("".clone())
+        return .Some("")
     }
     if tool == "zsh" || tool == "fish" || tool == "dash" || tool == "parallel" {
-        return .Some("".clone())
+        return .Some("")
     }
     if tool.starts_with("/") && !tool.ends_with(".sh") && !tool.ends_with(".bash") {
         return .None
@@ -1089,26 +1089,26 @@ fn bk_script_text(
     seen: Vec<str>,
 ) -> str {
     if depth >= 4 {
-        return "unknown".clone()
+        return "unknown"
     }
-    if !bk_fixed_relative_path(reference.clone()) {
-        return "unknown".clone()
+    if !bk_fixed_relative_path(reference) {
+        return "unknown"
     }
     let normalized = bk_norm_script(reference)
     if seen.contains(normalized.clone()) {
-        return "unknown".clone()
+        return "unknown"
     }
-    let .Some(scan) = scan_opt else { return "unknown".clone() }
-    let text_opt = scan.cached_text(normalized.clone())
-    let .Some(text) = text_opt else { return "unknown".clone() }
+    let .Some(scan) = scan_opt else { return "unknown" }
+    let text_opt = scan.cached_text(normalized)
+    let .Some(text) = text_opt else { return "unknown" }
     if text.contains("\0") {
-        return "unknown".clone()
+        return "unknown"
     }
     if text.starts_with("#!") {
         let line_end = text.find("\n") ?? text.len()
         let shebang = ascii_lower(text[..line_end].clone())
         if !shebang.contains("bash") && !shebang.contains("sh") {
-            return "unknown".clone()
+            return "unknown"
         }
     }
     let next_seen = seen.clone()
@@ -1122,19 +1122,19 @@ fn bk_invocation_evidence(
     depth: u64,
     seen: Vec<str>,
 ) -> str {
-    let unwrapped = unwrap_buildkite_command(original.clone())
-    let .Some(words) = unwrapped else { return "unknown".clone() }
-    if bk_words_deploy(words.clone()) {
-        return "publication".clone()
+    let unwrapped = unwrap_buildkite_command(original)
+    let .Some(words) = unwrapped else { return "unknown" }
+    if bk_words_deploy(words) {
+        return "publication"
     }
     match bk_shell_reference(words) {
         .Some(reference) => {
             if reference.len() == 0 {
-                return "unknown".clone()
+                return "unknown"
             }
             bk_script_text(scan_opt, reference, depth, seen)
         }
-        .None => "no-evidence".clone()
+        .None => "no-evidence"
     }
 }
 
@@ -1144,17 +1144,17 @@ fn bk_text_deployment_evidence(
     depth: u64,
     seen: Vec<str>,
 ) -> str {
-    let invocations = shell_non_display_invocations(source.clone(), false)
+    let invocations = shell_non_display_invocations(source, false)
     for inv in invocations {
-        let result = bk_invocation_evidence(inv, scan_opt, depth, seen.clone())
+        let result = bk_invocation_evidence(inv, scan_opt, depth, seen)
         if result == "publication" {
-            return "publication".clone()
+            return "publication"
         }
         if result == "unknown" {
-            return "unknown".clone()
+            return "unknown"
         }
     }
-    "no-evidence".clone()
+    "no-evidence"
 }
 
 fn bk_step_deploy_evidence(
@@ -1162,8 +1162,8 @@ fn bk_step_deploy_evidence(
     step: BuildkiteStep,
     scan_opt: Option<RepositoryScanContext>,
 ) -> str {
-    if bk_label_deploys(step.label.clone()) || bk_plugin_deploys(step.clone()) {
-        return "publication".clone()
+    if bk_label_deploys(step.label) || bk_plugin_deploys(step) {
+        return "publication"
     }
     let text = br_step_text(step)
     bk_text_deployment_evidence(text, scan_opt, 0, Vec.new())
@@ -1200,12 +1200,12 @@ pub fn collect_buildkite_missing_cancel_on_build_failing(
                 si += 1
                 continue
             }
-            let runnable = !step.skip && br_step_text(step.clone()).trim().len() > 0
+            let runnable = !step.skip && br_step_text(step).trim().len() > 0
             if !runnable {
                 si += 1
                 continue
             }
-            let evidence = bk_step_deploy_evidence(pipeline.clone(), step.clone(), scan_opt)
+            let evidence = bk_step_deploy_evidence(pipeline, step, scan_opt)
             let deploys = evidence != "no-evidence"
             if step.parallelism >= 2 && !deploys {
                 concurrent_step = .Some(si)
@@ -1228,20 +1228,20 @@ pub fn collect_buildkite_missing_cancel_on_build_failing(
         }
         let idx = concurrent_step ?? 0
         let step = pipeline.steps[idx].clone()
-        let label = br_step_label(step.clone(), "unnamed".clone())
-        let loc = br_step_location(step.clone())
+        let label = br_step_label(step, "unnamed")
+        let loc = br_step_location(step)
         let diagnostic = Diagnostic.new(
             "missing-cancel-on-build-failing",
             .Suggestion,
-            pipeline.relative_path.clone(),
-            SourceLocation.new(pipeline.relative_path.clone(), loc.0, loc.1),
-            "Pipeline runs steps concurrently but no step sets cancel_on_build_failing.".clone(),
+            pipeline.relative_path,
+            SourceLocation.new(pipeline.relative_path, loc.0, loc.1),
+            "Pipeline runs steps concurrently but no step sets cancel_on_build_failing.",
         )
         diagnostic.confidence = .Medium
-        diagnostic.docs_path = "docs/rules/missing-cancel-on-build-failing.md".clone()
-        diagnostic.why = "Without the fast-fail attribute, a failing job leaves its concurrent siblings running to natural completion, occupying agents for results that cannot change the verdict.".clone()
-        diagnostic.suggestion = "Consider cancel_on_build_failing: true only for non-deployment steps whose results cannot change the verdict once the build is failing. Never apply it to deployment steps: interruption can leave environments partially updated. Teams may deliberately keep test lanes running to collect all failures; retry source failures before canceled siblings.".clone()
-        diagnostic.measurement_hint = "Compare total agent time and failure frequency before and after the change. Only failing builds can save time, between the first hard failure and sibling completion; successful builds do not get faster.".clone()
+        diagnostic.docs_path = "docs/rules/missing-cancel-on-build-failing.md"
+        diagnostic.why = "Without the fast-fail attribute, a failing job leaves its concurrent siblings running to natural completion, occupying agents for results that cannot change the verdict."
+        diagnostic.suggestion = "Consider cancel_on_build_failing: true only for non-deployment steps whose results cannot change the verdict once the build is failing. Never apply it to deployment steps: interruption can leave environments partially updated. Teams may deliberately keep test lanes running to collect all failures; retry source failures before canceled siblings."
+        diagnostic.measurement_hint = "Compare total agent time and failure frequency before and after the change. Only failing builds can save time, between the first hard failure and sibling completion; successful builds do not get faster."
         diagnostic.ai_handoff = "Review ${pipeline.relative_path}: consider cancel_on_build_failing only for non-deployment work near step \"${label}\". Never cancel deployments through this advice.".clone()
         diagnostic.score = 40
         findings.push(diagnostic)
@@ -1285,7 +1285,7 @@ pub fn bk_commands_heavy_text_variant(source: str, label: str, include_go: bool)
         return false
     }
     let invocations: Vec<Vec<str>> = Vec.new()
-    for inv in shell_non_display_invocations(source.clone(), false) {
+    for inv in shell_non_display_invocations(source, false) {
         invocations.push(inv.clone())
     }
     for inv in shell_non_display_invocations(source, true) {
@@ -1296,8 +1296,8 @@ pub fn bk_commands_heavy_text_variant(source: str, label: str, include_go: bool)
             continue
         }
         let tool = inv[0].clone()
-        let action = if inv.len() > 1 { inv[1].clone() } else { "".clone() }
-        let task = if inv.len() > 2 { inv[2].clone() } else { "".clone() }
+        let action = if inv.len() > 1 { inv[1].clone() } else { "" }
+        let task = if inv.len() > 2 { inv[2].clone() } else { "" }
         if tool == "buildkite-agent" && action == "pipeline" && task == "upload" {
             continue
         }
@@ -1306,14 +1306,14 @@ pub fn bk_commands_heavy_text_variant(source: str, label: str, include_go: bool)
         {
             continue
         }
-        let work = invocation_work_name(inv.clone())
+        let work = invocation_work_name(inv)
         if bk_heavy_name(work, include_go) {
             return true
         }
         if (tool == "make" || tool == "just" || tool == "task") && bk_heavy_name(action, include_go) {
             return true
         }
-        if invocation_has_native_or_opaque_work(inv) && bk_heavy_name(label.clone(), include_go) {
+        if invocation_has_native_or_opaque_work(inv) && bk_heavy_name(label, include_go) {
             return true
         }
     }
@@ -1329,24 +1329,24 @@ pub fn bk_commands_heavy_text_if_changed(source: str, label: str) -> bool {
 }
 
 fn bk_step_commands_heavy(step: BuildkiteStep) -> bool {
-    let source = br_step_text(step.clone())
-    bk_commands_heavy_text_if_changed(source, step.label.clone())
+    let source = br_step_text(step)
+    bk_commands_heavy_text_if_changed(source, step.label)
 }
 
 fn bk_step_deploys_direct(step: BuildkiteStep) -> bool {
-    if bk_label_deploys(step.label.clone()) || bk_plugin_deploys(step.clone()) || step.metadata_deploy {
+    if bk_label_deploys(step.label) || bk_plugin_deploys(step) || step.metadata_deploy {
         return true
     }
     let source = br_step_text(step)
     let invocations: Vec<Vec<str>> = Vec.new()
-    for inv in shell_non_display_invocations(source.clone(), false) {
+    for inv in shell_non_display_invocations(source, false) {
         invocations.push(inv.clone())
     }
     for inv in shell_non_display_invocations(source, true) {
         invocations.push(inv.clone())
     }
     for inv in invocations {
-        let unwrapped = unwrap_buildkite_command(inv.clone())
+        let unwrapped = unwrap_buildkite_command(inv)
         let .Some(words) = unwrapped else { continue }
         if bk_words_deploy(words) {
             return true
@@ -1358,7 +1358,7 @@ fn bk_step_deploys_direct(step: BuildkiteStep) -> bool {
 fn bk_only_annotates_or_sets_metadata(step: BuildkiteStep) -> bool {
     let source = br_step_text(step)
     let invocations: Vec<Vec<str>> = Vec.new()
-    for inv in shell_non_display_invocations(source.clone(), false) {
+    for inv in shell_non_display_invocations(source, false) {
         invocations.push(inv.clone())
     }
     for inv in shell_non_display_invocations(source, true) {
@@ -1380,7 +1380,7 @@ fn bk_only_annotates_or_sets_metadata(step: BuildkiteStep) -> bool {
 
 fn bk_is_checkout_script_ref(reference: str) -> bool {
     let prefix = ".buildkite/scripts/"
-    if !reference.starts_with(prefix.clone()) {
+    if !reference.starts_with(prefix) {
         return false
     }
     let rest = reference[prefix.len()..].clone()
@@ -1392,7 +1392,7 @@ fn bk_is_checkout_script_ref(reference: str) -> bool {
 
 fn bk_step_only_untraceable_script(step: BuildkiteStep, scan_opt: Option<RepositoryScanContext>) -> bool {
     let source = br_step_text(step)
-    let invocations = shell_non_display_invocations(source.clone(), false)
+    let invocations = shell_non_display_invocations(source, false)
     if invocations.len() == 0 {
         return false
     }
@@ -1405,11 +1405,11 @@ fn bk_step_only_untraceable_script(step: BuildkiteStep, scan_opt: Option<Reposit
         let reference = if executable == "bash" || executable == "sh" || executable == "source"
             || executable == "."
         {
-            if inv.len() > 1 { inv[1].clone() } else { "".clone() }
+            if inv.len() > 1 { inv[1].clone() } else { "" }
         } else {
             executable
         }
-        if !bk_is_checkout_script_ref(reference.clone()) {
+        if !bk_is_checkout_script_ref(reference) {
             return false
         }
         script_refs.push(reference.clone())
@@ -1420,7 +1420,7 @@ fn bk_step_only_untraceable_script(step: BuildkiteStep, scan_opt: Option<Reposit
     let .Some(scan) = scan_opt else { return true }
     let trace_text = source.clone()
     for reference in script_refs {
-        let normalized = mbc_posix_normalize(reference.clone())
+        let normalized = mbc_posix_normalize(reference)
         let text_opt = scan.cached_text(normalized)
         let .Some(text) = text_opt else { return true }
         if text.len() > 131072 {
@@ -1429,11 +1429,11 @@ fn bk_step_only_untraceable_script(step: BuildkiteStep, scan_opt: Option<Reposit
         trace_text.push("\n")
         trace_text.push(text)
     }
-    !bk_commands_heavy_text_if_changed(trace_text, "".clone())
+    !bk_commands_heavy_text_if_changed(trace_text, "")
 }
 
 fn bk_step_pinned_to_branches(step: BuildkiteStep) -> bool {
-    let lower_if = ascii_lower(step.if_expr.clone())
+    let lower_if = ascii_lower(step.if_expr)
     let mut_pos: u64 = 0
     while mut_pos < lower_if.len() {
         let rel = lower_if[mut_pos..].find("build.branch") ?? lower_if.len()
@@ -1511,8 +1511,8 @@ pub fn collect_buildkite_missing_if_changed(
             let any = false
             for step in pipeline.steps.clone() {
                 let evidence = bk_step_deploy_evidence(
-                    pipeline.clone(),
-                    step.clone(),
+                    pipeline,
+                    step,
                     scan_opt,
                 )
                 if evidence != "no-evidence" {
@@ -1533,35 +1533,35 @@ pub fn collect_buildkite_missing_if_changed(
             if step.if_changed_present {
                 continue
             }
-            if bk_step_deploys_direct(step.clone()) {
+            if bk_step_deploys_direct(step) {
                 continue
             }
-            if bk_only_annotates_or_sets_metadata(step.clone()) {
+            if bk_only_annotates_or_sets_metadata(step) {
                 continue
             }
-            if bk_step_only_untraceable_script(step.clone(), scan_opt) {
+            if bk_step_only_untraceable_script(step, scan_opt) {
                 continue
             }
-            if !bk_step_commands_heavy(step.clone()) {
+            if !bk_step_commands_heavy(step) {
                 continue
             }
-            if bk_step_pinned_to_branches(step.clone()) || bk_step_has_own_detection(step.clone()) {
+            if bk_step_pinned_to_branches(step) || bk_step_has_own_detection(step) {
                 continue
             }
-            let label = br_step_label(step.clone(), "unnamed".clone())
-            let loc = br_step_buildkite_rule_location(step.clone())
+            let label = br_step_label(step, "unnamed")
+            let loc = br_step_buildkite_rule_location(step)
             let diagnostic = Diagnostic.new(
                 "missing-if-changed",
                 .Warning,
-                pipeline.relative_path.clone(),
-                SourceLocation.new(pipeline.relative_path.clone(), loc.0, loc.1),
+                pipeline.relative_path,
+                SourceLocation.new(pipeline.relative_path, loc.0, loc.1),
                 "Step \"${label}\" runs heavy work on every build and has no if_changed.".clone(),
             )
             diagnostic.confidence = .Medium
-            diagnostic.docs_path = "docs/rules/missing-if-changed.md".clone()
-            diagnostic.why = "Commits that only touch files the step ignores (for example documentation) still pay its full cost. if_changed omits a step when the build's changed files match none of its globs.".clone()
-            diagnostic.suggestion = "Add if_changed with glob patterns covering the files this step consumes (requires a pipeline uploaded with buildkite-agent pipeline upload and an agent that applies it by default, 3.103.0+). Keep deploy steps off if_changed: on the default branch the changed-file set only reflects the previous commit, so a multi-commit push can skip a needed deployment.".clone()
-            diagnostic.measurement_hint = "Count the share of recent commits whose changed files fall outside the globs. That share is the fraction of builds this step can skip.".clone()
+            diagnostic.docs_path = "docs/rules/missing-if-changed.md"
+            diagnostic.why = "Commits that only touch files the step ignores (for example documentation) still pay its full cost. if_changed omits a step when the build's changed files match none of its globs."
+            diagnostic.suggestion = "Add if_changed with glob patterns covering the files this step consumes (requires a pipeline uploaded with buildkite-agent pipeline upload and an agent that applies it by default, 3.103.0+). Keep deploy steps off if_changed: on the default branch the changed-file set only reflects the previous commit, so a multi-commit push can skip a needed deployment."
+            diagnostic.measurement_hint = "Count the share of recent commits whose changed files fall outside the globs. That share is the fraction of builds this step can skip."
             diagnostic.ai_handoff = "Review ${pipeline.relative_path} step \"${label}\": add if_changed globs for its input files.".clone()
             diagnostic.score = 50
             findings.push(diagnostic)

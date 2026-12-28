@@ -88,17 +88,17 @@ fn source_tsconfig_validate_paths(
     filename: str,
     paths_value: std.json.Value,
 ) -> (Option<std.json.Value>, bool) {
-    let record = source_config_record(paths_value.clone())
+    let record = source_config_record(paths_value)
     let mut_bad = false
     match record {
         .None => {
             mut_bad = true
         }
         .Some(map) => {
-            if source_config_obj_has(map.clone(), "__proto__") {
+            if source_config_obj_has(map, "__proto__") {
                 mut_bad = true
             }
-            let entries = source_config_obj_entries(map.clone())
+            let entries = source_config_obj_entries(map)
             if entries.len() > 1024 {
                 mut_bad = true
             }
@@ -108,7 +108,7 @@ fn source_tsconfig_validate_paths(
                 if key.split("*").len() > 2 {
                     mut_bad = true
                 }
-                match source_config_list_items(value.clone()) {
+                match source_config_list_items(value) {
                     .None => {
                         mut_bad = true
                     }
@@ -117,7 +117,7 @@ fn source_tsconfig_validate_paths(
                             mut_bad = true
                         }
                         for item in items {
-                            match source_config_is_str(item.clone()) {
+                            match source_config_is_str(item) {
                                 .None => {
                                     mut_bad = true
                                 }
@@ -174,8 +174,8 @@ fn SourceTsconfigBuilder.load(
             config.blocked = true
         }
         .Some(raw) => {
-            if source_config_obj_has(raw.clone(), "extends") {
-                let ext = source_config_obj_get(raw.clone(), "extends") ?? .Null
+            if source_config_obj_has(raw, "extends") {
+                let ext = source_config_obj_get(raw, "extends") ?? .Null
                 let bases: Vec<str> = Vec.new()
                 let mut_valid = true
                 match ext {
@@ -207,7 +207,7 @@ fn SourceTsconfigBuilder.load(
                     )
                 } else {
                     for base in bases {
-                        let target = builder.loader.base_resolve(scan, directory.clone(), base.clone())
+                        let target = builder.loader.base_resolve(scan, directory, base)
                         match target {
                             .Some(base_file) => {
                                 let mut_anc = ancestors.clone()
@@ -225,23 +225,23 @@ fn SourceTsconfigBuilder.load(
                     }
                 }
             }
-            match source_config_obj_get(raw.clone(), "compilerOptions") {
+            match source_config_obj_get(raw, "compilerOptions") {
                 .Some(options) => {
                     if options.is_object() {
-                        if source_config_obj_has(options.clone(), "moduleSuffixes")
-                            || source_config_obj_has(options.clone(), "rootDirs")
-                            || source_config_obj_has(options.clone(), "customConditions")
+                        if source_config_obj_has(options, "moduleSuffixes")
+                            || source_config_obj_has(options, "rootDirs")
+                            || source_config_obj_has(options, "customConditions")
                         {
                             config.blocked = true
                             builder.loader.warn(
                                 "Source resolution incomplete: unsupported tsconfig resolution modifiers in $filename.",
                             )
                         }
-                        if source_config_obj_has(options.clone(), "baseUrl") {
-                            let base_value = source_config_obj_get(options.clone(), "baseUrl") ?? .Null
+                        if source_config_obj_has(options, "baseUrl") {
+                            let base_value = source_config_obj_get(options, "baseUrl") ?? .Null
                             match source_config_is_str(base_value) {
                                 .Some(text) => {
-                                    match source_config_path(directory.clone(), text) {
+                                    match source_config_path(directory, text) {
                                         .Some(path) => {
                                             config.base_url = .Some(path)
                                         }
@@ -257,8 +257,8 @@ fn SourceTsconfigBuilder.load(
                                 }
                             }
                         }
-                        if source_config_obj_has(options.clone(), "paths") {
-                            let paths_value = source_config_obj_get(options.clone(), "paths") ?? .Null
+                        if source_config_obj_has(options, "paths") {
+                            let paths_value = source_config_obj_get(options, "paths") ?? .Null
                             let checked = source_tsconfig_validate_paths(
                                 mut builder,
                                 filename,
@@ -275,16 +275,16 @@ fn SourceTsconfigBuilder.load(
                 .None => {}
             }
             for key in ["include", "exclude", "files"] {
-                if !source_config_obj_has(raw.clone(), key.clone()) {
+                if !source_config_obj_has(raw, key) {
                     continue
                 }
-                let value = source_config_obj_get(raw.clone(), key.clone()) ?? .Null
-                match source_config_list_items(value.clone()) {
+                let value = source_config_obj_get(raw, key) ?? .Null
+                match source_config_list_items(value) {
                     .Some(items) => {
                         let values: Vec<str> = Vec.new()
                         let mut_valid = true
                         for item in items {
-                            match source_config_is_str(item.clone()) {
+                            match source_config_is_str(item) {
                                 .Some(text) => {
                                     if !source_config_glob_valid(text) {
                                         mut_valid = false
@@ -332,7 +332,7 @@ fn SourceTsconfigBuilder.load(
 
 fn source_tsconfig_selection_matches(selection: SourceTsconfigSelection, filename: str) -> bool {
     for value in selection.values {
-        match source_config_path(selection.directory.clone(), value.clone()) {
+        match source_config_path(selection.directory, value) {
             .Some(target) => {
                 if target == filename {
                     return true
@@ -340,7 +340,7 @@ fn source_tsconfig_selection_matches(selection: SourceTsconfigSelection, filenam
                 if filename.starts_with("$target/") {
                     return true
                 }
-                if source_config_glob_match(target.clone(), filename) {
+                if source_config_glob_match(target, filename) {
                     return true
                 }
             }
@@ -364,7 +364,7 @@ fn source_tsconfig_owns(config: SourceTsconfigConfig, filename: str) -> bool {
             .Some(files) => {
                 let mut_matched = false
                 for value in files.values {
-                    match source_config_path(files.directory.clone(), value.clone()) {
+                    match source_config_path(files.directory, value) {
                         .Some(target) => {
                             if target == filename {
                                 mut_matched = true
@@ -454,7 +454,7 @@ pub fn source_tsconfig_references_new(
     inventory: Set<str>,
     sources: Set<str>,
 ) -> SourceTsconfigResolver needs { std.sys.Fs } {
-    let loader = source_config_loader_new(scan, inventory.clone())
+    let loader = source_config_loader_new(scan, inventory)
     let mut_builder = SourceTsconfigBuilder {
         loader,
         sources: sources.clone(),
@@ -464,7 +464,7 @@ pub fn source_tsconfig_references_new(
     }
     let configs: Vec<str> = Vec.new()
     for file in inventory.items_view() {
-        let base = source_config_basename(file.clone())
+        let base = source_config_basename(file)
         if base == "tsconfig.json" || base == "jsconfig.json" {
             configs.push(file.clone())
         }
@@ -494,11 +494,11 @@ pub fn source_tsconfig_references_new(
             continue
         }
         let raw = mut_builder.raw_configs.get(filename) ?? .Null
-        if !source_config_obj_has(raw.clone(), "references") {
+        if !source_config_obj_has(raw, "references") {
             continue
         }
-        let references = source_config_obj_get(raw.clone(), "references") ?? .Null
-        match source_config_list_items(references.clone()) {
+        let references = source_config_obj_get(raw, "references") ?? .Null
+        match source_config_list_items(references) {
             .Some(items) => {
                 if items.len() > 512 {
                     mut_builder.loader.warn(
@@ -506,7 +506,7 @@ pub fn source_tsconfig_references_new(
                     )
                 } else {
                     for reference in items {
-                        let rec = source_config_record(reference.clone())
+                        let rec = source_config_record(reference)
                         let path_text: Option<str> = match rec {
                             .Some(record) => match source_config_obj_get(record, "path") {
                                 .Some(value) => source_config_is_str(value),
@@ -526,7 +526,7 @@ pub fn source_tsconfig_references_new(
                         let target: Option<str> = match base {
                             .Some(b) => {
                                 let candidate_json = "$b.json"
-                                let candidate_tsconfig = mbc_posix_join(b.clone(), "tsconfig.json")
+                                let candidate_tsconfig = mbc_posix_join(b, "tsconfig.json")
                                 if inventory.contains(b.clone()) {
                                     .Some(b.clone())
                                 } else if inventory.contains(candidate_json.clone()) {
@@ -612,7 +612,7 @@ fn SourceTsconfigResolver.for_file_compute(
             let entries = resolver.by_directory.get(mut_current.clone()) ?? Vec.new()
             let matching: Vec<SourceTsconfigConfig> = Vec.new()
             for config in entries {
-                if config.blocked || source_tsconfig_owns(config.clone(), filename) {
+                if config.blocked || source_tsconfig_owns(config, filename) {
                     matching.push(config.clone())
                 }
             }
@@ -623,7 +623,7 @@ fn SourceTsconfigResolver.for_file_compute(
             let first = matching[0].clone()
             let i: u64 = 1
             while i < matching.len() {
-                if !source_tsconfig_config_same(first.clone(), matching[i].clone()) {
+                if !source_tsconfig_config_same(first, matching[i].clone()) {
                     mut_ambiguous = true
                     break
                 }
@@ -645,7 +645,7 @@ fn SourceTsconfigResolver.for_file_compute(
         if mut_current == "." {
             break
         }
-        mut_current = source_config_dirname(mut_current.clone())
+        mut_current = source_config_dirname(mut_current)
     }
     .None
 }
@@ -656,7 +656,7 @@ pub fn SourceTsconfigResolver.resolve(
     from: str,
     request: str,
 ) -> Option<str> {
-    let config = match resolver.for_file(mut scan, from.clone()) {
+    let config = match resolver.for_file(mut scan, from) {
         .Some(found) => found,
         .None => return .None
     }
@@ -664,7 +664,7 @@ pub fn SourceTsconfigResolver.resolve(
         return .None
     }
     if config.paths is .Some(paths_map) {
-        let mapping = source_config_map_match(paths_map.clone(), request.clone(), true)
+        let mapping = source_config_map_match(paths_map, request, true)
         match mapping {
             .Some(matched) => {
                 let star_opt = matched.star.clone()
@@ -673,7 +673,7 @@ pub fn SourceTsconfigResolver.resolve(
                     .Some(found) => found,
                     .None => return .Some("package:$request")
                 }
-                let items = match source_config_list_items(value.clone()) {
+                let items = match source_config_list_items(value) {
                     .Some(found) => found,
                     .None => return .Some("package:$request")
                 }
@@ -682,23 +682,23 @@ pub fn SourceTsconfigResolver.resolve(
                 }
                 let star_text = match star_opt {
                     .Some(text) => text,
-                    .None => "".clone()
+                    .None => ""
                 }
                 let candidates: Set<str> = Set.new()
                 for item in items {
-                    let text = match source_config_is_str(item.clone()) {
+                    let text = match source_config_is_str(item) {
                         .Some(found) => found,
                         .None => return .Some("package:$request")
                     }
                     if text.split("*").len() > 2 {
                         return .Some("package:$request")
                     }
-                    let replaced = source_config_replace_first_star(text, star_text.clone())
+                    let replaced = source_config_replace_first_star(text, star_text)
                     let origin = match config.base_url {
                         .Some(base) => base,
                         .None => match config.paths_base {
                             .Some(base) => base,
-                            .None => ".".clone()
+                            .None => "."
                         }
                     }
                     let target = match source_config_path(origin, replaced) {
@@ -706,7 +706,7 @@ pub fn SourceTsconfigResolver.resolve(
                         .None => return .Some("package:$request")
                     }
                     let resolved = source_audit_resolve_reference_in(
-                        "__root__.ts".clone(),
+                        "__root__.ts",
                         "./$target",
                         resolver.sources,
                     )
@@ -726,10 +726,10 @@ pub fn SourceTsconfigResolver.resolve(
     }
     match config.base_url {
         .Some(base) => {
-            match source_config_path(base.clone(), request.clone()) {
+            match source_config_path(base, request) {
                 .Some(target) => {
                     let resolved = source_audit_resolve_reference_in(
-                        "__root__.ts".clone(),
+                        "__root__.ts",
                         "./$target",
                         resolver.sources,
                     )

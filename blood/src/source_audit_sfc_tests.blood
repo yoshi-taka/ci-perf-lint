@@ -31,7 +31,7 @@ fn sfc_test_escape_js(text: str) -> str {
             out.push("\\n")
             i += 1
         } else {
-            let next = utf8_char_end(text.clone(), i)
+            let next = utf8_char_end(text, i)
             out.push(text[i..next].clone())
             i = next
         }
@@ -66,8 +66,8 @@ fn sfc_test_collect(files: Vec<(str, str)>) -> (SourceAuditResult, RepositorySca
 
 test "sfc blocks extract vue svelte and astro scripts" {
     let vue = source_audit_parse(
-        "src/App.vue".clone(),
-        "<template><Button /></template>\n<script setup lang=\"ts\">\nimport { Button } from \"antd\";\n</script>\n".clone(),
+        "src/App.vue",
+        "<template><Button /></template>\n<script setup lang=\"ts\">\nimport { Button } from \"antd\";\n</script>\n",
     )
     assert vue.imports.len() == 1
     assert vue.imports[0].source == "antd"
@@ -75,15 +75,15 @@ test "sfc blocks extract vue svelte and astro scripts" {
     assert vue.imports[0].restricted
 
     let svelte = source_audit_parse(
-        "src/App.svelte".clone(),
-        "<script lang=\"ts\">\nimport { Card } from \"antd\";\n</script>\n<Card />\n".clone(),
+        "src/App.svelte",
+        "<script lang=\"ts\">\nimport { Card } from \"antd\";\n</script>\n<Card />\n",
     )
     assert svelte.imports.len() == 1
     assert svelte.imports[0].line == 2
 
     let astro = source_audit_parse(
-        "src/Page.astro".clone(),
-        "---\nimport { Button } from \"antd\";\n---\n<Button />\n".clone(),
+        "src/Page.astro",
+        "---\nimport { Button } from \"antd\";\n---\n<Button />\n",
     )
     assert astro.imports.len() == 1
     assert astro.imports[0].line == 2
@@ -94,14 +94,14 @@ test "sfc astral markup keeps original utf16 columns" {
     let vue_src = "<template><p>😀</p></template><script>import {format} from \"date-fns\";</script>"
     let svelte_src = "<p>😀</p><script>import {format} from \"date-fns\";</script>"
     let astro_src = "<p>😀</p><script>import {format} from \"date-fns\";</script>"
-    let vue = source_audit_parse("Component.vue".clone(), vue_src.clone())
+    let vue = source_audit_parse("Component.vue", vue_src)
     assert vue.imports.len() == 1
     assert vue.imports[0].line == 1
     assert vue.imports[0].column == sfc_test_utf16_col(vue_src.clone(), vue_src.find("import") ?? 0)
-    let svelte = source_audit_parse("Component.svelte".clone(), svelte_src.clone())
+    let svelte = source_audit_parse("Component.svelte", svelte_src)
     assert svelte.imports.len() == 1
     assert svelte.imports[0].column == sfc_test_utf16_col(svelte_src.clone(), svelte_src.find("import") ?? 0)
-    let astro = source_audit_parse("Component.astro".clone(), astro_src.clone())
+    let astro = source_audit_parse("Component.astro", astro_src)
     assert astro.imports.len() == 1
     assert astro.imports[0].column == sfc_test_utf16_col(astro_src.clone(), astro_src.find("import") ?? 0)
 }
@@ -109,7 +109,7 @@ test "sfc astral markup keeps original utf16 columns" {
 test "sfc typescript scripts preserve crlf suppression and snapshots" {
     let snapshot = sfc_test_snapshot_json()
     let source_vue = "<template><p>😀</p></template>\r\n<script lang=\"ts\">\r\n// eslint-disable-next-line no-restricted-imports\r\nimport {format} from \"date-fns\";\r\nimport {addDays} from \"date-fns\";\r\nconst check=expect; check(v).toMatchInlineSnapshot($snapshot);\r\n</script>"
-    let vue = source_audit_parse("Component.vue".clone(), source_vue)
+    let vue = source_audit_parse("Component.vue", source_vue)
     assert vue.imports.len() == 2
     assert vue.imports[0].line == 4
     assert !vue.imports[0].restricted
@@ -121,7 +121,7 @@ test "sfc typescript scripts preserve crlf suppression and snapshots" {
     assert vue.snapshots[0].line_count == 51
 
     let source_svelte = "<p>😀</p>\r\n<script lang=\"ts\">\r\n// eslint-disable-next-line no-restricted-imports\r\nimport {format} from \"date-fns\";\r\nimport {addDays} from \"date-fns\";\r\nconst check=expect; check(v).toMatchInlineSnapshot($snapshot);\r\n</script>"
-    let svelte = source_audit_parse("Component.svelte".clone(), source_svelte)
+    let svelte = source_audit_parse("Component.svelte", source_svelte)
     assert svelte.imports.len() == 2
     assert svelte.imports[0].line == 4
     assert !svelte.imports[0].restricted
@@ -134,13 +134,13 @@ test "sfc typescript scripts preserve crlf suppression and snapshots" {
 
 test "sfc separate blocks cannot swallow same-line imports with comments" {
     let vue_src = "<script>// trailing comment</script><script setup>import {format} from \"date-fns\";</script>"
-    let vue = source_audit_parse("Component.vue".clone(), vue_src.clone())
+    let vue = source_audit_parse("Component.vue", vue_src)
     assert vue.imports.len() == 1
     assert vue.imports[0].source == "date-fns"
     assert vue.imports[0].line == 1
     assert vue.imports[0].column == (vue_src.find("import") ?? 0) + 1
     let svelte_src = "<script module>// trailing comment</script><script>import {format} from \"date-fns\";</script>"
-    let svelte = source_audit_parse("Component.svelte".clone(), svelte_src.clone())
+    let svelte = source_audit_parse("Component.svelte", svelte_src)
     assert svelte.imports.len() == 1
     assert svelte.imports[0].source == "date-fns"
     assert svelte.imports[0].column == (svelte_src.find("import") ?? 0) + 1
@@ -149,7 +149,7 @@ test "sfc separate blocks cannot swallow same-line imports with comments" {
 test "sfc astro frontmatter and browser scripts keep independent provenance and spans" {
     let snapshot = sfc_test_snapshot_json()
     let src = "---\r\nimport {expect as check} from \"@jest/globals\";\r\ncheck(v).toMatchInlineSnapshot($snapshot);\r\n---\r\n<p>😀</p>\r\n<script>check(v).toMatchInlineSnapshot($snapshot); import(\"ramda\");</script>"
-    let audit = source_audit_parse("Component.astro".clone(), src)
+    let audit = source_audit_parse("Component.astro", src)
     assert audit.snapshots.len() == 1
     assert audit.snapshots[0].line == 3
     assert audit.imports.len() == 2
@@ -162,42 +162,42 @@ test "sfc astro frontmatter and browser scripts keep independent provenance and 
 test "sfc framework imports hoist while ordinary instance bindings stay scoped" {
     let snapshot = sfc_test_snapshot_json()
     let vue_src = "<script>check(v).toMatchInlineSnapshot($snapshot);</script><script setup>import {expect as check} from \"@jest/globals\";</script>"
-    let vue = source_audit_parse("Component.vue".clone(), vue_src)
+    let vue = source_audit_parse("Component.vue", vue_src)
     assert vue.snapshots.len() == 1
     assert vue.imports.len() == 1
     let svelte_src = "<script module>check(v).toMatchInlineSnapshot($snapshot);</script><script>import {expect as check} from \"@jest/globals\";</script>"
-    let svelte = source_audit_parse("Component.svelte".clone(), svelte_src)
+    let svelte = source_audit_parse("Component.svelte", svelte_src)
     assert svelte.snapshots.len() == 1
     assert svelte.imports.len() == 1
 
     let vue_rev = "<script>import {expect as check} from \"@jest/globals\"; check(v).toMatchInlineSnapshot($snapshot);</script><script setup>const expect=custom; check(v).toMatchInlineSnapshot($snapshot); expect(v).toMatchInlineSnapshot($snapshot);</script>"
-    let rev = source_audit_parse("Component.vue".clone(), vue_rev)
+    let rev = source_audit_parse("Component.vue", vue_rev)
     assert rev.snapshots.len() == 2
     let svelte_rev = "<script module>import {expect as check} from \"@jest/globals\"; check(v).toMatchInlineSnapshot($snapshot);</script><script>const expect=custom; check(v).toMatchInlineSnapshot($snapshot); expect(v).toMatchInlineSnapshot($snapshot);</script>"
-    let srev = source_audit_parse("Component.svelte".clone(), svelte_rev)
+    let srev = source_audit_parse("Component.svelte", svelte_rev)
     assert srev.snapshots.len() == 2
 }
 
 test "sfc literal template imports retain original locations" {
     let vue_src = "<template><p>😀 {{ import(\"date-fns\") }}</p><button @click=\"import('ramda'); void 0\">Go</button></template><script>const value=1;</script>"
-    let vue = source_audit_parse("Component.vue".clone(), vue_src.clone())
+    let vue = source_audit_parse("Component.vue", vue_src)
     assert vue.imports.len() == 2
     assert vue.imports[0].source == "date-fns"
     assert vue.imports[1].source == "ramda"
     assert vue.imports[0].column == sfc_test_utf16_col(vue_src.clone(), vue_src.find("import(\"date-fns\")") ?? 0)
     let second_from = (vue_src.find("date-fns") ?? 0) + 8
     let second_at = second_from + (vue_src[second_from..].find("import(") ?? 0)
-    assert vue.imports[1].column == sfc_test_utf16_col(vue_src.clone(), second_at)
+    assert vue.imports[1].column == sfc_test_utf16_col(vue_src, second_at)
     assert vue.snapshots.len() == 0
 
     let svelte_src = "<script>const value=1;</script><p>😀 {import(\"date-fns\")}</p><button onclick={()=>import(\"ramda\")}>Go</button>"
-    let svelte = source_audit_parse("Component.svelte".clone(), svelte_src.clone())
+    let svelte = source_audit_parse("Component.svelte", svelte_src)
     assert svelte.imports.len() == 2
     assert svelte.imports[0].source == "date-fns"
     assert svelte.imports[1].source == "ramda"
 
     let astro_src = "<p>😀 {import(\"date-fns\")}</p><button onclick={import(\"ramda\")}>Go</button>"
-    let astro = source_audit_parse("Component.astro".clone(), astro_src.clone())
+    let astro = source_audit_parse("Component.astro", astro_src)
     assert astro.imports.len() == 2
     assert astro.imports[0].source == "date-fns"
     assert astro.imports[1].source == "ramda"
@@ -205,27 +205,27 @@ test "sfc literal template imports retain original locations" {
 
 test "sfc astro json and external scripts are not reinterpreted" {
     let src = "<script type=\"application/ld+json\">{\"fake\":\"import {x} from \\\"date-fns\\\";\"}</script><script src=\"https://example.com/script.js\"></script><script>import(\"ramda\");</script>"
-    let audit = source_audit_parse("Component.astro".clone(), src)
+    let audit = source_audit_parse("Component.astro", src)
     assert audit.imports.len() == 2
     assert audit.imports[0].source == "https://example.com/script.js"
     assert audit.imports[1].source == "ramda"
-    assert audit.notes.contains("external or dynamic script attributes".clone())
+    assert audit.notes.contains("external or dynamic script attributes")
 }
 
 test "sfc astro explicit typescript script audited without preprocessing warning" {
     let audit = source_audit_parse(
-        "Inline.astro".clone(),
-        "<script lang=\"ts\">import {format} from \"date-fns\";</script>".clone(),
+        "Inline.astro",
+        "<script lang=\"ts\">import {format} from \"date-fns\";</script>",
     )
     assert audit.imports.len() == 1
     assert audit.imports[0].source == "date-fns"
-    assert !audit.notes.contains("template preprocessing unavailable".clone())
+    assert !audit.notes.contains("template preprocessing unavailable")
 }
 
 test "sfc astro nested jsx attribute imports are not counted twice" {
     let audit = source_audit_parse(
-        "Component.astro".clone(),
-        "<p>{true && <button value={import(\"date-fns\")} />}</p>".clone(),
+        "Component.astro",
+        "<p>{true && <button value={import(\"date-fns\")} />}</p>",
     )
     assert audit.imports.len() == 1
     assert audit.imports[0].source == "date-fns"
@@ -238,8 +238,8 @@ test "sfc astro expression metadata limits report incompleteness" {
         attributes.push("<p value={import(\"date-fns\")} />")
         i += 1
     }
-    let attr_result = sfc_extract_scripts("Component.astro".clone(), attributes)
-    assert attr_result.incomplete.contains("attribute expression budget exhausted".clone())
+    let attr_result = sfc_extract_scripts("Component.astro", attributes)
+    assert attr_result.incomplete.contains("attribute expression budget exhausted")
     assert attr_result.units.len() == 128
     let expressions = ""
     i = 0
@@ -247,14 +247,14 @@ test "sfc astro expression metadata limits report incompleteness" {
         expressions.push("<p>{import(\"date-fns\")}</p>")
         i += 1
     }
-    let expr_result = sfc_extract_scripts("Component.astro".clone(), expressions)
-    assert expr_result.incomplete.contains("script/expression metadata budget exhausted".clone())
-    assert expr_result.incomplete.contains("more than 128 template expressions".clone())
+    let expr_result = sfc_extract_scripts("Component.astro", expressions)
+    assert expr_result.incomplete.contains("script/expression metadata budget exhausted")
+    assert expr_result.incomplete.contains("more than 128 template expressions")
 }
 
 test "sfc astro jsx fragments nested markup and spread attributes audited once" {
     let src = "<main {...{data: import(\"spread\")}}>\n{true && <><section><p>{import(\"child\")}</p><img src={import(\"image\")}/></section></>}\n</main>"
-    let audit = source_audit_parse("Component.astro".clone(), src.clone())
+    let audit = source_audit_parse("Component.astro", src)
     assert audit.imports.len() == 3
     assert audit.imports[0].source == "spread"
     assert audit.imports[1].source == "child"
@@ -266,7 +266,7 @@ test "sfc astro nested jsx recursion bounded" {
     let repeat = ""
     let i: u64 = 0
     while i < 80 {
-        repeat.push(nested.clone())
+        repeat.push(nested)
         i += 1
     }
     let closers = ""
@@ -276,21 +276,21 @@ test "sfc astro nested jsx recursion bounded" {
         i += 1
     }
     let src = "{$repeat}import(\"too-deep\")$closers}"
-    let result = sfc_extract_scripts("Component.astro".clone(), src)
+    let result = sfc_extract_scripts("Component.astro", src)
     assert result.units.len() == 0
-    assert result.incomplete.contains("Astro syntax errors or unsupported boundaries".clone())
+    assert result.incomplete.contains("Astro syntax errors or unsupported boundaries")
 }
 
 test "sfc astro quoted attribute braces comments styles do not become imports" {
     let src = "<style>.x {content:\"import('fake-style')\"}</style>\n<p title=\"{import('fake-attribute')}\">{/* import(\"fake-comment\") */}{import(\"real\")}</p>"
-    let audit = source_audit_parse("Component.astro".clone(), src)
+    let audit = source_audit_parse("Component.astro", src)
     assert audit.imports.len() == 1
     assert audit.imports[0].source == "real"
 }
 
 test "sfc astro void tags keep outer and attribute imports" {
     let src = "<p>{import(\"outer\") && <img src={import(\"image\")}>}</p>"
-    let audit = source_audit_parse("Component.astro".clone(), src.clone())
+    let audit = source_audit_parse("Component.astro", src)
     assert audit.imports.len() == 2
     assert audit.imports[0].source == "outer"
     assert audit.imports[1].source == "image"
@@ -298,7 +298,7 @@ test "sfc astro void tags keep outer and attribute imports" {
 
 test "sfc astro frontmatter ignores fences in comments and strings" {
     let src = "---\r\nconst text = `\r\n---\r\n`;\r\n/*\r\n---\r\n*/\r\nimport {expect as check} from \"@jest/globals\";\r\n---\r\n<p>{import(\"template\")}</p>\r\n<script>import(\"client\");</script>"
-    let audit = source_audit_parse("Component.astro".clone(), src)
+    let audit = source_audit_parse("Component.astro", src)
     assert audit.imports.len() == 3
     assert audit.imports[0].source == "@jest/globals"
     assert audit.imports[0].line == 8
@@ -310,7 +310,7 @@ test "sfc astro frontmatter ignores fences in comments and strings" {
 
 test "sfc vue template expressions handle regex braces nested templates" {
     let src = "<template><p>{{ /[}]/.test(x) ? `outer $${`inner $${import(\"real\")}`}` : null }}</p></template>"
-    let audit = source_audit_parse("Component.vue".clone(), src.clone())
+    let audit = source_audit_parse("Component.vue", src)
     assert audit.imports.len() == 1
     assert audit.imports[0].source == "real"
     assert audit.imports[0].column == (src.find("import") ?? 0) + 1
@@ -318,7 +318,7 @@ test "sfc vue template expressions handle regex braces nested templates" {
 
 test "sfc svelte blocks declarations quoted attrs preserve imports offsets" {
     let src = "{#if /[}]/.test(x)}\n{@const value = import(\"declaration\")}\n<p title=\"prefix {import(\"attribute\")}\">{`outer $${import(\"body\")}`}</p>\n{:else if import(\"condition\")}{import(\"else-body\")}{/if}"
-    let audit = source_audit_parse("Component.svelte".clone(), src.clone())
+    let audit = source_audit_parse("Component.svelte", src)
     assert audit.imports.len() == 5
     assert audit.imports[0].source == "declaration"
     assert audit.imports[1].source == "attribute"
@@ -334,7 +334,7 @@ test "sfc svelte blocks declarations quoted attrs preserve imports offsets" {
 
 test "sfc vue comments custom blocks vpre never manufacture imports" {
     let src = "<i18n>{\"text\":\"<script>import \\\"fake-custom\\\";</script>\"}</i18n>\n<template><!-- <script>import \"fake-comment\";</script> -->\n<p v-pre>{{ import(\"fake-literal\") }}</p>\n<p>{{ import(\"real-template\") }}</p></template>\n<script>import \"real-script\";</script>"
-    let audit = source_audit_parse("Component.vue".clone(), src)
+    let audit = source_audit_parse("Component.vue", src)
     assert audit.imports.len() == 2
     assert audit.imports[0].source == "real-template"
     assert audit.imports[1].source == "real-script"
@@ -342,8 +342,8 @@ test "sfc vue comments custom blocks vpre never manufacture imports" {
 
 test "sfc svelte quoted markup inside js never becomes script" {
     let audit = source_audit_parse(
-        "Component.svelte".clone(),
-        "<p>{'<script>import \"fake\";</script>'}</p><script>import \"real\";</script>".clone(),
+        "Component.svelte",
+        "<p>{'<script>import \"fake\";</script>'}</p><script>import \"real\";</script>",
     )
     assert audit.imports.len() == 1
     assert audit.imports[0].source == "real"
@@ -351,8 +351,8 @@ test "sfc svelte quoted markup inside js never becomes script" {
 
 test "sfc self-closing vue template does not expose root text as js" {
     let audit = source_audit_parse(
-        "Component.vue".clone(),
-        "<template/>{{import(\"fake\")}}<script>import \"real\";</script>".clone(),
+        "Component.vue",
+        "<template/>{{import(\"fake\")}}<script>import \"real\";</script>",
     )
     assert audit.imports.len() == 1
     assert audit.imports[0].source == "real"
@@ -360,7 +360,7 @@ test "sfc self-closing vue template does not expose root text as js" {
 
 test "sfc vue v-for and slot bindings audit defaults and sources" {
     let src = "<template>\n<p v-for=\"({value=import('default')}, index) of import('items')\">{{value}}</p>\n<Child #default=\"{value=import('slot-default')}\">{{import(\"body\")}}</Child>\n</template>"
-    let audit = source_audit_parse("Component.vue".clone(), src)
+    let audit = source_audit_parse("Component.vue", src)
     assert audit.imports.len() == 4
     assert audit.imports[0].source == "default"
     assert audit.imports[1].source == "items"
@@ -370,8 +370,8 @@ test "sfc vue v-for and slot bindings audit defaults and sources" {
 
 test "sfc vue dynamic directive arguments extracted independently" {
     let audit = source_audit_parse(
-        "Component.vue".clone(),
-        "<template><p :[import('argument')]=\"import('value')\"/></template>".clone(),
+        "Component.vue",
+        "<template><p :[import('argument')]=\"import('value')\"/></template>",
     )
     assert audit.imports.len() == 2
     assert audit.imports[0].source == "argument"
@@ -380,17 +380,17 @@ test "sfc vue dynamic directive arguments extracted independently" {
 
 test "sfc vue template preprocessing warning does not parse pug as js" {
     let audit = source_audit_parse(
-        "Component.vue".clone(),
-        "<template lang=\"pug\">{{import(\"fake\")}}</template><script>import \"real\";</script>".clone(),
+        "Component.vue",
+        "<template lang=\"pug\">{{import(\"fake\")}}</template><script>import \"real\";</script>",
     )
     assert audit.imports.len() == 1
     assert audit.imports[0].source == "real"
-    assert audit.notes.contains("template preprocessing unavailable".clone())
+    assert audit.notes.contains("template preprocessing unavailable")
 }
 
 test "sfc svelte snippet spread await each bindings preserve locations" {
     let src = "{#snippet row({value=import(\"default\")})}\r\n<p {...{value: import(\"spread\")}} {value}>{import(\"body\")}</p>\r\n{/snippet}\r\n{@render row(import(\"render\"))}"
-    let audit = source_audit_parse("Component.svelte".clone(), src.clone())
+    let audit = source_audit_parse("Component.svelte", src)
     assert audit.imports.len() == 4
     assert audit.imports[0].source == "default"
     assert audit.imports[1].source == "spread"
@@ -401,7 +401,7 @@ test "sfc svelte snippet spread await each bindings preserve locations" {
         assert lines[row.line - 1][row.column - 1..].starts_with("import(")
     }
     let await_src = "{#each [\" as \", import(\"items\")] /* as fake */ as item (import(\"key\"))}{/each}\n{#await import(\"promise\") then {value=import(\"inline-default\")}}\n{:catch {error=import(\"catch-default\")}}{import(\"catch-body\")}{/await}\n{#await promise}{:then {value=import(\"then-default\")}}{/await}"
-    let await_audit = source_audit_parse("Component.svelte".clone(), await_src)
+    let await_audit = source_audit_parse("Component.svelte", await_src)
     assert await_audit.imports.len() == 7
     assert await_audit.imports[0].source == "items"
     assert await_audit.imports[1].source == "key"
@@ -414,8 +414,8 @@ test "sfc svelte snippet spread await each bindings preserve locations" {
 
 test "sfc svelte each bindings and keys audit sources" {
     let audit = source_audit_parse(
-        "Component.svelte".clone(),
-        "{#each import(\"items\") as {value = import(\"default\")}, index (import(\"key\"))}<p>{import(\"body\")}</p>{/each}".clone(),
+        "Component.svelte",
+        "{#each import(\"items\") as {value = import(\"default\")}, index (import(\"key\"))}<p>{import(\"body\")}</p>{/each}",
     )
     assert audit.imports.len() == 4
     assert audit.imports[0].source == "items"
@@ -444,11 +444,11 @@ test "sfc malformed boundaries fail closed without facts" {
 
 test "sfc vue custom blocks and comments are skipped safely" {
     let audit = source_audit_parse(
-        "Component.vue".clone(),
-        "<!-- <script>\nimport { A } from \"antd\";\n</script> -->\n<script lang=\"coffee\">\nimport { B } from \"antd\";\n</script>\n<script setup lang=\"ts\">\nimport { C } from \"antd\";\n</script>\n".clone(),
+        "Component.vue",
+        "<!-- <script>\nimport { A } from \"antd\";\n</script> -->\n<script lang=\"coffee\">\nimport { B } from \"antd\";\n</script>\n<script setup lang=\"ts\">\nimport { C } from \"antd\";\n</script>\n",
     )
     assert audit.imports.len() == 1
-    assert audit.imports[0].names.contains("C".clone())
+    assert audit.imports[0].names.contains("C")
     assert audit.imports[0].line == 8
 }
 
@@ -457,13 +457,13 @@ test "sfc extraction limits expression count and nesting" {
     let src_vue = "<template>"
     let i: u64 = 0
     while i < 130 {
-        src_vue.push(expr_vue.clone())
+        src_vue.push(expr_vue)
         i += 1
     }
     src_vue.push("</template>")
-    let vue_result = sfc_extract_scripts("Component.vue".clone(), src_vue)
+    let vue_result = sfc_extract_scripts("Component.vue", src_vue)
     assert vue_result.units.len() == 128
-    assert vue_result.incomplete.contains("more than 128 template expressions".clone())
+    assert vue_result.incomplete.contains("more than 128 template expressions")
     let nested = "(x)"
     let deep_inner = "x"
     i = 0
@@ -472,16 +472,16 @@ test "sfc extraction limits expression count and nesting" {
         i += 1
     }
     let deep_vue = "<template>{{$deep_inner}}</template>"
-    assert sfc_extract_scripts("Component.vue".clone(), deep_vue).units.len() == 0
+    assert sfc_extract_scripts("Component.vue", deep_vue).units.len() == 0
     let deep_svelte = "{$deep_inner}"
-    assert sfc_extract_scripts("Component.svelte".clone(), deep_svelte).units.len() == 0
+    assert sfc_extract_scripts("Component.svelte", deep_svelte).units.len() == 0
 }
 
 test "sfc component byte budget enforced before parsing" {
     let huge = " ".repeat(4 * 1024 * 1024 + 1)
-    let result = sfc_extract_scripts("Huge.vue".clone(), huge)
+    let result = sfc_extract_scripts("Huge.vue", huge)
     assert result.units.len() == 0
-    assert result.incomplete.contains("component exceeds 4 MiB".clone())
+    assert result.incomplete.contains("component exceeds 4 MiB")
 }
 
 test "sfc astro script region budget retains visible partial warning" {
@@ -491,19 +491,19 @@ test "sfc astro script region budget retains visible partial warning" {
         src.push("<script>import(\"module-$i\");</script>\n")
         i += 1
     }
-    let result = sfc_extract_scripts("Many.astro".clone(), src)
+    let result = sfc_extract_scripts("Many.astro", src)
     assert result.units.len() == 16
-    assert result.incomplete.contains("more than 16 script regions".clone())
+    assert result.incomplete.contains("more than 16 script regions")
 }
 
 test "sfc astro omitted jsx keeps whitespace not markup letters" {
     let src = "<p>{items.map(x => <button return=\"nur2028\">{import(\"./leaf\")}</button>)}</p>"
-    let scripts = sfc_extract_scripts("Component.astro".clone(), src.clone())
+    let scripts = sfc_extract_scripts("Component.astro", src)
     assert scripts.units.len() > 1
     for unit in scripts.units.clone() {
         assert !unit.source.contains("nur2028")
     }
-    let audit = source_audit_parse("Component.astro".clone(), src)
+    let audit = source_audit_parse("Component.astro", src)
     assert audit.imports.len() == 1
     assert audit.imports[0].source == "./leaf"
 }
@@ -513,7 +513,7 @@ test "sfc many small template units do not retain full markup masks" {
     let chunk = "🌟markup"
     let i: u64 = 0
     while i < 4096 {
-        src.push(chunk.clone())
+        src.push(chunk)
         i += 1
     }
     src.push("</p>")
@@ -522,7 +522,7 @@ test "sfc many small template units do not retain full markup masks" {
         src.push("{import(\"./entry\")}")
         i += 1
     }
-    let scripts = sfc_extract_scripts("Component.svelte".clone(), src)
+    let scripts = sfc_extract_scripts("Component.svelte", src)
     assert scripts.units.len() == 128
     for unit in scripts.units {
         assert unit.position_offset > 0
@@ -547,14 +547,14 @@ test "sfc compact scripts map suppression snapshots across eols" {
         let pi: u64 = 0
         while pi < parts.len() {
             if pi > 0 {
-                src.push(eol.clone())
+                src.push(eol)
             }
             src.push(parts[pi].clone())
             pi += 1
         }
-        let scripts = sfc_extract_scripts("Component.vue".clone(), src)
+        let scripts = sfc_extract_scripts("Component.vue", src)
         let unit = scripts.units[0].clone()
-        let facts = source_audit_parse("Component.vue".clone(), src.clone())
+        let facts = source_audit_parse("Component.vue", src)
         assert facts.imports.len() == 2
         assert facts.imports[0].line == 4
         assert facts.imports[0].column == 1
@@ -570,24 +570,24 @@ test "sfc compact scripts map suppression snapshots across eols" {
 test "sfc compact scripts do not turn embedded hashbangs into initial hashbangs" {
     for ext in "vue|svelte|astro".split("|") {
         let src = "<script>#!node\nimport \"./entry\";</script>"
-        let scripts = sfc_extract_scripts("Component.$ext", src.clone())
+        let scripts = sfc_extract_scripts("Component.$ext", src)
         let unit = scripts.units[0].clone()
         assert !unit.source.starts_with("#!")
-        let facts = source_audit_parse("Component".clone(), unit.source.clone())
+        let facts = source_audit_parse("Component", unit.source)
         assert facts.failed
     }
 }
 
 test "sfc shared captures keep absolute offsets" {
     let vue_src = "<script>import {expect} from \"@jest/globals\";</script><script setup>expect(1).toMatchInlineSnapshot(`x`)</script>"
-    let vue = sfc_extract_scripts("Component.vue".clone(), vue_src.clone())
+    let vue = sfc_extract_scripts("Component.vue", vue_src)
     assert vue.shared_scope
     for unit in vue.units {
         assert unit.position_offset == 0
         assert unit.source.len() == vue_src.len()
     }
     let svelte_src = "<script module>import {expect} from \"@jest/globals\";</script><script>expect(1).toMatchInlineSnapshot(`x`)</script>"
-    let svelte = sfc_extract_scripts("Component.svelte".clone(), svelte_src.clone())
+    let svelte = sfc_extract_scripts("Component.svelte", svelte_src)
     assert svelte.shared_scope
     for unit in svelte.units {
         assert unit.position_offset == 0
@@ -607,9 +607,9 @@ test "sfc external local script contributes barrel graph edge" {
             i += 1
         }
         let files: Vec<(str, str)> = Vec.new()
-        files.push(("Component.vue".clone(), "<script src=\"./external.ts\"></script>".clone()))
-        files.push(("external.ts".clone(), external))
-        files.push(("index.ts".clone(), "export * from \"./Component.vue\";".clone()))
+        files.push(("Component.vue", "<script src=\"./external.ts\"></script>"))
+        files.push(("external.ts", external))
+        files.push(("index.ts", "export * from \"./Component.vue\";"))
         let collected = sfc_test_collect(files)
         let result = collected.0
         assert result.barrels.len() == 1
@@ -623,10 +623,10 @@ test "sfc module snapshot scope matches reference semantics" {
     let module_body = "check(v).toMatchInlineSnapshot($snapshot);"
     let instance_body = "import {expect as check} from \"@jest/globals\"; const expect=custom; check(v).toMatchInlineSnapshot($snapshot); expect(v).toMatchInlineSnapshot($snapshot);"
     let vue_src = "<script>$module_body</script><script setup>$instance_body</script>"
-    let vue = source_audit_parse("Component.vue".clone(), vue_src)
+    let vue = source_audit_parse("Component.vue", vue_src)
     assert vue.snapshots.len() == 2
     let reference = source_audit_parse(
-        "scope-reference.js".clone(),
+        "scope-reference.js",
         "import {expect as check} from \"@jest/globals\";\n$module_body\nfunction instanceScope() { const expect=custom; check(v).toMatchInlineSnapshot($snapshot); expect(v).toMatchInlineSnapshot($snapshot); }".clone(),
     )
     assert reference.snapshots.len() == 2
@@ -634,12 +634,12 @@ test "sfc module snapshot scope matches reference semantics" {
 
 test "sfc vue parallel script blocks keep independent collection order" {
     let src = "<template><p>😀</p></template><script>import {format} from \"date-fns\";</script>"
-    let lib = sfc_extract_scripts("Component.vue".clone(), src.clone())
+    let lib = sfc_extract_scripts("Component.vue", src)
     assert lib.units.len() == 1
     assert lib.units[0].role == "module"
     let setup = sfc_extract_scripts(
-        "Component.vue".clone(),
-        "<script>const a=1;</script><script setup lang=\"ts\">import {format} from \"date-fns\";</script>".clone(),
+        "Component.vue",
+        "<script>const a=1;</script><script setup lang=\"ts\">import {format} from \"date-fns\";</script>",
     )
     assert setup.units.len() == 2
     assert setup.shared_scope
@@ -680,7 +680,7 @@ test "sfc collect warns for byte budget and script region budget" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let huge = " ".repeat(4 * 1024 * 1024 + 1)
         let files: Vec<(str, str)> = Vec.new()
-        files.push(("Huge.vue".clone(), huge))
+        files.push(("Huge.vue", huge))
         let collected = sfc_test_collect(files)
         assert collected.0.imports.len() == 0
         let mut_huge_warn = false
@@ -700,7 +700,7 @@ test "sfc collect warns for byte budget and script region budget" {
             i += 1
         }
         let files2: Vec<(str, str)> = Vec.new()
-        files2.push(("Many.astro".clone(), many))
+        files2.push(("Many.astro", many))
         let collected2 = sfc_test_collect(files2)
         assert collected2.0.imports.len() == 16
         let mut_many_warn = false
@@ -716,7 +716,7 @@ test "sfc collect warns for byte budget and script region budget" {
 test "sfc collect does not warn for explicit typescript astro scripts" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let files: Vec<(str, str)> = Vec.new()
-        files.push(("Inline.astro".clone(), "<script lang=\"ts\">import {format} from \"date-fns\";</script>".clone()))
+        files.push(("Inline.astro", "<script lang=\"ts\">import {format} from \"date-fns\";</script>"))
         let collected = sfc_test_collect(files)
         assert collected.0.imports.len() == 1
         let mut_has_warning = false
@@ -761,9 +761,9 @@ test "sfc quoted fake markup across pieces never becomes script facts" {
             "<p>{$literal}</p>"
         }
         let source = "$markup<script>import \"real\";</script>"
-        let extracted = sfc_extract_scripts("Component.$ext".clone(), source.clone())
+        let extracted = sfc_extract_scripts("Component.$ext".clone(), source)
         assert extracted.units.len() > 0
-        let audit = source_audit_parse("Component.$ext".clone(), source.clone())
+        let audit = source_audit_parse("Component.$ext".clone(), source)
         assert audit.imports.len() == 1
         assert audit.imports[0].source == "real"
     }
@@ -784,7 +784,7 @@ test "sfc compact script units preserve original structured facts" {
             body = "expect(1).toMatchInlineSnapshot($snapshot);"
         }
         let source = "<p>🌟日本語</p>\n<script>$body</script>\n<template><p>{{import(\"./template\")}}</p></template>"
-        let full = source_audit_parse("Component.svelte".clone(), source)
+        let full = source_audit_parse("Component.svelte", source)
         assert full.imports.len() >= 1
         i += 1
     }
@@ -795,9 +795,9 @@ test "sfc shared snapshot suppression stays inside each script program" {
     // Module directive targets the next line, which is the instance call's line:
     // it must not suppress a snapshot in another program.
     let leak = "<script module>// eslint-disable-next-line jest/no-large-snapshots\n</script><script setup>expect(v).toMatchInlineSnapshot($snapshot);</script>"
-    let leak_audit = source_audit_parse("Component.svelte".clone(), leak)
+    let leak_audit = source_audit_parse("Component.svelte", leak)
     assert leak_audit.snapshots.len() == 1
     let suppressed = "<script module>import {expect as check} from \"@jest/globals\";</script><script setup>// eslint-disable-next-line jest/no-large-snapshots\ncheck(v).toMatchInlineSnapshot($snapshot);</script>"
-    let suppressed_audit = source_audit_parse("Component.svelte".clone(), suppressed)
+    let suppressed_audit = source_audit_parse("Component.svelte", suppressed)
     assert suppressed_audit.snapshots.len() == 0
 }

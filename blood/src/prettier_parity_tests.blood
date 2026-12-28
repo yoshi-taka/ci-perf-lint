@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 test "blank comment scanner ignores whole-line YAML comments" {
     let text = "# \"prettier/prettier\": error\nrules: {}\n"
-    let blanked = jsp_blank_comments(text.clone())
+    let blanked = jsp_blank_comments(text)
     assert blanked.len() == text.len()
     assert !blanked.contains("prettier")
     assert blanked.contains("rules: {}")
@@ -14,8 +14,8 @@ test "yaml comment does not trigger avoid-eslint-plugin-prettier" {
     let ctx = RuleContext.new()
     let scan = RepositoryScanContext.new(".")
     let config = "# \"prettier/prettier\": error\nrules: {}\n"
-    let _ = scan.known_paths.insert(".eslintrc.yaml".clone())
-    let _ = scan.text_cache.insert(".eslintrc.yaml".clone(), config.clone())
+    let _ = scan.known_paths.insert(".eslintrc.yaml")
+    let _ = scan.text_cache.insert(".eslintrc.yaml", config.clone())
     ctx.scan_context = .Some(scan.clone())
     assert collect_avoid_eslint_plugin_prettier_repository(ctx).len() == 0
 }
@@ -23,10 +23,10 @@ test "yaml comment does not trigger avoid-eslint-plugin-prettier" {
 test "prettier signals ignore plugin dependency alone" {
     provide { std.sys.SystemFs } {
         let pkg_text = "{\"name\":\"x\",\"devDependencies\":{\"eslint\":\"^9.0.0\",\"eslint-plugin-prettier\":\"^5.0.0\"}}"
-        let d = YamlDoc.parse(pkg_text.clone())?
+        let d = YamlDoc.parse(pkg_text)?
         let .Some(root) = d.root() else { assert false; return }
         let pkg = d.value(root)
-        let signals = rsc_collect_prettier(RepositoryScanContext.new("."), pkg, pkg_text.clone())
+        let signals = rsc_collect_prettier(RepositoryScanContext.new("."), pkg, pkg_text)
         assert !signals.uses_prettier
         assert signals.plugin_names.len() == 0
     }
@@ -35,33 +35,33 @@ test "prettier signals ignore plugin dependency alone" {
 test "prettier signals recognize dependency, script, and config field" {
     provide { std.sys.SystemFs } {
         let dep_text = "{\"name\":\"x\",\"devDependencies\":{\"prettier\":\"^3.0.0\"}}"
-        let dep_doc = YamlDoc.parse(dep_text.clone())?
+        let dep_doc = YamlDoc.parse(dep_text)?
         let .Some(dep_root) = dep_doc.root() else { assert false; return }
-        assert rsc_collect_prettier(RepositoryScanContext.new("."), dep_doc.value(dep_root), dep_text.clone()).uses_prettier
+        assert rsc_collect_prettier(RepositoryScanContext.new("."), dep_doc.value(dep_root), dep_text).uses_prettier
 
         let script_text = "{\"name\":\"x\",\"scripts\":{\"format\":\"prettier --write .\"}}"
-        let script_doc = YamlDoc.parse(script_text.clone())?
+        let script_doc = YamlDoc.parse(script_text)?
         let .Some(script_root) = script_doc.root() else { assert false; return }
-        assert rsc_collect_prettier(RepositoryScanContext.new("."), script_doc.value(script_root), script_text.clone()).uses_prettier
+        assert rsc_collect_prettier(RepositoryScanContext.new("."), script_doc.value(script_root), script_text).uses_prettier
 
         let config_text = "{\"name\":\"x\",\"prettier\":{\"singleQuote\":true}}"
-        let config_doc = YamlDoc.parse(config_text.clone())?
+        let config_doc = YamlDoc.parse(config_text)?
         let .Some(config_root) = config_doc.root() else { assert false; return }
-        assert rsc_collect_prettier(RepositoryScanContext.new("."), config_doc.value(config_root), config_text.clone()).uses_prettier
+        assert rsc_collect_prettier(RepositoryScanContext.new("."), config_doc.value(config_root), config_text).uses_prettier
     }
 }
 
 test "multiline prettier rule arrays honor disabled and enabled settings" {
     let disabled = rd_test_ctx([
-        ("eslint.config.js".clone(), "export default [{ rules: { \"prettier/prettier\": [\n  \"off\"\n] } }];\n".clone()),
+        ("eslint.config.js", "export default [{ rules: { \"prettier/prettier\": [\n  \"off\"\n] } }];\n"),
     ])
     assert collect_avoid_eslint_plugin_prettier_repository(disabled).len() == 0
     let disabled_with_object = rd_test_ctx([
-        ("eslint.config.js".clone(), "export default [{ rules: { \"prettier/prettier\": [\n  \"off\",\n  { singleQuote: true }\n] } }];\n".clone()),
+        ("eslint.config.js", "export default [{ rules: { \"prettier/prettier\": [\n  \"off\",\n  { singleQuote: true }\n] } }];\n"),
     ])
     assert collect_avoid_eslint_plugin_prettier_repository(disabled_with_object).len() == 0
     let enabled = rd_test_ctx([
-        ("eslint.config.js".clone(), "export default [{ rules: { \"prettier/prettier\": [\n  \"error\",\n  { singleQuote: true }\n] } }];\n".clone()),
+        ("eslint.config.js", "export default [{ rules: { \"prettier/prettier\": [\n  \"error\",\n  { singleQuote: true }\n] } }];\n"),
     ])
     let findings = collect_avoid_eslint_plugin_prettier_repository(enabled)
     assert findings.len() == 1
@@ -71,12 +71,12 @@ test "multiline prettier rule arrays honor disabled and enabled settings" {
 
 test "disabled prettier rule suppresses recommended config only in the same file" {
     let same = rd_test_ctx([
-        (".eslintrc.json".clone(), "{\n  \"extends\": [\"plugin:prettier/recommended\"],\n  \"rules\": {\"prettier/prettier\": \"off\"}\n}\n".clone()),
+        (".eslintrc.json", "{\n  \"extends\": [\"plugin:prettier/recommended\"],\n  \"rules\": {\"prettier/prettier\": \"off\"}\n}\n"),
     ])
     assert collect_avoid_eslint_plugin_prettier_repository(same).len() == 0
     let other = rd_test_ctx([
-        ("eslint.config.js".clone(), "export default [{ extends: [\"plugin:prettier/recommended\"] }];\n".clone()),
-        (".eslintrc.json".clone(), "{\n  \"rules\": {\"prettier/prettier\": \"off\"}\n}\n".clone()),
+        ("eslint.config.js", "export default [{ extends: [\"plugin:prettier/recommended\"] }];\n"),
+        (".eslintrc.json", "{\n  \"rules\": {\"prettier/prettier\": \"off\"}\n}\n"),
     ])
     let findings = collect_avoid_eslint_plugin_prettier_repository(other)
     assert findings.len() == 1
@@ -85,17 +85,17 @@ test "disabled prettier rule suppresses recommended config only in the same file
 
 test "unused flat recommended import is not prettier-through-eslint evidence" {
     let unused = rd_test_ctx([
-        ("eslint.config.js".clone(), "import recommended from \"eslint-plugin-prettier/recommended\";\nexport default [];\n".clone()),
+        ("eslint.config.js", "import recommended from \"eslint-plugin-prettier/recommended\";\nexport default [];\n"),
     ])
     assert collect_avoid_eslint_plugin_prettier_repository(unused).len() == 0
     let used = rd_test_ctx([
-        ("eslint.config.js".clone(), "import recommended from \"eslint-plugin-prettier/recommended\";\nexport default [recommended];\n".clone()),
+        ("eslint.config.js", "import recommended from \"eslint-plugin-prettier/recommended\";\nexport default [recommended];\n"),
     ])
     let findings = collect_avoid_eslint_plugin_prettier_repository(used)
     assert findings.len() == 1
     assert findings[0].why.contains("plugin:prettier/recommended")
     let required = rd_test_ctx([
-        ("eslint.config.js".clone(), "const recommended = require(\"eslint-plugin-prettier/recommended\");\nmodule.exports = [recommended];\n".clone()),
+        ("eslint.config.js", "const recommended = require(\"eslint-plugin-prettier/recommended\");\nmodule.exports = [recommended];\n"),
     ])
     assert collect_avoid_eslint_plugin_prettier_repository(required).len() == 1
 }

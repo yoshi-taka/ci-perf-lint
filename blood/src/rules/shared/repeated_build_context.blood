@@ -9,7 +9,7 @@ fn rbc_join(items: Vec<str>, sep: str) -> str {
         if !first {
             out.push(sep)
         }
-        out.push(item.clone())
+        out.push(item)
         first = false
     }
     out
@@ -69,8 +69,8 @@ fn rbc_literal_key(value: YamlValue, depth: u64) -> Option<str> {
         return .None
     }
     match value {
-        .Null => .Some("null".clone()),
-        .Bool(b) => .Some(if b { "true".clone() } else { "false".clone() }),
+        .Null => .Some("null"),
+        .Bool(b) => .Some(if b { "true" } else { "false" }),
         .Int(n) => .Some("$n"),
         .Float(f) => .Some("$f"),
         .Str(s) => {
@@ -121,7 +121,7 @@ fn rbc_unconditional(value: Option<YamlValue>) -> bool {
         .Some(.Bool(b)) => b,
         .Some(.Str(s)) => {
             let text = s.trim().clone()
-            let mut_t = text.clone()
+            let mut_t = text
             if mut_t.starts_with("$${{") && mut_t.ends_with("}}") {
                 mut_t = mut_t[3..mut_t.len() - 2].trim().clone()
             }
@@ -239,19 +239,19 @@ fn rbc_run_context(
             .Some(value) => value,
             .None => match rbc_run_default_shell(workflow.field_value("defaults") ?? .Null) {
                 .Some(value) => value,
-                .None => .Str("default".clone())
+                .None => .Str("default")
             }
         }
     }
     let pairs: Vec<YamlPair> = Vec.new()
-    pairs.push(YamlPair { key: "run".clone(), value: run_value })
+    pairs.push(YamlPair { key: "run", value: run_value })
     pairs.push(YamlPair {
-        key: "directory".clone(),
+        key: "directory",
         value: .Str(workflow_working_directory(workflow, job, step)),
     })
-    pairs.push(YamlPair { key: "shell".clone(), value: shell_value })
+    pairs.push(YamlPair { key: "shell", value: shell_value })
     pairs.push(YamlPair {
-        key: "env".clone(),
+        key: "env",
         value: rbc_map_to_value(effective_step_environment(workflow, job, step)),
     })
     rbc_literal_key(.Map(pairs), 0)
@@ -395,7 +395,7 @@ pub fn rbc_comparable_builds(
                 if checkout_path.is_some() {
                     break
                 }
-                let directory = ".".clone()
+                let directory = "."
                 let directory_ok = true
                 match rbc_with_get(workflow, step, "path") {
                     .Some(.Str(value)) => directory = value.clone(),
@@ -409,10 +409,10 @@ pub fn rbc_comparable_builds(
             }
             let inputs = rbc_step_inputs_value(workflow, step, !checkout)
             let setup_pairs: Vec<YamlPair> = Vec.new()
-            setup_pairs.push(YamlPair { key: "uses".clone(), value: .Str(uses.clone()) })
-            setup_pairs.push(YamlPair { key: "inputs".clone(), value: inputs })
+            setup_pairs.push(YamlPair { key: "uses", value: .Str(uses.clone()) })
+            setup_pairs.push(YamlPair { key: "inputs", value: inputs })
             setup_pairs.push(YamlPair {
-                key: "env".clone(),
+                key: "env",
                 value: rbc_map_to_value(effective_step_environment(workflow, job, step)),
             })
             match rbc_literal_key(.Map(setup_pairs), 0) {
@@ -435,7 +435,7 @@ pub fn rbc_comparable_builds(
         match tool {
             .Some(tool_name) => {
                 if inside_checkout {
-                    let prefix_text = rbc_json_string_array(prefix.clone())
+                    let prefix_text = rbc_json_string_array(prefix)
                     let key = "[${rbc_json_string(context)},${prefix_text},${rbc_json_string(run)}]"
                     let anchor = step.run_node ?? step.node
                     builds.push(RbcComparableBuild {

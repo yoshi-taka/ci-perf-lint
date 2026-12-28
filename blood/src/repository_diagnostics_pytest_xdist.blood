@@ -21,7 +21,7 @@ fn pxx_has(scan: RepositoryScanContext, relative: str) -> bool {
 }
 
 fn pxx_has_xdist_deps(scan: RepositoryScanContext) -> bool {
-    match pxx_cached(scan, "pyproject.toml".clone()) {
+    match pxx_cached(scan, "pyproject.toml") {
         .Some(text) => {
             if text.contains("pytest-xdist") {
                 return true
@@ -30,7 +30,7 @@ fn pxx_has_xdist_deps(scan: RepositoryScanContext) -> bool {
         .None => {}
     }
     for file in ["requirements.txt", "requirements-dev.txt", "requirements-test.txt"] {
-        match pxx_cached(scan, file.clone()) {
+        match pxx_cached(scan, file) {
             .Some(text) => {
                 for line in text.split("\n") {
                     if line.starts_with("pytest-xdist") {
@@ -42,7 +42,7 @@ fn pxx_has_xdist_deps(scan: RepositoryScanContext) -> bool {
         }
     }
     for file in ["Pipfile.lock", "poetry.lock", "uv.lock"] {
-        match pxx_cached(scan, file.clone()) {
+        match pxx_cached(scan, file) {
             .Some(text) => {
                 if text.contains("pytest-xdist") {
                     return true
@@ -91,7 +91,7 @@ fn pxx_line_addopts_enables(line: str) -> bool {
 
 fn pxx_config_enables_xdist(scan: RepositoryScanContext) -> bool {
     for file in ["pytest.ini", "setup.cfg", "tox.ini"] {
-        match pxx_cached(scan, file.clone()) {
+        match pxx_cached(scan, file) {
             .Some(text) => {
                 for line in text.split("\n") {
                     if line.starts_with("addopts") && pxx_line_addopts_enables(line) {
@@ -102,7 +102,7 @@ fn pxx_config_enables_xdist(scan: RepositoryScanContext) -> bool {
             .None => {}
         }
     }
-    match pxx_cached(scan, "pyproject.toml".clone()) {
+    match pxx_cached(scan, "pyproject.toml") {
         .Some(text) => {
             let mut_pos: u64 = 0
             while mut_pos < text.len() {
@@ -143,7 +143,7 @@ fn pxx_suite_looks_large(scan: RepositoryScanContext) -> bool {
         let prefix = "${dir}/"
         let mut_count: u64 = 0
         for path in scan.cached_paths() {
-            if !path.starts_with(prefix.clone()) {
+            if !path.starts_with(prefix) {
                 continue
             }
             let rest = path[prefix.len()..].clone()
@@ -182,12 +182,12 @@ fn pxx_is_env_assignment(word: str) -> bool {
 }
 
 fn pxx_contains_word_ci(text: str, word: str) -> bool {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let n = lower.len()
     let wlen = word.len()
     let pos: u64 = 0
     while pos < n {
-        let rel = lower[pos..].find(word.clone()) ?? n
+        let rel = lower[pos..].find(word) ?? n
         if rel >= n { return false }
         let idx = pos + rel
         let before_ok = idx == 0 || !{
@@ -237,8 +237,8 @@ pub fn collect_pytest_xdist_installed_but_not_used_repository(
                 let run = step.run ?? ""
                 if run.len() == 0 { continue }
                 let search_start: u64 = 0
-                for segment in shell_command_segments(run.clone()) {
-                    let rel = run[search_start..].find(segment.clone()) ?? run.len()
+                for segment in shell_command_segments(run) {
+                    let rel = run[search_start..].find(segment) ?? run.len()
                     let index = if search_start + rel < run.len() {
                         search_start + rel
                     } else {
@@ -247,7 +247,7 @@ pub fn collect_pytest_xdist_installed_but_not_used_repository(
                     if index < run.len() {
                         search_start = index + segment.len()
                     }
-                    let words_opt = static_shell_words(segment.clone())
+                    let words_opt = static_shell_words(segment)
                     let words = match words_opt {
                         .Some(w) => w,
                         .None => continue
@@ -276,13 +276,13 @@ pub fn collect_pytest_xdist_installed_but_not_used_repository(
                     }
                     if pytest_index != executable {
                         let first = words[executable].clone()
-                        if !pxx_is_python_runner(first.clone()) {
+                        if !pxx_is_python_runner(first) {
                             continue
                         }
                         let wanted = if first.starts_with("python") {
-                            "-m".clone()
+                            "-m"
                         } else {
-                            "run".clone()
+                            "run"
                         };
                         let has_wanted = false
                         let i: u64 = executable
@@ -309,7 +309,7 @@ pub fn collect_pytest_xdist_installed_but_not_used_repository(
                     }
                     let args: Vec<str> = words[pytest_index + 1..].to_vec()
                     let joined = {
-                        let out = "".clone()
+                        let out = ""
                         let ai: u64 = 0
                         while ai < args.len() {
                             if ai > 0 { out.push(" ") }
@@ -337,7 +337,7 @@ pub fn collect_pytest_xdist_installed_but_not_used_repository(
                         if args[ai2 - 1] == "-m" {
                             let word = args[ai2].clone()
                             for marker in ["integration", "e2e", "smoke", "db", "database", "migration", "alembic", "django"] {
-                                if pxx_contains_word_ci(word.clone(), marker.clone()) {
+                                if pxx_contains_word_ci(word, marker) {
                                     mut_skip = true
                                 }
                             }
@@ -356,9 +356,9 @@ pub fn collect_pytest_xdist_installed_but_not_used_repository(
                     if mut_py_count == 1 {
                         continue
                     }
-                    let line_offset = line_column_for_index(run.clone(), index).0
+                    let line_offset = line_column_for_index(run, index).0
                     let base_line = match step.run_node {
-                        .Some(node) => workflow.doc.location(workflow.relative_path.clone(), node).line,
+                        .Some(node) => workflow.doc.location(workflow.relative_path, node).line,
                         .None => 1
                     };
                     let block_offset = if run.contains("\n") {
@@ -370,14 +370,14 @@ pub fn collect_pytest_xdist_installed_but_not_used_repository(
                     };
                     let line = base_line + line_offset - 1 + block_offset;
                     let message = "pytest-xdist is installed, but this CI command runs pytest without parallel workers: ${segment}".clone()
-                    let why = "For a large test suite, pytest-xdist can reduce wall-clock time by distributing tests across CPU cores. Since the project already includes pytest-xdist as a dependency, parallel execution was likely intended but not enabled in CI.".clone()
-                    let suggestion = "Add -n auto to the pytest command, or configure addopts = -n auto in pytest.ini, setup.cfg, tox.ini, or pyproject.toml.".clone()
-                    let measurement = "Compare test job duration with and without -n auto. The speedup depends on CPU count and test isolation compatibility.".clone()
+                    let why = "For a large test suite, pytest-xdist can reduce wall-clock time by distributing tests across CPU cores. Since the project already includes pytest-xdist as a dependency, parallel execution was likely intended but not enabled in CI."
+                    let suggestion = "Add -n auto to the pytest command, or configure addopts = -n auto in pytest.ini, setup.cfg, tox.ini, or pyproject.toml."
+                    let measurement = "Compare test job duration with and without -n auto. The speedup depends on CPU count and test isolation compatibility."
                     let ai = "Review ${workflow.relative_path} and add -n auto to the pytest command. If the test suite has interdependency issues, consider the --dist worksteal scheduler instead of the default load scope.".clone()
                     let diagnostic = rd_build_diagnostic(
                         context,
-                        meta.clone(),
-                        workflow.relative_path.clone(),
+                        meta,
+                        workflow.relative_path,
                         message,
                         why,
                         suggestion,

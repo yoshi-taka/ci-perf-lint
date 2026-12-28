@@ -12,7 +12,7 @@ fn crn_wf(toolchain_step: str, env: str, run: str) -> WorkflowDocument fails { W
 }
 
 fn crn_nightly_step() -> str {
-    "      - uses: dtolnay/rust-toolchain@nightly\n".clone()
+    "      - uses: dtolnay/rust-toolchain@nightly\n"
 }
 
 test "consider-rust-nightly flags nightly compilation without frontend parallelism" {

@@ -11,7 +11,7 @@ fn pc_test_scan(files: Vec<(str, str)>) -> RepositoryScanContext {
         let _ = scan.known_paths.insert(pair.0.clone())
         let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
         if pair.0 == "package.json" || pair.0.ends_with("/package.json") {
-            match parse_package_json_object_text(pair.1.clone()) {
+            match parse_package_json_object_text(pair.1) {
                 .Some(v) => { let _ = scan.package_json_values.insert(pair.0.clone(), v) }
                 .None => {}
             }
@@ -27,7 +27,7 @@ fn pc_ts5_findings_for_files(files: Vec<(str, str)>) -> Vec<Diagnostic> {
     let scan = pc_test_scan(files)
     let ctx = RuleContext.new()
     ctx.scan_context = .Some(scan.clone())
-    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
     collect_prefer_typescript_5_performance_milestone(ctx)
 }
 
@@ -40,16 +40,16 @@ fn pc_files_for(
     peer_below_only: bool,
 ) -> Vec<(str, str)> {
     let files: Vec<(str, str)> = Vec.new()
-    files.push(("package.json".clone(), "{\"workspaces\":[\"packages/*\"]}".clone()))
+    files.push(("package.json", "{\"workspaces\":[\"packages/*\"]}"))
     let child = if peer_only {
         "{\"devDependencies\":{\"typescript\":\"5.8.3\"},\"peerDependencies\":{\"@angular/compiler-cli\":\"$spec\"}}".clone()
     } else {
         "{\"devDependencies\":{\"typescript\":\"5.8.3\",\"@angular/compiler-cli\":\"$spec\"}}".clone()
     }
-    files.push(("packages/app/package.json".clone(), child.clone()))
+    files.push(("packages/app/package.json", child.clone()))
     if kind == "pnpm" {
         let lock = "lockfileVersion: '9.0'\nimporters:\n  packages/app:\n    devDependencies:\n      typescript: {specifier: 5.8.3, version: 5.8.3}\n      '@angular/compiler-cli': {specifier: '$spec', version: '${version}(typescript@5.8.3)'}\npackages:\n  '@angular/compiler-cli@${version}':\n    peerDependencies:\n      typescript: '$range'\n"
-        files.push(("pnpm-lock.yaml".clone(), lock))
+        files.push(("pnpm-lock.yaml", lock))
         return files
     }
     if kind == "pnpm13" {
@@ -60,46 +60,46 @@ fn pc_files_for(
             "{\n${tab}${tab}${tab}${tab}specifier: '$range',\n${tab}${tab}${tab}${tab}version: 5.8.3,\n${tab}${tab}${tab}}".clone()
         }
         let lock = "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    packageManagerDependencies:\n      pnpm:\n        specifier: 13.0.0\n        version: 13.0.0\n---\n{\n${tab}lockfileVersion: '13.0',\n${tab}projects: {\n${tab}${tab}'packages/app': {\n${tab}${tab}${tab}devDependencies: {\n${tab}${tab}${tab}${tab}typescript: 5.8.3,\n${tab}${tab}${tab}${tab}'@angular/compiler-cli': {\n${tab}${tab}${tab}${tab}${tab}specifier: '$spec',\n${tab}${tab}${tab}${tab}${tab}version: '$version',\n${tab}${tab}${tab}${tab}},\n${tab}${tab}${tab}},\n${tab}${tab}},\n${tab}},\n${tab}packages: {\n${tab}${tab}'@angular/compiler-cli@${version}': {\n${tab}${tab}${tab}integrity: 'sha512-example',\n${tab}${tab}${tab}peerDependencies: {\n${tab}${tab}${tab}${tab}typescript: $peer,\n${tab}${tab}${tab}},\n${tab}${tab}},\n${tab}},\n}\n"
-        files.push(("pnpm-lock.yaml".clone(), lock))
+        files.push(("pnpm-lock.yaml", lock))
         return files
     }
     let lv = if kind == "npm2" { "2" } else { "3" }
     let lock = "{\"lockfileVersion\":$lv,\"packages\":{\"\":{},\"packages/app\":$child,\"node_modules/typescript\":{\"version\":\"5.8.3\"},\"node_modules/@angular/compiler-cli\":{\"version\":\"$version\",\"peerDependencies\":{\"typescript\":\"$range\"}}}}"
-    files.push(("package-lock.json".clone(), lock))
+    files.push(("package-lock.json", lock))
     files
 }
 
 fn pc_default_files(kind: str) -> Vec<(str, str)> {
-    pc_files_for(kind, ">=5.8 <5.9".clone(), "20.0.0".clone(), "20.0.0".clone(), false, false)
+    pc_files_for(kind, ">=5.8 <5.9", "20.0.0", "20.0.0", false, false)
 }
 
 test "peer range blocks whole target minor" {
-    assert peer_range_blocks_minor(">=5.8 <5.9".clone(), "5.8.3".clone(), (5, 9)) == .Some(true)
-    assert peer_range_blocks_minor("<5.9 >=5.8".clone(), "5.8.3".clone(), (5, 9)) == .Some(true)
-    assert peer_range_blocks_minor("~5.8.0".clone(), "5.8.3".clone(), (5, 9)) == .Some(true)
-    assert peer_range_blocks_minor("5.8.3".clone(), "5.8.3".clone(), (5, 9)) == .Some(true)
-    assert peer_range_blocks_minor(">=5.8 <5.9 || >=6 <7".clone(), "5.8.3".clone(), (5, 9)) == .Some(true)
-    assert peer_range_blocks_minor("^5.8.0".clone(), "5.8.3".clone(), (5, 9)) == .Some(false)
-    assert peer_range_blocks_minor(">=5.8 <5.9 || >=5.9.1 <6".clone(), "5.8.3".clone(), (5, 9)) == .Some(false)
-    assert peer_range_blocks_minor(">=5.8 <=5.9.0".clone(), "5.8.3".clone(), (5, 9)) == .Some(false)
-    assert peer_range_blocks_minor(">=5.8 <=5.8".clone(), "5.8.3".clone(), (5, 9)) == .Some(true)
-    assert peer_range_blocks_minor(">5.8 <5.9".clone(), "5.8.3".clone(), (5, 9)) == .None
-    assert peer_range_blocks_minor(">5 <5.9".clone(), "5.8.3".clone(), (5, 9)) == .None
-    assert peer_range_blocks_minor("<=5".clone(), "5.8.3".clone(), (5, 9)) == .Some(false)
-    assert peer_range_blocks_minor("<5.10".clone(), "5.8.3".clone(), (5, 9)) == .Some(false)
-    assert peer_range_blocks_minor(">=5.8".clone(), "5.8.3".clone(), (5, 9)) == .Some(false)
-    assert peer_range_blocks_minor("*".clone(), "5.8.3".clone(), (5, 9)) == .Some(false)
-    assert peer_range_blocks_minor(">=5.8 <5.9 || *".clone(), "5.8.3".clone(), (5, 9)) == .Some(false)
-    assert peer_range_blocks_minor(">=5.8 <5.9 || unknown".clone(), "5.8.3".clone(), (5, 9)) == .None
-    assert peer_range_blocks_minor("^4.0.0".clone(), "5.8.3".clone(), (5, 9)) == .None
-    assert peer_range_blocks_minor("".clone(), "5.8.3".clone(), (5, 9)) == .None
-    assert peer_range_blocks_minor("5.8 - 5.9".clone(), "5.8.3".clone(), (5, 9)) == .None
-    assert peer_range_blocks_minor(">=5.8.0-beta <5.9".clone(), "5.8.3".clone(), (5, 9)) == .None
+    assert peer_range_blocks_minor(">=5.8 <5.9", "5.8.3", (5, 9)) == .Some(true)
+    assert peer_range_blocks_minor("<5.9 >=5.8", "5.8.3", (5, 9)) == .Some(true)
+    assert peer_range_blocks_minor("~5.8.0", "5.8.3", (5, 9)) == .Some(true)
+    assert peer_range_blocks_minor("5.8.3", "5.8.3", (5, 9)) == .Some(true)
+    assert peer_range_blocks_minor(">=5.8 <5.9 || >=6 <7", "5.8.3", (5, 9)) == .Some(true)
+    assert peer_range_blocks_minor("^5.8.0", "5.8.3", (5, 9)) == .Some(false)
+    assert peer_range_blocks_minor(">=5.8 <5.9 || >=5.9.1 <6", "5.8.3", (5, 9)) == .Some(false)
+    assert peer_range_blocks_minor(">=5.8 <=5.9.0", "5.8.3", (5, 9)) == .Some(false)
+    assert peer_range_blocks_minor(">=5.8 <=5.8", "5.8.3", (5, 9)) == .Some(true)
+    assert peer_range_blocks_minor(">5.8 <5.9", "5.8.3", (5, 9)) == .None
+    assert peer_range_blocks_minor(">5 <5.9", "5.8.3", (5, 9)) == .None
+    assert peer_range_blocks_minor("<=5", "5.8.3", (5, 9)) == .Some(false)
+    assert peer_range_blocks_minor("<5.10", "5.8.3", (5, 9)) == .Some(false)
+    assert peer_range_blocks_minor(">=5.8", "5.8.3", (5, 9)) == .Some(false)
+    assert peer_range_blocks_minor("*", "5.8.3", (5, 9)) == .Some(false)
+    assert peer_range_blocks_minor(">=5.8 <5.9 || *", "5.8.3", (5, 9)) == .Some(false)
+    assert peer_range_blocks_minor(">=5.8 <5.9 || unknown", "5.8.3", (5, 9)) == .None
+    assert peer_range_blocks_minor("^4.0.0", "5.8.3", (5, 9)) == .None
+    assert peer_range_blocks_minor("", "5.8.3", (5, 9)) == .None
+    assert peer_range_blocks_minor("5.8 - 5.9", "5.8.3", (5, 9)) == .None
+    assert peer_range_blocks_minor(">=5.8.0-beta <5.9", "5.8.3", (5, 9)) == .None
 }
 
 test "peer constraints change standalone advice for npm pnpm and pnpm13" {
     for kind in ["npm2", "npm3", "pnpm", "pnpm13"] {
-        let findings = pc_ts5_findings_for_files(pc_default_files(kind.clone()))
+        let findings = pc_ts5_findings_for_files(pc_default_files(kind))
         assert findings.len() == 1
         let f = findings[0].clone()
         assert f.suggestion.contains("Do not upgrade TypeScript alone")
@@ -115,18 +115,18 @@ test "peer constraints change standalone advice for npm pnpm and pnpm13" {
 test "peer constraints unknown permissive or inconsistent peers keep ordinary advice" {
     for kind in ["npm3", "pnpm", "pnpm13"] {
         let cases: Vec<(str, str, str, bool)> = [
-            ("^5.8.0".clone(), "20.0.0".clone(), "20.0.0".clone(), false),
-            (">=5.8 <5.9 || >=5.9.1 <6".clone(), "20.0.0".clone(), "20.0.0".clone(), false),
-            ("^4.0.0".clone(), "20.0.0".clone(), "20.0.0".clone(), false),
-            ("unknown".clone(), "20.0.0".clone(), "20.0.0".clone(), false),
-            (">=5.8 <5.9".clone(), "21.0.0".clone(), "20.0.0".clone(), false),
-            (">=5.8 <5.9".clone(), "20.0.0".clone(), "github:angular/compiler-cli#20.0.0".clone(), false),
-            (">=5.8 <5.9".clone(), "20.0.0".clone(), "npm:another-compiler@20.0.0".clone(), false),
-            (">=5.8 <5.9".clone(), "20.0.0".clone(), "20.0.0".clone(), true)
+            ("^5.8.0", "20.0.0", "20.0.0", false),
+            (">=5.8 <5.9 || >=5.9.1 <6", "20.0.0", "20.0.0", false),
+            ("^4.0.0", "20.0.0", "20.0.0", false),
+            ("unknown", "20.0.0", "20.0.0", false),
+            (">=5.8 <5.9", "21.0.0", "20.0.0", false),
+            (">=5.8 <5.9", "20.0.0", "github:angular/compiler-cli#20.0.0", false),
+            (">=5.8 <5.9", "20.0.0", "npm:another-compiler@20.0.0", false),
+            (">=5.8 <5.9", "20.0.0", "20.0.0", true)
         ]
         for case in cases {
             let files = pc_files_for(
-                kind.clone(),
+                kind,
                 case.0.clone(),
                 case.1.clone(),
                 case.2.clone(),
@@ -144,9 +144,9 @@ test "npm selects child nearest install rather than root peer metadata" {
     let child = "{\"devDependencies\":{\"typescript\":\"5.8.3\",\"@angular/compiler-cli\":\"20.0.0\"}}"
     let lock = "{\"lockfileVersion\":3,\"packages\":{\"\":{},\"packages/app\":$child,\"packages/app/node_modules/@angular/compiler-cli\":{\"version\":\"20.0.0\",\"peerDependencies\":{\"typescript\":\"^5.8.0\"}},\"node_modules/typescript\":{\"version\":\"5.8.3\"},\"node_modules/@angular/compiler-cli\":{\"version\":\"20.0.0\",\"peerDependencies\":{\"typescript\":\">=5.8 <5.9\"}}}}"
     let files: Vec<(str, str)> = [
-        ("package.json".clone(), "{\"workspaces\":[\"packages/*\"]}".clone()),
-        ("packages/app/package.json".clone(), child.clone()),
-        ("package-lock.json".clone(), lock)
+        ("package.json", "{\"workspaces\":[\"packages/*\"]}"),
+        ("packages/app/package.json", child.clone()),
+        ("package-lock.json", lock)
     ]
     let findings = pc_ts5_findings_for_files(files)
     assert findings.len() == 1
@@ -155,10 +155,10 @@ test "npm selects child nearest install rather than root peer metadata" {
 
 test "pnpm v13 resolved-only peers do not constrain upgrade" {
     let files = pc_files_for(
-        "pnpm13".clone(),
-        ">=5.8 <5.9".clone(),
-        "20.0.0".clone(),
-        "20.0.0".clone(),
+        "pnpm13",
+        ">=5.8 <5.9",
+        "20.0.0",
+        "20.0.0",
         false,
         true,
     )
@@ -168,12 +168,12 @@ test "pnpm v13 resolved-only peers do not constrain upgrade" {
 }
 
 test "second lockfile cannot lend contradictory peer metadata" {
-    let files = pc_default_files("pnpm".clone())
+    let files = pc_default_files("pnpm")
     let npm_files = pc_files_for(
-        "npm3".clone(),
-        "^5.8.0".clone(),
-        "20.0.0".clone(),
-        "20.0.0".clone(),
+        "npm3",
+        "^5.8.0",
+        "20.0.0",
+        "20.0.0",
         false,
         false,
     )
@@ -188,7 +188,7 @@ test "second lockfile cannot lend contradictory peer metadata" {
 }
 
 test "missing importer evidence cannot borrow another pnpm package version" {
-    let files = pc_default_files("pnpm".clone())
+    let files = pc_default_files("pnpm")
     let i: u64 = 0
     while i < files.len() {
         if files[i].0 == "pnpm-lock.yaml" {
@@ -206,9 +206,9 @@ test "installed direct dependencies and optional dependencies establish peer con
         let child = "{\"devDependencies\":{\"typescript\":\"5.8.3\"},\"$section\":{\"@angular/compiler-cli\":\"20.0.0\"}}"
         let lock = "{\"lockfileVersion\":3,\"packages\":{\"\":{},\"packages/app\":$child,\"node_modules/typescript\":{\"version\":\"5.8.3\"},\"node_modules/@angular/compiler-cli\":{\"version\":\"20.0.0\",\"peerDependencies\":{\"typescript\":\">=5.8 <5.9\"}}}}"
         let files: Vec<(str, str)> = [
-            ("package.json".clone(), "{\"workspaces\":[\"packages/*\"]}".clone()),
-            ("packages/app/package.json".clone(), child.clone()),
-            ("package-lock.json".clone(), lock)
+            ("package.json", "{\"workspaces\":[\"packages/*\"]}"),
+            ("packages/app/package.json", child.clone()),
+            ("package-lock.json", lock)
         ]
         let findings = pc_ts5_findings_for_files(files)
         assert findings.len() == 1
@@ -220,9 +220,9 @@ test "own TypeScript peer range is consumer contract not tooling evidence" {
     let child = "{\"devDependencies\":{\"typescript\":\"5.8.3\"},\"peerDependencies\":{\"typescript\":\">=5.8 <5.9\"}}"
     let lock = "{\"lockfileVersion\":3,\"packages\":{\"\":{},\"packages/app\":$child,\"node_modules/typescript\":{\"version\":\"5.8.3\"},\"node_modules/@angular/compiler-cli\":{\"version\":\"20.0.0\",\"peerDependencies\":{\"typescript\":\">=5.8 <5.9\"}}}}"
     let files: Vec<(str, str)> = [
-        ("package.json".clone(), "{\"workspaces\":[\"packages/*\"]}".clone()),
-        ("packages/app/package.json".clone(), child.clone()),
-        ("package-lock.json".clone(), lock)
+        ("package.json", "{\"workspaces\":[\"packages/*\"]}"),
+        ("packages/app/package.json", child.clone()),
+        ("package-lock.json", lock)
     ]
     let findings = pc_ts5_findings_for_files(files)
     assert findings.len() == 1
@@ -231,7 +231,7 @@ test "own TypeScript peer range is consumer contract not tooling evidence" {
 
 test "root and sibling declarations cannot constrain child" {
     for kind in ["npm3", "pnpm"] {
-        let files = pc_default_files(kind.clone())
+        let files = pc_default_files(kind)
         let child = "{\"devDependencies\":{\"typescript\":\"5.8.3\"}}"
         let sibling = "{\"devDependencies\":{\"@angular/compiler-cli\":\"20.0.0\"}}"
         let root = "{\"workspaces\":[\"packages/*\"],\"devDependencies\":{\"@angular/compiler-cli\":\"20.0.0\"}}"
@@ -245,7 +245,7 @@ test "root and sibling declarations cannot constrain child" {
             }
             i += 1
         }
-        files.push(("packages/sibling/package.json".clone(), sibling))
+        files.push(("packages/sibling/package.json", sibling))
         let findings = pc_ts5_findings_for_files(files)
         assert findings.len() == 1
         assert !findings[0].suggestion.contains("Do not upgrade TypeScript alone")
@@ -254,7 +254,7 @@ test "root and sibling declarations cannot constrain child" {
 
 test "malformed and unsupported npm locks do not certify peer constraints" {
     for lock in ["{broken", "{\"lockfileVersion\":1}", "{\"lockfileVersion\":99}"] {
-        let files = pc_default_files("npm3".clone())
+        let files = pc_default_files("npm3")
         let i: u64 = 0
         while i < files.len() {
             if files[i].0 == "package-lock.json" {
@@ -271,21 +271,21 @@ test "malformed and unsupported npm locks do not certify peer constraints" {
 test "shared lockfile snapshot is cached and reused" {
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert(
-        "pnpm-lock.yaml".clone(),
-        "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      widget:\n        specifier: ^1.0.0\n        version: 1.2.3\n".clone(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      widget:\n        specifier: ^1.0.0\n        version: 1.2.3\n",
     )
     let mut_scan = scan.clone()
-    let first = rlf_load_snapshot_mut(mut mut_scan, "pnpm-lock.yaml".clone())
+    let first = rlf_load_snapshot_mut(mut mut_scan, "pnpm-lock.yaml")
     assert first.is_some()
-    assert mut_scan.lock_snapshot_attempted.contains("pnpm-lock.yaml".clone())
+    assert mut_scan.lock_snapshot_attempted.contains("pnpm-lock.yaml")
     let _ = mut_scan.text_cache.insert(
-        "pnpm-lock.yaml".clone(),
-        "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      widget:\n        specifier: ^1.0.0\n        version: 9.9.9\n".clone(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      widget:\n        specifier: ^1.0.0\n        version: 9.9.9\n",
     )
-    let second = rlf_load_snapshot_mut(mut mut_scan, "pnpm-lock.yaml".clone())
+    let second = rlf_load_snapshot_mut(mut mut_scan, "pnpm-lock.yaml")
     let manifest = parse_package_json_object_text("{\"dependencies\":{\"widget\":\"^1.0.0\"}}") ?? .Map(Vec.new())
     let snap = second ?? RootLockfileSnapshot { data: .Null, classic_yarn: Map.new(), classic: false }
-    assert rlf_snapshot_version(snap, "pnpm-lock.yaml".clone(), manifest, "".clone(), "widget".clone()) == .Some("1.2.3".clone())
+    assert rlf_snapshot_version(snap, "pnpm-lock.yaml", manifest, "", "widget") == .Some("1.2.3")
 }
 
 test "pnpm v13 exact specifier with peer bindings and no version constrains upgrades" {
@@ -293,9 +293,9 @@ test "pnpm v13 exact specifier with peer bindings and no version constrains upgr
     let child = "{\"devDependencies\":{\"typescript\":\"5.8.3\",\"@angular/compiler-cli\":\"20.0.0\"}}"
     let lock = "---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    packageManagerDependencies:\n      pnpm:\n        specifier: 13.0.0\n        version: 13.0.0\n---\n{\n${tab}lockfileVersion: '13.0',\n${tab}projects: {\n${tab}${tab}'packages/app': {\n${tab}${tab}${tab}devDependencies: {\n${tab}${tab}${tab}${tab}typescript: 5.8.3,\n${tab}${tab}${tab}${tab}'@angular/compiler-cli': {\n${tab}${tab}${tab}${tab}${tab}specifier: '20.0.0',\n${tab}${tab}${tab}${tab}${tab}with: {\n${tab}${tab}${tab}${tab}${tab}${tab}peer: '1.0.0',\n${tab}${tab}${tab}${tab}${tab}},\n${tab}${tab}${tab}${tab}},\n${tab}${tab}${tab}},\n${tab}${tab}},\n${tab}},\n${tab}packages: {\n${tab}${tab}'@angular/compiler-cli@20.0.0': {\n${tab}${tab}${tab}integrity: 'sha512-example',\n${tab}${tab}${tab}peerDependencies: {\n${tab}${tab}${tab}${tab}typescript: {\n${tab}${tab}${tab}${tab}${tab}specifier: '>=5.8 <5.9',\n${tab}${tab}${tab}${tab}${tab}version: 5.8.3,\n${tab}${tab}${tab}${tab}},\n${tab}${tab}${tab}},\n${tab}${tab}},\n${tab}},\n}\n"
     let files: Vec<(str, str)> = [
-        ("package.json".clone(), "{\"workspaces\":[\"packages/*\"]}".clone()),
-        ("packages/app/package.json".clone(), child),
-        ("pnpm-lock.yaml".clone(), lock)
+        ("package.json", "{\"workspaces\":[\"packages/*\"]}"),
+        ("packages/app/package.json", child),
+        ("pnpm-lock.yaml", lock)
     ]
     let findings = pc_ts5_findings_for_files(files)
     assert findings.len() == 1
@@ -314,22 +314,22 @@ test "peer constraints use loaded lockfile fast path on built repository context
         std.sys.write_text("$root/packages/app/package.json", child)?
         let lock = "{\"lockfileVersion\":3,\"packages\":{\"\":{},\"packages/app\":$child,\"node_modules/typescript\":{\"version\":\"5.8.3\"},\"node_modules/@angular/compiler-cli\":{\"version\":\"20.0.0\",\"peerDependencies\":{\"typescript\":\">=5.8 <5.9\"}}}}"
         std.sys.write_text("$root/package-lock.json", lock)?
-        let ctx = build_repository_context(root.clone(), 1, 0, 0, .Some(".github/workflows/ci.yml".clone()))
+        let ctx = build_repository_context(root, 1, 0, 0, .Some(".github/workflows/ci.yml"))
         let scan = ctx.scan_context ?? RepositoryScanContext.new(".")
         assert scan.lock_versions_ready
-        assert scan.lock_snapshot_attempted.contains("package-lock.json".clone())
+        assert scan.lock_snapshot_attempted.contains("package-lock.json")
         let findings = collect_prefer_typescript_5_performance_milestone(ctx)
         assert findings.len() == 1
         assert findings[0].suggestion.contains("Do not upgrade TypeScript alone")
         assert findings[0].suggestion.contains("@angular/compiler-cli@20.0.0")
         let blockers = collect_peer_upgrade_blockers(
             scan,
-            "packages/app/package.json".clone(),
-            "typescript".clone(),
-            "5.8.3".clone(),
+            "packages/app/package.json",
+            "typescript",
+            "5.8.3",
             (5, 9),
         )
         assert blockers.len() == 1
-        assert blockers[0].dependency == "@angular/compiler-cli".clone()
+        assert blockers[0].dependency == "@angular/compiler-cli"
     }
 }

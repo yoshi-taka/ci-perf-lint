@@ -120,8 +120,8 @@ fn sfc_empty_region() -> SfcRegion {
     SfcRegion {
         start: 0,
         end: 0,
-        language: "js".clone(),
-        role: "".clone(),
+        language: "js",
+        role: "",
         statements: false,
         declaration: false,
         prefix: .None,
@@ -168,7 +168,7 @@ fn sfc_string_contains(text: str, needle: str) -> bool {
     let i: u64 = 0
     let stop = text.len() - needle.len()
     while i <= stop {
-        if sfc_bytes_eq(text, i, needle.clone()) {
+        if sfc_bytes_eq(text, i, needle) {
             return true
         }
         i += 1
@@ -178,10 +178,10 @@ fn sfc_string_contains(text: str, needle: str) -> bool {
 
 fn sfc_incomplete_unsafe(incomplete: Vec<str>) -> bool {
     for note in incomplete {
-        if sfc_string_contains(note.clone(), "external".clone())
-            || sfc_string_contains(note.clone(), "language".clone())
-            || sfc_string_contains(note.clone(), "syntax".clone())
-            || sfc_string_contains(note.clone(), "span".clone())
+        if sfc_string_contains(note, "external")
+            || sfc_string_contains(note, "language")
+            || sfc_string_contains(note, "syntax")
+            || sfc_string_contains(note, "span")
         {
             return true
         }
@@ -243,11 +243,11 @@ pub fn sfc_build_units(
     let incomplete = incomplete_in.clone()
     let valid: Vec<SfcRegion> = Vec.new()
     for reg in regions {
-        let ok = sfc_language_valid(reg.language.clone())
+        let ok = sfc_language_valid(reg.language)
             && reg.end >= reg.start
             && reg.end <= source.len()
         if !ok {
-            incomplete.push("unsupported script language or source span".clone())
+            incomplete.push("unsupported script language or source span")
         } else {
             valid.push(reg.clone())
         }
@@ -278,13 +278,13 @@ pub fn sfc_build_units(
         mut_i += 1
     }
     if script_regions.len() > 16 {
-        incomplete.push("more than 16 script regions".clone())
+        incomplete.push("more than 16 script regions")
     }
     if expression_regions.len() > 128 {
-        incomplete.push("more than 128 template expressions".clone())
+        incomplete.push("more than 128 template expressions")
     }
-    accepted.sort_by { a, b => sfc_sorted_compare(a.clone(), b.clone()) }
-    let unsafe_bindings = sfc_incomplete_unsafe(incomplete.clone())
+    accepted.sort_by { a, b => sfc_sorted_compare(a, b) }
+    let unsafe_bindings = sfc_incomplete_unsafe(incomplete)
     let mut_script_count: u64 = 0
     for entry in accepted.clone() {
         if entry.reg.role != "template" {
@@ -294,7 +294,7 @@ pub fn sfc_build_units(
     let shared_scope = combine && mut_script_count > 1 && !unsafe_bindings
     let skip_snapshots = combine && (shared_scope || unsafe_bindings)
     if unsafe_bindings && combine {
-        incomplete.push("unknown cross-script bindings; snapshots skipped".clone())
+        incomplete.push("unknown cross-script bindings; snapshots skipped")
     }
     let shared_blank = ""
     let has_shared_blank = false
@@ -307,32 +307,32 @@ pub fn sfc_build_units(
                 .Some(v) => v,
                 .None => {
                     if reg.declaration {
-                        "{".clone()
+                        "{"
                     } else if reg.statements {
-                        "(()=>{".clone()
+                        "(()=>{"
                     } else {
-                        "(".clone()
+                        "("
                     }
                 }
             }
         } else {
-            "".clone()
+            ""
         }
         let suffix: str = if role == "template" {
             match reg.suffix.clone() {
                 .Some(v) => v,
                 .None => {
                     if reg.declaration {
-                        "}".clone()
+                        "}"
                     } else if reg.statements {
-                        "})()".clone()
+                        "})()"
                     } else {
-                        ")".clone()
+                        ")"
                     }
                 }
             }
         } else {
-            "".clone()
+            ""
         }
         let absolute = shared_scope || reg.start < prefix.len()
         let position_offset: u64 = if absolute {
@@ -382,7 +382,7 @@ pub fn sfc_build_units(
                 next.push(masked[..l].clone())
             }
             if l < r {
-                next.push("0".clone())
+                next.push("0")
                 if l + 1 < r {
                     let bl = if l + 1 < blank.len() { l + 1 } else { blank.len() }
                     let br = if r < blank.len() { r } else { blank.len() }
@@ -399,7 +399,7 @@ pub fn sfc_build_units(
         let mut_masked = masked.clone()
         if role == "template" {
             if reg.start < prefix.len() {
-                incomplete.push("template expression scaffold span unavailable".clone())
+                incomplete.push("template expression scaffold span unavailable")
                 mut_masked = blank.clone()
             } else {
                 let target = end + suffix.len()
@@ -411,13 +411,13 @@ pub fn sfc_build_units(
                 if pre_start > 0 && pre_start < mut_masked.len() {
                     out.push(mut_masked[..pre_start].clone())
                 }
-                out.push(prefix.clone())
+                out.push(prefix)
                 let be = if begin < mut_masked.len() { begin } else { mut_masked.len() }
                 let en = if end < mut_masked.len() { end } else { mut_masked.len() }
                 if be < en {
                     out.push(mut_masked[be..en].clone())
                 }
-                out.push(suffix.clone())
+                out.push(suffix)
                 let after = end + suffix.len()
                 if after < mut_masked.len() {
                     out.push(mut_masked[after..].clone())
@@ -429,9 +429,9 @@ pub fn sfc_build_units(
         let typescript = reg.language == "ts" || reg.language == "tsx"
             || reg.language == "typescript"
         let extension = if typescript {
-            if jsx { ".tsx".clone() } else { ".ts".clone() }
+            if jsx { ".tsx" } else { ".ts" }
         } else {
-            if jsx { ".jsx".clone() } else { ".js".clone() }
+            if jsx { ".jsx" } else { ".js" }
         }
         units.push(SfcScriptUnit {
             source: mut_masked,
@@ -454,7 +454,7 @@ pub fn sfc_build_units(
 pub fn sfc_extract_scripts(filename: str, source: str) -> SfcScripts {
     if source.len() > 4 * 1024 * 1024 {
         let incomplete: Vec<str> = Vec.new()
-        incomplete.push("component exceeds 4 MiB".clone())
+        incomplete.push("component exceeds 4 MiB")
         return SfcScripts {
             units: Vec.new(),
             incomplete: incomplete,

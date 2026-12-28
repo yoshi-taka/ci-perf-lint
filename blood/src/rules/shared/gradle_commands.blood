@@ -54,12 +54,12 @@ fn gc_configured_jvm_options(
         let value = match env.get(name) ?? .Null {
             .Str(s) => s.clone(),
             .Null => continue,
-            _ => "".clone()
+            _ => ""
         }
         if value.len() == 0 {
             continue
         }
-        let words = match static_shell_words(value.clone()) {
+        let words = match static_shell_words(value) {
             .Some(ws) => ws,
             .None => {
                 out.parallel_configured = true
@@ -75,15 +75,15 @@ fn gc_configured_jvm_options(
                     mut_i += 1
                     words[mut_i].clone()
                 } else {
-                    "".clone()
+                    ""
                 }
             } else if word.starts_with("-D") {
                 word[2..].clone()
             } else {
-                "".clone()
+                ""
             }
             if prop.len() > 0 {
-                if gc_starts_with_parallel_property(prop.clone()) {
+                if gc_starts_with_parallel_property(prop) {
                     out.parallel_configured = true
                 }
                 if prop.starts_with("gradle.user.home=") {
@@ -137,7 +137,7 @@ pub fn collect_gradle_commands(
             if d.len() == 0 {
                 .None
             } else {
-                gc_relative_directory(.Some(".".clone()), d.clone())
+                gc_relative_directory(.Some("."), d)
             }
         }
         .None => .None
@@ -162,7 +162,7 @@ pub fn collect_gradle_commands(
                 Vec.new()
             }
             if args.len() == 1 {
-                directory = gc_relative_directory(directory.clone(), args[0].clone())
+                directory = gc_relative_directory(directory, args[0].clone())
             } else {
                 directory = .None
             }
@@ -230,13 +230,13 @@ pub fn collect_gradle_commands(
             continue
         }
         let mut_project_directory = directory.clone()
-        let jvm = gc_configured_jvm_options(local_env.clone(), directory.clone())
+        let jvm = gc_configured_jvm_options(local_env, directory)
         let mut_user_home: Option<Option<str>> = jvm.user_home.clone()
         if mut_user_home.is_none() {
-            match gc_words_env(local_env.clone(), "GRADLE_USER_HOME") {
+            match gc_words_env(local_env, "GRADLE_USER_HOME") {
                 .Some(uh) => {
                     if uh.len() > 0 {
-                        mut_user_home = .Some(gc_relative_directory(directory.clone(), uh))
+                        mut_user_home = .Some(gc_relative_directory(directory, uh))
                     }
                 }
                 .None => {}
@@ -274,36 +274,36 @@ pub fn collect_gradle_commands(
                     mut_index += 1
                     words[mut_index].clone()
                 } else {
-                    "".clone()
+                    ""
                 }
                 if value.len() == 0 {
                     mut_opaque = true
                 } else if mut_global_options && (name == "-p" || name == "--project-dir") {
-                    mut_project_directory = gc_relative_directory(directory.clone(), value)
+                    mut_project_directory = gc_relative_directory(directory, value)
                 } else if mut_global_options && (name == "-g" || name == "--gradle-user-home") {
-                    mut_cli_user_home = .Some(gc_relative_directory(directory.clone(), value))
+                    mut_cli_user_home = .Some(gc_relative_directory(directory, value))
                 } else if mut_global_options && (name == "-D" || name == "--system-prop") {
-                    if gc_starts_with_parallel_property(value.clone()) {
+                    if gc_starts_with_parallel_property(value) {
                         mut_parallel = true
                     }
                     if value.starts_with("gradle.user.home=") {
-                        mut_user_home = .Some(gc_relative_directory(directory.clone(), value[17..].clone()))
+                        mut_user_home = .Some(gc_relative_directory(directory, value[17..].clone()))
                     }
                 } else if mut_global_options && (name == "-I" || name == "--init-script") {
                     mut_opaque = true
                 }
             } else if mut_global_options && word.starts_with("-D") && word.len() > 2 {
                 let prop = word[2..].clone()
-                if gc_starts_with_parallel_property(prop.clone()) {
+                if gc_starts_with_parallel_property(prop) {
                     mut_parallel = true
                 }
                 if prop.starts_with("gradle.user.home=") {
-                    mut_user_home = .Some(gc_relative_directory(directory.clone(), prop[17..].clone()))
+                    mut_user_home = .Some(gc_relative_directory(directory, prop[17..].clone()))
                 }
             } else if mut_global_options && word.starts_with("-p") && word.len() > 2 {
-                mut_project_directory = gc_relative_directory(directory.clone(), word[2..].clone())
+                mut_project_directory = gc_relative_directory(directory, word[2..].clone())
             } else if mut_global_options && word.starts_with("-g") && word.len() > 2 {
-                mut_cli_user_home = .Some(gc_relative_directory(directory.clone(), word[2..].clone()))
+                mut_cli_user_home = .Some(gc_relative_directory(directory, word[2..].clone()))
             } else if word.starts_with("-") && !bool_opts.contains(word) {
                 mut_opaque = true
             } else if !word.starts_with("-") {
@@ -351,7 +351,7 @@ pub fn gradle_build_cache_configured_at(
 ) -> bool {
     let settings = "settings.gradle|settings.gradle.kts".split("|")
     for name in settings {
-        let p = mbc_posix_join(root.clone(), name.clone())
+        let p = mbc_posix_join(root, name)
         match scan.cached_text(p) {
             .Some(text) => {
                 if ascii_lower(text).contains("buildcache") {
@@ -361,7 +361,7 @@ pub fn gradle_build_cache_configured_at(
             .None => {}
         }
     }
-    let props_path = mbc_posix_join(root, "gradle.properties".clone())
+    let props_path = mbc_posix_join(root, "gradle.properties")
     match scan.cached_text(props_path) {
         .Some(props) => {
             for line in props.split("\n") {
@@ -402,14 +402,14 @@ pub fn find_gradle_build_root(
     while depth < 256 {
         let settings = "settings.gradle|settings.gradle.kts".split("|")
         for name in settings {
-            if scan.cached_has(mbc_posix_join(mut_current.clone(), name)) {
+            if scan.cached_has(mbc_posix_join(mut_current, name)) {
                 return .Some(mut_current.clone())
             }
         }
         if fallback.is_none() {
             let fallback_files = "build.gradle|build.gradle.kts|gradlew|gradlew.bat".split("|")
             for name in fallback_files {
-                if scan.cached_has(mbc_posix_join(mut_current.clone(), name)) {
+                if scan.cached_has(mbc_posix_join(mut_current, name)) {
                     fallback = .Some(mut_current.clone())
                 }
             }
@@ -419,7 +419,7 @@ pub fn find_gradle_build_root(
         }
         let slash = mut_current.rfind("/") ?? mut_current.len()
         if slash >= mut_current.len() {
-            mut_current = ".".clone()
+            mut_current = "."
         } else {
             mut_current = mut_current[..slash].clone()
         }
@@ -428,7 +428,7 @@ pub fn find_gradle_build_root(
 }
 
 pub fn gradle_parallel_property(text: str) -> str {
-    let state = "absent".clone()
+    let state = "absent"
     let lines = text.replace("\\\n", "").split("\n")
     for raw in lines {
         let trimmed = raw.trim().clone()
@@ -445,11 +445,11 @@ pub fn gradle_parallel_property(text: str) -> str {
                 }
                 let lower = ascii_lower(mut_value)
                 if lower == "true" {
-                    state = "enabled".clone()
+                    state = "enabled"
                 } else if lower == "false" {
-                    state = "disabled".clone()
+                    state = "disabled"
                 } else {
-                    state = "unknown".clone()
+                    state = "unknown"
                 }
             }
         }

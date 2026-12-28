@@ -231,12 +231,12 @@ fn pna_normalize_platforms(value: Option<YamlValue>) -> str {
                     if !out.is_empty() {
                         out.push(",")
                     }
-                    out.push(s.clone())
+                    out.push(s)
                 }
             }
             out
         }
-        _ => "".clone()
+        _ => ""
     }
 }
 

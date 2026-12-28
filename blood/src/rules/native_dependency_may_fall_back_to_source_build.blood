@@ -14,7 +14,7 @@ pub fn native_dependency_may_fall_back_to_source_build_meta() -> RuleMeta {
 fn ndfb_yaml_env_string(value: YamlValue) -> str {
     match value {
         .Str(s) => s.clone(),
-        _ => "".clone()
+        _ => ""
     }
 }
 

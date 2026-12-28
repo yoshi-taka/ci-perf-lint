@@ -5,7 +5,7 @@ namespace actions_performance_lint
 
 /// Resolve a known bootstrap prefix, or return the trimmed run text.
 pub fn normalize_run_command(run: Option<str>) -> str {
-    let .Some(r) = run else { return "".clone() }
+    let .Some(r) = run else { return "" }
     match parse_bootstrap_invocation(r) {
         .Some(inv) => inv.command,
         .None => r.trim().clone()

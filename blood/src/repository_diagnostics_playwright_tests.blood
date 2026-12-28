@@ -1,8 +1,8 @@
 namespace actions_performance_lint
 
 test "playwright module scanner handles multibyte source and re-exports" {
-    assert pw_mask_source("日本".clone()) == "日本"
-    let facts = pw_scan_module_facts("export { x } from './local';\nconst re = /日本/;\n// 注\n".clone())
+    assert pw_mask_source("日本") == "日本"
+    let facts = pw_scan_module_facts("export { x } from './local';\nconst re = /日本/;\n// 注\n")
     assert !facts.imports_playwright_test
     assert facts.local_imports.len() == 0
     assert facts.local_test_imports.len() == 0
@@ -11,8 +11,8 @@ test "playwright module scanner handles multibyte source and re-exports" {
 test "playwright route disables http cache repository diagnostic" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = rd_test_ctx([
-            ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
-            ("e2e/api.spec.ts".clone(), "import { test } from '@playwright/test';\ntest('api', async ({ page, context }) => {\n  await page.route('**/api/never', r => r.fulfill({ body: '{}' }));\n  await context.route('**/*', r => r.continue());\n});".clone()),
+            ("package.json", "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}"),
+            ("e2e/api.spec.ts", "import { test } from '@playwright/test';\ntest('api', async ({ page, context }) => {\n  await page.route('**/api/never', r => r.fulfill({ body: '{}' }));\n  await context.route('**/*', r => r.continue());\n});"),
         ])
         let f = collect_playwright_route_disables_http_cache_repository(ctx)
         assert f.len() == 2
@@ -33,8 +33,8 @@ test "playwright route disables http cache repository diagnostic" {
         assert f[1].location.column == 9
 
         let no_gate_ctx = rd_test_ctx([
-            ("package.json".clone(), "{\"devDependencies\": {\"typescript\": \"^5.0.0\"}}".clone()),
-            ("e2e/api.spec.ts".clone(), "import { test } from '@playwright/test';\ntest('api', async ({ page }) => { await page.route('/api', r => r.fulfill({ body: '{}' })); });".clone()),
+            ("package.json", "{\"devDependencies\": {\"typescript\": \"^5.0.0\"}}"),
+            ("e2e/api.spec.ts", "import { test } from '@playwright/test';\ntest('api', async ({ page }) => { await page.route('/api', r => r.fulfill({ body: '{}' })); });"),
         ])
         assert collect_playwright_route_disables_http_cache_repository(no_gate_ctx).len() == 0
     }
@@ -43,8 +43,8 @@ test "playwright route disables http cache repository diagnostic" {
 test "playwright route diagnostic handles computed route calls and local page bindings" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let bracket_ctx = rd_test_ctx([
-            ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
-            ("tests/a.spec.ts".clone(), "import { test } from \"@playwright/test\";\ntest(\"x\", async ({ page }) => {\n  await page[\"route\"](\"**/api\", async (route) => route.fulfill({ body: \"{}\" }));\n});\n".clone()),
+            ("package.json", "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}"),
+            ("tests/a.spec.ts", "import { test } from \"@playwright/test\";\ntest(\"x\", async ({ page }) => {\n  await page[\"route\"](\"**/api\", async (route) => route.fulfill({ body: \"{}\" }));\n});\n"),
         ])
         let bracket = collect_playwright_route_disables_http_cache_repository(bracket_ctx)
         assert bracket.len() == 1
@@ -53,8 +53,8 @@ test "playwright route diagnostic handles computed route calls and local page bi
         assert bracket[0].location.column == 9
 
         let fake_ctx = rd_test_ctx([
-            ("package.json".clone(), "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}".clone()),
-            ("tests/a.spec.ts".clone(), "import { test } from \"@playwright/test\";\nconst page = { route(a: string, b: Function) { return [a, b]; } };\ntest(\"x\", () => {\n  page.route(\"x\", () => {});\n});\n".clone()),
+            ("package.json", "{\"devDependencies\": {\"@playwright/test\": \"^1.50.0\"}}"),
+            ("tests/a.spec.ts", "import { test } from \"@playwright/test\";\nconst page = { route(a: string, b: Function) { return [a, b]; } };\ntest(\"x\", () => {\n  page.route(\"x\", () => {});\n});\n"),
         ])
         assert collect_playwright_route_disables_http_cache_repository(fake_ctx).len() == 0
     }

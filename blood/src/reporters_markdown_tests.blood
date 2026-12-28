@@ -13,9 +13,9 @@ fn md_test_report() -> ReportData {
     let shared: Vec<SharedDiagnostic> = Vec.new()
     let checks: Vec<ImpliedCheck> = Vec.new()
     ReportData {
-        target_path: "/repo".clone(),
+        target_path: "/repo",
         workflow_count: 2,
-        scanned_at: "2026-04-20T00:00:00.000Z".clone(),
+        scanned_at: "2026-04-20T00:00:00.000Z",
         top_findings: top_findings,
         top_aggregated_findings: top_aggregated,
         findings: findings,
@@ -51,7 +51,7 @@ fn md_test_diagnostic(rule_id: str, message: str) -> Diagnostic {
 fn md_test_aggregated(rule_id: str) -> AggregatedFinding {
     AggregatedFinding {
         rule_id: rule_id.clone(),
-        workflow: ".github/workflows/ci.yml".clone(),
+        workflow: ".github/workflows/ci.yml",
         workflows: Vec.new(),
         docs_path: "docs/rules/${rule_id}.md",
         scope: .Some(.Repository),
@@ -70,13 +70,13 @@ fn md_test_aggregated(rule_id: str) -> AggregatedFinding {
 
 fn md_test_priority_locations() -> Vec<str> {
     let out: Vec<str> = Vec.new()
-    out.push("package.json:1:1".clone())
-    out.push("packages/a/package.json:1:1".clone())
-    out.push("src/file-1.ts:1:1".clone())
-    out.push("src/file-2.ts:1:1".clone())
-    out.push("src/file-3.ts:1:1".clone())
-    out.push("src/file-4.ts:1:1".clone())
-    out.push("src/file-5.ts:1:1".clone())
+    out.push("package.json:1:1")
+    out.push("packages/a/package.json:1:1")
+    out.push("src/file-1.ts:1:1")
+    out.push("src/file-2.ts:1:1")
+    out.push("src/file-3.ts:1:1")
+    out.push("src/file-4.ts:1:1")
+    out.push("src/file-5.ts:1:1")
     out
 }
 
@@ -94,9 +94,9 @@ test "markdown renderer shows no-findings summary" {
 
 test "markdown renderer renders aggregated findings, remediation and handoff" {
     let report = md_test_report()
-    report.fix_first.push("Add explicit file extensions.".clone())
-    report.fix_first.push("Re-run the linter.".clone())
-    report.ai_handoff.push("Review the imports.".clone())
+    report.fix_first.push("Add explicit file extensions.")
+    report.fix_first.push("Re-run the linter.")
+    report.ai_handoff.push("Review the imports.")
 
     let agg = md_test_aggregated("prefer-explicit-import-extensions")
     agg.messages.push("Embedded Oxlint scan flagged an extensionless import.")
@@ -104,8 +104,8 @@ test "markdown renderer renders aggregated findings, remediation and handoff" {
     agg.suggestion = "Add explicit file extensions."
     agg.measurement_hint = "Compare Vite startup before and after."
     agg.locations = md_test_priority_locations()
-    agg.jobs.push("npm".clone())
-    agg.jobs.push("test".clone())
+    agg.jobs.push("npm")
+    agg.jobs.push("test")
     report.top_aggregated_findings.push(agg)
 
     report.findings.push(md_test_diagnostic("missing-concurrency", "missing concurrency"))
@@ -113,9 +113,9 @@ test "markdown renderer renders aggregated findings, remediation and handoff" {
     report.compatibility_findings.push(md_test_diagnostic("old-rule", "compatibility target"))
 
     report.remediation_checks.push(ImpliedCheck {
-        source_rule_id: "prefer-explicit-import-extensions".clone(),
-        implied_rule_id: "prefer-other-rule".clone(),
-        reason: "Changing imports can affect formatter detection.".clone(),
+        source_rule_id: "prefer-explicit-import-extensions",
+        implied_rule_id: "prefer-other-rule",
+        reason: "Changing imports can affect formatter detection.",
     })
 
     let options = RenderOptions.new()
@@ -160,11 +160,11 @@ test "markdown renderer lists workflows, locations and jobs for workflow finding
     let report = md_test_report()
     let agg = md_test_aggregated("missing-concurrency")
     agg.scope = .Some(.Workflow)
-    agg.workflows.push(".github/workflows/ci.yml".clone())
-    agg.workflows.push(".github/workflows/release.yml".clone())
-    agg.locations.push("src/a.ts:1:1".clone())
-    agg.locations.push("src/b.ts:2:1".clone())
-    agg.jobs.push("test".clone())
+    agg.workflows.push(".github/workflows/ci.yml")
+    agg.workflows.push(".github/workflows/release.yml")
+    agg.locations.push("src/a.ts:1:1")
+    agg.locations.push("src/b.ts:2:1")
+    agg.jobs.push("test")
     report.top_aggregated_findings.push(agg)
 
     let md = render_markdown(report, RenderOptions.new())
@@ -180,15 +180,15 @@ test "markdown renderer lists workflows, locations and jobs for workflow finding
 test "markdown renderer omits ANSI codes even with TTY options" {
     let report = md_test_report()
     let agg = md_test_aggregated("missing-concurrency")
-    agg.locations.push("src/a.ts:1:1".clone())
-    agg.messages.push("missing concurrency".clone())
+    agg.locations.push("src/a.ts:1:1")
+    agg.messages.push("missing concurrency")
     report.top_aggregated_findings.push(agg)
     report.findings.push(md_test_diagnostic("missing-concurrency", "missing concurrency"))
 
     let options = RenderOptions.new()
     options.colors = true
     options.hyperlinks = true
-    options.cwd = .Some("/repo".clone())
+    options.cwd = .Some("/repo")
     let md = render_markdown(report, options)
     assert !md.contains(rr_esc())
 }

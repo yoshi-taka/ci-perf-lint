@@ -66,26 +66,26 @@ fn plpm_image_version(image: str) -> Option<PlpmVersion> {
 fn plpm_milestone(major: u64, minor: u64, names: Vec<str>) -> Option<PlpmMilestone> {
     if major < 2 {
         return .Some(PlpmMilestone {
-            target: "2.0".clone(),
-            why: "LocalStack 2.0 separated Community and Pro images, substantially reducing image sizes, and introduced a faster Lambda provider. Published service benchmarks are not predicted CI savings.".clone(),
+            target: "2.0",
+            why: "LocalStack 2.0 separated Community and Pro images, substantially reducing image sizes, and introduced a faster Lambda provider. Published service benchmarks are not predicted CI savings.",
         })
     }
     if major < 3 && (names.contains("s3") || names.contains("dynamodb")) {
         return .Some(PlpmMilestone {
-            target: "3.0".clone(),
-            why: "LocalStack 3.0 made the native S3 provider the default, improving throughput and large-object memory use, and improved DynamoDB write performance.".clone(),
+            target: "3.0",
+            why: "LocalStack 3.0 made the native S3 provider the default, improving throughput and large-object memory use, and improved DynamoDB write performance.",
         })
     }
     if (major < 4 || minor < 1) && names.contains("events") {
         return .Some(PlpmMilestone {
-            target: "4.1".clone(),
-            why: "LocalStack 4.1 replaced the Java event-rule engine with a native Python engine, removing the Java runtime dependency for event pattern matching.".clone(),
+            target: "4.1",
+            why: "LocalStack 4.1 replaced the Java event-rule engine with a native Python engine, removing the Java runtime dependency for event pattern matching.",
         })
     }
     if (major < 4 || minor < 6) && names.contains("appsync") {
         return .Some(PlpmMilestone {
-            target: "4.6".clone(),
-            why: "LocalStack 4.6 replaced Docker-based AppSync JavaScript resolver execution with a lightweight Node.js runtime. The release reports execution dropping from over one second to single-digit milliseconds; actual CI savings depend on JavaScript resolver use.".clone(),
+            target: "4.6",
+            why: "LocalStack 4.6 replaced Docker-based AppSync JavaScript resolver execution with a lightweight Node.js runtime. The release reports execution dropping from over one second to single-digit milliseconds; actual CI savings depend on JavaScript resolver use.",
         })
     }
     .None
@@ -159,7 +159,7 @@ fn plpm_add(
     let .Some(target) = plpm_milestone(version.major, version.minor, names) else { return }
     let subject = match service_label {
         .Some(service) => "service \"$service\" pins".clone(),
-        .None => "runs".clone()
+        .None => "runs"
     }
     let details = LegacyWorkflowDiagnosticDetails.new(
         "Job \"$job_label\" $subject $image, below the LocalStack ${target.target} performance milestone.",

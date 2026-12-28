@@ -535,7 +535,7 @@ fn see_raw_github_environment_assignments(segment: str) -> Map<str, str> {
         return values
     }
     let rest = if mut_index <= words.len() { words.slice(mut_index, words.len()) } else { Vec.new() }
-    let redirect = see_github_env_redirect(rest.clone())
+    let redirect = see_github_env_redirect(rest)
     if redirect < 0 {
         return values
     }
@@ -664,21 +664,21 @@ fn see_shell_pipeline_statements(text: str) -> Vec<Vec<str>> {
         if c == 124 {
             if i + 1 < text.len() && text.byte(i + 1) == 124 {
                 pipeline.push(segment.clone())
-                segment = "".clone()
-                see_pipeline_push(mut pipelines, pipeline.clone())
+                segment = ""
+                see_pipeline_push(mut pipelines, pipeline)
                 pipeline.clear()
                 i += 2
             } else {
                 pipeline.push(segment.clone())
-                segment = "".clone()
+                segment = ""
                 i += 1
             }
             continue
         }
         if c == 38 {
             pipeline.push(segment.clone())
-            segment = "".clone()
-            see_pipeline_push(mut pipelines, pipeline.clone())
+            segment = ""
+            see_pipeline_push(mut pipelines, pipeline)
             pipeline.clear()
             if i + 1 < text.len() && text.byte(i + 1) == 38 {
                 i += 2
@@ -689,8 +689,8 @@ fn see_shell_pipeline_statements(text: str) -> Vec<Vec<str>> {
         }
         if c == 10 || c == 59 {
             pipeline.push(segment.clone())
-            segment = "".clone()
-            see_pipeline_push(mut pipelines, pipeline.clone())
+            segment = ""
+            see_pipeline_push(mut pipelines, pipeline)
             pipeline.clear()
             i += 1
             continue
@@ -799,7 +799,7 @@ fn see_collect_powershell_file_writer_declarations(
     }
     if values.len() > 0 {
         let echoed: Vec<str> = Vec.new()
-        echoed.push("echo".clone())
+        echoed.push("echo")
         for value in values {
             echoed.push(value.clone())
         }

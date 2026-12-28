@@ -12,7 +12,7 @@ fn pps_wf(steps: str) -> WorkflowDocument fails { WorkflowParseError } {
 }
 
 fn pps_cache_step_yaml() -> str {
-    "      - uses: actions/cache@v4\n        with:\n          path: ~/.local/share/pnpm/store\n          key: pnpm-store\n".clone()
+    "      - uses: actions/cache@v4\n        with:\n          path: ~/.local/share/pnpm/store\n          key: pnpm-store\n"
 }
 
 test "prefer-pnpm-setup flags a store-only manual cache" {

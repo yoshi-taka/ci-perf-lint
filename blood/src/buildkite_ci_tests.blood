@@ -135,10 +135,10 @@ test "Buildkite docker-compose run without prebuild diagnostic" {
     docs.push(doc)
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert(
-        "docker-compose.yml".clone(),
-        "services:\n  app:\n    build: .\n".clone(),
+        "docker-compose.yml",
+        "services:\n  app:\n    build: .\n",
     )
-    let findings = collect_buildkite_docker_compose_run_without_prebuild(docs.clone(), .Some(scan))
+    let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
     assert findings.len() == 1
     assert findings[0].rule_id == "buildkite-docker-compose-run-without-prebuild"
     assert findings[0].severity == .Warning

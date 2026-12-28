@@ -32,7 +32,7 @@ fn nci_installed_before(job: WorkflowJob, end: u64) -> Vec<NcoDependencyFamily> 
     while i < end {
         for family in installed_families(job.steps[i]) {
             if !families.contains(family) {
-                families.push(family.clone())
+                families.push(family)
             }
         }
         i += 1
@@ -47,7 +47,7 @@ fn nci_cached_before(workflow: WorkflowDocument, job: WorkflowJob, end: u64) -> 
         if uses_namespace_cache_action(job.steps[i]) {
             for family in cache_families(workflow, job.steps[i]) {
                 if !families.contains(family) {
-                    families.push(family.clone())
+                    families.push(family)
                 }
             }
         }
@@ -81,7 +81,7 @@ pub fn check_namespace_cache_after_install(workflow: WorkflowDocument) -> Vec<Di
             let matched = Vec.new()
             for family in families {
                 if earlier.contains(family) {
-                    matched.push(family.clone())
+                    matched.push(family)
                 }
             }
             if matched.len() == 0 {
@@ -92,7 +92,7 @@ pub fn check_namespace_cache_after_install(workflow: WorkflowDocument) -> Vec<Di
             let fresh = Vec.new()
             for family in matched {
                 if !already_cached.contains(family) {
-                    fresh.push(family.clone())
+                    fresh.push(family)
                 }
             }
             if fresh.len() > 0 {
@@ -101,7 +101,7 @@ pub fn check_namespace_cache_after_install(workflow: WorkflowDocument) -> Vec<Di
                 }
                 for family in fresh {
                     if !fresh_families.contains(family) {
-                        fresh_families.push(family.clone())
+                        fresh_families.push(family)
                     }
                 }
             }

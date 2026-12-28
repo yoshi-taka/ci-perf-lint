@@ -114,12 +114,12 @@ fn pps_cache_path(workflow: WorkflowDocument, step: WorkflowStep) -> str {
                     if !out.is_empty() {
                         out.push("\n")
                     }
-                    out.push(s.clone())
+                    out.push(s)
                 }
             }
             out
         }
-        _ => "".clone()
+        _ => ""
     }
 }
 

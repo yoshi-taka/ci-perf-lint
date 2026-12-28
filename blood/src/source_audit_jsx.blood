@@ -140,17 +140,17 @@ fn sajx_collect_span(
             let after_open = if mut_k < end { mut_k + 1 } else { end }
             let self_closing = mut_k > mut_j && source.byte(mut_k - 1) == 47
             let attr_end = if self_closing { mut_k - 1 } else { mut_k }
-            let attr_text = if attr_end > mut_j { source[mut_j..attr_end].clone() } else { "".clone() }
+            let attr_text = if attr_end > mut_j { source[mut_j..attr_end].clone() } else { "" }
             let any_attr = attr_text.trim().len() > 0
             if component {
                 if any_attr {
-                    sajx_push_unique(mut used, tag_name.clone())
+                    sajx_push_unique(mut used, tag_name)
                     for p in mut_attr_props {
-                        sajx_push_unique(mut prop_refs, p.clone())
+                        sajx_push_unique(mut prop_refs, p)
                     }
                 }
             } else if any_attr && !tag_name.contains(".") && !tag_name.contains(":") {
-                sajx_push_unique(mut used, tag_name.clone())
+                sajx_push_unique(mut used, tag_name)
             }
             let _ = mut_attr_scan
             i = after_open
@@ -184,7 +184,7 @@ pub fn sal_jsx_props_used(source: str, tokens: Vec<SalToken>) -> Vec<str> {
         i += 1
     }
     for p in prop_refs {
-        sajx_push_unique(mut used, p.clone())
+        sajx_push_unique(mut used, p)
     }
     // Remove names shadowed by local declarations/parameters anywhere in the file.
     let shadowed: Vec<str> = Vec.new()

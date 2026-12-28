@@ -17,7 +17,7 @@ pub fn check_prefer_cdk_method_direct_in_development(
     context: RuleContext,
 ) -> Vec<Diagnostic> {
     let fallback_version: Option<PcdkSemver> = match context.scan_context {
-        .Some(scan) => rd_cdk_version_for_dep(scan, "aws-cdk".clone()),
+        .Some(scan) => rd_cdk_version_for_dep(scan, "aws-cdk"),
         .None => .None
     }
     let findings = Vec.new()
@@ -46,7 +46,7 @@ pub fn check_prefer_cdk_method_direct_in_development(
             job,
             candidates,
             .MethodDirect,
-            fallback_version.clone(),
+            fallback_version,
         ) {
             if !pcdk_cdk_cli_version_supports_method_direct(group.version) {
                 continue
@@ -54,7 +54,7 @@ pub fn check_prefer_cdk_method_direct_in_development(
             let step_list = pcdk_step_list_text(group.steps)
             let version_clause = match group.version {
                 .Some(version) => " (aws-cdk ${pcdk_format_semver(version)})".clone(),
-                .None => "".clone()
+                .None => ""
             }
             let first_ref = group.steps[0]
             let anchor_step = job.steps[first_ref.step_index]

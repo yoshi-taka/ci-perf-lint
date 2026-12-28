@@ -109,7 +109,7 @@ fn drs_is_var_char(b: u8) -> bool {
 }
 
 fn drs_expand_env(value: str, env: Vec<(str, str)>) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < value.len() {
         let b = value.byte(i)
@@ -119,7 +119,7 @@ fn drs_expand_env(value: str, env: Vec<(str, str)>) -> str {
                 if close_rel < value.len() - (i + 2) {
                     let end = i + 2 + close_rel
                     let name = value[i + 2..end].clone()
-                    match drs_env_get(env.clone(), name.clone()) {
+                    match drs_env_get(env, name) {
                         .Some(replacement) => out.push(replacement),
                         .None => out.push(value[i..end + 1].clone())
                     }
@@ -132,7 +132,7 @@ fn drs_expand_env(value: str, env: Vec<(str, str)>) -> str {
                     mut_j += 1
                 }
                 let name = value[i + 1..mut_j].clone()
-                match drs_env_get(env.clone(), name.clone()) {
+                match drs_env_get(env, name) {
                     .Some(replacement) => out.push(replacement),
                     .None => out.push(value[i..mut_j].clone())
                 }
@@ -199,30 +199,30 @@ fn drs_base_defaults(image: str) -> DrsDefaults {
         || name == "alpine" || name == "ubuntu" || name == "debian" || name == "busybox"
         || name == "node")
     let workdir: Option<str> = if known {
-        if name == "golang" { .Some("/go".clone()) } else { .Some("/".clone()) }
+        if name == "golang" { .Some("/go") } else { .Some("/") }
     } else {
         .None
     }
     let env: Vec<(str, str)> = Vec.new()
     if known && name == "golang" {
-        env.push(("GOPATH".clone(), "/go".clone()))
+        env.push(("GOPATH", "/go"))
     }
     let dirs: Vec<str> = Vec.new()
     if known && name != "scratch" {
-        dirs.push("/".clone())
-        dirs.push("/tmp".clone())
+        dirs.push("/")
+        dirs.push("/tmp")
         if name == "golang" {
-            dirs.push("/go".clone())
+            dirs.push("/go")
         }
     } else {
-        dirs.push("/".clone())
+        dirs.push("/")
     }
     let compiler = if linux && name == "golang" {
-        "go".clone()
+        "go"
     } else if linux && name == "rust" {
-        "rustc".clone()
+        "rustc"
     } else {
-        "".clone()
+        ""
     }
     DrsDefaults { workdir, env, dirs, compiler }
 }
@@ -259,13 +259,13 @@ fn drs_update_env(content: str, env: Vec<(str, str)>) -> Vec<(str, str)> {
     let out = env.clone()
     if tokens[0].contains("=") {
         for token in tokens {
-            if !drs_is_env_assignment(token.clone()) {
+            if !drs_is_env_assignment(token) {
                 break
             }
             let eq = token.find("=") ?? token.len()
             let key = token[..eq].clone()
             let val = token[eq + 1..].clone()
-            let expanded = drs_expand_env(val, before.clone())
+            let expanded = drs_expand_env(val, before)
             out = drs_env_set(out, key, expanded)
         }
     } else {
@@ -276,7 +276,7 @@ fn drs_update_env(content: str, env: Vec<(str, str)>) -> Vec<(str, str)> {
             parts.push(tokens[ti].clone())
             ti += 1
         }
-        let joined = jcd_join(parts, " ".clone())
+        let joined = jcd_join(parts, " ")
         let expanded = drs_expand_env(joined, before)
         out = drs_env_set(out, key, expanded)
     }
@@ -291,14 +291,14 @@ fn drs_direct(tokens: Vec<str>) -> DrsDirect {
     if mut_index < tokens.len() && tokens[mut_index] == "sudo" {
         mut_index += 1
     }
-    let executable = if mut_index < tokens.len() { tokens[mut_index].clone() } else { "".clone() }
+    let executable = if mut_index < tokens.len() { tokens[mut_index].clone() } else { "" }
     let name = if executable.len() == 0 {
-        "".clone()
+        ""
     } else if executable.contains("/") && !executable.starts_with("/usr/bin/")
         && !executable.starts_with("/usr/sbin/") && !executable.starts_with("/bin/")
         && !executable.starts_with("/sbin/")
     {
-        "".clone()
+        ""
     } else {
         jcd_basename(executable)
     }
@@ -321,11 +321,11 @@ fn drs_run_content_unsafe(content: str) -> bool {
     }
     // Flow keywords at start or after whitespace/semicolon.
     let words = "if|then|else|for|while|until|case|function".split("|")
-    let lower = ascii_lower(content.clone())
+    let lower = ascii_lower(content)
     for word in words {
         let mut_from: u64 = 0
         while mut_from < lower.len() {
-            let rel = lower[mut_from..].find(word.clone()) ?? lower.len()
+            let rel = lower[mut_from..].find(word) ?? lower.len()
             if rel >= lower.len() {
                 break
             }
@@ -365,7 +365,7 @@ fn drs_docker_run_commands(instr: RdrtInstr) -> Vec<Vec<str>> {
         return out
     }
     let content = instr.args.clone()
-    if drs_run_content_unsafe(content.clone()) {
+    if drs_run_content_unsafe(content) {
         return out
     }
     for tokens in shell_commands(content) {
@@ -398,7 +398,7 @@ fn drs_update_dirs(instr: RdrtInstr, workdir: Option<str>, env: Vec<(str, str)>,
             if arg.starts_with("-") {
                 continue
             }
-            match drs_resolve_path(arg.clone(), workdir.clone(), env.clone()) {
+            match drs_resolve_path(arg, workdir, env) {
                 .Some(directory) => {
                     if command.name == "mkdir" {
                         if !out.contains(directory.clone()) {
@@ -407,7 +407,7 @@ fn drs_update_dirs(instr: RdrtInstr, workdir: Option<str>, env: Vec<(str, str)>,
                     } else {
                         let kept: Vec<str> = Vec.new()
                         for existing in out.clone() {
-                            if !drs_path_within(existing.clone(), directory.clone()) {
+                            if !drs_path_within(existing, directory) {
                                 kept.push(existing.clone())
                             }
                         }
@@ -433,7 +433,7 @@ fn drs_shell_words(args: str) -> Vec<str> {
             break
         }
         let quote = if trimmed.byte(i) == 34 || trimmed.byte(i) == 39 { trimmed.byte(i) } else { 0 }
-        let token = "".clone()
+        let token = ""
         if quote != 0 {
             i += 1
             let start = i
@@ -450,7 +450,7 @@ fn drs_shell_words(args: str) -> Vec<str> {
                 i += 1
             }
             let raw = trimmed[start..i].clone()
-            let mut_val = raw.clone()
+            let mut_val = raw
             let q0 = if mut_val.len() > 0 { mut_val.byte(0) } else { 0 }
             if q0 == 34 || q0 == 39 {
                 mut_val = mut_val[1..].clone()
@@ -514,7 +514,7 @@ fn drs_has_alias(stages: Vec<DrsStage>, alias: str) -> bool {
 
 fn drs_from_has_windows_platform(instr: RdrtInstr) -> bool {
     for flag in instr.flags.clone() {
-        if flag.0 == "platform" && ascii_lower(flag.1.clone()).starts_with("windows") {
+        if flag.0 == "platform" && ascii_lower(flag.1).starts_with("windows") {
             return true
         }
     }
@@ -525,30 +525,30 @@ fn drs_build_stage_context(instructions: Vec<RdrtInstr>, target_stage: Option<st
     let stages: Vec<DrsStage> = Vec.new()
     for instr in instructions {
         if instr.keyword == "from" {
-            if drs_from_has_windows_platform(instr.clone()) {
+            if drs_from_has_windows_platform(instr) {
                 return .None
             }
-            let image_opt = rdrt_from_image(instr.clone())
+            let image_opt = rdrt_from_image(instr)
             let .Some(image) = image_opt else { return .None }
             if image.contains("$") || image.contains("`") {
                 return .None
             }
-            let image_lower = ascii_lower(image.clone())
-            let parent = drs_find_alias(stages.clone(), image_lower)
-            let alias = rdrt_alias_from_args(instr.clone())
+            let image_lower = ascii_lower(image)
+            let parent = drs_find_alias(stages, image_lower)
+            let alias = rdrt_alias_from_args(instr)
             match alias.clone() {
                 .Some(a) => {
-                    if drs_has_alias(stages.clone(), a) {
+                    if drs_has_alias(stages, a) {
                         return .None
                     }
                 }
                 .None => {}
             }
-            let defaults = drs_base_defaults(image.clone())
+            let defaults = drs_base_defaults(image)
             let workdir: Option<str> = .None
             let env: Vec<(str, str)> = Vec.new()
             let dirs: Vec<str> = Vec.new()
-            let compiler = "".clone()
+            let compiler = ""
             match parent {
                 .Some(pi) => {
                     let p = stages[pi].clone()
@@ -590,7 +590,7 @@ fn drs_build_stage_context(instructions: Vec<RdrtInstr>, target_stage: Option<st
         let ci = stages.len() - 1
         let mut_stage = stages[ci].clone()
         if instr.keyword == "workdir" {
-            let wd = drs_resolve_path(instr.args.trim().clone(), mut_stage.workdir.clone(), mut_stage.env.clone())
+            let wd = drs_resolve_path(instr.args.trim().clone(), mut_stage.workdir, mut_stage.env)
             mut_stage.workdir = wd
             match mut_stage.workdir.clone() {
                 .Some(dir) => {
@@ -602,7 +602,7 @@ fn drs_build_stage_context(instructions: Vec<RdrtInstr>, target_stage: Option<st
             }
         }
         if instr.keyword == "env" {
-            mut_stage.env = drs_update_env(instr.args.clone(), mut_stage.env.clone())
+            mut_stage.env = drs_update_env(instr.args, mut_stage.env)
         }
         mut_stage.entries.push(DrsEntry {
             instr: instr.clone(),
@@ -612,29 +612,29 @@ fn drs_build_stage_context(instructions: Vec<RdrtInstr>, target_stage: Option<st
         })
         if instr.keyword == "run" {
             mut_stage.dirs = drs_update_dirs(
-                instr.clone(),
-                mut_stage.workdir.clone(),
-                mut_stage.env.clone(),
-                mut_stage.dirs.clone(),
+                instr,
+                mut_stage.workdir,
+                mut_stage.env,
+                mut_stage.dirs,
             )
         }
         // Dependencies from COPY --from / RUN --mount from= references.
         for flag in instr.flags.clone() {
-            let mut_source = "".clone()
+            let mut_source = ""
             if flag.0 == "from" {
                 mut_source = flag.1.clone()
             } else if flag.0 == "mount" {
-                for part in flag.1.clone().split(",") {
+                for part in flag.1.split(",") {
                     if part.starts_with("from=") {
                         mut_source = part[5..].clone()
                     }
                 }
             }
             if mut_source.len() > 0 {
-                let lower_src = ascii_lower(mut_source.clone())
+                let lower_src = ascii_lower(mut_source)
                 let dep_opt: Option<u64> = {
                     let found: Option<u64> = .None
-                    for st in stages.clone() {
+                    for st in stages {
                         let alias_hit = match st.alias.clone() {
                             .Some(a) => a == lower_src,
                             .None => false
@@ -667,7 +667,7 @@ fn drs_build_stage_context(instructions: Vec<RdrtInstr>, target_stage: Option<st
             if t.len() == 0 {
                 stages.len() - 1
             } else {
-                match drs_find_alias(stages.clone(), ascii_lower(t)) {
+                match drs_find_alias(stages, ascii_lower(t)) {
                     .Some(idx) => idx,
                     .None => return .None
                 }
@@ -772,15 +772,15 @@ fn drs_default_go_output(
             return .None
         }
     }
-    match drs_env_get(entry.env.clone(), "GOFLAGS".clone()) {
+    match drs_env_get(entry.env, "GOFLAGS") {
         .Some(v) => if v.len() > 0 { return .None },
         .None => {}
     }
-    match drs_env_get(entry.env.clone(), "GOWORK".clone()) {
+    match drs_env_get(entry.env, "GOWORK") {
         .Some(v) => if v != "off" { return .None },
         .None => {}
     }
-    match drs_env_get(entry.env.clone(), "GOENV".clone()) {
+    match drs_env_get(entry.env, "GOENV") {
         .Some(v) => if v != "off" { return .None },
         .None => {}
     }
@@ -797,7 +797,7 @@ fn drs_default_go_output(
         let flag_prefix = arg.starts_with("-ldflags") || arg.starts_with("-gcflags")
             || arg.starts_with("-asmflags") || arg.starts_with("-tags")
         if flag_prefix {
-            let value = "".clone()
+            let value = ""
             if arg.contains("=") {
                 let eq = arg.find("=") ?? 0
                 value = arg[eq + 1..].clone()
@@ -902,7 +902,7 @@ fn drs_compiled_output(
             }
         }
         .None => {
-            let found = "".clone()
+            let found = ""
             let has = false
             let mut_k: u64 = 0
             while mut_k < command.args.len() {
@@ -921,12 +921,12 @@ fn drs_compiled_output(
             if out.ends_with("/") {
                 return .None
             }
-            return drs_resolve_path(out, entry.workdir.clone(), entry.env.clone())
+            return drs_resolve_path(out, entry.workdir, entry.env)
         }
         .None => {}
     }
     if compiler == "go" {
-        return drs_default_go_output(command.args.clone(), entry, module, module_roots)
+        return drs_default_go_output(command.args, entry, module, module_roots)
     }
     .None
 }
@@ -969,11 +969,11 @@ fn drs_find_retained(
     let artifacts: Vec<DrsArtifact> = Vec.new()
     let module_roots: Vec<str> = Vec.new()
     let compiler_directory = if compiler == "go" {
-        "/usr/local/go".clone()
+        "/usr/local/go"
     } else {
-        "/usr/local/rustup".clone()
+        "/usr/local/rustup"
     }
-    for stage_idx in drs_stage_ancestry(stages.clone(), source_index) {
+    for stage_idx in drs_stage_ancestry(stages, source_index) {
         let entries = stages[stage_idx].entries.clone()
         for entry in entries {
             let keyword = entry.instr.keyword.clone()
@@ -981,7 +981,7 @@ fn drs_find_retained(
                 if artifacts.len() > 0 {
                     return .None
                 }
-                let copy_opt = drs_parse_copy(entry.instr.clone())
+                let copy_opt = drs_parse_copy(entry.instr)
                 match copy_opt {
                     .Some(copy) => {
                         let has_from = {
@@ -994,14 +994,14 @@ fn drs_find_retained(
                             found
                         }
                         if !has_from {
-                            let sources_match = copy.sources.contains(".".clone())
-                                || copy.sources.contains("./".clone())
-                                || copy.sources.contains("go.mod".clone())
+                            let sources_match = copy.sources.contains(".")
+                                || copy.sources.contains("./")
+                                || copy.sources.contains("go.mod")
                             if sources_match {
-                                match drs_resolve_path(copy.dest.clone(), entry.workdir.clone(), entry.env.clone()) {
+                                match drs_resolve_path(copy.dest, entry.workdir, entry.env) {
                                     .Some(destination) => {
-                                        if copy.sources.contains(".".clone())
-                                            || copy.sources.contains("./".clone())
+                                        if copy.sources.contains(".")
+                                            || copy.sources.contains("./")
                                             || copy.dest.ends_with("/")
                                             || entry.dirs.contains(destination.clone())
                                         {
@@ -1022,7 +1022,7 @@ fn drs_find_retained(
             if keyword != "run" {
                 continue
             }
-            let commands = drs_docker_run_commands(entry.instr.clone())
+            let commands = drs_docker_run_commands(entry.instr)
             if commands.len() == 0 {
                 if artifacts.len() > 0 {
                     return .None
@@ -1030,14 +1030,14 @@ fn drs_find_retained(
                 module_roots = Vec.new()
             }
             for tokens in commands {
-                let command = drs_direct(tokens.clone())
+                let command = drs_direct(tokens)
                 let output_opt = drs_compiled_output(
-                    tokens.clone(),
-                    command.clone(),
-                    compiler.clone(),
-                    entry.clone(),
-                    go_module.clone(),
-                    module_roots.clone(),
+                    tokens,
+                    command,
+                    compiler,
+                    entry,
+                    go_module,
+                    module_roots,
                 )
                 match output_opt {
                     .Some(output) => {
@@ -1047,17 +1047,17 @@ fn drs_find_retained(
                         if command.name == "cp" && command.args.len() == 2 {
                             let input_opt = drs_resolve_path(
                                 command.args[0].clone(),
-                                entry.workdir.clone(),
-                                entry.env.clone(),
+                                entry.workdir,
+                                entry.env,
                             )
                             let artifact_opt: Option<DrsArtifact> = match input_opt {
-                                .Some(input) => drs_find_artifact(artifacts.clone(), input),
+                                .Some(input) => drs_find_artifact(artifacts, input),
                                 .None => .None
                             }
                             let dest_opt = drs_resolve_path(
                                 command.args[1].clone(),
-                                entry.workdir.clone(),
-                                entry.env.clone(),
+                                entry.workdir,
+                                entry.env,
                             )
                             let .Some(artifact) = artifact_opt else {
                                 if artifacts.len() > 0 {
@@ -1074,7 +1074,7 @@ fn drs_find_retained(
                                 continue
                             }
                             if command.args[1].ends_with("/") || entry.dirs.contains(mut_destination.clone()) {
-                                mut_destination = mbc_posix_join(mut_destination, jcd_basename(artifact.path.clone()))
+                                mut_destination = mbc_posix_join(mut_destination, jcd_basename(artifact.path))
                             }
                             artifacts = drs_set_artifact(artifacts, mut_destination, artifact.line)
                         } else if command.name == "rm" {
@@ -1087,23 +1087,23 @@ fn drs_find_retained(
                                 } else {
                                     arg.clone()
                                 }
-                                let removed_opt = drs_resolve_path(value, entry.workdir.clone(), entry.env.clone())
+                                let removed_opt = drs_resolve_path(value, entry.workdir, entry.env)
                                 let .Some(removed) = removed_opt else { return .None }
-                                if drs_path_within(compiler_directory.clone(), removed.clone())
-                                    || drs_path_within(removed.clone(), compiler_directory.clone())
+                                if drs_path_within(compiler_directory, removed)
+                                    || drs_path_within(removed, compiler_directory)
                                 {
                                     return .None
                                 }
                                 let kept_artifacts: Vec<DrsArtifact> = Vec.new()
                                 for art in artifacts.clone() {
-                                    if !drs_path_within(art.path.clone(), removed.clone()) {
+                                    if !drs_path_within(art.path, removed) {
                                         kept_artifacts.push(art.clone())
                                     }
                                 }
                                 artifacts = kept_artifacts
                                 let kept_roots: Vec<str> = Vec.new()
                                 for root in module_roots.clone() {
-                                    if !drs_path_within(root.clone(), removed.clone()) {
+                                    if !drs_path_within(root, removed) {
                                         kept_roots.push(root.clone())
                                     }
                                 }
@@ -1172,7 +1172,7 @@ fn drs_strip_leading_comments(content: str) -> str {
         if i + 1 < content.len() && content.byte(i) == 47 && content.byte(i + 1) == 47 {
             let rel = content[i..].find("\n") ?? content.len() - i
             if rel >= content.len() - i {
-                return "".clone()
+                return ""
             }
             i += rel + 1
             continue
@@ -1180,7 +1180,7 @@ fn drs_strip_leading_comments(content: str) -> str {
         if i + 1 < content.len() && content.byte(i) == 47 && content.byte(i + 1) == 42 {
             let rel = content[i + 2..].find("*/") ?? content.len() - (i + 2)
             if rel >= content.len() - (i + 2) {
-                return "".clone()
+                return ""
             }
             i += 2 + rel + 2
             continue
@@ -1196,12 +1196,12 @@ fn drs_go_main_module(
     context_rel: str,
 ) -> Option<str> needs { std.sys.Fs } {
     let go_mod_path = if context_rel == "." || context_rel.len() == 0 {
-        "go.mod".clone()
+        "go.mod"
     } else {
-        mbc_posix_join(context_rel.clone(), "go.mod".clone())
+        mbc_posix_join(context_rel, "go.mod")
     }
     let mod_text = scan.cached_text(go_mod_path) ?? return .None
-    let module_name = "".clone()
+    let module_name = ""
     for line in mod_text.split("\n") {
         let trimmed = line.trim().clone()
         if trimmed.starts_with("module") {
@@ -1222,7 +1222,7 @@ fn drs_go_main_module(
         return .None
     }
     let prefix = if context_rel == "." || context_rel.len() == 0 {
-        "".clone()
+        ""
     } else {
         "${context_rel}/".clone()
     }
@@ -1237,7 +1237,7 @@ fn drs_go_main_module(
             }
             path.clone()
         } else {
-            if !path.starts_with(prefix.clone()) {
+            if !path.starts_with(prefix) {
                 continue
             }
             let rest = path[prefix.len()..].clone()
@@ -1281,7 +1281,7 @@ fn drs_go_main_module(
 fn drs_normalize_rel(repo_root: str, value: str) -> str {
     let normalized = value.replace("\\", "/")
     let root = repo_root.trim().clone()
-    if root.len() > 0 && root != "." && normalized.starts_with(root.clone()) {
+    if root.len() > 0 && root != "." && normalized.starts_with(root) {
         let rest = normalized[root.len()..].clone()
         let trimmed = if rest.starts_with("/") { rest[1..].clone() } else { rest }
         return mbc_posix_normalize(trimmed)
@@ -1401,40 +1401,40 @@ fn drs_collect_targets(
         for job in workflow.jobs.clone() {
             let step_index: u64 = 0
             for step in job.steps.clone() {
-                let uses = step.uses ?? "".clone()
+                let uses = step.uses ?? ""
                 if starts_with_ci(uses, "docker/build-push-action@") {
-                    let context_value = match drs_with_string(workflow, step, "context".clone()) {
+                    let context_value = match drs_with_string(workflow, step, "context") {
                         .Some(s) => {
                             let trimmed = s.trim().clone()
                             if trimmed.len() == 0 {
-                                ".".clone()
+                                "."
                             } else {
                                 trimmed
                             }
                         }
-                        .None => ".".clone()
+                        .None => "."
                     }
                     if context_value.starts_with("$${{") {
                         continue
                     }
                     let file_value = drs_normalize_file_value(
-                        drs_with_string(workflow, step, "file".clone()),
+                        drs_with_string(workflow, step, "file"),
                     )
-                    let target_stage = drs_with_string(workflow, step, "target".clone())
-                    let context_rel = drs_normalize_rel(repo_root.clone(), context_value.clone())
+                    let target_stage = drs_with_string(workflow, step, "target")
+                    let context_rel = drs_normalize_rel(repo_root, context_value)
                     let dockerfile_rel = match file_value {
                         .Some(f) => {
                             if context_rel == "." || context_rel.len() == 0 {
-                                drs_normalize_rel(repo_root.clone(), f)
+                                drs_normalize_rel(repo_root, f)
                             } else {
-                                drs_normalize_rel(repo_root.clone(), "${context_rel}/${f}".clone())
+                                drs_normalize_rel(repo_root, "${context_rel}/${f}".clone())
                             }
                         }
                         .None => {
                             if context_rel == "." || context_rel.len() == 0 {
-                                "Dockerfile".clone()
+                                "Dockerfile"
                             } else {
-                                mbc_posix_join(context_rel.clone(), "Dockerfile".clone())
+                                mbc_posix_join(context_rel, "Dockerfile")
                             }
                         }
                     }
@@ -1454,41 +1454,41 @@ fn drs_collect_targets(
                 if run.len() == 0 {
                     continue
                 }
-                for args in docker_build_arguments(run.clone()) {
-                    let target_stage = drs_option_value(args.clone(), "--target".clone())
-                    let file_value: Option<str> = match drs_option_value(args.clone(), "--file".clone()) {
+                for args in docker_build_arguments(run) {
+                    let target_stage = drs_option_value(args, "--target")
+                    let file_value: Option<str> = match drs_option_value(args, "--file") {
                         .Some(v) => .Some(v),
-                        .None => drs_option_value(args.clone(), "-f".clone())
+                        .None => drs_option_value(args, "-f")
                     }
-                    let operands = drs_docker_build_operand(args.clone())
+                    let operands = drs_docker_build_operand(args)
                     let context_value = if operands.len() > 0 {
                         operands[operands.len() - 1].clone()
                     } else {
-                        ".".clone()
+                        "."
                     }
                     if context_value.contains("$") || context_value.contains("`")
                         || context_value.contains("__shell_substitution__")
                     {
                         continue
                     }
-                    let file_check = file_value ?? "".clone()
+                    let file_check = file_value ?? ""
                     if file_check.contains("$") || file_check.contains("`") {
                         continue
                     }
-                    let context_rel = drs_normalize_rel(repo_root.clone(), context_value.clone())
+                    let context_rel = drs_normalize_rel(repo_root, context_value)
                     let dockerfile_rel = match file_value {
                         .Some(f) => {
                             if context_rel == "." || context_rel.len() == 0 {
-                                drs_normalize_rel(repo_root.clone(), f)
+                                drs_normalize_rel(repo_root, f)
                             } else {
-                                drs_normalize_rel(repo_root.clone(), "${context_rel}/${f}".clone())
+                                drs_normalize_rel(repo_root, "${context_rel}/${f}".clone())
                             }
                         }
                         .None => {
                             if context_rel == "." || context_rel.len() == 0 {
-                                "Dockerfile".clone()
+                                "Dockerfile"
                             } else {
-                                mbc_posix_join(context_rel.clone(), "Dockerfile".clone())
+                                mbc_posix_join(context_rel, "Dockerfile")
                             }
                         }
                     }
@@ -1514,7 +1514,7 @@ fn drs_find_rootfs_evidence(
     target_stage: Option<str>,
     go_module: Option<str>,
 ) -> Option<DrsEvidence> {
-    let context_opt = drs_build_stage_context(instructions.clone(), target_stage)
+    let context_opt = drs_build_stage_context(instructions, target_stage)
     let .Some(context) = context_opt else { return .None }
     let output = context.stages[context.output_index].clone()
     match output.alias.clone() {
@@ -1579,7 +1579,7 @@ fn drs_find_rootfs_evidence(
     let mut_index: u64 = 0
     while mut_index < output_entries.len() {
         let entry = output_entries[mut_index].clone()
-        let copy_opt = drs_parse_copy(entry.instr.clone())
+        let copy_opt = drs_parse_copy(entry.instr)
         let .Some(copy) = copy_opt else {
             mut_index += 1
             continue
@@ -1595,12 +1595,12 @@ fn drs_find_rootfs_evidence(
                 mut_bad_source = true
             }
         }
-        if mut_bad_source || mbc_posix_normalize(source_value.clone()) != "/" {
+        if mut_bad_source || mbc_posix_normalize(source_value) != "/" {
             mut_index += 1
             continue
         }
-        let dest_resolved = drs_resolve_path(copy.dest.clone(), entry.workdir.clone(), entry.env.clone())
-        if dest_resolved != .Some("/".clone()) {
+        let dest_resolved = drs_resolve_path(copy.dest, entry.workdir, entry.env)
+        if dest_resolved != .Some("/") {
             mut_index += 1
             continue
         }
@@ -1621,10 +1621,10 @@ fn drs_find_rootfs_evidence(
             mut_index += 1
             continue
         }
-        let from_lower = ascii_lower(from_value.clone())
+        let from_lower = ascii_lower(from_value)
         let source_index_opt: Option<u64> = {
             let found: Option<u64> = .None
-            for stage in context.stages.clone() {
+            for stage in context.stages {
                 let alias_match = match stage.alias.clone() {
                     .Some(a) => a == from_lower,
                     .None => false
@@ -1663,13 +1663,13 @@ fn drs_find_rootfs_evidence(
             mut_index += 1
             continue
         }
-        let retained_opt = drs_find_retained(context.stages.clone(), source_index, go_module.clone())
+        let retained_opt = drs_find_retained(context.stages, source_index, go_module)
         let .Some(retained) = retained_opt else {
             mut_index += 1
             continue
         }
         // Resolve executed command path against output workdir.
-        let cmd_opt = rdrt_command_arguments(last_command.clone())
+        let cmd_opt = rdrt_command_arguments(last_command)
         let .Some(cmd) = cmd_opt else {
             mut_index += 1
             continue
@@ -1689,7 +1689,7 @@ fn drs_find_rootfs_evidence(
             continue
         }
         let executable = if cmd[0] == "exec" {
-            if cmd.len() > 1 { cmd[1].clone() } else { "".clone() }
+            if cmd.len() > 1 { cmd[1].clone() } else { "" }
         } else {
             cmd[0].clone()
         }
@@ -1699,7 +1699,7 @@ fn drs_find_rootfs_evidence(
         }
         let workdir = match output.workdir.clone() {
             .Some(w) => w,
-            .None => "/".clone()
+            .None => "/"
         }
         let executed_opt = drs_resolve_path(executable, .Some(workdir), Vec.new())
         let .Some(executed_path) = executed_opt else {
@@ -1771,20 +1771,20 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository_with_cache(
         if emitted.contains(file.clone()) {
             continue
         }
-        if drs_matches_non_runtime(file.clone()) {
+        if drs_matches_non_runtime(file) {
             continue
         }
-        let text_opt = scan.cached_text(file.clone())
+        let text_opt = scan.cached_text(file)
         let .Some(text) = text_opt else { continue }
         let instructions = rdrt_parse_instructions(text)
         let go_module = drs_go_main_module(scan, mut cache, target.context)
-        let evidence_opt = drs_find_rootfs_evidence(instructions, target.target_stage.clone(), go_module)
+        let evidence_opt = drs_find_rootfs_evidence(instructions, target.target_stage, go_module)
         let .Some(evidence) = evidence_opt else { continue }
-        let compiler_label = if evidence.compiler == "go" { "Go".clone() } else { "Rust".clone() }
+        let compiler_label = if evidence.compiler == "go" { "Go" } else { "Rust" }
         let message = "The output image in ${file} copies the entire ${compiler_label} builder filesystem from stage ${evidence.source} at line ${evidence.copy_line}, then executes ${evidence.artifact_path}, compiled at line ${evidence.artifact_line}.".clone()
-        let why = "Copying a compiler builder's entire merged filesystem carries compiler binaries, source and other surviving build-only files into the output image. Targeted artifact copies can reduce snapshot, export, push, pull and extraction work.".clone()
-        let suggestion = "Copy only the executable and required runtime assets from the builder into a compatible runtime base. Preserve dynamic libraries, certificates, timezone data, ownership and runtime behavior; verify whether a full rootfs is intentional.".clone()
-        let measurement = "Compare output image bytes and export, push, cold pull and extraction time. Verify startup, ABI compatibility and application behavior; do not assume that copying / inherits the source stage's historical layers or image configuration.".clone()
+        let why = "Copying a compiler builder's entire merged filesystem carries compiler binaries, source and other surviving build-only files into the output image. Targeted artifact copies can reduce snapshot, export, push, pull and extraction work."
+        let suggestion = "Copy only the executable and required runtime assets from the builder into a compatible runtime base. Preserve dynamic libraries, certificates, timezone data, ownership and runtime behavior; verify whether a full rootfs is intentional."
+        let measurement = "Compare output image bytes and export, push, cold pull and extraction time. Verify startup, ABI compatibility and application behavior; do not assume that copying / inherits the source stage's historical layers or image configuration."
         let ai = "Review the rootfs COPY at line ${evidence.copy_line} in ${file}. ${evidence.artifact_path} is compiled at line ${evidence.artifact_line} in ${evidence.source}. Replace the full-root transfer with explicit artifact and necessary runtime-asset copies only after checking rootfs assembly intent, ABI, permissions and application behavior.".clone()
         let target_ctx = context
         if target.workflow.len() > 0 {
@@ -1792,8 +1792,8 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository_with_cache(
         }
         let diagnostic = rd_build_diagnostic(
             target_ctx,
-            meta.clone(),
-            file.clone(),
+            meta,
+            file,
             message,
             why,
             suggestion,

@@ -49,10 +49,10 @@ fn rds_parallel_value(value: str, supports_auto: bool) -> bool {
 
 fn rds_config_enables_parallel(scan: RepositoryScanContext, supports_auto: bool) -> bool {
     for file_name in ["mypy.ini", ".mypy.ini", "pyproject.toml", "setup.cfg"] {
-        if !rds_has_file(scan, file_name.clone()) {
+        if !rds_has_file(scan, file_name) {
             continue
         }
-        let text = rds_cached(scan, file_name.clone()) ?? ""
+        let text = rds_cached(scan, file_name) ?? ""
         let in_mypy = false
         let has_mypy = false
         for line in text.split("\n") {
@@ -66,7 +66,7 @@ fn rds_config_enables_parallel(scan: RepositoryScanContext, supports_auto: bool)
                 }
             }
             if in_mypy {
-                let lower = ascii_lower(trimmed.clone())
+                let lower = ascii_lower(trimmed)
                 if lower.starts_with("num_workers") {
                     let eq = lower.find("=") ?? lower.len()
                     if eq < lower.len() {
@@ -219,7 +219,7 @@ pub fn collect_prefer_mypy_num_workers_repository(
                 .None => {}
             }
         } else {
-            match rds_parse_u64(version.clone()) {
+            match rds_parse_u64(version) {
                 .Some(v) => mut_major = v,
                 .None => {}
             }
@@ -250,7 +250,7 @@ pub fn collect_prefer_mypy_num_workers_repository(
                         segment,
                         supports_auto,
                         configured,
-                        persisted_env.clone(),
+                        persisted_env,
                     )
                     if res.0 {
                         untuned = true
@@ -261,18 +261,18 @@ pub fn collect_prefer_mypy_num_workers_repository(
                     continue
                 }
                 let message = "mypy ${version} is installed, but this CI command runs mypy without parallel workers.".clone()
-                let why = "mypy 2.0 supports experimental parallel type checking. With --num-workers mypy type-checks independent module groups in separate processes and has shown up to 5x speedups with 8 workers on large projects. Parallel checking is opt-in (default is 0, i.e. disabled), so upgrading alone does not capture the speedup.".clone()
+                let why = "mypy 2.0 supports experimental parallel type checking. With --num-workers mypy type-checks independent module groups in separate processes and has shown up to 5x speedups with 8 workers on large projects. Parallel checking is opt-in (default is 0, i.e. disabled), so upgrading alone does not capture the speedup."
                 let suggestion = if supports_auto {
-                    "Add --num-workers auto (or a fixed count such as 8) to the mypy command. Alternatively, set num_workers = auto in mypy.ini/setup.cfg, or num_workers = \"auto\" in pyproject.toml [tool.mypy].".clone()
+                    "Add --num-workers auto (or a fixed count such as 8) to the mypy command. Alternatively, set num_workers = auto in mypy.ini/setup.cfg, or num_workers = \"auto\" in pyproject.toml [tool.mypy]."
                 } else {
-                    "Add --num-workers with a fixed integer (for example, --num-workers 8), or set num_workers = 8 in the mypy configuration. Automatic worker selection requires mypy 2.4 or later.".clone()
+                    "Add --num-workers with a fixed integer (for example, --num-workers 8), or set num_workers = 8 in the mypy configuration. Automatic worker selection requires mypy 2.4 or later."
                 }
-                let measurement = "Compare mypy wall-clock time with and without --num-workers. Tune the worker count from 3-4 upward; more workers than physical CPU cores is not beneficial.".clone()
+                let measurement = "Compare mypy wall-clock time with and without --num-workers. Tune the worker count from 3-4 upward; more workers than physical CPU cores is not beneficial."
                 let ai = "Review ${workflow.relative_path} and add --num-workers to the mypy command (or set num_workers in the mypy configuration). Verify no report generation is combined with parallel mode, then re-run the job to confirm type-check results are unchanged.".clone()
                 let diagnostic = rd_build_diagnostic(
                     context,
-                    meta.clone(),
-                    workflow.relative_path.clone(),
+                    meta,
+                    workflow.relative_path,
                     message,
                     why,
                     suggestion,
@@ -293,12 +293,12 @@ pub fn collect_prefer_mypy_num_workers_repository(
 }
 
 fn rds_has_word_ci(text: str, word: str) -> bool {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let wlen = word.len()
     let n = lower.len()
     let pos: u64 = 0
     while pos < n {
-        let rel = lower[pos..].find(word.clone()) ?? n
+        let rel = lower[pos..].find(word) ?? n
         if rel >= n { return false }
         let idx = pos + rel
         let before_ok = idx == 0 || {
@@ -321,7 +321,7 @@ fn rds_uses_web_framework(scan: RepositoryScanContext) -> bool {
         match rds_cached(scan, name) {
             .Some(text) => {
                 for fw in ["fastapi", "starlette", "django", "flask"] {
-                    if rds_has_word_ci(text.clone(), fw.clone()) {
+                    if rds_has_word_ci(text, fw) {
                         return true
                     }
                 }
@@ -406,7 +406,7 @@ fn rds_is_top_level_assignment(line: str) -> bool {
 fn rds_assignment_target(expression: str) -> str {
     let eq = expression.find("=") ?? expression.len()
     if eq >= expression.len() {
-        return "".clone()
+        return ""
     }
     expression[..eq].trim().clone()
 }
@@ -417,14 +417,14 @@ fn rds_is_placeholder_or_proxy(line: str) -> bool {
         return false
     }
     let rhs = line[eq + 1..].trim().clone()
-    rhs == "None".clone() || rhs.starts_with("None ") || rhs.starts_with("cast(")
+    rhs == "None" || rhs.starts_with("None ") || rhs.starts_with("cast(")
         || rhs.starts_with("typing.cast(") || rhs.starts_with("LocalProxy(")
         || rhs == "None"
 }
 
 fn rds_heavy_label(expression: str) -> Option<str> {
-    let target = ascii_lower(rds_assignment_target(expression.clone()))
-    let lower = ascii_lower(expression.clone())
+    let target = ascii_lower(rds_assignment_target(expression))
+    let lower = ascii_lower(expression)
     if lower.contains("pipeline(") || lower.contains("pipeline (") {
         if target.len() > 0 && !(target.contains("model") || target.contains("pipeline")
             || target.contains("generator") || target.contains("classifier")
@@ -443,69 +443,69 @@ fn rds_heavy_label(expression: str) -> Option<str> {
         }
     }
     if lower.contains("create_engine(") || lower.contains("create_engine (") {
-        return .Some("SQLAlchemy engine".clone())
+        return .Some("SQLAlchemy engine")
     }
     if lower.contains("boto3.client(") || lower.contains("boto3.resource(")
         || lower.contains("boto3.client (") || lower.contains("boto3.resource (")
     {
-        return .Some("boto3 client/resource".clone())
+        return .Some("boto3 client/resource")
     }
     if lower.contains("redis.redis(") || lower.contains("redis.strictredis(")
         || lower.contains("redis.from_url(") || lower.contains("redis.redis (")
         || lower.contains("redis.strictredis (") || lower.contains("redis.from_url (")
     {
-        return .Some("Redis client".clone())
+        return .Some("Redis client")
     }
     if lower.contains("mongoclient(") || lower.contains("asynciomotorclient(")
         || lower.contains("mongoclient (") || lower.contains("asynciomotorclient (")
     {
-        return .Some("MongoDB client".clone())
+        return .Some("MongoDB client")
     }
     if lower.contains("openai(") || lower.contains("asyncopenai(")
         || lower.contains("azureopenai(") || lower.contains("asyncazureopenai(")
         || lower.contains("openai (") || lower.contains("asyncopenai (")
         || lower.contains("azureopenai (") || lower.contains("asyncazureopenai (")
     {
-        return .Some("OpenAI client".clone())
+        return .Some("OpenAI client")
     }
     if lower.contains("anthropic(") || lower.contains("anthropicbedrock(")
         || lower.contains("anthropicvertex(") || lower.contains("anthropic (")
         || lower.contains("anthropicbedrock (") || lower.contains("anthropicvertex (")
     {
-        return .Some("Anthropic client".clone())
+        return .Some("Anthropic client")
     }
     if lower.contains("genai.client(") || lower.contains("genai.client (") {
-        return .Some("Google GenAI client".clone())
+        return .Some("Google GenAI client")
     }
     if lower.contains("cohereclient(") || lower.contains("cohereasyncclient(")
         || lower.contains("cohereclient (") || lower.contains("cohereasyncclient (")
     {
-        return .Some("Cohere client".clone())
+        return .Some("Cohere client")
     }
     if lower.contains("weaviate.client(") || lower.contains("weaviate.weaviateclient(")
         || lower.contains("weaviate.client (") || lower.contains("weaviate.weaviateclient (")
     {
-        return .Some("Weaviate client".clone())
+        return .Some("Weaviate client")
     }
     if lower.contains("pinecone(") || lower.contains("pineconegrpc(")
         || lower.contains("pinecone (") || lower.contains("pineconegrpc (")
     {
-        return .Some("Pinecone client".clone())
+        return .Some("Pinecone client")
     }
     if lower.contains("automodel") && (lower.contains(".from_pretrained(") || lower.contains(".from_pretrained (")) {
-        return .Some("Hugging Face model".clone())
+        return .Some("Hugging Face model")
     }
     if lower.contains("autotokenizer.from_pretrained(") || lower.contains("autotokenizer.from_pretrained (") {
-        return .Some("Hugging Face tokenizer".clone())
+        return .Some("Hugging Face tokenizer")
     }
     if lower.contains("pipeline(") || lower.contains("pipeline (") {
-        return .Some("Transformers pipeline".clone())
+        return .Some("Transformers pipeline")
     }
     if lower.contains("sentencetransformer(") || lower.contains("sentencetransformer (") {
-        return .Some("SentenceTransformer model".clone())
+        return .Some("SentenceTransformer model")
     }
     if lower.contains("spacy.load(") || lower.contains("spacy.load (") {
-        return .Some("spaCy model load".clone())
+        return .Some("spaCy model load")
     }
     .None
 }
@@ -533,14 +533,14 @@ fn rds_collect_heavy_hits(text: str) -> Vec<RdsHeavyHit> {
             index += 1
             continue
         }
-        if !rds_is_top_level_assignment(line.clone())
-            || rds_is_placeholder_or_proxy(line.clone())
+        if !rds_is_top_level_assignment(line)
+            || rds_is_placeholder_or_proxy(line)
         {
             index += 1
             continue
         }
         let expression = trimmed.clone()
-        let mut_balance = rds_paren_balance(line.clone())
+        let mut_balance = rds_paren_balance(line)
         let mut_end = index
         while (mut_balance > 0 || {
             let cur = lines[mut_end].clone()
@@ -567,7 +567,7 @@ fn rds_collect_heavy_hits(text: str) -> Vec<RdsHeavyHit> {
 }
 
 fn rds_path_has_segment(path: str, names: str) -> bool {
-    let lower = ascii_lower(path.clone())
+    let lower = ascii_lower(path)
     for seg in lower.split("/") {
         for name in names.split("|") {
             if seg == name {
@@ -600,14 +600,14 @@ pub fn collect_python_top_level_heavy_client_init_repository_with_cache(
         "docs/rules/python-top-level-heavy-client-init.md",
     )
     for relative_path in scan.cached_paths() {
-        let lower_path = ascii_lower(relative_path.clone())
+        let lower_path = ascii_lower(relative_path)
         if !lower_path.starts_with("src/") || !lower_path.ends_with(".py") {
             continue
         }
-        if rds_path_has_segment(relative_path.clone(), "test|tests|script|scripts|migration|migrations") {
+        if rds_path_has_segment(relative_path, "test|tests|script|scripts|migration|migrations") {
             continue
         }
-        if lambda_hints && rds_path_has_segment(relative_path.clone(), "lambda|lambdas|function|functions|handler|handlers") {
+        if lambda_hints && rds_path_has_segment(relative_path, "lambda|lambdas|function|functions|handler|handlers") {
             continue
         }
         let text = scan.lazy_text_read_cached_view(mut cache, relative_path.clone()) ?? continue
@@ -625,14 +625,14 @@ pub fn collect_python_top_level_heavy_client_init_repository_with_cache(
         for hit in hits {
             let label = hit.label
             let message = "${relative_path} initializes ${label} at module top level.".clone()
-            let why = "Creating clients, connections, or model loads during module import adds startup cost to ordinary imports, can trigger network or auth work too early, and makes web app startup and worker reuse less predictable.".clone()
-            let suggestion = "Move heavy client, connection, or model initialization behind a lazy getter, app startup hook, or dependency injection boundary instead of importing it eagerly at module load time.".clone()
-            let measurement = "Compare app startup latency, import-time overhead, and memory usage before and after deferring the initialization.".clone()
+            let why = "Creating clients, connections, or model loads during module import adds startup cost to ordinary imports, can trigger network or auth work too early, and makes web app startup and worker reuse less predictable."
+            let suggestion = "Move heavy client, connection, or model initialization behind a lazy getter, app startup hook, or dependency injection boundary instead of importing it eagerly at module load time."
+            let measurement = "Compare app startup latency, import-time overhead, and memory usage before and after deferring the initialization."
             let ai = "Refactor ${relative_path} so the heavy initializer is created lazily or during explicit app startup, while preserving existing call sites and lifecycle behavior.".clone()
             let diagnostic = rd_build_diagnostic(
                 context,
-                meta.clone(),
-                relative_path.clone(),
+                meta,
+                relative_path,
                 message,
                 why,
                 suggestion,
@@ -655,7 +655,7 @@ fn rds_pyramid_unwanted_dirs(scan: RepositoryScanContext, target_rel: str) -> Ve
         .split("|")
     let out: Vec<str> = Vec.new()
     let normalized_target = if target_rel == "." || target_rel.len() == 0 {
-        "".clone()
+        ""
     } else {
         let cut = target_rel.len()
         while cut > 0 && target_rel.byte(cut - 1) == 47 {
@@ -759,7 +759,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
         "docs/rules/pyramid-config-scan-unrestricted.md",
     )
     for relative_path in scan.cached_paths() {
-        let lower_path = ascii_lower(relative_path.clone())
+        let lower_path = ascii_lower(relative_path)
         if !lower_path.ends_with(".py") {
             continue
         }
@@ -809,7 +809,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
             }
             let scan_target = match rds_pyramid_first_string_arg(body) {
                 .Some(arg) => arg,
-                .None => ".".clone()
+                .None => "."
             };
             if scan_target.starts_with("/") || scan_target.starts_with("..") {
                 mut_pos = call_start + 11
@@ -820,7 +820,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
                 if slash < relative_path.len() {
                     relative_path[..slash].clone()
                 } else {
-                    ".".clone()
+                    "."
                 }
             };
             let target_rel = if scan_target == "." {
@@ -837,7 +837,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
             }
             let lc = line_column_for_index(text, call_start)
             let unwanted_text = {
-                let out = "".clone()
+                let out = ""
                 let ui: u64 = 0
                 while ui < unwanted.len() {
                     if ui > 0 {
@@ -849,14 +849,14 @@ pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
                 out
             }
             let message = "config.scan call lacks an ignore filter and the scan target \"${scan_target}\" contains likely non-runtime directories: ${unwanted_text}.".clone()
-            let why = "Pyramid's config.scan recursively imports every Python file under the target directory. Without an ignore filter, test utilities, scripts, migrations, and frontend assets may be imported during application startup, increasing startup time and memory use.".clone()
-            let suggestion = "Add an ignore= argument to this config.scan call to exclude directories that do not contain runtime application code (for example: ignore=['^tests', '^scripts', '^migrations', '^frontend', '^docs']).".clone()
-            let measurement = "Restart the application and measure cold-start time and memory footprint before and after adding the ignore filter.".clone()
+            let why = "Pyramid's config.scan recursively imports every Python file under the target directory. Without an ignore filter, test utilities, scripts, migrations, and frontend assets may be imported during application startup, increasing startup time and memory use."
+            let suggestion = "Add an ignore= argument to this config.scan call to exclude directories that do not contain runtime application code (for example: ignore=['^tests', '^scripts', '^migrations', '^frontend', '^docs'])."
+            let measurement = "Restart the application and measure cold-start time and memory footprint before and after adding the ignore filter."
             let ai = "Update ${relative_path} to add an ignore= parameter to the config.scan call on line ${lc.0}, preserving unrelated behavior.".clone()
             let diagnostic = rd_build_diagnostic(
                 context,
-                meta.clone(),
-                relative_path.clone(),
+                meta,
+                relative_path,
                 message,
                 why,
                 suggestion,

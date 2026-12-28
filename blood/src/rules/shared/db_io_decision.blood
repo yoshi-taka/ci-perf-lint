@@ -52,24 +52,24 @@ fn dbio_bitnami_data_dir(image: str) -> Option<str> {
             let after = rest[name.len()..]
             if after.is_empty() || after.starts_with(":") || after.starts_with("/") {
                 if name == "mysql" {
-                    return .Some("/bitnami/mysql".clone())
+                    return .Some("/bitnami/mysql")
                 }
                 if name == "mariadb" {
-                    return .Some("/bitnami/mariadb".clone())
+                    return .Some("/bitnami/mariadb")
                 }
                 if name == "postgresql" {
-                    return .Some("/bitnami/postgresql".clone())
+                    return .Some("/bitnami/postgresql")
                 }
                 if name == "mongodb" {
-                    return .Some("/bitnami/mongodb".clone())
+                    return .Some("/bitnami/mongodb")
                 }
                 if name == "kafka" {
-                    return .Some("/bitnami/kafka".clone())
+                    return .Some("/bitnami/kafka")
                 }
                 if name == "rabbitmq" {
-                    return .Some("/bitnami/rabbitmq".clone())
+                    return .Some("/bitnami/rabbitmq")
                 }
-                return .Some("/bitnami/minio/data".clone())
+                return .Some("/bitnami/minio/data")
             }
         }
     }
@@ -78,27 +78,27 @@ fn dbio_bitnami_data_dir(image: str) -> Option<str> {
 
 pub fn dbio_data_dir(db_type: DbType) -> str {
     match db_type {
-        .Mysql => "/var/lib/mysql".clone(),
-        .Postgres => "/var/lib/postgresql/data".clone(),
-        .Mongodb => "/data/db".clone(),
-        .Clickhouse => "/var/lib/clickhouse".clone(),
-        .Cockroachdb => "/cockroach/cockroach-data".clone(),
-        .Minio => "/data".clone(),
-        .Kafka => "/var/lib/kafka/data".clone(),
-        .Rabbitmq => "/var/lib/rabbitmq".clone()
+        .Mysql => "/var/lib/mysql",
+        .Postgres => "/var/lib/postgresql/data",
+        .Mongodb => "/data/db",
+        .Clickhouse => "/var/lib/clickhouse",
+        .Cockroachdb => "/cockroach/cockroach-data",
+        .Minio => "/data",
+        .Kafka => "/var/lib/kafka/data",
+        .Rabbitmq => "/var/lib/rabbitmq"
     }
 }
 
 pub fn dbio_name(db_type: DbType) -> str {
     match db_type {
-        .Mysql => "MySQL".clone(),
-        .Postgres => "PostgreSQL".clone(),
-        .Mongodb => "MongoDB".clone(),
-        .Clickhouse => "ClickHouse".clone(),
-        .Cockroachdb => "CockroachDB".clone(),
-        .Minio => "MinIO".clone(),
-        .Kafka => "Kafka".clone(),
-        .Rabbitmq => "RabbitMQ".clone()
+        .Mysql => "MySQL",
+        .Postgres => "PostgreSQL",
+        .Mongodb => "MongoDB",
+        .Clickhouse => "ClickHouse",
+        .Cockroachdb => "CockroachDB",
+        .Minio => "MinIO",
+        .Kafka => "Kafka",
+        .Rabbitmq => "RabbitMQ"
     }
 }
 
@@ -120,11 +120,11 @@ pub fn dbio_default_data_dir(db_type: DbType, image: str) -> str {
         let rest = normalized[12..]
         let rest2 = if rest.starts_with("-native") { rest[7..] } else { rest }
         if rest2.is_empty() || rest2.starts_with(":") || rest2.starts_with("/") {
-            return "/tmp/kraft-combined-logs".clone()
+            return "/tmp/kraft-combined-logs"
         }
     }
     if dbio_starts_image(normalized, "wurstmeister/kafka") {
-        return "/kafka/kafka-logs".clone()
+        return "/kafka/kafka-logs"
     }
     dbio_data_dir(db_type)
 }
@@ -144,7 +144,7 @@ fn dbio_parse_two_digits(text: str, at: u64) -> Option<u64> {
 fn dbio_postgres_major(image: str) -> Option<u64> {
     let normalized = dbio_normalized_image_name(image)
     let colon = normalized.find(":") ?? 0
-    let tag = if normalized.contains(":") { normalized[colon + 1..].clone() } else { "".clone() }
+    let tag = if normalized.contains(":") { normalized[colon + 1..].clone() } else { "" }
     let lower = ascii_lower(tag)
     let i: u64 = 0
     while i + 2 <= lower.len() {
@@ -253,9 +253,9 @@ pub fn dbio_postgres_tmpfs_path(image: str, env: Option<YamlValue>) -> Option<st
     match dbio_postgres_major(image) {
         .Some(major) => {
             if major >= 18 {
-                return .Some("/var/lib/postgresql".clone())
+                return .Some("/var/lib/postgresql")
             }
-            return .Some("/var/lib/postgresql/data".clone())
+            return .Some("/var/lib/postgresql/data")
         }
         .None => {}
     }
@@ -560,7 +560,7 @@ pub fn dbio_tmpfs_covers_data_dir(paths: Vec<str>, data_dir: str) -> bool {
             normalized = normalized[..normalized.len() - 1].clone()
         }
         if normalized.is_empty() {
-            normalized = "/".clone()
+            normalized = "/"
         }
         if data_dir == normalized || data_dir.starts_with("${normalized}/") {
             return true

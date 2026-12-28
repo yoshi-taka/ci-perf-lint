@@ -50,20 +50,20 @@ fn pv_parse_digits(text: str, start: u64) -> Option<(u64, u64)> {
 }
 
 fn pv_parse_version_at(text: str, start: u64) -> Option<(u64, Option<u64>, Option<u64>, u64)> {
-    let .Some((major, after1)) = pv_parse_digits(text.clone(), start) else { return .None }
+    let .Some((major, after1)) = pv_parse_digits(text, start) else { return .None }
     let mut_minor: Option<u64> = .None
     let mut_patch: Option<u64> = .None
     let mut_i = after1
     if mut_i < text.len() && text.byte(mut_i) == 46 {
         if mut_i + 1 < text.len() && pv_is_digit(text.byte(mut_i + 1)) {
-            let .Some((minor, after2)) = pv_parse_digits(text.clone(), mut_i + 1) else {
+            let .Some((minor, after2)) = pv_parse_digits(text, mut_i + 1) else {
                 return .Some((major, .None, .None, mut_i))
             }
             mut_minor = .Some(minor)
             mut_i = after2
             if mut_i < text.len() && text.byte(mut_i) == 46 {
                 if mut_i + 1 < text.len() && pv_is_digit(text.byte(mut_i + 1)) {
-                    let .Some((patch, after3)) = pv_parse_digits(text.clone(), mut_i + 1) else {
+                    let .Some((patch, after3)) = pv_parse_digits(text, mut_i + 1) else {
                         return .Some((major, mut_minor, .None, mut_i))
                     }
                     mut_patch = .Some(patch)
@@ -138,7 +138,7 @@ fn pv_python311_satisfies(alternative: str) -> bool {
         if clause.len() == 0 {
             continue
         }
-        let op = "==".clone()
+        let op = "=="
         let i: u64 = 0
         if clause.starts_with("<=") {
             op = "<="
@@ -168,7 +168,7 @@ fn pv_python311_satisfies(alternative: str) -> bool {
         if i >= clause.len() {
             continue
         }
-        let parsed = pv_parse_version_at(clause.clone(), i)
+        let parsed = pv_parse_version_at(clause, i)
         let .Some((major, minor, patch, after)) = parsed else { continue }
         let mut_wildcard = after + 1 < clause.len() && clause.byte(after) == 46
             && clause.byte(after + 1) == 42
@@ -220,7 +220,7 @@ fn pv_requires_below_311(spec: str) -> bool {
         let rel = cleaned[pos..].find("==") ?? cleaned.len()
         if rel >= cleaned.len() { break }
         let idx = pos + rel
-        match pv_parse_version_at(cleaned.clone(), idx + 2) {
+        match pv_parse_version_at(cleaned, idx + 2) {
             .Some((major, minor, _patch, _after)) => {
                 if pyver_python_version_is_below_311(.Some(major), minor) {
                     return true
@@ -237,7 +237,7 @@ fn pv_requires_below_311(spec: str) -> bool {
         while idx_bare < cleaned.len() && !pv_is_digit(cleaned.byte(idx_bare)) {
             idx_bare += 1
         }
-        match pv_parse_version_at(cleaned.clone(), idx_bare) {
+        match pv_parse_version_at(cleaned, idx_bare) {
             .Some((major, minor, _patch, _after)) => {
                 if pyver_python_version_is_below_311(.Some(major), minor) {
                     return true
@@ -257,7 +257,7 @@ fn pv_requires_below_311(spec: str) -> bool {
         if inclusive {
             start += 1
         }
-        match pv_parse_version_at(cleaned.clone(), start) {
+        match pv_parse_version_at(cleaned, start) {
             .Some((major, minor, _patch, _after)) => {
                 let mi = minor ?? 0
                 if major < 3 {
@@ -280,7 +280,7 @@ fn pv_requires_below_311(spec: str) -> bool {
         let rel = cleaned[tpos..].find("~=") ?? cleaned.len()
         if rel >= cleaned.len() { break }
         let idx = tpos + rel
-        match pv_parse_version_at(cleaned.clone(), idx + 2) {
+        match pv_parse_version_at(cleaned, idx + 2) {
             .Some((major, minor, patch, _after)) => {
                 if patch.is_some() {
                     let mi = minor ?? 0
@@ -300,7 +300,7 @@ fn pv_extract_literal(text: str) -> Option<(u64, u64)> {
     let i: u64 = 0
     while i < text.len() {
         if pv_is_digit(text.byte(i)) {
-            match pv_parse_version_at(text.clone(), i) {
+            match pv_parse_version_at(text, i) {
                 .Some((major, minor, _patch, _after)) => {
                     let .Some(mi) = minor else {
                         i += 1
@@ -355,7 +355,7 @@ fn pv_pyproject_occurrence(text: str, relative: str) -> Option<PvOccurrence> {
         if !in_project {
             continue
         }
-        let lower = ascii_lower(trimmed.clone())
+        let lower = ascii_lower(trimmed)
         if lower.starts_with("requires-python") {
             let eq = trimmed.find("=") ?? trimmed.len()
             if eq < trimmed.len() {
@@ -363,9 +363,9 @@ fn pv_pyproject_occurrence(text: str, relative: str) -> Option<PvOccurrence> {
                 let hash = raw_value.find("#") ?? raw_value.len()
                 let raw_no_comment = raw_value[..hash].trim().clone()
                 let value = pv_strip_quotes(raw_no_comment)
-                if pv_requires_below_311(value.clone()) {
+                if pv_requires_below_311(value) {
                     let normalized = {
-                        let out = "".clone()
+                        let out = ""
                         let mut_space = false
                         for ch in value.split(" ") {
                             if ch.len() == 0 {
@@ -374,7 +374,7 @@ fn pv_pyproject_occurrence(text: str, relative: str) -> Option<PvOccurrence> {
                                     mut_space = true
                                 }
                             } else {
-                                out.push(ch.clone())
+                                out.push(ch)
                                 mut_space = false
                             }
                         }
@@ -397,7 +397,7 @@ fn pv_setup_cfg_occurrence(text: str, relative: str) -> Option<PvOccurrence> {
     for raw in text.split("\n") {
         line_no += 1
         let trimmed = raw.trim().clone()
-        let lower = ascii_lower(trimmed.clone())
+        let lower = ascii_lower(trimmed)
         if lower.starts_with("python_requires") {
             let eq = trimmed.find("=") ?? trimmed.len()
             if eq < trimmed.len() {
@@ -406,7 +406,7 @@ fn pv_setup_cfg_occurrence(text: str, relative: str) -> Option<PvOccurrence> {
                 let semi = value.find(";") ?? value.len()
                 let cut = if hash < semi { hash } else { semi }
                 value = value[..cut].trim().clone()
-                if pv_requires_below_311(value.clone()) {
+                if pv_requires_below_311(value) {
                     return .Some(PvOccurrence {
                         version_spec: value,
                         path: relative.clone(),
@@ -426,7 +426,7 @@ fn pv_extract_basepython(text: str) -> Option<(u64, u64, u64)> {
     for raw in text.split("\n") {
         line_no += 1
         let trimmed = raw.trim().clone()
-        let lower = ascii_lower(trimmed.clone())
+        let lower = ascii_lower(trimmed)
         if !lower.starts_with("basepython") {
             continue
         }
@@ -435,7 +435,7 @@ fn pv_extract_basepython(text: str) -> Option<(u64, u64, u64)> {
             continue
         }
         let value = trimmed[eq + 1..].trim().clone()
-        let vl = ascii_lower(value.clone())
+        let vl = ascii_lower(value)
         if vl.starts_with("python") {
             value = value[6..].clone()
         }
@@ -446,7 +446,7 @@ fn pv_extract_basepython(text: str) -> Option<(u64, u64, u64)> {
         while start < value.len() && !pv_is_digit(value.byte(start)) {
             start += 1
         }
-        match pv_parse_version_at(value.clone(), start) {
+        match pv_parse_version_at(value, start) {
             .Some((major, Some(minor), _patch, _after)) => {
                 if !pyver_python_version_is_below_311(.Some(major), .Some(minor)) {
                     saw_new = true
@@ -477,8 +477,8 @@ fn pv_version_file_occurrence(text: str, relative: str) -> Option<PvOccurrence> 
         return .None
     }
     let value = requests[0].0.clone()
-    let check = value.clone()
-    let lower = ascii_lower(check.clone())
+    let check = value
+    let lower = ascii_lower(check)
     for prefix in ["cpython-", "cpython@", "python-", "python@"] {
         if lower.starts_with(prefix) {
             check = check[prefix.len()..].clone()
@@ -488,7 +488,7 @@ fn pv_version_file_occurrence(text: str, relative: str) -> Option<PvOccurrence> 
     if check.starts_with("v") {
         check = check[1..].clone()
     }
-    match pv_parse_version_at(check.clone(), 0) {
+    match pv_parse_version_at(check, 0) {
         .Some((major, Some(minor), _patch, after)) => {
             if after < check.len() && check.byte(after) == 46 {
                 return .None
@@ -520,11 +520,11 @@ pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagn
     )
     for dir in pv_project_dirs(scan) {
         let mut_occ: Option<PvOccurrence> = .None
-        let pyproject_rel = pv_join(dir.clone(), "pyproject.toml".clone())
-        if pv_has(scan, pyproject_rel.clone()) {
-            match pv_cached(scan, pyproject_rel.clone()) {
+        let pyproject_rel = pv_join(dir, "pyproject.toml")
+        if pv_has(scan, pyproject_rel) {
+            match pv_cached(scan, pyproject_rel) {
                 .Some(text) => {
-                    match pv_pyproject_occurrence(text, pyproject_rel.clone()) {
+                    match pv_pyproject_occurrence(text, pyproject_rel) {
                         .Some(o) => mut_occ = .Some(o),
                         .None => {}
                     }
@@ -533,11 +533,11 @@ pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagn
             }
         }
         if mut_occ.is_none() {
-            let setup_rel = pv_join(dir.clone(), "setup.cfg".clone())
-            if pv_has(scan, setup_rel.clone()) {
-                match pv_cached(scan, setup_rel.clone()) {
+            let setup_rel = pv_join(dir, "setup.cfg")
+            if pv_has(scan, setup_rel) {
+                match pv_cached(scan, setup_rel) {
                     .Some(text) => {
-                        match pv_setup_cfg_occurrence(text, setup_rel.clone()) {
+                        match pv_setup_cfg_occurrence(text, setup_rel) {
                             .Some(o) => mut_occ = .Some(o),
                             .None => {}
                         }
@@ -547,9 +547,9 @@ pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagn
             }
         }
         if mut_occ.is_none() {
-            let tox_rel = pv_join(dir.clone(), "tox.ini".clone())
-            if pv_has(scan, tox_rel.clone()) {
-                match pv_cached(scan, tox_rel.clone()) {
+            let tox_rel = pv_join(dir, "tox.ini")
+            if pv_has(scan, tox_rel) {
+                match pv_cached(scan, tox_rel) {
                     .Some(text) => {
                         match pv_extract_basepython(text) {
                             .Some((major, minor, line)) => {
@@ -568,11 +568,11 @@ pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagn
         }
         if mut_occ.is_none() {
             for name in [".python-version", "runtime.txt"] {
-                let rel = pv_join(dir.clone(), name.clone())
-                if pv_has(scan, rel.clone()) {
-                    match pv_cached(scan, rel.clone()) {
+                let rel = pv_join(dir, name)
+                if pv_has(scan, rel) {
+                    match pv_cached(scan, rel) {
                         .Some(text) => {
-                            match pv_version_file_occurrence(text, rel.clone()) {
+                            match pv_version_file_occurrence(text, rel) {
                                 .Some(o) => {
                                     mut_occ = .Some(o)
                                     break
@@ -589,12 +589,12 @@ pub fn collect_python_version_3_11_repository(context: RuleContext) -> Vec<Diagn
             .Some(o) => o,
             .None => continue
         }
-        let dir_label = if dir == "." { "Repository".clone() } else { dir.clone() }
+        let dir_label = if dir == "." { "Repository" } else { dir.clone() }
         let message = "${dir_label} has Python configuration below 3.11 (${occ.version_spec}) in ${occ.path}.".clone()
         let ai = "Review ${occ.path} at ${occ.line}:1 for project \"${dir}\". This is local configuration evidence, not proof of the CI runtime or wasted work. Consider Python 3.11+ only for tooling that does not require an older runtime. Preserve supported-version matrices, requires-python/package support declarations and intentional compatibility environments; do not raise a support floor or remove an old-version test solely for speed. Verify the actual command/cwd and dependency compatibility, then measure total job time. Do not infer another project's version or upgrade all workspace members.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
+            meta,
             occ.path.clone(),
             message,
             prefer_python_311_why().clone(),

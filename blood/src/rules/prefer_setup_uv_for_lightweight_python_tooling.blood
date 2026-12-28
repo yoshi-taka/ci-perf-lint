@@ -100,7 +100,7 @@ pub fn check_prefer_setup_uv_for_lightweight_python_tooling(
         }
         let package_manager_text = match package_manager {
             .Some(family) => "${family.label()}-based",
-            .None => "python-based".clone()
+            .None => "python-based"
         }
 
         let anchor_index: Option<u64> = .None

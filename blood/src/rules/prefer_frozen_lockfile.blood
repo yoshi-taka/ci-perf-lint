@@ -219,7 +219,7 @@ fn check_prefer_frozen_lockfile_inner(
         let env: Map<str, YamlValue> = Map.new()
         let cwd: Option<str> = match step.working_directory {
             .Some(dir) => .Some(dir.clone()),
-            .None => .Some(".".clone())
+            .None => .Some(".")
         }
         let job_index: Option<u64> = .None
         let j: u64 = 0
@@ -360,20 +360,20 @@ fn check_prefer_frozen_lockfile_inner(
                                 match cwd {
                                     .Some(dir) => {
                                         let in_cwd = dir == "." || dir.len() == 0
-                                        let npmrc_path = if in_cwd { ".npmrc".clone() } else { "${dir}/.npmrc".clone() };
-                                        let npmrc_text: Option<str> = if scan.cached_has(npmrc_path.clone())
-                                            || scan.cached_text(npmrc_path.clone()).is_some()
+                                        let npmrc_path = if in_cwd { ".npmrc" } else { "${dir}/.npmrc".clone() };
+                                        let npmrc_text: Option<str> = if scan.cached_has(npmrc_path)
+                                            || scan.cached_text(npmrc_path).is_some()
                                         {
-                                            scan.cached_text(npmrc_path.clone())
+                                            scan.cached_text(npmrc_path)
                                         } else {
                                             .None
                                         };
                                         let root_text: Option<str> = if in_cwd {
                                             .None
-                                        } else if scan.cached_has(".npmrc".clone())
-                                            || scan.cached_text(".npmrc".clone()).is_some()
+                                        } else if scan.cached_has(".npmrc")
+                                            || scan.cached_text(".npmrc").is_some()
                                         {
-                                            scan.cached_text(".npmrc".clone())
+                                            scan.cached_text(".npmrc")
                                         } else {
                                             .None
                                         };
@@ -384,13 +384,13 @@ fn check_prefer_frozen_lockfile_inner(
                                                 .None => .None
                                             }
                                         };
-                                        let lock_path = if in_cwd { "pnpm-lock.yaml".clone() } else { "${dir}/pnpm-lock.yaml".clone() };
-                                        let lock_in_cwd = scan.cached_has(lock_path.clone())
-                                            || scan.cached_text(lock_path.clone()).is_some();
-                                        let root_workspace = scan.cached_has("pnpm-workspace.yaml".clone())
-                                            || scan.cached_text("pnpm-workspace.yaml".clone()).is_some();
-                                        let root_lock = scan.cached_has("pnpm-lock.yaml".clone())
-                                            || scan.cached_text("pnpm-lock.yaml".clone()).is_some();
+                                        let lock_path = if in_cwd { "pnpm-lock.yaml" } else { "${dir}/pnpm-lock.yaml".clone() };
+                                        let lock_in_cwd = scan.cached_has(lock_path)
+                                            || scan.cached_text(lock_path).is_some();
+                                        let root_workspace = scan.cached_has("pnpm-workspace.yaml")
+                                            || scan.cached_text("pnpm-workspace.yaml").is_some();
+                                        let root_lock = scan.cached_has("pnpm-lock.yaml")
+                                            || scan.cached_text("pnpm-lock.yaml").is_some();
                                         let has_lock = lock_in_cwd || (root_workspace && root_lock);
                                         if configured != .Some(false) && has_lock {
                                             pnpm_suppressed = true

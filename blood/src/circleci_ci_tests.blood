@@ -10,7 +10,7 @@ test "CircleCI legacy convenience image diagnostic" {
     assert doc.jobs[0].docker_images[0].image == "circleci/node:18"
     let docs = Vec.new()
     docs.push(doc)
-    let findings = collect_circleci_legacy_convenience_image(docs.clone())
+    let findings = collect_circleci_legacy_convenience_image(docs)
     assert findings.len() == 1
     assert findings[0].rule_id == "circleci-legacy-convenience-image"
     assert findings[0].severity == .Warning
@@ -23,7 +23,7 @@ test "CircleCI legacy convenience image diagnostic" {
     assert findings[0].message.contains("job \"build\"")
     assert findings[0].message.contains("cimg/node:18.20")
     assert findings[0].docs_path == "docs/rules/circleci-legacy-convenience-image.md"
-    assert collect_circleci_checkout_uses_full_clone(docs.clone()).len() == 0
+    assert collect_circleci_checkout_uses_full_clone(docs).len() == 0
     assert collect_circleci_unnecessary_setup_remote_docker(docs).len() == 0
 }
 
@@ -32,7 +32,7 @@ test "CircleCI checkout full clone diagnostic and unresolved skip" {
     let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
     let docs = Vec.new()
     docs.push(doc)
-    let findings = collect_circleci_checkout_uses_full_clone(docs.clone())
+    let findings = collect_circleci_checkout_uses_full_clone(docs)
     assert findings.len() == 1
     assert findings[0].rule_id == "circleci-checkout-uses-full-clone"
     assert findings[0].severity == .Suggestion
@@ -75,7 +75,7 @@ test "CircleCI node_modules cache with npm ci diagnostic" {
     assert doc.invocations[0].alias == "build"
     let docs = Vec.new()
     docs.push(doc)
-    let findings = collect_circleci_node_modules_cache_with_npm_ci(docs.clone())
+    let findings = collect_circleci_node_modules_cache_with_npm_ci(docs)
     assert findings.len() == 1
     assert findings[0].rule_id == "circleci-node-modules-cache-with-npm-ci"
     assert findings[0].severity == .Warning
@@ -109,7 +109,7 @@ test "CircleCI parallelism without test splitting diagnostic" {
     let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
     let docs = Vec.new()
     docs.push(doc)
-    let findings = collect_circleci_parallelism_without_test_splitting(docs.clone())
+    let findings = collect_circleci_parallelism_without_test_splitting(docs)
     assert findings.len() == 1
     assert findings[0].rule_id == "circleci-parallelism-without-test-splitting"
     assert findings[0].severity == .Warning
@@ -159,7 +159,7 @@ test "CircleCI checkout with full workspace diagnostic" {
     assert doc.invocations[1].requires_jobs[0] == "build"
     let docs = Vec.new()
     docs.push(doc)
-    let findings = collect_circleci_checkout_with_full_workspace(docs.clone())
+    let findings = collect_circleci_checkout_with_full_workspace(docs)
     assert findings.len() == 1
     assert findings[0].rule_id == "circleci-checkout-with-full-workspace"
     assert findings[0].severity == .Warning
@@ -188,7 +188,7 @@ test "CircleCI jest without max workers diagnostic" {
     let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
     let docs = Vec.new()
     docs.push(doc)
-    let findings = collect_circleci_jest_without_max_workers(docs.clone(), .None)
+    let findings = collect_circleci_jest_without_max_workers(docs, .None)
     assert findings.len() == 1
     assert findings[0].rule_id == "circleci-jest-without-max-workers"
     assert findings[0].severity == .Warning
@@ -208,8 +208,8 @@ test "CircleCI jest without max workers diagnostic" {
 
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert(
-        "jest.config.js".clone(),
-        "module.exports = { maxWorkers: \"50%\" };\n".clone(),
+        "jest.config.js",
+        "module.exports = { maxWorkers: \"50%\" };\n",
     )
     let percent = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - run: npx jest\nworkflows:\n  ci:\n    jobs:\n      - test\n"
     let dp = parse_circleci("/repo/.circleci/config.yml", "/repo", percent)?
@@ -223,8 +223,8 @@ test "CircleCI jest without max workers diagnostic" {
 
     let scan_pkg = RepositoryScanContext.new(".")
     let _ = scan_pkg.text_cache.insert(
-        "package.json".clone(),
-        "{\"scripts\":{\"test\":\"jest --maxWorkers=2\"}}\n".clone(),
+        "package.json",
+        "{\"scripts\":{\"test\":\"jest --maxWorkers=2\"}}\n",
     )
     let indirect = "version: 2.1\njobs:\n  test:\n    docker:\n      - image: cimg/node:20.20\n    steps:\n      - run: npm test\nworkflows:\n  ci:\n    jobs:\n      - test\n"
     let di = parse_circleci("/repo/.circleci/config.yml", "/repo", indirect)?
@@ -238,7 +238,7 @@ test "CircleCI duplicate test across jobs diagnostic" {
     let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
     let docs = Vec.new()
     docs.push(doc)
-    let findings = collect_circleci_duplicate_test_across_jobs(docs.clone())
+    let findings = collect_circleci_duplicate_test_across_jobs(docs)
     assert findings.len() == 1
     assert findings[0].rule_id == "circleci-duplicate-test-across-jobs"
     assert findings[0].severity == .Warning

@@ -283,7 +283,7 @@ fn msd_scan_group_before_splits(text: str, mut out: Vec<MatrixShardCommandCandid
                                         || !msd_is_word_byte(text.byte(after_num))
                                     {
                                         out.push(MatrixShardCommandCandidate {
-                                            axis: ascii_lower(axis.clone()),
+                                            axis: ascii_lower(axis),
                                             denominator: denom,
                                         })
                                         next_from = after_num

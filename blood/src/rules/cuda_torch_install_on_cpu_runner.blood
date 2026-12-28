@@ -155,7 +155,7 @@ fn ctc_merge_env(base: Map<str, str>, extra: Map<str, str>) -> Map<str, str> {
 fn ctc_yaml_env_string(value: YamlValue) -> str {
     match value {
         .Str(s) => s.clone(),
-        _ => "__ctc_non_string__".clone()
+        _ => "__ctc_non_string__"
     }
 }
 
@@ -342,16 +342,16 @@ fn ctc_torch_package_name(token: str) -> Option<str> {
         && starts_with_at_ci(token, 5, "vision")
         && ctc_valid_package_boundary(token, 11)
     {
-        return .Some("torchvision".clone())
+        return .Some("torchvision")
     }
     if token.len() >= 10
         && starts_with_at_ci(token, 5, "audio")
         && ctc_valid_package_boundary(token, 10)
     {
-        return .Some("torchaudio".clone())
+        return .Some("torchaudio")
     }
     if ctc_valid_package_boundary(token, 5) {
-        return .Some("torch".clone())
+        return .Some("torch")
     }
     .None
 }

@@ -181,7 +181,7 @@ fn p311_matrix_keys_for_job(workflow: WorkflowDocument, job: WorkflowJob) -> Vec
         return keys
     }
     let fallback: Vec<str> = Vec.new()
-    fallback.push("python-version".clone())
+    fallback.push("python-version")
     fallback
 }
 

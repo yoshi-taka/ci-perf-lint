@@ -200,9 +200,9 @@ pub fn read_python_project_metadata(
     }
     let hatch_enabled = hatch_format.len() > 0
     let hatch_prefix = if hatch_format == "standalone" {
-        "envs".clone()
+        "envs"
     } else {
-        "tool.hatch.envs".clone()
+        "tool.hatch.envs"
     }
     let table = ""
     let table_parts: Vec<str> = Vec.new()
@@ -226,13 +226,13 @@ pub fn read_python_project_metadata(
             if inner.len() == 0 {
                 return .None
             }
-            let parts = ppm_split_parts(inner.clone())
+            let parts = ppm_split_parts(inner)
             if read_pdm_config && (inner == "use_uv" || inner.starts_with("use_uv.")) {
                 return .None
             }
             table = inner.clone()
             table_parts = parts.clone()
-            if hatch_enabled && ppm_prefix_matches(parts.clone(), hatch_prefix.clone()) {
+            if hatch_enabled && ppm_prefix_matches(parts, hatch_prefix) {
                 result.hatch_has_environments = true
                 let pref_len = hatch_prefix.split(".").len()
                 let inside = parts.slice(pref_len, parts.len())
@@ -247,7 +247,7 @@ pub fn read_python_project_metadata(
             }
             continue
         }
-        let eq_index = ppm_find_eq(line.clone())
+        let eq_index = ppm_find_eq(line)
         if eq_index < 0 {
             return .None
         }
@@ -257,7 +257,7 @@ pub fn read_python_project_metadata(
         if key_text.len() == 0 {
             return .None
         }
-        let key_parts = ppm_split_parts(key_text.clone())
+        let key_parts = ppm_split_parts(key_text)
         if read_pdm_config && table.len() == 0 && key_text == "use_uv" {
             match ppm_parse_bool(value_text) {
                 .Some(b) => {
@@ -278,7 +278,7 @@ pub fn read_python_project_metadata(
             for p in key_parts.clone() {
                 full.push(p.clone())
             }
-            if ppm_prefix_matches(full.clone(), hatch_prefix.clone()) {
+            if ppm_prefix_matches(full, hatch_prefix) {
                 result.hatch_has_environments = true
                 let pref_len = hatch_prefix.split(".").len()
                 let inside = full.slice(pref_len, full.len())
@@ -294,7 +294,7 @@ pub fn read_python_project_metadata(
                 {
                     env.unknown = true
                 } else if inside.len() == 2 && settings.contains(inside[1].clone()) {
-                    env = ppm_set_env_field(env.clone(), inside[1].clone(), value_text)
+                    env = ppm_set_env_field(env, inside[1].clone(), value_text)
                 } else {
                     // Unrelated env key; ignore.
                 }

@@ -2,11 +2,11 @@ namespace actions_performance_lint
 
 fn re_test_wf(path: str, concurrency: bool, timeout: str) -> WorkflowDocument fails { WorkflowParseError } {
     let concurrency_block = if concurrency {
-        "concurrency:\n  group: ci\n  cancel-in-progress: true\n".clone()
+        "concurrency:\n  group: ci\n  cancel-in-progress: true\n"
     } else {
-        "".clone()
+        ""
     }
-    let timeout_line = if timeout.len() > 0 { "    timeout-minutes: $timeout\n" } else { "".clone() }
+    let timeout_line = if timeout.len() > 0 { "    timeout-minutes: $timeout\n" } else { "" }
     parse_workflow(
         path,
         "",
@@ -22,7 +22,7 @@ fn re_test_context() -> (WorkflowDocument, RuleContext) fails { WorkflowParseErr
     wfs.push(re_test_wf("w3.yml", true, "10")?)
     wfs.push(re_test_wf("w4.yml", true, "10")?)
     let ctx = RuleContext.new()
-    ctx.repository.similar_workflows = collect_similar_workflow_signals(wfs.clone())
+    ctx.repository.similar_workflows = collect_similar_workflow_signals(wfs)
     ctx.repository.repo_precedents = collect_repository_precedent_signals(wfs)
     (w1, ctx)
 }

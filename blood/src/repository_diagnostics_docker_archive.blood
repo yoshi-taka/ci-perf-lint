@@ -82,7 +82,7 @@ fn da_command_option(tokens: Vec<str>, name: str) -> Option<str> {
 }
 
 fn da_line_word_after(text: str, word: str) -> bool {
-    if !text.starts_with(word.clone()) {
+    if !text.starts_with(word) {
         return false
     }
     if text.len() == word.len() {
@@ -94,7 +94,7 @@ fn da_line_word_after(text: str, word: str) -> bool {
 
 fn da_line_starts_control(trimmed: str) -> bool {
     for word in ["for", "while", "until", "if"] {
-        if trimmed.starts_with(word.clone()) && trimmed.len() > word.len() {
+        if trimmed.starts_with(word) && trimmed.len() > word.len() {
             let b = trimmed.byte(word.len())
             if b == 32 || b == 9 {
                 return true
@@ -105,23 +105,23 @@ fn da_line_starts_control(trimmed: str) -> bool {
 }
 
 fn da_line_done_fi(trimmed: str) -> bool {
-    if da_line_word_after(trimmed.clone(), "done".clone()) {
+    if da_line_word_after(trimmed, "done") {
         return true
     }
-    da_line_word_after(trimmed, "fi".clone())
+    da_line_word_after(trimmed, "fi")
 }
 
 fn da_line_exit_return(trimmed: str) -> bool {
-    if da_line_word_after(trimmed.clone(), "exit".clone()) {
+    if da_line_word_after(trimmed, "exit") {
         return true
     }
-    da_line_word_after(trimmed, "return".clone())
+    da_line_word_after(trimmed, "return")
 }
 
 fn da_word_in_text(text: str, word: str) -> bool {
     let mut_from: u64 = 0
     while mut_from < text.len() {
-        let rel = text[mut_from..].find(word.clone()) ?? text.len()
+        let rel = text[mut_from..].find(word) ?? text.len()
         if rel >= text.len() {
             return false
         }
@@ -142,7 +142,7 @@ fn da_line_skip_flow(trimmed: str) -> bool {
         return true
     }
     for word in ["then", "else", "case", "function"] {
-        if da_word_in_text(trimmed.clone(), word) {
+        if da_word_in_text(trimmed, word) {
             return true
         }
     }
@@ -209,13 +209,13 @@ fn da_add_unique(mut items: Vec<str>, value: str) {
 fn da_note_pack(command: DrsDirect, directory: str, pack_dirs: Vec<str>) -> Vec<str> {
     let out = pack_dirs.clone()
     if command.name != "npm" || command.args.len() == 0 || command.args[0] != "pack"
-        || command.args.contains("--dry-run".clone())
+        || command.args.contains("--dry-run")
     {
         return out
     }
-    match da_command_option(command.args.clone(), "--pack-destination".clone()) {
+    match da_command_option(command.args, "--pack-destination") {
         .Some(destination) => {
-            if da_literal_path(destination.clone()) {
+            if da_literal_path(destination) {
                 let resolved = da_resolve_relative(directory, destination)
                 if !out.contains(resolved.clone()) {
                     out.push(resolved)
@@ -229,7 +229,7 @@ fn da_note_pack(command: DrsDirect, directory: str, pack_dirs: Vec<str>) -> Vec<
 
 fn da_generated_by_run(run: str, directory: str, start_result: Vec<str>) -> Vec<str> {
     let result = start_result.clone()
-    let commands = shell_commands(run.clone())
+    let commands = shell_commands(run)
     for tokens in commands {
         let inner = if tokens.len() > 0 && tokens[0] == "if" {
             tokens.slice(1, tokens.len())
@@ -243,14 +243,14 @@ fn da_generated_by_run(run: str, directory: str, start_result: Vec<str>) -> Vec<
             return Vec.new()
         }
     }
-    if da_has_function_decl(run.clone()) {
+    if da_has_function_decl(run) {
         return Vec.new()
     }
     let pack_dirs: Vec<str> = Vec.new()
     let mut_depth: u64 = 0
     for raw_line in run.split("\n") {
         let trimmed = raw_line.trim().clone()
-        let first_cmds = shell_commands(trimmed.clone())
+        let first_cmds = shell_commands(trimmed)
         let first_tokens = if first_cmds.len() > 0 { first_cmds[0].clone() } else { Vec.new() }
         let first_inner = if first_tokens.len() > 0 && first_tokens[0] == "if" {
             first_tokens.slice(1, first_tokens.len())
@@ -258,13 +258,13 @@ fn da_generated_by_run(run: str, directory: str, start_result: Vec<str>) -> Vec<
             first_tokens
         }
         let pack_command = drs_direct(first_inner)
-        pack_dirs = da_note_pack(pack_command, directory.clone(), pack_dirs)
-        if da_line_done_fi(trimmed.clone()) {
+        pack_dirs = da_note_pack(pack_command, directory, pack_dirs)
+        if da_line_done_fi(trimmed) {
             if mut_depth > 0 {
                 mut_depth -= 1
             }
         }
-        if da_line_starts_control(trimmed.clone()) {
+        if da_line_starts_control(trimmed) {
             mut_depth += 1
             result = Vec.new()
             continue
@@ -272,25 +272,25 @@ fn da_generated_by_run(run: str, directory: str, start_result: Vec<str>) -> Vec<
         if mut_depth > 0 || trimmed.len() == 0 || trimmed.starts_with("#") {
             continue
         }
-        if da_line_exit_return(trimmed.clone()) {
+        if da_line_exit_return(trimmed) {
             return result
         }
-        if da_line_skip_flow(trimmed.clone()) {
+        if da_line_skip_flow(trimmed) {
             continue
         }
         for tokens in shell_commands(trimmed) {
             let command = drs_direct(tokens)
-            pack_dirs = da_note_pack(command.clone(), directory.clone(), pack_dirs)
+            pack_dirs = da_note_pack(command, directory, pack_dirs)
             if command.name == "mv" && command.args.len() == 2 {
                 let input = command.args[0].clone()
                 let output = command.args[1].clone()
-                if input.ends_with("/*.tgz") && da_literal_path(output.clone())
+                if input.ends_with("/*.tgz") && da_literal_path(output)
                     && output.ends_with(".tgz")
                 {
                     let pack_input = input[..input.len() - 6].clone()
-                    let resolved_input = da_resolve_relative(directory.clone(), pack_input)
+                    let resolved_input = da_resolve_relative(directory, pack_input)
                     if pack_dirs.contains(resolved_input) {
-                        let resolved_output = da_resolve_relative(directory.clone(), output)
+                        let resolved_output = da_resolve_relative(directory, output)
                         da_add_unique(mut result, resolved_output)
                     }
                 }
@@ -308,8 +308,8 @@ fn da_generated_by_run(run: str, directory: str, start_result: Vec<str>) -> Vec<
                     .Some(idx) => {
                         if idx + 1 < command.args.len() {
                             let output = command.args[idx + 1].clone()
-                            if da_literal_path(output.clone()) {
-                                let resolved = da_resolve_relative(directory.clone(), output)
+                            if da_literal_path(output) {
+                                let resolved = da_resolve_relative(directory, output)
                                 da_add_unique(mut result, resolved)
                             }
                         }
@@ -346,8 +346,8 @@ fn da_generated_by_run(run: str, directory: str, start_result: Vec<str>) -> Vec<
                 }
                 match mut_output {
                     .Some(output) => {
-                        if da_literal_path(output.clone()) && output.ends_with(".zip") {
-                            let resolved = da_resolve_relative(directory.clone(), output)
+                        if da_literal_path(output) && output.ends_with(".zip") {
+                            let resolved = da_resolve_relative(directory, output)
                             da_add_unique(mut result, resolved)
                         }
                     }
@@ -358,14 +358,14 @@ fn da_generated_by_run(run: str, directory: str, start_result: Vec<str>) -> Vec<
                     if arg.starts_with("-") {
                         continue
                     }
-                    if !da_literal_path(arg.clone()) {
+                    if !da_literal_path(arg) {
                         result = Vec.new()
                         break
                     }
-                    let removed = da_resolve_relative(directory.clone(), arg)
+                    let removed = da_resolve_relative(directory, arg)
                     let kept: Vec<str> = Vec.new()
                     for file in result.clone() {
-                        if !(file == removed.clone() || file.starts_with("${removed}/".clone())) {
+                        if !(file == removed || file.starts_with("${removed}/".clone())) {
                             kept.push(file.clone())
                         }
                     }
@@ -397,15 +397,15 @@ fn da_collect_generated_inputs(
                     let si: u64 = 0
                     while si < job.steps.len() {
                         let step = job.steps[si].clone()
-                        let uses = ascii_lower(step.uses ?? "".clone())
-                        if starts_with_ci(uses.clone(), "docker/build-push-action@")
-                            || starts_with_ci(uses.clone(), "depot/build-push-action@")
-                            || starts_with_ci(uses.clone(), "useblacksmith/build-push-action@")
+                        let uses = ascii_lower(step.uses ?? "")
+                        if starts_with_ci(uses, "docker/build-push-action@")
+                            || starts_with_ci(uses, "depot/build-push-action@")
+                            || starts_with_ci(uses, "useblacksmith/build-push-action@")
                         {
                             return generated
                         }
-                        let run = step.run ?? "".clone()
-                        let lower_run = ascii_lower(run.clone())
+                        let run = step.run ?? ""
+                        let lower_run = ascii_lower(run)
                         if lower_run.contains("docker buildx build") || lower_run.contains("docker build")
                             || lower_run.contains("depot build")
                             || (lower_run.contains("docker compose") && lower_run.contains("build"))
@@ -425,12 +425,12 @@ fn da_collect_generated_inputs(
                             continue
                         }
                         let wd = workflow_working_directory(workflow, job, step)
-                        if !da_literal_path(wd.clone()) {
+                        if !da_literal_path(wd) {
                             generated = Vec.new()
                             si += 1
                             continue
                         }
-                        let dir_rel = drs_normalize_rel(scan.repo_root.clone(), wd)
+                        let dir_rel = drs_normalize_rel(scan.repo_root, wd)
                         generated = da_generated_by_run(run, dir_rel, generated)
                         si += 1
                     }
@@ -460,7 +460,7 @@ fn da_run_commands(entry: DrsEntry) -> Vec<Vec<str>> {
         }
         return out
     }
-    if da_content_unsafe(content.clone()) {
+    if da_content_unsafe(content) {
         return out
     }
     for tokens_orig in shell_commands(content) {
@@ -598,7 +598,7 @@ fn da_extraction(tokens: Vec<str>, entry: DrsEntry) -> Option<DaExtraction> {
                     file = .Some(args[i + 1].clone())
                     i += 1
                 } else {
-                    file = .Some("".clone())
+                    file = .Some("")
                 }
             } else if arg.starts_with("--file=") {
                 file = .Some(arg[7..].clone())
@@ -606,16 +606,16 @@ fn da_extraction(tokens: Vec<str>, entry: DrsEntry) -> Option<DaExtraction> {
                 file = .Some(arg[2..].clone())
             } else if arg == "-C" || arg == "--directory" {
                 if i + 1 < args.len() {
-                    directory = drs_resolve_path(args[i + 1].clone(), directory.clone(), entry.env.clone())
+                    directory = drs_resolve_path(args[i + 1].clone(), directory, entry.env)
                     i += 1
                 } else {
                     directory = .None
                 }
             } else if arg.starts_with("--directory=") {
-                directory = drs_resolve_path(arg[12..].clone(), directory.clone(), entry.env.clone())
+                directory = drs_resolve_path(arg[12..].clone(), directory, entry.env)
             } else if arg.starts_with("-C") && arg.len() > 2 {
-                directory = drs_resolve_path(arg[2..].clone(), directory.clone(), entry.env.clone())
-            } else if da_tar_short_flags(arg.clone()) {
+                directory = drs_resolve_path(arg[2..].clone(), directory, entry.env)
+            } else if da_tar_short_flags(arg) {
                 let mut_has_x = false
                 let mut_has_f = false
                 let mut_ends_f = false
@@ -667,12 +667,12 @@ fn da_extraction(tokens: Vec<str>, entry: DrsEntry) -> Option<DaExtraction> {
             let arg = args[i].clone()
             if arg == "-d" {
                 if i + 1 < args.len() {
-                    directory = drs_resolve_path(args[i + 1].clone(), entry.workdir.clone(), entry.env.clone())
+                    directory = drs_resolve_path(args[i + 1].clone(), entry.workdir, entry.env)
                     i += 1
                 } else {
                     directory = .None
                 }
-            } else if da_unzip_bool_flag(arg.clone()) {
+            } else if da_unzip_bool_flag(arg) {
             } else if !arg.starts_with("-") && file.is_none() {
                 file = .Some(arg)
             } else {
@@ -682,7 +682,7 @@ fn da_extraction(tokens: Vec<str>, entry: DrsEntry) -> Option<DaExtraction> {
         }
     }
     let .Some(file_value) = file else { return .None }
-    let archive = drs_resolve_path(file_value, entry.workdir.clone(), entry.env.clone())?
+    let archive = drs_resolve_path(file_value, entry.workdir, entry.env)?
     let .Some(directory_value) = directory else { return .None }
     if !mut_extract {
         return .None
@@ -767,7 +767,7 @@ fn da_removes_archive(tokens: Vec<str>, archive: str, entry: DrsEntry) -> bool {
     if files.len() != 1 {
         return false
     }
-    match drs_resolve_path(files[0].clone(), entry.workdir.clone(), entry.env.clone()) {
+    match drs_resolve_path(files[0].clone(), entry.workdir, entry.env) {
         .Some(removed) => removed == archive,
         .None => false
     }
@@ -776,7 +776,7 @@ fn da_removes_archive(tokens: Vec<str>, archive: str, entry: DrsEntry) -> bool {
 fn da_output_verification(tokens: Vec<str>, directory: str, entry: DrsEntry) -> bool {
     let command = drs_direct(tokens)
     if command.name == "node" && command.args.len() == 2 && command.args[1] == "--version" {
-        match drs_resolve_path(command.args[0].clone(), entry.workdir.clone(), entry.env.clone()) {
+        match drs_resolve_path(command.args[0].clone(), entry.workdir, entry.env) {
             .Some(file) => return drs_path_within(file, directory),
             .None => return false
         }
@@ -792,7 +792,7 @@ fn da_output_verification(tokens: Vec<str>, directory: str, entry: DrsEntry) -> 
                 if path.contains("$") || path.contains("`") {
                     return false
                 }
-                match drs_resolve_path(path, entry.workdir.clone(), entry.env.clone()) {
+                match drs_resolve_path(path, entry.workdir, entry.env) {
                     .Some(file) => return drs_path_within(file, directory),
                     .None => return false
                 }
@@ -803,7 +803,7 @@ fn da_output_verification(tokens: Vec<str>, directory: str, entry: DrsEntry) -> 
     if command.name == "chmod" && command.args.len() >= 2 && da_chmod_mode(command.args[0].clone()) {
         let mut_i: u64 = 1
         while mut_i < command.args.len() {
-            match drs_resolve_path(command.args[mut_i].clone(), entry.workdir.clone(), entry.env.clone()) {
+            match drs_resolve_path(command.args[mut_i].clone(), entry.workdir, entry.env) {
                 .Some(file) => {
                     if !drs_path_within(file, directory) {
                         return false
@@ -921,16 +921,16 @@ fn da_chmod_mode(arg: str) -> bool {
 }
 
 fn da_extraction_run(entry: DrsEntry, archive: str) -> Option<DaRunResult> {
-    let commands = da_run_commands(entry.clone())
+    let commands = da_run_commands(entry)
     let mut_extracted: Option<DaExtraction> = .None
     let mut_cleaned = false
     let mut_verified = false
     let directories: Vec<str> = Vec.new()
     for tokens in commands {
-        let extracted_this = da_extraction(tokens.clone(), entry.clone())
+        let extracted_this = da_extraction(tokens, entry)
         let pending_directory = match mut_extracted.clone() {
             .Some(prior) => prior.directory.clone(),
-            .None => "".clone()
+            .None => ""
         }
         if extracted_this.is_some() {
             let .Some(extract) = extracted_this else { return .None }
@@ -943,10 +943,10 @@ fn da_extraction_run(entry: DrsEntry, archive: str) -> Option<DaRunResult> {
             }
             mut_extracted = .Some(extract)
         } else if mut_extracted.is_some() && !mut_cleaned
-            && da_output_verification(tokens.clone(), pending_directory.clone(), entry.clone())
+            && da_output_verification(tokens, pending_directory, entry)
         {
             mut_verified = true
-        } else if mut_extracted.is_some() && da_removes_archive(tokens.clone(), archive.clone(), entry.clone()) {
+        } else if mut_extracted.is_some() && da_removes_archive(tokens, archive, entry) {
             mut_cleaned = true
         } else {
             let command = drs_direct(tokens)
@@ -976,18 +976,18 @@ fn da_extraction_run(entry: DrsEntry, archive: str) -> Option<DaRunResult> {
             {
                 return .None
             }
-            let directory_opt = drs_resolve_path(args[0].clone(), entry.workdir.clone(), entry.env.clone())
+            let directory_opt = drs_resolve_path(args[0].clone(), entry.workdir, entry.env)
             let .Some(directory) = directory_opt else { return .None }
             directories.push(directory)
         }
     }
     let .Some(extracted) = mut_extracted else { return .None }
     for directory in directories.clone() {
-        if !drs_path_within(extracted.directory.clone(), directory) {
+        if !drs_path_within(extracted.directory, directory) {
             return .None
         }
     }
-    if mut_verified && drs_path_within(archive.clone(), extracted.directory.clone()) {
+    if mut_verified && drs_path_within(archive, extracted.directory) {
         return .None
     }
     .Some(DaRunResult {
@@ -1021,7 +1021,7 @@ fn da_local_source_index(instr: RdrtInstr, stages: Vec<DrsStage>) -> Option<u64>
         }
     }
     let .Some(from) = mut_from else { return .None }
-    let lower = ascii_lower(from.clone())
+    let lower = ascii_lower(from)
     for stage in stages {
         let alias_hit = match stage.alias.clone() {
             .Some(a) => a == lower,
@@ -1067,15 +1067,15 @@ fn da_has_only_artifact_exports(
                     return false
                 }
                 if flag.0 == "mount" {
-                    let mut_from = "".clone()
-                    for part in flag.1.clone().split(",") {
+                    let mut_from = ""
+                    for part in flag.1.split(",") {
                         if part.starts_with("from=") {
                             mut_from = part[5..].clone()
                         }
                     }
                     if mut_from.len() > 0 {
-                        let alias_match = match stage.alias.clone() {
-                            .Some(a) => ascii_lower(mut_from.clone()) == a,
+                        let alias_match = match stage.alias {
+                            .Some(a) => ascii_lower(mut_from) == a,
                             .None => false
                         }
                         if alias_match || mut_from == "${stage_index}" || mut_from.contains("$")
@@ -1086,17 +1086,17 @@ fn da_has_only_artifact_exports(
                     }
                 }
             }
-            let source_idx = da_local_source_index(entry.instr.clone(), context.stages.clone())
+            let source_idx = da_local_source_index(entry.instr, context.stages)
             if source_idx != .Some(stage_index) {
                 continue
             }
-            let copy_opt = drs_parse_copy(entry.instr.clone())
+            let copy_opt = drs_parse_copy(entry.instr)
             let .Some(copy) = copy_opt else { return false }
             for value in copy.sources.clone() {
-                let file_opt = drs_resolve_path(value, .Some("/".clone()), Vec.new())
+                let file_opt = drs_resolve_path(value, .Some("/"), Vec.new())
                 let .Some(file) = file_opt else { return false }
-                if !drs_path_within(file.clone(), directory.clone())
-                    || drs_path_within(archive.clone(), file)
+                if !drs_path_within(file, directory)
+                    || drs_path_within(archive, file)
                 {
                     return false
                 }
@@ -1113,7 +1113,7 @@ fn da_find_candidates(stage_index: u64, context: DrsContext) -> Vec<DaArchiveCan
     let mut_index: u64 = 0
     while mut_index < stage.entries.len() {
         let entry = stage.entries[mut_index].clone()
-        let copy_opt = drs_parse_copy(entry.instr.clone())
+        let copy_opt = drs_parse_copy(entry.instr)
         let .Some(copy) = copy_opt else {
             mut_index += 1
             continue
@@ -1130,7 +1130,7 @@ fn da_find_candidates(stage_index: u64, context: DrsContext) -> Vec<DaArchiveCan
             mut_source2 = mut_source2[1..].clone()
         }
         let source = mut_source2.clone()
-        if !da_is_archive_name(source.clone()) {
+        if !da_is_archive_name(source) {
             mut_index += 1
             continue
         }
@@ -1144,12 +1144,12 @@ fn da_find_candidates(stage_index: u64, context: DrsContext) -> Vec<DaArchiveCan
             mut_index += 1
             continue
         }
-        let normalized_source = mbc_posix_normalize(source.clone())
+        let normalized_source = mbc_posix_normalize(source)
         if normalized_source.starts_with("../") {
             mut_index += 1
             continue
         }
-        let archive_opt = drs_resolve_path(copy.dest.clone(), entry.workdir.clone(), entry.env.clone())
+        let archive_opt = drs_resolve_path(copy.dest, entry.workdir, entry.env)
         let .Some(mut_archive) = archive_opt else {
             mut_index += 1
             continue
@@ -1157,7 +1157,7 @@ fn da_find_candidates(stage_index: u64, context: DrsContext) -> Vec<DaArchiveCan
         if copy.dest.ends_with("/") || copy.dest == "."
             || entry.dirs.contains(mut_archive.clone())
         {
-            mut_archive = mbc_posix_join(mut_archive, jcd_basename(source.clone()))
+            mut_archive = mbc_posix_join(mut_archive, jcd_basename(source))
         }
         let following: Vec<DrsEntry> = Vec.new()
         let fi = mut_index + 1
@@ -1188,7 +1188,7 @@ fn da_find_candidates(stage_index: u64, context: DrsContext) -> Vec<DaArchiveCan
             mut_index += 1
             continue
         }
-        let extract_opt = da_extraction_run(next.clone(), mut_archive.clone())
+        let extract_opt = da_extraction_run(next, mut_archive)
         let .Some(extract) = extract_opt else {
             mut_index += 1
             continue
@@ -1215,11 +1215,11 @@ fn da_find_candidates(stage_index: u64, context: DrsContext) -> Vec<DaArchiveCan
                 .Some(ci) => {
                     let cleanup = following[ci].clone()
                     let commands = if cleanup.instr.flags.len() == 0 {
-                        da_run_commands(cleanup.clone())
+                        da_run_commands(cleanup)
                     } else {
                         Vec.new()
                     }
-                    if commands.len() == 1 && da_removes_archive(commands[0].clone(), mut_archive.clone(), cleanup) {
+                    if commands.len() == 1 && da_removes_archive(commands[0].clone(), mut_archive, cleanup) {
                         mut_cleanup_line = .Some(cleanup.instr.start_line)
                         mut_handled = true
                     }
@@ -1230,8 +1230,8 @@ fn da_find_candidates(stage_index: u64, context: DrsContext) -> Vec<DaArchiveCan
                 if da_has_only_artifact_exports(
                     stage_index,
                     mut_index + 1 + ni,
-                    mut_archive.clone(),
-                    extract.directory.clone(),
+                    mut_archive,
+                    extract.directory,
                     context,
                 ) {
                 } else {
@@ -1240,7 +1240,7 @@ fn da_find_candidates(stage_index: u64, context: DrsContext) -> Vec<DaArchiveCan
                 }
             }
         }
-        let mount_target = if drs_path_within(mut_archive.clone(), extract.directory.clone()) {
+        let mount_target = if drs_path_within(mut_archive, extract.directory) {
             "/__ci_perf_lint_archive_${entry.instr.start_line}.input".clone()
         } else {
             mut_archive.clone()
@@ -1269,10 +1269,10 @@ fn da_meta() -> RuleMeta {
 }
 
 fn da_join(items: Vec<str>, sep: str) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < items.len() {
-        if i > 0 { out.push(sep.clone()) }
+        if i > 0 { out.push(sep) }
         out.push(items[i].clone())
         i += 1
     }
@@ -1299,25 +1299,25 @@ pub fn collect_dockerfile_extracts_copied_archive_repository(
         if emitted.contains(file.clone()) {
             continue
         }
-        let text_opt = scan.cached_text(file.clone())
+        let text_opt = scan.cached_text(file)
         let .Some(text) = text_opt else { continue }
         let instructions = rdrt_parse_instructions(text)
-        let context_opt = drs_build_stage_context(instructions, target.target_stage.clone())
+        let context_opt = drs_build_stage_context(instructions, target.target_stage)
         let .Some(stage_ctx) = context_opt else { continue }
         let generated = da_collect_generated_inputs(
             scan,
             workflows,
-            target.clone(),
+            target,
         )
         let evidence: Vec<DaArchiveCandidate> = Vec.new()
         for stage in stage_ctx.stages.clone() {
             if !stage_ctx.reachable.contains(stage.index) {
                 continue
             }
-            let candidates = da_find_candidates(stage.index, stage_ctx.clone())
+            let candidates = da_find_candidates(stage.index, stage_ctx)
             for candidate in candidates {
-                let input_rel = da_resolve_relative(target.context, candidate.source.clone())
-                if generated.contains(input_rel.clone()) || scan.cached_has(input_rel.clone()) {
+                let input_rel = da_resolve_relative(target.context, candidate.source)
+                if generated.contains(input_rel.clone()) || scan.cached_has(input_rel) {
                     evidence.push(candidate.clone())
                 }
             }
@@ -1330,28 +1330,28 @@ pub fn collect_dockerfile_extracts_copied_archive_repository(
         for item in evidence.clone() {
             let cleanup = match item.cleanup_line {
                 .Some(line) => "cleanup line ${line}".clone(),
-                .None => "artifact-only consumers".clone()
+                .None => "artifact-only consumers"
             }
             mut_parts.push("${item.source}: COPY line ${item.copy_line}, extract line ${item.extract_line}, ${cleanup}".clone())
         }
-        let detail = da_join(mut_parts, "; ".clone())
+        let detail = da_join(mut_parts, "; ")
         let message = "Dockerfile ${file} persists temporary extraction archives: ${detail}.".clone()
-        let why = "COPY creates a snapshot/layer containing the archive. Deleting it after extraction does not reclaim that earlier layer. A temporary input can reduce intermediate snapshot/cache export work; output image bytes only decrease when the archive COPY layer belongs to the output rootfs ancestry.".clone()
-        let suggestion = "Supply temporary extraction archives with a read-only BuildKit file bind mount and preserve extraction and verification commands. Use an isolated input path when the output overlaps the original archive directory, adjusting only the extractor input argument. Remove only obsolete archive cleanup. Local tar ADD is an option only with matching semantics; ADD does not auto-extract ZIP files.".clone()
-        let measurement = "Compare intermediate snapshots, cache export bytes/time and cold/warm build time, plus output image bytes where relevant. Verify extracted content, ownership, permissions and later consumers; context transfer and decompression CPU may be unchanged.".clone()
+        let why = "COPY creates a snapshot/layer containing the archive. Deleting it after extraction does not reclaim that earlier layer. A temporary input can reduce intermediate snapshot/cache export work; output image bytes only decrease when the archive COPY layer belongs to the output rootfs ancestry."
+        let suggestion = "Supply temporary extraction archives with a read-only BuildKit file bind mount and preserve extraction and verification commands. Use an isolated input path when the output overlaps the original archive directory, adjusting only the extractor input argument. Remove only obsolete archive cleanup. Local tar ADD is an option only with matching semantics; ADD does not auto-extract ZIP files."
+        let measurement = "Compare intermediate snapshots, cache export bytes/time and cold/warm build time, plus output image bytes where relevant. Verify extracted content, ownership, permissions and later consumers; context transfer and decompression CPU may be unchanged."
         let mut_ai_parts: Vec<str> = Vec.new()
         for item in evidence.clone() {
             let cleanup = match item.cleanup_line {
                 .Some(line) => ", cleanup at ${line}".clone(),
-                .None => ", artifact-only exports".clone()
+                .None => ", artifact-only exports"
             }
             mut_ai_parts.push("COPY ${item.source} at ${item.copy_line}, extraction at ${item.extract_line}${cleanup}".clone())
         }
-        let ai_detail = da_join(mut_ai_parts, "; ".clone())
+        let ai_detail = da_join(mut_ai_parts, "; ")
         let update_input = if first.mount_target != first.archive {
             " and updating the extractor's input from ${first.archive}".clone()
         } else {
-            "".clone()
+            ""
         }
         let ai = "Review ${file}: ${ai_detail}. Consider mounting ${first.source} at ${first.mount_target}, keeping output in ${first.directory}${update_input}. Preserve extraction flags, verification and assets; remove only obsolete archive cleanup and verify later filesystem behavior.".clone()
         let target_ctx = context
@@ -1360,8 +1360,8 @@ pub fn collect_dockerfile_extracts_copied_archive_repository(
         }
         let diagnostic = rd_build_diagnostic(
             target_ctx,
-            meta.clone(),
-            file.clone(),
+            meta,
+            file,
             message,
             why,
             suggestion,

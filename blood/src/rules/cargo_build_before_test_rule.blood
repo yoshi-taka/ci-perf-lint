@@ -56,7 +56,7 @@ fn cbt_cargo_conditions(step: WorkflowStep, verb: str) -> Option<str> {
     let .Some(words) = command else { return .None }
 
     let flags: Vec<str> = Vec.new()
-    let profile = "dev".clone()
+    let profile = "dev"
     let value_flags = "--features -F --target --package -p --manifest-path --profile --bin --example --test --bench --exclude"
         .split(" ")
     let switches = "--all-features --no-default-features --workspace -w --bins --lib --tests --examples --benches --all-targets --locked --frozen --offline"
@@ -72,7 +72,7 @@ fn cbt_cargo_conditions(step: WorkflowStep, verb: str) -> Option<str> {
             return .None
         }
         if word == "--release" || word == "-r" {
-            profile = "release".clone()
+            profile = "release"
             i += 1
             continue
         }
@@ -147,13 +147,13 @@ fn cbt_is_verbose_short(word: str) -> bool {
 
 fn cbt_alias(key: str) -> str {
     if key == "-F" {
-        return "--features".clone()
+        return "--features"
     }
     if key == "-p" {
-        return "--package".clone()
+        return "--package"
     }
     if key == "-w" {
-        return "--workspace".clone()
+        return "--workspace"
     }
     key.clone()
 }
@@ -163,8 +163,8 @@ fn cbt_env_value_text(value: YamlValue) -> str {
         .Str(s) => s.clone(),
         .Int(n) => "$n",
         .Float(f) => "$f",
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
-        _ => "".clone()
+        .Bool(b) => if b { "true" } else { "false" },
+        _ => ""
     }
 }
 

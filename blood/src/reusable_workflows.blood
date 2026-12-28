@@ -126,7 +126,7 @@ fn rw_compare_str(a: str, b: str) -> Ordering {
 fn rw_posix_normalize(value: str) -> str {
     let trimmed = value.trim()
     if trimmed.is_empty() {
-        return "".clone()
+        return ""
     }
     let absolute = trimmed.starts_with("/")
     let stack: Vec<str> = Vec.new()
@@ -142,7 +142,7 @@ fn rw_posix_normalize(value: str) -> str {
                 if stack.len() > 0 && stack[stack.len() - 1] != ".." {
                     let _ = stack.try_pop()
                 } else if !absolute {
-                    stack.push("..".clone())
+                    stack.push("..")
                 }
             } else {
                 stack.push(segment.clone())
@@ -153,7 +153,7 @@ fn rw_posix_normalize(value: str) -> str {
         }
         i += 1
     }
-    let out = if absolute { "/".clone() } else { "".clone() }
+    let out = if absolute { "/" } else { "" }
     let k: u64 = 0
     while k < stack.len() {
         if k > 0 || absolute {
@@ -165,7 +165,7 @@ fn rw_posix_normalize(value: str) -> str {
         k += 1
     }
     if out.is_empty() {
-        ".".clone()
+        "."
     } else {
         out
     }
@@ -187,7 +187,7 @@ pub fn reusable_normalize_workflow_path(value: str) -> str {
     }
     let trimmed = slashed.trim()
     if trimmed.is_empty() {
-        return "".clone()
+        return ""
     }
     let mut_norm = rw_posix_normalize(trimmed)
     let stripped = true
@@ -195,7 +195,7 @@ pub fn reusable_normalize_workflow_path(value: str) -> str {
         mut_norm = mut_norm[2..].clone()
     }
     if mut_norm == "." {
-        return "".clone()
+        return ""
     }
     if mut_norm.len() > 1 {
         let end = mut_norm.len()
@@ -302,7 +302,7 @@ fn rw_scalar_key(value: YamlValue) -> Option<str> {
         .Str(s) => .Some("s${s.len()}:$s"),
         .Int(v) => .Some("i$v"),
         .Float(v) => .Some("f$v"),
-        .Bool(b) => .Some(if b { "b:true".clone() } else { "b:false".clone() }),
+        .Bool(b) => .Some(if b { "b:true" } else { "b:false" }),
         _ => .None
     }
 }
@@ -624,7 +624,7 @@ pub fn build_reusable_workflow_graph(move workflows: Vec<WorkflowDocument>) -> R
             if callee_raw.is_empty() {
                 continue
             }
-            let classified = rw_classify_uses(callee_raw.clone())
+            let classified = rw_classify_uses(callee_raw)
             if classified.kind == .Remote {
                 continue
             }
@@ -758,9 +758,9 @@ fn rw_traverse_visit(
             rw_traverse_visit(
                 graph,
                 adjacency,
-                root_path.clone(),
+                root_path,
                 root_document_index,
-                edge.callee_path.clone(),
+                edge.callee_path,
                 next_depth,
                 mut_chain,
                 max_depth,
@@ -791,7 +791,7 @@ pub fn traverse_reusable_workflow_calls(
     rw_traverse_visit(
         graph,
         adjacency,
-        normalized.clone(),
+        normalized,
         root_document_index,
         normalized,
         1,

@@ -3,7 +3,7 @@ namespace actions_performance_lint
 fn pcmd_test_wf(run: str, env_name: str) -> WorkflowDocument fails { WorkflowParseError } {
     let indented = run.replace("\n", "\n          ")
     let env_line = if env_name.is_empty() {
-        "".clone()
+        ""
     } else {
         "    environment: ${env_name}\n".clone()
     }

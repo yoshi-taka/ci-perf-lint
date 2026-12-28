@@ -15,7 +15,7 @@ pub fn source_config_loader_new(
     scan: RepositoryScanContext,
     inventory: Set<str>,
 ) -> SourceConfigLoader needs { std.sys.Fs } {
-    let canonical = std.path.resolve(scan.repo_root.clone()) catch { _ => "".clone() }
+    let canonical = std.path.resolve(scan.repo_root) catch { _ => "" }
     let root_opt: Option<str> = if canonical.len() > 0 { .Some(canonical) } else { .None }
     SourceConfigLoader {
         inventory: inventory.clone(),
@@ -75,8 +75,8 @@ pub fn SourceConfigLoader.safe_file(
     if !(candidate.ends_with(".json") || candidate.ends_with(".jsonc")) {
         return .None
     }
-    let abs = scan.resolve(candidate.clone())
-    let stat_result = std.sys.Fs.stat(abs.clone()) catch { _ => return source_config_loader_virtual_file(loader, scan, candidate) }
+    let abs = scan.resolve(candidate)
+    let stat_result = std.sys.Fs.stat(abs) catch { _ => return source_config_loader_virtual_file(loader, scan, candidate) }
     if stat_result.kind != .File {
         return .None
     }
@@ -92,7 +92,7 @@ pub fn SourceConfigLoader.safe_file(
 }
 
 fn source_config_loader_virtual_file(loader: SourceConfigLoader, scan: RepositoryScanContext, candidate: str) -> Option<str> {
-    if scan.cached_has_text(candidate.clone()) || scan.cached_has(candidate.clone()) {
+    if scan.cached_has_text(candidate) || scan.cached_has(candidate) {
         .Some(candidate.clone())
     } else {
         .None
@@ -110,13 +110,13 @@ fn SourceConfigLoader.base_uncached(
         if loader.inventory.contains(base.clone()) {
             return loader.safe_file(scan, base)
         }
-        let direct = loader.safe_file(scan, base.clone())
+        let direct = loader.safe_file(scan, base)
         if direct is .Some(found) {
             return .Some(found.clone())
         }
         return loader.safe_file(scan, "$base.json")
     }
-    if request.len() == 0 || source_config_has_uri_scheme(request.clone())
+    if request.len() == 0 || source_config_has_uri_scheme(request)
         || request.contains("\\")
     {
         return .None
@@ -133,13 +133,13 @@ fn SourceConfigLoader.base_uncached(
     }
     let current = directory.clone()
     while true {
-        let pkg_name = source_config_join_parts(parts.clone(), 0, count)
-        let package_dir = source_config_path(current.clone(), "node_modules/$pkg_name") ?? return .None
+        let pkg_name = source_config_join_parts(parts, 0, count)
+        let package_dir = source_config_path(current, "node_modules/$pkg_name") ?? return .None
         if parts.len() > count {
-            let sub = source_config_join_parts(parts.clone(), count, parts.len())
-            let target = source_config_path(package_dir.clone(), sub)
+            let sub = source_config_join_parts(parts, count, parts.len())
+            let target = source_config_path(package_dir, sub)
             if target is .Some(t) {
-                let file = loader.safe_file(scan, t.clone())
+                let file = loader.safe_file(scan, t)
                 if file is .Some(found) {
                     return .Some(found.clone())
                 }
@@ -153,20 +153,20 @@ fn SourceConfigLoader.base_uncached(
             if manifest_file is .Some(mf) {
                 if loader.base_reads < 512 {
                     loader.base_reads += 1
-                    let manifest = loader.read_config(scan, mf.clone(), false)
+                    let manifest = loader.read_config(scan, mf, false)
                     let tsconfig_name = match manifest {
                         .Some(value) => match source_config_obj_get(value, "tsconfig") {
                             .Some(setting) => match source_config_is_str(setting) {
                                 .Some(text) => text,
-                                .None => "tsconfig.json".clone()
+                                .None => "tsconfig.json"
                             },
-                            .None => "tsconfig.json".clone()
+                            .None => "tsconfig.json"
                         },
-                        .None => "tsconfig.json".clone()
+                        .None => "tsconfig.json"
                     }
-                    let target = source_config_path(package_dir.clone(), tsconfig_name)
+                    let target = source_config_path(package_dir, tsconfig_name)
                     if target is .Some(t) {
-                        let file = loader.safe_file(scan, t.clone())
+                        let file = loader.safe_file(scan, t)
                         if file is .Some(found) {
                             return .Some(found.clone())
                         }

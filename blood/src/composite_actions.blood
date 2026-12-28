@@ -58,14 +58,14 @@ fn ca_load_action(repo_root: str, action_path: str) -> Option<CaActionDoc> needs
         } else {
             "$action_path/$file_name"
         }
-        let full = ca_join_repo(repo_root.clone(), relative.clone())
+        let full = ca_join_repo(repo_root, relative)
         let source = std.sys.Fs.read_text(full) catch { _ => continue }
         let parsed = YamlDoc.parse(source) catch { _ => continue }
         let .Some(root) = parsed.root() else { continue }
         if parsed.kind(root) != .Map {
             continue
         }
-        let steps = parse_composite_action_steps(parsed.clone(), root)
+        let steps = parse_composite_action_steps(parsed, root)
         if steps.len() == 0 {
             continue
         }
@@ -149,7 +149,7 @@ fn ca_expand_steps(
     for step in steps {
         let uses = match step.uses {
             .Some(value) => value.clone(),
-            .None => "".clone()
+            .None => ""
         }
         let action_path_opt: Option<str> = if uses.len() > 0 { ca_local_action_path(uses) } else { .None }
         let action_path = match action_path_opt {
@@ -163,10 +163,10 @@ fn ca_expand_steps(
             out.push(step.clone())
             continue
         }
-        match ca_load_action(repo_root.clone(), action_path.clone()) {
+        match ca_load_action(repo_root, action_path) {
             .None => out.push(step.clone()),
             .Some(action) => {
-                let (next_doc, slot) = mut_doc.attach_extra(action.doc.clone(), action.path.clone())
+                let (next_doc, slot) = mut_doc.attach_extra(action.doc, action.path)
                 if slot == 0u32 {
                     out.push(step.clone())
                     continue
@@ -175,12 +175,12 @@ fn ca_expand_steps(
                 let _ = expanded.insert(action_path.clone())
                 let encoded: Vec<WorkflowStep> = Vec.new()
                 for raw_step in action.steps.clone() {
-                    encoded.push(ca_encode_step(slot, raw_step.clone()))
+                    encoded.push(ca_encode_step(slot, raw_step))
                 }
                 let mut_chain = chain.clone()
                 mut_chain.push(action_path.clone())
                 let (expanded_doc, expanded_steps) = ca_expand_steps(
-                    repo_root.clone(),
+                    repo_root,
                     mut_doc.clone(),
                     encoded,
                     mut_chain,
@@ -224,7 +224,7 @@ pub fn expand_composite_action_steps(
                 let original_steps = workflows[wi].jobs[ji].steps.clone()
                 let chain: Vec<str> = Vec.new()
                 let (new_doc, new_steps) = ca_expand_steps(
-                    repo_root.clone(),
+                    repo_root,
                     workflows[wi].doc.clone(),
                     original_steps,
                     chain,
@@ -253,7 +253,7 @@ pub fn attach_local_composite_action_steps(
         while si < workflow.jobs[ji].steps.len() {
             let uses = match workflow.jobs[ji].steps[si].uses {
                 .Some(value) => value.clone(),
-                .None => "".clone()
+                .None => ""
             }
             si += 1
             if uses.len() == 0 {
@@ -263,21 +263,21 @@ pub fn attach_local_composite_action_steps(
             if workflow.local_action_steps.contains(action_path.clone()) {
                 continue
             }
-            let action = ca_load_action(repo_root.clone(), action_path.clone()) ?? continue
-            let (next_doc, slot) = workflow.doc.attach_extra(action.doc.clone(), action.path.clone())
+            let action = ca_load_action(repo_root, action_path) ?? continue
+            let (next_doc, slot) = workflow.doc.attach_extra(action.doc, action.path)
             if slot == 0u32 {
                 continue
             }
             let encoded: Vec<WorkflowStep> = Vec.new()
             for raw_step in action.steps.clone() {
-                encoded.push(ca_encode_step(slot, raw_step.clone()))
+                encoded.push(ca_encode_step(slot, raw_step))
             }
             let expanded: Set<str> = Set.new()
             let _ = expanded.insert(action_path.clone())
             let chain: Vec<str> = Vec.new()
             chain.push(action_path.clone())
             let (expanded_doc, expanded_steps) = ca_expand_steps(
-                repo_root.clone(),
+                repo_root,
                 next_doc,
                 encoded,
                 chain,
@@ -298,7 +298,7 @@ pub fn local_composite_action_steps(
     uses: str,
 ) -> Option<(YamlDoc, Vec<WorkflowStep>)> needs { std.sys.Fs } {
     let action_path = ca_local_action_path(uses) ?? return .None
-    let action = ca_load_action(repo_root.clone(), action_path.clone()) ?? return .None
+    let action = ca_load_action(repo_root, action_path) ?? return .None
     let expanded: Set<str> = Set.new()
     let _ = expanded.insert(action_path.clone())
     let chain: Vec<str> = Vec.new()

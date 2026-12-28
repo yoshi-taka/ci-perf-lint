@@ -155,7 +155,7 @@ pub fn check_prefer_setup_bun_for_lightweight_node_tooling(
 
         let package_manager_text = match package_manager {
             .Some(family) => "${family.label()}-based",
-            .None => "node-based".clone()
+            .None => "node-based"
         }
 
         let anchor_index: Option<u64> = .None

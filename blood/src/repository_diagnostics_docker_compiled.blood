@@ -35,18 +35,18 @@ fn dcmp_has_in_dir(scan: RepositoryScanContext, context: str, name: str) -> bool
     } else {
         "${context}/${name}".clone()
     }
-    scan.cached_has(rel.clone()) || scan.cached_has_text(rel.clone())
+    scan.cached_has(rel) || scan.cached_has_text(rel)
 }
 
 fn dcmp_probes(scan: RepositoryScanContext, context: str) -> DcmpProbes {
-    let gradle = dcmp_has_in_dir(scan, context, "build.gradle".clone())
-        || dcmp_has_in_dir(scan, context, "build.gradle.kts".clone())
-        || dcmp_has_in_dir(scan, context, "settings.gradle".clone())
-        || dcmp_has_in_dir(scan, context, "settings.gradle.kts".clone())
+    let gradle = dcmp_has_in_dir(scan, context, "build.gradle")
+        || dcmp_has_in_dir(scan, context, "build.gradle.kts")
+        || dcmp_has_in_dir(scan, context, "settings.gradle")
+        || dcmp_has_in_dir(scan, context, "settings.gradle.kts")
     DcmpProbes {
-        has_cargo_manifest: dcmp_has_in_dir(scan, context, "Cargo.toml".clone()),
-        has_go_mod: dcmp_has_in_dir(scan, context, "go.mod".clone()),
-        has_maven_pom: dcmp_has_in_dir(scan, context, "pom.xml".clone()),
+        has_cargo_manifest: dcmp_has_in_dir(scan, context, "Cargo.toml"),
+        has_go_mod: dcmp_has_in_dir(scan, context, "go.mod"),
+        has_maven_pom: dcmp_has_in_dir(scan, context, "pom.xml"),
         has_gradle_build: gradle,
     }
 }
@@ -161,7 +161,7 @@ fn dcmp_run_commands(instr: RdrtInstr) -> Option<Vec<Vec<str>>> {
         let mut_i: u64 = 0
         while mut_i < cmd.len() {
             let w = cmd[mut_i]
-            if w.starts_with("--mount=") || dcmp_is_env_assignment(w.clone()) {
+            if w.starts_with("--mount=") || dcmp_is_env_assignment(w) {
                 mut_i += 1
             } else {
                 break
@@ -209,8 +209,8 @@ fn dcmp_source_bind_build(
     workdir: Option<str>,
     probes: DcmpProbes,
 ) -> Option<DcmpBuild> {
-    let .Some(commands) = dcmp_run_commands(instr.clone()) else { return .None }
-    let lower_text = ascii_lower(instr.text.clone())
+    let .Some(commands) = dcmp_run_commands(instr) else { return .None }
+    let lower_text = ascii_lower(instr.text)
     if lower_text.contains("-mod=mod") || lower_text.contains("-mod mod") {
         return .None
     }
@@ -222,17 +222,17 @@ fn dcmp_source_bind_build(
         let a0 = if args.len() > 0 { args[0] } else { "" }
         let a1 = if args.len() > 1 { args[1] } else { "" }
         let build: Option<DcmpBuild> = if a0 == "go" && a1 == "build" && probes.has_go_mod {
-            match dcmp_option_value(args.clone(), "-o".clone()) {
+            match dcmp_option_value(args, "-o") {
                 .Some(output) => {
                     if output.ends_with("/") {
                         .None
                     } else {
-                        match dcmp_resolve_path(output, workdir.clone(), false) {
+                        match dcmp_resolve_path(output, workdir, false) {
                             .Some(resolved) => {
                                 let outputs: Vec<str> = Vec.new()
                                 outputs.push(resolved)
                                 .Some(DcmpBuild {
-                                    language: "Go".clone(),
+                                    language: "Go",
                                     outputs,
                                     directories: false,
                                 })
@@ -244,14 +244,14 @@ fn dcmp_source_bind_build(
                 .None => .None
             }
         } else if a0 == "cargo" && a1 == "build" && probes.has_cargo_manifest {
-            match dcmp_option_value(args.clone(), "--target-dir".clone()) {
+            match dcmp_option_value(args, "--target-dir") {
                 .Some(output) => {
-                    match dcmp_resolve_path(output, workdir.clone(), false) {
+                    match dcmp_resolve_path(output, workdir, false) {
                         .Some(resolved) => {
                             let outputs: Vec<str> = Vec.new()
                             outputs.push(resolved)
                             .Some(DcmpBuild {
-                                language: "Rust".clone(),
+                                language: "Rust",
                                 outputs,
                                 directories: true,
                             })
@@ -262,7 +262,7 @@ fn dcmp_source_bind_build(
                 .None => .None
             }
         } else {
-            match workdir.clone() {
+            match workdir {
                 .Some(wd) => {
                     let disallowed = {
                         let found = false
@@ -282,22 +282,22 @@ fn dcmp_source_bind_build(
                     if disallowed {
                         .None
                     } else if (a0 == "mvn" || a0 == "./mvnw") && probes.has_maven_pom
-                        && dcmp_arg_has_value(args.clone(), "package|verify|install".split("|"))
+                        && dcmp_arg_has_value(args, "package|verify|install".split("|"))
                     {
                         let outputs: Vec<str> = Vec.new()
                         outputs.push(mbc_posix_normalize("${wd}/target".clone()))
                         .Some(DcmpBuild {
-                            language: "Java (Maven)".clone(),
+                            language: "Java (Maven)",
                             outputs,
                             directories: true,
                         })
                     } else if (a0 == "gradle" || a0 == "./gradlew") && probes.has_gradle_build
-                        && dcmp_arg_has_value(args.clone(), "build|assemble|bootJar|shadowJar".split("|"))
+                        && dcmp_arg_has_value(args, "build|assemble|bootJar|shadowJar".split("|"))
                     {
                         let outputs: Vec<str> = Vec.new()
                         outputs.push(mbc_posix_normalize("${wd}/build/libs".clone()))
                         .Some(DcmpBuild {
-                            language: "Java (Gradle)".clone(),
+                            language: "Java (Gradle)",
                             outputs,
                             directories: true,
                         })
@@ -347,7 +347,7 @@ fn dcmp_source_bind_supplies_region(instr: RdrtInstr, region_path: str, workdir:
         if flag.0 != "mount" || flag.1.len() == 0 {
             continue
         }
-        let mut_kind = "bind".clone()
+        let mut_kind = "bind"
         let mut_target: Option<str> = .None
         for part in flag.1.split(",") {
             let eq = part.find("=") ?? part.len()
@@ -362,7 +362,7 @@ fn dcmp_source_bind_supplies_region(instr: RdrtInstr, region_path: str, workdir:
                 }
                 mut_v
             } else {
-                "".clone()
+                ""
             }
             if key == "type" {
                 mut_kind = value
@@ -377,7 +377,7 @@ fn dcmp_source_bind_supplies_region(instr: RdrtInstr, region_path: str, workdir:
             .Some(target) => {
                 match dcmp_resolve_path(target, .Some(workdir.clone()), false) {
                     .Some(resolved) => {
-                        if dcmp_within(region_path.clone(), resolved) {
+                        if dcmp_within(region_path, resolved) {
                             return true
                         }
                     }
@@ -422,7 +422,7 @@ fn dcmp_safe_prefix(
         if instr.keyword != "run" {
             continue
         }
-        let lower = ascii_lower(instr.text.clone())
+        let lower = ascii_lower(instr.text)
         if lower.contains(";") || lower.contains("&") || lower.contains("|") {
             return false
         }
@@ -466,7 +466,7 @@ fn dcmp_source_copy(entry: RdrtInstr, workdir: Option<str>) -> Option<DcmpSource
     if entry.flags.len() > 0 {
         return .None
     }
-    let .Some(copy) = drs_parse_copy(entry.clone()) else { return .None }
+    let .Some(copy) = drs_parse_copy(entry) else { return .None }
     if copy.sources.len() != 1 {
         return .None
     }
@@ -476,7 +476,7 @@ fn dcmp_source_copy(entry: RdrtInstr, workdir: Option<str>) -> Option<DcmpSource
         mut_src = mut_src[..mut_src.len() - 1].clone()
     }
     if mut_src.len() == 0 {
-        mut_src = ".".clone()
+        mut_src = "."
     }
     let allowed = "src|src/main|src/test|src/main/java|src/main/kotlin|src/main/resources|src/test/java|src/test/kotlin|src/test/resources"
         .split("|")
@@ -501,14 +501,14 @@ fn dcmp_has_from_flag(instr: RdrtInstr) -> bool {
 }
 
 fn dcmp_instruction_rejects(instr: RdrtInstr) -> bool {
-    let lower = ascii_lower(instr.text.clone())
+    let lower = ascii_lower(instr.text)
     if lower.contains("goflags") && lower.contains("-mod=mod") {
         return true
     }
     if lower.contains("go generate") {
         return true
     }
-    if wa_has_word(lower.clone(), "touch") || wa_has_word(lower.clone(), "sed") && lower.contains("sed -i") {
+    if wa_has_word(lower, "touch") || wa_has_word(lower, "sed") && lower.contains("sed -i") {
         return true
     }
     false
@@ -525,19 +525,19 @@ fn dcmp_other_copy_unsafe(
     if instr.keyword != "copy" && instr.keyword != "add" {
         return false
     }
-    let copy_opt = drs_parse_copy(instr.clone())
+    let copy_opt = drs_parse_copy(instr)
     let .Some(copy) = copy_opt else { return true }
     let dest_opt = dcmp_resolve_path(copy.dest, workdir, false)
     let .Some(dest) = dest_opt else { return true }
-    let overlaps = dcmp_within(dest.clone(), region_destination.clone())
-        || dcmp_within(region_destination.clone(), dest)
+    let overlaps = dcmp_within(dest, region_destination)
+        || dcmp_within(region_destination, dest)
     if !overlaps {
         return false
     }
     if in_stage && index_in_stage > copy_index {
         return true
     }
-    if dcmp_has_from_flag(instr.clone()) || instr.flags.len() > 0 {
+    if dcmp_has_from_flag(instr) || instr.flags.len() > 0 {
         return true
     }
     false
@@ -551,13 +551,13 @@ fn dcmp_find_candidate(
     let ci: u64 = 0
     while ci < stage.entries.len() {
         let entry = stage.entries[ci].instr.clone()
-        let region_opt = dcmp_source_copy(entry.clone(), stage.entries[ci].workdir.clone())
+        let region_opt = dcmp_source_copy(entry, stage.entries[ci].workdir.clone())
         if region_opt.is_none() {
             ci += 1
             continue
         }
-        let region_path = region_opt ?? DcmpSourceCopy { source: ".".clone(), destination: "/".clone() }
-        if !dcmp_safe_prefix(stages.clone(), stage.clone(), ci) {
+        let region_path = region_opt ?? DcmpSourceCopy { source: ".", destination: "/" }
+        if !dcmp_safe_prefix(stages, stage, ci) {
             ci += 1
             continue
         }
@@ -582,8 +582,8 @@ fn dcmp_find_candidate(
             continue
         }
         let compilation_opt = dcmp_source_bind_build(
-            build_entry.instr.clone(),
-            build_entry.workdir.clone(),
+            build_entry.instr,
+            build_entry.workdir,
             probes,
         )
         let .Some(compilation) = compilation_opt else {
@@ -593,7 +593,7 @@ fn dcmp_find_candidate(
         let output_overlaps = {
             let found = false
             for output in compilation.outputs.clone() {
-                if dcmp_within(output, region_path.destination.clone()) {
+                if dcmp_within(output, region_path.destination) {
                     found = true
                 }
             }
@@ -604,7 +604,7 @@ fn dcmp_find_candidate(
             continue
         }
         let java = compilation.language.starts_with("Java")
-        let wd = stage.entries[ci].workdir ?? "".clone()
+        let wd = stage.entries[ci].workdir ?? ""
         if java {
             if region_path.source != "." && region_path.destination != mbc_posix_normalize("${wd}/${region_path.source}".clone()) {
                 ci += 1
@@ -617,9 +617,9 @@ fn dcmp_find_candidate(
             }
         }
         if dcmp_source_bind_supplies_region(
-            build_entry.instr.clone(),
-            region_path.destination.clone(),
-            wd.clone(),
+            build_entry.instr,
+            region_path.destination,
+            wd,
         ) {
             ci += 1
             continue
@@ -645,9 +645,9 @@ fn dcmp_find_candidate(
             .Some(pi) => {
                 for parent_entry in stages[pi].entries.clone() {
                     if dcmp_other_copy_unsafe(
-                        parent_entry.instr.clone(),
-                        parent_entry.workdir.clone(),
-                        region_path.destination.clone(),
+                        parent_entry.instr,
+                        parent_entry.workdir,
+                        region_path.destination,
                         ci,
                         0,
                         false,
@@ -663,9 +663,9 @@ fn dcmp_find_candidate(
             if si != ci {
                 let e = stage.entries[si].clone()
                 if dcmp_other_copy_unsafe(
-                    e.instr.clone(),
-                    e.workdir.clone(),
-                    region_path.destination.clone(),
+                    e.instr,
+                    e.workdir,
+                    region_path.destination,
                     ci,
                     si,
                     true,
@@ -680,8 +680,8 @@ fn dcmp_find_candidate(
             continue
         }
         let mut_rejected = false
-        for e in stage.entries.clone() {
-            if dcmp_instruction_rejects(e.instr.clone()) {
+        for e in stage.entries {
+            if dcmp_instruction_rejects(e.instr) {
                 mut_rejected = true
             }
         }
@@ -709,7 +709,7 @@ fn dcmp_artifact_export(source: str, candidate: DcmpCandidate) -> bool {
     let within_output = {
         let found = false
         for output in candidate.compilation.outputs.clone() {
-            if resolved != output && dcmp_within(resolved.clone(), output) {
+            if resolved != output && dcmp_within(resolved, output) {
                 found = true
             }
         }
@@ -732,11 +732,11 @@ fn dcmp_find_source_bind_candidate(
     let .Some(ctx) = ctx_opt else { return .None }
     let stages = ctx.stages
     for stage in stages.clone() {
-        let candidate_opt = dcmp_find_candidate(stages.clone(), stage.clone(), probes)
+        let candidate_opt = dcmp_find_candidate(stages, stage, probes)
         let .Some(candidate) = candidate_opt else { continue }
         let has_child = {
             let found = false
-            for other in stages.clone() {
+            for other in stages {
                 if other.parent is .Some(pi) {
                     if pi == stage.index {
                         found = true
@@ -760,10 +760,10 @@ fn dcmp_find_source_bind_candidate(
         }
         let exports: u64 = 0
         let unsafe = false
-        for other in stages.clone() {
+        for other in stages {
             for entry in other.entries.clone() {
                 let instr = entry.instr.clone()
-                let selector_opt = dcmp_flag_value(instr.clone(), "from".clone())
+                let selector_opt = dcmp_flag_value(instr, "from")
                 match selector_opt.clone() {
                     .Some(sel_raw) => {
                         if sel_raw.contains("$") {
@@ -774,13 +774,13 @@ fn dcmp_find_source_bind_candidate(
                             if other.index == stage.index {
                                 unsafe = true
                             }
-                            let copy_opt = drs_parse_copy(instr.clone())
+                            let copy_opt = drs_parse_copy(instr)
                             let .Some(copy) = copy_opt else {
                                 unsafe = true
                                 continue
                             }
                             for src in copy.sources {
-                                if dcmp_artifact_export(src, candidate.clone()) {
+                                if dcmp_artifact_export(src, candidate) {
                                     exports += 1
                                 } else {
                                     unsafe = true
@@ -851,7 +851,7 @@ pub fn collect_dockerfile_compiled_build_copies_source_layer_repository(
         {
             continue
         }
-        let text_opt = scan.cached_text(target.dockerfile.clone())
+        let text_opt = scan.cached_text(target.dockerfile)
         let .Some(text) = text_opt else { continue }
         let instructions = rdrt_parse_instructions(text)
         let candidate_opt = dcmp_find_source_bind_candidate(instructions, probes)
@@ -861,13 +861,13 @@ pub fn collect_dockerfile_compiled_build_copies_source_layer_repository(
         let build_line = candidate.build.start_line
         let language = candidate.compilation.language.clone()
         let message = "Dockerfile ${file} copies ${candidate.source} into ${candidate.destination} before a ${language} build at line ${build_line}, while later stages copy only its artifacts.".clone()
-        let why = "Temporary build inputs do not need their own persisted source layer. A bind mount can reduce intermediate snapshot and cache export costs. Source changes still invalidate the build RUN, and a binary-only final image may be unchanged.".clone()
-        let suggestion = "Consider replacing the source COPY with a read-only BuildKit bind mount on the build RUN. Keep all outputs outside that mount and preserve build manifests, wrappers, generated assets, and artifact copies. For Maven/Gradle, mount only the source subtree rather than the whole project.".clone()
-        let measurement = "Compare intermediate build-cache size, export bytes and duration, and cold/warm rebuild time. Verify read-only source compatibility, generated/embedded assets, and artifact equivalence; do not assume fewer invalidations or a smaller final image.".clone()
+        let why = "Temporary build inputs do not need their own persisted source layer. A bind mount can reduce intermediate snapshot and cache export costs. Source changes still invalidate the build RUN, and a binary-only final image may be unchanged."
+        let suggestion = "Consider replacing the source COPY with a read-only BuildKit bind mount on the build RUN. Keep all outputs outside that mount and preserve build manifests, wrappers, generated assets, and artifact copies. For Maven/Gradle, mount only the source subtree rather than the whole project."
+        let measurement = "Compare intermediate build-cache size, export bytes and duration, and cold/warm rebuild time. Verify read-only source compatibility, generated/embedded assets, and artifact equivalence; do not assume fewer invalidations or a smaller final image."
         let ai = "Review ${file}, COPY at line ${copy_line} and build at line ${build_line}. Consider --mount=type=bind,source=${candidate.source},target=${candidate.destination}. Keep outputs outside the mount, preserve metadata/ownership and generated inputs, and test that compilation and Java build plugins do not write into the source subtree. Preserve existing final-stage artifact copies.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
+            meta,
             file,
             message,
             why,

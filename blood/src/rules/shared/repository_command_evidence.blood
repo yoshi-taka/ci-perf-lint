@@ -126,7 +126,7 @@ fn command_action_index(words: Vec<str>) -> Option<u64> {
 /// Keep option values out of command/subcommand positions.
 pub fn repository_command_head(words: Vec<str>) -> Vec<str> {
     let head = Vec.new()
-    head.push(if words.len() > 0 { words[0].clone() } else { "".clone() })
+    head.push(if words.len() > 0 { words[0].clone() } else { "" })
     match command_action_index(words) {
         .Some(index) => {
             let end = if index + 2 < words.len() { index + 2 } else { words.len() }
@@ -235,7 +235,7 @@ pub fn text_has_history_dependent_execution(text: str) -> bool {
         let name = if in_strs(["npm", "pnpm", "yarn", "bun"], tool)
             && in_strs(["exec", "dlx", "x"], action)
         {
-            if head.len() > 2 { head[2].clone() } else { "".clone() }
+            if head.len() > 2 { head[2].clone() } else { "" }
         } else {
             invocation_work_name(head)
         }

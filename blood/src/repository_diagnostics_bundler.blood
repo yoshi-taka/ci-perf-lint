@@ -35,7 +35,7 @@ fn rbd_find_property_values(text: str, prop: str, open: u8, close: u8) -> Vec<st
     let out: Vec<str> = Vec.new()
     let mut_pos: u64 = 0
     while mut_pos < text.len() {
-        let rel = text[mut_pos..].find(prop.clone()) ?? text.len()
+        let rel = text[mut_pos..].find(prop) ?? text.len()
         if rel >= text.len() {
             break
         }
@@ -80,7 +80,7 @@ fn rbd_find_property_values(text: str, prop: str, open: u8, close: u8) -> Vec<st
 
 fn rbd_parse_array_body(body: str) -> Option<Vec<str>> {
     let entries: Vec<str> = Vec.new()
-    let residual = "".clone()
+    let residual = ""
     let i: u64 = 0
     while i < body.len() {
         let b = body.byte(i)
@@ -138,7 +138,7 @@ fn rbd_parse_object_pair(body: str, start: u64) -> Option<(str, u64)> {
     if start >= n {
         return .None
     }
-    let key = "".clone()
+    let key = ""
     let mut_i: u64 = 0
     let first = body.byte(start)
     if first == 34 || first == 39 {
@@ -213,10 +213,10 @@ fn rbd_parse_object_pair(body: str, start: u64) -> Option<(str, u64)> {
 
 fn rbd_parse_object_body(body: str) -> Option<Vec<str>> {
     let entries: Vec<str> = Vec.new()
-    let residual = "".clone()
+    let residual = ""
     let mut_pos: u64 = 0
     while mut_pos < body.len() {
-        match rbd_parse_object_pair(body.clone(), mut_pos) {
+        match rbd_parse_object_pair(body, mut_pos) {
             .Some(hit) => {
                 let key = hit.0
                 let end = hit.1
@@ -241,8 +241,8 @@ fn rbd_parse_object_body(body: str) -> Option<Vec<str>> {
 }
 
 fn rbd_literal_externals(text: str, webpack: bool) -> Option<Vec<str>> {
-    let name = if webpack { "externals".clone() } else { "external".clone() }
-    let arrays = rbd_find_property_values(text.clone(), name.clone(), 91, 93)
+    let name = if webpack { "externals" } else { "external" }
+    let arrays = rbd_find_property_values(text, name, 91, 93)
     let objects = if webpack {
         rbd_find_property_values(text, name, 123, 125)
     } else {
@@ -407,10 +407,10 @@ fn rbd_update_import(mut imports: Vec<RbdImportPackage>, base: str, specifier: s
 }
 
 fn rbd_join(items: Vec<str>, sep: str) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < items.len() {
-        if i > 0 { out.push(sep.clone()) }
+        if i > 0 { out.push(sep) }
         out.push(items[i].clone())
         i += 1
     }
@@ -428,7 +428,7 @@ pub fn collect_bundler_external_subpath_leak_repository_with_cache(
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
+    let pkg_text = scan.cached_text("package.json") ?? return findings
     let pkg_opt = parse_package_json_object_text(pkg_text)
     let pkg = match pkg_opt {
         .Some(v) => v,
@@ -438,7 +438,7 @@ pub fn collect_bundler_external_subpath_leak_repository_with_cache(
     for tool in ["vite", "rollup", "webpack"] {
         for ext in ["js", "ts", "mjs", "cjs"] {
             let file = "${tool}.config.${ext}".clone()
-            match scan.cached_text(file.clone()) {
+            match scan.cached_text(file) {
                 .Some(text) => {
                     let entries_opt = rbd_literal_externals(text, tool == "webpack")
                     match entries_opt {
@@ -455,7 +455,7 @@ pub fn collect_bundler_external_subpath_leak_repository_with_cache(
     }
     let imports: Vec<RbdImportPackage> = Vec.new()
     for path in scan.cached_paths() {
-        if !rbd_source_file(path.clone()) {
+        if !rbd_source_file(path) {
             continue
         }
         let text = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? continue
@@ -465,8 +465,8 @@ pub fn collect_bundler_external_subpath_leak_repository_with_cache(
                 .Some(hit) => {
                     let specifier = hit.0
                     let end = hit.1
-                    let base = rbd_package_name(specifier.clone())
-                    if base != specifier && rbd_has_dependency(pkg.clone(), base.clone()) {
+                    let base = rbd_package_name(specifier)
+                    if base != specifier && rbd_has_dependency(pkg, base) {
                         rbd_update_import(mut imports, base, specifier)
                     }
                     pos = end
@@ -506,17 +506,17 @@ pub fn collect_bundler_external_subpath_leak_repository_with_cache(
                 examples_list.push("\"${uncovered[mut_i]}\"".clone())
                 mut_i += 1
             }
-            let examples = rbd_join(examples_list, ", ".clone())
+            let examples = rbd_join(examples_list, ", ")
             let pkg_name = pkg_entry.name.clone()
             let message = "External config in ${file} matches only package root \"${pkg_name}\", but this project imports uncovered subpath exports such as ${examples}.".clone()
-            let why = "Rollup/Vite and webpack literal external entries match exact module IDs. A package-root string does not cover other imported subpaths, which may add dependency code to build artifacts.".clone()
-            let suggestion = "Add explicit imported subpath entries or use the bundler's supported RegExp/predicate external API. Do not use glob strings with exact-ID external implementations.".clone()
-            let measurement = "Inspect the bundler's module graph and compare bundle size before and after adding subpath coverage.".clone()
+            let why = "Rollup/Vite and webpack literal external entries match exact module IDs. A package-root string does not cover other imported subpaths, which may add dependency code to build artifacts."
+            let suggestion = "Add explicit imported subpath entries or use the bundler's supported RegExp/predicate external API. Do not use glob strings with exact-ID external implementations."
+            let measurement = "Inspect the bundler's module graph and compare bundle size before and after adding subpath coverage."
             let ai = "Review ${file} for \"${pkg_name}\" and cover ${examples} using the bundler's supported external API. Preserve intentional bundled subpaths.".clone()
             let diagnostic = rd_build_diagnostic(
                 context,
-                meta.clone(),
-                file.clone(),
+                meta,
+                file,
                 message,
                 why,
                 suggestion,

@@ -258,8 +258,8 @@ fn rww_config_text(value: YamlValue) -> str {
         .Str(s) => s.clone(),
         .Int(i) => "$i",
         .Float(f) => "$f",
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
-        .Null => "null".clone(),
+        .Bool(b) => if b { "true" } else { "false" },
+        .Null => "null",
         .Seq(items) => {
             let out = ""
             let index: u64 = 0
@@ -281,7 +281,7 @@ fn rww_config_text(value: YamlValue) -> str {
                     out.push(",")
                 }
                 out.push("\"")
-                out.push(pair.key.clone())
+                out.push(pair.key)
                 out.push("\":")
                 out.push(rww_config_text(YamlValue.dupe(pair.value)))
                 index += 1
@@ -295,7 +295,7 @@ fn rww_config_text(value: YamlValue) -> str {
 /// Serialized configuration text used only for identity-reference matching.
 pub fn reusable_workflow_text_of(value: Option<YamlValue>) -> str {
     match value {
-        .None => "undefined".clone(),
+        .None => "undefined",
         .Some(.Str(s)) => s.clone(),
         .Some(v) => rww_config_text(v)
     }
@@ -303,7 +303,7 @@ pub fn reusable_workflow_text_of(value: Option<YamlValue>) -> str {
 
 fn rww_config_text_opt(value: Option<YamlValue>) -> str {
     match value {
-        .None => "".clone(),
+        .None => "",
         .Some(v) => rww_config_text(v)
     }
 }
@@ -329,7 +329,7 @@ fn rww_has_heavy_task_word(value: Option<str>) -> bool {
                     if !word.is_empty() && words.contains(word.clone()) {
                         return true
                     }
-                    word = "".clone()
+                    word = ""
                 } else {
                     let lower_byte = b
                     if lower_byte >= 97 && lower_byte <= 122 {
@@ -346,7 +346,7 @@ fn rww_has_heavy_task_word(value: Option<str>) -> bool {
 fn rww_tool_basename(tool: Option<str>) -> str {
     let raw = match tool {
         .Some(t) => ascii_lower(t),
-        .None => "".clone()
+        .None => ""
     }
     let mut_s = raw.clone()
     let index: u64 = 0
@@ -373,7 +373,7 @@ fn rww_in_direct_tools(tool: str) -> bool {
 }
 
 fn rww_word_at_index(words: Vec<str>, index: u64) -> str {
-    if index < words.len() { words[index].clone() } else { "".clone() }
+    if index < words.len() { words[index].clone() } else { "" }
 }
 
 fn rww_invocation_is_heavy(words: Vec<str>) -> bool {
@@ -490,7 +490,7 @@ fn rww_invocation_is_heavy(words: Vec<str>) -> bool {
 fn rww_step_node_config_text(workflow: WorkflowDocument, step: WorkflowStep, key: str) -> str {
     match workflow.doc.get(step.node, key) {
         .Some(id) => rww_config_text(workflow.doc.value(id)),
-        .None => "".clone()
+        .None => ""
     }
 }
 

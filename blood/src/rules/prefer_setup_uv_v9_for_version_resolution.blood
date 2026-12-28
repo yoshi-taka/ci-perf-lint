@@ -61,7 +61,7 @@ fn uv_env_reference(value: str) -> Option<str> {
 
 fn uv_literal_input(raw: Option<YamlValue>, env: Map<str, YamlValue>) -> Option<str> {
     let value = match raw {
-        .None => "".clone(),
+        .None => "",
         .Some(.Str(s)) => s.trim().clone(),
         .Some(.Int(n)) => "$n".trim().clone(),
         .Some(_) => return .None
@@ -244,7 +244,7 @@ fn uv_dir_has_parent_segment(dir: str) -> bool {
 }
 
 fn uv_manifest_selects_version(text: str) -> bool {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     if lower.contains("required-version") {
         return true
     }
@@ -275,7 +275,7 @@ fn uv_resolves_latest_by_default(
     context: RuleContext,
 ) -> bool {
     let env = workflow_step_env(workflow, job, step)
-    match uv_literal_input(uv_with_value(workflow, step, "version-file"), env.clone()) {
+    match uv_literal_input(uv_with_value(workflow, step, "version-file"), env) {
         .Some(v) => {
             if v != "" {
                 return false
@@ -287,7 +287,7 @@ fn uv_resolves_latest_by_default(
     let directory: Option<str> = match uv_literal_input(raw_directory, env) {
         .Some(d) => {
             if d == "$${{ github.workspace }}" {
-                .Some(".".clone())
+                .Some(".")
             } else {
                 .Some(d)
             }
@@ -295,8 +295,8 @@ fn uv_resolves_latest_by_default(
         .None => .None
     }
     let .Some(dir) = directory else { return false }
-    let relative_dir = if dir.len() == 0 { ".".clone() } else { dir.clone() }
-    if relative_dir.starts_with("/") || uv_dir_has_parent_segment(relative_dir.clone()) {
+    let relative_dir = if dir.len() == 0 { "." } else { dir.clone() }
+    if relative_dir.starts_with("/") || uv_dir_has_parent_segment(relative_dir) {
         return false
     }
     match context.scan_context {
@@ -305,9 +305,9 @@ fn uv_resolves_latest_by_default(
                 let rel = if relative_dir == "." {
                     file.clone()
                 } else {
-                    mbc_posix_join(relative_dir.clone(), file.clone())
+                    mbc_posix_join(relative_dir, file)
                 };
-                if !(scan.cached_has(rel.clone()) || scan.cached_has_text(rel.clone())) {
+                if !(scan.cached_has(rel) || scan.cached_has_text(rel)) {
                     continue
                 }
                 let text_opt = scan.cached_text(rel)

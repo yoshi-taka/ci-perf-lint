@@ -21,15 +21,15 @@ test "repository scan context resolves paths and parses package json" {
 test "effective dependency spec prefers package-lock resolved version" {
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert(
-        "package-lock.json".clone(),
-        "{\"lockfileVersion\":3,\"packages\":{\"node_modules/eslint\":{\"version\":\"9.34.0\"}}}".clone(),
+        "package-lock.json",
+        "{\"lockfileVersion\":3,\"packages\":{\"node_modules/eslint\":{\"version\":\"9.34.0\"}}}",
     )
     let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
-    let resolved = effective_dependency_version_spec(scan, pkg.clone(), "eslint".split("|"))
-    assert resolved == .Some("9.34.0".clone())
+    let resolved = effective_dependency_version_spec(scan, pkg, "eslint".split("|"))
+    assert resolved == .Some("9.34.0")
     let fallback_scan = RepositoryScanContext.new(".")
-    let declared = effective_dependency_version_spec(fallback_scan, pkg.clone(), "eslint".split("|"))
-    assert declared == .Some("^9.0.0".clone())
+    let declared = effective_dependency_version_spec(fallback_scan, pkg, "eslint".split("|"))
+    assert declared == .Some("^9.0.0")
     let workspace_pkg = parse_package_json_object_text("{\"dependencies\":{\"eslint\":\"workspace:*\"}}") ?? .Null
     assert effective_dependency_version_spec(scan, workspace_pkg, "eslint".split("|")).is_none()
 }
@@ -42,35 +42,35 @@ fn pnr_lock_scan(lockfile: str, text: str) -> RepositoryScanContext {
 
 test "effective dependency spec reads pnpm lockfile importers" {
     let scan = pnr_lock_scan(
-        "pnpm-lock.yaml".clone(),
-        "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      eslint:\n        specifier: ^9.0.0\n        version: 9.34.0\n".clone(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      eslint:\n        specifier: ^9.0.0\n        version: 9.34.0\n",
     )
     let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
-    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0")
 }
 
 test "effective dependency spec reads yarn classic and berry lockfiles" {
     let classic = pnr_lock_scan(
-        "yarn.lock".clone(),
-        "# yarn lockfile v1\n\neslint@^9.0.0:\n  version \"9.34.0\"\n".clone(),
+        "yarn.lock",
+        "# yarn lockfile v1\n\neslint@^9.0.0:\n  version \"9.34.0\"\n",
     )
     let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
-    assert effective_dependency_version_spec(classic, pkg.clone(), "eslint".split("|")) == .Some("9.34.0".clone())
+    assert effective_dependency_version_spec(classic, pkg, "eslint".split("|")) == .Some("9.34.0")
 
     let berry = pnr_lock_scan(
-        "yarn.lock".clone(),
-        "__metadata:\n  version: 8\n\"eslint@npm:^9.0.0\":\n  version: 9.34.0\n  resolution: \"eslint@npm:9.34.0\"\n".clone(),
+        "yarn.lock",
+        "__metadata:\n  version: 8\n\"eslint@npm:^9.0.0\":\n  version: 9.34.0\n  resolution: \"eslint@npm:9.34.0\"\n",
     )
-    assert effective_dependency_version_spec(berry, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+    assert effective_dependency_version_spec(berry, pkg, "eslint".split("|")) == .Some("9.34.0")
 }
 
 test "effective dependency spec reads bun lockfile with comments" {
     let scan = pnr_lock_scan(
-        "bun.lock".clone(),
-        "{\n  // lockfile comment\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\"\": {\"dependencies\": {\"eslint\": \"^9.0.0\"}}},\n  \"packages\": {\"eslint\": [\"eslint@9.34.0\", \"\", {}, \"sha512-x\"],},\n}\n".clone(),
+        "bun.lock",
+        "{\n  // lockfile comment\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\"\": {\"dependencies\": {\"eslint\": \"^9.0.0\"}}},\n  \"packages\": {\"eslint\": [\"eslint@9.34.0\", \"\", {}, \"sha512-x\"],},\n}\n",
     )
     let pkg = parse_package_json_object_text("{\"dependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
-    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0")
 }
 
 test "walk_files uses git inventory for gitignore hidden and untracked parity" {
@@ -95,83 +95,83 @@ test "walk_files uses git inventory for gitignore hidden and untracked parity" {
         std.sys.Fs.make_dir_all("$root/vendor")?
         std.sys.write_text("$root/vendor/lib.txt", "vendored\n")?
         let ln_cmd = std.sys.argv_command([
-            "ln".clone(),
-            "-s".clone(),
-            "tracked.txt".clone(),
+            "ln",
+            "-s",
+            "tracked.txt",
             "$root/link.txt".clone(),
         ])
         let _ = std.sys.Process.run(ln_cmd)?
 
         let init_cmd = std.sys.argv_command([
-            "git".clone(),
-            "-C".clone(),
+            "git",
+            "-C",
             root.clone(),
-            "init".clone(),
-            "-q".clone(),
+            "init",
+            "-q",
         ])
         let _ = std.sys.Process.run(init_cmd)?
         let add_cmd = std.sys.argv_command([
-            "git".clone(),
-            "-C".clone(),
+            "git",
+            "-C",
             root.clone(),
-            "add".clone(),
-            "tracked.txt".clone(),
-            "tracked.bin".clone(),
-            ".gitignore".clone(),
-            "link.txt".clone(),
-            "vendor/lib.txt".clone(),
+            "add",
+            "tracked.txt",
+            "tracked.bin",
+            ".gitignore",
+            "link.txt",
+            "vendor/lib.txt",
         ])
         let _ = std.sys.Process.run(add_cmd)?
 
-        let scan = RepositoryScanContext.new(root.clone())
+        let scan = RepositoryScanContext.new(root)
         let files = scan.walk_files(".")
-        assert files.contains(".gitignore".clone())
-        assert files.contains(".hidden".clone())
-        assert files.contains("tracked.txt".clone())
-        assert files.contains("tracked.bin".clone())
-        assert files.contains("untracked.txt".clone())
-        assert files.contains("untracked.bin".clone())
-        assert files.contains("src/a.ts".clone())
-        assert !files.contains("ignored.txt".clone())
-        assert !files.contains("ignored.bin".clone())
-        assert !files.contains("ignored_dir/file.txt".clone())
-        assert !files.contains("node_modules/pkg/index.js".clone())
-        assert !files.contains("vendor/lib.txt".clone())
-        assert !files.contains("link.txt".clone())
-        assert !files.contains(".git/HEAD".clone())
+        assert files.contains(".gitignore")
+        assert files.contains(".hidden")
+        assert files.contains("tracked.txt")
+        assert files.contains("tracked.bin")
+        assert files.contains("untracked.txt")
+        assert files.contains("untracked.bin")
+        assert files.contains("src/a.ts")
+        assert !files.contains("ignored.txt")
+        assert !files.contains("ignored.bin")
+        assert !files.contains("ignored_dir/file.txt")
+        assert !files.contains("node_modules/pkg/index.js")
+        assert !files.contains("vendor/lib.txt")
+        assert !files.contains("link.txt")
+        assert !files.contains(".git/HEAD")
         assert files == [
-            ".gitignore".clone(),
-            ".hidden".clone(),
-            "src/a.ts".clone(),
-            "tracked.bin".clone(),
-            "tracked.txt".clone(),
-            "untracked.bin".clone(),
-            "untracked.txt".clone(),
+            ".gitignore",
+            ".hidden",
+            "src/a.ts",
+            "tracked.bin",
+            "tracked.txt",
+            "untracked.bin",
+            "untracked.txt",
         ]
 
         let tracked = scan.tracked_files()
         let .Some(tracked_files) = tracked else { assert false; return }
-        assert tracked_files.contains(".gitignore".clone())
-        assert tracked_files.contains("tracked.txt".clone())
-        assert tracked_files.contains("tracked.bin".clone())
-        assert !tracked_files.contains("untracked.txt".clone())
-        assert !tracked_files.contains("untracked.bin".clone())
-        assert !tracked_files.contains("ignored.bin".clone())
-        assert !tracked_files.contains(".hidden".clone())
+        assert tracked_files.contains(".gitignore")
+        assert tracked_files.contains("tracked.txt")
+        assert tracked_files.contains("tracked.bin")
+        assert !tracked_files.contains("untracked.txt")
+        assert !tracked_files.contains("untracked.bin")
+        assert !tracked_files.contains("ignored.bin")
+        assert !tracked_files.contains(".hidden")
         let combined = scan.inventory_and_tracked()
         assert combined.0 == files
         let .Some(combined_tracked) = combined.1 else { assert false; return }
         assert combined_tracked == tracked_files
 
         scan.tracked_paths = .Some(tracked_files)
-        let _ = scan.known_paths.insert("tracked.bin".clone())
-        let _ = scan.file_sizes.insert("tracked.bin".clone(), 20 * 1024 * 1024)
-        let _ = scan.known_paths.insert("untracked.bin".clone())
-        let _ = scan.file_sizes.insert("untracked.bin".clone(), 20 * 1024 * 1024)
-        let _ = scan.known_paths.insert("ignored.bin".clone())
-        let _ = scan.file_sizes.insert("ignored.bin".clone(), 20 * 1024 * 1024)
+        let _ = scan.known_paths.insert("tracked.bin")
+        let _ = scan.file_sizes.insert("tracked.bin", 20 * 1024 * 1024)
+        let _ = scan.known_paths.insert("untracked.bin")
+        let _ = scan.file_sizes.insert("untracked.bin", 20 * 1024 * 1024)
+        let _ = scan.known_paths.insert("ignored.bin")
+        let _ = scan.file_sizes.insert("ignored.bin", 20 * 1024 * 1024)
         let ctx = RuleContext.new()
-        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+        ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
         ctx.scan_context = .Some(scan)
         let findings = collect_detected_large_files(ctx, false)
         assert findings.len() == 1
@@ -182,22 +182,22 @@ test "walk_files uses git inventory for gitignore hidden and untracked parity" {
 }
 
 test "effective dependency spec reads pnpm lockfile fast path variants" {
-    let text = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      \"@scope/pkg\":\n        specifier: ^1.0.0\n        version: '2.3.4(react@19.0.0)'\n    devDependencies:\n      vitest:\n        specifier: ^2.0.0\n        version: 2.1.9\n  packages/other:\n    dependencies:\n      eslint:\n        specifier: ^9.0.0\n        version: 9.34.0\n".clone()
-    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
+    let text = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      \"@scope/pkg\":\n        specifier: ^1.0.0\n        version: '2.3.4(react@19.0.0)'\n    devDependencies:\n      vitest:\n        specifier: ^2.0.0\n        version: 2.1.9\n  packages/other:\n    dependencies:\n      eslint:\n        specifier: ^9.0.0\n        version: 9.34.0\n"
+    let scan = pnr_lock_scan("pnpm-lock.yaml", text)
     let pkg = parse_package_json_object_text(
         "{\"dependencies\":{\"@scope/pkg\":\"^1.0.0\",\"vitest\":\"^2.0.0\",\"eslint\":\"^9.0.0\"}}",
     ) ?? .Null
-    assert effective_dependency_version_spec(scan, pkg.clone(), "@scope/pkg".split("|")) == .Some("2.3.4".clone())
-    assert effective_dependency_version_spec(scan, pkg.clone(), "vitest".split("|")) == .Some("2.1.9".clone())
+    assert effective_dependency_version_spec(scan, pkg, "@scope/pkg".split("|")) == .Some("2.3.4")
+    assert effective_dependency_version_spec(scan, pkg, "vitest".split("|")) == .Some("2.1.9")
     // Other importers are not root dependency evidence.
-    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("^9.0.0".clone())
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("^9.0.0")
 }
 
 test "effective dependency spec reads pnpm lockfile boot document and tabs" {
-    let text = "lockfileVersion: '6.0'\n---\nlockfileVersion: '9.0'\nimporters:\n\t.:\n\t\tdevDependencies:\n\t\t\teslint:\n\t\t\t\tspecifier: ^9.0.0\n\t\t\t\tversion: 9.34.0\n".clone()
-    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
+    let text = "lockfileVersion: '6.0'\n---\nlockfileVersion: '9.0'\nimporters:\n\t.:\n\t\tdevDependencies:\n\t\t\teslint:\n\t\t\t\tspecifier: ^9.0.0\n\t\t\t\tversion: 9.34.0\n"
+    let scan = pnr_lock_scan("pnpm-lock.yaml", text)
     let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
-    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0")
 }
 
 test "workspace manifest discovery is reused after caching" {
@@ -210,10 +210,10 @@ test "workspace manifest discovery is reused after caching" {
         std.sys.write_text("$root/package.json", "{\"workspaces\":[\"packages/*\"]}")?
         std.sys.write_text("$root/packages/a/package.json", "{\"name\":\"a\"}")?
         std.sys.write_text("$root/packages/b/package.json", "{\"name\":\"b\"}")?
-        let scan = RepositoryScanContext.new(root.clone())
+        let scan = RepositoryScanContext.new(root)
         let first = scan.workspace_package_json_paths()
         assert first.len() == 3
-        assert first.contains("packages/a/package.json".clone())
+        assert first.contains("packages/a/package.json")
         scan.workspace_manifests = first.clone()
         scan.workspace_manifests_ready = true
         let second = scan.workspace_package_json_paths()
@@ -223,11 +223,11 @@ test "workspace manifest discovery is reused after caching" {
 
 test "effective dependency spec reads pnpm lockfile without importers block" {
     let scan = pnr_lock_scan(
-        "pnpm-lock.yaml".clone(),
-        "lockfileVersion: '5.4'\ndependencies:\n  eslint:\n    specifier: ^9.0.0\n    version: 9.34.0\n".clone(),
+        "pnpm-lock.yaml",
+        "lockfileVersion: '5.4'\ndependencies:\n  eslint:\n    specifier: ^9.0.0\n    version: 9.34.0\n",
     )
     let pkg = parse_package_json_object_text("{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}") ?? .Null
-    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0".clone())
+    assert effective_dependency_version_spec(scan, pkg, "eslint".split("|")) == .Some("9.34.0")
 }
 
 test "workspace manifest discovery reads pnpm-workspace literal packages" {
@@ -242,11 +242,11 @@ test "workspace manifest discovery reads pnpm-workspace literal packages" {
             "packages:\n  - \"backend/node-react-email\"\n  - frontend/site\n",
         )?
         std.sys.write_text("$root/backend/node-react-email/package.json", "{\"name\":\"mail\"}")?
-        let scan = RepositoryScanContext.new(root.clone())
+        let scan = RepositoryScanContext.new(root)
         let manifests = scan.workspace_package_json_paths()
-        assert manifests.contains("package.json".clone())
-        assert manifests.contains("backend/node-react-email/package.json".clone())
-        assert !manifests.contains("frontend/site/package.json".clone())
+        assert manifests.contains("package.json")
+        assert manifests.contains("backend/node-react-email/package.json")
+        assert !manifests.contains("frontend/site/package.json")
     }
 }
 
@@ -257,35 +257,35 @@ test "estimate_ref_count counts heads, remotes, and tags" {
         let root = std.r#test.TempDir.path(tmp)
         std.sys.write_text("$root/file.txt", "x\n")?
         let init_cmd = std.sys.argv_command([
-            "git".clone(), "-C".clone(), root.clone(),
-            "-c".clone(), "init.defaultRefFormat=files".clone(),
-            "-c".clone(), "init.defaultRefStorageFormat=files".clone(),
-            "init".clone(), "-q".clone(),
+            "git", "-C", root.clone(),
+            "-c", "init.defaultRefFormat=files",
+            "-c", "init.defaultRefStorageFormat=files",
+            "init", "-q",
         ])
         let _ = std.sys.Process.run(init_cmd)?
-        let add_cmd = std.sys.argv_command(["git".clone(), "-C".clone(), root.clone(), "add".clone(), "file.txt".clone()])
+        let add_cmd = std.sys.argv_command(["git", "-C", root.clone(), "add", "file.txt"])
         let _ = std.sys.Process.run(add_cmd)?
         let commit_cmd = std.sys.argv_command([
-            "git".clone(), "-C".clone(), root.clone(),
-            "-c".clone(), "user.name=T".clone(), "-c".clone(), "user.email=t@example.invalid".clone(),
-            "-c".clone(), "commit.gpgsign=false".clone(),
-            "commit".clone(), "-q".clone(), "-m".clone(), "init".clone(),
+            "git", "-C", root.clone(),
+            "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+            "-c", "commit.gpgsign=false",
+            "commit", "-q", "-m", "init",
         ])
         let _ = std.sys.Process.run(commit_cmd)?
-        let branch_cmd = std.sys.argv_command(["git".clone(), "-C".clone(), root.clone(), "branch".clone(), "feature".clone()])
+        let branch_cmd = std.sys.argv_command(["git", "-C", root.clone(), "branch", "feature"])
         let _ = std.sys.Process.run(branch_cmd)?
         let tag_cmd = std.sys.argv_command([
-            "git".clone(), "-C".clone(), root.clone(),
-            "-c".clone(), "tag.gpgsign=false".clone(),
-            "tag".clone(), "v1".clone(),
+            "git", "-C", root.clone(),
+            "-c", "tag.gpgsign=false",
+            "tag", "v1",
         ])
         let _ = std.sys.Process.run(tag_cmd)?
         let remote_cmd = std.sys.argv_command([
-            "git".clone(), "-C".clone(), root.clone(),
-            "update-ref".clone(), "refs/remotes/origin/main".clone(), "HEAD".clone(),
+            "git", "-C", root.clone(),
+            "update-ref", "refs/remotes/origin/main", "HEAD",
         ])
         let _ = std.sys.Process.run(remote_cmd)?
-        let scan = RepositoryScanContext.new(root.clone())
+        let scan = RepositoryScanContext.new(root)
         assert scan.estimate_ref_count() == .Some(4)
         let outside = RepositoryScanContext.new("/private/var/folders/does-not-exist/apl-refs")
         assert outside.estimate_ref_count().is_none()
@@ -295,14 +295,14 @@ test "estimate_ref_count counts heads, remotes, and tags" {
 test "walk_files reuses precomputed inventory and filters subdirectories" {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let scan = RepositoryScanContext.new(".")
-        scan.inventory_files = ["a.ts".clone(), "src/b.ts".clone(), "src/nested/c.ts".clone()]
+        scan.inventory_files = ["a.ts", "src/b.ts", "src/nested/c.ts"]
         scan.sorted_paths = scan.inventory_files.clone()
         scan.inventory_ready = true
         assert scan.walk_files(".") == scan.inventory_files
         let src_files = scan.walk_files("src")
         assert src_files.len() == 2
-        assert src_files.contains("src/b.ts".clone())
-        assert src_files.contains("src/nested/c.ts".clone())
+        assert src_files.contains("src/b.ts")
+        assert src_files.contains("src/nested/c.ts")
         assert scan.cached_paths() == scan.sorted_paths
         assert scan.estimate_visible_file_count() == .Some(3)
     }
@@ -324,38 +324,38 @@ test "walk_files falls back to filesystem inventory outside git" {
         std.sys.write_text("$root/dist/out.js", "ignored\n")?
         std.sys.Fs.make_dir_all("$root/.next")?
         std.sys.write_text("$root/.next/cache.js", "ignored\n")?
-        let scan = RepositoryScanContext.new(root.clone())
+        let scan = RepositoryScanContext.new(root)
         let files = scan.walk_files(".")
         assert files == [
-            ".hidden".clone(),
-            "a.txt".clone(),
-            "a/b.ts".clone(),
-            "z.txt".clone(),
+            ".hidden",
+            "a.txt",
+            "a/b.ts",
+            "z.txt",
         ]
-        assert scan.walk_files("a") == ["a/b.ts".clone()]
+        assert scan.walk_files("a") == ["a/b.ts"]
         assert scan.estimate_visible_file_count() == .Some(4)
     }
 }
 
 test "reads an exact pnpm v13 specifier with peer bindings and no version" {
     let text = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky:\n        specifier: 9.1.7\n        with:\n          peer: 1.0.0\n"
-    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text.clone())
-    assert rsc_pnpm_lock_version(scan, "husky".clone()) == .Some("9.1.7".clone())
+    let scan = pnr_lock_scan("pnpm-lock.yaml", text)
+    assert rsc_pnpm_lock_version(scan, "husky") == .Some("9.1.7")
     let .Some(fast) = rsc_pnpm_fast_versions(text) else { assert false; return }
-    assert fast.contains("husky".clone())
-    assert (fast.get("husky") ?? "") == "9.1.7".clone()
+    assert fast.contains("husky")
+    assert (fast.get("husky") ?? "") == "9.1.7"
 }
 
 test "does not read a range pnpm v13 specifier without a version as a version" {
     let text = "lockfileVersion: '13.0'\nprojects:\n  .:\n    devDependencies:\n      husky:\n        specifier: ^9.0.0\n        with:\n          peer: 1.0.0\n"
-    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
-    assert rsc_pnpm_lock_version(scan, "husky".clone()).is_none()
+    let scan = pnr_lock_scan("pnpm-lock.yaml", text)
+    assert rsc_pnpm_lock_version(scan, "husky").is_none()
 }
 
 test "ignores quotes inside pnpm v13 comments when normalizing tabs" {
     let text = "# don't treat this apostrophe as a quoted scalar\n{\n\tlockfileVersion: '13.0',\n\tprojects: {\n\t\t'.': {\n\t\t\tdevDependencies: {\n\t\t\t\thusky: 9.1.7,\n\t\t\t},\n\t\t},\n\t},\n}\n"
-    let scan = pnr_lock_scan("pnpm-lock.yaml".clone(), text)
-    assert rsc_pnpm_lock_version(scan, "husky".clone()) == .Some("9.1.7".clone())
+    let scan = pnr_lock_scan("pnpm-lock.yaml", text)
+    assert rsc_pnpm_lock_version(scan, "husky") == .Some("9.1.7")
 }
 
 test "workspace manifests feed the TypeScript version signal and TS7 diagnostic" {
@@ -373,14 +373,14 @@ test "workspace manifests feed the TypeScript version signal and TS7 diagnostic"
             "{\"name\":\"app\",\"devDependencies\":{\"typescript\":\"5.8.5\"}}",
         )?
         let ctx = build_repository_context(
-            root.clone(),
+            root,
             1,
             0,
             0,
-            .Some(".github/workflows/ci.yml".clone()),
+            .Some(".github/workflows/ci.yml"),
         )
-        assert ctx.typescript.version_spec == .Some("5.8.5".clone())
-        assert ctx.typescript.manifest_path == .Some("packages/app/package.json".clone())
+        assert ctx.typescript.version_spec == .Some("5.8.5")
+        assert ctx.typescript.manifest_path == .Some("packages/app/package.json")
         assert ctx.typescript.major == .Some(5)
         assert ctx.typescript.minor == .Some(8)
         let findings = collect_prefer_typescript_7_native_compiler(ctx)
@@ -398,43 +398,43 @@ test "lazy text reads on demand caches first access and preserves synthetic cach
         std.sys.Fs.make_dir_all("$root/src")?
         std.sys.write_text("$root/src/a.ts", "first")?
         std.sys.write_text("$root/src/b.ts", "bee")?
-        let scan = RepositoryScanContext.new(root.clone())
-        let _ = scan.known_paths.insert("src/a.ts".clone())
-        let _ = scan.known_paths.insert("src/b.ts".clone())
-        let _ = scan.known_paths.insert("src/missing.ts".clone())
-        assert scan.cached_text("src/a.ts".clone()).is_none()
-        assert !scan.cached_has_text("src/a.ts".clone())
-        assert scan.lazy_has_text("src/a.ts".clone())
-        assert (scan.lazy_text("src/a.ts".clone()) ?? "") == "first".clone()
-        assert scan.cached_has_text("src/a.ts".clone())
+        let scan = RepositoryScanContext.new(root)
+        let _ = scan.known_paths.insert("src/a.ts")
+        let _ = scan.known_paths.insert("src/b.ts")
+        let _ = scan.known_paths.insert("src/missing.ts")
+        assert scan.cached_text("src/a.ts").is_none()
+        assert !scan.cached_has_text("src/a.ts")
+        assert scan.lazy_has_text("src/a.ts")
+        assert (scan.lazy_text("src/a.ts") ?? "") == "first"
+        assert scan.cached_has_text("src/a.ts")
         assert scan.text_cache.len() == 1
         std.sys.write_text("$root/src/a.ts", "changed")?
-        assert (scan.lazy_text("src/a.ts".clone()) ?? "") == "first".clone()
-        assert (scan.cached_text("src/a.ts".clone()) ?? "") == "first".clone()
-        let read_only = scan.lazy_text_read("src/b.ts".clone()) ?? ""
-        assert read_only == "bee".clone()
-        assert !scan.cached_has_text("src/b.ts".clone())
-        assert scan.ensure_text("src/b.ts".clone())
-        assert (scan.cached_text("src/b.ts".clone()) ?? "") == "bee".clone()
+        assert (scan.lazy_text("src/a.ts") ?? "") == "first"
+        assert (scan.cached_text("src/a.ts") ?? "") == "first"
+        let read_only = scan.lazy_text_read("src/b.ts") ?? ""
+        assert read_only == "bee"
+        assert !scan.cached_has_text("src/b.ts")
+        assert scan.ensure_text("src/b.ts")
+        assert (scan.cached_text("src/b.ts") ?? "") == "bee"
         assert scan.text_cache.len() == 2
-        assert scan.lazy_text("src/missing.ts".clone()).is_none()
-        assert !scan.cached_has_text("src/missing.ts".clone())
+        assert scan.lazy_text("src/missing.ts").is_none()
+        assert !scan.cached_has_text("src/missing.ts")
 
         let synthetic = RepositoryScanContext.new(".")
-        let _ = synthetic.known_paths.insert("src/synthetic.ts".clone())
-        let _ = synthetic.text_cache.insert("src/synthetic.ts".clone(), "from cache".clone())
-        assert synthetic.lazy_has_text("src/synthetic.ts".clone())
-        assert (synthetic.lazy_text("src/synthetic.ts".clone()) ?? "") == "from cache".clone()
-        assert synthetic.ensure_text("src/synthetic.ts".clone())
-        assert synthetic.lazy_text_read("src/synthetic.ts".clone()) == .Some("from cache".clone())
+        let _ = synthetic.known_paths.insert("src/synthetic.ts")
+        let _ = synthetic.text_cache.insert("src/synthetic.ts", "from cache")
+        assert synthetic.lazy_has_text("src/synthetic.ts")
+        assert (synthetic.lazy_text("src/synthetic.ts") ?? "") == "from cache"
+        assert synthetic.ensure_text("src/synthetic.ts")
+        assert synthetic.lazy_text_read("src/synthetic.ts") == .Some("from cache")
 
         let legacy = RepositoryScanContext.new(".")
-        let _ = legacy.known_paths.insert("src/legacy.ts".clone())
-        assert legacy.lazy_text("src/legacy.ts".clone()).is_none()
-        assert legacy.lazy_text_read("src/legacy.ts".clone()).is_none()
-        assert legacy.lazy_has_text("src/legacy.ts".clone())
-        let _ = legacy.known_paths.insert("src/not-preloaded.xyz".clone())
-        assert !legacy.lazy_has_text("src/not-preloaded.xyz".clone())
+        let _ = legacy.known_paths.insert("src/legacy.ts")
+        assert legacy.lazy_text("src/legacy.ts").is_none()
+        assert legacy.lazy_text_read("src/legacy.ts").is_none()
+        assert legacy.lazy_has_text("src/legacy.ts")
+        let _ = legacy.known_paths.insert("src/not-preloaded.xyz")
+        assert !legacy.lazy_has_text("src/not-preloaded.xyz")
     }
 }
 
@@ -445,24 +445,24 @@ test "shared text cache reads each file once and preserves synthetic caches" {
         let root = std.r#test.TempDir.path(tmp)
         std.sys.Fs.make_dir_all("$root/src")?
         std.sys.write_text("$root/src/a.ts", "first")?
-        let scan = RepositoryScanContext.new(root.clone())
-        let _ = scan.known_paths.insert("src/a.ts".clone())
-        let _ = scan.known_paths.insert("src/missing.ts".clone())
+        let scan = RepositoryScanContext.new(root)
+        let _ = scan.known_paths.insert("src/a.ts")
+        let _ = scan.known_paths.insert("src/missing.ts")
         let cache = RepositoryTextCache.new()
-        assert scan.lazy_text_read_cached(mut cache, "src/a.ts".clone()) == .Some("first".clone())
+        assert scan.lazy_text_read_cached(mut cache, "src/a.ts") == .Some("first")
         std.sys.write_text("$root/src/a.ts", "changed")?
-        assert scan.lazy_text_read_cached(mut cache, "src/a.ts".clone()) == .Some("first".clone())
+        assert scan.lazy_text_read_cached(mut cache, "src/a.ts") == .Some("first")
         assert cache.texts.len() == 1
-        assert !scan.cached_has_text("src/a.ts".clone())
-        assert scan.lazy_text_read_cached(mut cache, "src/missing.ts".clone()).is_none()
+        assert !scan.cached_has_text("src/a.ts")
+        assert scan.lazy_text_read_cached(mut cache, "src/missing.ts").is_none()
         std.sys.write_text("$root/src/missing.ts", "late")?
-        assert scan.lazy_text_read_cached(mut cache, "src/missing.ts".clone()).is_none()
+        assert scan.lazy_text_read_cached(mut cache, "src/missing.ts").is_none()
         assert cache.missing.len() == 1
 
         let synthetic = RepositoryScanContext.new(".")
-        let _ = synthetic.known_paths.insert("src/cached.ts".clone())
-        let _ = synthetic.text_cache.insert("src/cached.ts".clone(), "from cache".clone())
-        assert synthetic.lazy_text_read_cached(mut cache, "src/cached.ts".clone()) == .Some("from cache".clone())
+        let _ = synthetic.known_paths.insert("src/cached.ts")
+        let _ = synthetic.text_cache.insert("src/cached.ts", "from cache")
+        assert synthetic.lazy_text_read_cached(mut cache, "src/cached.ts") == .Some("from cache")
     }
 }
 
@@ -473,28 +473,28 @@ test "shared text cache views preserve snapshot and synthetic priority" {
         let root = std.r#test.TempDir.path(tmp)
         std.sys.Fs.make_dir_all("$root/src")?
         std.sys.write_text("$root/src/a.ts", "first")?
-        let scan = RepositoryScanContext.new(root.clone())
-        let _ = scan.known_paths.insert("src/a.ts".clone())
-        let _ = scan.known_paths.insert("src/missing.ts".clone())
-        let _ = scan.text_cache.insert("src/synthetic.ts".clone(), "from cache".clone())
+        let scan = RepositoryScanContext.new(root)
+        let _ = scan.known_paths.insert("src/a.ts")
+        let _ = scan.known_paths.insert("src/missing.ts")
+        let _ = scan.text_cache.insert("src/synthetic.ts", "from cache")
         let cache = RepositoryTextCache.new()
-        let first = scan.lazy_text_read_cached_view(mut cache, "src/a.ts".clone()) ?? ""
+        let first = scan.lazy_text_read_cached_view(mut cache, "src/a.ts") ?? ""
         assert first == "first"
         std.sys.write_text("$root/src/a.ts", "changed")?
-        let second = scan.lazy_text_read_cached_view(mut cache, "src/a.ts".clone()) ?? ""
+        let second = scan.lazy_text_read_cached_view(mut cache, "src/a.ts") ?? ""
         assert second == "first"
         assert cache.texts.len() == 1
-        assert !scan.cached_has_text("src/a.ts".clone())
-        let synthetic = scan.lazy_text_read_cached_view(mut cache, "src/synthetic.ts".clone()) ?? ""
+        assert !scan.cached_has_text("src/a.ts")
+        let synthetic = scan.lazy_text_read_cached_view(mut cache, "src/synthetic.ts") ?? ""
         assert synthetic == "from cache"
         assert cache.texts.len() == 1
-        let synthetic_view = scan.cached_text_view("src/synthetic.ts".clone()) ?? ""
+        let synthetic_view = scan.cached_text_view("src/synthetic.ts") ?? ""
         assert synthetic_view == "from cache"
-        assert scan.lazy_text_read_cached_view(mut cache, "src/missing.ts".clone()).is_none()
+        assert scan.lazy_text_read_cached_view(mut cache, "src/missing.ts").is_none()
         std.sys.write_text("$root/src/missing.ts", "late")?
-        assert scan.lazy_text_read_cached_view(mut cache, "src/missing.ts".clone()).is_none()
+        assert scan.lazy_text_read_cached_view(mut cache, "src/missing.ts").is_none()
         assert cache.missing.len() == 1
-        let owned = scan.lazy_text_read_cached(mut cache, "src/a.ts".clone()) ?? ""
+        let owned = scan.lazy_text_read_cached(mut cache, "src/a.ts") ?? ""
         assert owned == "first"
     }
 }
@@ -507,18 +507,18 @@ test "repository context preloads configs and defers source file reads" {
         std.sys.Fs.make_dir_all("$root/src")?
         std.sys.write_text("$root/package.json", "{\"scripts\":{\"test\":\"bun test\"}}")?
         std.sys.write_text("$root/src/app.ts", "export const app = 1")?
-        let ctx = build_repository_context(root.clone(), 1, 0, 0, .None)
+        let ctx = build_repository_context(root, 1, 0, 0, .None)
         let scan = match ctx.scan_context {
             .Some(s) => s,
             .None => RepositoryScanContext.new(".")
         }
-        assert scan.cached_has("src/app.ts".clone())
-        assert !scan.cached_has_text("src/app.ts".clone())
-        assert scan.cached_text("src/app.ts".clone()).is_none()
-        assert scan.cached_has_text("package.json".clone())
-        assert scan.ensure_text("src/app.ts".clone())
-        assert (scan.cached_text("src/app.ts".clone()) ?? "") == "export const app = 1"
-        assert scan.cached_has_text("src/app.ts".clone())
+        assert scan.cached_has("src/app.ts")
+        assert !scan.cached_has_text("src/app.ts")
+        assert scan.cached_text("src/app.ts").is_none()
+        assert scan.cached_has_text("package.json")
+        assert scan.ensure_text("src/app.ts")
+        assert (scan.cached_text("src/app.ts") ?? "") == "export const app = 1"
+        assert scan.cached_has_text("src/app.ts")
     }
 }
 
@@ -541,34 +541,34 @@ test "repository context memoizes dependency names and sorted manifests" {
             "$root/packages/b/package.json",
             "{\"name\":\"b\",\"dependencies\":{\"@aws-cdk/core\":\"2.100.0\"}}",
         )?
-        let ctx = build_repository_context(root.clone(), 1, 0, 0, .None)
+        let ctx = build_repository_context(root, 1, 0, 0, .None)
         let scan = ctx.scan_context ?? RepositoryScanContext.new(".")
         assert scan.dependency_names_all is .Some(_)
         let names = match scan.dependency_names_all {
             .Some(v) => v,
             .None => Set.new()
         }
-        assert names.contains("typescript".clone())
-        assert names.contains("next".clone())
-        assert names.contains("vitest".clone())
-        assert names.contains("@aws-cdk/core".clone())
-        let expected_manifests = ["package.json".clone(), "packages/a/package.json".clone(), "packages/b/package.json".clone()]
+        assert names.contains("typescript")
+        assert names.contains("next")
+        assert names.contains("vitest")
+        assert names.contains("@aws-cdk/core")
+        let expected_manifests = ["package.json", "packages/a/package.json", "packages/b/package.json"]
         assert scan.package_manifest_paths_sorted is .Some(_)
         assert rd_sorted_package_manifest_paths(scan) == expected_manifests
         let computed = rd_package_dependency_names_all_compute(scan)
-        for name in ["typescript".clone(), "next".clone(), "vitest".clone(), "@aws-cdk/core".clone()] {
+        for name in ["typescript", "next", "vitest", "@aws-cdk/core"] {
             assert computed.contains(name)
         }
         let overridden = scan.clone()
         let sentinel: Set<str> = Set.new()
-        let _ = sentinel.insert("memo-only".clone())
+        let _ = sentinel.insert("memo-only")
         overridden.dependency_names_all = .Some(sentinel)
-        assert rd_package_dependency_names_all(overridden).contains("memo-only".clone())
-        assert !rd_package_dependency_names_all(overridden).contains("typescript".clone())
+        assert rd_package_dependency_names_all(overridden).contains("memo-only")
+        assert !rd_package_dependency_names_all(overridden).contains("typescript")
         let override_manifests = scan.clone()
         let manifests: Vec<str> = Vec.new()
-        manifests.push("memo/package.json".clone())
+        manifests.push("memo/package.json")
         override_manifests.package_manifest_paths_sorted = .Some(manifests)
-        assert rd_sorted_package_manifest_paths(override_manifests) == ["memo/package.json".clone()]
+        assert rd_sorted_package_manifest_paths(override_manifests) == ["memo/package.json"]
     }
 }

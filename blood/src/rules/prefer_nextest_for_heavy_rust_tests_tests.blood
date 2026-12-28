@@ -11,8 +11,8 @@ fn pnx_test_wf(run: str, job_id: str) -> WorkflowDocument fails { WorkflowParseE
 fn pnx_ctx(cargo_toml: str) -> RuleContext {
     let ctx = RuleContext.new()
     let scan = RepositoryScanContext.new(".")
-    let _ = scan.text_cache.insert("Cargo.toml".clone(), cargo_toml.clone())
-    let _ = scan.known_paths.insert("Cargo.toml".clone())
+    let _ = scan.text_cache.insert("Cargo.toml", cargo_toml.clone())
+    let _ = scan.known_paths.insert("Cargo.toml")
     ctx.scan_context = .Some(scan.clone())
     ctx
 }
@@ -32,24 +32,24 @@ test "nextest accepts package scope, single member, focus, nextest config and no
     let workspace = "[workspace]\nmembers = [\"a\", \"b\"]\n"
     assert check_prefer_nextest_for_heavy_rust_tests(
         pnx_test_wf("cargo test --package a", "test")?,
-        pnx_ctx(workspace.clone()),
+        pnx_ctx(workspace),
     ).len() == 0
     assert check_prefer_nextest_for_heavy_rust_tests(
         pnx_test_wf("cargo test", "test")?,
-        pnx_ctx("[workspace]\nmembers = [\"a\"]\n".clone()),
+        pnx_ctx("[workspace]\nmembers = [\"a\"]\n"),
     ).len() == 0
     assert check_prefer_nextest_for_heavy_rust_tests(
         pnx_test_wf("cargo test --lib filter_name", "test")?,
-        pnx_ctx(workspace.clone()),
+        pnx_ctx(workspace),
     ).len() == 0
     assert check_prefer_nextest_for_heavy_rust_tests(
         pnx_test_wf("cargo nextest run", "test")?,
-        pnx_ctx(workspace.clone()),
+        pnx_ctx(workspace),
     ).len() == 0
     let configured = RuleContext.new()
     let scan = RepositoryScanContext.new(".")
-    let _ = scan.text_cache.insert("Cargo.toml".clone(), workspace.clone())
-    let _ = scan.text_cache.insert(".config/nextest.toml".clone(), "[profile.ci]\n".clone())
+    let _ = scan.text_cache.insert("Cargo.toml", workspace.clone())
+    let _ = scan.text_cache.insert(".config/nextest.toml", "[profile.ci]\n")
     configured.scan_context = .Some(scan)
     assert check_prefer_nextest_for_heavy_rust_tests(
         pnx_test_wf("cargo test", "test")?,
@@ -63,13 +63,13 @@ test "nextest accepts package scope, single member, focus, nextest config and no
 
 test "nextest flags integration-heavy job names and matrix jobs" {
     let w = pnx_test_wf("cargo test", "rust-integration")?
-    let f = check_prefer_nextest_for_heavy_rust_tests(w, pnx_ctx("[package]\nname=\"a\"\n".clone()))
+    let f = check_prefer_nextest_for_heavy_rust_tests(w, pnx_ctx("[package]\nname=\"a\"\n"))
     assert f.len() == 1
     let matrix = parse_workflow(
         "wf.yml",
         "",
         "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        os: [ubuntu, macos]\n    steps:\n      - run: cargo test\n",
     )?
-    let mf = check_prefer_nextest_for_heavy_rust_tests(matrix, pnx_ctx("[package]\nname=\"a\"\n".clone()))
+    let mf = check_prefer_nextest_for_heavy_rust_tests(matrix, pnx_ctx("[package]\nname=\"a\"\n"))
     assert mf.len() == 1
 }

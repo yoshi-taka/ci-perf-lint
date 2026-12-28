@@ -82,10 +82,10 @@ fn pnx_rust_workflow_directory(
         match checkouts[0].with_cache.get("path") {
             .Some(.Str(s)) => s.clone(),
             .Some(_) => return .None,
-            .None => ".".clone()
+            .None => "."
         }
     } else {
-        ".".clone()
+        "."
     }
     if checkouts.len() > 1 {
         return .None
@@ -93,7 +93,7 @@ fn pnx_rust_workflow_directory(
     if checkouts.len() > 0 && checkouts[0].with_cache.get("repository").is_some() {
         return .None
     }
-    let checkout = pnx_cargo_relative(".", checkout_path.clone()) ?? return .None
+    let checkout = pnx_cargo_relative(".", checkout_path) ?? return .None
     let cwd = pnx_cargo_relative(".", workflow_working_directory(workflow, job, step)) ?? return .None
     if checkout.contains("*") || cwd.contains("*") {
         return .None
@@ -102,7 +102,7 @@ fn pnx_rust_workflow_directory(
         return .Some(cwd)
     }
     if cwd == checkout {
-        return .Some(".".clone())
+        return .Some(".")
     }
     if cwd.starts_with("$checkout/") {
         return .Some(cwd[checkout.len() + 1..].clone())
@@ -116,7 +116,7 @@ fn pnx_invocation_uses_nextest(inv: Vec<str>) -> bool {
     }
     let tool = inv[0]
     if tool == "cargo" {
-        let cargo_words_opt = cargo_command_words(inv.clone())
+        let cargo_words_opt = cargo_command_words(inv)
         let .Some(cargo_words) = cargo_words_opt else { return false }
         if cargo_words.len() > 0
             && (cargo_words[0] == "nextest"
@@ -158,7 +158,7 @@ fn pnx_text_uses_nextest(text: str) -> bool {
 
 fn pnx_install_action_uses_nextest(step: WorkflowStep) -> bool {
     let uses = step.uses ?? ""
-    let lower = ascii_lower(uses.clone())
+    let lower = ascii_lower(uses)
     if !lower.starts_with("taiki-e/install-action@") {
         return false
     }
@@ -382,11 +382,11 @@ struct RustProject {
 
 fn pnx_cargo_parent(dir: str) -> str {
     if dir == "." || dir.len() == 0 {
-        return "".clone()
+        return ""
     }
     let slash = dir.rfind("/") ?? dir.len()
     if slash >= dir.len() {
-        ".".clone()
+        "."
     } else {
         dir[..slash].clone()
     }
@@ -479,7 +479,7 @@ fn pnx_count_workspace_members(text: str) -> Option<u64> {
         } else {
             segment = trimmed.clone()
         }
-        count += pnx_count_quoted(segment.clone())
+        count += pnx_count_quoted(segment)
         if segment.contains("]") {
             return .Some(count)
         }
@@ -499,16 +499,16 @@ fn pnx_resolve_project(scan: RepositoryScanContext, directory: str, has_nextest_
     let depth: u64 = 0
     while depth < 128 {
         let manifest = if mut_current == "." {
-            "Cargo.toml".clone()
+            "Cargo.toml"
         } else {
             "$mut_current/Cargo.toml"
         }
-        if scan.cached_has_text(manifest.clone()) {
+        if scan.cached_has_text(manifest) {
             let text = scan.cached_text(manifest) ?? ""
-            if pnx_toml_has_workspace(text.clone()) {
-                let members = pnx_count_workspace_members(text.clone())
-                let nextest = scan.cached_has_text(if mut_current == "." { ".config/nextest.toml".clone() } else { "$mut_current/.config/nextest.toml" })
-                    || scan.cached_has_text(if mut_current == "." { "nextest.toml".clone() } else { "$mut_current/nextest.toml" })
+            if pnx_toml_has_workspace(text) {
+                let members = pnx_count_workspace_members(text)
+                let nextest = scan.cached_has_text(if mut_current == "." { ".config/nextest.toml" } else { "$mut_current/.config/nextest.toml" })
+                    || scan.cached_has_text(if mut_current == "." { "nextest.toml" } else { "$mut_current/nextest.toml" })
                     || ascii_lower(pnx_strip_toml_comments(text)).contains("nextest")
                 return .Some(RustProject {
                     directory: mut_current.clone(),
@@ -532,10 +532,10 @@ fn pnx_resolve_project(scan: RepositoryScanContext, directory: str, has_nextest_
         depth += 1
     }
     if found {
-        let manifest = if fallback_dir == "." { "Cargo.toml".clone() } else { "$fallback_dir/Cargo.toml" }
+        let manifest = if fallback_dir == "." { "Cargo.toml" } else { "$fallback_dir/Cargo.toml" }
         let text = scan.cached_text(manifest) ?? ""
-        let nextest = scan.cached_has_text(if fallback_dir == "." { ".config/nextest.toml".clone() } else { "$fallback_dir/.config/nextest.toml" })
-            || scan.cached_has_text(if fallback_dir == "." { "nextest.toml".clone() } else { "$fallback_dir/nextest.toml" })
+        let nextest = scan.cached_has_text(if fallback_dir == "." { ".config/nextest.toml" } else { "$fallback_dir/.config/nextest.toml" })
+            || scan.cached_has_text(if fallback_dir == "." { "nextest.toml" } else { "$fallback_dir/nextest.toml" })
             || ascii_lower(pnx_strip_toml_comments(text)).contains("nextest")
         return .Some(RustProject {
             directory: fallback_dir.clone(),
@@ -624,22 +624,22 @@ fn pnx_read_project(
         return .None
     }
     let has_manifest = selectors.len() == 1
-    let manifest = if has_manifest { selectors[0].clone() } else { "".clone() }
+    let manifest = if has_manifest { selectors[0].clone() } else { "" }
     let target = if !has_manifest {
         cwd.clone()
     } else {
-        pnx_cargo_relative(cwd.clone(), manifest.clone()) ?? return .None
+        pnx_cargo_relative(cwd, manifest) ?? return .None
     }
     if target.contains("*") {
         return .None
     }
-    if has_manifest && mbc_posix_basename(target.clone()) != "Cargo.toml" {
+    if has_manifest && mbc_posix_basename(target) != "Cargo.toml" {
         return .None
     }
     let start_dir = if has_manifest {
         let slash = target.rfind("/") ?? target.len()
         if slash >= target.len() {
-            ".".clone()
+            "."
         } else {
             target[..slash].clone()
         }
@@ -660,8 +660,8 @@ fn pnx_job_looks_heavy(
     project: RustProject,
 ) -> bool {
     let member_count = project.member_count ?? 0
-    let focused = pnx_command_looks_focused(args.clone(), test_args)
-    pnx_command_looks_heavy(args.clone())
+    let focused = pnx_command_looks_focused(args, test_args)
+    pnx_command_looks_heavy(args)
         || pnx_job_has_services(workflow, job)
         || pnx_job_name_integration_heavy(job)
         || (!focused
@@ -682,7 +682,7 @@ pub fn check_prefer_nextest_for_heavy_rust_tests(
         for step in job.steps {
             let run = step.run ?? ""
             if pnx_cargo_test_invocations(step).len() > 0
-                || wa_has_word(ascii_lower(run.clone()), "make")
+                || wa_has_word(ascii_lower(run), "make")
                 || wa_has_word(ascii_lower(run), "gmake")
             {
                 has_cargo_test = true
@@ -717,15 +717,15 @@ pub fn check_prefer_nextest_for_heavy_rust_tests(
             // Direct cargo test invocations plus bounded Makefile recipes.
             let direct_invocations = pnx_cargo_test_invocations(step)
             for inv in direct_invocations {
-                match pnx_read_project(workflow, job, step, inv.args.clone(), context) {
+                match pnx_read_project(workflow, job, step, inv.args, context) {
                     .Some(project) => {
                         if !project.uses_nextest
                             && pnx_job_looks_heavy(
                                 workflow,
                                 job,
-                                inv.args.clone(),
-                                inv.test_args.clone(),
-                                project.clone(),
+                                inv.args,
+                                inv.test_args,
+                                project,
                             )
                         {
                             candidate_step_index = si
@@ -740,7 +740,7 @@ pub fn check_prefer_nextest_for_heavy_rust_tests(
             }
             if !candidate_found {
                 let run = step.run ?? ""
-                if wa_has_word(ascii_lower(run.clone()), "make")
+                if wa_has_word(ascii_lower(run), "make")
                     || wa_has_word(ascii_lower(run), "gmake")
                 {
                     let groups = collect_step_makefile_recipe_groups(
@@ -768,7 +768,7 @@ pub fn check_prefer_nextest_for_heavy_rust_tests(
                                     workflow,
                                     job,
                                     mut_project_step,
-                                    inv.args.clone(),
+                                    inv.args,
                                     context,
                                 ) {
                                     .Some(project) => {
@@ -776,9 +776,9 @@ pub fn check_prefer_nextest_for_heavy_rust_tests(
                                             && pnx_job_looks_heavy(
                                                 workflow,
                                                 job,
-                                                inv.args.clone(),
-                                                inv.test_args.clone(),
-                                                project.clone(),
+                                                inv.args,
+                                                inv.test_args,
+                                                project,
                                             )
                                         {
                                             candidate_step_index = si
@@ -853,7 +853,7 @@ fn pnx_matrix_run_variants(workflow: WorkflowDocument, job: WorkflowJob, run: st
                 while mut_j < run.len() && (run.byte(mut_j) == 32 || run.byte(mut_j) == 9) {
                     mut_j += 1
                 }
-                if mfp_word_equals(run.clone(), mut_j, "matrix.") {
+                if mfp_word_equals(run, mut_j, "matrix.") {
                     mut_j += 7
                     let key_start = mut_j
                     while mut_j < run.len() {
@@ -875,7 +875,7 @@ fn pnx_matrix_run_variants(workflow: WorkflowDocument, job: WorkflowJob, run: st
                             let value_opt = combination.lookup(key.clone())
                             match value_opt {
                                 .Some(.Str(s)) => {
-                                    out.push(s.clone())
+                                    out.push(s)
                                     i = mut_j + 2
                                     continue
                                 }
@@ -890,7 +890,7 @@ fn pnx_matrix_run_variants(workflow: WorkflowDocument, job: WorkflowJob, run: st
                                     continue
                                 }
                                 .Some(.Bool(b)) => {
-                                    out.push(if b { "true".clone() } else { "false".clone() })
+                                    out.push(if b { "true" } else { "false" })
                                     i = mut_j + 2
                                     continue
                                 }
@@ -937,12 +937,12 @@ fn pnx_step_uses_nextest_including_makefile(
     }
     let run_text = step.run ?? ""
     if scan_context.is_none() || run_text.len() == 0
-        || !(wa_has_word(ascii_lower(run_text.clone()), "make")
-            || wa_has_word(ascii_lower(run_text.clone()), "gmake"))
+        || !(wa_has_word(ascii_lower(run_text), "make")
+            || wa_has_word(ascii_lower(run_text), "gmake"))
     {
         return false
     }
-    let variants_opt = pnx_matrix_run_variants(workflow, job, run_text.clone())
+    let variants_opt = pnx_matrix_run_variants(workflow, job, run_text)
     let .Some(variants) = variants_opt else { return false }
     for run in variants {
         let use_step = if run == run_text {

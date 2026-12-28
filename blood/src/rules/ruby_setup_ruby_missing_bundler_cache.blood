@@ -237,7 +237,7 @@ fn rsrb_job_has_custom_bundler_cache(workflow: WorkflowDocument, job: WorkflowJo
         }
         let uses = match step.uses {
             .Some(u) => ascii_lower(u),
-            .None => "".clone()
+            .None => ""
         }
         if uses.starts_with("actions/cache/save@") {
             continue

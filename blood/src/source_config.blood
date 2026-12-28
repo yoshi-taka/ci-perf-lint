@@ -265,7 +265,7 @@ pub fn source_config_path(directory: str, target: str) -> Option<str> {
         return .None
     }
     let joined = if directory == "." || directory.len() == 0 {
-        mbc_posix_normalize(target.clone())
+        mbc_posix_normalize(target)
     } else {
         mbc_posix_normalize("$directory/$target")
     }
@@ -337,7 +337,7 @@ pub fn source_config_map_match(
         if parts.len() == 2 {
             let prefix = parts[0].clone()
             let suffix = parts[1].clone()
-            if request.starts_with(prefix.clone()) && request.ends_with(suffix.clone())
+            if request.starts_with(prefix) && request.ends_with(suffix)
                 && request.len() >= key.len() - 1
             {
                 let start = prefix.len()
@@ -439,10 +439,10 @@ fn source_config_glob_match_from(
         }
         let p = pos
         while true {
-            if source_config_glob_match_from(parts.clone(), pi + 1, path.clone(), p) {
+            if source_config_glob_match_from(parts, pi + 1, path, p) {
                 return true
             }
-            match source_config_find_slash(path.clone(), p) {
+            match source_config_find_slash(path, p) {
                 .Some(slash) => {
                     if slash == p {
                         return false
@@ -453,20 +453,20 @@ fn source_config_glob_match_from(
             }
         }
     }
-    let next_slash = source_config_find_slash(path.clone(), pos)
+    let next_slash = source_config_find_slash(path, pos)
     let last = pi + 1 == parts.len()
     if last {
         if next_slash is .Some(_) {
             return false
         }
-        let segment = if pos <= path.len() { path[pos..].clone() } else { "".clone() }
+        let segment = if pos <= path.len() { path[pos..].clone() } else { "" }
         return source_config_wildcard_segment(part, segment)
     }
     let slash = match next_slash {
         .Some(value) => value,
         .None => return false
     }
-    let segment = if pos <= slash { path[pos..slash].clone() } else { "".clone() }
+    let segment = if pos <= slash { path[pos..slash].clone() } else { "" }
     if !source_config_wildcard_segment(part, segment) {
         return false
     }
@@ -474,7 +474,7 @@ fn source_config_glob_match_from(
 }
 
 pub fn source_config_glob_match(pattern: str, filename: str) -> bool {
-    if !source_config_glob_valid(pattern.clone()) {
+    if !source_config_glob_valid(pattern) {
         return false
     }
     let mut_pattern = pattern.clone()
@@ -495,9 +495,9 @@ pub fn source_config_glob_matches_directory_itself(pattern: str) -> bool {
 pub fn source_config_dirname(path: str) -> str {
     let slash = path.rfind("/") ?? path.len()
     if slash >= path.len() {
-        ".".clone()
+        "."
     } else if slash == 0 {
-        "/".clone()
+        "/"
     } else {
         path[..slash].clone()
     }

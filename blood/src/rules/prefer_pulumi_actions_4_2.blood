@@ -32,7 +32,7 @@ fn cli_constraint(d: YamlDoc, step: WorkflowStep) -> Option<str> {
         .None => .None
     }
     match version {
-        .None => .Some("^3".clone()),
+        .None => .Some("^3"),
         .Some(.Str(s)) => {
             if s.contains("$${{") {
                 return .None

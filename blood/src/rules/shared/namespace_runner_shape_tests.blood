@@ -43,13 +43,13 @@ test "namespace runner shape parses unbalanced Linux and Windows shapes" {
 
 fn panic_shape() -> NamespaceRunnerShape {
     NamespaceRunnerShape {
-        label: "".clone(),
-        os: "".clone(),
+        label: "",
+        os: "",
         vcpu: 0,
         memory_gb: 0,
         units: 0,
-        recommended: "".clone(),
-        shortfall: "".clone(),
+        recommended: "",
+        shortfall: "",
     }
 }
 

@@ -12,11 +12,11 @@ fn cd_find_job(doc: CircleCiDocument, name: str) -> Option<CircleCiJob> {
 }
 
 fn cd_join(items: Vec<str>, sep: str) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < items.len() {
         if i > 0 {
-            out.push(sep.clone())
+            out.push(sep)
         }
         out.push(items[i].clone())
         i += 1
@@ -25,7 +25,7 @@ fn cd_join(items: Vec<str>, sep: str) -> str {
 }
 
 fn cd_replace_backslashes(text: str) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < text.len() {
         if text.byte(i) == 92 {
@@ -73,7 +73,7 @@ fn cd_selection_of(args: Vec<str>) -> Vec<str> {
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i].clone()
-        if cd_is_selection_flag(arg.clone()) {
+        if cd_is_selection_flag(arg) {
             result.push(arg.clone())
             if !arg.contains("=") && i + 1 < args.len() && !args[i + 1].starts_with("-") {
                 result.push(args[i + 1].clone())
@@ -89,7 +89,7 @@ fn cd_selection_of(args: Vec<str>) -> Vec<str> {
 fn cd_scoped_args_of(args: Vec<str>) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     for arg in args {
-        if !arg.starts_with("-") || cd_is_selection_flag(arg.clone()) {
+        if !arg.starts_with("-") || cd_is_selection_flag(arg) {
             out.push(arg.clone())
         }
     }
@@ -116,31 +116,31 @@ fn cd_signature_from_tokens(tokens: Vec<str>) -> Option<CdSignature> {
         }
         ti += 1
     }
-    let has_clean = args.contains("clean".clone())
+    let has_clean = args.contains("clean")
     if tool == "gradle" || tool == "gradlew" {
         for a in args.clone() {
             if a.starts_with("-DskipTests") {
                 return .None
             }
         }
-        let explicit = args.contains("test".clone()) || args.contains("integrationTest".clone())
-            || args.contains("unitTest".clone())
-        let implied = !explicit && (args.contains("build".clone()) || args.contains("check".clone()))
+        let explicit = args.contains("test") || args.contains("integrationTest")
+            || args.contains("unitTest")
+        let implied = !explicit && (args.contains("build") || args.contains("check"))
         if !explicit && !implied {
             return .None
         }
         let task = if explicit {
-            if args.contains("test".clone()) {
-                "test".clone()
-            } else if args.contains("integrationTest".clone()) {
-                "integrationTest".clone()
+            if args.contains("test") {
+                "test"
+            } else if args.contains("integrationTest") {
+                "integrationTest"
             } else {
-                "unitTest".clone()
+                "unitTest"
             }
         } else {
-            "test".clone()
+            "test"
         }
-        let sel = cd_join(cd_selection_of(args), " ".clone())
+        let sel = cd_join(cd_selection_of(args), " ")
         return .Some(CdSignature {
             key: "gradle:${task}:${sel}".clone(),
             implied,
@@ -154,14 +154,14 @@ fn cd_signature_from_tokens(tokens: Vec<str>) -> Option<CdSignature> {
                 return .None
             }
         }
-        let explicit = args.contains("test".clone())
-        let implied = !explicit && (args.contains("verify".clone())
-            || args.contains("install".clone()) || args.contains("package".clone()))
+        let explicit = args.contains("test")
+        let implied = !explicit && (args.contains("verify")
+            || args.contains("install") || args.contains("package"))
         if !explicit && !implied {
             return .None
         }
-        let sel = cd_join(cd_selection_of(args), " ".clone())
-        let kind = if explicit { "test".clone() } else { "lifecycle".clone() }
+        let sel = cd_join(cd_selection_of(args), " ")
+        let kind = if explicit { "test" } else { "lifecycle" }
         return .Some(CdSignature {
             key: "maven:${kind}:${sel}".clone(),
             implied,
@@ -172,32 +172,32 @@ fn cd_signature_from_tokens(tokens: Vec<str>) -> Option<CdSignature> {
     if tool == "pytest"
         || (tool == "python" && args.len() >= 2 && args[0] == "-m" && args[1] == "pytest")
     {
-        let sel = cd_join(cd_scoped_args_of(args), " ".clone())
+        let sel = cd_join(cd_scoped_args_of(args), " ")
         return .Some(CdSignature { key: "pytest:${sel}".clone(), implied: false, has_clean, conditional: false })
     }
     if tool == "mix" && args.len() >= 1 && args[0] == "test" {
-        let sel = cd_join(cd_scoped_args_of(args[1..].to_vec()), " ".clone())
+        let sel = cd_join(cd_scoped_args_of(args[1..].to_vec()), " ")
         return .Some(CdSignature { key: "mix:test:${sel}".clone(), implied: false, has_clean, conditional: false })
     }
     if tool == "bundle" && args.len() >= 3 && args[0] == "exec"
         && cd_executable_name(args[1].clone()) == "rspec"
     {
-        let sel = cd_join(cd_scoped_args_of(args[2..].to_vec()), " ".clone())
+        let sel = cd_join(cd_scoped_args_of(args[2..].to_vec()), " ")
         return .Some(CdSignature { key: "rspec:${sel}".clone(), implied: false, has_clean, conditional: false })
     }
     if tool == "go" && args.len() >= 1 && args[0] == "test" {
-        let sel = cd_join(cd_scoped_args_of(args[1..].to_vec()), " ".clone())
+        let sel = cd_join(cd_scoped_args_of(args[1..].to_vec()), " ")
         return .Some(CdSignature { key: "go:${sel}".clone(), implied: false, has_clean, conditional: false })
     }
     if tool == "npm" {
         if args.len() >= 1 && args[0] == "test" {
-            let sel = cd_join(cd_scoped_args_of(args[1..].to_vec()), " ".clone())
+            let sel = cd_join(cd_scoped_args_of(args[1..].to_vec()), " ")
             return .Some(CdSignature { key: "npm:test:${sel}".clone(), implied: false, has_clean, conditional: false })
         }
         if args.len() >= 2 && args[0] == "run"
             && (args[1] == "test" || args[1] == "jest" || args[1] == "vitest")
         {
-            let sel = cd_join(cd_scoped_args_of(args[2..].to_vec()), " ".clone())
+            let sel = cd_join(cd_scoped_args_of(args[2..].to_vec()), " ")
             return .Some(CdSignature {
                 key: "npm:${args[1]}:${sel}".clone(),
                 implied: false,
@@ -208,15 +208,15 @@ fn cd_signature_from_tokens(tokens: Vec<str>) -> Option<CdSignature> {
         return .None
     }
     if tool == "npx" && args.len() >= 1 && (args[0] == "jest" || args[0] == "vitest") {
-        let sel = cd_join(cd_scoped_args_of(args[1..].to_vec()), " ".clone())
+        let sel = cd_join(cd_scoped_args_of(args[1..].to_vec()), " ")
         return .Some(CdSignature { key: "npm:${args[0]}:${sel}".clone(), implied: false, has_clean, conditional: false })
     }
     if tool == "pnpm" || tool == "yarn" {
-        let joined = cd_join(args.clone(), " ".clone())
+        let joined = cd_join(args, " ")
         let has_jest = joined.contains("jest") || joined.contains("vitest")
         if has_jest {
-            let kind = if args.contains("vitest".clone()) { "vitest".clone() } else { "jest".clone() }
-            let sel = cd_join(cd_scoped_args_of(args), " ".clone())
+            let kind = if args.contains("vitest") { "vitest" } else { "jest" }
+            let sel = cd_join(cd_scoped_args_of(args), " ")
             return .Some(CdSignature { key: "npm:${kind}:${sel}".clone(), implied: false, has_clean, conditional: false })
         }
     }
@@ -224,11 +224,11 @@ fn cd_signature_from_tokens(tokens: Vec<str>) -> Option<CdSignature> {
 }
 
 fn cd_has_split_signal(text: str) -> bool {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     if lower.contains("circle_node_index") || lower.contains("circle_node_total") {
         return true
     }
-    let collapsed = "".clone()
+    let collapsed = ""
     let mut_prev_space = false
     let i: u64 = 0
     while i < lower.len() {
@@ -254,7 +254,7 @@ fn cd_params_key(params: Map<str, str>) -> str {
         pairs.push((k.clone(), v.clone()))
     }
     pairs.sort_by { a, b => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { Ordering.Equal } }
-    let out = "[".clone()
+    let out = "["
     let i: u64 = 0
     while i < pairs.len() {
         if i > 0 { out.push(",") }
@@ -296,7 +296,7 @@ fn cd_normalize_directory(raw: str, base: Option<str>) -> str {
     if mut_value.starts_with("~/project/") {
         mut_value = mut_value[11..].clone()
     } else if mut_value == "~/project" {
-        mut_value = "".clone()
+        mut_value = ""
     }
     if mut_value.starts_with("./") {
         mut_value = mut_value[2..].clone()
@@ -332,7 +332,7 @@ fn cd_command_working_directory(
         let commands = shell_commands(segment)
         let words = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
         if words.len() >= 2 && (words[0] == "cd" || words[0] == "pushd") {
-            let resolved_opt = cd_resolve_expression(words[1].clone(), params.clone())
+            let resolved_opt = cd_resolve_expression(words[1].clone(), params)
             let resolved = match resolved_opt {
                 .Some(r) => r,
                 .None => return .None
@@ -359,17 +359,17 @@ fn cd_command_flag_directory(
     current_directory: Option<str>,
     params: Map<str, str>,
 ) -> Option<str> {
-    let tool = if tokens.len() > 0 { cd_executable_name(tokens[0].clone()) } else { "".clone() }
+    let tool = if tokens.len() > 0 { cd_executable_name(tokens[0].clone()) } else { "" }
     let raw_opt: Option<str> = if tool == "npm" {
-        cd_flag_value(tokens.clone(), ["--prefix".clone(), "-C".clone()].to_vec())
+        cd_flag_value(tokens, ["--prefix", "-C"].to_vec())
     } else if tool == "yarn" {
-        cd_flag_value(tokens.clone(), ["--cwd".clone()].to_vec())
+        cd_flag_value(tokens, ["--cwd"].to_vec())
     } else if tool == "pnpm" {
-        cd_flag_value(tokens.clone(), ["-C".clone(), "--dir".clone()].to_vec())
+        cd_flag_value(tokens, ["-C", "--dir"].to_vec())
     } else if tool == "gradle" || tool == "gradlew" {
-        cd_flag_value(tokens.clone(), ["-p".clone()].to_vec())
+        cd_flag_value(tokens, ["-p"].to_vec())
     } else if tool == "mvn" || tool == "mvnw" {
-        match cd_flag_value(tokens.clone(), ["-f".clone()].to_vec()) {
+        match cd_flag_value(tokens, ["-f"].to_vec()) {
             .Some(pom) => {
                 let normalized = cd_replace_backslashes(pom)
                 let idx = normalized.rfind("/") ?? normalized.len()
@@ -382,7 +382,7 @@ fn cd_command_flag_directory(
             .None => .None
         }
     } else if tool == "make" {
-        cd_flag_value(tokens.clone(), ["-C".clone()].to_vec())
+        cd_flag_value(tokens, ["-C"].to_vec())
     } else if tool == "go" && tokens.len() >= 2 && tokens[1] == "test" {
         let found: Option<str> = .None
         let i: u64 = 2
@@ -412,7 +412,7 @@ fn cd_command_flag_directory(
 
 fn cd_runtime_identity(doc: CircleCiDocument, job: CircleCiJob, params: Map<str, str>) -> str {
     let executor_opt: Option<CircleCiExecutor> = if job.executor_name.len() > 0 {
-        cc_find_executor(doc.executors.clone(), job.executor_name.clone())
+        cc_find_executor(doc.executors, job.executor_name)
     } else {
         .None
     }
@@ -427,12 +427,12 @@ fn cd_runtime_identity(doc: CircleCiDocument, job: CircleCiJob, params: Map<str,
     if images.len() > 0 {
         let resolved_images: Vec<str> = Vec.new()
         for image_ref in images {
-            match cd_resolve_expression(image_ref.image.clone(), params.clone()) {
+            match cd_resolve_expression(image_ref.image, params) {
                 .Some(img) => resolved_images.push(img),
                 .None => return "unresolved:${cd_params_key(params)}".clone()
             }
         }
-        let joined = cd_join(resolved_images, "|".clone())
+        let joined = cd_join(resolved_images, "|")
         return "docker:${joined}".clone()
     }
     let raw_opt: Option<str> = if job.machine_image.len() > 0 {
@@ -457,9 +457,9 @@ fn cd_runtime_identity(doc: CircleCiDocument, job: CircleCiJob, params: Map<str,
     }
     let raw = match raw_opt {
         .Some(v) => v,
-        .None => return "default".clone()
+        .None => return "default"
     }
-    match cd_resolve_expression(raw, params.clone()) {
+    match cd_resolve_expression(raw, params) {
         .Some(v) => v,
         .None => "unresolved:${cd_params_key(params)}".clone()
     }
@@ -486,10 +486,10 @@ fn cd_job_signatures(
         .None
     }
     let initial_directory: Option<str> = match initial_raw {
-        .Some(raw) => cd_resolve_expression(raw, params.clone()),
+        .Some(raw) => cd_resolve_expression(raw, params),
         .None => .None
     }
-    let runtime = cd_runtime_identity(doc.clone(), job.clone(), params.clone())
+    let runtime = cd_runtime_identity(doc, job, params)
     for step in steps {
         if step.step_type != "run" {
             continue
@@ -497,33 +497,33 @@ fn cd_job_signatures(
         let step_dir_raw: Option<str> = if step.working_directory.len() > 0 {
             .Some(step.working_directory.clone())
         } else {
-            initial_directory.clone()
+            initial_directory
         }
         let step_directory: Option<str> = match step_dir_raw {
-            .Some(raw) => cd_resolve_expression(raw, params.clone()),
+            .Some(raw) => cd_resolve_expression(raw, params),
             .None => .None
         }
-        let trace = trace_command_references(step.command.clone(), scan_opt)
-        for segment in shell_command_segments(trace.text.clone()) {
+        let trace = trace_command_references(step.command, scan_opt)
+        for segment in shell_command_segments(trace.text) {
             let commands = shell_commands(segment)
             let tokens = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
             if tokens.len() == 0 {
                 continue
             }
-            let sig_opt = cd_signature_from_tokens(tokens.clone())
+            let sig_opt = cd_signature_from_tokens(tokens)
             let sig = match sig_opt {
                 .Some(s) => s,
                 .None => continue
             }
             let after_cd = cd_command_working_directory(
-                step.command.clone(),
-                step_directory.clone(),
-                params.clone(),
+                step.command,
+                step_directory,
+                params,
             )
-            let directory = cd_command_flag_directory(tokens, after_cd, params.clone())
+            let directory = cd_command_flag_directory(tokens, after_cd, params)
             let scope = match directory {
                 .Some(d) => d,
-                .None => "unresolved:${cd_params_key(params.clone())}".clone()
+                .None => "unresolved:${cd_params_key(params)}".clone()
             }
             let key = "${sig.key}|dir=${scope}|runtime=${runtime}".clone()
             let mut_found_idx: Option<u64> = .None
@@ -580,7 +580,7 @@ fn cd_wildcard_match(pattern: str, value: str) -> bool {
     if mut_p.ends_with("$") && mut_p.len() > 0 {
         mut_p = mut_p[..mut_p.len() - 1].clone()
     }
-    let wildcard = mut_p.find(".*".clone()) ?? mut_p.len()
+    let wildcard = mut_p.find(".*") ?? mut_p.len()
     if wildcard >= mut_p.len() {
         let has_dot_star = pattern.contains(".*")
         if has_dot_star {
@@ -590,24 +590,24 @@ fn cd_wildcard_match(pattern: str, value: str) -> bool {
     }
     let prefix = mut_p[..wildcard].clone()
     let suffix = mut_p[wildcard + 2..].clone()
-    if !value.starts_with(prefix.clone()) || !value.ends_with(suffix.clone()) {
+    if !value.starts_with(prefix) || !value.ends_with(suffix) {
         return false
     }
     value.len() >= prefix.len() + suffix.len()
 }
 
 fn cd_pattern_matches(pattern: str, value: str) -> bool {
-    if cd_is_regex_pattern(pattern.clone()) {
+    if cd_is_regex_pattern(pattern) {
         let last = pattern.rfind("/") ?? pattern.len()
         let body = if last > 1 { pattern[1..last].clone() } else { pattern[1..].clone() }
-        return cd_wildcard_match(body, value.clone())
+        return cd_wildcard_match(body, value)
     }
     pattern == value
 }
 
 fn cd_set_allows(only: Vec<str>, ignore: Vec<str>, value: str) -> bool {
     for pat in ignore {
-        if cd_pattern_matches(pat, value.clone()) {
+        if cd_pattern_matches(pat, value) {
             return false
         }
     }
@@ -615,7 +615,7 @@ fn cd_set_allows(only: Vec<str>, ignore: Vec<str>, value: str) -> bool {
         return true
     }
     for pat in only {
-        if cd_pattern_matches(pat, value.clone()) {
+        if cd_pattern_matches(pat, value) {
             return true
         }
     }
@@ -639,18 +639,18 @@ fn cd_trigger_overlap(
         candidates.push(c.clone())
     }
     for pat in a_only.clone() {
-        if !cd_is_regex_pattern(pat.clone()) && !candidates.contains(pat.clone()) {
+        if !cd_is_regex_pattern(pat) && !candidates.contains(pat.clone()) {
             candidates.push(pat.clone())
         }
     }
     for pat in b_only.clone() {
-        if !cd_is_regex_pattern(pat.clone()) && !candidates.contains(pat.clone()) {
+        if !cd_is_regex_pattern(pat) && !candidates.contains(pat.clone()) {
             candidates.push(pat.clone())
         }
     }
     for value in candidates {
-        if cd_set_allows(a_only.clone(), a_ignore.clone(), value.clone())
-            && cd_set_allows(b_only.clone(), b_ignore.clone(), value)
+        if cd_set_allows(a_only, a_ignore, value)
+            && cd_set_allows(b_only, b_ignore, value)
         {
             return true
         }
@@ -662,19 +662,19 @@ fn cd_invocations_can_corun(a: CircleCiInvocation, b: CircleCiInvocation) -> boo
     let a_tags_present = a.tags_only.len() > 0 || a.tags_ignore.len() > 0
     let b_tags_present = b.tags_only.len() > 0 || b.tags_ignore.len() > 0
     cd_trigger_overlap(
-        a.branches_only.clone(),
-        a.branches_ignore.clone(),
+        a.branches_only,
+        a.branches_ignore,
         true,
-        b.branches_only.clone(),
-        b.branches_ignore.clone(),
+        b.branches_only,
+        b.branches_ignore,
         true,
         true,
     ) || cd_trigger_overlap(
-        a.tags_only.clone(),
-        a.tags_ignore.clone(),
+        a.tags_only,
+        a.tags_ignore,
         a_tags_present,
-        b.tags_only.clone(),
-        b.tags_ignore.clone(),
+        b.tags_only,
+        b.tags_ignore,
         b_tags_present,
         false,
     )
@@ -713,7 +713,7 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
         let skipped: Vec<str> = Vec.new()
         let signatures_by_job: Vec<(str, Vec<CdJobSignature>)> = Vec.new()
         for inv in invocations.clone() {
-            let job_opt = cd_find_job(doc.clone(), inv.job_name.clone())
+            let job_opt = cd_find_job(doc, inv.job_name)
             let job = match job_opt {
                 .Some(j) => j,
                 .None => continue
@@ -722,7 +722,7 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
                 continue
             }
             let effective = inv.effective_steps.clone()
-            let all_text = "".clone()
+            let all_text = ""
             let mut_first = true
             let mut_opaque = false
             for step in effective.clone() {
@@ -730,9 +730,9 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
                     all_text.push("\n")
                 }
                 mut_first = false
-                all_text.push(step.step_type.clone())
+                all_text.push(step.step_type)
                 all_text.push(" ")
-                all_text.push(step.command.clone())
+                all_text.push(step.command)
                 if step.step_type.contains("/") && step.step_type != "checkout"
                     && step.step_type != "run"
                 {
@@ -745,13 +745,13 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
                 skipped.push(job.name.clone())
                 continue
             }
-            let param_key = cd_params_key(inv.parameters.clone())
+            let param_key = cd_params_key(inv.parameters)
             let signature_scope = "${job.name}:${param_key}".clone()
             let sigs = cd_job_signatures(
-                doc.clone(),
+                doc,
                 effective,
-                job.clone(),
-                inv.parameters.clone(),
+                job,
+                inv.parameters,
                 scan_opt,
             )
             let mut_found = false
@@ -765,7 +765,7 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
             let mut_list = signatures_by_job.clone()
             let mut_replaced = false
             let list: Vec<(str, Vec<CdJobSignature>)> = Vec.new()
-            for entry in mut_list.clone() {
+            for entry in mut_list {
                 if entry.0 == signature_scope {
                     if !mut_replaced {
                         list.push((signature_scope.clone(), sigs.clone()))
@@ -782,7 +782,7 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
         }
         let groups: Vec<CdGroup> = Vec.new()
         for inv in invocations.clone() {
-            let job_opt = cd_find_job(doc.clone(), inv.job_name.clone())
+            let job_opt = cd_find_job(doc, inv.job_name)
             let job = match job_opt {
                 .Some(j) => j,
                 .None => continue
@@ -790,7 +790,7 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
             if skipped.contains(job.name.clone()) {
                 continue
             }
-            let param_key = cd_params_key(inv.parameters.clone())
+            let param_key = cd_params_key(inv.parameters)
             let signature_scope = "${job.name}:${param_key}".clone()
             let mut_sigs: Vec<CdJobSignature> = Vec.new()
             for entry in signatures_by_job.clone() {
@@ -866,7 +866,7 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
                 while cj < aliases.len() {
                     let a = aliases[ci].invocation.clone()
                     let b = aliases[cj].invocation.clone()
-                    if cd_invocations_can_corun(a.clone(), b.clone())
+                    if cd_invocations_can_corun(a, b)
                         && cd_same_parameters(a, b)
                     {
                         co_runs = true
@@ -879,7 +879,7 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
                 continue
             }
             let first = aliases[0].invocation.clone()
-            let job_opt = cd_find_job(doc.clone(), first.job_name.clone())
+            let job_opt = cd_find_job(doc, first.job_name)
             let loc_line = first.line
             let loc_column = first.column
             let using_fallback = first.line == 0 && first.column == 0
@@ -901,16 +901,16 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
                 quoted_names.push("\"${name}\"".clone())
             }
             let clean_note = if group.has_clean {
-                " and at least one run starts with clean, so no cache can help".clone()
+                " and at least one run starts with clean, so no cache can help"
             } else {
-                "".clone()
+                ""
             }
-            let joined_names = cd_join(quoted_names.clone(), ", ".clone())
+            let joined_names = cd_join(quoted_names, ", ")
             let diagnostic = Diagnostic.new(
                 "circleci-duplicate-test-across-jobs",
                 .Warning,
-                doc.relative_path.clone(),
-                SourceLocation.new(doc.relative_path.clone(), loc_line, loc_column),
+                doc.relative_path,
+                SourceLocation.new(doc.relative_path, loc_line, loc_column),
                 "Jobs ${joined_names} run the same test command on the same scope; the suite runs ${aliases.len()} times per pipeline${clean_note}.".clone(),
             )
             if group.implied || group.uncertain {
@@ -920,10 +920,10 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
             } else {
                 diagnostic.confidence = .High
             }
-            diagnostic.docs_path = "docs/rules/circleci-duplicate-test-across-jobs.md".clone()
-            diagnostic.why = "Identical test invocations on the same scope repeat the whole suite. The extra runs consume runner minutes without adding coverage.".clone()
-            diagnostic.suggestion = "Run the suite once and pass results through persist_to_workspace / attach_workspace (for example JaCoCo exec files for coverage report and verification jobs), or merge the jobs.".clone()
-            diagnostic.measurement_hint = "Compare total pipeline duration and runner minutes after consolidating the duplicate test runs, and confirm reports still contain the same results.".clone()
+            diagnostic.docs_path = "docs/rules/circleci-duplicate-test-across-jobs.md"
+            diagnostic.why = "Identical test invocations on the same scope repeat the whole suite. The extra runs consume runner minutes without adding coverage."
+            diagnostic.suggestion = "Run the suite once and pass results through persist_to_workspace / attach_workspace (for example JaCoCo exec files for coverage report and verification jobs), or merge the jobs."
+            diagnostic.measurement_hint = "Compare total pipeline duration and runner minutes after consolidating the duplicate test runs, and confirm reports still contain the same results."
             diagnostic.ai_handoff = "Review ${doc.relative_path} workflow invocations ${joined_names} (${group.key}). Keep one test run and share its artifacts with downstream jobs instead of rerunning the suite.".clone()
             diagnostic.score = if group.implied || group.uncertain { 54 } else { 66 }
             findings.push(diagnostic)

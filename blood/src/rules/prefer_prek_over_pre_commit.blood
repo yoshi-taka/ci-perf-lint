@@ -16,12 +16,12 @@ pub fn prefer_prek_over_pre_commit_meta() -> RuleMeta {
 
 fn ppk_invoked_tool(words: Vec<str>) -> str {
     if words.len() >= 2 && words[0] == "pipx" && words[1] == "run" {
-        return if words.len() > 2 { words[2].clone() } else { "".clone() }
+        return if words.len() > 2 { words[2].clone() } else { "" }
     }
     if words.len() > 0 {
         words[0].clone()
     } else {
-        "".clone()
+        ""
     }
 }
 
@@ -103,7 +103,7 @@ fn ppk_collect_job_evidence(
             if evidence.first_pre_commit_index.is_none() {
                 evidence.first_pre_commit_index = .Some(mut_i)
             }
-            evidence.labels.push("pre-commit/action".clone())
+            evidence.labels.push("pre-commit/action")
         }
         if ppk_uses_action(step, "j178/prek-action") {
             evidence.uses_prek_action = true
@@ -112,13 +112,13 @@ fn ppk_collect_job_evidence(
         if ppk_text_runs_tool(
             run,
             "pre-commit pre_commit".split(" "),
-            .Some("run".clone()),
+            .Some("run"),
         ) {
             evidence.runs_pre_commit = true
             if evidence.first_pre_commit_index.is_none() {
                 evidence.first_pre_commit_index = .Some(mut_i)
             }
-            evidence.labels.push("pre-commit".clone())
+            evidence.labels.push("pre-commit")
         }
         if ppk_text_runs_tool(run, "prek".split(" "), .None) {
             evidence.runs_prek = true

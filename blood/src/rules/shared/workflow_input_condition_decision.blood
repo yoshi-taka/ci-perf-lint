@@ -12,10 +12,10 @@ pub enum DeclaredInputType {
 
 pub fn DeclaredInputType.label(t: DeclaredInputType) -> str {
     match t {
-        .Boolean => "boolean".clone(),
-        .Number => "number".clone(),
-        .String => "string".clone(),
-        .Unknown => "unknown".clone()
+        .Boolean => "boolean",
+        .Number => "number",
+        .String => "string",
+        .Unknown => "unknown"
     }
 }
 

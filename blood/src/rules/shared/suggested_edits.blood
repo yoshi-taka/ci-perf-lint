@@ -65,9 +65,9 @@ pub fn se_insert_after_line(
     }
     let newline = i
     let eol = if newline > 0 && text.byte(newline - 1) == 13 {
-        "\r\n".clone()
+        "\r\n"
     } else {
-        "\n".clone()
+        "\n"
     }
     let replacement = "$indent$content$eol"
     let start = newline + 1

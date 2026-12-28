@@ -45,7 +45,7 @@ pub fn WorkflowFacts.new() -> WorkflowFacts {
         tool_presence: Map.new(),
         lint_tools: Set.new(),
         python_tools: Set.new(),
-        lowered_step_text_blob: "".clone(),
+        lowered_step_text_blob: "",
         checkout_depths_by_job: Map.new(),
         docker_usage_by_job: Map.new(),
         timeout_presence_by_job: Map.new(),

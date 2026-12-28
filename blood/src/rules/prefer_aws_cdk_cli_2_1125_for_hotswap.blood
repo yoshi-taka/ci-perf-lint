@@ -18,7 +18,7 @@ pub fn check_prefer_aws_cdk_cli_2_1125_for_hotswap(
     context: RuleContext,
 ) -> Vec<Diagnostic> {
     let fallback_version: Option<PcdkSemver> = match context.scan_context {
-        .Some(scan) => rd_cdk_version_for_dep(scan, "aws-cdk".clone()),
+        .Some(scan) => rd_cdk_version_for_dep(scan, "aws-cdk"),
         .None => .None
     }
     let findings = Vec.new()
@@ -50,7 +50,7 @@ pub fn check_prefer_aws_cdk_cli_2_1125_for_hotswap(
             job,
             candidates,
             .Hotswap,
-            fallback_version.clone(),
+            fallback_version,
         ) {
             let .Some(version) = group.version else { continue }
             if !pcdk_cdk_cli_version_is_below_hotswap_floor(.Some(version)) {

@@ -48,19 +48,19 @@ pub fn ris_scope_key(manager: str, words: Vec<str>) -> str {
 
     if manager == "pnpm" {
         if args.contains("--ignore-workspace") {
-            return "ignore-workspace".clone()
+            return "ignore-workspace"
         }
         match ris_option_value(args, "--filter".split(" ")) {
             .Some(filter) => return "filter:$filter",
             .None => {}
         }
         if args.contains("--prod") || args.contains("--production") {
-            return "production".clone()
+            return "production"
         }
     }
     if manager == "npm" {
         if args.contains("--global") || args.contains("-g") || args.contains("--global=true") {
-            return "global".clone()
+            return "global"
         }
         match ris_option_value(args, "--workspace -w".split(" ")) {
             .Some(workspace) => return "workspace:$workspace",
@@ -69,16 +69,16 @@ pub fn ris_scope_key(manager: str, words: Vec<str>) -> str {
         if args.contains("--production")
             || ris_option_value(args, "--omit --include --only".split(" ")) is .Some(_)
         {
-            return "filtered".clone()
+            return "filtered"
         }
         if words.len() > 1 && words[1] == "ci" {
-            return "frozen".clone()
+            return "frozen"
         }
     }
     if args.contains("--frozen-lockfile") {
-        return "frozen".clone()
+        return "frozen"
     }
-    "".clone()
+    ""
 }
 
 pub fn ris_target_key(manager: str, scope: str, args: Vec<str>) -> str {
@@ -113,8 +113,8 @@ fn ris_env_value_text(value: YamlValue) -> str {
         .Str(s) => s.clone(),
         .Int(n) => "$n",
         .Float(f) => "$f",
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
-        _ => "".clone()
+        .Bool(b) => if b { "true" } else { "false" },
+        _ => ""
     }
 }
 
@@ -207,7 +207,7 @@ pub fn check_repeated_install_in_same_job(workflow: WorkflowDocument) -> Vec<Dia
 
             let working_directory = match step.working_directory {
                 .Some(dir) => dir.clone(),
-                .None => ".".clone()
+                .None => "."
             }
             let composite_key = "$manager:$scope_key:$target_key:$working_directory:$env_key:$checkout_generation"
             let entries: Vec<u64> = seen.get(composite_key) ?? Vec.new()
@@ -227,13 +227,13 @@ pub fn check_repeated_install_in_same_job(workflow: WorkflowDocument) -> Vec<Dia
             let first_entry = entries[0]
             let first_dir = match job_steps[first_entry].working_directory {
                 .Some(dir) => dir.clone(),
-                .None => "".clone()
+                .None => ""
             }
             let mixed_dirs = false
             for entry_index in entries {
                 let dir = match job_steps[entry_index].working_directory {
                     .Some(dir) => dir.clone(),
-                    .None => "".clone()
+                    .None => ""
                 }
                 if dir != first_dir {
                     mixed_dirs = true

@@ -61,11 +61,11 @@ pub fn SimilarWorkflowSignals.new() -> SimilarWorkflowSignals {
 // ── feature sets ──────────────────────────────
 
 fn sw_lower_contains_word(text: str, word: str) -> bool {
-    wa_has_word(ascii_lower(text.clone()), word)
+    wa_has_word(ascii_lower(text), word)
 }
 
 fn sw_text_mentions(text: str, needles: Vec<str>) -> bool {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     for n in needles {
         if lower.contains(n) {
             return true
@@ -79,94 +79,94 @@ fn sw_job_features(workflow: WorkflowDocument, job: WorkflowJob) -> Set<str> {
     let facts = get_job_facts(workflow, job)
     let job_text = "${ascii_lower(job.id)} ${facts.lowered_step_text_blob}"
     if workflow_has_pull_request_trigger(workflow) {
-        let _ = features.insert("trigger:pull_request".clone())
+        let _ = features.insert("trigger:pull_request")
     }
     if workflow_has_push_trigger(workflow) {
-        let _ = features.insert("trigger:push".clone())
+        let _ = features.insert("trigger:push")
     }
     if workflow_has_schedule_trigger(workflow) {
-        let _ = features.insert("trigger:schedule".clone())
+        let _ = features.insert("trigger:schedule")
     }
     if workflow_has_branch_push_trigger(workflow) {
-        let _ = features.insert("push:branch".clone())
+        let _ = features.insert("push:branch")
     }
     if workflow_has_trigger_path_filter(workflow) {
-        let _ = features.insert("filter:path".clone())
+        let _ = features.insert("filter:path")
     }
     if workflow_or_job_looks_agentic_like(workflow, job) {
-        let _ = features.insert("shape:agentic".clone())
+        let _ = features.insert("shape:agentic")
     }
     if job_fact_looks_release_like(workflow, job) {
-        let _ = features.insert("shape:release".clone())
+        let _ = features.insert("shape:release")
     }
     if job_fact_is_heavy_job(workflow, job) {
-        let _ = features.insert("shape:heavy".clone())
+        let _ = features.insert("shape:heavy")
     }
     if job_has_matrix(workflow, job) {
-        let _ = features.insert("job:matrix".clone())
+        let _ = features.insert("job:matrix")
     }
     if job_uses_container(workflow.doc, job) {
-        let _ = features.insert("job:container".clone())
+        let _ = features.insert("job:container")
     }
     if job_runs_on_hosted_ubuntu(workflow.doc, job) {
-        let _ = features.insert("runner:ubuntu".clone())
+        let _ = features.insert("runner:ubuntu")
     }
     if job_runs_on_hosted_macos(workflow.doc, job) {
-        let _ = features.insert("runner:macos".clone())
+        let _ = features.insert("runner:macos")
     }
     if job_runs_on_hosted_windows(workflow.doc, job) {
-        let _ = features.insert("runner:windows".clone())
+        let _ = features.insert("runner:windows")
     }
-    if job_text.contains("actions/setup-node@") || sw_lower_contains_word(job_text.clone(), "npm")
-        || sw_lower_contains_word(job_text.clone(), "pnpm")
-        || sw_lower_contains_word(job_text.clone(), "yarn")
-        || sw_lower_contains_word(job_text.clone(), "bun")
+    if job_text.contains("actions/setup-node@") || sw_lower_contains_word(job_text, "npm")
+        || sw_lower_contains_word(job_text, "pnpm")
+        || sw_lower_contains_word(job_text, "yarn")
+        || sw_lower_contains_word(job_text, "bun")
     {
-        let _ = features.insert("runtime:node".clone())
+        let _ = features.insert("runtime:node")
     }
-    if job_text.contains("actions/setup-python@") || sw_lower_contains_word(job_text.clone(), "pip")
-        || sw_lower_contains_word(job_text.clone(), "pytest")
-        || sw_lower_contains_word(job_text.clone(), "ruff")
-        || sw_lower_contains_word(job_text.clone(), "uv")
+    if job_text.contains("actions/setup-python@") || sw_lower_contains_word(job_text, "pip")
+        || sw_lower_contains_word(job_text, "pytest")
+        || sw_lower_contains_word(job_text, "ruff")
+        || sw_lower_contains_word(job_text, "uv")
     {
-        let _ = features.insert("runtime:python".clone())
+        let _ = features.insert("runtime:python")
     }
-    if job_text.contains("actions/setup-java@") || sw_lower_contains_word(job_text.clone(), "gradle")
-        || sw_lower_contains_word(job_text.clone(), "maven")
+    if job_text.contains("actions/setup-java@") || sw_lower_contains_word(job_text, "gradle")
+        || sw_lower_contains_word(job_text, "maven")
     {
-        let _ = features.insert("runtime:java".clone())
+        let _ = features.insert("runtime:java")
     }
-    if sw_lower_contains_word(job_text.clone(), "cargo")
-        || sw_lower_contains_word(job_text.clone(), "rustup")
-        || sw_lower_contains_word(job_text.clone(), "nextest")
+    if sw_lower_contains_word(job_text, "cargo")
+        || sw_lower_contains_word(job_text, "rustup")
+        || sw_lower_contains_word(job_text, "nextest")
     {
-        let _ = features.insert("runtime:rust".clone())
+        let _ = features.insert("runtime:rust")
     }
     if job_text.contains("docker/build-push-action@") || job_text.contains("docker build")
         || job_text.contains("docker buildx") || job_text.contains("docker compose")
     {
-        let _ = features.insert("tool:docker".clone())
+        let _ = features.insert("tool:docker")
     }
-    if sw_lower_contains_word(job_text.clone(), "lint") || sw_lower_contains_word(job_text.clone(), "eslint")
-        || sw_lower_contains_word(job_text.clone(), "oxlint") || job_text.contains("ruff check")
+    if sw_lower_contains_word(job_text, "lint") || sw_lower_contains_word(job_text, "eslint")
+        || sw_lower_contains_word(job_text, "oxlint") || job_text.contains("ruff check")
     {
-        let _ = features.insert("kind:lint".clone())
+        let _ = features.insert("kind:lint")
     }
-    if sw_lower_contains_word(job_text.clone(), "test") || sw_lower_contains_word(job_text.clone(), "jest")
-        || sw_lower_contains_word(job_text.clone(), "vitest") || sw_lower_contains_word(job_text.clone(), "pytest")
-        || sw_lower_contains_word(job_text.clone(), "nextest")
+    if sw_lower_contains_word(job_text, "test") || sw_lower_contains_word(job_text, "jest")
+        || sw_lower_contains_word(job_text, "vitest") || sw_lower_contains_word(job_text, "pytest")
+        || sw_lower_contains_word(job_text, "nextest")
     {
-        let _ = features.insert("kind:test".clone())
+        let _ = features.insert("kind:test")
     }
-    if sw_lower_contains_word(job_text.clone(), "build") || sw_lower_contains_word(job_text.clone(), "compile")
-        || sw_lower_contains_word(job_text.clone(), "bundle") || sw_lower_contains_word(job_text.clone(), "pack")
+    if sw_lower_contains_word(job_text, "build") || sw_lower_contains_word(job_text, "compile")
+        || sw_lower_contains_word(job_text, "bundle") || sw_lower_contains_word(job_text, "pack")
     {
-        let _ = features.insert("kind:build".clone())
+        let _ = features.insert("kind:build")
     }
-    if sw_lower_contains_word(job_text.clone(), "release") || sw_lower_contains_word(job_text.clone(), "publish")
-        || sw_lower_contains_word(job_text.clone(), "deploy") || sw_lower_contains_word(job_text.clone(), "upload")
+    if sw_lower_contains_word(job_text, "release") || sw_lower_contains_word(job_text, "publish")
+        || sw_lower_contains_word(job_text, "deploy") || sw_lower_contains_word(job_text, "upload")
     {
-        let _ = features.insert("kind:release".clone())
+        let _ = features.insert("kind:release")
     }
     features
 }
@@ -178,7 +178,7 @@ fn sw_workflow_features(workflow: WorkflowDocument) -> Set<str> {
         jf.for_each { f => let _ = features.insert(f.clone()) }
     }
     if workflow_has_tag_only_push_trigger(workflow) {
-        let _ = features.insert("push:tag_only".clone())
+        let _ = features.insert("push:tag_only")
     }
     features
 }
@@ -252,7 +252,7 @@ fn sw_collect_workflow_summaries(workflows: Vec<WorkflowDocument>) -> Vec<SwWork
         out.push(SwWorkflowSummary {
             workflow_index: i,
             workflow_path: wf.relative_path.clone(),
-            feature_count: sw_feature_count(features.clone()),
+            feature_count: sw_feature_count(features),
             features,
             eligible_for_concurrency: sw_concurrency_eligible(wf),
             has_concurrency: workflow_has_concurrency(wf),
@@ -342,7 +342,7 @@ fn sw_collect_job_summaries(workflows: Vec<WorkflowDocument>) -> Vec<SwJobSummar
                 job_index: ji,
                 workflow_path: workflow.relative_path.clone(),
                 job_id: job.id.clone(),
-                feature_count: sw_feature_count(features.clone()),
+                feature_count: sw_feature_count(features),
                 features,
                 is_timeout_candidate: timeout_candidate,
                 has_timeout: job_has_timeout(workflow, job),
@@ -378,7 +378,7 @@ fn sw_band_count(shared_features: Vec<str>) -> u64 {
     let bands: Vec<str> = Vec.new()
     for f in shared_features {
         let band = sw_feature_band(f)
-        if sw_known_band(band.clone()) && !bands.contains(band.clone()) {
+        if sw_known_band(band) && !bands.contains(band.clone()) {
             bands.push(band)
         }
     }
@@ -759,30 +759,30 @@ fn rp_job_uses_shallow_checkout(workflow: WorkflowDocument, job: WorkflowJob) ->
 
 
 fn rp_job_has_blob_none_release_metadata(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
-    if !cfb_job_looks_history_metadata_like(workflow.clone(), job.clone()) {
+    if !cfb_job_looks_history_metadata_like(workflow, job) {
         return false
     }
-    let checkout = cfb_checkout_step(workflow.clone(), job.clone()) ?? return false
-    if !cfb_has_blob_none_filter(checkout.clone()) {
+    let checkout = cfb_checkout_step(workflow, job) ?? return false
+    if !cfb_has_blob_none_filter(checkout) {
         return false
     }
-    if !cfb_has_deep_history(checkout.clone())
-        && !job_fact_has_history_dependent_command(workflow.clone(), job.clone())
+    if !cfb_has_deep_history(checkout)
+        && !job_fact_has_history_dependent_command(workflow, job)
     {
         return false
     }
-    if cfb_job_has_wide_repo_access(job.clone())
-        || cfb_job_has_heavy_build_or_install(workflow.clone(), job.clone())
-        || cfb_step_blob_hungry_release_job(workflow.clone(), job.clone())
-        || cfb_job_is_repo_editing_agentic_docs(workflow.clone(), job.clone())
+    if cfb_job_has_wide_repo_access(job)
+        || cfb_job_has_heavy_build_or_install(workflow, job)
+        || cfb_step_blob_hungry_release_job(workflow, job)
+        || cfb_job_is_repo_editing_agentic_docs(workflow, job)
     {
         return false
     }
-    let scope_prefixes = collect_scope_prefixes(workflow.clone(), job.clone())
-    let explicit_fetch = cfb_explicit_filtered_fetch_candidate(job.clone())
+    let scope_prefixes = collect_scope_prefixes(workflow, job)
+    let explicit_fetch = cfb_explicit_filtered_fetch_candidate(job)
     let scope_count = scope_prefixes.len()
-    if !cfb_job_looks_commit_metadata_like(workflow.clone(), job.clone())
-        && !cfb_job_has_strong_release_signal(workflow.clone(), job.clone())
+    if !cfb_job_looks_commit_metadata_like(workflow, job)
+        && !cfb_job_has_strong_release_signal(workflow, job)
         && !explicit_fetch
         && !cfb_has_sparse_checkout(checkout)
         && (scope_count == 0 || scope_count > 3)

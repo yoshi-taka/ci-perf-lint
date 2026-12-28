@@ -5,7 +5,7 @@ namespace actions_performance_lint
 
 pub fn collect_prefer_tailwind_v4_upgrade_tool_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let candidate_opt = check_tailwind_v4_upgrade_candidate(context.tailwind.clone())
+    let candidate_opt = check_tailwind_v4_upgrade_candidate(context.tailwind)
     let version_spec = match candidate_opt {
         .Some(v) => v,
         .None => return findings
@@ -17,7 +17,7 @@ pub fn collect_prefer_tailwind_v4_upgrade_tool_repository(context: RuleContext) 
     let diagnostic = rd_build_diagnostic(
         context,
         prefer_tailwind_v4_upgrade_tool_meta(),
-        "package.json".clone(),
+        "package.json",
         message,
         why,
         tailwind_v4_suggestion(),
@@ -51,7 +51,7 @@ pub fn collect_prefer_lefthook_for_complex_git_hooks_repository(context: RuleCon
     if !husky.uses_husky && !husky.uses_lint_staged {
         return findings
     }
-    let complexity = rjt_husky_complexity(husky.clone())
+    let complexity = rjt_husky_complexity(husky)
     let simple = husky.hook_file_count <= 1 && husky.non_pre_commit_hook_count == 0
         && husky.total_hook_command_count <= 1 && husky.lint_staged_pattern_count <= 1
         && husky.lint_staged_command_count <= 1
@@ -59,9 +59,9 @@ pub fn collect_prefer_lefthook_for_complex_git_hooks_repository(context: RuleCon
         return findings
     }
     let path = if husky.hook_file_count > 0 {
-        ".husky".clone()
+        ".husky"
     } else {
-        "package.json".clone()
+        "package.json"
     }
     let meta = RuleMeta.new(
         "prefer-lefthook-for-complex-git-hooks",
@@ -69,11 +69,11 @@ pub fn collect_prefer_lefthook_for_complex_git_hooks_repository(context: RuleCon
         .Medium,
         "docs/rules/prefer-lefthook-for-complex-git-hooks.md",
     )
-    let message = "Repository git-hook setup looks moderately complex and may be easier to manage with Lefthook.".clone()
+    let message = "Repository git-hook setup looks moderately complex and may be easier to manage with Lefthook."
     let why = "This repository appears to combine ${husky.hook_file_count} hook file(s), ${husky.total_hook_command_count} hook command block(s), and ${husky.lint_staged_pattern_count} lint-staged pattern(s). For multi-step git-hook orchestration, Lefthook can be easier to maintain and can reduce ad hoc shell glue.".clone()
-    let suggestion = "If these hooks are expected to keep growing, consider consolidating Husky or lint-staged orchestration under Lefthook rather than extending shell-based hooks further.".clone()
-    let measurement = "Compare local hook startup time and config complexity after migrating a representative pre-commit or commit-msg flow to Lefthook.".clone()
-    let ai = "Review the repository hook topology, especially multi-step pre-commit, commit-msg, pre-push, and lint-staged flows, and consider Lefthook only if the current shell-based setup is becoming hard to maintain.".clone()
+    let suggestion = "If these hooks are expected to keep growing, consider consolidating Husky or lint-staged orchestration under Lefthook rather than extending shell-based hooks further."
+    let measurement = "Compare local hook startup time and config complexity after migrating a representative pre-commit or commit-msg flow to Lefthook."
+    let ai = "Review the repository hook topology, especially multi-step pre-commit, commit-msg, pre-push, and lint-staged flows, and consider Lefthook only if the current shell-based setup is becoming hard to maintain."
     let diagnostic = rd_build_diagnostic(
         context,
         meta,
@@ -112,7 +112,7 @@ fn rjt_has(scan: RepositoryScanContext, relative: str) -> bool {
 }
 
 fn rjt_find_content_property(text: str) -> Option<u64> {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let n = lower.len()
     let pos: u64 = 0
     while pos < n {
@@ -143,7 +143,7 @@ fn rjt_find_content_property(text: str) -> Option<u64> {
 }
 
 fn rjt_find_broad_glob(text: str) -> Option<u64> {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let a = lower.find("\"./**/*\"") ?? lower.len()
     let b = lower.find("'./**/*'") ?? lower.len()
     let idx = if a < b { a } else { b }
@@ -172,7 +172,7 @@ fn rjt_find_quoted_with(text: str, needle: str) -> Option<(u64, u64)> {
                 }
                 if c == quote {
                     let inner = text[start..i + 1].clone()
-                    if inner.contains(needle.clone()) {
+                    if inner.contains(needle) {
                         return .Some((start, i + 1 - start))
                     }
                     i += 1
@@ -199,7 +199,7 @@ fn rjt_has_mdx_dependency(package_json_text: str) -> bool {
 }
 
 fn rjt_find_release_anchor(text: str) -> Option<u64> {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let a = lower.find("module.exports") ?? lower.len()
     let b = lower.find("export default") ?? lower.len()
     let idx = if a < b { a } else { b }
@@ -216,7 +216,7 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
         return findings
     }
     let .Some(scan) = context.scan_context else { return findings }
-    let pkg_text_opt = rjt_cached(scan, "package.json".clone())
+    let pkg_text_opt = rjt_cached(scan, "package.json")
     let skip_missing = context.frameworks.storybook_version_spec.is_some() || {
         match pkg_text_opt.clone() {
             .Some(text) => rjt_has_mdx_dependency(text) || text.contains("@storybook/"),
@@ -230,31 +230,31 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
         "docs/rules/tailwind-content-config.md",
     )
     for file_name in ["tailwind.config.js", "tailwind.config.cjs", "tailwind.config.mjs", "tailwind.config.ts", "tailwind.config.cts", "tailwind.config.mts"] {
-        if !rjt_has(scan, file_name.clone()) {
+        if !rjt_has(scan, file_name) {
             continue
         }
-        let config_text = rjt_cached(scan, file_name.clone()) ?? continue
-        let has_content = rjt_find_content_property(config_text.clone()).is_some()
+        let config_text = rjt_cached(scan, file_name) ?? continue
+        let has_content = rjt_find_content_property(config_text).is_some()
         if !has_content && !skip_missing {
             let line: u64 = 1
             let column: u64 = 1
-            match rjt_find_release_anchor(config_text.clone()) {
+            match rjt_find_release_anchor(config_text) {
                 .Some(idx) => {
-                    let lc = line_column_for_index(config_text.clone(), idx)
+                    let lc = line_column_for_index(config_text, idx)
                     line = lc.0
                     column = lc.1
                 }
                 .None => {}
             }
             let message = "Tailwind config \"${file_name}\" is missing a content configuration.".clone()
-            let why = "Without a content section, Tailwind cannot determine which files contain utility classes. This may cause all utilities to be included in the output CSS or cause build failures depending on the Tailwind version.".clone()
-            let suggestion = "Add a content section listing the paths to your template files, e.g. content: ['./src/**/*.{html,js,ts,jsx,tsx}'].".clone()
-            let measurement = "Check the output CSS file size before and after adding content paths. It should shrink to only include used utilities.".clone()
+            let why = "Without a content section, Tailwind cannot determine which files contain utility classes. This may cause all utilities to be included in the output CSS or cause build failures depending on the Tailwind version."
+            let suggestion = "Add a content section listing the paths to your template files, e.g. content: ['./src/**/*.{html,js,ts,jsx,tsx}']."
+            let measurement = "Check the output CSS file size before and after adding content paths. It should shrink to only include used utilities."
             let ai = "Update ${file_name} to add a content property that covers the project's template files. Keep other config unchanged.".clone()
             let diagnostic = rd_build_diagnostic(
                 context,
-                meta.clone(),
-                file_name.clone(),
+                meta,
+                file_name,
                 message,
                 why,
                 suggestion,
@@ -269,18 +269,18 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
             findings.push(diagnostic)
         }
         if has_content {
-            match rjt_find_broad_glob(config_text.clone()) {
+            match rjt_find_broad_glob(config_text) {
                 .Some(idx) => {
-                    let lc = line_column_for_index(config_text.clone(), idx)
+                    let lc = line_column_for_index(config_text, idx)
                     let message = "Tailwind config \"${file_name}\" uses a broad glob pattern \"./**/*\" in content.".clone()
-                    let why = "A broad content glob forces Tailwind to scan every file in the repository, which can slow down the CSS build step and increase CI time.".clone()
-                    let suggestion = "Restrict the content glob to specific directories and file extensions, e.g. './src/**/*.{html,js,ts,jsx,tsx}'.".clone()
-                    let measurement = "Compare Tailwind build time before and after narrowing the content glob.".clone()
+                    let why = "A broad content glob forces Tailwind to scan every file in the repository, which can slow down the CSS build step and increase CI time."
+                    let suggestion = "Restrict the content glob to specific directories and file extensions, e.g. './src/**/*.{html,js,ts,jsx,tsx}'."
+                    let measurement = "Compare Tailwind build time before and after narrowing the content glob."
                     let ai = "Update the content globs in ${file_name} to target only the directories and file types that actually contain Tailwind classes.".clone()
                     let diagnostic = rd_build_diagnostic(
                         context,
-                        meta.clone(),
-                        file_name.clone(),
+                        meta,
+                        file_name,
                         message,
                         why,
                         suggestion,
@@ -296,28 +296,28 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
                 }
                 .None => {}
             }
-            match rjt_find_quoted_with(config_text.clone(), "node_modules".clone()) {
+            match rjt_find_quoted_with(config_text, "node_modules") {
                 .Some(hit) => {
                     let idx = hit.0
                     let span = config_text[hit.0..hit.0 + hit.1].clone()
                     let is_scoped = span.contains("node_modules/@")
-                    let lc = line_column_for_index(config_text.clone(), idx)
+                    let lc = line_column_for_index(config_text, idx)
                     let message = if is_scoped {
                         "Tailwind config \"${file_name}\" includes scoped node_modules packages in content.".clone()
                     } else {
                         "Tailwind config \"${file_name}\" includes node_modules in content.".clone()
                     }
                     let why = if is_scoped {
-                        "Scanning specific scoped packages from node_modules may be necessary for external UI libraries, but adds file I/O overhead.".clone()
+                        "Scanning specific scoped packages from node_modules may be necessary for external UI libraries, but adds file I/O overhead."
                     } else {
-                        "Scanning node_modules for Tailwind classes adds unnecessary file I/O and can significantly slow down the CSS build.".clone()
+                        "Scanning node_modules for Tailwind classes adds unnecessary file I/O and can significantly slow down the CSS build."
                     }
                     let suggestion = if is_scoped {
-                        "Verify that each listed package is required. If only a few components are needed, consider copying them into your source tree instead.".clone()
+                        "Verify that each listed package is required. If only a few components are needed, consider copying them into your source tree instead."
                     } else {
-                        "Remove node_modules from content and restrict globs to your own source directories. If you need to scan a specific package, list it explicitly.".clone()
+                        "Remove node_modules from content and restrict globs to your own source directories. If you need to scan a specific package, list it explicitly."
                     }
-                    let measurement = "Compare Tailwind build time before and after removing node_modules from content.".clone()
+                    let measurement = "Compare Tailwind build time before and after removing node_modules from content."
                     let ai = if is_scoped {
                         "Review the scoped node_modules packages in the content section of ${file_name}. Keep only packages that provide Tailwind classes used in your project.".clone()
                     } else {
@@ -349,12 +349,12 @@ pub fn collect_tailwind_content_config_repository(context: RuleContext) -> Vec<D
 }
 
 fn rjt_has_word_ci(text: str, word: str) -> bool {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let n = lower.len()
     let wlen = word.len()
     let pos: u64 = 0
     while pos < n {
-        let rel = lower[pos..].find(word.clone()) ?? n
+        let rel = lower[pos..].find(word) ?? n
         if rel >= n { return false }
         let idx = pos + rel
         let before_ok = idx == 0 || {
@@ -374,14 +374,14 @@ fn rjt_has_word_ci(text: str, word: str) -> bool {
 
 pub fn rjt_tailwind_signal_evidence(scan: RepositoryScanContext) -> bool {
     for name in ["tailwind.config.js", "tailwind.config.cjs", "tailwind.config.mjs", "tailwind.config.ts", "tailwind.config.cts", "tailwind.config.mts", "postcss.config.js", "postcss.config.cjs", "postcss.config.mjs", "postcss.config.ts", ".browserslistrc"] {
-        if rjt_has(scan, name.clone()) {
+        if rjt_has(scan, name) {
             return true
         }
     }
-    match rjt_cached(scan, "package.json".clone()) {
+    match rjt_cached(scan, "package.json") {
         .Some(text) => {
             for word in ["tailwind", "postcss", "browserslist"] {
-                if rjt_has_word_ci(text.clone(), word.clone()) {
+                if rjt_has_word_ci(text, word) {
                     return true
                 }
             }

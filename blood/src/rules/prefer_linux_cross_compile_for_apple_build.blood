@@ -24,7 +24,7 @@ fn apc_neutral_tools() -> Vec<str> {
 fn apc_is_allowed_action(uses: str) -> bool {
     let action = ascii_lower(uses)
     for prefix in apc_allowed_action_prefixes() {
-        if action.starts_with(prefix.clone()) {
+        if action.starts_with(prefix) {
             return true
         }
     }
@@ -46,7 +46,7 @@ fn apc_runs_only_on_standard_hosted_macos(
         if form.labels.len() == 0 {
             return false
         }
-        if !is_standard_hosted_label_list(form.labels.clone()) {
+        if !is_standard_hosted_label_list(form.labels) {
             return false
         }
         let has_macos = false
@@ -73,7 +73,7 @@ fn apc_argument_value(words: Vec<str>, name: str) -> Option<str> {
             return .None
         }
         let prefix = "${name}="
-        if word.starts_with(prefix.clone()) {
+        if word.starts_with(prefix) {
             return .Some(word[name.len() + 1..].clone())
         }
         index += 1
@@ -86,7 +86,7 @@ fn apc_scalar_string(value: YamlValue) -> Option<str> {
         .Str(s) => .Some(s.clone()),
         .Int(n) => .Some("$n"),
         .Float(f) => .Some("$f"),
-        .Bool(b) => .Some(if b { "true".clone() } else { "false".clone() }),
+        .Bool(b) => .Some(if b { "true" } else { "false" }),
         _ => .None
     }
 }
@@ -201,7 +201,7 @@ fn apc_expr_ident(value: str, prefix: str) -> Option<str> {
     }
     let inner = value[3..value.len() - 2].trim().clone()
     let prefix_dot = "${prefix}."
-    if !starts_with_ci(inner.clone(), prefix_dot.clone()) {
+    if !starts_with_ci(inner, prefix_dot) {
         return .None
     }
     let rest = inner[prefix_dot.len()..].clone()
@@ -269,13 +269,13 @@ fn apc_resolve_value_candidates_seen(
     if value.len() == 0 {
         return candidates
     }
-    match apc_expr_ident(value.clone(), "env") {
+    match apc_expr_ident(value, "env") {
         .Some(name) => {
             return apc_resolve_env_candidates(name, workflow, job, step, seen)
         }
         .None => {}
     }
-    match apc_expr_ident(value.clone(), "matrix") {
+    match apc_expr_ident(value, "matrix") {
         .Some(name) => {
             return apc_matrix_value_candidates(workflow, job, name)
         }
@@ -284,7 +284,7 @@ fn apc_resolve_value_candidates_seen(
     if value.contains("$${{") {
         return candidates
     }
-    match apc_shell_var_name(value.clone()) {
+    match apc_shell_var_name(value) {
         .Some(name) => {
             return apc_resolve_env_candidates(name, workflow, job, step, seen)
         }
@@ -345,7 +345,7 @@ fn apc_resolve_env_candidates(
             workflow,
             job,
             step,
-            next_seen.clone(),
+            next_seen,
         ) {
             values.push(candidate.clone())
         }
@@ -402,7 +402,7 @@ fn apc_apple_target_matches(target: str) -> bool {
     let lower = ascii_lower(target)
     let after_arch: Option<str> = .None
     for arch in "aarch64 arm64e arm64_32 armv7k x86_64 i686".split(" ") {
-        if lower.starts_with(arch.clone())
+        if lower.starts_with(arch)
             && lower.len() > arch.len()
             && lower.byte(arch.len()) == 45
         {
@@ -415,7 +415,7 @@ fn apc_apple_target_matches(target: str) -> bool {
     }
     let .Some(rest) = after_arch else { return false }
     for os in "darwin macos macosx ios tvos watchos visionos".split(" ") {
-        if rest.starts_with(os.clone()) {
+        if rest.starts_with(os) {
             let tail = rest[os.len()..].clone()
             if apc_apple_target_suffix_matches(tail) {
                 return true
@@ -490,7 +490,7 @@ fn apc_job_env_values(
     let values: Vec<str> = Vec.new()
     for step in job.steps {
         for candidate in apc_resolve_env_candidates(
-            name.clone(),
+            name,
             workflow,
             job,
             step,
@@ -549,7 +549,7 @@ fn apc_is_qualifying_go_build(
 fn apc_go_target_label(workflow: WorkflowDocument, job: WorkflowJob) -> str {
     let arches = apc_job_env_values(workflow, job, "GOARCH")
     if arches.len() == 0 {
-        arches.push("arm64".clone())
+        arches.push("arm64")
     }
     let labels: Vec<str> = Vec.new()
     for arch in arches {
@@ -597,17 +597,17 @@ fn apc_classify_invocation(
         return apc_neutral_result()
     }
     let tool = words[0].clone()
-    let first = if words.len() > 1 { words[1].clone() } else { "".clone() }
-    let sub = if words.len() > 2 { words[2].clone() } else { "".clone() }
+    let first = if words.len() > 1 { words[1].clone() } else { "" }
+    let sub = if words.len() > 2 { words[2].clone() } else { "" }
     if apc_neutral_tools().contains(tool.clone()) {
         return apc_neutral_result()
     }
     if tool == "go" {
-        if first == "build" && apc_is_qualifying_go_build(workflow, job, words.clone()) {
+        if first == "build" && apc_is_qualifying_go_build(workflow, job, words) {
             return ApcClassification {
                 kind: .Qualifying,
                 target: .Some(ApcTargetFlag {
-                    target: "darwin".clone(),
+                    target: "darwin",
                     label: apc_go_target_label(workflow, job),
                 }),
             }
@@ -621,10 +621,10 @@ fn apc_classify_invocation(
         return apc_blocked_result()
     }
     if tool == "cargo" {
-        let cargo_words = cargo_command_words(words.clone()) ?? Vec.new()
+        let cargo_words = cargo_command_words(words) ?? Vec.new()
         if cargo_words.len() == 0 {
             if apc_words_have_value(
-                words.clone(),
+                words,
                 "--version -V".split(" "),
             ) {
                 return apc_neutral_result()
@@ -639,7 +639,7 @@ fn apc_classify_invocation(
             return apc_neutral_result()
         }
         if action == "check" || action == "clippy" || action == "rustc" {
-            if apc_argument_value(words.clone(), "--target").is_none() {
+            if apc_argument_value(words, "--target").is_none() {
                 return apc_blocked_result()
             }
             match apc_rust_target_flag(words, workflow, job, step) {
@@ -659,11 +659,11 @@ fn apc_classify_invocation(
         while index < words.len() && words[index].starts_with("+") {
             index += 1
         }
-        let action = if index < words.len() { words[index].clone() } else { "".clone() }
+        let action = if index < words.len() { words[index].clone() } else { "" }
         let rustup_sub = if index + 1 < words.len() {
             words[index + 1].clone()
         } else {
-            "".clone()
+            ""
         }
         if (action == "target" && (rustup_sub == "add" || rustup_sub == "install"))
             || (action == "component" && rustup_sub == "add")
@@ -733,7 +733,7 @@ fn apc_replace_first(hay: str, needle: str, replacement: str) -> str {
 }
 
 fn apc_tokenize_run_commands(run: str) -> Vec<Vec<str>> {
-    let normalized = "".clone()
+    let normalized = ""
     let expressions: Vec<str> = Vec.new()
     let i: u64 = 0
     while i < run.len() {
@@ -758,7 +758,7 @@ fn apc_tokenize_run_commands(run: str) -> Vec<Vec<str>> {
         let end = after + close_rel + 2
         normalized.push(run[i..start].clone())
         let placeholder = "__APL_EXPR_${expressions.len()}__"
-        normalized.push(placeholder.clone())
+        normalized.push(placeholder)
         expressions.push(run[start..end].clone())
         i = end
     }
@@ -809,15 +809,15 @@ fn apc_contains_word_ci(lower: str, needle: str) -> bool {
 fn apc_has_mac_specific_work(text: str) -> bool {
     let lower = ascii_lower(text)
     for word in "altool brew codesign ditto dsymutil hdiutil install_name_tool lipo notarytool otool pkgbuild plutil productbuild security simctl stapler swift swiftc xcrun xcodebuild xcode-select xctest xcodes".split(" ") {
-        if apc_contains_word_ci(lower.clone(), word) {
+        if apc_contains_word_ci(lower, word) {
             return true
         }
     }
     lower.contains(".xcodeproj")
         || lower.contains(".xcworkspace")
         || lower.contains("package.swift")
-        || apc_contains_word_ci(lower.clone(), "developer_dir")
-        || apc_contains_word_ci(lower.clone(), "macosx_deployment_target")
+        || apc_contains_word_ci(lower, "developer_dir")
+        || apc_contains_word_ci(lower, "macosx_deployment_target")
         || apc_contains_word_ci(lower, "sdkroot")
 }
 
@@ -837,7 +837,7 @@ fn apc_analyze_job(workflow: WorkflowDocument, job: WorkflowJob) -> ApcJobAnalys
     let no_opaque_execution = true
     let target_label: Option<str> = .None
     let anchor_node: Option<yaml.NodeId> = .None
-    let job_text = "".clone()
+    let job_text = ""
     let first_text = true
     for step in job.steps {
         if step_is_statically_disabled(workflow.doc, step) {

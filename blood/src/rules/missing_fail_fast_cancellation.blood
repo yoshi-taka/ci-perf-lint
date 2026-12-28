@@ -219,7 +219,7 @@ fn mff_job_timeout(workflow: WorkflowDocument, job: WorkflowJob) -> Option<u64> 
 fn mff_job_if(workflow: WorkflowDocument, job: WorkflowJob) -> str {
     match job.raw(workflow).get("if") {
         .Some(.Str(s)) => s.clone(),
-        _ => "".clone()
+        _ => ""
     }
 }
 

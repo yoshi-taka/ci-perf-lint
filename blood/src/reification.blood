@@ -147,7 +147,7 @@ pub fn render_suggestion(op: RepairOp) -> str {
 pub fn render_ai_handoff(op: RepairOp, rule_id: str, source: Option<DiagnosticSourceRef>) -> str {
     let source_str = match source {
         .Some(r) => format_source_ref(r),
-        .None => "".clone()
+        .None => ""
     }
     let prefix = if source_str.is_empty() {
         "Review for $rule_id."

@@ -24,7 +24,7 @@ test "prefer-fast-cache-action flags actions/cache restore and save" {
         assert findings.len() == 1
         assert findings[0].rule_id == "prefer-fast-cache-action"
         assert findings[0].message.contains("Job \"test\"")
-        assert findings[0].message.contains(uses.clone())
+        assert findings[0].message.contains(uses)
         assert findings[0].suggestion.contains("yoshi-taka/fast-cache-action")
         assert !findings[0].suggestion.contains("\"test\"")
     }

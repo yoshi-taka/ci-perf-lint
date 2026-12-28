@@ -42,12 +42,12 @@ fn mac_is_self_hosted(runs_on: YamlValue) -> bool {
 
 fn mac_stringify(value: YamlValue) -> str {
     match value {
-        .Null => "".clone(),
+        .Null => "",
         .Str(s) => s.clone(),
         .Int(n) => "$n",
         .Float(f) => "$f",
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
-        _ => "".clone()
+        .Bool(b) => if b { "true" } else { "false" },
+        _ => ""
     }
 }
 

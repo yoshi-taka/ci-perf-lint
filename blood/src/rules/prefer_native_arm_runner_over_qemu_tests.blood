@@ -11,7 +11,7 @@ fn pna_wf(runs_on: str, steps: str) -> WorkflowDocument fails { WorkflowParseErr
 }
 
 fn pna_qemu() -> str {
-    "      - uses: docker/setup-qemu-action@v3\n".clone()
+    "      - uses: docker/setup-qemu-action@v3\n"
 }
 
 test "prefer-native-arm flags arm64-only QEMU builds as warnings" {

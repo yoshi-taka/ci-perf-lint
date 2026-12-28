@@ -54,7 +54,7 @@ fn psf_checkout_fetches_submodules(step: WorkflowStep) -> bool {
         .Map(pairs) => {
             let found: Option<YamlValue> = .None
             for pair in pairs {
-                if ascii_lower(pair.key.clone()) == "submodules" && found.is_none() {
+                if ascii_lower(pair.key) == "submodules" && found.is_none() {
                     found = .Some(YamlValue.dupe(pair.value))
                 }
             }
@@ -94,10 +94,10 @@ fn psf_jobs_float_state(jobs: f64) -> PsfParallelState {
 
 fn psf_jobs_value_state(raw_value: str) -> PsfParallelState {
     let value = raw_value.trim().clone()
-    if value.len() == 0 || !all_digits(value.clone()) {
+    if value.len() == 0 || !all_digits(value) {
         return PsfParallelState.Unknown
     }
-    let jobs = std.num.parse_u64(value.clone()) catch { _ => return PsfParallelState.Unknown }
+    let jobs = std.num.parse_u64(value) catch { _ => return PsfParallelState.Unknown }
     psf_jobs_number_state_u64(jobs)
 }
 
@@ -147,10 +147,10 @@ fn psf_count_state(raw: YamlValue) -> PsfCountState {
         }
         .Str(s) => {
             let trimmed = s.trim().clone()
-            if trimmed.len() == 0 || !all_digits(trimmed.clone()) {
+            if trimmed.len() == 0 || !all_digits(trimmed) {
                 return PsfCountState.Unknown
             }
-            let n = std.num.parse_u64(trimmed.clone()) catch { _ => return PsfCountState.Unknown }
+            let n = std.num.parse_u64(trimmed) catch { _ => return PsfCountState.Unknown }
             PsfCountState.Value(n)
         }
         _ => PsfCountState.Unknown
@@ -158,8 +158,8 @@ fn psf_count_state(raw: YamlValue) -> PsfCountState {
 }
 
 fn psf_git_config_env_state(env: Map<str, YamlValue>) -> PsfParallelState {
-    let count: PsfCountState = if env.contains("GIT_CONFIG_COUNT".clone()) {
-        let raw: YamlValue = env.get("GIT_CONFIG_COUNT".clone()) ?? .Null
+    let count: PsfCountState = if env.contains("GIT_CONFIG_COUNT") {
+        let raw: YamlValue = env.get("GIT_CONFIG_COUNT") ?? .Null
         psf_count_state(raw)
     } else {
         PsfCountState.Default
@@ -176,10 +176,10 @@ fn psf_git_config_env_state(env: Map<str, YamlValue>) -> PsfParallelState {
             continue
         }
         let suffix = name[15..].clone()
-        if suffix.len() == 0 || !all_digits(suffix.clone()) {
+        if suffix.len() == 0 || !all_digits(suffix) {
             continue
         }
-        let index = std.num.parse_u64(suffix.clone()) catch { _ => continue }
+        let index = std.num.parse_u64(suffix) catch { _ => continue }
         let include = match count {
             .Default => false,
             .Unknown => true,
@@ -190,7 +190,7 @@ fn psf_git_config_env_state(env: Map<str, YamlValue>) -> PsfParallelState {
         }
         match pair.1 {
             .Str(key) => {
-                if ascii_lower(key.clone()) == "submodule.fetchjobs" {
+                if ascii_lower(key) == "submodule.fetchjobs" {
                     indexed.push(PsfIndexedKey { index: index })
                 }
             }
@@ -267,7 +267,7 @@ fn psf_parse_git_config_assignment(words: Vec<str>) -> Option<PsfGitConfigAssign
             continue
         }
         if word.starts_with("-") {
-            if psf_is_read_only_git_config_flag(word.clone()) {
+            if psf_is_read_only_git_config_flag(word) {
                 return .None
             }
             if word == "--unset" || word == "--unset-all" {
@@ -275,7 +275,7 @@ fn psf_parse_git_config_assignment(words: Vec<str>) -> Option<PsfGitConfigAssign
                 index += 1
                 continue
             }
-            if psf_is_git_config_value_option(word.clone()) {
+            if psf_is_git_config_value_option(word) {
                 index += 2
                 continue
             }
@@ -325,7 +325,7 @@ fn psf_submodule_fetch_jobs_from_git_config(words: Vec<str>) -> PsfParallelState
     }
     let assignment_opt = psf_parse_git_config_assignment(words)
     let .Some(assignment) = assignment_opt else { return PsfParallelState.Default }
-    if ascii_lower(assignment.key.clone()) != "submodule.fetchjobs" {
+    if ascii_lower(assignment.key) != "submodule.fetchjobs" {
         return PsfParallelState.Default
     }
     if assignment.unset {
@@ -379,11 +379,11 @@ fn psf_update_parallel_fetch_state(run: str, current: PsfParallelState) -> PsfPa
     let state = current
     for words in shell_invocations(run, true) {
         if words.len() >= 2 && words[0] == "git" && words[1] == "config" {
-            state = psf_next_state(state, psf_submodule_fetch_jobs_from_git_config(words.clone()))
+            state = psf_next_state(state, psf_submodule_fetch_jobs_from_git_config(words))
             continue
         }
-        if words.len() >= 1 && words[0] == "git" && words.contains("submodule".clone()) {
-            state = psf_next_state(state, psf_submodule_update_jobs_state(words.clone()))
+        if words.len() >= 1 && words[0] == "git" && words.contains("submodule") {
+            state = psf_next_state(state, psf_submodule_update_jobs_state(words))
         }
     }
     state
@@ -442,7 +442,7 @@ fn psf_parallel_fetch_state_at_checkout(
     let i: u64 = 0
     while i <= checkout_index {
         if i == checkout_index {
-            let env = psf_checkout_environment(workflow, job, steps.clone(), checkout_index)
+            let env = psf_checkout_environment(workflow, job, steps, checkout_index)
             let env_state = psf_git_config_env_state(env)
             if env_state != PsfParallelState.Default {
                 return env_state
@@ -492,7 +492,7 @@ fn psf_job_checkout_submodule_evidence(
         let state = psf_parallel_fetch_state_at_checkout(
             workflow,
             job,
-            enabled_steps.clone(),
+            enabled_steps,
             i,
         )
         if state != PsfParallelState.Enabled && state != PsfParallelState.Unknown {
@@ -518,9 +518,9 @@ fn psf_job_runs_on_supported_hosted_runner(
     for form in runs_on_forms(workflow, job) {
         let labels: Vec<str> = Vec.new()
         for label in form.labels {
-            labels.push(ascii_lower(label.clone()))
+            labels.push(ascii_lower(label))
         }
-        if is_standard_hosted_label_list(labels.clone()) {
+        if is_standard_hosted_label_list(labels) {
             let has_windows = false
             for label in labels {
                 if label.starts_with("windows-") {
@@ -536,7 +536,7 @@ fn psf_job_runs_on_supported_hosted_runner(
 }
 
 fn psf_load_submodule_count(scan: RepositoryScanContext) -> u64 {
-    match scan.cached_text(".gitmodules".clone()) {
+    match scan.cached_text(".gitmodules") {
         .Some(text) => git_count_submodule_entries(text),
         .None => 0
     }
@@ -578,7 +578,7 @@ pub fn check_prefer_parallel_submodule_fetch(
         let checkout_detail = if analysis.checkout_count > 1 {
             "${analysis.checkout_count} checkouts with submodules"
         } else {
-            "submodules".clone()
+            "submodules"
         }
         let anchor_node: Option<yaml.NodeId> = match anchor.uses_node {
             .Some(n) => .Some(n),

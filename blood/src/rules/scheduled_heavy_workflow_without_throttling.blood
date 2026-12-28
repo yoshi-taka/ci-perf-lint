@@ -34,7 +34,7 @@ fn sched_heavy_split_ws(text: str) -> Vec<str> {
         if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
             if started {
                 out.push(word.clone())
-                word = "".clone()
+                word = ""
                 started = false
             }
             i += 1
@@ -91,7 +91,7 @@ fn sched_heavy_hour_list_step(hour: str) -> Option<u64> {
     }
     let values: Vec<u64> = Vec.new()
     for p in parts {
-        match sched_heavy_parse_digits(p.clone()) {
+        match sched_heavy_parse_digits(p) {
             .Some(n) => values.push(n),
             .None => return .None
         }
@@ -151,12 +151,12 @@ fn sched_heavy_extract_phase(cron: str) -> u64 {
     }
     let minute = parts[0]
     let hour = parts[1]
-    let minute_num = match sched_heavy_parse_digits(minute.clone()) {
+    let minute_num = match sched_heavy_parse_digits(minute) {
         .Some(n) => n,
         .None => 0
     }
     if all_digits(hour) && all_digits(minute) {
-        let hour_num = match sched_heavy_parse_digits(hour.clone()) {
+        let hour_num = match sched_heavy_parse_digits(hour) {
             .Some(n) => n,
             .None => 0
         }
@@ -240,7 +240,7 @@ fn sched_heavy_parse_component(cron: str) -> Option<SchedHeavyComponent> {
         .None => return .None
     }
     let parts = sched_heavy_split_ws(cron)
-    let day_field = if parts.len() >= 5 { parts[4].clone() } else { "*".clone() }
+    let day_field = if parts.len() >= 5 { parts[4].clone() } else { "*" }
     .Some(SchedHeavyComponent {
         interval,
         phase: sched_heavy_extract_phase(cron),
@@ -283,7 +283,7 @@ fn sched_heavy_popcount(mask: u64) -> u64 {
 fn sched_heavy_build_spectrum(crons: Vec<str>) -> SchedHeavySpectrum {
     let components: Vec<SchedHeavyComponent> = Vec.new()
     for cron in crons {
-        match sched_heavy_parse_component(cron.clone()) {
+        match sched_heavy_parse_component(cron) {
             .Some(c) => components.push(c),
             .None => {}
         }
@@ -397,7 +397,7 @@ fn check_scheduled_heavy_workflow_without_throttling_inner(
         let formatted = sched_heavy_format_one_decimal(spectrum.exact_events_per_day)
         " $formatted overlapping triggers per day across ${spectrum.component_count} schedules."
     } else {
-        "".clone()
+        ""
     }
 
     let message = if has_fast_interval {

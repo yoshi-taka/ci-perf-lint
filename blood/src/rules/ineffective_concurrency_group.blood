@@ -190,7 +190,7 @@ pub fn check_ineffective_concurrency_group(workflow: WorkflowDocument) -> Vec<Di
                 candidates.push(IcgCandidate {
                     node: top,
                     expression: expr.clone(),
-                    label: "Workflow".clone(),
+                    label: "Workflow",
                 })
             }
         }

@@ -10,14 +10,14 @@ pub struct PeerUpgradeBlocker {
 
 fn pc_manifest_value(scan: RepositoryScanContext, manifest_path: str) -> Option<YamlValue> {
     if scan.package_json_values.contains(manifest_path.clone()) {
-        return scan.cached_package_json(manifest_path.clone())
+        return scan.cached_package_json(manifest_path)
     }
-    let text = scan.cached_text(manifest_path.clone()) ?? return .None
+    let text = scan.cached_text(manifest_path) ?? return .None
     parse_package_json_object_text(text)
 }
 
 fn pc_lockfile_present(scan: RepositoryScanContext, file_name: str) -> bool {
-    scan.cached_has(file_name.clone()) || scan.cached_text(file_name.clone()).is_some()
+    scan.cached_has(file_name) || scan.cached_text(file_name).is_some()
 }
 
 fn pc_pnpm_lock_version_supported(data: YamlValue) -> bool {
@@ -31,13 +31,13 @@ fn pc_pnpm_lock_version_supported(data: YamlValue) -> bool {
 
 fn pc_peer_reader_supported(snapshot: RootLockfileSnapshot, file_name: str) -> bool {
     if file_name == "package-lock.json" {
-        return match snapshot.data.clone().get("lockfileVersion") {
+        return match snapshot.data.get("lockfileVersion") {
             .Some(.Int(n)) => n == 2 || n == 3,
             _ => false
         }
     }
     if file_name == "pnpm-lock.yaml" {
-        return pc_pnpm_lock_version_supported(snapshot.data.clone())
+        return pc_pnpm_lock_version_supported(snapshot.data)
     }
     false
 }
@@ -54,7 +54,7 @@ fn pc_entry_peer_ranges(entry: YamlValue, tool: str) -> Option<str> {
                 match pair.value.clone() {
                     .Str(s) => return .Some(s.clone()),
                     .Map(_) => {
-                        match pair.value.clone().get("specifier") {
+                        match pair.value.get("specifier") {
                             .Some(.Str(specifier)) => return .Some(specifier.clone()),
                             _ => {}
                         }
@@ -78,17 +78,17 @@ fn pc_peer_range_for(
     tool: str,
 ) -> Option<str> {
     let selected = rlf_snapshot_version(
-        snapshot.clone(),
-        file_name.clone(),
-        manifest.clone(),
-        directory.clone(),
-        name.clone(),
+        snapshot,
+        file_name,
+        manifest,
+        directory,
+        name,
     )
     if selected != .Some(version.clone()) {
         return .None
     }
     if file_name == "pnpm-lock.yaml" {
-        let packages_opt = snapshot.data.clone().get("packages")
+        let packages_opt = snapshot.data.get("packages")
         let .Some(packages) = packages_opt else { return .None }
         let key = "${name}@${version}"
         let entry_opt = packages.get(key)
@@ -96,7 +96,7 @@ fn pc_peer_range_for(
         return pc_entry_peer_ranges(entry, tool)
     }
     if file_name == "package-lock.json" {
-        let packages_opt = snapshot.data.clone().get("packages")
+        let packages_opt = snapshot.data.get("packages")
         let .Some(packages) = packages_opt else { return .None }
         let mut_current = directory.clone()
         let entry_opt: Option<YamlValue> = .None
@@ -106,7 +106,7 @@ fn pc_peer_range_for(
             } else {
                 "$mut_current/node_modules/$name".clone()
             }
-            let found = packages.clone().get(key)
+            let found = packages.get(key)
             if found.is_some() || mut_current.len() == 0 {
                 entry_opt = found
                 break
@@ -115,11 +115,11 @@ fn pc_peer_range_for(
                 let idx = mut_current.rfind("/") ?? 0
                 mut_current = mut_current[..idx].clone()
             } else {
-                mut_current = "".clone()
+                mut_current = ""
             }
         }
         let .Some(entry) = entry_opt else { return .None }
-        match entry.clone().get("version") {
+        match entry.get("version") {
             .Some(.Str(entry_version)) => {
                 if entry_version != version {
                     return .None
@@ -127,10 +127,10 @@ fn pc_peer_range_for(
             }
             _ => return .None
         }
-        if entry.clone().get("link") is .Some(.Bool(true)) {
+        if entry.get("link") is .Some(.Bool(true)) {
             return .None
         }
-        match entry.clone().get("name") {
+        match entry.get("name") {
             .Some(.Str(entry_name)) => {
                 if entry_name != name {
                     return .None
@@ -147,7 +147,7 @@ fn pc_peer_range_for(
 fn pc_dependency_names(manifest: YamlValue) -> Vec<str> {
     let names: Vec<str> = Vec.new()
     for section in "devDependencies|dependencies|optionalDependencies".split("|") {
-        let .Some(section_value) = manifest.clone().get(section) else { continue }
+        let .Some(section_value) = manifest.get(section) else { continue }
         match section_value {
             .Map(pairs) => {
                 for pair in pairs {
@@ -171,17 +171,17 @@ fn pc_collect_blockers_impl(
     target: (u64, u64),
 ) -> Vec<PeerUpgradeBlocker> {
     let blockers: Vec<PeerUpgradeBlocker> = Vec.new()
-    let pkg_opt = pc_manifest_value(scan, manifest_path.clone())
+    let pkg_opt = pc_manifest_value(scan, manifest_path)
     let .Some(pkg) = pkg_opt else { return blockers }
     let manifest = rlf_package_without_peers(pkg)
-    let names = pc_dependency_names(manifest.clone())
+    let names = pc_dependency_names(manifest)
     let directory = rlf_manifest_directory(manifest_path)
     let chosen = ""
     let snapshot_opt: Option<RootLockfileSnapshot> = .None
     for file_name in "package-lock.json|pnpm-lock.yaml".split("|") {
-        if pc_lockfile_present(scan, file_name.clone()) {
+        if pc_lockfile_present(scan, file_name) {
             chosen = file_name.clone()
-            snapshot_opt = rlf_load_snapshot_mut(mut scan, file_name.clone())
+            snapshot_opt = rlf_load_snapshot_mut(mut scan, file_name)
             break
         }
     }
@@ -189,14 +189,14 @@ fn pc_collect_blockers_impl(
         return blockers
     }
     let .Some(snapshot) = snapshot_opt else { return blockers }
-    if !pc_peer_reader_supported(snapshot.clone(), chosen.clone()) {
+    if !pc_peer_reader_supported(snapshot, chosen) {
         return blockers
     }
     for dependency in names {
         if dependency == tool {
             continue
         }
-        let spec_opt = rlf_package_dep_spec(manifest.clone(), dependency.clone())
+        let spec_opt = rlf_package_dep_spec(manifest, dependency)
         let .Some(spec_raw) = spec_opt else { continue }
         let spec = spec_raw.trim().clone()
         if spec.len() == 0 {
@@ -204,31 +204,31 @@ fn pc_collect_blockers_impl(
         }
         let version_opt = effective_dependency_version_spec_for_manifest_mut(
             mut scan,
-            manifest.clone(),
-            dependency.clone().split("|"),
-            manifest_path.clone(),
+            manifest,
+            dependency.split("|"),
+            manifest_path,
         )
         let .Some(version) = version_opt else { continue }
         let alias_prefix = "npm:$dependency@"
-        let adjusted_spec = if spec.starts_with(alias_prefix.clone()) {
+        let adjusted_spec = if spec.starts_with(alias_prefix) {
             spec[alias_prefix.len()..].clone()
         } else {
             spec.clone()
         }
-        if version_range_allows_version(adjusted_spec, version.clone()) != .Some(true) {
+        if version_range_allows_version(adjusted_spec, version) != .Some(true) {
             continue
         }
         let range_opt = pc_peer_range_for(
-            snapshot.clone(),
-            chosen.clone(),
-            manifest.clone(),
-            directory.clone(),
-            dependency.clone(),
-            version.clone(),
-            tool.clone(),
+            snapshot,
+            chosen,
+            manifest,
+            directory,
+            dependency,
+            version,
+            tool,
         )
         let .Some(range) = range_opt else { continue }
-        if peer_range_blocks_minor(range.clone(), current.clone(), target) == .Some(true) {
+        if peer_range_blocks_minor(range, current, target) == .Some(true) {
             blockers.push(PeerUpgradeBlocker {
                 dependency: dependency.clone(),
                 version: version.clone(),
@@ -247,17 +247,17 @@ fn pc_collect_blockers_impl_loaded(
     target: (u64, u64),
 ) -> Vec<PeerUpgradeBlocker> {
     let blockers: Vec<PeerUpgradeBlocker> = Vec.new()
-    let pkg_opt = pc_manifest_value(scan, manifest_path.clone())
+    let pkg_opt = pc_manifest_value(scan, manifest_path)
     let .Some(pkg) = pkg_opt else { return blockers }
     let manifest = rlf_package_without_peers(pkg)
-    let names = pc_dependency_names(manifest.clone())
+    let names = pc_dependency_names(manifest)
     let directory = rlf_manifest_directory(manifest_path)
     let chosen = ""
     let snapshot_opt: Option<RootLockfileSnapshot> = .None
     for file_name in "package-lock.json|pnpm-lock.yaml".split("|") {
-        if pc_lockfile_present(scan, file_name.clone()) {
+        if pc_lockfile_present(scan, file_name) {
             chosen = file_name.clone()
-            snapshot_opt = rlf_load_snapshot_copy(scan, file_name.clone())
+            snapshot_opt = rlf_load_snapshot_copy(scan, file_name)
             break
         }
     }
@@ -265,14 +265,14 @@ fn pc_collect_blockers_impl_loaded(
         return blockers
     }
     let .Some(snapshot) = snapshot_opt else { return blockers }
-    if !pc_peer_reader_supported(snapshot.clone(), chosen.clone()) {
+    if !pc_peer_reader_supported(snapshot, chosen) {
         return blockers
     }
     for dependency in names {
         if dependency == tool {
             continue
         }
-        let spec_opt = rlf_package_dep_spec(manifest.clone(), dependency.clone())
+        let spec_opt = rlf_package_dep_spec(manifest, dependency)
         let .Some(spec_raw) = spec_opt else { continue }
         let spec = spec_raw.trim().clone()
         if spec.len() == 0 {
@@ -280,32 +280,32 @@ fn pc_collect_blockers_impl_loaded(
         }
         let version_opt = effective_dependency_version_spec_impl_loaded(
             scan,
-            manifest.clone(),
-            dependency.clone().split("|"),
-            directory.clone(),
+            manifest,
+            dependency.split("|"),
+            directory,
             true,
         )
         let .Some(version) = version_opt else { continue }
         let alias_prefix = "npm:$dependency@"
-        let adjusted_spec = if spec.starts_with(alias_prefix.clone()) {
+        let adjusted_spec = if spec.starts_with(alias_prefix) {
             spec[alias_prefix.len()..].clone()
         } else {
             spec.clone()
         }
-        if version_range_allows_version(adjusted_spec, version.clone()) != .Some(true) {
+        if version_range_allows_version(adjusted_spec, version) != .Some(true) {
             continue
         }
         let range_opt = pc_peer_range_for(
-            snapshot.clone(),
-            chosen.clone(),
-            manifest.clone(),
-            directory.clone(),
-            dependency.clone(),
-            version.clone(),
-            tool.clone(),
+            snapshot,
+            chosen,
+            manifest,
+            directory,
+            dependency,
+            version,
+            tool,
         )
         let .Some(range) = range_opt else { continue }
-        if peer_range_blocks_minor(range.clone(), current.clone(), target) == .Some(true) {
+        if peer_range_blocks_minor(range, current, target) == .Some(true) {
             blockers.push(PeerUpgradeBlocker {
                 dependency: dependency.clone(),
                 version: version.clone(),

@@ -274,7 +274,7 @@ pub fn check_avoid_xcode_install_on_hosted_macos(workflow: WorkflowDocument) -> 
             .Some(p) => "the $p platform runtime".clone(),
             .None => match requested_version {
                 .Some(v) => "requested Xcode $v".clone(),
-                .None => "Xcode".clone()
+                .None => "Xcode"
             }
         }
         let is_platform = platform.is_some()

@@ -33,16 +33,16 @@ test "missing gradle build cache detects scanned settings and avrea runners" {
     let w = mgbc_test_wf("./gradlew test", "ubuntu-latest")?
     let ctx = mgbc_ctx(false)
     let scan = RepositoryScanContext.new(".")
-    let _ = scan.known_paths.insert("settings.gradle".clone())
-    let _ = scan.text_cache.insert("settings.gradle".clone(), "buildCache { local { enabled = true } }".clone())
+    let _ = scan.known_paths.insert("settings.gradle")
+    let _ = scan.text_cache.insert("settings.gradle", "buildCache { local { enabled = true } }")
     ctx.scan_context = .Some(scan.clone())
     assert check_missing_gradle_build_cache(w, ctx).len() == 0
 
     let configured = mgbc_ctx(false)
     let scan2 = RepositoryScanContext.new(".")
-    let _ = scan2.known_paths.insert("gradle.properties".clone())
-    let _ = scan2.known_paths.insert("build.gradle".clone())
-    let _ = scan2.text_cache.insert("gradle.properties".clone(), "org.gradle.caching=true\n".clone())
+    let _ = scan2.known_paths.insert("gradle.properties")
+    let _ = scan2.known_paths.insert("build.gradle")
+    let _ = scan2.text_cache.insert("gradle.properties", "org.gradle.caching=true\n")
     configured.scan_context = .Some(scan2)
     let w2 = mgbc_test_wf("./gradlew check", "ubuntu-latest")?
     assert check_missing_gradle_build_cache(w2, configured).len() == 0

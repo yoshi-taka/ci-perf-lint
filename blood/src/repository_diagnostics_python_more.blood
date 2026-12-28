@@ -129,11 +129,11 @@ fn rdp_uv_pattern_matches(pattern: str, dir: str) -> bool {
 
 fn rdp_python_project_dirs(scan: RepositoryScanContext) -> Vec<str> {
     let out: Vec<str> = Vec.new()
-    out.push(".".clone())
-    if !rdp_aug(scan, "pyproject.toml".clone()) {
+    out.push(".")
+    if !rdp_aug(scan, "pyproject.toml") {
         return out
     }
-    let text = rdp_cached(scan, "pyproject.toml".clone()) ?? return out
+    let text = rdp_cached(scan, "pyproject.toml") ?? return out
     let patterns = rdp_uv_workspace_patterns(text)
     if patterns.len() == 0 {
         return out
@@ -145,8 +145,8 @@ fn rdp_python_project_dirs(scan: RepositoryScanContext) -> Vec<str> {
         let slash = path.rfind("/") ?? path.len()
         let dir = path[..slash].clone()
         let matched = false
-        for pattern in patterns.clone() {
-            if rdp_uv_pattern_matches(pattern, dir.clone()) {
+        for pattern in patterns {
+            if rdp_uv_pattern_matches(pattern, dir) {
                 matched = true
                 break
             }
@@ -157,7 +157,7 @@ fn rdp_python_project_dirs(scan: RepositoryScanContext) -> Vec<str> {
     }
     out.sort()
     let ordered: Vec<str> = Vec.new()
-    ordered.push(".".clone())
+    ordered.push(".")
     for d in out {
         if d != "." {
             ordered.push(d.clone())
@@ -167,12 +167,12 @@ fn rdp_python_project_dirs(scan: RepositoryScanContext) -> Vec<str> {
 }
 
 fn rdp_find_word_ci(text: str, word: str) -> Option<u64> {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let wlen = word.len()
     let n = lower.len()
     let pos: u64 = 0
     while pos < n {
-        let rel = lower[pos..].find(word.clone()) ?? n
+        let rel = lower[pos..].find(word) ?? n
         if rel >= n {
             return .None
         }
@@ -200,9 +200,9 @@ fn rdp_ruff_tool_files() -> Vec<str> {
 }
 
 fn rdp_dir_uses_tools(scan: RepositoryScanContext, dir: str, tool_a: str, tool_b: str) -> (bool, bool) {
-    let mut_text = "".clone()
+    let mut_text = ""
     for name in rdp_ruff_tool_files() {
-        match rdp_cached(scan, rdp_join(dir.clone(), name)) {
+        match rdp_cached(scan, rdp_join(dir, name)) {
             .Some(text) => {
                 mut_text.push(ascii_lower(text))
                 mut_text.push("\n")
@@ -210,14 +210,14 @@ fn rdp_dir_uses_tools(scan: RepositoryScanContext, dir: str, tool_a: str, tool_b
             .None => {}
         }
     }
-    let a = rdp_find_word_ci(mut_text.clone(), tool_a).is_some()
-    let b = rdp_find_word_ci(mut_text.clone(), tool_b).is_some()
+    let a = rdp_find_word_ci(mut_text, tool_a).is_some()
+    let b = rdp_find_word_ci(mut_text, tool_b).is_some()
     (a, b)
 }
 
 fn rdp_dir_has_ruff_config(scan: RepositoryScanContext, dir: str) -> bool {
-    rdp_aug(scan, rdp_join(dir.clone(), "ruff.toml".clone()))
-        || rdp_aug(scan, rdp_join(dir, ".ruff.toml".clone()))
+    rdp_aug(scan, rdp_join(dir, "ruff.toml"))
+        || rdp_aug(scan, rdp_join(dir, ".ruff.toml"))
 }
 
 fn rdp_ruff_repository_meta(rule_id: str) -> RuleMeta {
@@ -245,12 +245,12 @@ fn rdp_collect_ruff_migration(
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
     let rule_id = if format_mode {
-        "prefer-ruff-format-over-black".clone()
+        "prefer-ruff-format-over-black"
     } else {
-        "prefer-ruff-import-sorting-over-isort".clone()
+        "prefer-ruff-import-sorting-over-isort"
     }
-    let tool_word = if format_mode { "black".clone() } else { "isort".clone() }
-    let meta = rdp_ruff_repository_meta(rule_id.clone())
+    let tool_word = if format_mode { "black" } else { "isort" }
+    let meta = rdp_ruff_repository_meta(rule_id)
     for dir in rdp_python_project_dirs(scan) {
         let uses_tool = false
         let uses_ruff = false
@@ -262,17 +262,17 @@ fn rdp_collect_ruff_migration(
             }
             uses_ruff = context.python.uses_ruff
         } else {
-            let pair = rdp_dir_uses_tools(scan, dir.clone(), tool_word.clone(), "ruff".clone())
+            let pair = rdp_dir_uses_tools(scan, dir, tool_word, "ruff")
             uses_tool = pair.0
             uses_ruff = pair.1
         }
         if !uses_tool || uses_ruff {
             continue
         }
-        if dir != "." && rdp_dir_has_ruff_config(scan, dir.clone()) {
+        if dir != "." && rdp_dir_has_ruff_config(scan, dir) {
             continue
         }
-        let found_path = "".clone()
+        let found_path = ""
         let found_line: u64 = 0
         let found_column: u64 = 0
         let mut_found = false
@@ -280,23 +280,23 @@ fn rdp_collect_ruff_migration(
             if mut_found {
                 break
             }
-            let relative = rdp_join(dir.clone(), name.clone())
-            match rdp_cached(scan, relative.clone()) {
+            let relative = rdp_join(dir, name)
+            match rdp_cached(scan, relative) {
                 .Some(text) => {
                     let evidence = if dir == "." {
                         text.clone()
                     } else if format_mode {
                         // Blank isort profile = "black" lines to avoid false evidence.
-                        let out = "".clone()
+                        let out = ""
                         for line in text.split("\n") {
                             let trimmed = line.trim().clone()
-                            let lower = ascii_lower(trimmed.clone())
+                            let lower = ascii_lower(trimmed)
                             let is_compat = (lower.starts_with("profile") && lower.contains("=")
                                 && lower.contains("black"))
                             if is_compat {
                                 out.push(" ")
                             } else {
-                                out.push(line.clone())
+                                out.push(line)
                             }
                             out.push("\n")
                         }
@@ -304,7 +304,7 @@ fn rdp_collect_ruff_migration(
                     } else {
                         text.clone()
                     }
-                    match rdp_find_word_ci(evidence.clone(), tool_word.clone()) {
+                    match rdp_find_word_ci(evidence, tool_word) {
                         .Some(idx) => {
                             let lc = line_column_for_index(evidence, idx)
                             found_path = relative
@@ -319,12 +319,12 @@ fn rdp_collect_ruff_migration(
             }
         }
         if !mut_found && dir == "." {
-            match rdp_cached(scan, "package.json".clone()) {
+            match rdp_cached(scan, "package.json") {
                 .Some(text) => {
-                    match rdp_find_word_ci(text.clone(), tool_word.clone()) {
+                    match rdp_find_word_ci(text, tool_word) {
                         .Some(idx) => {
                             let lc = line_column_for_index(text, idx)
-                            found_path = "package.json".clone()
+                            found_path = "package.json"
                             found_line = lc.0
                             found_column = lc.1
                             mut_found = true
@@ -341,12 +341,12 @@ fn rdp_collect_ruff_migration(
         let location_path = if mut_found {
             found_path.clone()
         } else {
-            rdp_join(dir.clone(), "pyproject.toml".clone())
+            rdp_join(dir, "pyproject.toml")
         }
         let location_line = if mut_found { found_line } else { 1 }
         let location_column = if mut_found { found_column } else { 1 }
         let dir_label = if dir == "." {
-            "Repository".clone()
+            "Repository"
         } else {
             "Project \"${dir}\"".clone()
         }
@@ -356,19 +356,19 @@ fn rdp_collect_ruff_migration(
             "${dir_label} appears to use isort without visible local Ruff import-sorting adoption.".clone()
         }
         let why = if format_mode {
-            "Ruff can often replace a dedicated Python formatter path with a faster unified toolchain.".clone()
+            "Ruff can often replace a dedicated Python formatter path with a faster unified toolchain."
         } else {
-            "Ruff can often cover import sorting in the same toolchain used for other Python checks.".clone()
+            "Ruff can often cover import sorting in the same toolchain used for other Python checks."
         }
         let suggestion = if format_mode {
-            "If repository formatting policy allows it, consider replacing Black with ruff format or consolidating formatting under Ruff.".clone()
+            "If repository formatting policy allows it, consider replacing Black with ruff format or consolidating formatting under Ruff."
         } else {
-            "If repository lint policy allows it, consider replacing isort with ruff check --select I or consolidating import sorting under Ruff.".clone()
+            "If repository lint policy allows it, consider replacing isort with ruff check --select I or consolidating import sorting under Ruff."
         }
         let measurement = if format_mode {
-            "Compare formatter step duration and output parity after testing ruff format on the same files.".clone()
+            "Compare formatter step duration and output parity after testing ruff format on the same files."
         } else {
-            "Compare import-sorting step duration and diff output after testing Ruff on the same files.".clone()
+            "Compare import-sorting step duration and diff output after testing Ruff on the same files."
         }
         let ai = if format_mode {
             "Review project \"${dir}\" at ${location_path}. Confirm the actual formatter commands, workflow cwd, pre-commit file selection, inherited/shared policy and config ownership before considering migration. Compare Black and ruff format on the same files and review known output differences, target Python version, preview/line-length settings and exclusions. Preserve intentional Black use; Ruff linting alone does not establish formatting adoption. Do not remove root/sibling dependencies or alter shared/symlinked configs solely for this finding. Change only this project's own entrypoints/config after compatibility review and measure equivalent formatter checks; local evidence alone does not prove slow CI work.".clone()
@@ -377,7 +377,7 @@ fn rdp_collect_ruff_migration(
         }
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
+            meta,
             location_path,
             message,
             why,
@@ -423,7 +423,7 @@ fn rdp_hatch_env_section(text: str) -> bool {
 }
 
 fn rdp_has_uv_installer(text: str) -> bool {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let n = lower.len()
     let pos: u64 = 0
     while pos < n {
@@ -456,28 +456,28 @@ fn rdp_has_uv_installer(text: str) -> bool {
 }
 
 fn rdp_hatch_location(text: str) -> Option<(u64, u64)> {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let p1 = lower.find("[tool.hatch.envs") ?? lower.len()
     if p1 < lower.len() {
-        return .Some(line_column_for_index(text.clone(), p1))
+        return .Some(line_column_for_index(text, p1))
     }
     let p1b = lower.find("[tool.hatch.env]") ?? lower.len()
     if p1b < lower.len() {
-        return .Some(line_column_for_index(text.clone(), p1b))
+        return .Some(line_column_for_index(text, p1b))
     }
     let mut_offset: u64 = 0
     for line in text.split("\n") {
-        let line_lower = ascii_lower(line.clone())
+        let line_lower = ascii_lower(line)
         if (line_lower.starts_with("[envs") || line_lower.starts_with("[env"))
             && line_lower.contains("]")
         {
-            return .Some(line_column_for_index(text.clone(), mut_offset))
+            return .Some(line_column_for_index(text, mut_offset))
         }
         mut_offset += line.len() + 1
     }
     let p3 = lower.find("[tool.hatch]") ?? lower.len()
     if p3 < lower.len() {
-        return .Some(line_column_for_index(text.clone(), p3))
+        return .Some(line_column_for_index(text, p3))
     }
     .None
 }
@@ -495,10 +495,10 @@ pub fn collect_hatch_without_uv_installer_repository(context: RuleContext) -> Ve
         let uses_hatch = false
         let uses_uv_installer = false
         for name in ["pyproject.toml", "hatch.toml"] {
-            let rel = rdp_join(dir.clone(), name.clone())
+            let rel = rdp_join(dir, name)
             match rdp_cached(scan, rel) {
                 .Some(text) => {
-                    if rdp_hatch_env_section(text.clone()) {
+                    if rdp_hatch_env_section(text) {
                         uses_hatch = true
                     }
                 }
@@ -509,7 +509,7 @@ pub fn collect_hatch_without_uv_installer_repository(context: RuleContext) -> Ve
             continue
         }
         for name in ["pyproject.toml", "hatch.toml"] {
-            let rel = rdp_join(dir.clone(), name.clone())
+            let rel = rdp_join(dir, name)
             match rdp_cached(scan, rel) {
                 .Some(text) => {
                     if rdp_has_uv_installer(text) {
@@ -522,7 +522,7 @@ pub fn collect_hatch_without_uv_installer_repository(context: RuleContext) -> Ve
         if uses_uv_installer {
             continue
         }
-        let found_path = "".clone()
+        let found_path = ""
         let found_line: u64 = 0
         let found_column: u64 = 0
         let mut_found = false
@@ -530,10 +530,10 @@ pub fn collect_hatch_without_uv_installer_repository(context: RuleContext) -> Ve
             if mut_found {
                 break
             }
-            let rel = rdp_join(dir.clone(), name.clone())
-            match rdp_cached(scan, rel.clone()) {
+            let rel = rdp_join(dir, name)
+            match rdp_cached(scan, rel) {
                 .Some(text) => {
-                    match rdp_hatch_location(text.clone()) {
+                    match rdp_hatch_location(text) {
                         .Some(lc) => {
                             found_path = rel
                             found_line = lc.0
@@ -549,23 +549,23 @@ pub fn collect_hatch_without_uv_installer_repository(context: RuleContext) -> Ve
         let location_path = if mut_found {
             found_path.clone()
         } else {
-            rdp_join(dir.clone(), "pyproject.toml".clone())
+            rdp_join(dir, "pyproject.toml")
         }
         let location_line = if mut_found { found_line } else { 1 }
         let location_column = if mut_found { found_column } else { 1 }
         let dir_label = if dir == "." {
-            "Repository".clone()
+            "Repository"
         } else {
             "Project \"${dir}\"".clone()
         }
         let message = "${dir_label} uses Hatch without installer = \"uv\" configured.".clone()
-        let why = "Hatch virtual environments can use uv instead of pip/virtualenv for dependency installation and environment creation. Actual savings depend on the selected environments and dependencies; Hatch build metadata alone does not establish slow CI work.".clone()
-        let suggestion = "After checking compatibility, set installer = \"uv\" in [tool.hatch.envs.default] in pyproject.toml (or [envs.default] in hatch.toml), or in the specific virtual environment that needs it.".clone()
-        let measurement = "Compare hatch environment creation time before and after adding the uv installer setting.".clone()
+        let why = "Hatch virtual environments can use uv instead of pip/virtualenv for dependency installation and environment creation. Actual savings depend on the selected environments and dependencies; Hatch build metadata alone does not establish slow CI work."
+        let suggestion = "After checking compatibility, set installer = \"uv\" in [tool.hatch.envs.default] in pyproject.toml (or [envs.default] in hatch.toml), or in the specific virtual environment that needs it."
+        let measurement = "Compare hatch environment creation time before and after adding the uv installer setting."
         let ai = "Review project \"${dir}\" at ${location_path}. Confirm Hatch actually manages the relevant CI virtual environment, not just builds/publishing. Check pip-specific dependencies, custom environment plugins, templates and overrides before considering installer = \"uv\" in [tool.hatch.envs.default] in this project's pyproject.toml or [envs.default] in its hatch.toml. Prefer the specific environment when necessary; preserve intentional pip environments. Do not edit root/sibling projects or infer their settings; check shared/symlinked config ownership before editing. Verify actual workflow cwd and environment selection, and compare equivalent installs/tests; this finding alone does not establish CI waste.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
+            meta,
             location_path,
             message,
             why,
@@ -589,7 +589,7 @@ fn rdp_pdm_use_uv_true(text: str) -> bool {
         if trimmed.starts_with("[") {
             break
         }
-        let lower = ascii_lower(trimmed.clone())
+        let lower = ascii_lower(trimmed)
         if lower.starts_with("use_uv") {
             let eq = lower.find("=") ?? lower.len()
             if eq < lower.len() {
@@ -606,16 +606,16 @@ fn rdp_pdm_use_uv_true(text: str) -> bool {
 }
 
 fn rdp_pdm_location(text: str) -> Option<(u64, u64)> {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let p1 = lower.find("[tool.pdm]") ?? lower.len()
     if p1 < lower.len() {
-        return .Some(line_column_for_index(text.clone(), p1))
+        return .Some(line_column_for_index(text, p1))
     }
     let mut_offset: u64 = 0
     for line in text.split("\n") {
-        let line_lower = ascii_lower(line.clone())
+        let line_lower = ascii_lower(line)
         if line_lower.starts_with("[pdm]") {
-            return .Some(line_column_for_index(text.clone(), mut_offset))
+            return .Some(line_column_for_index(text, mut_offset))
         }
         mut_offset += line.len() + 1
     }
@@ -632,13 +632,13 @@ pub fn collect_pdm_without_use_uv_repository(context: RuleContext) -> Vec<Diagno
         "docs/rules/pdm-without-use-uv.md",
     )
     for dir in rdp_python_project_dirs(scan) {
-        let has_lock = rdp_aug(scan, rdp_join(dir.clone(), "pdm.lock".clone()))
-        let has_config = rdp_aug(scan, rdp_join(dir.clone(), "pdm.toml".clone()))
+        let has_lock = rdp_aug(scan, rdp_join(dir, "pdm.lock"))
+        let has_config = rdp_aug(scan, rdp_join(dir, "pdm.toml"))
         if !has_lock && !has_config {
             continue
         }
         let uses_uv = false
-        match rdp_cached(scan, rdp_join(dir.clone(), "pdm.toml".clone())) {
+        match rdp_cached(scan, rdp_join(dir, "pdm.toml")) {
             .Some(text) => {
                 if rdp_pdm_use_uv_true(text) {
                     uses_uv = true
@@ -649,7 +649,7 @@ pub fn collect_pdm_without_use_uv_repository(context: RuleContext) -> Vec<Diagno
         if uses_uv {
             continue
         }
-        let found_path = "".clone()
+        let found_path = ""
         let found_line: u64 = 0
         let found_column: u64 = 0
         let mut_found = false
@@ -657,10 +657,10 @@ pub fn collect_pdm_without_use_uv_repository(context: RuleContext) -> Vec<Diagno
             if mut_found {
                 break
             }
-            let rel = rdp_join(dir.clone(), name.clone())
-            match rdp_cached(scan, rel.clone()) {
+            let rel = rdp_join(dir, name)
+            match rdp_cached(scan, rel) {
                 .Some(text) => {
-                    match rdp_pdm_location(text.clone()) {
+                    match rdp_pdm_location(text) {
                         .Some(lc) => {
                             found_path = rel
                             found_line = lc.0
@@ -673,33 +673,33 @@ pub fn collect_pdm_without_use_uv_repository(context: RuleContext) -> Vec<Diagno
                 .None => {}
             }
         }
-        let default_name = if rdp_aug(scan, rdp_join(dir.clone(), "pdm.toml".clone())) {
-            "pdm.toml".clone()
-        } else if rdp_aug(scan, rdp_join(dir.clone(), "pdm.lock".clone())) {
-            "pdm.lock".clone()
+        let default_name = if rdp_aug(scan, rdp_join(dir, "pdm.toml")) {
+            "pdm.toml"
+        } else if rdp_aug(scan, rdp_join(dir, "pdm.lock")) {
+            "pdm.lock"
         } else {
-            "pyproject.toml".clone()
+            "pyproject.toml"
         }
         let location_path = if mut_found {
             found_path.clone()
         } else {
-            rdp_join(dir.clone(), default_name)
+            rdp_join(dir, default_name)
         }
         let location_line = if mut_found { found_line } else { 1 }
         let location_column = if mut_found { found_column } else { 1 }
         let dir_label = if dir == "." {
-            "Repository".clone()
+            "Repository"
         } else {
             "Project \"${dir}\"".clone()
         }
         let message = "${dir_label} uses PDM without \"use_uv = true\" configured.".clone()
-        let why = "PDM can use uv for dependency resolution and installation through its use_uv configuration. This speeds up lock operations and package installation. PDM's build backend alone does not imply use of the PDM package manager.".clone()
-        let suggestion = "Install uv and run \"pdm config --local use_uv true\", which writes use_uv = true to pdm.toml.".clone()
-        let measurement = "Compare pdm lock and install times before and after enabling use_uv.".clone()
+        let why = "PDM can use uv for dependency resolution and installation through its use_uv configuration. This speeds up lock operations and package installation. PDM's build backend alone does not imply use of the PDM package manager."
+        let suggestion = "Install uv and run \"pdm config --local use_uv true\", which writes use_uv = true to pdm.toml."
+        let measurement = "Compare pdm lock and install times before and after enabling use_uv."
         let ai = "Review project \"${dir}\" at ${location_path}. Confirm this project actually uses PDM for lock/install work, not only pdm-backend builds. Check PDM >=2.19 and uv availability, PEP 582 layout, editable VCS requirements, source filters, resolution exclusions and lock/update strategies before changing the experimental backend. If compatible, run \"pdm config --local use_uv true\" from this project's own directory to update its pdm.toml, not pyproject.toml or global/root/sibling config. Check shared/symlinked config ownership before writing. Preserve intentional backend choices and compare equivalent lock/install/test results. Verify workflow cwd separately; local evidence alone does not prove CI waste.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
+            meta,
             location_path,
             message,
             why,

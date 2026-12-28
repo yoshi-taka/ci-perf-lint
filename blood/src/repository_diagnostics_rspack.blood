@@ -18,7 +18,7 @@ fn rrw_get(value: YamlValue, key: str) -> Option<YamlValue> {
 
 fn rrw_dependency_version(pkg: YamlValue, dep: str) -> Option<str> {
     for section in ["devDependencies", "dependencies", "peerDependencies", "optionalDependencies"] {
-        match rrw_get(pkg.clone(), section) ?? .Null {
+        match rrw_get(pkg, section) ?? .Null {
             .Map(pairs) => {
                 for p in pairs {
                     if p.key == dep {
@@ -50,7 +50,7 @@ fn rrw_dependency_line(text: str, dep: str) -> u64 {
     let line_no: u64 = 0
     for line in text.split("\n") {
         line_no += 1
-        if line.contains(needle.clone()) {
+        if line.contains(needle) {
             return line_no
         }
     }
@@ -77,7 +77,7 @@ fn rrw_spec_major(spec: str) -> Option<u64> {
 
 fn rrw_has_spaced_pattern(text: str, a: str, b: str) -> bool {
     let lower = text.clone()
-    let idx = lower.find(a.clone()) ?? lower.len()
+    let idx = lower.find(a) ?? lower.len()
     if idx >= lower.len() {
         return false
     }
@@ -88,12 +88,12 @@ fn rrw_has_spaced_pattern(text: str, a: str, b: str) -> bool {
     if i >= lower.len() {
         return false
     }
-    starts_with_at(lower, i, b.clone())
+    starts_with_at(lower, i, b)
 }
 
 fn rrw_has_plugins_config(content: str) -> bool {
     // plugins: [
-    if rrw_has_spaced_pattern(content.clone(), "plugins", ":".clone()) {
+    if rrw_has_spaced_pattern(content, "plugins", ":") {
         let lower = content.clone()
         let idx = lower.find("plugins") ?? lower.len()
         if idx < lower.len() {
@@ -249,14 +249,14 @@ fn rrw_has_resolve_plugins(content: str) -> bool {
 
 fn rrw_has_deep_customization(content: str) -> bool {
     for key in ["setup", "before", "after", "onListening", "middleware", "setupMiddlewares", "onBeforeSetupMiddleware", "onAfterSetupMiddleware"] {
-        if rrw_has_devserver_pattern(content.clone(), key.clone()) {
+        if rrw_has_devserver_pattern(content, key) {
             return true
         }
     }
     if content.contains("devServer.app") || content.contains("devServer.middleware") {
         return true
     }
-    if rrw_has_resolve_plugins(content.clone()) || content.contains("resolver.factory.hook")
+    if rrw_has_resolve_plugins(content) || content.contains("resolver.factory.hook")
         || content.contains("new ResolverPlugin") || content.contains(".resolve.toModules")
     {
         return true
@@ -267,8 +267,8 @@ fn rrw_has_deep_customization(content: str) -> bool {
 pub fn collect_recommend_rspack_over_webpack_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
-    let pkg_opt = parse_package_json_object_text(pkg_text.clone())
+    let pkg_text = scan.cached_text("package.json") ?? return findings
+    let pkg_opt = parse_package_json_object_text(pkg_text)
     let pkg = match pkg_opt {
         .Some(v) => v,
         .None => return findings
@@ -280,17 +280,17 @@ pub fn collect_recommend_rspack_over_webpack_repository(context: RuleContext) ->
         "docs/rules/recommend-rspack-over-webpack.md",
     )
     for cra in ["react-scripts", "@rescripts/cli", "@craco/craco"] {
-        if rrw_has_dep(pkg.clone(), cra.clone()) {
-            let line = rrw_dependency_line(pkg_text.clone(), cra.clone())
+        if rrw_has_dep(pkg, cra) {
+            let line = rrw_dependency_line(pkg_text, cra)
             let message = "${cra} is used; consider migrating off Create React App to Vite or Rsbuild.".clone()
             let why = "Create React App relies on an internal webpack build that cannot be swapped for rspack through a normal webpack config. The React team deprecated Create React App for new apps on 2025-02-14 (https://react.dev/blog/2025/02/14/sunsetting-create-react-app). The React blog links a Vite Create React App migration guide (https://www.robinwieruch.de/vite-create-react-app/) and Rsbuild publishes one too (https://rsbuild.dev/guide/migration/cra). Visible evidence: ${cra} in package.json.".clone()
             let suggestion = "Migrate from ${cra} to Vite or Rsbuild using their Create React App migration guides. Keep eslint-config-prettier style formatting separate, and verify environment variables, public assets, aliases, and polyfills after the switch.".clone()
-            let measurement = "Compare dev server startup time, hot update latency, production build time, and bundle size before and after migrating off Create React App.".clone()
+            let measurement = "Compare dev server startup time, hot update latency, production build time, and bundle size before and after migrating off Create React App."
             let ai = "Review the ${cra} setup (including CRACO or rescripts overrides) and migrate to Vite or Rsbuild with the published Create React App guide. Preserve build output behavior and required checks.".clone()
             let diagnostic = rd_build_diagnostic(
                 context,
-                meta.clone(),
-                "package.json".clone(),
+                meta,
+                "package.json",
                 message,
                 why,
                 suggestion,
@@ -306,12 +306,12 @@ pub fn collect_recommend_rspack_over_webpack_repository(context: RuleContext) ->
             return findings
         }
     }
-    let webpack_spec_opt = rrw_dependency_version(pkg, "webpack".clone())
+    let webpack_spec_opt = rrw_dependency_version(pkg, "webpack")
     let webpack_spec = match webpack_spec_opt {
         .Some(s) => s,
         .None => return findings
     }
-    let major_opt = rrw_spec_major(webpack_spec.clone())
+    let major_opt = rrw_spec_major(webpack_spec)
     let major = match major_opt {
         .Some(m) => m,
         .None => return findings
@@ -319,12 +319,12 @@ pub fn collect_recommend_rspack_over_webpack_repository(context: RuleContext) ->
     if major != 5 {
         return findings
     }
-    let config_content = "".clone()
-    let config_path = "".clone()
+    let config_content = ""
+    let config_path = ""
     let mut_found_config = false
     for pattern in ["webpack.config.js", "webpack.config.ts", "webpack.config.mjs", "webpack.config.cjs"] {
         if mut_found_config { break }
-        match scan.cached_text(pattern.clone()) {
+        match scan.cached_text(pattern) {
             .Some(content) => {
                 if content.len() > 0 {
                     config_content = content
@@ -338,21 +338,21 @@ pub fn collect_recommend_rspack_over_webpack_repository(context: RuleContext) ->
     if !mut_found_config {
         return findings
     }
-    if rrw_has_plugins_config(config_content.clone())
-        || rrw_has_compiler_hooks(config_content.clone())
+    if rrw_has_plugins_config(config_content)
+        || rrw_has_compiler_hooks(config_content)
         || rrw_has_deep_customization(config_content)
     {
         return findings
     }
     let message = "webpack ${webpack_spec} is used but rspack could provide faster builds.".clone()
-    let why = "rspack is a webpack-compatible bundler built with Rust. It offers significantly faster build times, HMR, and production builds while maintaining high webpack API compatibility.".clone()
+    let why = "rspack is a webpack-compatible bundler built with Rust. It offers significantly faster build times, HMR, and production builds while maintaining high webpack API compatibility."
     let suggestion = "Consider migrating from webpack to rspack. Detected config: ${config_path}. rspack can often be used as a drop-in replacement with minimal configuration changes.".clone()
-    let measurement = "Compare build time, HMR speed, and output bundle size between webpack and rspack.".clone()
+    let measurement = "Compare build time, HMR speed, and output bundle size between webpack and rspack."
     let ai = "Review ${config_path} and package.json for rspack compatibility. Replace webpack with @rspack/core and adjust config syntax where needed. Do not change build output behavior.".clone()
     let diagnostic = rd_build_diagnostic(
         context,
         meta,
-        "package.json".clone(),
+        "package.json",
         message,
         why,
         suggestion,

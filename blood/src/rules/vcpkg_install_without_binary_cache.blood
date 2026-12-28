@@ -132,9 +132,9 @@ fn vcpkg_job_findings(
     while index < job.steps.len() {
         let step = job.steps[index]
         let env = workflow_step_env(workflow, job, step)
-        for entry in entries.clone() {
+        for entry in entries {
             if entry.index == index {
-                let has_source = vcpkg_has_binary_source_env(env.clone()) || persisted
+                let has_source = vcpkg_has_binary_source_env(env) || persisted
                 if !has_source && !entry.has_binary_source_arg {
                     uncached.push(VcpkgInstallEntry {
                         index: entry.index,

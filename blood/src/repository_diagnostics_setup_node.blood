@@ -24,13 +24,13 @@ fn rds_with_string(w: WorkflowDocument, step: WorkflowStep, key: str) -> Option<
 
 fn rds_checkout_path(w: WorkflowDocument, step: WorkflowStep) -> RdsScalarField {
     let .Some(with_id) = step.with_node else {
-        return RdsScalarField { present: false, text: "".clone(), invalid: false }
+        return RdsScalarField { present: false, text: "", invalid: false }
     }
     let with_value = w.doc.value(with_id)
     match with_value.get("path") {
-        .None => RdsScalarField { present: false, text: "".clone(), invalid: false },
+        .None => RdsScalarField { present: false, text: "", invalid: false },
         .Some(.Str(s)) => RdsScalarField { present: true, text: s.clone(), invalid: false },
-        .Some(_) => RdsScalarField { present: true, text: "".clone(), invalid: true }
+        .Some(_) => RdsScalarField { present: true, text: "", invalid: true }
     }
 }
 
@@ -54,12 +54,12 @@ fn rds_lock_file_info(scan: RepositoryScanContext) -> (bool, Vec<str>) {
     let has_outside = false
     let lock_types: Vec<str> = Vec.new()
     for path in scan.cached_paths() {
-        if rds_in_ignored_dir(path.clone()) {
+        if rds_in_ignored_dir(path) {
             continue
         }
         let slash = path.rfind("/") ?? path.len()
         let base = if slash < path.len() { path[slash + 1..].clone() } else { path.clone() }
-        if !rds_is_lock_file_name(base.clone()) {
+        if !rds_is_lock_file_name(base) {
             continue
         }
         if slash < path.len() {
@@ -75,12 +75,12 @@ fn rds_lock_file_info(scan: RepositoryScanContext) -> (bool, Vec<str>) {
 fn rds_matching_names(manager: str) -> Vec<str> {
     let names: Vec<str> = Vec.new()
     if manager == "npm" {
-        names.push("package-lock.json".clone())
-        names.push("npm-shrinkwrap.json".clone())
+        names.push("package-lock.json")
+        names.push("npm-shrinkwrap.json")
     } else if manager == "yarn" {
-        names.push("yarn.lock".clone())
+        names.push("yarn.lock")
     } else if manager == "pnpm" {
-        names.push("pnpm-lock.yaml".clone())
+        names.push("pnpm-lock.yaml")
     }
     names
 }
@@ -99,7 +99,7 @@ fn rds_has_lock_in_dir(scan: RepositoryScanContext, dir: str, names: Vec<str>) -
         let candidate = if dir == "." || dir.len() == 0 {
             name.clone()
         } else {
-            mbc_posix_join(dir.clone(), name.clone())
+            mbc_posix_join(dir, name)
         };
         if scan.cached_has(candidate) {
             return true
@@ -117,12 +117,12 @@ fn rds_step_has_nested_install_lock(
     names: Vec<str>,
 ) -> bool {
     let run = step.run ?? return false
-    if !rds_install_matches_manager(run.clone(), manager.clone()) {
+    if !rds_install_matches_manager(run, manager) {
         return false
     }
     let cwd = workflow_working_directory(workflow, job, step)
     for command in shell_command_segments(run) {
-        let words_opt = static_shell_words(command.clone())
+        let words_opt = static_shell_words(command)
         let .Some(words) = words_opt else { continue }
         if words.len() == 0 {
             continue
@@ -146,19 +146,19 @@ fn rds_step_has_nested_install_lock(
         let prefix = match prefix_index {
             .Some(idx) => {
                 if words[idx] == "--prefix" {
-                    if idx + 1 < words.len() { words[idx + 1].clone() } else { "".clone() }
+                    if idx + 1 < words.len() { words[idx + 1].clone() } else { "" }
                 } else {
                     words[idx][9..].clone()
                 }
             }
-            .None => "".clone()
+            .None => ""
         };
         let install_cwd = if prefix.len() > 0 {
-            mbc_posix_join(cwd.clone(), prefix)
+            mbc_posix_join(cwd, prefix)
         } else {
             cwd.clone()
         };
-        if !rds_install_matches_manager(command, manager.clone()) {
+        if !rds_install_matches_manager(command, manager) {
             continue
         }
         if install_cwd == "." || install_cwd.contains("$${{") || install_cwd.starts_with("/")
@@ -166,7 +166,7 @@ fn rds_step_has_nested_install_lock(
         {
             continue
         }
-        if rds_has_lock_in_dir(scan, install_cwd, names.clone()) {
+        if rds_has_lock_in_dir(scan, install_cwd, names) {
             return true
         }
     }
@@ -174,10 +174,10 @@ fn rds_step_has_nested_install_lock(
 }
 
 fn rds_join(names: Vec<str>, sep: str) -> str {
-    let out = "".clone()
+    let out = ""
     let i: u64 = 0
     while i < names.len() {
-        if i > 0 { out.push(sep.clone()) }
+        if i > 0 { out.push(sep) }
         out.push(names[i].clone())
         i += 1
     }
@@ -208,22 +208,22 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                 if get_setup_action_kind(workflow.doc, step) != .Some(.Node) {
                     continue
                 }
-                let manager_opt = rds_with_string(workflow, step, "cache".clone())
+                let manager_opt = rds_with_string(workflow, step, "cache")
                 let .Some(manager) = manager_opt else { continue }
-                if rds_with_string(workflow, step, "cache-dependency-path".clone()).is_some() {
+                if rds_with_string(workflow, step, "cache-dependency-path").is_some() {
                     continue
                 }
-                let matching_names = rds_matching_names(manager.clone())
+                let matching_names = rds_matching_names(manager)
                 if matching_names.len() == 0 {
                     continue
                 }
                 // Find the first checkout step and its workspace root path.
                 let checkout_path = {
-                    let result = RdsScalarField { present: false, text: "".clone(), invalid: false }
-                    for candidate in job.steps.clone() {
-                        let uses = candidate.uses ?? "".clone()
+                    let result = RdsScalarField { present: false, text: "", invalid: false }
+                    for candidate in job.steps {
+                        let uses = candidate.uses ?? ""
                         if uses.starts_with("actions/checkout@") {
-                            result = rds_checkout_path(workflow, candidate.clone())
+                            result = rds_checkout_path(workflow, candidate)
                             break
                         }
                     }
@@ -236,7 +236,7 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                 let root_lock = {
                     let found = false
                     for name in matching_names.clone() {
-                        if scan.cached_has(name.clone()) {
+                        if scan.cached_has(name) {
                             found = true
                             break
                         }
@@ -244,7 +244,7 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                     found
                 }
                 let mut_nested = false
-                for candidate in job.steps.clone() {
+                for candidate in job.steps {
                     if candidate.run.is_none() {
                         continue
                     }
@@ -252,9 +252,9 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                         scan,
                         workflow,
                         job,
-                        candidate.clone(),
-                        manager.clone(),
-                        matching_names.clone(),
+                        candidate,
+                        manager,
+                        matching_names,
                     ) {
                         mut_nested = true
                         break
@@ -290,32 +290,32 @@ pub fn collect_setup_node_cache_dependency_path_unset_repository(
                 } else {
                     matching_names[0].clone()
                 };
-                let joined_lock_names = rds_join(matching_lock_names.clone(), ",".clone())
+                let joined_lock_names = rds_join(matching_lock_names, ",")
                 let lock_file_glob = if !root_checkout {
-                    mbc_posix_join(checkout_path.text.clone(), first_matching.clone())
+                    mbc_posix_join(checkout_path.text, first_matching)
                 } else if matching_lock_names.len() == 1 {
                     "**/${matching_lock_names[0]}".clone()
                 } else {
                     "**/{${joined_lock_names}}".clone()
                 };
                 let clause = if root_checkout {
-                    "even though relevant lock files exist outside the repository root".clone()
+                    "even though relevant lock files exist outside the repository root"
                 } else {
-                    "even though checkout places the lock file outside the workspace root".clone()
+                    "even though checkout places the lock file outside the workspace root"
                 };
                 let loc = get_location(workflow, step.uses_node);
-                let location_path = if loc.path.len() > 0 { loc.path.clone() } else { workflow.relative_path.clone() };
-                let job_id = job.id.clone()
+                let location_path = if loc.path.len() > 0 { loc.path.clone() } else { workflow.relative_path };
+                let job_id = job.id
                 let quoted_job = "\"${job_id}\"".clone()
                 let quoted_glob = "\"${lock_file_glob}\"".clone()
                 let message = "Job ${quoted_job} uses actions/setup-node with cache enabled but without cache-dependency-path in ${workflow.relative_path}, ${clause}.".clone()
-                let why = "In monorepos or multi-package repositories, setup-node cannot reliably locate lock files that live outside the root directory. Without cache-dependency-path, the caching step may miss the correct dependency manifest and produce cache misses or invalid caches.".clone()
+                let why = "In monorepos or multi-package repositories, setup-node cannot reliably locate lock files that live outside the root directory. Without cache-dependency-path, the caching step may miss the correct dependency manifest and produce cache misses or invalid caches."
                 let suggestion = "Add cache-dependency-path to the setup-node step, e.g. `cache-dependency-path: ${quoted_glob}` or point it to the actual lock file paths.".clone()
-                let measurement = "Compare cache hit rate before and after adding cache-dependency-path in CI job metrics.".clone()
+                let measurement = "Compare cache hit rate before and after adding cache-dependency-path in CI job metrics."
                 let ai = "Review ${workflow.relative_path} job ${quoted_job} and add the appropriate cache-dependency-path value to the actions/setup-node step so the cache key includes the correct lock file(s).".clone()
                 let diagnostic = rd_build_diagnostic(
                     context,
-                    meta.clone(),
+                    meta,
                     location_path,
                     message,
                     why,

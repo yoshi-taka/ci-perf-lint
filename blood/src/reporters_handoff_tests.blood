@@ -13,9 +13,9 @@ fn ho_test_report() -> ReportData {
     let shared: Vec<SharedDiagnostic> = Vec.new()
     let checks: Vec<ImpliedCheck> = Vec.new()
     ReportData {
-        target_path: "/repo".clone(),
+        target_path: "/repo",
         workflow_count: 2,
-        scanned_at: "2026-04-20T00:00:00.000Z".clone(),
+        scanned_at: "2026-04-20T00:00:00.000Z",
         top_findings: top_findings,
         top_aggregated_findings: top_aggregated,
         findings: findings,
@@ -51,7 +51,7 @@ fn ho_test_diagnostic(rule_id: str, message: str) -> Diagnostic {
 fn ho_test_aggregated(rule_id: str) -> AggregatedFinding {
     AggregatedFinding {
         rule_id: rule_id.clone(),
-        workflow: ".github/workflows/ci.yml".clone(),
+        workflow: ".github/workflows/ci.yml",
         workflows: Vec.new(),
         docs_path: "docs/rules/${rule_id}.md",
         scope: .Some(.Repository),
@@ -70,13 +70,13 @@ fn ho_test_aggregated(rule_id: str) -> AggregatedFinding {
 
 fn ho_test_priority_locations() -> Vec<str> {
     let out: Vec<str> = Vec.new()
-    out.push("package.json:1:1".clone())
-    out.push("packages/a/package.json:1:1".clone())
-    out.push("src/file-1.ts:1:1".clone())
-    out.push("src/file-2.ts:1:1".clone())
-    out.push("src/file-3.ts:1:1".clone())
-    out.push("src/file-4.ts:1:1".clone())
-    out.push("src/file-5.ts:1:1".clone())
+    out.push("package.json:1:1")
+    out.push("packages/a/package.json:1:1")
+    out.push("src/file-1.ts:1:1")
+    out.push("src/file-2.ts:1:1")
+    out.push("src/file-3.ts:1:1")
+    out.push("src/file-4.ts:1:1")
+    out.push("src/file-5.ts:1:1")
     out
 }
 
@@ -95,7 +95,7 @@ test "handoff renderer shows no-findings summary" {
 
 test "handoff renderer renders aggregated guidance and constraints" {
     let report = ho_test_report()
-    report.ai_handoff.push("Review the imports.".clone())
+    report.ai_handoff.push("Review the imports.")
     report.findings.push(ho_test_diagnostic("missing-concurrency", "missing concurrency"))
     report.findings.push(ho_test_diagnostic("missing-timeout", "missing timeout"))
     report.compatibility_findings.push(ho_test_diagnostic("old-rule", "compatibility target"))
@@ -106,8 +106,8 @@ test "handoff renderer renders aggregated guidance and constraints" {
     agg.suggestion = "Add explicit file extensions."
     agg.measurement_hint = "Compare Vite startup before and after."
     agg.locations = ho_test_priority_locations()
-    agg.jobs.push("npm".clone())
-    agg.jobs.push("test".clone())
+    agg.jobs.push("npm")
+    agg.jobs.push("test")
     report.top_aggregated_findings.push(agg)
 
     let options = RenderOptions.new()
@@ -141,13 +141,13 @@ test "handoff renderer lists affected workflows, locations and jobs" {
     report.findings.push(ho_test_diagnostic("missing-concurrency", "missing concurrency"))
     let agg = ho_test_aggregated("missing-concurrency")
     agg.scope = .Some(.Workflow)
-    agg.workflows.push(".github/workflows/ci.yml".clone())
-    agg.workflows.push(".github/workflows/release.yml".clone())
-    agg.locations.push("src/a.ts:1:1".clone())
-    agg.locations.push("src/b.ts:2:1".clone())
-    agg.jobs.push("npm".clone())
-    agg.jobs.push("test".clone())
-    agg.messages.push("missing concurrency".clone())
+    agg.workflows.push(".github/workflows/ci.yml")
+    agg.workflows.push(".github/workflows/release.yml")
+    agg.locations.push("src/a.ts:1:1")
+    agg.locations.push("src/b.ts:2:1")
+    agg.jobs.push("npm")
+    agg.jobs.push("test")
+    agg.messages.push("missing concurrency")
     report.top_aggregated_findings.push(agg)
 
     let options = RenderOptions.new()
@@ -166,7 +166,7 @@ test "handoff renderer supports showAllLocations" {
     report.findings.push(ho_test_diagnostic("prefer-explicit-import-extensions", "extensionless import"))
     let agg = ho_test_aggregated("prefer-explicit-import-extensions")
     agg.locations = ho_test_priority_locations()
-    agg.messages.push("extensionless import".clone())
+    agg.messages.push("extensionless import")
     report.top_aggregated_findings.push(agg)
 
     let options = RenderOptions.new()
@@ -213,7 +213,7 @@ test "findings-only handoff renders diagnostics and combined findings" {
 
 test "handoff renderer applies ANSI colors, inline code highlighting and OSC8 hyperlinks" {
     let report = ho_test_report()
-    report.ai_handoff.push("Review src/App.ts and `npm ci`.".clone())
+    report.ai_handoff.push("Review src/App.ts and `npm ci`.")
     let finding = ho_test_diagnostic("npm-audit-in-ci", "Step \"test\" runs `npm audit`.")
     finding.docs_path = "docs/rules/npm-audit-in-ci.md"
     finding.why = "Consider `dependabot` instead."
@@ -222,8 +222,8 @@ test "handoff renderer applies ANSI colors, inline code highlighting and OSC8 hy
     report.findings.push(finding)
 
     let agg = ho_test_aggregated("npm-audit-in-ci")
-    agg.locations.push(".github/workflows/ci.yml:5:7".clone())
-    agg.messages.push("Step \"test\" runs `npm audit`.".clone())
+    agg.locations.push(".github/workflows/ci.yml:5:7")
+    agg.messages.push("Step \"test\" runs `npm audit`.")
     agg.why = "Consider `dependabot` instead."
     agg.suggestion = "Remove `npm audit`."
     agg.measurement_hint = "Run `npm audit` locally."
@@ -232,7 +232,7 @@ test "handoff renderer applies ANSI colors, inline code highlighting and OSC8 hy
     let options = RenderOptions.new()
     options.colors = true
     options.hyperlinks = true
-    options.cwd = .Some("/repo".clone())
+    options.cwd = .Some("/repo")
     let handoff = render_handoff(report, options)
     let esc = rr_esc()
     let cyan = "${esc}[32m"

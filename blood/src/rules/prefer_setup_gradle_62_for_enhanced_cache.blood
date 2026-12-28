@@ -12,7 +12,7 @@ pub fn prefer_setup_gradle_62_for_enhanced_cache_meta() -> RuleMeta {
 }
 
 fn gradle_action() -> str {
-    "gradle/actions/setup-gradle".clone()
+    "gradle/actions/setup-gradle"
 }
 
 fn gradle_with_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue> {
@@ -127,7 +127,7 @@ fn gradle_can_write_enhanced_cache(
     if read_only is .None && !write_only {
         let job_if = match job.raw(workflow).get("if") {
             .Some(.Str(s)) => s.trim().clone(),
-            _ => "".clone()
+            _ => ""
         }
         if gradle_pull_request_only(workflow) || gradle_if_is_pr_only(job_if) {
             return false

@@ -111,7 +111,7 @@ fn dbio_posix_normalize(path: str) -> str {
             if parts.len() > 0 && parts[parts.len() - 1] != ".." {
                 let _ = parts.try_pop()
             } else if !absolute {
-                parts.push("..".clone())
+                parts.push("..")
             }
         } else {
             parts.push(part.clone())
@@ -120,12 +120,12 @@ fn dbio_posix_normalize(path: str) -> str {
     let joined = join_strs(parts, "/")
     if absolute {
         if joined.is_empty() {
-            return "/".clone()
+            return "/"
         }
         return "/$joined".clone()
     }
     if joined.is_empty() {
-        return ".".clone()
+        return "."
     }
     joined
 }
@@ -345,7 +345,7 @@ fn dbio_compose_read_services(
     let services: Vec<DbioComposeService> = Vec.new()
     let readable: u64 = 0
     for file in files {
-        let text = match scan.cached_text(file.clone()) {
+        let text = match scan.cached_text(file) {
             .Some(t) => t,
             .None => continue
         }
@@ -373,7 +373,7 @@ fn dbio_compose_read_services(
                         _ => continue
                     }
                     let def_value = YamlValue.dupe(definition)
-                    let mut_index = dbio_compose_service_index(services.clone(), name.clone())
+                    let mut_index = dbio_compose_service_index(services, name)
                     let existing = match mut_index {
                         .Some(i) => services[i].clone(),
                         .None => DbioComposeService {
@@ -381,7 +381,7 @@ fn dbio_compose_read_services(
                             image: .None,
                             file: file.clone(),
                             tmpfs_paths: Vec.new(),
-                            command: "".clone(),
+                            command: "",
                             profiles: Vec.new(),
                             depends_on: Vec.new(),
                             unresolved: false,
@@ -391,7 +391,7 @@ fn dbio_compose_read_services(
                     }
                     let state = existing
                     state.file = file.clone()
-                    match dbio_compose_field_value(def_value.clone(), "image".clone()) {
+                    match dbio_compose_field_value(def_value, "image") {
                         .Some(.Str(image)) => {
                             state.image = .Some(image.clone())
                             if image.contains("$") {
@@ -400,7 +400,7 @@ fn dbio_compose_read_services(
                         }
                         _ => {}
                     }
-                    match dbio_compose_field_value(def_value.clone(), "tmpfs".clone()) {
+                    match dbio_compose_field_value(def_value, "tmpfs") {
                         .Some(v) => {
                             for p in dbio_compose_value_strings(v) {
                                 state.tmpfs_paths.push(p.clone())
@@ -408,7 +408,7 @@ fn dbio_compose_read_services(
                         }
                         .None => {}
                     }
-                    match dbio_compose_field_value(def_value.clone(), "volumes".clone()) {
+                    match dbio_compose_field_value(def_value, "volumes") {
                         .Some(.Seq(items)) => {
                             for item in items {
                                 match item {
@@ -437,7 +437,7 @@ fn dbio_compose_read_services(
                         }
                         _ => {}
                     }
-                    match dbio_compose_field_value(def_value.clone(), "command".clone()) {
+                    match dbio_compose_field_value(def_value, "command") {
                         .Some(.Str(s)) => {
                             state.command = "${state.command} $s".clone()
                         }
@@ -456,10 +456,10 @@ fn dbio_compose_read_services(
                         }
                         _ => {}
                     }
-                    if dbio_compose_field_value(def_value.clone(), "extends".clone()).is_some() {
+                    if dbio_compose_field_value(def_value, "extends").is_some() {
                         state.unresolved = true
                     }
-                    match dbio_compose_field_value(def_value.clone(), "profiles".clone()) {
+                    match dbio_compose_field_value(def_value, "profiles") {
                         .Some(v) => {
                             for p in dbio_compose_parse_profiles(v) {
                                 if !state.profiles.contains(p.clone()) {
@@ -469,7 +469,7 @@ fn dbio_compose_read_services(
                         }
                         .None => {}
                     }
-                    match dbio_compose_field_value(def_value.clone(), "environment".clone()) {
+                    match dbio_compose_field_value(def_value, "environment") {
                         .Some(v) => {
                             match dbio_compose_normalize_env(v) {
                                 .Some(env) => state.env = .Some(env),
@@ -478,7 +478,7 @@ fn dbio_compose_read_services(
                         }
                         .None => {}
                     }
-                    match dbio_compose_field_value(def_value.clone(), "depends_on".clone()) {
+                    match dbio_compose_field_value(def_value, "depends_on") {
                         .Some(v) => {
                             for d in dbio_compose_parse_depends(v) {
                                 state.depends_on.push(d.clone())
@@ -564,7 +564,7 @@ pub fn dbio_compose_file_groups(
     }
     let resolved: Vec<str> = Vec.new()
     for name in mut_names {
-        let joined = dbio_posix_normalize(dbio_posix_join(dir.clone(), name))
+        let joined = dbio_posix_normalize(dbio_posix_join(dir, name))
         if joined == ".." || joined.starts_with("../") {
             continue
         }
@@ -672,7 +672,7 @@ pub fn dbio_compose_started_services(
         while cursor < mut_started.len() {
             let current = mut_started[cursor].clone()
             cursor += 1
-            for svc in services.clone() {
+            for svc in services {
                 if svc.name == current {
                     for dep in svc.depends_on {
                         if known.contains(dep.clone()) && !mut_started.contains(dep.clone()) {
@@ -688,18 +688,18 @@ pub fn dbio_compose_started_services(
 
 pub fn dbio_compose_tmpfs_advice(db_type: DbType, image: str, command: str) -> str {
     if db_type is .Postgres {
-        match dbio_postgres_tmpfs_path(image.clone(), .None) {
+        match dbio_postgres_tmpfs_path(image, .None) {
             .Some(path) => return "tmpfs: $path".clone(),
-            .None => return "a tmpfs mount at the verified PostgreSQL data directory (check PGDATA overrides)".clone()
+            .None => return "a tmpfs mount at the verified PostgreSQL data directory (check PGDATA overrides)"
         }
     }
     if db_type is .Mongodb {
-        match dbio_mongodb_data_path(command.clone()) {
+        match dbio_mongodb_data_path(command) {
             .Some(path) => return "tmpfs: $path".clone(),
             .None => {}
         }
         if command.contains("--dbpath") {
-            return "a tmpfs mount at the resolved --dbpath directory".clone()
+            return "a tmpfs mount at the resolved --dbpath directory"
         }
         return "tmpfs: ${dbio_default_data_dir(.Mongodb, image)}".clone()
     }

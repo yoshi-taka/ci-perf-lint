@@ -11,11 +11,11 @@ fn rdsl_wf(name: str, env: str, services: str, steps: str) -> WorkflowDocument f
 }
 
 fn rdsl_postgres() -> str {
-    "    services:\n      db:\n        image: postgres:16\n".clone()
+    "    services:\n      db:\n        image: postgres:16\n"
 }
 
 fn rdsl_test_env() -> str {
-    "    env:\n      RAILS_ENV: test\n".clone()
+    "    env:\n      RAILS_ENV: test\n"
 }
 
 test "rails-db-schema-load flags db:migrate for an ephemeral test database" {

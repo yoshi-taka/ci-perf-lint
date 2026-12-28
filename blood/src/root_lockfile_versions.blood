@@ -89,7 +89,7 @@ pub fn rlf_registry_spec(spec: str, name: str) -> bool {
         return false
     }
     let prefix = "npm:$name@"
-    if trimmed.starts_with(prefix.clone()) {
+    if trimmed.starts_with(prefix) {
         return rlf_registry_range(trimmed[prefix.len()..].clone())
     }
     if trimmed.starts_with("catalog:") {
@@ -122,7 +122,7 @@ fn rlf_manifest_sections() -> Vec<str> {
 fn rlf_declaration(root: Option<YamlValue>, name: str) -> Option<YamlValue> {
     let .Some(root_value) = root else { return .None }
     for section in rlf_declaration_sections() {
-        let .Some(section_value) = rlf_own(root_value.clone(), section) else { continue }
+        let .Some(section_value) = rlf_own(root_value, section) else { continue }
         match rlf_own(section_value, name) {
             .Some(value) => return .Some(value),
             .None => {}
@@ -134,7 +134,7 @@ fn rlf_declaration(root: Option<YamlValue>, name: str) -> Option<YamlValue> {
 pub fn rlf_package_dep_spec(pkg: YamlValue, name: str) -> Option<str> {
     for section in rlf_manifest_sections() {
         let .Some(section_value) = rlf_own(pkg, section) else { continue }
-        if rlf_own(section_value, name.clone()) is .Some(.Str(s)) {
+        if rlf_own(section_value, name) is .Some(.Str(s)) {
             if s.trim().len() > 0 {
                 return .Some(s.clone())
             }
@@ -168,7 +168,7 @@ pub fn rlf_manifest_directory(manifest: str) -> str {
         mut_path = mut_path[2..].clone()
     }
     if mut_path.len() == 0 || mut_path == "package.json" {
-        return "".clone()
+        return ""
     }
     if mut_path.ends_with("/") {
         mut_path = mut_path[..mut_path.len() - 1].clone()
@@ -177,16 +177,16 @@ pub fn rlf_manifest_directory(manifest: str) -> str {
         let idx = mut_path.rfind("/") ?? 0
         let dir = mut_path[..idx].clone()
         if dir == "." {
-            return "".clone()
+            return ""
         }
         return dir
     }
-    "".clone()
+    ""
 }
 
 fn rlf_next_line(text: str, start: u64) -> (str, u64, bool) {
     if start >= text.len() {
-        return ("".clone(), start, false)
+        return ("", start, false)
     }
     let mut_i = start
     while mut_i < text.len() && text.byte(mut_i) != 10 && text.byte(mut_i) != 13 {
@@ -211,7 +211,7 @@ fn rlf_yarn_marker_line(line: str) -> bool {
     if !line.starts_with("#") {
         return false
     }
-    let lower = ascii_lower(line.clone())
+    let lower = ascii_lower(line)
     let n = lower.len()
     let mut_i: u64 = 1
     let ws_start = mut_i
@@ -260,7 +260,7 @@ fn rlf_has_classic_yarn_marker(text: str) -> bool {
         if !line.starts_with("#") {
             return false
         }
-        if rlf_yarn_marker_line(line.clone()) {
+        if rlf_yarn_marker_line(line) {
             return true
         }
         mut_any = true
@@ -372,14 +372,14 @@ fn rlf_decode_json_string(source: str, start: u64) -> Option<(str, u64)> {
                 continue
             }
             if esc == 117 {
-                let hi = rlf_read_u16(source.clone(), mut_i + 2) ?? return .None
+                let hi = rlf_read_u16(source, mut_i + 2) ?? return .None
                 let mut_code = hi
                 mut_i += 6
                 if hi >= 0xD800 && hi <= 0xDBFF {
                     if mut_i + 6 > source.len() || source.byte(mut_i) != 92 || source.byte(mut_i + 1) != 117 {
                         return .None
                     }
-                    let lo = rlf_read_u16(source.clone(), mut_i + 2) ?? return .None
+                    let lo = rlf_read_u16(source, mut_i + 2) ?? return .None
                     if lo < 0xDC00 || lo > 0xDFFF {
                         return .None
                     }
@@ -396,7 +396,7 @@ fn rlf_decode_json_string(source: str, start: u64) -> Option<(str, u64)> {
         if b < 32 {
             return .None
         }
-        let end = utf8_char_end(source.clone(), mut_i)
+        let end = utf8_char_end(source, mut_i)
         out.push(source[mut_i..end].clone())
         mut_i = end
     }
@@ -420,7 +420,7 @@ fn rlf_yarn_parse_header(header: str) -> Option<Vec<str>> {
     let selectors: Vec<str> = Vec.new()
     let mut_rest = rlf_trim_end_ws(header)
     while mut_rest.len() > 0 {
-        let token = "".clone()
+        let token = ""
         let after_token: u64 = 0
         if mut_rest.byte(0) == 34 {
             let decoded_opt = rlf_decode_json_string(mut_rest, 0)
@@ -462,7 +462,7 @@ fn rlf_yarn_parse_header(header: str) -> Option<Vec<str>> {
         }
         if mut_k >= mut_rest.len() {
             selectors.push(token.clone())
-            mut_rest = "".clone()
+            mut_rest = ""
             continue
         }
         return .Some(Vec.new())
@@ -558,7 +558,7 @@ fn rlf_classic_yarn_versions(text: str) -> Option<Map<str, Option<str>>> {
             }
             break
         }
-        let key = "".clone()
+        let key = ""
         let after_key: u64 = 0
         if line.byte(2) == 34 {
             let decoded_opt = rlf_decode_json_string(line, 2)
@@ -566,7 +566,7 @@ fn rlf_classic_yarn_versions(text: str) -> Option<Map<str, Option<str>>> {
             key = decoded.0.clone()
             after_key = decoded.1
         } else if line[2..].starts_with("version") {
-            key = "version".clone()
+            key = "version"
             after_key = 9
         } else {
             if has_next {
@@ -690,7 +690,7 @@ fn rlf_pnpm_version(raw: str) -> Option<str> {
 }
 
 fn rlf_pnpm_specifier_version(specifier: str) -> Option<str> {
-    match rlf_pnpm_version(specifier.clone()) {
+    match rlf_pnpm_version(specifier) {
         .Some(v) => return .Some(v.clone()),
         .None => {}
     }
@@ -709,7 +709,7 @@ fn rlf_pnpm_dependency_version(entry: YamlValue) -> Option<str> {
         .Str(s) => return rlf_pnpm_specifier_version(s),
         _ => {}
     }
-    match rlf_own(entry.clone(), "version") {
+    match rlf_own(entry, "version") {
         .Some(.Str(version)) => return rlf_pnpm_version(version),
         .Some(_) => return .None,
         .None => {}
@@ -794,9 +794,9 @@ pub fn rlf_parse_snapshot(text: str, file_name: str) -> Option<RootLockfileSnaps
 pub fn rlf_load_snapshot_mut(mut scan: RepositoryScanContext, file_name: str) -> Option<RootLockfileSnapshot> {
     if !scan.lock_snapshot_attempted.contains(file_name.clone()) {
         let _ = scan.lock_snapshot_attempted.insert(file_name.clone())
-        match scan.cached_text(file_name.clone()) {
+        match scan.cached_text(file_name) {
             .Some(text) => {
-                match rlf_parse_snapshot(text, file_name.clone()) {
+                match rlf_parse_snapshot(text, file_name) {
                     .Some(snapshot) => {
                         let _ = scan.lock_snapshots.insert(file_name.clone(), snapshot)
                     }
@@ -829,9 +829,9 @@ fn rlf_scalar_text(value: YamlValue) -> Option<str> {
         .Int(i) => .Some("$i"),
         .Float(f) => {
             if f == 13.0 {
-                .Some("13".clone())
+                .Some("13")
             } else if f == 9.0 {
-                .Some("9".clone())
+                .Some("9")
             } else {
                 .Some("$f")
             }
@@ -894,13 +894,13 @@ pub fn rlf_snapshot_version(
     directory: str,
     name: str,
 ) -> Option<str> {
-    if !rlf_lockfile_format_allows(file_name.clone(), snapshot.data) {
+    if !rlf_lockfile_format_allows(file_name, snapshot.data) {
         return .None
     }
-    let spec_opt = rlf_package_dep_spec(manifest, name.clone())
+    let spec_opt = rlf_package_dep_spec(manifest, name)
     let .Some(spec_raw) = spec_opt else { return .None }
     let spec = spec_raw.trim().clone()
-    if spec.len() == 0 || !rlf_registry_spec(spec.clone(), name.clone()) {
+    if spec.len() == 0 || !rlf_registry_spec(spec, name) {
         return .None
     }
     let data = snapshot.data
@@ -916,16 +916,16 @@ pub fn rlf_snapshot_version(
             }
             let deps = rlf_own(data, "dependencies")
             let .Some(deps_value) = deps else { return .None }
-            let .Some(entry) = rlf_own(deps_value, name.clone()) else { return .None }
+            let .Some(entry) = rlf_own(deps_value, name) else { return .None }
             value_opt = rlf_own(entry, "version")
         } else {
             let .Some(packages) = rlf_own(data, "packages") else { return .None }
-            let root_at_dir = rlf_own(packages, directory.clone())
-            let decl_opt = rlf_declaration(root_at_dir, name.clone())
+            let root_at_dir = rlf_own(packages, directory)
+            let decl_opt = rlf_declaration(root_at_dir, name)
             let .Some(decl_value) = decl_opt else { return .None }
             match decl_value {
                 .Str(decl) => {
-                    if !rlf_registry_spec(decl.clone(), name.clone()) {
+                    if !rlf_registry_spec(decl, name) {
                         return .None
                     }
                 }
@@ -948,14 +948,14 @@ pub fn rlf_snapshot_version(
                     let idx = mut_current.rfind("/") ?? 0
                     mut_current = mut_current[..idx].clone()
                 } else {
-                    mut_current = "".clone()
+                    mut_current = ""
                 }
             }
             let .Some(entry) = entry_opt else { return .None }
-            if rlf_own(entry.clone(), "link") is .Some(.Bool(true)) {
+            if rlf_own(entry, "link") is .Some(.Bool(true)) {
                 return .None
             }
-            match rlf_own(entry.clone(), "name") {
+            match rlf_own(entry, "name") {
                 .Some(.Str(entry_name)) => {
                     if entry_name != name {
                         return .None
@@ -975,12 +975,12 @@ pub fn rlf_snapshot_version(
     }
     if file_name == "bun.lock" {
         let .Some(workspaces) = rlf_own(data, "workspaces") else { return .None }
-        let .Some(ws) = rlf_own(workspaces, directory.clone()) else { return .None }
-        let decl_opt = rlf_declaration(.Some(ws), name.clone())
+        let .Some(ws) = rlf_own(workspaces, directory) else { return .None }
+        let decl_opt = rlf_declaration(.Some(ws), name)
         let .Some(decl_value) = decl_opt else { return .None }
         match decl_value {
             .Str(decl) => {
-                if !rlf_registry_spec(decl.clone(), name.clone()) {
+                if !rlf_registry_spec(decl, name) {
                     return .None
                 }
             }
@@ -989,7 +989,7 @@ pub fn rlf_snapshot_version(
         let .Some(packages) = rlf_own(data, "packages") else { return .None }
         let entry_opt: Option<YamlValue> = .None
         if directory.len() == 0 {
-            entry_opt = rlf_own(packages, name.clone())
+            entry_opt = rlf_own(packages, name)
         } else {
             let candidate_entries: Vec<YamlValue> = Vec.new()
             let versions: Set<str> = Set.new()
@@ -1000,7 +1000,7 @@ pub fn rlf_snapshot_version(
                             if items.len() > 0 {
                                 if items[0] is .Str(first) {
                                     let prefix = "$name@"
-                                    if first.starts_with(prefix.clone()) {
+                                    if first.starts_with(prefix) {
                                         candidate_entries.push(YamlValue.dupe(pair.value))
                                         let _ = versions.insert(first.clone())
                                     }
@@ -1026,7 +1026,7 @@ pub fn rlf_snapshot_version(
                 match items[0] {
                     .Str(first) => {
                         let prefix = "$name@"
-                        if !first.starts_with(prefix.clone()) {
+                        if !first.starts_with(prefix) {
                             return .None
                         }
                         return rlf_exact_version(first[prefix.len()..].clone())
@@ -1042,13 +1042,13 @@ pub fn rlf_snapshot_version(
         let root_opt: Option<YamlValue> = .None
         match projects_opt {
             .Some(projects) => {
-                let importer_key = if directory.len() == 0 { ".".clone() } else { directory.clone() }
+                let importer_key = if directory.len() == 0 { "." } else { directory.clone() }
                 root_opt = rlf_own(projects, importer_key)
             }
             .None => {
                 match rlf_own(data, "importers") {
                     .Some(importers) => {
-                        let importer_key = if directory.len() == 0 { ".".clone() } else { directory.clone() }
+                        let importer_key = if directory.len() == 0 { "." } else { directory.clone() }
                         root_opt = rlf_own(importers, importer_key)
                     }
                     .None => {
@@ -1062,11 +1062,11 @@ pub fn rlf_snapshot_version(
             }
         }
         let .Some(root_value) = root_opt else { return .None }
-        let entry_opt = rlf_declaration(.Some(root_value), name.clone())
+        let entry_opt = rlf_declaration(.Some(root_value), name)
         let .Some(entry) = entry_opt else { return .None }
-        match rlf_own(entry.clone(), "specifier") {
+        match rlf_own(entry, "specifier") {
             .Some(.Str(specifier)) => {
-                if !rlf_registry_spec(specifier, name.clone()) {
+                if !rlf_registry_spec(specifier, name) {
                     return .None
                 }
             }
@@ -1094,7 +1094,7 @@ pub fn rlf_snapshot_version(
         match data {
             .Map(pairs) => {
                 for pair in pairs {
-                    if rlf_yarn_key_has_selector(pair.key.clone(), selector.clone()) {
+                    if rlf_yarn_key_has_selector(pair.key, selector) {
                         matches.push(YamlValue.dupe(pair.value))
                     }
                 }
@@ -1105,8 +1105,8 @@ pub fn rlf_snapshot_version(
             return .None
         }
         let entry = matches[0].clone()
-        let version_opt: Option<str> = match rlf_own(entry.clone(), "version") {
-            .Some(.Str(v)) => rlf_exact_version(v.clone()),
+        let version_opt: Option<str> = match rlf_own(entry, "version") {
+            .Some(.Str(v)) => rlf_exact_version(v),
             _ => .None
         }
         let .Some(version) = version_opt else { return .None }
@@ -1135,7 +1135,7 @@ pub fn rlf_read_locked_version_loaded(
     for file_name in "package-lock.json|pnpm-lock.yaml|yarn.lock|bun.lock".split("|") {
         match scan.lock_snapshots.get_view(file_name.clone()) {
             .Some(snapshot) => {
-                match rlf_snapshot_version(snapshot, file_name.clone(), manifest.clone(), directory.clone(), name.clone()) {
+                match rlf_snapshot_version(snapshot, file_name, manifest, directory, name) {
                     .Some(version) => return .Some(version),
                     .None => {}
                 }
@@ -1166,9 +1166,9 @@ pub fn rlf_read_locked_version_mut(
     name: str,
 ) -> Option<str> {
     for file_name in "package-lock.json|pnpm-lock.yaml|yarn.lock|bun.lock".split("|") {
-        let snapshot_opt = rlf_load_snapshot_mut(mut scan, file_name.clone())
+        let snapshot_opt = rlf_load_snapshot_mut(mut scan, file_name)
         let .Some(snapshot) = snapshot_opt else { continue }
-        match rlf_snapshot_version(snapshot, file_name.clone(), manifest.clone(), directory.clone(), name.clone()) {
+        match rlf_snapshot_version(snapshot, file_name, manifest, directory, name) {
             .Some(version) => return .Some(version),
             .None => {}
         }
@@ -1179,7 +1179,7 @@ pub fn rlf_read_locked_version_mut(
 fn rlf_manifest_dependency_names(manifest: YamlValue) -> Vec<str> {
     let names: Vec<str> = Vec.new()
     for section in "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|") {
-        let .Some(section_value) = rlf_own(manifest.clone(), section) else { continue }
+        let .Some(section_value) = rlf_own(manifest, section) else { continue }
         match section_value {
             .Map(pairs) => {
                 for pair in pairs {
@@ -1204,8 +1204,8 @@ pub fn rlf_read_versions_for_directory(
         let out: Map<str, str> = Map.new()
         let snapshot_opt = scan.lock_snapshots.lookup(file_name.clone())
         let .Some(snapshot) = snapshot_opt else { return out }
-        for name in rlf_manifest_dependency_names(manifest.clone()) {
-            match rlf_snapshot_version(snapshot, file_name.clone(), manifest.clone(), directory.clone(), name.clone()) {
+        for name in rlf_manifest_dependency_names(manifest) {
+            match rlf_snapshot_version(snapshot, file_name, manifest, directory, name) {
                 .Some(version) => { let _ = out.insert(name.clone(), version.clone()) }
                 .None => {}
             }
@@ -1223,10 +1223,10 @@ pub fn rlf_read_versions_for_directory_mut(
     directory: str,
 ) -> Map<str, str> {
     let out: Map<str, str> = Map.new()
-    let snapshot_opt = rlf_load_snapshot_mut(mut scan, file_name.clone())
+    let snapshot_opt = rlf_load_snapshot_mut(mut scan, file_name)
     let .Some(snapshot) = snapshot_opt else { return out }
-    for name in rlf_manifest_dependency_names(manifest.clone()) {
-        match rlf_snapshot_version(snapshot.clone(), file_name.clone(), manifest.clone(), directory.clone(), name.clone()) {
+    for name in rlf_manifest_dependency_names(manifest) {
+        match rlf_snapshot_version(snapshot, file_name, manifest, directory, name) {
             .Some(version) => { let _ = out.insert(name.clone(), version.clone()) }
             .None => {}
         }
@@ -1239,7 +1239,7 @@ pub fn rlf_read_root_file_versions(
     file_name: str,
     manifest: YamlValue,
 ) -> Map<str, str> {
-    rlf_read_versions_for_directory(scan, file_name, manifest, "".clone())
+    rlf_read_versions_for_directory(scan, file_name, manifest, "")
 }
 
 pub fn read_root_lockfile_versions(
@@ -1255,7 +1255,7 @@ pub fn parse_root_lockfile_versions(
     file_name: str,
     manifest: YamlValue,
 ) -> Map<str, str> {
-    let scan = RepositoryScanContext.new(".".clone())
+    let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert(file_name.clone(), text.clone())
     read_root_lockfile_versions(scan, file_name, manifest)
 }

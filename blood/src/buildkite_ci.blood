@@ -69,7 +69,7 @@ fn bk_scalar_text(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<str> {
     match node {
         .Some(id) => match doc.scalar_value(id) {
             .Str(s) => .Some(s.clone()),
-            .Bool(b) => if b { .Some("true".clone()) } else { .Some("false".clone()) },
+            .Bool(b) => if b { .Some("true") } else { .Some("false") },
             .Int(i) => .Some("$i".clone()),
             .Float(f) => .Some("$f".clone()),
             _ => .None
@@ -183,10 +183,10 @@ fn bk_service_names(value: YamlValue) -> Vec<str> {
 }
 
 fn bk_value_text(value: YamlValue) -> str {
-    let out = "".clone()
+    let out = ""
     match value {
         .Str(s) => {
-            out.push(s.clone())
+            out.push(s)
             out.push("\n")
         }
         .Int(i) => {
@@ -207,7 +207,7 @@ fn bk_value_text(value: YamlValue) -> str {
         }
         .Map(pairs) => {
             for p in pairs {
-                out.push(p.key.clone())
+                out.push(p.key)
                 out.push("\n")
                 out.push(bk_value_text(p.value))
             }
@@ -220,7 +220,7 @@ fn bk_value_text(value: YamlValue) -> str {
 fn bk_node_text(doc: YamlDoc, node: yaml.NodeId) -> str {
     match doc.scalar_text(node) {
         .Some(v) => v.clone(),
-        .None => "".clone()
+        .None => ""
     }
 }
 
@@ -236,7 +236,7 @@ fn bk_parse_plugins(doc: YamlDoc, node: Option<yaml.NodeId>) -> Vec<BuildkitePlu
         while i < count {
             let name = match doc.pair_key(plugins_node, i) {
                 .Some(k) => bk_node_text(doc, k),
-                .None => "".clone()
+                .None => ""
             }
             let val: YamlValue = match doc.pair_value(plugins_node, i) {
                 .Some(v) => doc.value(v),
@@ -260,7 +260,7 @@ fn bk_parse_plugins(doc: YamlDoc, node: Option<yaml.NodeId>) -> Vec<BuildkitePlu
                             while pi < pc {
                                 let name = match doc.pair_key(item, pi) {
                                     .Some(k) => bk_node_text(doc, k),
-                                    .None => "".clone()
+                                    .None => ""
                                 }
                                 let val: YamlValue = match doc.pair_value(item, pi) {
                                     .Some(v) => doc.value(v),
@@ -308,7 +308,7 @@ fn bk_plugin_from_value(name: str, value: YamlValue) -> BuildkitePlugin {
     let push_services: Vec<str> = Vec.new()
     let config_paths: Vec<str> = Vec.new()
     let uses_run_image = false
-    let config_text = bk_value_text(value.clone())
+    let config_text = bk_value_text(value)
     match value {
         .Map(pairs) => {
             for p in pairs {
@@ -481,7 +481,7 @@ fn bk_parse_step(
             )
             let label_text = match label_opt {
                 .Some(v) => v,
-                .None => "".clone()
+                .None => ""
             }
             let command_node = doc.get(node, "command")
             let commands_node = doc.get(node, "commands")
@@ -522,13 +522,13 @@ fn bk_parse_step(
                     if doc.kind(cid) == .Scalar {
                         match doc.scalar_value(cid) {
                             .Str(v) => v,
-                            _ => "".clone()
+                            _ => ""
                         }
                     } else {
-                        "".clone()
+                        ""
                     }
                 }
-                .None => "".clone()
+                .None => ""
             }
             let command_array: Option<Vec<str>> = match command_node {
                 .Some(cid) => if doc.kind(cid) == .Seq {
@@ -563,15 +563,15 @@ fn bk_parse_step(
                     bk_scalar_text(doc, doc.get(node, "identifier")),
                 ),
             )
-            let key = match key_opt { .Some(v) => v, .None => "".clone() }
+            let key = match key_opt { .Some(v) => v, .None => "" }
             let timeout_present = doc.get(node, "timeout_in_minutes").is_some()
             let skip_node = doc.get(node, "skip")
-            let skip_text = match bk_scalar_text(doc, skip_node.clone()) {
+            let skip_text = match bk_scalar_text(doc, skip_node) {
                 .Some(v) => v,
-                .None => "".clone()
+                .None => ""
             }
             let skip = skip_text == "true"
-            let skip_lower = ascii_lower(skip_text.clone())
+            let skip_lower = ascii_lower(skip_text)
             let skip_present = skip_node.is_some() && skip_text.len() > 0
                 && skip_lower != "false"
             let is_wait = doc.get(node, "wait").is_some()
@@ -581,9 +581,9 @@ fn bk_parse_step(
             let plugins = bk_parse_plugins(doc, doc.get(node, "plugins"))
             let plugin_count = plugins.len()
             let parallelism_node = doc.get(node, "parallelism")
-            let parallelism_text = match bk_scalar_text(doc, parallelism_node.clone()) {
+            let parallelism_text = match bk_scalar_text(doc, parallelism_node) {
                 .Some(v) => v,
-                .None => "".clone()
+                .None => ""
             }
             let parallelism_opt = bk_parse_int_prefix(parallelism_text)
             let has_parallelism = parallelism_opt.is_some()
@@ -591,13 +591,13 @@ fn bk_parse_step(
                 .Some(v) => v,
                 .None => 0
             }
-            let parallelism_number = bk_scalar_is_number(doc, parallelism_node.clone())
-            let pos = bk_node_position(doc, relative_path.clone(), node)
+            let parallelism_number = bk_scalar_is_number(doc, parallelism_node)
+            let pos = bk_node_position(doc, relative_path, node)
             let mut_parallelism_line = pos.0
             let mut_parallelism_column = pos.1
             match parallelism_node {
                 .Some(pn) => {
-                    let ploc = doc.location(relative_path.clone(), pn)
+                    let ploc = doc.location(relative_path, pn)
                     mut_parallelism_line = ploc.line
                     mut_parallelism_column = ploc.column
                 }
@@ -611,7 +611,7 @@ fn bk_parse_step(
             }
             match cmd_loc_node {
                 .Some(cn) => {
-                    let cloc = doc.location(relative_path.clone(), cn)
+                    let cloc = doc.location(relative_path, cn)
                     mut_command_line = cloc.line
                     mut_command_column = cloc.column
                 }
@@ -645,7 +645,7 @@ fn bk_parse_step(
                         while idx < count {
                             match doc.at(seq_node, idx) {
                                 .Some(item) => {
-                                    let iloc = doc.location(relative_path.clone(), item)
+                                    let iloc = doc.location(relative_path, item)
                                     out.push((iloc.line, iloc.column))
                                 }
                                 .None => {}
@@ -661,7 +661,7 @@ fn bk_parse_step(
             let mut_label_column: u64 = 0
             match label_node {
                 .Some(ln) => {
-                    let lloc = doc.location(relative_path.clone(), ln)
+                    let lloc = doc.location(relative_path, ln)
                     mut_label_line = lloc.line
                     mut_label_column = lloc.column
                     let prev = bk_source_char_before(doc, mut_label_line, mut_label_column)
@@ -677,10 +677,10 @@ fn bk_parse_step(
                     if doc.kind(env_node) == .Map {
                         bk_map_scalar_text(doc, env_node, "COMPOSE_FILE")
                     } else {
-                        "".clone()
+                        ""
                     }
                 }
-                .None => "".clone()
+                .None => ""
             }
             let matrix_count = bk_matrix_count(doc, node)
             out.push(BuildkiteStep {
@@ -740,14 +740,14 @@ fn bk_parse_step(
         .Scalar => {
             let text = match bk_scalar_text(doc, .Some(node)) {
                 .Some(v) => v,
-                .None => "".clone()
+                .None => ""
             }
-            let pos = bk_node_position(doc, relative_path.clone(), node)
+            let pos = bk_node_position(doc, relative_path, node)
             out.push(BuildkiteStep {
-                label: "".clone(),
-                command: "".clone(),
+                label: "",
+                command: "",
                 commands: Vec.new(),
-                key: "".clone(),
+                key: "",
                 timeout_present: false,
                 skip: false,
                 skip_present: false,
@@ -769,15 +769,15 @@ fn bk_parse_step(
                 label_line: 0,
                 label_column: 0,
                 artifact_paths_present: false,
-                env_compose_file: "".clone(),
+                env_compose_file: "",
                 matrix_count: 1,
                 has_command_field: false,
                 checkout_present: false,
                 branches_present: false,
-                branches_text: "".clone(),
+                branches_text: "",
                 depends_on_present: false,
                 cancel_on_build_failing_present: false,
-                if_expr: "".clone(),
+                if_expr: "",
                 has_if: false,
                 if_changed_present: false,
                 is_input: false,
@@ -795,9 +795,9 @@ fn bk_map_scalar_text(doc: YamlDoc, node: yaml.NodeId, key: str) -> str {
     match doc.get(node, key) {
         .Some(v) => match doc.scalar_text(v) {
             .Some(t) => t.clone(),
-            .None => "".clone()
+            .None => ""
         },
-        .None => "".clone()
+        .None => ""
     }
 }
 
@@ -815,7 +815,7 @@ fn bk_parse_steps(
     while i < count && out.len() < 5000 {
         match doc.at(node, i) {
             .Some(item) => {
-                let parsed = bk_parse_step(doc, relative_path.clone(), item)
+                let parsed = bk_parse_step(doc, relative_path, item)
                 for s in parsed {
                     out.push(s.clone())
                 }
@@ -844,10 +844,10 @@ pub fn parse_buildkite_pipeline(
     }
     let steps = match doc.kind(root) {
         .Map => match doc.get(root, "steps") {
-            .Some(steps_node) => bk_parse_steps(doc, relative_path.clone(), steps_node),
+            .Some(steps_node) => bk_parse_steps(doc, relative_path, steps_node),
             .None => fail WorkflowParseError.new("Expected steps in $full_path")
         },
-        .Seq => bk_parse_steps(doc, relative_path.clone(), root),
+        .Seq => bk_parse_steps(doc, relative_path, root),
         _ => fail WorkflowParseError.new("Expected Buildkite pipeline in $full_path")
     }
     let has_cache_attribute = doc.kind(root) == .Map && doc.get(root, "cache").is_some()
@@ -857,13 +857,13 @@ pub fn parse_buildkite_pipeline(
                 if doc.kind(env_node) == .Map {
                     bk_map_scalar_text(doc, env_node, "COMPOSE_FILE")
                 } else {
-                    "".clone()
+                    ""
                 }
             }
-            .None => "".clone()
+            .None => ""
         }
     } else {
-        "".clone()
+        ""
     }
     BuildkitePipeline {
         path: full_path.clone(),
@@ -876,23 +876,23 @@ pub fn parse_buildkite_pipeline(
 
 pub fn bk_plugin_weight(step: BuildkiteStep) -> str {
     if step.plugins.len() == 0 {
-        return "unknown".clone()
+        return "unknown"
     }
     for plugin in step.plugins.clone() {
         let base = plugin.base_name.clone()
         if base == "docker" || base == "docker-compose"
             || (base.ends_with("-deploy") && base.len() > 7)
         {
-            return "heavy".clone()
+            return "heavy"
         }
     }
     for plugin in step.plugins.clone() {
         let base = plugin.base_name.clone()
         if base == "test-summary" || base == "junit-annotate" {
-            return "light".clone()
+            return "light"
         }
     }
-    "unknown".clone()
+    "unknown"
 }
 
 fn bk_label_heavy_label(text: str) -> bool {
@@ -915,15 +915,15 @@ fn bk_step_looks_heavy(step: BuildkiteStep) -> bool {
         mut_text.push("\n")
         mut_text.push(cmd)
     }
-    if bk_commands_heavy_text(mut_text, step.label.clone()) {
+    if bk_commands_heavy_text(mut_text, step.label) {
         return true
     }
     if step.plugins.len() > 0 {
-        let weight = bk_plugin_weight(step.clone())
+        let weight = bk_plugin_weight(step)
         if weight == "heavy" {
             return true
         }
-        if weight == "unknown" && bk_label_heavy_label(step.label.clone()) {
+        if weight == "unknown" && bk_label_heavy_label(step.label) {
             return true
         }
     }
@@ -938,7 +938,7 @@ pub fn collect_missing_timeout_buildkite(pipelines: Vec<BuildkitePipeline>) -> V
             if step.is_wait || step.is_block || step.is_trigger || step.is_group || step.skip {
                 continue
             }
-            if !step.timeout_present && bk_step_looks_heavy(step.clone()) {
+            if !step.timeout_present && bk_step_looks_heavy(step) {
                 delinquent.push(step.clone())
             }
         }
@@ -974,10 +974,10 @@ pub fn collect_missing_timeout_buildkite(pipelines: Vec<BuildkitePipeline>) -> V
             "${delinquent.len()} steps in ${pipeline.relative_path} do not define timeout_in_minutes: $labels.".clone(),
         )
         diagnostic.confidence = .Medium
-        diagnostic.docs_path = "docs/rules/missing-timeout-in-minutes-buildkite.md".clone()
-        diagnostic.why = "No explicit step timeout is visible. Pipeline or organization defaults and maximums may already bound the whole job; those settings are not available in workflow YAML.".clone()
-        diagnostic.suggestion = "Check pipeline and organization timeout settings first. Add timeout_in_minutes only if the effective job limit is missing or unsuitable. A plugin's internal timeout may bound only one operation, not hooks or other commands; allow headroom above that internal limit.".clone()
-        diagnostic.measurement_hint = "Monitor the step's typical duration and allow for normal variance. Plugin steps need headroom above the plugin's own internal limit.".clone()
+        diagnostic.docs_path = "docs/rules/missing-timeout-in-minutes-buildkite.md"
+        diagnostic.why = "No explicit step timeout is visible. Pipeline or organization defaults and maximums may already bound the whole job; those settings are not available in workflow YAML."
+        diagnostic.suggestion = "Check pipeline and organization timeout settings first. Add timeout_in_minutes only if the effective job limit is missing or unsuitable. A plugin's internal timeout may bound only one operation, not hooks or other commands; allow headroom above that internal limit."
+        diagnostic.measurement_hint = "Monitor the step's typical duration and allow for normal variance. Plugin steps need headroom above the plugin's own internal limit."
         diagnostic.ai_handoff = "Review effective pipeline/organization and plugin timeout coverage for ${pipeline.relative_path} before adding step timeouts.".clone()
         diagnostic.score = 65
         findings.push(diagnostic)

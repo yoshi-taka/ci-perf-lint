@@ -28,7 +28,7 @@ pub fn condition_sites(job: WorkflowJob) -> Vec<ConditionSite> {
                 .Some(n) => n.clone(),
                 .None => match step.uses {
                     .Some(u) => u.clone(),
-                    .None => "step".clone()
+                    .None => "step"
                 }
             },
         })
@@ -44,7 +44,7 @@ pub fn job_condition_site(workflow: WorkflowDocument, job: WorkflowJob) -> Optio
                 text: text.clone(),
                 node: .Some(id),
                 scope: .Job,
-                label: "job".clone(),
+                label: "job",
             }),
             _ => .None
         },

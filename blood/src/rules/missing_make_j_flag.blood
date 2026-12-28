@@ -35,10 +35,10 @@ fn mmj_format_suggestion(delinquent: Vec<MmjDelinquent>) -> str {
     }
     let parts: Vec<str> = Vec.new()
     if has_make {
-        parts.push("Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in workflow/job/step env.".clone())
+        parts.push("Add -j$(nproc) to make/gmake or set MAKEFLAGS=-j$(nproc) in workflow/job/step env.")
     }
     if has_cmake {
-        parts.push("Add -j$(nproc) or --parallel to cmake --build, or set CMAKE_BUILD_PARALLEL_LEVEL in workflow/job/step env.".clone())
+        parts.push("Add -j$(nproc) or --parallel to cmake --build, or set CMAKE_BUILD_PARALLEL_LEVEL in workflow/job/step env.")
     }
     let out = ""
     let first = true
@@ -59,7 +59,7 @@ fn mmj_runtime_env_name(name: str) -> bool {
 fn mmj_apply_runtime_environment_write(run: str, mut runtime_env: Map<str, str>) {
     let updates = github_environment_raw_values(run)
     updates.for_each { name, value =>
-        if mmj_runtime_env_name(name.clone()) {
+        if mmj_runtime_env_name(name) {
             let _ = runtime_env.insert(name.clone(), value.clone())
         }
     }
@@ -120,10 +120,10 @@ fn mmj_target_is_internal_parallel(
     command: MakeBuildCommand,
     scan_context: Option<RepositoryScanContext>,
 ) -> bool {
-    let parsed = load_makefile_for_make_command(workflow, command.clone(), scan_context) ?? return false
+    let parsed = load_makefile_for_make_command(workflow, command, scan_context) ?? return false
     let target_names: Vec<str> = Vec.new()
     for target in command.targets.clone() {
-        if mfp_valid_target_name(target.clone()) {
+        if mfp_valid_target_name(target) {
             target_names.push(target.clone())
         }
     }
@@ -131,9 +131,9 @@ fn mmj_target_is_internal_parallel(
         return false
     }
     for name in target_names {
-        let recipes = collect_recipe_chain(name.clone(), parsed.clone())
+        let recipes = collect_recipe_chain(name, parsed)
         if recipes.len() == 0
-            || !detect_internal_parallel_tool(recipes.clone(), parsed.variables.clone())
+            || !detect_internal_parallel_tool(recipes, parsed.variables)
         {
             return false
         }
@@ -159,7 +159,7 @@ pub fn check_missing_make_j_flag_with_context(
         let si: u64 = 0
         while si < job.steps.len() {
             let step = job.steps[si]
-            let env = mmj_step_env_with_runtime(workflow, job, step, runtime_env.clone())
+            let env = mmj_step_env_with_runtime(workflow, job, step, runtime_env)
             let cwd = workflow_working_directory(workflow, job, step)
             let commands = collect_make_build_commands(step.run ?? "", env, .Some(cwd))
             let job_make = false
@@ -171,7 +171,7 @@ pub fn check_missing_make_j_flag_with_context(
                             let _ = generators.insert(dir.clone(), command.generator.clone())
                         }
                         .None => {
-                            let _ = generators.insert("__none__".clone(), command.generator.clone())
+                            let _ = generators.insert("__none__", command.generator.clone())
                         }
                     }
                     continue
@@ -186,7 +186,7 @@ pub fn check_missing_make_j_flag_with_context(
                 }
                 let generator: Option<str> = match command.directory {
                     .Some(dir) => generators.get(dir.clone()) ?? .None,
-                    .None => generators.get("__none__".clone()) ?? .None
+                    .None => generators.get("__none__") ?? .None
                 }
                 if command.kind == "cmake" {
                     match generator {
@@ -205,10 +205,10 @@ pub fn check_missing_make_j_flag_with_context(
                 }
             }
             if job_make && !delinquent_has(delinquent, si, "make") {
-                delinquent.push(MmjDelinquent { step_index: si, kind: "make".clone() })
+                delinquent.push(MmjDelinquent { step_index: si, kind: "make" })
             }
             if job_cmake && !delinquent_has(delinquent, si, "cmake") {
-                delinquent.push(MmjDelinquent { step_index: si, kind: "cmake".clone() })
+                delinquent.push(MmjDelinquent { step_index: si, kind: "cmake" })
             }
             mmj_apply_step_runtime_environment(workflow, step, mut runtime_env)
             si += 1
@@ -258,7 +258,7 @@ pub fn check_missing_make_j_flag_with_context(
         let details = LegacyWorkflowDiagnosticDetails.new(
             "Job \"${job.id}\" runs $tool_label without visible parallel controls in $step_list.",
             "No applicable command or environment parallel settings are visible for this build path. Make normally runs serially unless its build configuration supplies parallelism; CMake defaults depend on the native generator. Matching available CPUs can reduce wall time for independent build work.",
-            mmj_format_suggestion(delinquent.clone()),
+            mmj_format_suggestion(delinquent),
             "Compare build step duration before and after adding parallel flags.",
             "Review ${workflow.relative_path} job \"${job.id}\" and add parallelization flags to $tool_label commands.",
             55,

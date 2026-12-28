@@ -11,7 +11,7 @@ fn ung_wf(on: str, cache_to: str) -> WorkflowDocument fails { WorkflowParseError
 }
 
 fn ung_pr_and_push() -> str {
-    "  pull_request:\n  push:\n    branches: [main]".clone()
+    "  pull_request:\n  push:\n    branches: [main]"
 }
 
 test "ungated-pr-docker-gha-export flags a bare mode=max gha export" {

@@ -176,7 +176,7 @@ fn oco_has_visible_os_package_cache(workflow: WorkflowDocument, job: WorkflowJob
     for step in job.steps {
         let uses = match step.uses {
             .Some(u) => ascii_lower(u),
-            .None => "".clone()
+            .None => ""
         }
         if uses.starts_with("awalsh128/cache-apt-pkgs-action@") {
             return true
@@ -203,7 +203,7 @@ fn oco_has_visible_os_package_cache(workflow: WorkflowDocument, job: WorkflowJob
                 }
                 join_strs(parts, "\n")
             }
-            _ => "".clone()
+            _ => ""
         }
         if contains_ci(path_text, "/var/cache/apt/archives")
             || contains_ci(path_text, "/var/lib/apt/lists")

@@ -63,7 +63,7 @@ fn rv_string_values(value: YamlValue) -> Vec<str> {
 }
 
 fn rv_get_extends(config: YamlValue) -> Vec<str> {
-    match rv_get(config, "extends".clone()) {
+    match rv_get(config, "extends") {
         .Some(v) => rv_string_values(v),
         .None => Vec.new()
     }
@@ -94,14 +94,14 @@ fn rv_has_external_extends(config: YamlValue) -> bool {
 }
 
 fn rv_has_automerge(config: YamlValue) -> bool {
-    match rv_get(config.clone(), "automerge".clone()) {
+    match rv_get(config, "automerge") {
         .Some(.Bool(b)) => { if b { return true } }
         _ => {}
     }
-    match rv_get(config, "packageRules".clone()) {
+    match rv_get(config, "packageRules") {
         .Some(.Seq(rules)) => {
             for rule in rules {
-                match rv_get(rule, "automerge".clone()) {
+                match rv_get(rule, "automerge") {
                     .Some(.Bool(b)) => { if b { return true } }
                     _ => {}
                 }
@@ -113,13 +113,13 @@ fn rv_has_automerge(config: YamlValue) -> bool {
 }
 
 fn rv_has_rebase_when(config: YamlValue) -> bool {
-    if rv_has_key(config.clone(), "rebaseWhen".clone()) {
+    if rv_has_key(config, "rebaseWhen") {
         return true
     }
-    match rv_get(config, "packageRules".clone()) {
+    match rv_get(config, "packageRules") {
         .Some(.Seq(rules)) => {
             for rule in rules {
-                if rv_has_key(rule, "rebaseWhen".clone()) {
+                if rv_has_key(rule, "rebaseWhen") {
                     return true
                 }
             }
@@ -153,7 +153,7 @@ fn rv_includes_aws_sdk(value: YamlValue) -> bool {
 
 fn rv_match_fields_aws(rule: YamlValue) -> bool {
     for key in ["matchPackageNames", "matchPackagePatterns", "matchSourceUrlPatterns", "excludePackageNames", "excludePackagePatterns"] {
-        match rv_get(rule.clone(), key) {
+        match rv_get(rule, key) {
             .Some(v) => {
                 if rv_includes_aws_sdk(v) {
                     return true
@@ -168,7 +168,7 @@ fn rv_match_fields_aws(rule: YamlValue) -> bool {
 fn rv_group_names_match(config: YamlValue, aws: bool) -> bool {
     let top_groups = ["groupName", "groupSlug"];
     for key in top_groups {
-        match rv_get(config.clone(), key.clone()) {
+        match rv_get(config, key) {
             .Some(.Str(s)) => {
                 let lower = ascii_lower(s)
                 let matched = if aws {
@@ -185,22 +185,22 @@ fn rv_group_names_match(config: YamlValue, aws: bool) -> bool {
 }
 
 fn rv_has_aws_sdk_grouping(config: YamlValue) -> bool {
-    match rv_get(config.clone(), "packageRules".clone()) {
+    match rv_get(config, "packageRules") {
         .Some(.Seq(rules)) => {
             for rule in rules {
-                let has_group = rv_has_key(rule.clone(), "groupName".clone())
-                    || rv_has_key(rule.clone(), "groupSlug".clone())
+                let has_group = rv_has_key(rule, "groupName")
+                    || rv_has_key(rule, "groupSlug")
                 if !has_group { continue }
-                if rv_match_fields_aws(rule.clone()) {
+                if rv_match_fields_aws(rule) {
                     return true
                 }
-                let group_name = match rv_get(rule.clone(), "groupName".clone()) {
+                let group_name = match rv_get(rule, "groupName") {
                     .Some(.Str(s)) => ascii_lower(s),
-                    _ => "".clone()
+                    _ => ""
                 }
-                let group_slug = match rv_get(rule, "groupSlug".clone()) {
+                let group_slug = match rv_get(rule, "groupSlug") {
                     .Some(.Str(s)) => ascii_lower(s),
-                    _ => "".clone()
+                    _ => ""
                 };
                 if group_name.contains("aws-sdk") || group_name.contains("aws sdk")
                     || group_name.contains("awssdk") || group_slug.contains("aws-sdk")
@@ -230,7 +230,7 @@ fn rv_includes_cdk(value: YamlValue) -> bool {
 
 fn rv_match_fields_cdk(rule: YamlValue) -> bool {
     for key in ["matchPackageNames", "matchPackagePatterns", "matchSourceUrlPatterns", "excludePackageNames", "excludePackagePatterns"] {
-        match rv_get(rule.clone(), key) {
+        match rv_get(rule, key) {
             .Some(v) => {
                 if rv_includes_cdk(v) {
                     return true
@@ -243,22 +243,22 @@ fn rv_match_fields_cdk(rule: YamlValue) -> bool {
 }
 
 fn rv_has_cdk_grouping(config: YamlValue) -> bool {
-    match rv_get(config.clone(), "packageRules".clone()) {
+    match rv_get(config, "packageRules") {
         .Some(.Seq(rules)) => {
             for rule in rules {
-                let has_group = rv_has_key(rule.clone(), "groupName".clone())
-                    || rv_has_key(rule.clone(), "groupSlug".clone())
+                let has_group = rv_has_key(rule, "groupName")
+                    || rv_has_key(rule, "groupSlug")
                 if !has_group { continue }
-                if rv_match_fields_cdk(rule.clone()) {
+                if rv_match_fields_cdk(rule) {
                     return true
                 }
-                let group_name = match rv_get(rule.clone(), "groupName".clone()) {
+                let group_name = match rv_get(rule, "groupName") {
                     .Some(.Str(s)) => ascii_lower(s),
-                    _ => "".clone()
+                    _ => ""
                 };
-                let group_slug = match rv_get(rule, "groupSlug".clone()) {
+                let group_slug = match rv_get(rule, "groupSlug") {
                     .Some(.Str(s)) => ascii_lower(s),
-                    _ => "".clone()
+                    _ => ""
                 };
                 if group_name.contains("cdk") || group_slug.contains("cdk") {
                     return true
@@ -308,9 +308,9 @@ fn rv_count_matching_deps(deps: Vec<str>, aws: bool) -> u64 {
 }
 
 fn rv_package_renovate(scan: RepositoryScanContext) -> Option<YamlValue> {
-    let text = scan.cached_text("package.json".clone()) ?? return .None
+    let text = scan.cached_text("package.json") ?? return .None
     let pkg = parse_package_json_object_text(text) ?? return .None
-    match rv_get(pkg, "renovate".clone()) {
+    match rv_get(pkg, "renovate") {
         .Some(v) => match v {
             .Map(_) => .Some(v),
             _ => .None
@@ -350,7 +350,7 @@ fn rv_build_finding(
     let diagnostic = rd_build_diagnostic(
         context,
         meta,
-        path.clone(),
+        path,
         message,
         why,
         suggestion,
@@ -371,7 +371,7 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
     // Config files in documented precedence order.
     let mut_found_any = false
     for relative_path in rv_paths() {
-        let text = match scan.cached_text(relative_path.clone()) {
+        let text = match scan.cached_text(relative_path) {
             .Some(t) => t,
             .None => continue
         }
@@ -386,8 +386,8 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
         }
         let _ = mut_found_any
         // 1) renovate-rebase-when-unconfigured
-        let rebase_finding = if rv_has_automerge(config.clone())
-            || rv_has_external_extends(config.clone()) || rv_has_rebase_when(config.clone())
+        let rebase_finding = if rv_has_automerge(config)
+            || rv_has_external_extends(config) || rv_has_rebase_when(config)
         {
             false
         } else {
@@ -395,14 +395,14 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
         };
         if rebase_finding {
             let message = "Renovate configuration in ${relative_path} does not set rebaseWhen locally.".clone()
-            let why = "Without an explicit rebaseWhen policy, Renovate may trigger unnecessary CI runs through implicit rebasing behavior. Setting it explicitly reduces surprise CI waste.".clone()
-            let suggestion = "Add an explicit rebaseWhen field to the Renovate configuration (for example, rebaseWhen: 'conflicted' or rebaseWhen: 'behind-base-branch').".clone()
-            let measurement = "Monitor CI run frequency for Renovate PRs before and after adding the setting.".clone()
+            let why = "Without an explicit rebaseWhen policy, Renovate may trigger unnecessary CI runs through implicit rebasing behavior. Setting it explicitly reduces surprise CI waste."
+            let suggestion = "Add an explicit rebaseWhen field to the Renovate configuration (for example, rebaseWhen: 'conflicted' or rebaseWhen: 'behind-base-branch')."
+            let measurement = "Monitor CI run frequency for Renovate PRs before and after adding the setting."
             let ai = "Update ${relative_path} to add an explicit rebaseWhen policy while preserving existing automerge and extends behavior.".clone()
             findings.push(rv_build_finding(
                 context,
-                "renovate-rebase-when-unconfigured".clone(),
-                relative_path.clone(),
+                "renovate-rebase-when-unconfigured",
+                relative_path,
                 1,
                 1,
                 message,
@@ -414,21 +414,21 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
         }
         // 2) renovate-aws-sdk-grouping
         let deps = rv_dependency_names(scan)
-        if rv_count_matching_deps(deps.clone(), true) >= 2 {
-            let aws_guarded = rv_has_automerge(config.clone())
-                || rv_has_external_extends(config.clone())
-                || rv_has_preset(config.clone(), "config:recommended config:best-practices group:monorepos".split(" "))
-                || rv_has_aws_sdk_grouping(config.clone())
+        if rv_count_matching_deps(deps, true) >= 2 {
+            let aws_guarded = rv_has_automerge(config)
+                || rv_has_external_extends(config)
+                || rv_has_preset(config, "config:recommended config:best-practices group:monorepos".split(" "))
+                || rv_has_aws_sdk_grouping(config)
             if !aws_guarded {
                 let message = "Renovate configuration in ${relative_path} does not group AWS SDK dependencies.".clone()
-                let why = "AWS SDK v3 packages are part of the same @aws-sdk monorepo and release together. Without grouping, Renovate opens separate PRs for each package, multiplying CI runs and review overhead.".clone()
-                let suggestion = "Add a packageRule that matches @aws-sdk/* with a shared groupName (for example, groupName: 'aws-sdk-dependencies').".clone()
-                let measurement = "Count Renovate PRs per week before and after adding the group rule.".clone()
+                let why = "AWS SDK v3 packages are part of the same @aws-sdk monorepo and release together. Without grouping, Renovate opens separate PRs for each package, multiplying CI runs and review overhead."
+                let suggestion = "Add a packageRule that matches @aws-sdk/* with a shared groupName (for example, groupName: 'aws-sdk-dependencies')."
+                let measurement = "Count Renovate PRs per week before and after adding the group rule."
                 let ai = "Update ${relative_path} to group AWS SDK-related dependencies into a single Renovate PR while preserving existing automerge and extends behavior.".clone()
                 findings.push(rv_build_finding(
                     context,
-                    "renovate-aws-sdk-grouping".clone(),
-                    relative_path.clone(),
+                    "renovate-aws-sdk-grouping",
+                    relative_path,
                     1,
                     1,
                     message,
@@ -440,30 +440,30 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
             }
         }
         // 3) renovate-cdk-deps-grouping
-        if rv_count_matching_deps(deps.clone(), false) >= 2 {
-            let cdk_guarded = if rv_has_automerge(config.clone())
-                || rv_has_external_extends(config.clone())
+        if rv_count_matching_deps(deps, false) >= 2 {
+            let cdk_guarded = if rv_has_automerge(config)
+                || rv_has_external_extends(config)
             {
                 true
-            } else if rv_has_preset(config.clone(), "config:recommended config:best-practices group:monorepos group:aws-cdkMonorepo".split(" ")) {
-                if !deps.contains("constructs".clone()) {
+            } else if rv_has_preset(config, "config:recommended config:best-practices group:monorepos group:aws-cdkMonorepo".split(" ")) {
+                if !deps.contains("constructs") {
                     true
                 } else {
-                    rv_has_cdk_grouping(config.clone())
+                    rv_has_cdk_grouping(config)
                 }
             } else {
-                rv_has_cdk_grouping(config.clone())
+                rv_has_cdk_grouping(config)
             };
             if !cdk_guarded {
                 let message = "Renovate configuration in ${relative_path} does not group CDK dependencies.".clone()
-                let why = "CDK packages release frequently and in lockstep. Without grouping, Renovate opens separate PRs for each package, multiplying CI runs and review overhead.".clone()
-                let suggestion = "Add a packageRule that matches aws-cdk-lib, @aws-cdk/*, and constructs with a shared groupName (for example, groupName: 'cdk-dependencies').".clone()
-                let measurement = "Count Renovate PRs per week before and after adding the group rule.".clone()
+                let why = "CDK packages release frequently and in lockstep. Without grouping, Renovate opens separate PRs for each package, multiplying CI runs and review overhead."
+                let suggestion = "Add a packageRule that matches aws-cdk-lib, @aws-cdk/*, and constructs with a shared groupName (for example, groupName: 'cdk-dependencies')."
+                let measurement = "Count Renovate PRs per week before and after adding the group rule."
                 let ai = "Update ${relative_path} to group CDK-related dependencies into a single Renovate PR while preserving existing automerge and extends behavior.".clone()
                 findings.push(rv_build_finding(
                     context,
-                    "renovate-cdk-deps-grouping".clone(),
-                    relative_path.clone(),
+                    "renovate-cdk-deps-grouping",
+                    relative_path,
                     1,
                     1,
                     message,
@@ -486,20 +486,20 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
         .Some(v) => v,
         .None => return findings
     }
-    let pkg_text = scan.cached_text("package.json".clone()) ?? "".clone()
-    let loc = rv_package_key_location(pkg_text, "renovate".clone())
-    if !rv_has_automerge(pkg_renovate.clone()) && !rv_has_external_extends(pkg_renovate.clone())
-        && !rv_has_rebase_when(pkg_renovate.clone())
+    let pkg_text = scan.cached_text("package.json") ?? ""
+    let loc = rv_package_key_location(pkg_text, "renovate")
+    if !rv_has_automerge(pkg_renovate) && !rv_has_external_extends(pkg_renovate)
+        && !rv_has_rebase_when(pkg_renovate)
     {
-        let message = "Renovate configuration in package.json does not set rebaseWhen locally.".clone()
-        let why = "Without an explicit rebaseWhen policy, Renovate may trigger unnecessary CI runs through implicit rebasing behavior. Setting it explicitly reduces surprise CI waste.".clone()
-        let suggestion = "Add an explicit rebaseWhen field to the Renovate configuration in package.json (for example, rebaseWhen: 'conflicted' or rebaseWhen: 'behind-base-branch').".clone()
-        let measurement = "Monitor CI run frequency for Renovate PRs before and after adding the setting.".clone()
-        let ai = "Update package.json renovate configuration to add an explicit rebaseWhen policy.".clone()
+        let message = "Renovate configuration in package.json does not set rebaseWhen locally."
+        let why = "Without an explicit rebaseWhen policy, Renovate may trigger unnecessary CI runs through implicit rebasing behavior. Setting it explicitly reduces surprise CI waste."
+        let suggestion = "Add an explicit rebaseWhen field to the Renovate configuration in package.json (for example, rebaseWhen: 'conflicted' or rebaseWhen: 'behind-base-branch')."
+        let measurement = "Monitor CI run frequency for Renovate PRs before and after adding the setting."
+        let ai = "Update package.json renovate configuration to add an explicit rebaseWhen policy."
         findings.push(rv_build_finding(
             context,
-            "renovate-rebase-when-unconfigured".clone(),
-            "package.json".clone(),
+            "renovate-rebase-when-unconfigured",
+            "package.json",
             loc.0,
             loc.1,
             message,
@@ -510,20 +510,20 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
         ));
     }
     let deps = rv_dependency_names(scan)
-    if rv_count_matching_deps(deps.clone(), true) >= 2
-        && !rv_has_automerge(pkg_renovate.clone()) && !rv_has_external_extends(pkg_renovate.clone())
-        && !rv_has_preset(pkg_renovate.clone(), "config:recommended config:best-practices group:monorepos".split(" "))
-        && !rv_has_aws_sdk_grouping(pkg_renovate.clone())
+    if rv_count_matching_deps(deps, true) >= 2
+        && !rv_has_automerge(pkg_renovate) && !rv_has_external_extends(pkg_renovate)
+        && !rv_has_preset(pkg_renovate, "config:recommended config:best-practices group:monorepos".split(" "))
+        && !rv_has_aws_sdk_grouping(pkg_renovate)
     {
-        let message = "Renovate configuration in package.json does not group AWS SDK dependencies.".clone()
-        let why = "AWS SDK v3 packages are part of the same @aws-sdk monorepo and release together. Without grouping, Renovate opens separate PRs for each package, multiplying CI runs and review overhead.".clone()
-        let suggestion = "Add a packageRule that matches @aws-sdk/* with a shared groupName (for example, groupName: 'aws-sdk-dependencies').".clone()
-        let measurement = "Count Renovate PRs per week before and after adding the group rule.".clone()
-        let ai = "Update package.json renovate configuration to group AWS SDK-related dependencies into a single Renovate PR.".clone()
+        let message = "Renovate configuration in package.json does not group AWS SDK dependencies."
+        let why = "AWS SDK v3 packages are part of the same @aws-sdk monorepo and release together. Without grouping, Renovate opens separate PRs for each package, multiplying CI runs and review overhead."
+        let suggestion = "Add a packageRule that matches @aws-sdk/* with a shared groupName (for example, groupName: 'aws-sdk-dependencies')."
+        let measurement = "Count Renovate PRs per week before and after adding the group rule."
+        let ai = "Update package.json renovate configuration to group AWS SDK-related dependencies into a single Renovate PR."
         findings.push(rv_build_finding(
             context,
-            "renovate-aws-sdk-grouping".clone(),
-            "package.json".clone(),
+            "renovate-aws-sdk-grouping",
+            "package.json",
             loc.0,
             loc.1,
             message,
@@ -534,18 +534,18 @@ pub fn collect_renovate_repository_diagnostics(context: RuleContext) -> Vec<Diag
         ));
     }
     if rv_count_matching_deps(deps, false) >= 2
-        && !rv_has_automerge(pkg_renovate.clone()) && !rv_has_external_extends(pkg_renovate.clone())
+        && !rv_has_automerge(pkg_renovate) && !rv_has_external_extends(pkg_renovate)
         && !rv_has_cdk_grouping(pkg_renovate)
     {
-        let message = "Renovate configuration in package.json does not group CDK dependencies.".clone()
-        let why = "CDK packages release frequently and in lockstep. Without grouping, Renovate opens separate PRs for each package, multiplying CI runs and review overhead.".clone()
-        let suggestion = "Add a packageRule that matches aws-cdk-lib, @aws-cdk/*, and constructs with a shared groupName (for example, groupName: 'cdk-dependencies').".clone()
-        let measurement = "Count Renovate PRs per week before and after adding the group rule.".clone()
-        let ai = "Update package.json renovate configuration to group CDK-related dependencies into a single Renovate PR.".clone()
+        let message = "Renovate configuration in package.json does not group CDK dependencies."
+        let why = "CDK packages release frequently and in lockstep. Without grouping, Renovate opens separate PRs for each package, multiplying CI runs and review overhead."
+        let suggestion = "Add a packageRule that matches aws-cdk-lib, @aws-cdk/*, and constructs with a shared groupName (for example, groupName: 'cdk-dependencies')."
+        let measurement = "Count Renovate PRs per week before and after adding the group rule."
+        let ai = "Update package.json renovate configuration to group CDK-related dependencies into a single Renovate PR."
         findings.push(rv_build_finding(
             context,
-            "renovate-cdk-deps-grouping".clone(),
-            "package.json".clone(),
+            "renovate-cdk-deps-grouping",
+            "package.json",
             loc.0,
             loc.1,
             message,

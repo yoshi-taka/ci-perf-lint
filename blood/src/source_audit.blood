@@ -50,7 +50,7 @@ pub struct SourceFileAudit {
 }
 
 fn sa_is_component_source(path: str) -> bool {
-    let lower = ascii_lower(path.clone())
+    let lower = ascii_lower(path)
     lower.ends_with(".vue") || lower.ends_with(".svelte") || lower.ends_with(".astro")
 }
 
@@ -71,7 +71,7 @@ pub fn source_audit_parse_external_snapshots_checked(
 }
 
 fn sa_is_snapshot_file(path: str) -> bool {
-    let lower = ascii_lower(path.clone())
+    let lower = ascii_lower(path)
     lower.ends_with(".snap")
 }
 
@@ -96,7 +96,7 @@ pub fn source_audit_parse_cached(
     scan: RepositoryScanContext,
     relative_path: str,
 ) -> Option<SourceFileAudit> {
-    let text = scan.cached_text(relative_path.clone()) ?? return .None
+    let text = scan.cached_text(relative_path) ?? return .None
     .Some(source_audit_parse(relative_path, text))
 }
 
@@ -124,7 +124,7 @@ fn sa_ignored_path(path: str) -> bool {
             return true
         }
     }
-    let lower = ascii_lower(path.clone())
+    let lower = ascii_lower(path)
     let last_slash = lower.rfind("/") ?? 0
     let base = if lower.contains("/") { lower[last_slash + 1..].clone() } else { lower.clone() }
     if base.starts_with(".") {
@@ -134,7 +134,7 @@ fn sa_ignored_path(path: str) -> bool {
 }
 
 fn sa_is_js_source(path: str) -> bool {
-    let lower = ascii_lower(path.clone())
+    let lower = ascii_lower(path)
     lower.ends_with(".ts") || lower.ends_with(".tsx") || lower.ends_with(".mts")
         || lower.ends_with(".cts") || lower.ends_with(".js") || lower.ends_with(".jsx")
         || lower.ends_with(".mjs") || lower.ends_with(".cjs")
@@ -143,7 +143,7 @@ fn sa_is_js_source(path: str) -> bool {
 fn sa_posix_dirname(path: str) -> str {
     let slash = path.rfind("/") ?? path.len()
     if slash >= path.len() {
-        ".".clone()
+        "."
     } else {
         path[..slash].clone()
     }
@@ -151,7 +151,7 @@ fn sa_posix_dirname(path: str) -> str {
 
 fn sa_posix_join(base: str, rel: str) -> str {
     if base == "." || base.len() == 0 {
-        mbc_posix_normalize(rel.clone())
+        mbc_posix_normalize(rel)
     } else {
         mbc_posix_normalize("$base/$rel")
     }
@@ -177,8 +177,8 @@ pub fn source_audit_resolve_reference_in(
     let mut_match = ""
     let ambiguous = false
     for phase in 0..2 {
-        let prefix = if phase == 0 { target.clone() } else { "$target/index" }
-        for ext in extensions.clone() {
+        let prefix = if phase == 0 { target } else { "$target/index" }
+        for ext in extensions {
             let candidate = "$prefix$ext"
             if files.contains(candidate.clone()) {
                 if mut_match.len() == 0 {
@@ -192,7 +192,7 @@ pub fn source_audit_resolve_reference_in(
     // Runtime-extension -> TS extension fallback.
     let exts = ".mjs|.cjs|.js|.jsx".split("|")
     for ext in exts {
-        if target.ends_with(ext.clone()) {
+        if target.ends_with(ext) {
             let stem = target[..target.len() - ext.len()].clone()
             let replacement = if ext == ".mjs" { ".mts" } else if ext == ".cjs" { ".cts" } else { ".ts" }
             let candidate = "$stem$replacement"
@@ -259,20 +259,20 @@ pub fn source_audit_resolver_resolve(
     from: str,
     request: str,
 ) -> str {
-    if sa_starts_relative(request.clone()) || request.starts_with("/")
-        || source_config_has_uri_scheme(request.clone())
-        || source_audit_has_query_or_fragment(request.clone())
+    if sa_starts_relative(request) || request.starts_with("/")
+        || source_config_has_uri_scheme(request)
+        || source_audit_has_query_or_fragment(request)
     {
         return source_audit_resolve_reference_in(from, request, resolver.sources)
     }
     if !resolver.tsconfig.disabled {
-        match resolver.tsconfig.resolve(mut scan, from.clone(), request.clone()) {
+        match resolver.tsconfig.resolve(mut scan, from, request) {
             .Some(found) => return found,
             .None => {}
         }
     }
     if !resolver.packages.disabled {
-        match resolver.packages.resolve(from.clone(), request.clone()) {
+        match resolver.packages.resolve(from, request) {
             .Some(found) => return found,
             .None => {}
         }
@@ -319,11 +319,11 @@ pub fn source_audit_find_large_barrels_with_resolver(
             }
         }
         if !resolver.tsconfig.disabled {
-            if source_audit_request_uses_tsconfig(entry.source.clone())
+            if source_audit_request_uses_tsconfig(entry.source)
                 && !warned_files.contains(entry.relative_path.clone())
             {
                 let _ = warned_files.insert(entry.relative_path.clone())
-                let _ = resolver.tsconfig.for_file(mut scan, entry.relative_path.clone())
+                let _ = resolver.tsconfig.for_file(mut scan, entry.relative_path)
             }
         }
     }
@@ -355,8 +355,8 @@ pub fn source_audit_find_large_barrels_with_resolver(
             let target = source_audit_resolver_resolve(
                 mut resolver,
                 mut scan,
-                root_file.clone(),
-                ex.source.clone(),
+                root_file,
+                ex.source,
             )
             if !seen.contains(target.clone()) {
                 seen.push(target.clone())
@@ -365,7 +365,7 @@ pub fn source_audit_find_large_barrels_with_resolver(
         }
         let count: u64 = 0
         while stack.len() > 0 {
-            let popped = stack.pop() catch { _ => "".clone() }
+            let popped = stack.pop() catch { _ => "" }
             let target = popped
             if target.len() == 0 {
                 break
@@ -388,8 +388,8 @@ pub fn source_audit_find_large_barrels_with_resolver(
                                     let resolved = source_audit_resolver_resolve(
                                         mut resolver,
                                         mut scan,
-                                        target_path.clone(),
-                                        request.clone(),
+                                        target_path,
+                                        request,
                                     )
                                     next_list.push(resolved)
                                 }
@@ -433,7 +433,7 @@ pub fn source_audit_find_large_barrels(
     }
     let resolver = SourceAuditResolver {
         sources: sources.clone(),
-        tsconfig: source_tsconfig_resolver_disabled(sources.clone()),
+        tsconfig: source_tsconfig_resolver_disabled(sources),
         packages: source_package_resolver_disabled(sources),
     }
     let mut_scan = RepositoryScanContext.new(".")
@@ -500,7 +500,7 @@ pub fn source_audit_disk_plan(
     let known_list: Vec<str> = Vec.new()
     if scan.inventory_ready {
         for path in scan.sorted_paths {
-            if !sa_ignored_path(path.clone()) {
+            if !sa_ignored_path(path) {
                 let _ = known_files.insert(path.clone())
                 known_list.push(path.clone())
             }
@@ -510,7 +510,7 @@ pub fn source_audit_disk_plan(
         scan.known_paths.for_each { p => mut_known.push(p.clone()) }
         mut_known.sort()
         for path in move mut_known {
-            if !sa_ignored_path(path.clone()) {
+            if !sa_ignored_path(path) {
                 let _ = known_files.insert(path.clone())
                 known_list.push(path)
             }
@@ -519,11 +519,11 @@ pub fn source_audit_disk_plan(
     let files: Vec<str> = Vec.new()
     let disk_paths: Vec<str> = Vec.new()
     for path in known_list.clone() {
-        if sa_is_js_source(path.clone()) || sa_is_component_source(path.clone()) {
-            let key = rsc_cache_key(path.clone())
+        if sa_is_js_source(path) || sa_is_component_source(path) {
+            let key = rsc_cache_key(path)
             if !scan.text_cache.contains(key.clone())
                 && scan.known_paths.contains(key.clone())
-                && rsc_text_preload_matches(key.clone())
+                && rsc_text_preload_matches(key)
             {
                 files.push(path.clone())
                 disk_paths.push(scan.resolve(key))
@@ -550,7 +550,7 @@ fn sa_parse_disk_source(
     }
     let has_needle = false
     for needle in needles {
-        if text.contains(needle.clone()) {
+        if text.contains(needle) {
             has_needle = true
         }
     }
@@ -630,7 +630,7 @@ pub fn collect_source_audit_with_cache(
     let plan_files = plan.files
     let files: Vec<str> = Vec.new()
     for path in move known_list {
-        if sa_is_js_source(path.clone()) || sa_is_component_source(path.clone()) {
+        if sa_is_js_source(path) || sa_is_component_source(path) {
             files.push(path)
         }
     }
@@ -642,7 +642,7 @@ pub fn collect_source_audit_with_cache(
     for path in files.clone() {
         let audit_opt: Option<SourceFileAudit> = .None
         if disk_idx < plan_files.len() && plan_files[disk_idx] == path {
-            let key = rsc_cache_key(path.clone())
+            let key = rsc_cache_key(path)
             let result = std.mem.replace<SaDiskResult>(
                 mut results[disk_idx],
                 SaDiskResult { audit: .None, retained: .None },
@@ -663,7 +663,7 @@ pub fn collect_source_audit_with_cache(
         } else {
             match scan.lazy_text_read_cached_view(mut cache, path.clone()) {
                 .Some(text) => {
-                    audit_opt = .Some(source_audit_parse_with_file_set(path.clone(), text, known_files))
+                    audit_opt = .Some(source_audit_parse_with_file_set(path, text, known_files))
                 }
                 .None => {}
             }
@@ -688,7 +688,7 @@ pub fn collect_source_audit_with_cache(
             msg.push(". Only supported script/template regions and static references were audited.")
             scan.warnings.push(AnalysisWarning.new(
                 .ScanWarning,
-                "source-audit".clone(),
+                "source-audit",
                 msg,
             ))
         }
@@ -714,7 +714,7 @@ pub fn collect_source_audit_with_cache(
         let suffix = if first_failure.len() > 0 { " First failure: $first_failure." } else { "" }
         scan.warnings.push(AnalysisWarning.new(
             .ScanWarning,
-            "source-audit".clone(),
+            "source-audit",
             "Source audit incomplete: skipped $unsupported Vue/Svelte/Astro files and $failed JS/TS read/parse failures.$suffix".clone(),
         ))
     }
@@ -722,13 +722,13 @@ pub fn collect_source_audit_with_cache(
     if wildcards.len() > 0 {
         let tsconfig = source_tsconfig_references_new(
             mut scan,
-            known_files.clone(),
-            source_files.clone(),
+            known_files,
+            source_files,
         )
         let packages = source_package_references_new(
             mut scan,
-            known_files.clone(),
-            source_files.clone(),
+            known_files,
+            source_files,
         )
         let resolver = SourceAuditResolver {
             sources: source_files.clone(),
@@ -736,8 +736,8 @@ pub fn collect_source_audit_with_cache(
             packages,
         }
         barrels = source_audit_find_large_barrels_with_resolver(
-            imports.clone(),
-            wildcards.clone(),
+            imports,
+            wildcards,
             mut resolver,
             mut scan,
         )
@@ -761,19 +761,19 @@ pub fn collect_external_jest_snapshots_with_cache(
 ) -> Vec<SourceExternalSnapshot> needs { std.sys.Fs } {
     let out: Vec<SourceExternalSnapshot> = Vec.new()
     for path in scan.cached_paths() {
-        if !sa_is_snapshot_file(path.clone()) || sa_external_ignored(path.clone()) {
+        if !sa_is_snapshot_file(path) || sa_external_ignored(path) {
             continue
         }
         let text_opt = scan.lazy_text_read_cached_view(mut cache, path.clone())
         let .Some(text) = text_opt else {
             scan.warnings.push(AnalysisWarning.new(
                 .ScanWarning,
-                "source-audit".clone(),
+                "source-audit",
                 "External snapshot audit incomplete: could not read $path.".clone(),
             ))
             continue
         }
-        match source_audit_parse_external_snapshots_checked(path.clone(), text) {
+        match source_audit_parse_external_snapshots_checked(path, text) {
             .Some(snaps) => {
                 for snap in snaps {
                     out.push(snap.clone())
@@ -782,7 +782,7 @@ pub fn collect_external_jest_snapshots_with_cache(
             .None => {
                 scan.warnings.push(AnalysisWarning.new(
                     .ScanWarning,
-                    "source-audit".clone(),
+                    "source-audit",
                     "External snapshot audit incomplete: could not parse $path.".clone(),
                 ))
             }

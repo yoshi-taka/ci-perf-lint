@@ -24,7 +24,7 @@ fn zstd_with_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue
 fn zstd_with_string(d: YamlDoc, step: WorkflowStep, key: str) -> str {
     match zstd_with_value(d, step, key) {
         .Some(.Str(s)) => s.clone(),
-        _ => "".clone()
+        _ => ""
     }
 }
 
@@ -124,7 +124,7 @@ fn zstd_output_map(entry: str) -> Map<str, str> {
                 let _ = m.insert(part[..eq].trim().clone(), part[eq + 1..].trim().clone())
             }
             .None => {
-                let _ = m.insert(part.trim().clone(), "".clone())
+                let _ = m.insert(part.trim().clone(), "")
             }
         }
     }

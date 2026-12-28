@@ -8,11 +8,11 @@ fn mff_wf(on: str, jobs: str) -> WorkflowDocument fails { WorkflowParseError } {
 }
 
 fn mff_default_on() -> str {
-    "  pull_request:\n  push:\n    branches: [main]".clone()
+    "  pull_request:\n  push:\n    branches: [main]"
 }
 
 fn mff_gate() -> str {
-    "  lint:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm ci\n      - run: npm run lint\n".clone()
+    "  lint:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm ci\n      - run: npm run lint\n"
 }
 
 fn mff_heavy_lane(name: str) -> str {

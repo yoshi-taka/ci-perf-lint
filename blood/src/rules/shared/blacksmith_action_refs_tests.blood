@@ -39,7 +39,7 @@ test "effective step environment merges workflow, job and step" {
 fn env_label(m: Map<str, YamlValue>, key: str) -> str {
     match m.get(key) ?? .Null {
         .Str(s) => s.clone(),
-        .Null => "<missing>".clone(),
-        _ => "<other>".clone()
+        .Null => "<missing>",
+        _ => "<other>"
     }
 }

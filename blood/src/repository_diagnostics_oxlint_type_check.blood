@@ -4,7 +4,7 @@ namespace actions_performance_lint
 
 fn otc_get_dep_spec(pkg: YamlValue, dep: str) -> Option<str> {
     for section in ["devDependencies", "dependencies", "peerDependencies", "optionalDependencies"] {
-        match pkg.clone().get(section) ?? .Null {
+        match pkg.get(section) ?? .Null {
             .Map(pairs) => {
                 for p in pairs {
                     if p.key == dep {
@@ -78,7 +78,7 @@ fn otc_below(spec: str, major: u64, minor: u64) -> bool {
 }
 
 fn otc_has_scope_flag(command: str) -> bool {
-    let lower = ascii_lower(command.clone())
+    let lower = ascii_lower(command)
     for flag_name in ["--prefix", "--cwd", "--directory", "--filter", "--workspace", "--workspaces"] {
         let idx = lower.find(flag_name) ?? lower.len()
         if idx < lower.len() {
@@ -101,14 +101,14 @@ fn otc_has_scope_flag(command: str) -> bool {
 }
 
 fn otc_tsc_skipped(script_command: str) -> bool {
-    for words in shell_non_display_invocations(script_command.clone(), false) {
+    for words in shell_non_display_invocations(script_command, false) {
         if words.len() > 0 && (words[0] == "cd" || words[0] == "pushd" || words[0] == "popd"
             || words[0] == "source" || words[0] == ".")
         {
             return true
         }
     }
-    if otc_has_scope_flag(script_command.clone()) {
+    if otc_has_scope_flag(script_command) {
         return true
     }
     for words in tool_invocations(script_command) {
@@ -127,7 +127,7 @@ fn otc_tsc_skipped(script_command: str) -> bool {
                         if v.contains("$") || v.contains("`") || v.contains("\\") {
                             return true
                         }
-                        if v.split("/").contains("..".clone()) {
+                        if v.split("/").contains("..") {
                             return true
                         }
                         if v.starts_with("/") {
@@ -156,13 +156,13 @@ fn otc_script_location(pkg_text: str, script_name: str) -> (u64, u64) {
 pub fn collect_prefer_oxlint_type_check_over_tsc_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let pkg_text = scan.cached_text("package.json".clone()) ?? return findings
-    let pkg_opt = parse_package_json_object_text(pkg_text.clone())
+    let pkg_text = scan.cached_text("package.json") ?? return findings
+    let pkg_opt = parse_package_json_object_text(pkg_text)
     let pkg = match pkg_opt {
         .Some(v) => v,
         .None => return findings
     }
-    match otc_get_dep_spec(pkg.clone(), "oxlint".clone()) {
+    match otc_get_dep_spec(pkg, "oxlint") {
         .None => return findings,
         .Some(oxlint_decl) => {
             if oxlint_decl.starts_with("npm:") && !oxlint_decl.starts_with("npm:oxlint@") {
@@ -185,21 +185,21 @@ pub fn collect_prefer_oxlint_type_check_over_tsc_repository(context: RuleContext
     if scripts.len() == 0 {
         return findings
     }
-    let oxlint_spec = otc_get_dep_spec(pkg.clone(), "oxlint".clone()) ?? "".clone()
-    let typescript_spec = otc_get_dep_spec(pkg.clone(), "typescript".clone()) ?? "".clone()
-    let tsgolint_spec_opt = otc_get_dep_spec(pkg.clone(), "oxlint-tsgolint".clone())
-    let tsrs_spec_opt = otc_get_dep_spec(pkg.clone(), "tsrs".clone())
+    let oxlint_spec = otc_get_dep_spec(pkg, "oxlint") ?? ""
+    let typescript_spec = otc_get_dep_spec(pkg, "typescript") ?? ""
+    let tsgolint_spec_opt = otc_get_dep_spec(pkg, "oxlint-tsgolint")
+    let tsrs_spec_opt = otc_get_dep_spec(pkg, "tsrs")
     let tsrs_present = tsrs_spec_opt.is_some()
     let tsgolint7 = match tsgolint_spec_opt.clone() {
-        .Some(spec) => !otc_below(spec.clone(), 7, 0) && otc_below(spec, 8, 0),
+        .Some(spec) => !otc_below(spec, 7, 0) && otc_below(spec, 8, 0),
         .None => false
     }
     let needs_tsrs = tsrs_present && !tsgolint7
     let min_minor: u64 = if needs_tsrs { 92 } else { 51 }
-    let minimum_oxlint = if needs_tsrs { "1.92.0".clone() } else { "1.51.0".clone() }
-    let oxlint_current = otc_at_least(oxlint_spec.clone(), 1, min_minor)
+    let minimum_oxlint = if needs_tsrs { "1.92.0" } else { "1.51.0" }
+    let oxlint_current = otc_at_least(oxlint_spec, 1, min_minor)
     let backend_present = tsrs_present || tsgolint7
-    let typescript7 = typescript_spec.len() > 0 && otc_at_least(typescript_spec.clone(), 7, 0)
+    let typescript7 = typescript_spec.len() > 0 && otc_at_least(typescript_spec, 7, 0)
     let suggestion = oxlint_type_check_suggestion_for_package(
         oxlint_current,
         backend_present,
@@ -215,24 +215,24 @@ pub fn collect_prefer_oxlint_type_check_over_tsc_repository(context: RuleContext
     for entry in scripts {
         let script_name = entry.0
         let script_command = entry.1
-        if !text_runs_tsc_type_check(script_command.clone()) {
+        if !text_runs_tsc_type_check(script_command) {
             continue
         }
-        if otc_tsc_skipped(script_command.clone()) {
+        if otc_tsc_skipped(script_command) {
             continue
         }
-        let loc = otc_script_location(pkg_text.clone(), script_name.clone())
+        let loc = otc_script_location(pkg_text, script_name)
         let message = "package.json script \"${script_name}\" runs a separate tsc type-check (\"${script_command}\") while this package declares oxlint.".clone()
         let why = oxlint_type_check_why()
         let measurement = oxlint_type_check_measurement_hint()
         let ai = "Review package.json script \"${script_name}\". ${suggestion} These are this package's declaration/lockfile prerequisites, not proof of installed tool or config compatibility. Verify identical projects, source coverage, references and compiler diagnostics before replacing the standalone check; preserve compiler options and separate declaration/build emit. Do not borrow another workspace's oxlint, TypeScript or backend.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
-            meta.clone(),
-            "package.json".clone(),
+            meta,
+            "package.json",
             message,
             why,
-            suggestion.clone(),
+            suggestion,
             measurement,
             ai,
             45,

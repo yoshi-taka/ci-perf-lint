@@ -5,17 +5,17 @@ test "makefile parser expands variables and recipe chains" {
         "CARGO ?= cargo\n.PHONY: test\ntest:\n\t$(CARGO) test --workspace --all-features\n",
     )
     assert (parsed.variables.get("CARGO") ?? "") == "cargo"
-    let recipes = collect_recipe_chain("test", parsed.clone())
+    let recipes = collect_recipe_chain("test", parsed)
     assert recipes.len() == 1
-    let expanded = expand_makefile_expression(recipes[0].clone(), parsed.variables.clone())
+    let expanded = expand_makefile_expression(recipes[0].clone(), parsed.variables)
     assert expanded.contains("cargo test --workspace --all-features")
 }
 
 test "makefile recipe groups trace make targets from step text" {
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert(
-        "Makefile".clone(),
-        "CARGO ?= cargo\n.PHONY: test\ntest:\n\t$(CARGO) test --workspace\n".clone(),
+        "Makefile",
+        "CARGO ?= cargo\n.PHONY: test\ntest:\n\t$(CARGO) test --workspace\n",
     )
     let workflow = parse_workflow(
         ".github/workflows/rust.yml",
@@ -25,7 +25,7 @@ test "makefile recipe groups trace make targets from step text" {
     let job = workflow.jobs[0].clone()
     let step = job.steps[0].clone()
     let groups = collect_step_makefile_recipe_groups(
-        workflow.clone(),
+        workflow,
         job,
         step,
         .Some(scan.clone()),
@@ -77,17 +77,17 @@ test "blob none diff-based advice is gated on repository precedent" {
     )?
     let context = RuleContext.new()
     assert check_consider_filter_blob_none_for_release_metadata_with_context(
-        workflow.clone(),
-        context.clone(),
+        workflow,
+        context,
     ).len() == 0
     let context_with_precedent = context.clone()
     let precedent = RepoJobPrecedent {
-        workflow_path: ".github/workflows/scope.yml".clone(),
-        job_id: "scope".clone(),
+        workflow_path: ".github/workflows/scope.yml",
+        job_id: "scope",
     }
     context_with_precedent.repository.repo_precedents.blob_none_checkouts.push(precedent)
     let findings = check_consider_filter_blob_none_for_release_metadata_with_context(
-        workflow.clone(),
+        workflow,
         context_with_precedent,
     )
     assert findings.len() == 1

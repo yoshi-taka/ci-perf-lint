@@ -20,7 +20,7 @@ fn cj_contains_word_lower(lower: str, word: str) -> bool {
     let n = lower.len()
     let pos: u64 = 0
     while pos < n {
-        let rel = lower[pos..].find(word.clone()) ?? n
+        let rel = lower[pos..].find(word) ?? n
         if rel >= n { return false }
         let idx = pos + rel
         let before_ok = idx == 0 || !cj_is_word_byte(lower.byte(idx - 1))
@@ -47,7 +47,7 @@ fn cj_digits_end_ok(text: str, pos: u64, allow_percent: bool) -> bool {
 }
 
 fn cj_has_worker_flag(command: str) -> bool {
-    let lower = ascii_lower(command.clone())
+    let lower = ascii_lower(command)
     let n = lower.len()
     let pos: u64 = 0
     while pos < n {
@@ -67,13 +67,13 @@ fn cj_has_worker_flag(command: str) -> bool {
             while mut_i < n && lower.byte(mut_i) >= 48 && lower.byte(mut_i) <= 57 {
                 mut_i += 1
             }
-            if mut_i > start && cj_digits_end_ok(lower.clone(), mut_i, false) {
+            if mut_i > start && cj_digits_end_ok(lower, mut_i, false) {
                 return true
             }
         }
         pos = idx + 12
     }
-    if cj_contains_word_lower(lower.clone(), "--runinband") {
+    if cj_contains_word_lower(lower, "--runinband") {
         return true
     }
     // -w <digits>
@@ -92,7 +92,7 @@ fn cj_has_worker_flag(command: str) -> bool {
             while mut_k < n && lower.byte(mut_k) >= 48 && lower.byte(mut_k) <= 57 {
                 mut_k += 1
             }
-            if mut_k > start && cj_digits_end_ok(lower.clone(), mut_k, false) {
+            if mut_k > start && cj_digits_end_ok(lower, mut_k, false) {
                 return true
             }
         }
@@ -116,7 +116,7 @@ fn cj_has_worker_flag(command: str) -> bool {
 }
 
 fn cj_has_percent_worker(command: str) -> bool {
-    let lower = ascii_lower(command.clone())
+    let lower = ascii_lower(command)
     let n = lower.len()
     let pos: u64 = 0
     while pos < n {
@@ -152,8 +152,8 @@ fn cj_has_percent_worker(command: str) -> bool {
 }
 
 fn cj_replace_npm_test(command: str) -> str {
-    let lower = ascii_lower(command.clone())
-    let out = "".clone()
+    let lower = ascii_lower(command)
+    let out = ""
     let i: u64 = 0
     let n = lower.len()
     while i < n {
@@ -235,8 +235,8 @@ fn cj_config_worker_evidence(text: str) -> (bool, bool, bool) {
         }
         pos = idx + 10
     }
-    let percentage = cj_has_percent_worker(text.clone())
-    let lower = ascii_lower(text.clone())
+    let percentage = cj_has_percent_worker(text)
+    let lower = ascii_lower(text)
     let dynamic = lower.contains("require(") || lower.contains("require (")
         || lower.contains("process.env") || lower.contains("import ")
         || lower.contains("function ")
@@ -245,11 +245,11 @@ fn cj_config_worker_evidence(text: str) -> (bool, bool, bool) {
 }
 
 fn cj_is_direct_jest(command: str) -> bool {
-    let lower = ascii_lower(command.clone())
+    let lower = ascii_lower(command)
     if lower.contains("node_modules/.bin/jest") {
         return true
     }
-    if cj_contains_word_lower(lower.clone(), "jest") {
+    if cj_contains_word_lower(lower, "jest") {
         return true
     }
     lower.contains("react-scripts test") || lower.contains("craco test")
@@ -258,14 +258,14 @@ fn cj_is_direct_jest(command: str) -> bool {
 
 fn cj_package_path(directory: str) -> str {
     if directory == "." || directory.len() == 0 {
-        "package.json".clone()
+        "package.json"
     } else {
         "${directory}/package.json".clone()
     }
 }
 
 fn cj_is_indirect(scan_opt: Option<RepositoryScanContext>, command: str, directory: str) -> bool {
-    let lower = ascii_lower(command.clone())
+    let lower = ascii_lower(command)
     let looks_indirect = lower.contains("npm test") || lower.contains("npm run")
         || lower.contains("npm run-script") || lower.contains("yarn ")
         || lower.contains("pnpm ")
@@ -297,12 +297,12 @@ fn cj_worker_evidence(
     command: str,
     directory: str,
 ) -> (bool, bool, bool) {
-    let absolute = cj_has_worker_flag(command.clone())
-    let percentage = cj_has_percent_worker(command.clone())
+    let absolute = cj_has_worker_flag(command)
+    let percentage = cj_has_percent_worker(command)
     let dynamic_config = false
-    let lower_cmd = ascii_lower(command.clone())
+    let lower_cmd = ascii_lower(command)
     let config_target = {
-        let target = "".clone()
+        let target = ""
         let idx = lower_cmd.find("--config") ?? lower_cmd.len()
         if idx < lower_cmd.len() {
             let mut_i = idx + 8
@@ -360,9 +360,9 @@ fn cj_worker_evidence(
             match parse_package_json_object_text(text) {
                 .Some(pkg) => {
                     let normalized = cj_replace_npm_test(command)
-                    let scripts = package_script_map(pkg.clone())
+                    let scripts = package_script_map(pkg)
                     for segment in expand_package_script_segments(normalized, scripts, 4) {
-                        if cj_has_worker_flag(segment.clone()) {
+                        if cj_has_worker_flag(segment) {
                             absolute = true
                         }
                         if cj_has_percent_worker(segment) {
@@ -451,7 +451,7 @@ fn cj_job_docker_images(doc: CircleCiDocument, job: CircleCiJob) -> Vec<CircleCi
         return job.docker_images.clone()
     }
     if job.executor_name.len() > 0 {
-        match cc_find_executor(doc.executors.clone(), job.executor_name.clone()) {
+        match cc_find_executor(doc.executors, job.executor_name) {
             .Some(ex) => return ex.docker_images.clone(),
             .None => {}
         }
@@ -465,10 +465,10 @@ fn cj_step_working_directory(job: CircleCiJob, step: CircleCiStep) -> str {
     } else if job.working_directory.len() > 0 {
         job.working_directory.clone()
     } else {
-        "~/project".clone()
+        "~/project"
     }
     if raw.starts_with("~/") || raw.starts_with("/home/circleci/") {
-        return ".".clone()
+        return "."
     }
     let stripped = if raw.starts_with("./") { raw[2..].clone() } else { raw.clone() }
     let mut_end = stripped.len()
@@ -477,7 +477,7 @@ fn cj_step_working_directory(job: CircleCiJob, step: CircleCiStep) -> str {
     }
     let value = stripped[..mut_end].clone()
     if value.len() == 0 || value == "~" || value == "." {
-        ".".clone()
+        "."
     } else {
         value
     }
@@ -493,14 +493,14 @@ fn cj_all_invocations(doc: CircleCiDocument) -> Vec<CircleCiInvocation> {
     for job in doc.jobs.clone() {
         if !invoked.contains(job.name.clone()) {
             out.push(CircleCiInvocation {
-                workflow_name: "(default)".clone(),
+                workflow_name: "(default)",
                 job_name: job.name.clone(),
                 alias: job.name.clone(),
                 requires_jobs: Vec.new(),
                 matrix: false,
-                override_with: "".clone(),
-                serial_group: "".clone(),
-                group_name: "".clone(),
+                override_with: "",
+                serial_group: "",
+                group_name: "",
                 parameters: Map.new(),
                 uncertain: false,
                 branches_only: Vec.new(),
@@ -522,25 +522,25 @@ pub fn collect_circleci_jest_without_max_workers(
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     for doc in docs {
-        for inv in cj_all_invocations(doc.clone()) {
+        for inv in cj_all_invocations(doc) {
             if inv.matrix || inv.override_with.len() > 0 {
                 continue
             }
-            let job_opt = cj_find_job(doc.clone(), inv.job_name.clone())
+            let job_opt = cj_find_job(doc, inv.job_name)
             let job = match job_opt {
                 .Some(j) => j,
                 .None => continue
             }
-            if cj_job_docker_images(doc.clone(), job.clone()).len() == 0 {
+            if cj_job_docker_images(doc, job).len() == 0 {
                 continue
             }
             let resource_class = job.resource_class.clone()
-            if resource_class.len() > 0 && cj_unsupported_executor(resource_class.clone()) {
+            if resource_class.len() > 0 && cj_unsupported_executor(resource_class) {
                 continue
             }
             let mut_worker_defined = false
             for step in inv.effective_steps.clone() {
-                if step.step_type == "run" && cj_has_worker_flag(step.command.clone()) {
+                if step.step_type == "run" && cj_has_worker_flag(step.command) {
                     mut_worker_defined = true
                     break
                 }
@@ -552,41 +552,41 @@ pub fn collect_circleci_jest_without_max_workers(
                 if step.step_type != "run" || step.command.len() == 0 {
                     continue
                 }
-                let work_dir = cj_step_working_directory(job.clone(), step.clone())
-                let indirect = cj_is_indirect(scan_opt, step.command.clone(), work_dir.clone())
-                if !cj_is_direct_jest(step.command.clone()) && !indirect {
+                let work_dir = cj_step_working_directory(job, step)
+                let indirect = cj_is_indirect(scan_opt, step.command, work_dir)
+                if !cj_is_direct_jest(step.command) && !indirect {
                     continue
                 }
-                let evidence = cj_worker_evidence(scan_opt, step.command.clone(), work_dir)
+                let evidence = cj_worker_evidence(scan_opt, step.command, work_dir)
                 if evidence.0 {
                     continue
                 }
                 let cpu_count_opt: Option<u64> = if resource_class.len() > 0 {
-                    cj_vcpus(resource_class.clone())
+                    cj_vcpus(resource_class)
                 } else {
                     .Some(2)
                 }
                 let worker_text = match cpu_count_opt {
                     .Some(c) => "$c".clone(),
-                    .None => "the resource class vCPU count".clone()
+                    .None => "the resource class vCPU count"
                 }
                 let cpu_display = match cpu_count_opt {
                     .Some(c) => "$c".clone(),
-                    .None => "the resource class".clone()
+                    .None => "the resource class"
                 }
                 let cpu_set = match cpu_count_opt {
                     .Some(c) => "$c".clone(),
-                    .None => "<vCPU count>".clone()
+                    .None => "<vCPU count>"
                 }
                 let resource_part = if resource_class.len() > 0 {
                     " (${resource_class}, ${cpu_display} vCPU)".clone()
                 } else {
-                    "".clone()
+                    ""
                 }
                 let percentage_note = if evidence.1 {
-                    " The configured percentage is computed from the host VM's CPUs, not the container's.".clone()
+                    " The configured percentage is computed from the host VM's CPUs, not the container's."
                 } else {
-                    "".clone()
+                    ""
                 }
                 let confidence: Confidence = if evidence.1 || evidence.2 || indirect {
                     .Medium
@@ -596,15 +596,15 @@ pub fn collect_circleci_jest_without_max_workers(
                 let diagnostic = Diagnostic.new(
                     "circleci-jest-without-max-workers",
                     .Warning,
-                    doc.relative_path.clone(),
-                    SourceLocation.new(doc.relative_path.clone(), step.command_line, step.command_column),
+                    doc.relative_path,
+                    SourceLocation.new(doc.relative_path, step.command_line, step.command_column),
                     "Job \"${inv.alias}\" runs Jest on the Docker executor${resource_part} without a worker limit; Jest sizes its worker pool from the host VM's CPUs, not the container's.${percentage_note}".clone(),
                 )
                 diagnostic.confidence = confidence
-                diagnostic.docs_path = "docs/rules/circleci-jest-without-max-workers.md".clone()
-                diagnostic.why = "Jest defaults to the CPU count of the VM, which can exceed the container's allocated vCPUs and cause CPU and memory oversubscription.".clone()
+                diagnostic.docs_path = "docs/rules/circleci-jest-without-max-workers.md"
+                diagnostic.why = "Jest defaults to the CPU count of the VM, which can exceed the container's allocated vCPUs and cause CPU and memory oversubscription."
                 diagnostic.suggestion = "Add --maxWorkers=${worker_text} to the Jest command, or set maxWorkers: ${cpu_set} in the Jest config. Use --runInBand only for very small classes such as small (1 vCPU).".clone()
-                diagnostic.measurement_hint = "Compare Jest wall-clock time and peak memory before and after setting the worker count.".clone()
+                diagnostic.measurement_hint = "Compare Jest wall-clock time and peak memory before and after setting the worker count."
                 diagnostic.ai_handoff = "Review ${doc.relative_path} invocation \"${inv.alias}\" and pin Jest workers to ${worker_text}; verify the suite still passes and peak memory drops.".clone()
                 diagnostic.score = if confidence == .High { 56 } else { 48 }
                 findings.push(diagnostic)

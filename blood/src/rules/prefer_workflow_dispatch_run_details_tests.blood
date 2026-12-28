@@ -12,12 +12,11 @@ fn wd_wf(run: str) -> WorkflowDocument fails { WorkflowParseError } {
 }
 
 fn wd_dispatch() -> str {
-    "gh api \"repos/r/actions/workflows/w/dispatches\" -f ref=main".clone()
+    "gh api \"repos/r/actions/workflows/w/dispatches\" -f ref=main"
 }
 
 fn wd_listing() -> str {
     "run_id=$$(gh api \"repos/r/actions/workflows/w/runs?event=workflow_dispatch\" --jq \".workflow_runs[0].id\")"
-        .clone()
 }
 
 fn wd_discovery() -> str {

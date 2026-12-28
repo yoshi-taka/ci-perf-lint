@@ -69,7 +69,7 @@ fn dbio_check_service_containers(
                 match svc.value {
                     .Map(fields) => {
                         let image_opt: Option<str> = .None
-                        let options = "".clone()
+                        let options = ""
                         let env_opt: Option<YamlValue> = .None
                         for field in fields {
                             if field.key == "image" {
@@ -233,7 +233,7 @@ fn dbio_check_docker_compose_steps(
                                 workflow,
                                 job,
                                 step,
-                                invocation.clone(),
+                                invocation,
                             )
                             let services_opt: Option<Vec<DbioComposeService>> = .None
                             for group in groups {
@@ -253,12 +253,12 @@ fn dbio_check_docker_compose_steps(
                                         step,
                                     )
                                     let started = dbio_compose_started_services(
-                                        invocation.clone(),
-                                        services.clone(),
+                                        invocation,
+                                        services,
                                         env_profiles,
                                     )
                                     let runtime_tmpfs = dbio_tmpfs_mount_paths(
-                                        join_strs(invocation.args.clone(), " "),
+                                        join_strs(invocation.args, " "),
                                     )
                                     let unknown_db = {
                                         let found = false
@@ -285,7 +285,7 @@ fn dbio_check_docker_compose_steps(
                                             }
                                             let image = svc.image ?? ""
                                             let db_type_opt: Option<DbType> = if image.len() > 0 {
-                                                dbio_detect_db_type(image.clone())
+                                                dbio_detect_db_type(image)
                                             } else {
                                                 .None
                                             }
@@ -293,13 +293,13 @@ fn dbio_check_docker_compose_steps(
                                                 .Some(db_type) => {
                                                     let data_dir = dbio_resolve_data_dir(
                                                         db_type,
-                                                        image.clone(),
-                                                        svc.command.clone(),
-                                                        svc.env.clone(),
+                                                        image,
+                                                        svc.command,
+                                                        svc.env,
                                                     )
                                                     let all_paths: Vec<str> = svc.tmpfs_paths.clone()
                                                     let mut_paths = all_paths
-                                                    for p in runtime_tmpfs.clone() {
+                                                    for p in runtime_tmpfs {
                                                         mut_paths.push(p.clone())
                                                     }
                                                     let optimized = dbio_tmpfs_covers_data_dir(
@@ -307,7 +307,7 @@ fn dbio_check_docker_compose_steps(
                                                         data_dir,
                                                     ) || dbio_text_has_flush_config(
                                                         db_type,
-                                                        svc.command.clone(),
+                                                        svc.command,
                                                     )
                                                     if optimized {
                                                         continue
@@ -320,8 +320,8 @@ fn dbio_check_docker_compose_steps(
                                                     let info_name = dbio_name(db_type)
                                                     let advice = dbio_compose_tmpfs_advice(
                                                         db_type,
-                                                        image.clone(),
-                                                        svc.command.clone(),
+                                                        image,
+                                                        svc.command,
                                                     )
                                                     let step_label = step_display_name(step)
                                                     let details = LegacyWorkflowDiagnosticDetails.new(
@@ -340,7 +340,7 @@ fn dbio_check_docker_compose_steps(
                                                     }
                                                     findings.push(build_diagnostic(
                                                         workflow,
-                                                        meta.clone(),
+                                                        meta,
                                                         node,
                                                         .Legacy(details),
                                                     ))
@@ -383,7 +383,7 @@ fn dbio_check_docker_compose_steps(
             }
             findings.push(build_diagnostic(
                 workflow,
-                meta.clone(),
+                meta,
                 node,
                 .Legacy(details),
             ))
@@ -412,9 +412,9 @@ fn check_db_io_reduce_inner(
         if job.uses_reusable_workflow || job_is_statically_disabled(workflow, job) {
             continue
         }
-        dbio_check_service_containers(mut findings, workflow, meta.clone(), job)
-        dbio_check_docker_run_steps(mut findings, workflow, meta.clone(), job)
-        dbio_check_docker_compose_steps(mut findings, workflow, meta.clone(), job, context)
+        dbio_check_service_containers(mut findings, workflow, meta, job)
+        dbio_check_docker_run_steps(mut findings, workflow, meta, job)
+        dbio_check_docker_compose_steps(mut findings, workflow, meta, job, context)
     }
     findings
 }

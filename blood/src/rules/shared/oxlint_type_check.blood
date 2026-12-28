@@ -72,7 +72,7 @@ pub fn text_runs_tsc_type_check(text: str) -> bool {
                 if next == "true" || next == "false" {
                     next.clone()
                 } else {
-                    "true".clone()
+                    "true"
                 }
             }
         }
@@ -116,7 +116,7 @@ fn oxl_render_suggestion(
     if !oxlint_current {
         let min = match minimum_oxlint {
             .Some(m) => m,
-            .None => "1.51.0".clone()
+            .None => "1.51.0"
         }
         let verb = if is_package { "verify/upgrade" } else { "upgrade" }
         needs.push("$verb oxlint to a current release (>=$min; latest recommended)")
@@ -141,19 +141,19 @@ fn oxl_render_suggestion(
         "Prerequisites: $joined."
     }
     let instruction = if is_package {
-        "After verifying this package's prerequisites, identical projects/options and compiler diagnostics, fold type checking into the lint pass with `oxlint --type-aware --type-check`; only then remove the separate tsc type-check invocation.".clone()
+        "After verifying this package's prerequisites, identical projects/options and compiler diagnostics, fold type checking into the lint pass with `oxlint --type-aware --type-check`; only then remove the separate tsc type-check invocation."
     } else {
-        "Fold type checking into the lint pass with `oxlint --type-aware --type-check` and drop the separate tsc type-check invocation.".clone()
+        "Fold type checking into the lint pass with `oxlint --type-aware --type-check` and drop the separate tsc type-check invocation."
     }
     "$instruction $evidence"
 }
 
 pub fn oxlint_type_check_why() -> str {
-    "Oxlint's type-aware mode runs a TypeScript type checker inside the same program as linting, so it can replace a separate `tsc --noEmit` step and avoid the duplicate setup and analysis. The backend is `tsgolint` v7 (the TypeScript 7 native compiler, typescript-go) or the newer `tsrs` Rust port, which oxlint 1.92+ prefers when installed; both cover 59 of 61 typescript-eslint type-aware rules, and tsgolint benchmarks 12-18x faster than ESLint plus typescript-eslint on large TypeScript codebases. TypeScript 7.0+ is required, and some legacy tsconfig options (for example `baseUrl`) are unsupported.".clone()
+    "Oxlint's type-aware mode runs a TypeScript type checker inside the same program as linting, so it can replace a separate `tsc --noEmit` step and avoid the duplicate setup and analysis. The backend is `tsgolint` v7 (the TypeScript 7 native compiler, typescript-go) or the newer `tsrs` Rust port, which oxlint 1.92+ prefers when installed; both cover 59 of 61 typescript-eslint type-aware rules, and tsgolint benchmarks 12-18x faster than ESLint plus typescript-eslint on large TypeScript codebases. TypeScript 7.0+ is required, and some legacy tsconfig options (for example `baseUrl`) are unsupported."
 }
 
 pub fn oxlint_type_check_measurement_hint() -> str {
-    "Compare CI type-check wall-clock time and reported type errors before and after folding tsc --noEmit into oxlint --type-aware --type-check.".clone()
+    "Compare CI type-check wall-clock time and reported type errors before and after folding tsc --noEmit into oxlint --type-aware --type-check."
 }
 
 pub fn oxlint_type_check_suggestion(

@@ -312,7 +312,7 @@ pub fn sfc_expr_end(
             continue
         }
         if b == 47 && i + 1 < source.len() && source.byte(i + 1) == 42 {
-            let close_opt = sfc_find_from(source, i + 2, "*/".clone())
+            let close_opt = sfc_find_from(source, i + 2, "*/")
             match close_opt {
                 .Some(close) => {
                     i = close + 2
@@ -418,7 +418,7 @@ pub fn sfc_header_tokens(source: str, start: u64, limit: u64) -> SfcHeaderList {
                 tokens.push(SfcHeaderToken {
                     start: i,
                     end: limit,
-                    word: "".clone(),
+                    word: "",
                     group: 0,
                     invalid: true,
                 })
@@ -447,7 +447,7 @@ pub fn sfc_header_tokens(source: str, start: u64, limit: u64) -> SfcHeaderList {
                         tokens.push(SfcHeaderToken {
                             start: begin,
                             end: limit,
-                            word: "".clone(),
+                            word: "",
                             group: 0,
                             invalid: true,
                         })
@@ -457,7 +457,7 @@ pub fn sfc_header_tokens(source: str, start: u64, limit: u64) -> SfcHeaderList {
                     tokens.push(SfcHeaderToken {
                         start: begin,
                         end: end,
-                        word: "".clone(),
+                        word: "",
                         group: if group { b } else { 0 },
                         invalid: false,
                     })
@@ -468,7 +468,7 @@ pub fn sfc_header_tokens(source: str, start: u64, limit: u64) -> SfcHeaderList {
                     tokens.push(SfcHeaderToken {
                         start: begin,
                         end: limit,
-                        word: "".clone(),
+                        word: "",
                         group: 0,
                         invalid: true,
                     })
@@ -497,7 +497,7 @@ pub fn sfc_header_tokens(source: str, start: u64, limit: u64) -> SfcHeaderList {
         tokens.push(SfcHeaderToken {
             start: i,
             end: i + 1,
-            word: "".clone(),
+            word: "",
             group: 0,
             invalid: false,
         })
@@ -586,7 +586,7 @@ fn sfc_tag_core(
                 return .None
             }
             attributes.push(SfcAttribute {
-                name: "".clone(),
+                name: "",
                 start: i + 1,
                 end: end - 1,
                 value: source[i + 1..end - 1].clone(),
@@ -633,7 +633,7 @@ fn sfc_tag_core(
                 name: attr_name,
                 start: i,
                 end: i,
-                value: "".clone(),
+                value: "",
                 dynamic: false,
                 boolean: true,
                 name_start: begin,

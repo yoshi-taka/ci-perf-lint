@@ -38,10 +38,10 @@ fn nrs_parse_machine_label(label: str) -> Option<(str, u64, u64)> {
     let mut_pos: u64 = 8
     let os = if starts_with_at(label, mut_pos, "ubuntu") {
         mut_pos += 6
-        "ubuntu".clone()
+        "ubuntu"
     } else if starts_with_at(label, mut_pos, "windows") {
         mut_pos += 7
-        "windows".clone()
+        "windows"
     } else {
         return .None
     }
@@ -163,7 +163,7 @@ pub fn namespace_runner_shape(d: YamlDoc, job: WorkflowJob) -> Option<NamespaceR
         if current == recommended {
             continue
         }
-        let shortfall = if vcpu < units { "vcpu".clone() } else { "memory".clone() }
+        let shortfall = if vcpu < units { "vcpu" } else { "memory" }
         return .Some(NamespaceRunnerShape {
             label: label.clone(),
             os,

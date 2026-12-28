@@ -157,8 +157,8 @@ fn wj_job_outputs_present(workflow: WorkflowDocument, job: WorkflowJob) -> bool 
 
 fn wj_append_value_text(mut out: str, value: YamlValue) {
     match value {
-        .Str(s) => out.push(s.clone()),
-        .Bool(b) => out.push(if b { "true".clone() } else { "false".clone() }),
+        .Str(s) => out.push(s),
+        .Bool(b) => out.push(if b { "true" } else { "false" }),
         .Int(i) => out.push("$i"),
         .Float(f) => out.push("$f"),
         .Seq(items) => {
@@ -169,7 +169,7 @@ fn wj_append_value_text(mut out: str, value: YamlValue) {
         }
         .Map(pairs) => {
             for p in pairs {
-                out.push(p.key.clone())
+                out.push(p.key)
                 out.push(":")
                 wj_append_value_text(mut out, p.value)
                 out.push(" ")
@@ -182,7 +182,7 @@ fn wj_append_value_text(mut out: str, value: YamlValue) {
 fn wj_job_condition_text(workflow: WorkflowDocument, job: WorkflowJob) -> str {
     let out = ""
     match job.field_value(workflow, "if") {
-        .Some(.Str(s)) => out.push(s.clone()),
+        .Some(.Str(s)) => out.push(s),
         _ => {}
     }
     if job.uses_reusable_workflow {
@@ -194,7 +194,7 @@ fn wj_job_condition_text(workflow: WorkflowDocument, job: WorkflowJob) -> str {
     for step in job.steps {
         match step.if_cond {
             .Some(s) => {
-                out.push(s.clone())
+                out.push(s)
                 out.push(" ")
             }
             .None => {}

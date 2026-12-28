@@ -4,9 +4,9 @@ namespace actions_performance_lint
 
 fn pnmpm_job_runs_next_build(job: WorkflowJob) -> bool {
     let tasks = Vec.new()
-    tasks.push("build".clone())
+    tasks.push("build")
     for step in job.steps {
-        if text_runs_tool(step.run ?? "", "next", tasks.clone()) {
+        if text_runs_tool(step.run ?? "", "next", tasks) {
             return true
         }
     }
@@ -15,22 +15,22 @@ fn pnmpm_job_runs_next_build(job: WorkflowJob) -> bool {
 
 fn pnmpm_details_12(minor: u64) -> (str, u64) {
     if minor <= 0 {
-        return ("Next.js 12.0 is below the 12.3 build-performance milestone. The 12.1 and 12.2 lines added more SWC compiler coverage, SWC minification work, on-demand ISR stabilization, and standalone output improvements, while 12.3 made SWC minification stable and continued image and compiler stabilization.".clone(), 49)
+        return ("Next.js 12.0 is below the 12.3 build-performance milestone. The 12.1 and 12.2 lines added more SWC compiler coverage, SWC minification work, on-demand ISR stabilization, and standalone output improvements, while 12.3 made SWC minification stable and continued image and compiler stabilization.", 49)
     }
     if minor == 1 {
-        return ("Next.js 12.1 already has early SWC minification and compiler stabilization work, but it is still below the 12.2 and 12.3 CI-relevant milestones. Next.js 12.2 stabilized on-demand ISR and improved the compiler path, while 12.3 made SWC minification stable and continued image and compiler stabilization.".clone(), 49)
+        return ("Next.js 12.1 already has early SWC minification and compiler stabilization work, but it is still below the 12.2 and 12.3 CI-relevant milestones. Next.js 12.2 stabilized on-demand ISR and improved the compiler path, while 12.3 made SWC minification stable and continued image and compiler stabilization.", 49)
     }
-    ("Next.js 12.2 is close, but 12.3 is the stronger 12.x CI target because it makes SWC minification stable and includes additional image and compiler stabilization without requiring a major-version jump.".clone(), 51)
+    ("Next.js 12.2 is close, but 12.3 is the stronger 12.x CI target because it makes SWC minification stable and includes additional image and compiler stabilization without requiring a major-version jump.", 51)
 }
 
 fn pnmpm_details_13(minor: u64) -> (str, u64) {
     if minor <= 0 {
-        return ("Next.js 13.0 is below the 13.3 build-performance milestone. The 13.1 line brought built-in module transpilation, SWC import-resolution, memory, HMR, and chunking improvements; 13.2 added the Next.js Cache beta and Rust MDX parser; and 13.3 added static export support for the App Router plus metadata and routing features that can matter for static-heavy builds.".clone(), 48)
+        return ("Next.js 13.0 is below the 13.3 build-performance milestone. The 13.1 line brought built-in module transpilation, SWC import-resolution, memory, HMR, and chunking improvements; 13.2 added the Next.js Cache beta and Rust MDX parser; and 13.3 added static export support for the App Router plus metadata and routing features that can matter for static-heavy builds.", 48)
     }
     if minor == 1 {
-        return ("Next.js 13.1 has the first CI-relevant 13.x improvements, including built-in module transpilation and SWC import-resolution work, but it is still below the 13.2 and 13.3 build milestones. Next.js 13.2 added the Next.js Cache beta and Rust MDX parser, while 13.3 added App Router static export support and related routing and metadata features.".clone(), 48)
+        return ("Next.js 13.1 has the first CI-relevant 13.x improvements, including built-in module transpilation and SWC import-resolution work, but it is still below the 13.2 and 13.3 build milestones. Next.js 13.2 added the Next.js Cache beta and Rust MDX parser, while 13.3 added App Router static export support and related routing and metadata features.", 48)
     }
-    ("Next.js 13.2 includes cache and Rust MDX work, but 13.3 is the stronger generic CI target for 13.x static-heavy repositories because it adds App Router static export support plus metadata and routing features. Next.js 13.4 is more of an App Router stability line than a generic build-performance target.".clone(), 50)
+    ("Next.js 13.2 includes cache and Rust MDX work, but 13.3 is the stronger generic CI target for 13.x static-heavy repositories because it adds App Router static export support plus metadata and routing features. Next.js 13.4 is more of an App Router stability line than a generic build-performance target.", 50)
 }
 
 fn pnmpm_check(
@@ -52,7 +52,7 @@ fn pnmpm_check(
     if minor >= target_minor {
         return Vec.new()
     }
-    if version_spec_is_below(spec.clone(), (major, target_minor, 0)) != .Some(true) {
+    if version_spec_is_below(spec, (major, target_minor, 0)) != .Some(true) {
         return Vec.new()
     }
     let findings = Vec.new()
@@ -61,9 +61,9 @@ fn pnmpm_check(
     } else if major == 13 {
         pnmpm_details_13(minor)
     } else if major == 14 {
-        ("Next.js 14.2 is the main 14.x CI/build milestone: it explicitly targets lower build memory usage, CSS optimizations, and production and caching improvements. Those map directly to common CI pain points such as memory-heavy builds and slow CSS processing.".clone(), 54)
+        ("Next.js 14.2 is the main 14.x CI/build milestone: it explicitly targets lower build memory usage, CSS optimizations, and production and caching improvements. Those map directly to common CI pain points such as memory-heavy builds and slow CSS processing.", 54)
     } else {
-        ("Next.js 16.5 is the main 16.x build-performance milestone: Turbopack cold compilation is about 4.2x faster with 38% less peak memory, full cold production builds are about 2x faster, and the on-disk cache is 14% smaller. Next.js 16.3 already enabled Turbopack's persistent filesystem cache for `next build` by default, and 16.4 further shrank the disk cache and production bundles. The 16.1 and 16.2 releases mostly improved the dev server rather than production builds.".clone(), 52)
+        ("Next.js 16.5 is the main 16.x build-performance milestone: Turbopack cold compilation is about 4.2x faster with 38% less peak memory, full cold production builds are about 2x faster, and the on-disk cache is 14% smaller. Next.js 16.3 already enabled Turbopack's persistent filesystem cache for `next build` by default, and 16.4 further shrank the disk cache and production bundles. The 16.1 and 16.2 releases mostly improved the dev server rather than production builds.", 52)
     }
     for job in workflow.jobs {
         if !pnmpm_job_runs_next_build(job) {
@@ -75,9 +75,9 @@ fn pnmpm_check(
         }
         let details = LegacyWorkflowDiagnosticDetails.new(
             "Job \"${job.id}\" runs Next.js builds while the repository is on Next.js $spec, below the ${major}.${target_minor} build-performance milestone.",
-            why_text.clone(),
+            why_text,
             "If a major-version upgrade is not feasible yet, move Next.js from $spec to at least ${major}.${target_minor}.x as the next ${major}.x CI performance target.",
-            measurement_hint.clone(),
+            measurement_hint,
             "Review ${workflow.relative_path} job \"${job.id}\" and the repository Next.js version. If compatibility allows, upgrade Next.js from $spec to at least ${major}.${target_minor}.x.",
             score,
         )
@@ -124,26 +124,26 @@ pub fn check_prefer_nextjs_12_minor_performance_milestone(
     context: RuleContext,
 ) -> Vec<Diagnostic> {
     let meta = prefer_nextjs_12_minor_performance_milestone_meta()
-    pnmpm_check(workflow, context, meta, 12, 3, "Compare `next build` wall-clock time, minification time, generated JavaScript size, and image-related build warnings before and after upgrading to Next.js 12.3.x.".clone())
+    pnmpm_check(workflow, context, meta, 12, 3, "Compare `next build` wall-clock time, minification time, generated JavaScript size, and image-related build warnings before and after upgrading to Next.js 12.3.x.")
 }
 pub fn check_prefer_nextjs_13_minor_performance_milestone(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
     let meta = prefer_nextjs_13_minor_performance_milestone_meta()
-    pnmpm_check(workflow, context, meta, 13, 3, "Compare `next build` wall-clock time, SSG/static export time, cache behavior, and bundle size before and after upgrading to Next.js 13.3.x.".clone())
+    pnmpm_check(workflow, context, meta, 13, 3, "Compare `next build` wall-clock time, SSG/static export time, cache behavior, and bundle size before and after upgrading to Next.js 13.3.x.")
 }
 pub fn check_prefer_nextjs_14_minor_performance_milestone(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
     let meta = prefer_nextjs_14_minor_performance_milestone_meta()
-    pnmpm_check(workflow, context, meta, 14, 2, "Compare `next build` wall-clock time, peak memory usage, CSS processing time, and production cache behavior before and after upgrading to Next.js 14.2.x.".clone())
+    pnmpm_check(workflow, context, meta, 14, 2, "Compare `next build` wall-clock time, peak memory usage, CSS processing time, and production cache behavior before and after upgrading to Next.js 14.2.x.")
 }
 pub fn check_prefer_nextjs_16_minor_performance_milestone(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
     let meta = prefer_nextjs_16_minor_performance_milestone_meta()
-    pnmpm_check(workflow, context, meta, 16, 5, "Compare `next build` wall-clock time for cold and warm runs with and without a restored `.next/cache`, plus peak memory and disk cache size, before and after upgrading to Next.js 16.5.x.".clone())
+    pnmpm_check(workflow, context, meta, 16, 5, "Compare `next build` wall-clock time for cold and warm runs with and without a restored `.next/cache`, plus peak memory and disk cache size, before and after upgrading to Next.js 16.5.x.")
 }

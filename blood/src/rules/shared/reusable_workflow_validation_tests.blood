@@ -25,7 +25,7 @@ test "reusable validation: heavy direct validation is safe" {
     assert assessment.heavy
     let reason = match assessment.reason {
         .Some(r) => r.clone(),
-        .None => "".clone()
+        .None => ""
     }
     assert reason.contains("heavy direct job(s)")
     assert reason.contains("verify")
@@ -51,7 +51,7 @@ test "reusable validation: unsafe work abstains" {
     assert !assessment.safe
     let reason = match assessment.reason {
         .Some(r) => r.clone(),
-        .None => "".clone()
+        .None => ""
     }
     assert reason.contains("not safe")
     assert reason.contains("upload")
@@ -111,7 +111,7 @@ test "reusable validation: nested call jobs are excluded" {
     assert !assessment.heavy
     let reason = match assessment.reason {
         .Some(r) => r.clone(),
-        .None => "".clone()
+        .None => ""
     }
     assert reason.contains("nested call job(s)")
     assert reason.contains("child")

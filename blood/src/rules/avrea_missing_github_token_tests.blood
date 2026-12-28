@@ -11,7 +11,7 @@ fn amg_wf(env: str, steps: str) -> WorkflowDocument fails { WorkflowParseError }
 }
 
 fn amg_github_token_env() -> str {
-    "    env:\n      GH_TOKEN: $${{ secrets.GITHUB_TOKEN }}\n".clone()
+    "    env:\n      GH_TOKEN: $${{ secrets.GITHUB_TOKEN }}\n"
 }
 
 test "avrea-missing-github-token flags gh release commands" {

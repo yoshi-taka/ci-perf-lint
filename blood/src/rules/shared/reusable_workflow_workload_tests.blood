@@ -6,23 +6,23 @@ test "reusable workload: literal true only accepts complete forms" {
     assert !is_literal_true(.None)
     assert is_literal_true(.Some(.Bool(true)))
     assert !is_literal_true(.Some(.Bool(false)))
-    assert is_literal_true(.Some(.Str("true".clone())))
-    assert is_literal_true(.Some(.Str("  true  ".clone())))
-    assert is_literal_true(.Some(.Str(" $${{ true }} ".clone())))
-    assert !is_literal_true(.Some(.Str("$${{ true".clone())))
-    assert !is_literal_true(.Some(.Str("true }}".clone())))
-    assert !is_literal_true(.Some(.Str("$${{ false }}".clone())))
+    assert is_literal_true(.Some(.Str("true")))
+    assert is_literal_true(.Some(.Str("  true  ")))
+    assert is_literal_true(.Some(.Str(" $${{ true }} ")))
+    assert !is_literal_true(.Some(.Str("$${{ true")))
+    assert !is_literal_true(.Some(.Str("true }}")))
+    assert !is_literal_true(.Some(.Str("$${{ false }}")))
 }
 
 test "reusable workload: has_needs follows presence semantics" {
     assert !has_needs(.None)
     assert !has_needs(.Some(.Null))
-    assert !has_needs(.Some(.Str("   ".clone())))
-    assert has_needs(.Some(.Str("setup".clone())))
+    assert !has_needs(.Some(.Str("   ")))
+    assert has_needs(.Some(.Str("setup")))
     let empty: Vec<YamlValue> = Vec.new()
     assert !has_needs(.Some(.Seq(empty)))
     let items: Vec<YamlValue> = Vec.new()
-    items.push(.Str("setup".clone()))
+    items.push(.Str("setup"))
     assert has_needs(.Some(.Seq(items)))
 }
 

@@ -67,7 +67,7 @@ fn mgbc_has_gradle_build_file(context: RuleContext) -> bool {
             let candidates = "settings.gradle|settings.gradle.kts|build.gradle|build.gradle.kts"
                 .split("|")
             for name in candidates {
-                if scan.cached_has(name.clone()) {
+                if scan.cached_has(name) {
                     return true
                 }
             }
@@ -110,7 +110,7 @@ pub fn check_missing_gradle_build_cache(
         }
         let directories = mgbc_lifecycle_directories(
             entry.text.clone(),
-            entry.working_directory.clone() ?? ".".clone(),
+            entry.working_directory.clone() ?? ".",
         )
         if directories.len() == 0 {
             continue

@@ -79,7 +79,7 @@ pub fn cli_apply_severity_promotion(findings: Vec<Diagnostic>, mode: str) -> Vec
     let out: Vec<Diagnostic> = Vec.new()
     for f in findings {
         let next = f.clone()
-        if next.severity == .Suggestion && cli_strict_fallback_promotable(next.rule_id.clone()) {
+        if next.severity == .Suggestion && cli_strict_fallback_promotable(next.rule_id) {
             next.severity = .Warning
         }
         out.push(next)
@@ -97,7 +97,7 @@ struct CliIndexedFinding {
 }
 
 fn cli_compare_indexed_findings(a: CliIndexedFinding, b: CliIndexedFinding) -> Ordering {
-    cli_compare_findings_order(a.finding.clone(), b.finding.clone())
+    cli_compare_findings_order(a.finding, b.finding)
 }
 
 /// Port of applyLimitedActionsPriority(): add +30 to the top 3 non-repository
@@ -106,7 +106,7 @@ pub fn cli_apply_limited_actions_priority(findings: Vec<Diagnostic>) -> Vec<Diag
     let candidates: Vec<CliIndexedFinding> = Vec.new()
     let index: u64 = 0
     for f in findings.clone() {
-        if cli_is_actions_finding(f.clone()) {
+        if cli_is_actions_finding(f) {
             candidates.push(CliIndexedFinding {
                 index,
                 finding: f.clone(),
@@ -299,7 +299,7 @@ pub fn cli_build_report_data(
     ReportData {
         target_path: target_path.clone(),
         workflow_count,
-        scanned_at: "".clone(),
+        scanned_at: "",
         top_findings: actionable_display.clone(),
         top_aggregated_findings: aggregates,
         findings: actionable_findings,

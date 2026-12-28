@@ -4,7 +4,7 @@ namespace actions_performance_lint
 
 fn sbc_test_env(value: str) -> Map<str, str> {
     let env: Map<str, str> = Map.new()
-    let _ = env.insert("SB_TESTBUILD".clone(), value.clone())
+    let _ = env.insert("SB_TESTBUILD", value.clone())
     env
 }
 

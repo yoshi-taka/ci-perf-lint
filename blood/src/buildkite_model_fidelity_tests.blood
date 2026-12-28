@@ -8,7 +8,7 @@ test "Buildkite plugin weights drive missing timeout and missing if_changed" {
     assert bk_plugin_weight(doc.steps[1].clone()) == "light"
     let docs = Vec.new()
     docs.push(doc.clone())
-    let timeout = collect_missing_timeout_buildkite(docs.clone())
+    let timeout = collect_missing_timeout_buildkite(docs)
     assert timeout.len() == 1
     assert timeout[0].message.contains(":go: vet")
     let if_changed = collect_buildkite_missing_if_changed(docs, .None)
@@ -20,8 +20,8 @@ test "Buildkite plugin weights drive missing timeout and missing if_changed" {
 
 test "Buildkite command reference tracing follows Makefiles and shell scripts" {
     let scan = RepositoryScanContext.new(".")
-    let _ = scan.text_cache.insert("Makefile".clone(), "ci-unit:\n\tNODE_INDEX=$$CIRCLE_NODE_INDEX pytest tests/unit\n".clone())
-    let _ = scan.text_cache.insert("scripts/check.sh".clone(), "npm run lint\n".clone())
+    let _ = scan.text_cache.insert("Makefile", "ci-unit:\n\tNODE_INDEX=$$CIRCLE_NODE_INDEX pytest tests/unit\n")
+    let _ = scan.text_cache.insert("scripts/check.sh", "npm run lint\n")
     let make_trace = trace_command_references("make ci-unit", .Some(scan.clone()))
     assert make_trace.delegates
     assert !make_trace.unresolved
@@ -39,8 +39,8 @@ test "Buildkite docker-compose prebuild reads plugin config file" {
     docs.push(doc)
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert(
-        ".buildkite/docker-compose.yml".clone(),
-        "services:\n  agent:\n    build: .\n".clone(),
+        ".buildkite/docker-compose.yml",
+        "services:\n  agent:\n    build: .\n",
     )
     let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
     assert findings.len() == 1
@@ -74,8 +74,8 @@ test "Buildkite docker-compose execution count uses numeric parallelism only" {
     docs.push(doc)
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert(
-        "docker-compose.yml".clone(),
-        "services:\n  app:\n    build: .\n".clone(),
+        "docker-compose.yml",
+        "services:\n  app:\n    build: .\n",
     )
     let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
     assert findings.len() == 1
@@ -87,8 +87,8 @@ test "Buildkite docker-compose execution count uses numeric parallelism only" {
     numeric_docs.push(numeric_doc)
     let scan2 = RepositoryScanContext.new(".")
     let _ = scan2.text_cache.insert(
-        "docker-compose.yml".clone(),
-        "services:\n  app:\n    build: .\n".clone(),
+        "docker-compose.yml",
+        "services:\n  app:\n    build: .\n",
     )
     let numeric_findings = collect_buildkite_docker_compose_run_without_prebuild(numeric_docs, .Some(scan2))
     assert numeric_findings.len() == 1

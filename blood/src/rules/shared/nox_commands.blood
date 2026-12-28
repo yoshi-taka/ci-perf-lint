@@ -15,7 +15,7 @@ fn nxc_basename(token: str) -> str {
         end -= 1
     }
     if end == 0 {
-        return "".clone()
+        return ""
     }
     let sub = token[..end]
     if sub.contains("/") {
@@ -253,7 +253,7 @@ pub fn collect_nox_commands(
 
         let configured = opaque_directory
             || nxc_env_truthy(env.get("NOX_DEFAULT_VENV_BACKEND") ?? .Null)
-        let noxfile = "noxfile.py".clone()
+        let noxfile = "noxfile.py"
         while mut_index < tokens.len() {
             let arg = tokens[mut_index]
             if arg == "--" {
@@ -276,7 +276,7 @@ pub fn collect_nox_commands(
                     if mut_index < tokens.len() {
                         tokens[mut_index].clone()
                     } else {
-                        "".clone()
+                        ""
                     }
                 }
                 if name == "-f" || name == "--noxfile" {
@@ -538,14 +538,14 @@ pub fn nox_has_backend_choice(scan: RepositoryScanContext, file: str, directory:
         return false
     }
     let dir_norm = if directory == "." || directory.is_empty() || directory == "./" {
-        ".".clone()
+        "."
     } else {
         mbc_posix_normalize(directory.replace("\\", "/"))
     };
     let rel = if dir_norm == "." {
-        mbc_posix_normalize(file.clone())
+        mbc_posix_normalize(file)
     } else {
-        mbc_posix_normalize(mbc_posix_join(dir_norm, file.clone()))
+        mbc_posix_normalize(mbc_posix_join(dir_norm, file))
     };
     match scan.cached_text(rel) {
         .Some(text) => nox_config_has_backend_choice(text),

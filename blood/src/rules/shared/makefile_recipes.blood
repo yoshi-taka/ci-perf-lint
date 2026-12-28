@@ -10,8 +10,8 @@ pub struct MfRecipeGroup {
 
 fn mfr_dir_key(directory: Option<str>) -> str {
     match directory {
-        .Some(value) => mbc_posix_normalize(value.clone()),
-        .None => ".".clone()
+        .Some(value) => mbc_posix_normalize(value),
+        .None => "."
     }
 }
 
@@ -86,7 +86,7 @@ pub fn load_makefile_for_make_command(
     if command.custom_makefile && command.makefile.is_none() {
         return .None
     }
-    let dir = mfr_dir_key(command.directory.clone())
+    let dir = mfr_dir_key(command.directory)
     if dir.starts_with("/") || dir == ".." || dir.starts_with("../") {
         return .None
     }
@@ -98,9 +98,9 @@ pub fn load_makefile_for_make_command(
         }
         .None => {
             let names: Vec<str> = Vec.new()
-            names.push("GNUmakefile".clone())
-            names.push("makefile".clone())
-            names.push("Makefile".clone())
+            names.push("GNUmakefile")
+            names.push("makefile")
+            names.push("Makefile")
             names
         }
     }
@@ -109,7 +109,7 @@ pub fn load_makefile_for_make_command(
         if name.starts_with("/") {
             continue
         }
-        let key = mfr_join_key(dir.clone(), name)
+        let key = mfr_join_key(dir, name)
         let text_opt = scan.cached_text(key)
         match text_opt {
             .Some(text) => {
@@ -126,10 +126,10 @@ pub fn load_makefile_for_make_command(
         if inc.len() == 0 || inc.starts_with("/") {
             continue
         }
-        let key = mfr_join_key(dir.clone(), inc)
+        let key = mfr_join_key(dir, inc)
         let inc_text = scan.cached_text(key) ?? continue
         let inc_parsed = parse_makefile(inc_text)
-        mut_parsed = mfr_merge_makefiles(mut_parsed.clone(), inc_parsed)
+        mut_parsed = mfr_merge_makefiles(mut_parsed, inc_parsed)
     }
     .Some(mut_parsed)
 }
@@ -166,11 +166,11 @@ fn mfr_strip_recipe_prefix(line: str) -> str {
 fn mfr_expanded_recipes_for_targets(parsed: ParsedMakefile, targets: Vec<str>) -> Vec<str> {
     let recipes: Vec<str> = Vec.new()
     for target in targets {
-        for recipe in collect_recipe_chain(target, parsed.clone()) {
-            let expanded = mfp_expand_expression(recipe.clone(), parsed.variables.clone())
+        for recipe in collect_recipe_chain(target, parsed) {
+            let expanded = mfp_expand_expression(recipe, parsed.variables)
             let stripped: Vec<str> = Vec.new()
             for line in expanded.split("\n") {
-                stripped.push(mfr_strip_recipe_prefix(line.clone()))
+                stripped.push(mfr_strip_recipe_prefix(line))
             }
             recipes.push(join_strs(stripped, "\n"))
         }
@@ -195,10 +195,10 @@ pub fn collect_step_makefile_recipe_groups(
         if command.kind != "make" {
             continue
         }
-        match load_makefile_for_make_command(workflow, command.clone(), scan_context) {
+        match load_makefile_for_make_command(workflow, command, scan_context) {
             .None => {}
             .Some(parsed) => {
-                let recipes = mfr_expanded_recipes_for_targets(parsed, command.targets.clone())
+                let recipes = mfr_expanded_recipes_for_targets(parsed, command.targets)
                 if recipes.len() > 0 {
                     groups.push(MfRecipeGroup {
                         directory: command.directory.clone(),

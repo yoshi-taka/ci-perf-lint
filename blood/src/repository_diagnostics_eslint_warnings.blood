@@ -87,7 +87,7 @@ fn erw_runs_advisory(
 ) -> bool {
     let commands = shell_commands(text);
     for words in commands.clone() {
-        let first = if words.len() > 0 { words[0].clone() } else { "".clone() }
+        let first = if words.len() > 0 { words[0].clone() } else { "" }
         if first == "cd" || first == "pushd" || first == "popd" {
             return false
         }
@@ -147,11 +147,11 @@ fn erw_runs_advisory(
         if seen.contains(name.clone()) || seen.len() >= 8 {
             continue
         }
-        match erw_script_command(scripts.clone(), name.clone()) {
+        match erw_script_command(scripts, name) {
             .Some(command) => {
                 let mut_next = seen.clone()
                 mut_next.push(name)
-                if erw_runs_advisory(command, scripts.clone(), legacy, mut_next) {
+                if erw_runs_advisory(command, scripts, legacy, mut_next) {
                     return true
                 }
             }
@@ -261,21 +261,21 @@ fn erw_legacy_warning_names(config: YamlValue) -> Vec<str> {
 }
 
 fn erw_strip_js_comments(text: str) -> str {
-    let out = "".clone()
+    let out = ""
     let n = text.len()
     let i: u64 = 0
     while i < n {
         let b = text.byte(i)
         if b == 47 && i + 1 < n && text.byte(i + 1) == 47 {
-            out.push(" ".clone())
-            out.push(" ".clone())
+            out.push(" ")
+            out.push(" ")
             i += 2
             while i < n && text.byte(i) != 10 {
-                let end = utf8_char_end(text.clone(), i)
+                let end = utf8_char_end(text, i)
                 let width = end - i
                 let k: u64 = 0
                 while k < width {
-                    out.push(" ".clone())
+                    out.push(" ")
                     k += 1
                 }
                 i = end
@@ -283,26 +283,26 @@ fn erw_strip_js_comments(text: str) -> str {
             continue
         }
         if b == 47 && i + 1 < n && text.byte(i + 1) == 42 {
-            out.push(" ".clone())
-            out.push(" ".clone())
+            out.push(" ")
+            out.push(" ")
             i += 2
             while i < n {
                 if text.byte(i) == 42 && i + 1 < n && text.byte(i + 1) == 47 {
-                    out.push(" ".clone())
-                    out.push(" ".clone())
+                    out.push(" ")
+                    out.push(" ")
                     i += 2
                     break
                 }
                 if text.byte(i) == 10 {
-                    out.push("\n".clone())
+                    out.push("\n")
                     i += 1
                     continue
                 }
-                let end = utf8_char_end(text.clone(), i)
+                let end = utf8_char_end(text, i)
                 let width = end - i
                 let k: u64 = 0
                 while k < width {
-                    out.push(" ".clone())
+                    out.push(" ")
                     k += 1
                 }
                 i = end
@@ -311,18 +311,18 @@ fn erw_strip_js_comments(text: str) -> str {
         }
         if b == 34 || b == 39 || b == 96 {
             let quote = b
-            let first_end = utf8_char_end(text.clone(), i)
+            let first_end = utf8_char_end(text, i)
             out.push(text[i..first_end].clone())
             i = first_end
             while i < n {
                 let c = text.byte(i)
                 if c == 92 && i + 1 < n {
-                    let end = utf8_char_end(text.clone(), i + 1)
+                    let end = utf8_char_end(text, i + 1)
                     out.push(text[i..end].clone())
                     i = end
                     continue
                 }
-                let end = utf8_char_end(text.clone(), i)
+                let end = utf8_char_end(text, i)
                 out.push(text[i..end].clone())
                 if c == quote {
                     i = end
@@ -336,7 +336,7 @@ fn erw_strip_js_comments(text: str) -> str {
             }
             continue
         }
-        let end = utf8_char_end(text.clone(), i)
+        let end = utf8_char_end(text, i)
         out.push(text[i..end].clone())
         i = end
     }
@@ -350,7 +350,7 @@ fn erw_flat_warning_names(text: str) -> Vec<str> {
     let cleaned = erw_strip_js_comments(text)
     let n = cleaned.len()
     // Collect rule names that are set to warn/1 in order, tracking overrides.
-    let lower = ascii_lower(cleaned.clone())
+    let lower = ascii_lower(cleaned)
     let mut_pos: u64 = 0
     let mut_found = false
     while mut_pos < n {
@@ -426,7 +426,7 @@ fn erw_flat_warning_names(text: str) -> Vec<str> {
                 continue
             }
             // Parse key: quoted or bare identifier.
-            let mut_key = "".clone()
+            let mut_key = ""
             let kch = block.byte(mut_bpos)
             if kch == 34 || kch == 39 || kch == 96 {
                 let quote = kch
@@ -466,7 +466,7 @@ fn erw_flat_warning_names(text: str) -> Vec<str> {
             }
             if mut_bpos >= bn { break }
             // Parse severity value (or array first element).
-            let mut_sev = "".clone()
+            let mut_sev = ""
             if block.byte(mut_bpos) == 91 {
                 mut_bpos += 1
                 while mut_bpos < bn && (block.byte(mut_bpos) == 32 || block.byte(mut_bpos) == 9 || block.byte(mut_bpos) == 10) {
@@ -538,10 +538,10 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
     let .Some(major) = major_opt else { return findings }
     let legacy = major < 9
     let .Some(scan) = context.scan_context else { return findings }
-    let pkg_text = erw_cached(scan, "package.json".clone()) ?? "".clone()
+    let pkg_text = erw_cached(scan, "package.json") ?? ""
     let pkg_opt = parse_package_json_object_text(pkg_text)
     let pkg = pkg_opt ?? .Null
-    let scripts = erw_package_scripts(pkg.clone())
+    let scripts = erw_package_scripts(pkg)
     let runs_in_ci = {
         let found = false
         for workflow in workflows {
@@ -552,11 +552,11 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
                         continue
                     }
                     let env = workflow_step_env(workflow, job, step)
-                    let has_flat_env = env.contains("ESLINT_USE_FLAT_CONFIG".clone())
+                    let has_flat_env = env.contains("ESLINT_USE_FLAT_CONFIG")
                     if !has_flat_env {
                         let run = step.run ?? ""
                         if run.len() > 0
-                            && erw_runs_advisory(run, scripts.clone(), legacy, Vec.new())
+                            && erw_runs_advisory(run, scripts, legacy, Vec.new())
                         {
                             found = true
                             break
@@ -578,13 +578,13 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
         .split("|")
     let configs: Vec<str> = Vec.new()
     for file in flat_configs.clone() {
-        if erw_has(scan, file.clone()) {
+        if erw_has(scan, file) {
             configs.push(file.clone())
         }
     }
     if legacy {
         for file in legacy_configs.clone() {
-            if erw_has(scan, file.clone()) {
+            if erw_has(scan, file) {
                 configs.push(file.clone())
             }
         }
@@ -603,11 +603,11 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
     let file = if configs.len() == 1 && !package_config {
         configs[0].clone()
     } else if configs.len() == 0 && package_config {
-        "package.json".clone()
+        "package.json"
     } else {
         return findings
     }
-    let text = match erw_cached(scan, file.clone()) {
+    let text = match erw_cached(scan, file) {
         .Some(t) => t,
         .None => return findings
     }
@@ -642,16 +642,16 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
         "CI runs ESLint ${major} with ${warnings.len()} explicitly warning-level rule(s), without --quiet or a warning threshold.".clone()
     }
     let why = if legacy {
-        "Before ESLint 9, --quiet only hides warnings: warning-level rules still execute. Local-only warnings can therefore add unnecessary CI work even when their output is hidden.".clone()
+        "Before ESLint 9, --quiet only hides warnings: warning-level rules still execute. Local-only warnings can therefore add unnecessary CI work even when their output is hidden."
     } else {
-        "ESLint 9 and later still run warning-level rules by default. Opting into --quiet skips their execution, unless --max-warnings is also supplied. Local-only warnings can therefore add unnecessary CI work.".clone()
+        "ESLint 9 and later still run warning-level rules by default. Opting into --quiet skips their execution, unless --max-warnings is also supplied. Local-only warnings can therefore add unnecessary CI work."
     }
     let suggestion = if legacy {
-        "Review warning consumers in CI logs, reports and fixes. If warnings are local-only, turn those rules off in a CI-specific config while retaining local warnings and error rules. Adding --quiet is not a performance fix before ESLint 9. Check rule side effects such as markVariableAsUsed before disabling rules.".clone()
+        "Review warning consumers in CI logs, reports and fixes. If warnings are local-only, turn those rules off in a CI-specific config while retaining local warnings and error rules. Adding --quiet is not a performance fix before ESLint 9. Check rule side effects such as markVariableAsUsed before disabling rules."
     } else {
-        "Review warning consumers in CI logs, reports and fixes. If warnings are local-only, consider --quiet on the CI invocation, retaining local warnings. Do not combine it with --max-warnings for this optimization. Check rule side effects such as markVariableAsUsed before skipping warning rules.".clone()
+        "Review warning consumers in CI logs, reports and fixes. If warnings are local-only, consider --quiet on the CI invocation, retaining local warnings. Do not combine it with --max-warnings for this optimization. Check rule side effects such as markVariableAsUsed before skipping warning rules."
     }
-    let measurement = "Compare ESLint wall-clock time on identical CI inputs and runner resources. Confirm required error checks and reports remain correct; no speedup is guaranteed.".clone()
+    let measurement = "Compare ESLint wall-clock time on identical CI inputs and runner resources. Confirm required error checks and reports remain correct; no speedup is guaranteed."
     let ai = if legacy {
         "Review ${file} and CI ESLint entrypoints. Disable local-only warning rules in a CI-specific config; do not suggest --quiet alone as an optimization on ESLint 8 or earlier. Keep local feedback and warning-based quality gates intact. Review markVariableAsUsed side effects. ESLint 9+ skips warning analysis with --quiet, but not when --max-warnings is supplied.".clone()
     } else {
@@ -666,7 +666,7 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
     let diagnostic = rd_build_diagnostic(
         context,
         meta,
-        file.clone(),
+        file,
         message,
         why,
         suggestion,

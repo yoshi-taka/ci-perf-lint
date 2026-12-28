@@ -52,7 +52,7 @@ fn mbc_assignment_value(token: str) -> str {
     if eq + 1 <= token.len() {
         token[eq + 1..].clone()
     } else {
-        "".clone()
+        ""
     }
 }
 
@@ -90,16 +90,16 @@ fn mbc_posix_normalize(raw: str) -> str {
         }
         if part == ".." {
             if stack.len() > 0 && stack[stack.len() - 1] != ".." {
-                let popped = stack.pop() catch { _ => "".clone() }
+                let popped = stack.pop() catch { _ => "" }
                 let _ = popped
             } else if !absolute {
-                stack.push("..".clone())
+                stack.push("..")
             }
             continue
         }
         stack.push(part.clone())
     }
-    let out = if absolute { "/".clone() } else { "".clone() }
+    let out = if absolute { "/" } else { "" }
     let i: u64 = 0
     while i < stack.len() {
         if i > 0 {
@@ -109,7 +109,7 @@ fn mbc_posix_normalize(raw: str) -> str {
         i += 1
     }
     if out.len() == 0 {
-        if absolute { "/".clone() } else { ".".clone() }
+        if absolute { "/" } else { "." }
     } else {
         out
     }
@@ -211,7 +211,7 @@ fn mbc_make_arguments(args: Vec<str>, directory_in: Option<str>) -> MakeArgument
                     index += 1
                     args[index].clone()
                 } else {
-                    "".clone()
+                    ""
                 }
                 if value.len() == 0 {
                     inactive = true
@@ -243,16 +243,16 @@ fn mbc_make_arguments(args: Vec<str>, directory_in: Option<str>) -> MakeArgument
                         inactive = true
                     }
                     if mbc_short_values_has(flag) || flag == 108 {
-                        let rest = if position + 1 < arg.len() { arg[position + 1..].clone() } else { "".clone() }
+                        let rest = if position + 1 < arg.len() { arg[position + 1..].clone() } else { "" }
                         let value = if rest.len() > 0 {
                             rest
                         } else if flag == 108 && (index + 1 >= args.len() || mbc_is_digits(args[index + 1])) {
-                            "".clone()
+                            ""
                         } else if index + 1 < args.len() {
                             index += 1
                             args[index].clone()
                         } else {
-                            "".clone()
+                            ""
                         }
                         if flag == 67 {
                             if value.len() > 0 {
@@ -292,7 +292,7 @@ fn mbc_make_flag_value_is_parallel(value: YamlValue) -> bool {
         .Str(s) => s.clone(),
         .Int(i) => "$i",
         .Float(f) => "$f",
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Bool(b) => if b { "true" } else { "false" },
         _ => return true
     }
     if text.len() == 0 {
@@ -321,7 +321,7 @@ fn mbc_cmake_parallel_environment(environment: Map<str, YamlValue>) -> bool {
         .Str(s) => s.clone(),
         .Int(i) => "$i",
         .Float(f) => "$f",
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Bool(b) => if b { "true" } else { "false" },
         _ => return true
     }
     if text.len() == 0 {
@@ -473,7 +473,7 @@ pub fn collect_make_build_commands(
         if executable == "make" || executable == "gmake" {
             let parsed = mbc_make_arguments(args, directory)
             results.push(MakeBuildCommand {
-                kind: "make".clone(),
+                kind: "make",
                 text: command.clone(),
                 directory: parsed.directory.clone(),
                 targets: parsed.targets.clone(),
@@ -504,7 +504,7 @@ pub fn collect_make_build_commands(
             }
             if build && mut_preset {
                 results.push(MakeBuildCommand {
-                    kind: "cmake".clone(),
+                    kind: "cmake",
                     text: command.clone(),
                     directory: .None,
                     targets: Vec.new(),
@@ -564,7 +564,7 @@ pub fn collect_make_build_commands(
                         astate += 1
                         args[astate].clone()
                     } else {
-                        "".clone()
+                        ""
                     }
                     if name == "--build" || name == "-B" {
                         if value.len() > 0 {
@@ -591,7 +591,7 @@ pub fn collect_make_build_commands(
                 continue
             }
             results.push(MakeBuildCommand {
-                kind: if build { "cmake".clone() } else { "cmake-configure".clone() },
+                kind: if build { "cmake" } else { "cmake-configure" },
                 text: command.clone(),
                 directory: mut_build_directory.clone(),
                 targets: Vec.new(),

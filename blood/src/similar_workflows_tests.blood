@@ -2,11 +2,11 @@ namespace actions_performance_lint
 
 fn sw_wf(path: str, concurrency: str, timeout: str) -> WorkflowDocument fails { WorkflowParseError } {
     let concurrency_block = if concurrency.len() > 0 {
-        "concurrency:\n  group: ci\n  cancel-in-progress: true\n".clone()
+        "concurrency:\n  group: ci\n  cancel-in-progress: true\n"
     } else {
-        "".clone()
+        ""
     }
-    let timeout_line = if timeout.len() > 0 { "    timeout-minutes: $timeout\n" } else { "".clone() }
+    let timeout_line = if timeout.len() > 0 { "    timeout-minutes: $timeout\n" } else { "" }
     parse_workflow(
         path,
         "",
@@ -25,15 +25,15 @@ test "similar workflow index finds concurrency and timeout consensus" {
     assert signals.concurrency[0].workflow_path == "w1.yml"
     assert signals.concurrency[0].peer_count == 3
     assert signals.concurrency[0].peer_workflow_paths.len() == 3
-    assert signals.index.concurrency.contains("w1.yml".clone())
+    assert signals.index.concurrency.contains("w1.yml")
 
     assert signals.timeout_minutes.len() == 1
     assert signals.timeout_minutes[0].workflow_path == "w1.yml"
     assert signals.timeout_minutes[0].job_id == "test"
     assert signals.timeout_minutes[0].peer_count == 3
-    assert signals.timeout_minutes[0].peer_job_labels.contains("w2.yml:test".clone())
+    assert signals.timeout_minutes[0].peer_job_labels.contains("w2.yml:test")
     let by_wf = signals.index.timeout_minutes.get("w1.yml") ?? Map.new()
-    assert by_wf.contains("test".clone())
+    assert by_wf.contains("test")
 }
 
 test "similar workflow index stays empty below peer threshold" {

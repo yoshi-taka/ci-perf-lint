@@ -7,11 +7,11 @@ test "source audit lexer parses tight syntax and multiple declarations per line"
     )
     assert audit.imports.len() == 4
     assert audit.imports[0].source == "pkg"
-    assert audit.imports[0].names.contains("a".clone())
+    assert audit.imports[0].names.contains("a")
     assert audit.imports[0].restricted
     assert audit.imports[1].source == "side"
     assert !audit.imports[1].restricted
-    assert audit.imports[2].names.contains("x".clone())
+    assert audit.imports[2].names.contains("x")
     assert audit.imports[2].restricted
     assert audit.imports[3].is_namespace
     assert audit.imports[3].restricted
@@ -52,10 +52,10 @@ test "source audit supports type-only specifiers and string import/export names"
     assert !audit.imports[0].restricted
     assert audit.imports[0].names.len() == 0
     assert audit.imports[1].restricted
-    assert audit.imports[1].names.contains("B".clone())
-    assert !audit.imports[1].names.contains("A".clone())
+    assert audit.imports[1].names.contains("B")
+    assert !audit.imports[1].names.contains("A")
     assert audit.imports[2].restricted
-    assert audit.imports[2].names.contains("x-y".clone())
+    assert audit.imports[2].names.contains("x-y")
     assert !audit.imports[3].restricted
 }
 
@@ -97,11 +97,11 @@ test "source audit external snapshots require exact top-level syntax and parse e
 test "source audit resolves dotted omitted extensions through repository files" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let scan = RepositoryScanContext.new(".")
-        let _ = scan.known_paths.insert("src/app.controller.ts".clone())
-        let _ = scan.known_paths.insert("src/a.ts".clone())
+        let _ = scan.known_paths.insert("src/app.controller.ts")
+        let _ = scan.known_paths.insert("src/a.ts")
         let _ = scan.text_cache.insert(
-            "src/a.ts".clone(),
-            "import { x } from \"./app.controller\";\n".clone(),
+            "src/a.ts",
+            "import { x } from \"./app.controller\";\n",
         )
         let audit = collect_source_audit(mut scan)
         assert audit.imports.len() == 1
@@ -126,21 +126,21 @@ test "source audit skips unsupported component scripts and commented scripts" {
         "<!-- <script>\nimport { A } from \"antd\";\n</script> -->\n<script lang=\"coffee\">\nimport { B } from \"antd\";\n</script>\n<script setup lang=\"ts\">\nimport { C } from \"antd\";\n</script>\n",
     )
     assert audit.imports.len() == 1
-    assert audit.imports[0].names.contains("C".clone())
+    assert audit.imports[0].names.contains("C")
     assert audit.imports[0].line == 8
 }
 
 test "source audit omitted extension resolution distinguishes exact ambiguous and asset targets" {
     let files: Vec<str> = Vec.new()
-    files.push("src/exact.controller.ts".clone())
-    files.push("src/exact.controller.js".clone())
-    files.push("src/amb.controller.ts".clone())
-    files.push("src/amb.controller.js".clone())
-    files.push("src/unique.controller.ts".clone())
-    files.push("src/logo.svg".clone())
-    files.push("src/logo.svg.ts".clone())
-    files.push("src/two.ts".clone())
-    files.push("src/two.tsx".clone())
+    files.push("src/exact.controller.ts")
+    files.push("src/exact.controller.js")
+    files.push("src/amb.controller.ts")
+    files.push("src/amb.controller.js")
+    files.push("src/unique.controller.ts")
+    files.push("src/logo.svg")
+    files.push("src/logo.svg.ts")
+    files.push("src/two.ts")
+    files.push("src/two.tsx")
     let source = "import \"./exact.controller\";\nimport \"./amb.controller\";\nimport \"./unique.controller\";\nimport \"./missing.controller\";\nimport \"./logo.svg\";\nimport \"./logo.svg?raw\";\nimport \"./two\";\nimport \"./two.ts\";"
     let audit = source_audit_parse_with_files("src/a.ts", source, files)
     assert audit.imports.len() == 8
@@ -164,16 +164,16 @@ test "source audit omitted extension lookup is stable across large unordered fil
         files.push("assets/$i.svg".clone())
         i += 1
     }
-    files.push("src/exact.controller.ts".clone())
-    files.push("src/exact.controller.js".clone())
-    files.push("src/amb.controller.ts".clone())
-    files.push("src/amb.controller.js".clone())
-    files.push("src/only.controller.ts".clone())
-    files.push("src/only.controller.ts".clone())
-    files.push("assets/logo.svg".clone())
-    files.push("assets/logo.svg.ts".clone())
+    files.push("src/exact.controller.ts")
+    files.push("src/exact.controller.js")
+    files.push("src/amb.controller.ts")
+    files.push("src/amb.controller.js")
+    files.push("src/only.controller.ts")
+    files.push("src/only.controller.ts")
+    files.push("assets/logo.svg")
+    files.push("assets/logo.svg.ts")
     let scripts = "import \"./exact.controller\";\nimport \"./amb.controller\";\nimport \"./only.controller\";\nimport \"./absent.controller\";\nimport \"../assets/logo.svg\";\nimport \"../assets/logo.svg?url\";"
-    let audit = source_audit_parse_with_files("src/main.ts", scripts, files.clone())
+    let audit = source_audit_parse_with_files("src/main.ts", scripts, files)
     assert audit.imports.len() == 6
     assert !audit.imports[0].extensions
     assert !audit.imports[1].extensions
@@ -223,7 +223,7 @@ test "source audit marks SVG component imports used with JSX props" {
 
 test "source audit parses JSX inside braced expressions and nested delimiters" {
     let source = "import { Button } from \"antd\";\nexport const A = () => <Button icon={<X />} title=\"/\">Don't</Button>;\nexport const B = () => <><Outer><Inner icon={<X data={\"/\"} />} /></Outer></>;\nexport const C = () => <div>{/a/.test(\"a\") ? <X /> : null}</div>;\nexport const D = () => <Wrap icon={<X a={/[a/]/.test(\"/\") ? <Y /> : null} />} />;\nexport const E = () => <Outer {...props} icon={<Inner><X /></Inner>}>can't</Outer>;\nexport const F = () => `$${<Z />}`;\nexport const G = () => <svg:path xlink:href=\"#a\" data-id=\"x\" />;\nexport const H = () => <Foo.Bar hidden={<X />} />;\nexport const I = () => <X attr='a/b' />;\nexport const J = () => <div>{/* <Broken /> */}{value / 2}<X /></div>;\n"
-    let tsx = source_audit_parse("src/Icon.tsx", source.clone())
+    let tsx = source_audit_parse("src/Icon.tsx", source)
     assert !tsx.failed
     assert tsx.imports.len() == 1
     assert tsx.imports[0].source == "antd"
@@ -235,14 +235,14 @@ test "source audit parses JSX inside braced expressions and nested delimiters" {
 
 test "source audit rejects JSX in js and ts like oxc while parsing jsx and tsx" {
     let source = "import { Button } from \"antd\";\nexport const A = () => <Button icon={<X />} />;\n"
-    let js = source_audit_parse("src/app.js", source.clone())
+    let js = source_audit_parse("src/app.js", source)
     assert js.failed
     assert js.imports.len() == 0
-    let mjs = source_audit_parse("src/app.mjs", source.clone())
+    let mjs = source_audit_parse("src/app.mjs", source)
     assert mjs.failed
-    let ts = source_audit_parse("src/app.ts", source.clone())
+    let ts = source_audit_parse("src/app.ts", source)
     assert ts.failed
-    let jsx = source_audit_parse("src/app.jsx", source.clone())
+    let jsx = source_audit_parse("src/app.jsx", source)
     assert !jsx.failed
     assert jsx.imports.len() == 1
     let tsx = source_audit_parse("src/app.tsx", source)
@@ -258,9 +258,9 @@ test "source audit rejects JSX in js and ts like oxc while parsing jsx and tsx" 
 
 test "source audit file-set parser keeps omitted extension and component resolution" {
     let files: Set<str> = Set.new()
-    let _ = files.insert("src/exact.controller.ts".clone())
-    let _ = files.insert("src/exact.controller.js".clone())
-    let _ = files.insert("src/only.controller.ts".clone())
+    let _ = files.insert("src/exact.controller.ts")
+    let _ = files.insert("src/exact.controller.js")
+    let _ = files.insert("src/only.controller.ts")
     let audit = source_audit_parse_with_file_set(
         "src/main.ts",
         "import \"./exact.controller\";\nimport \"./only.controller\";\nimport \"./absent.controller\";",

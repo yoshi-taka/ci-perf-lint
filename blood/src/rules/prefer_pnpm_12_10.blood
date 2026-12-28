@@ -15,11 +15,11 @@ fn version_label(v: Option<YamlValue>) -> str {
             .Str(s) => s.clone(),
             .Int(i) => "$i",
             .Float(f) => "$f",
-            .Bool(b) => if b { "true".clone() } else { "false".clone() },
-            .Null => "null".clone(),
-            _ => "".clone()
+            .Bool(b) => if b { "true" } else { "false" },
+            .Null => "null",
+            _ => ""
         },
-        .None => "undefined".clone()
+        .None => "undefined"
     }
 }
 

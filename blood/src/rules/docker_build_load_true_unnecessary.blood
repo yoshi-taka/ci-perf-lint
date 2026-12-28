@@ -24,7 +24,7 @@ fn step_with_value(d: YamlDoc, step: WorkflowStep, key: str) -> Option<YamlValue
 fn step_has_load_true(d: YamlDoc, step: WorkflowStep) -> bool {
     let uses = match step.uses {
         .Some(u) => ascii_lower(u),
-        .None => "".clone()
+        .None => ""
     }
     if !(uses.starts_with("docker/build-push-action@")
         || uses.starts_with("depot/build-push-action@")
@@ -51,7 +51,7 @@ fn split_tags(s: str) -> Vec<str> {
             if !t.is_empty() {
                 out.push(t.clone())
             }
-            cur = "".clone()
+            cur = ""
         } else {
             push_char_at(mut cur, s, i)
         }
@@ -201,7 +201,7 @@ fn output_loads_docker(value: str) -> bool {
         let b = value.byte(i)
         if b == 10 || b == 13 || b == 59 {
             entries.push(cur.clone())
-            cur = "".clone()
+            cur = ""
         } else {
             push_char_at(mut cur, value, i)
         }
@@ -355,7 +355,7 @@ pub fn check_docker_build_load_true_unnecessary(workflow: WorkflowDocument) -> V
             let hint = tags_hint(.Some(tags))
             let uses = match step.uses {
                 .Some(u) => ascii_lower(u),
-                .None => "".clone()
+                .None => ""
             }
             let action = if uses.starts_with("depot/") {
                 "depot/build-push-action"

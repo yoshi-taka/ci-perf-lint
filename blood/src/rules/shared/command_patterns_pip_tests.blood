@@ -6,7 +6,7 @@ fn pip_label(text: str) -> str {
             .Some(r) => "cmd=${i.command}|rep=$r".clone(),
             .None => "cmd=${i.command}|rep=<none>".clone()
         },
-        .None => "<undefined>".clone()
+        .None => "<undefined>"
     }
 }
 

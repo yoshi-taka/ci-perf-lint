@@ -370,7 +370,7 @@ fn wd_requests_details(command: str) -> bool {
 
 fn wd_strip_prefix_ws(text: str, word: str) -> str {
     if text == word {
-        return "".clone()
+        return ""
     }
     if text.starts_with(word) {
         let k = word.len()

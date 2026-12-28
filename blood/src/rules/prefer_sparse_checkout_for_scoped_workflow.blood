@@ -217,8 +217,8 @@ fn psc_invocation_text(words: Vec<str>) -> str {
 
 fn psc_value_text(value: YamlValue) -> str {
     match value {
-        .Null => "".clone(),
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Null => "",
+        .Bool(b) => if b { "true" } else { "false" },
         .Int(n) => "$n",
         .Float(f) => "$f",
         .Str(s) => s.clone(),
@@ -233,7 +233,7 @@ fn psc_value_text(value: YamlValue) -> str {
         .Map(pairs) => {
             let out = " "
             for pair in pairs {
-                out.push(pair.key.clone())
+                out.push(pair.key)
                 out.push(" ")
                 out.push(psc_value_text(pair.value))
                 out.push(" ")
@@ -262,9 +262,9 @@ fn psc_has_agentic_repository_inspection(
         let with_text = match step.uses {
             .Some(_) => match step.with_value(workflow) {
                 .Some(value) => psc_value_text(value),
-                .None => "".clone()
+                .None => ""
             },
-            .None => "".clone()
+            .None => ""
         }
         let text = ascii_lower("$identity $commands_text $with_text")
         if psc_agent_word_match(identity)
@@ -360,9 +360,9 @@ pub fn check_prefer_sparse_checkout_for_scoped_workflow(
             "Add checkout sparse-checkout entries for the visible subtrees this job actually uses, and preserve any branch, release, or git-metadata behavior the workflow depends on.${sparse_index_note}"
         }
         let measurement_hint = if has_full_history_signal {
-            "Compare checkout duration, transferred data, and total job time before and after adding sparse-checkout while keeping the same history depth.".clone()
+            "Compare checkout duration, transferred data, and total job time before and after adding sparse-checkout while keeping the same history depth."
         } else {
-            "Compare checkout duration, transferred data, and total job time before and after adding sparse-checkout, and verify that any branch or release workflow logic still behaves the same.".clone()
+            "Compare checkout duration, transferred data, and total job time before and after adding sparse-checkout, and verify that any branch or release workflow logic still behaves the same."
         }
         let ai_handoff = if has_full_history_signal {
             "Review ${workflow.relative_path} job \"${job.id}\" and consider adding sparse-checkout for the visible working-tree paths it uses while keeping history available if the current release or build logic still needs it.".clone()

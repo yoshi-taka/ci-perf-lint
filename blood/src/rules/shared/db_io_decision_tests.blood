@@ -29,7 +29,7 @@ test "db-io-decision checks service optimization" {
     assert dbio_service_is_optimized(.Postgres, "postgres:17", "--tmpfs /var/lib/postgresql/data", .None)
     assert !dbio_service_is_optimized(.Postgres, "postgres:17", "--tmpfs /tmp", .None)
     let pairs: Vec<YamlPair> = Vec.new()
-    pairs.push(YamlPair { key: "PGOPTIONS".clone(), value: .Str("-c fsync=off".clone()) })
+    pairs.push(YamlPair { key: "PGOPTIONS", value: .Str("-c fsync=off") })
     let env = YamlValue.Map(pairs)
     assert !dbio_service_is_optimized(.Postgres, "postgres:17", "", .Some(env))
 }

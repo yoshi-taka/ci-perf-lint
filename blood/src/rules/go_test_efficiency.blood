@@ -90,15 +90,15 @@ pub fn check_go_test_repeats_vet_after_go_vet_with_context(
                 step,
                 context.scan_context,
             )
-            let runs_vet = gte_runs_go_vet(run.clone())
-            let runs_test = gte_runs_go_test_without_vet_off(run.clone())
+            let runs_vet = gte_runs_go_vet(run)
+            let runs_test = gte_runs_go_test_without_vet_off(run)
             let recipes_vet = false
             let recipes_test = false
             for recipe in recipes.clone() {
-                if gte_runs_go_vet(recipe.clone()) {
+                if gte_runs_go_vet(recipe) {
                     recipes_vet = true
                 }
-                if gte_runs_go_test_without_vet_off(recipe.clone()) {
+                if gte_runs_go_test_without_vet_off(recipe) {
                     recipes_test = true
                 }
             }

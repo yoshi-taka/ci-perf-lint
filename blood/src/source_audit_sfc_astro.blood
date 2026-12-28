@@ -10,7 +10,7 @@ fn sfc_astro_note(mut ast: SfcAstroRun, message: str) {
 
 fn sfc_astro_syntax(mut ast: SfcAstroRun) -> SfcExtractResult {
     let incomplete = ast.incomplete.clone()
-    incomplete.push("Astro syntax errors or unsupported boundaries".clone())
+    incomplete.push("Astro syntax errors or unsupported boundaries")
     SfcExtractResult {
         regions: Vec.new(),
         references: Vec.new(),
@@ -22,13 +22,13 @@ fn sfc_astro_add(mut ast: SfcAstroRun, reg: SfcRegion, attribute: bool) {
     if attribute {
         ast.attributes += 1
         if ast.attributes > 128 {
-            sfc_astro_note(mut ast, "attribute expression budget exhausted".clone())
+            sfc_astro_note(mut ast, "attribute expression budget exhausted")
             return
         }
     } else {
         ast.metadata += 1
         if ast.metadata > 145 {
-            sfc_astro_note(mut ast, "script/expression metadata budget exhausted".clone())
+            sfc_astro_note(mut ast, "script/expression metadata budget exhausted")
             return
         }
     }
@@ -55,7 +55,7 @@ fn sfc_astro_expression_empty(source: str, start: u64, end: u64) -> bool {
             continue
         }
         if b == 47 && i + 1 < end && source.byte(i + 1) == 42 {
-            let close_opt = sfc_find_from(source, i + 2, "*/".clone())
+            let close_opt = sfc_find_from(source, i + 2, "*/")
             match close_opt {
                 .Some(close) => {
                     if close + 2 > end {
@@ -85,8 +85,8 @@ fn sfc_astro_expression(
     sfc_astro_add(mut ast, SfcRegion {
         start: start,
         end: end,
-        language: "tsx".clone(),
-        role: "template".clone(),
+        language: "tsx",
+        role: "template",
         statements: false,
         declaration: false,
         prefix: .None,
@@ -95,7 +95,7 @@ fn sfc_astro_expression(
     }, attribute)
     sfc_astro_note(
         mut ast,
-        "template imports audited; template snapshot provenance is not inferred".clone(),
+        "template imports audited; template snapshot provenance is not inferred",
     )
 }
 
@@ -133,7 +133,7 @@ fn sfc_astro_tag_at(
 ) -> Option<SfcTag> {
     if start + 2 <= source.len() && source.byte(start) == 60 && source.byte(start + 1) == 62 {
         return .Some(SfcTag {
-            name: "".clone(),
+            name: "",
             closing: false,
             self_closing: false,
             end: start + 2,
@@ -144,7 +144,7 @@ fn sfc_astro_tag_at(
         && source.byte(start + 1) == 47 && source.byte(start + 2) == 62
     {
         return .Some(SfcTag {
-            name: "".clone(),
+            name: "",
             closing: true,
             self_closing: false,
             end: start + 3,
@@ -166,7 +166,7 @@ fn sfc_astro_attribute_expressions(
         if attr.name.len() == 0 {
             let lead = sfc_skip_ws(source, attr.start)
             let start = if lead > attr.end { attr.end } else { lead }
-            let start = if start + 3 <= attr.end && sfc_bytes_eq(source, start, "...".clone()) {
+            let start = if start + 3 <= attr.end && sfc_bytes_eq(source, start, "...") {
                 start + 3
             } else {
                 start
@@ -204,20 +204,20 @@ pub fn sfc_astro_jsx_end(
     if depth >= 64 {
         return .None
     }
-    let cached = sfc_astro_jsx_cache_get(ast.clone(), start)
+    let cached = sfc_astro_jsx_cache_get(ast, start)
     match cached {
         .Some(v) => return .Some(v),
         .None => {}
     }
     if ast.jsx_spans.len() >= 512 {
-        sfc_astro_note(mut ast, "JSX metadata budget exhausted".clone())
+        sfc_astro_note(mut ast, "JSX metadata budget exhausted")
         return .None
     }
     let stack: Vec<str> = Vec.new()
     let index = start
     while index < source.len() {
-        if sfc_bytes_eq(source, index, "<!--".clone()) {
-            let end_opt = sfc_find_from(source, index + 4, "-->".clone())
+        if sfc_bytes_eq(source, index, "<!--") {
+            let end_opt = sfc_find_from(source, index + 4, "-->")
             let end = match end_opt {
                 .Some(v) => v,
                 .None => return .None,
@@ -245,18 +245,18 @@ pub fn sfc_astro_jsx_end(
                 if stack.len() == 0 {
                     return .None
                 }
-                let popped = stack.pop() catch { _ => "".clone() }
+                let popped = stack.pop() catch { _ => "" }
                 if popped != tag.name {
                     return .None
                 }
-            } else if !tag.self_closing && !sfc_is_void_tag(tag.name.clone()) {
+            } else if !tag.self_closing && !sfc_is_void_tag(tag.name) {
                 if stack.len() >= 256 {
                     return .None
                 }
                 stack.push(tag.name.clone())
             }
             if !tag.closing
-                && !sfc_astro_attribute_expressions(mut ast, source, tag.clone())
+                && !sfc_astro_attribute_expressions(mut ast, source, tag)
             {
                 return .None
             }
@@ -276,15 +276,15 @@ pub fn sfc_astro_jsx_end(
 
 fn sfc_astro_script(mut ast: SfcAstroRun, source: str, tag: SfcTag, end: u64) {
     let mut_has_src = false
-    let mut_src_value = "".clone()
+    let mut_src_value = ""
     let mut_src_dynamic = false
     let mut_src_boolean = false
     let mut_src_name_start: u64 = 0
     let mut_any_dynamic = false
     let mut_has_type = false
-    let mut_type_value = "".clone()
+    let mut_type_value = ""
     let mut_has_lang = false
-    let mut_lang_value = "".clone()
+    let mut_lang_value = ""
     for attr in tag.attributes.clone() {
         if attr.dynamic {
             mut_any_dynamic = true
@@ -312,19 +312,19 @@ fn sfc_astro_script(mut ast: SfcAstroRun, source: str, tag: SfcTag, end: u64) {
                 offset: mut_src_name_start,
             })
         } else {
-            sfc_astro_note(mut ast, "external reference budget exhausted".clone())
+            sfc_astro_note(mut ast, "external reference budget exhausted")
         }
     }
     if mut_has_src || mut_any_dynamic {
-        sfc_astro_note(mut ast, "external or dynamic script attributes".clone())
+        sfc_astro_note(mut ast, "external or dynamic script attributes")
         return
     }
     if mut_has_type && mut_type_value.len() > 0
         && !(mut_type_value == "module" || mut_type_value == "text/javascript"
             || mut_type_value == "application/javascript")
     {
-        if !sfc_string_contains(mut_type_value.clone(), "json".clone()) {
-            sfc_astro_note(mut ast, "unsupported script type".clone())
+        if !sfc_string_contains(mut_type_value, "json") {
+            sfc_astro_note(mut ast, "unsupported script type")
         }
         return
     }
@@ -333,21 +333,21 @@ fn sfc_astro_script(mut ast: SfcAstroRun, source: str, tag: SfcTag, end: u64) {
             || mut_lang_value == "ts" || mut_lang_value == "typescript"
             || mut_lang_value == "jsx" || mut_lang_value == "tsx")
     {
-        sfc_astro_note(mut ast, "unsupported script language".clone())
+        sfc_astro_note(mut ast, "unsupported script language")
         return
     }
     let language = if mut_has_lang {
         mut_lang_value.clone()
     } else if tag.attributes.len() > 0 {
-        "js".clone()
+        "js"
     } else {
-        "ts".clone()
+        "ts"
     }
     sfc_astro_add(mut ast, SfcRegion {
         start: tag.end,
         end: end,
         language: language,
-        role: "".clone(),
+        role: "",
         statements: false,
         declaration: false,
         prefix: .None,
@@ -462,8 +462,8 @@ pub fn sfc_astro_extract(source: str) -> SfcExtractResult {
                     sfc_astro_add(mut ast, SfcRegion {
                         start: start,
                         end: close_start,
-                        language: "ts".clone(),
-                        role: "".clone(),
+                        language: "ts",
+                        role: "",
                         statements: false,
                         declaration: false,
                         prefix: .None,
@@ -479,8 +479,8 @@ pub fn sfc_astro_extract(source: str) -> SfcExtractResult {
     }
     let stack: Vec<str> = Vec.new()
     while index < source.len() {
-        if sfc_bytes_eq(source, index, "<!--".clone()) {
-            let end_opt = sfc_find_from(source, index + 4, "-->".clone())
+        if sfc_bytes_eq(source, index, "<!--") {
+            let end_opt = sfc_find_from(source, index + 4, "-->")
             let end = match end_opt {
                 .Some(v) => v,
                 .None => return sfc_astro_syntax(mut ast),
@@ -512,29 +512,29 @@ pub fn sfc_astro_extract(source: str) -> SfcExtractResult {
             if stack.len() == 0 {
                 return sfc_astro_syntax(mut ast)
             }
-            let popped = stack.pop() catch { _ => "".clone() }
+            let popped = stack.pop() catch { _ => "" }
             if popped != tag.name {
                 return sfc_astro_syntax(mut ast)
             }
             continue
         }
-        if !sfc_astro_attribute_expressions(mut ast, source, tag.clone()) {
+        if !sfc_astro_attribute_expressions(mut ast, source, tag) {
             return sfc_astro_syntax(mut ast)
         }
         if tag.name == "script" || tag.name == "style" {
             let end_span = if tag.self_closing {
                 SfcSpan { start: tag.end, end: tag.end }
             } else {
-                match sfc_raw_end(source, tag.name.clone(), tag.end) {
+                match sfc_raw_end(source, tag.name, tag.end) {
                     .Some(v) => v,
                     .None => return sfc_astro_syntax(mut ast),
                 }
             }
             if tag.name == "script" {
-                sfc_astro_script(mut ast, source, tag.clone(), end_span.start)
+                sfc_astro_script(mut ast, source, tag, end_span.start)
             }
             index = end_span.end
-        } else if !tag.self_closing && !sfc_is_void_tag(tag.name.clone()) {
+        } else if !tag.self_closing && !sfc_is_void_tag(tag.name) {
             if stack.len() >= 256 {
                 return sfc_astro_syntax(mut ast)
             }

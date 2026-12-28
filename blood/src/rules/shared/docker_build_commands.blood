@@ -65,7 +65,7 @@ pub fn build_options(args: Vec<str>) -> Vec<(str, str)> {
             if arg.starts_with("-o") && arg.len() > 2 {
                 let v = arg[2..]
                 let value = if v.starts_with("=") { v[1..] } else { v }
-                out.push(("-o".clone(), value.clone()))
+                out.push(("-o", value.clone()))
             } else {
                 let equals = if arg.contains("=") { arg.find("=") ?? 0 } else { arg.len() }
                 let name = arg[..equals].clone()
@@ -73,9 +73,9 @@ pub fn build_options(args: Vec<str>) -> Vec<(str, str)> {
                     out.push((name, arg[equals + 1..].clone()))
                 } else if in_strs(docker_value_options(), name) {
                     index += 1
-                    out.push((name, if index < args.len() { args[index].clone() } else { "".clone() }))
+                    out.push((name, if index < args.len() { args[index].clone() } else { "" }))
                 } else {
-                    out.push((name, "true".clone()))
+                    out.push((name, "true"))
                 }
             }
         }

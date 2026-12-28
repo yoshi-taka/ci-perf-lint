@@ -46,13 +46,13 @@ fn ho_render_source_location(finding: Diagnostic, options: RenderOptions) -> str
 }
 
 fn ho_rendered_locations(finding: AggregatedFinding) -> str {
-    let first = rr_first_location(finding.locations.clone())
+    let first = rr_first_location(finding.locations)
     if finding.locations.len() == 1 {
         first
     } else if finding.locations.len() > 1 {
         "${first} +${finding.locations.len() - 1} more"
     } else {
-        "".clone()
+        ""
     }
 }
 
@@ -127,7 +127,7 @@ pub fn render_handoff(report: ReportData, options: RenderOptions) -> str {
             }
             if finding.scope == .Some(.Repository) && finding.locations.len() >= 2 {
                 let list = rr_render_backticked_list_with_remainder(
-                    finding.locations.clone(),
+                    finding.locations,
                     rr_affected_location_limit(options),
                     options,
                 )
@@ -138,15 +138,15 @@ pub fn render_handoff(report: ReportData, options: RenderOptions) -> str {
                     options,
                 ))
             } else if finding.workflows.len() >= 2 && finding.jobs.len() >= 1 {
-                let workflows = ho_workflow_list(finding.workflows.clone(), options)
+                let workflows = ho_workflow_list(finding.workflows, options)
                 lines.push(ho_labeled_line("Affected workflows:", workflows, options))
                 let list = rr_render_backticked_list_with_remainder(
-                    finding.locations.clone(),
+                    finding.locations,
                     rr_affected_location_limit(options),
                     options,
                 )
                 lines.push(ho_labeled_line("Affected locations:", list, options))
-                let jobs = rr_join_quoted_plain(finding.jobs.clone())
+                let jobs = rr_join_quoted_plain(finding.jobs)
                 lines.push(ho_labeled_line("Affected jobs:", jobs, options))
                 lines.push(ho_labeled_line(
                     "Context:",
@@ -154,7 +154,7 @@ pub fn render_handoff(report: ReportData, options: RenderOptions) -> str {
                     options,
                 ))
             } else if finding.workflows.len() >= 2 {
-                let workflows = ho_workflow_list(finding.workflows.clone(), options)
+                let workflows = ho_workflow_list(finding.workflows, options)
                 lines.push(ho_labeled_line("Affected workflows:", workflows, options))
                 lines.push(ho_labeled_line(
                     "Context:",
@@ -162,7 +162,7 @@ pub fn render_handoff(report: ReportData, options: RenderOptions) -> str {
                     options,
                 ))
             } else if finding.jobs.len() >= 2 {
-                let jobs = rr_join_quoted_plain(finding.jobs.clone())
+                let jobs = rr_join_quoted_plain(finding.jobs)
                 lines.push(ho_labeled_line("Affected jobs:", jobs, options))
                 lines.push(ho_labeled_line(
                     "Context:",
@@ -171,7 +171,7 @@ pub fn render_handoff(report: ReportData, options: RenderOptions) -> str {
                 ))
             } else if finding.scope != .Some(.Repository) && finding.locations.len() >= 2 {
                 let list = rr_render_backticked_list_with_remainder(
-                    finding.locations.clone(),
+                    finding.locations,
                     rr_affected_location_limit(options),
                     options,
                 )

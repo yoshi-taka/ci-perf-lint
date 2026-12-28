@@ -2,11 +2,11 @@ namespace actions_performance_lint
 
 test "package.json node run repository diagnostic reports script delegation" {
     let ctx = RuleContext.new()
-    ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
+    ctx.primary_workflow_path = .Some(".circleci/config.yml")
     let scan = RepositoryScanContext.new(".")
     let text = "{\n  \"scripts\": {\n    \"lint\": \"eslint .\",\n    \"check\": \"npm run lint\"\n  }\n}"
-    let _ = scan.text_cache.insert("package.json".clone(), text.clone())
-    let _ = scan.known_paths.insert("package.json".clone())
+    let _ = scan.text_cache.insert("package.json", text.clone())
+    let _ = scan.known_paths.insert("package.json")
     ctx.scan_context = .Some(scan.clone())
     let findings = collect_package_json_node_run_repository(ctx, Vec.new())
     assert findings.len() == 1
@@ -19,11 +19,11 @@ test "package.json node run repository diagnostic reports script delegation" {
     assert findings[0].ai_handoff.contains("`node --run lint`")
 
     let old_ctx = RuleContext.new()
-    old_ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
+    old_ctx.primary_workflow_path = .Some(".circleci/config.yml")
     let old_scan = RepositoryScanContext.new(".")
     let old_text = "{\"engines\":{\"node\":\">=20\"},\"scripts\":{\"check\":\"npm run lint\",\"lint\":\"eslint .\"}}"
-    let _ = old_scan.text_cache.insert("package.json".clone(), old_text.clone())
-    let _ = old_scan.known_paths.insert("package.json".clone())
+    let _ = old_scan.text_cache.insert("package.json", old_text.clone())
+    let _ = old_scan.known_paths.insert("package.json")
     old_ctx.scan_context = .Some(old_scan)
     assert collect_package_json_node_run_repository(old_ctx, Vec.new()).len() == 0
 }
@@ -35,7 +35,7 @@ test "CircleCI consider-faster-python-type-checker cross-CI diagnostic" {
         let docs = Vec.new()
         docs.push(doc)
         let ctx = RuleContext.new()
-        ctx.primary_workflow_path = .Some(".circleci/config.yml".clone())
+        ctx.primary_workflow_path = .Some(".circleci/config.yml")
         ctx.scan_context = .Some(RepositoryScanContext.new("."))
         let findings = collect_consider_faster_python_type_checker_circleci(docs, ctx)
         assert findings.len() == 1

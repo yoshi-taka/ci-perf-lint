@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 test "docker archive generated input tracing" {
     let pack = "mkdir publish-artifact\nfor attempt in $(seq 1 60); do\n  if npm pack \"tardis-machine@$$VERSION\" --ignore-scripts --pack-destination publish-artifact; then\n    break\n  fi\n  if [ \"$$attempt\" -eq 60 ]; then\n    exit 1\n  fi\n  sleep 10\ndone\nmv publish-artifact/*.tgz publish-artifact/tardis-machine.tgz"
-    let out = da_generated_by_run(pack, ".".clone(), Vec.new())
+    let out = da_generated_by_run(pack, ".", Vec.new())
     assert out.len() == 1
     assert out[0] == "publish-artifact/tardis-machine.tgz"
 
@@ -14,7 +14,7 @@ test "docker archive generated input tracing" {
     let wfs = Vec.new()
     wfs.push(doc)
     let ctx = rd_test_ctx([
-        ("Dockerfile".clone(), "FROM node:26 AS package\nCOPY publish-artifact/tardis-machine.tgz /tmp/x.tgz\nRUN tar -xzf /tmp/x.tgz -C /app && rm /tmp/x.tgz\nFROM scratch\nCOPY --from=package /app /app\n".clone()),
+        ("Dockerfile", "FROM node:26 AS package\nCOPY publish-artifact/tardis-machine.tgz /tmp/x.tgz\nRUN tar -xzf /tmp/x.tgz -C /app && rm /tmp/x.tgz\nFROM scratch\nCOPY --from=package /app /app\n"),
     ])
     let f = collect_dockerfile_extracts_copied_archive_repository(ctx, wfs)
     assert f.len() == 0
@@ -29,10 +29,10 @@ test "docker archive copied extraction diagnostic" {
     let wfs = Vec.new()
     wfs.push(doc)
     let ctx = rd_test_ctx([
-        ("Dockerfile".clone(), "FROM alpine:3.22 AS base\nCOPY bundle.tar.gz /tmp/\nRUN tar -xzf /tmp/bundle.tar.gz -C /app && rm /tmp/bundle.tar.gz\n".clone()),
-        ("bundle.tar.gz".clone(), "fixture archive input".clone()),
+        ("Dockerfile", "FROM alpine:3.22 AS base\nCOPY bundle.tar.gz /tmp/\nRUN tar -xzf /tmp/bundle.tar.gz -C /app && rm /tmp/bundle.tar.gz\n"),
+        ("bundle.tar.gz", "fixture archive input"),
     ])
-    let f = collect_dockerfile_extracts_copied_archive_repository(ctx, wfs.clone())
+    let f = collect_dockerfile_extracts_copied_archive_repository(ctx, wfs)
     assert f.len() == 1
     assert f[0].rule_id == "dockerfile-extracts-copied-archive"
     assert f[0].scope == .Some(.Repository)
@@ -47,8 +47,8 @@ test "docker archive copied extraction diagnostic" {
     assert f[0].docs_path == "docs/rules/dockerfile-extracts-copied-archive.md"
 
     let ok_ctx = rd_test_ctx([
-        ("Dockerfile".clone(), "FROM alpine:3.22 AS base\nCOPY bundle.tar.gz /tmp/\nRUN tar -xzf /tmp/bundle.tar.gz -C /app\n".clone()),
-        ("bundle.tar.gz".clone(), "fixture archive input".clone()),
+        ("Dockerfile", "FROM alpine:3.22 AS base\nCOPY bundle.tar.gz /tmp/\nRUN tar -xzf /tmp/bundle.tar.gz -C /app\n"),
+        ("bundle.tar.gz", "fixture archive input"),
     ])
     assert collect_dockerfile_extracts_copied_archive_repository(ok_ctx, wfs).len() == 0
 }

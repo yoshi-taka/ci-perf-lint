@@ -8,7 +8,7 @@ fn bc_basename(token: str) -> str {
         end -= 1
     }
     if end == 0 {
-        return "".clone()
+        return ""
     }
     let sub = token[..end]
     if sub.contains("/") {

@@ -49,7 +49,7 @@ fn action_name(step: WorkflowStep) -> str {
                 ascii_lower(u)
             }
         }
-        .None => "".clone()
+        .None => ""
     }
 }
 
@@ -261,7 +261,7 @@ fn black_bootstrap_flags() -> Vec<str> {
 }
 
 fn word_at(words: Vec<str>, i: u64) -> str {
-    if i < words.len() { words[i].clone() } else { "".clone() }
+    if i < words.len() { words[i].clone() } else { "" }
 }
 
 fn is_check_command(words: Vec<str>) -> bool {
@@ -351,7 +351,7 @@ fn directory_key(d: YamlDoc, job: WorkflowJob, step: WorkflowStep) -> str {
     }
     match dir {
         .Some(s) => "\"$s\"",
-        .None => "null".clone()
+        .None => "null"
     }
 }
 

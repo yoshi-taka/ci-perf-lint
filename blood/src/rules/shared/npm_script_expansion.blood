@@ -19,10 +19,10 @@ fn match_script_invocation(segment: str) -> Option<ScriptInvocation> {
         let j = skip_spaces(s, 3)
         if j > 3 {
             if starts_with_at_ci(s, j, "run-script") {
-                manager = .Some("npm run-script".clone())
+                manager = .Some("npm run-script")
                 i = j + 10
             } else if starts_with_at_ci(s, j, "run") {
-                manager = .Some("npm run".clone())
+                manager = .Some("npm run")
                 i = j + 3
             }
         }
@@ -41,7 +41,7 @@ fn match_script_invocation(segment: str) -> Option<ScriptInvocation> {
     if manager.is_none() && starts_with_ci(s, "node") {
         let j = skip_spaces(s, 4)
         if j > 4 && starts_with_at_ci(s, j, "--run") {
-            manager = .Some("node --run".clone())
+            manager = .Some("node --run")
             i = j + 5
         }
     }
@@ -54,13 +54,13 @@ fn match_script_invocation(segment: str) -> Option<ScriptInvocation> {
     if starts_with_at_ci(s, i, "run") {
         let j = skip_spaces(s, i + 3)
         if j > i + 3 {
-            mode = .Some("run".clone())
+            mode = .Some("run")
             i = j
         }
     } else if starts_with_at_ci(s, i, "exec") {
         let j = skip_spaces(s, i + 4)
         if j > i + 4 {
-            mode = .Some("exec".clone())
+            mode = .Some("exec")
             i = j
         }
     }
@@ -170,7 +170,7 @@ fn expand_visit(
         }
         let passthrough = match match_script_invocation(segment) {
             .Some(inv) => inv.rest.trim().clone(),
-            .None => "".clone()
+            .None => ""
         }
         let next = if passthrough.is_empty() { script } else { "$script $passthrough" }
         expand_visit(next, scripts, max_depth, depth + 1, mut expanded)

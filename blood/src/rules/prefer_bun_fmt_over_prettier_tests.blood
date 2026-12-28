@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 fn bun_ctx() -> RuleContext {
     let c = RuleContext.new()
-    c.npm.package_manager = .Some("bun".clone())
+    c.npm.package_manager = .Some("bun")
     c
 }
 

@@ -41,7 +41,7 @@ fn nct_collect_toolchains(
     while i < end {
         for tool in setup_toolchains(workflow, job.steps[i]) {
             if !tools.contains(tool) {
-                tools.push(tool.clone())
+                tools.push(tool)
             }
         }
         i += 1
@@ -75,7 +75,7 @@ pub fn check_namespace_cache_before_toolchain(workflow: WorkflowDocument) -> Vec
             let missing = Vec.new()
             for tool in required {
                 if !already_setup.contains(tool) && later.contains(tool) {
-                    missing.push(tool.clone())
+                    missing.push(tool)
                 }
             }
             if missing.len() > 0 {
@@ -84,7 +84,7 @@ pub fn check_namespace_cache_before_toolchain(workflow: WorkflowDocument) -> Vec
                 }
                 for tool in missing {
                     if !missing_tools.contains(tool) {
-                        missing_tools.push(tool.clone())
+                        missing_tools.push(tool)
                     }
                 }
             }

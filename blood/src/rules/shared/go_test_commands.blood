@@ -106,7 +106,7 @@ pub fn collect_go_test_commands(text: str) -> Vec<GoTestCommand> {
                 continue
             }
             if arg.starts_with("-p") && arg.len() > 2 && gtc_is_digits(arg[2..]) {
-                let _ = flags.insert("-p".clone(), arg[2..].clone())
+                let _ = flags.insert("-p", arg[2..].clone())
                 index += 1
                 continue
             }
@@ -126,7 +126,7 @@ pub fn collect_go_test_commands(text: str) -> Vec<GoTestCommand> {
                     ""
                 }
             } else {
-                "true".clone()
+                "true"
             }
             if value.len() == 0 && !(equal > 0) {
                 invalid = true

@@ -401,7 +401,7 @@ pub fn check_reusable_workflow_missing_concurrency(
         }
         let condition = match job.raw(workflow).get("if") {
             .Some(.Str(s)) => s.clone(),
-            _ => "".clone()
+            _ => ""
         }
         if rwmc_contains_word_ci(condition, "github")
             || rwmc_contains_word_ci(condition, "inputs")
@@ -471,8 +471,8 @@ pub fn check_reusable_workflow_missing_concurrency(
         )
         let sources: Vec<DiagnosticSource> = Vec.new()
         sources.push(rwmc_workflow_source(
-            workflow.relative_path.clone(),
-            diagnostic.location.clone(),
+            workflow.relative_path,
+            diagnostic.location,
         ))
         for witness_index in witness {
             let document = graph.all_documents[witness_index]
@@ -481,7 +481,7 @@ pub fn check_reusable_workflow_missing_concurrency(
                 .None => document.name_node
             }
             sources.push(rwmc_workflow_source(
-                document.relative_path.clone(),
+                document.relative_path,
                 get_location(document, node),
             ))
         }

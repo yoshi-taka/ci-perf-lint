@@ -165,7 +165,7 @@ fn tu_normalize(value: str) -> str {
             if last > 0 && parts[last - 1] != ".." {
                 let _ = parts.try_pop()
             } else if !absolute {
-                parts.push("..".clone())
+                parts.push("..")
             }
         } else {
             parts.push(segment.clone())
@@ -180,12 +180,12 @@ fn tu_normalize(value: str) -> str {
     }
     if absolute {
         if joined.is_empty() {
-            "/".clone()
+            "/"
         } else {
             "/$joined"
         }
     } else if joined.is_empty() {
-        ".".clone()
+        "."
     } else {
         joined
     }
@@ -195,10 +195,10 @@ fn tu_dirname(value: str) -> str {
     let normalized = tu_normalize(value)
     let idx = normalized.rfind("/") ?? normalized.len()
     if idx >= normalized.len() {
-        return ".".clone()
+        return "."
     }
     if idx == 0 {
-        return "/".clone()
+        return "/"
     }
     normalized[..idx].clone()
 }

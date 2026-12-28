@@ -18,12 +18,12 @@ fn rptc_is_alt(name: str) -> bool {
 }
 
 fn rptc_has_word_ci(text: str, word: str) -> bool {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let n = lower.len()
     let wlen = word.len()
     let pos: u64 = 0
     while pos < n {
-        let rel = lower[pos..].find(word.clone()) ?? n
+        let rel = lower[pos..].find(word) ?? n
         if rel >= n { return false }
         let idx = pos + rel
         let before_ok = idx == 0 || {
@@ -42,10 +42,10 @@ fn rptc_has_word_ci(text: str, word: str) -> bool {
 }
 
 fn rptc_python_invocation_name(words: Vec<str>) -> str {
-    let base = rptc_base_name(if words.len() > 0 { words[0].clone() } else { "".clone() })
+    let base = rptc_base_name(if words.len() > 0 { words[0].clone() } else { "" })
     let lower = ascii_lower(base)
     if lower == "python" || lower == "python3" || lower.starts_with("python3.") {
-        return "python".clone()
+        return "python"
     }
     lower
 }
@@ -60,7 +60,7 @@ fn rptc_python_type_checker_calls(text: str) -> Vec<Vec<str>> {
         let mut_list: Vec<str> = Vec.new()
         let mut_start: u64 = 0
         let first = words[0].clone()
-        let runner = ascii_lower(rptc_base_name(first.clone()))
+        let runner = ascii_lower(rptc_base_name(first))
         if words.len() >= 2 && (runner == "uv" || runner == "poetry" || runner == "pipenv")
             && words[1] == "run"
         {
@@ -82,7 +82,7 @@ fn rptc_python_type_checker_calls(text: str) -> Vec<Vec<str>> {
             mut_list.push(words[mut_i].clone())
             mut_i += 1
         }
-        if mut_list.len() >= 2 && rptc_python_invocation_name(mut_list.clone()) == "python"
+        if mut_list.len() >= 2 && rptc_python_invocation_name(mut_list) == "python"
             && mut_list[1] == "-m"
         {
             let sliced: Vec<str> = Vec.new()
@@ -101,7 +101,7 @@ fn rptc_python_type_checker_calls(text: str) -> Vec<Vec<str>> {
             continue
         }
         let name = rptc_base_name(tool)
-        if name != "mypy" && !rptc_is_alt(name.clone()) {
+        if name != "mypy" && !rptc_is_alt(name) {
             continue
         }
         let entry: Vec<str> = Vec.new()
@@ -119,7 +119,7 @@ fn rptc_python_type_checker_calls(text: str) -> Vec<Vec<str>> {
 fn rptc_starts_alt_requirement(word: str) -> bool {
     let lower = ascii_lower(word)
     for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
-        if lower.starts_with(name.clone()) {
+        if lower.starts_with(name) {
             let after = name.len()
             if after == lower.len() {
                 return true
@@ -136,7 +136,7 @@ fn rptc_starts_alt_requirement(word: str) -> bool {
 
 fn rptc_installs_alternative(text: str) -> bool {
     let mut_all: Vec<Vec<str>> = Vec.new()
-    for words in shell_invocations(text.clone(), false) {
+    for words in shell_invocations(text, false) {
         mut_all.push(words.clone())
     }
     for words in shell_invocations(text, true) {
@@ -146,7 +146,7 @@ fn rptc_installs_alternative(text: str) -> bool {
         if words.len() < 2 { continue }
         let tool = ascii_lower(rptc_base_name(words[0].clone()))
         let action = words[1].clone()
-        let task = if words.len() > 2 { words[2].clone() } else { "".clone() }
+        let task = if words.len() > 2 { words[2].clone() } else { "" }
         let start: u64 = if (tool == "pip" || tool == "pip3") && action == "install" {
             2
         } else if tool == "uv" && action == "pip" && task == "install" {
@@ -164,7 +164,7 @@ fn rptc_installs_alternative(text: str) -> bool {
             continue
         }
         let argv: Vec<str> = Vec.new()
-        argv.push("install".clone())
+        argv.push("install")
         let mut_i = start
         while mut_i < words.len() {
             argv.push(words[mut_i].clone())
@@ -210,12 +210,12 @@ fn rptc_has_mypy_plugins(text: str) -> bool {
             i += 1
             continue
         }
-        if in_mypy && ascii_lower(line.clone()).starts_with("plugins") {
+        if in_mypy && ascii_lower(line).starts_with("plugins") {
             let eq = line.find("=") ?? line.len()
             if eq < line.len() {
                 let value = line[eq + 1..].trim().clone()
                 let mut_j = i + 1
-                let combined = "".clone()
+                let combined = ""
                 combined.push(value)
                 while mut_j < lines.len() {
                     let next = lines[mut_j].clone()
@@ -239,7 +239,7 @@ fn rptc_has_mypy_plugins(text: str) -> bool {
 }
 
 fn rptc_manifest_has_alternative(file_name: str, text: str) -> bool {
-    let lower_name = ascii_lower(file_name.clone())
+    let lower_name = ascii_lower(file_name)
     if lower_name == "package.json" || lower_name == "pipfile.lock" {
         for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
             let quoted = "\"${name}\"".clone()
@@ -249,7 +249,7 @@ fn rptc_manifest_has_alternative(file_name: str, text: str) -> bool {
         }
         return false
     }
-    let section = "".clone()
+    let section = ""
     for raw in text.split("\n") {
         let hash = raw.find("#") ?? raw.len()
         let line = raw[..hash].trim().clone()
@@ -257,7 +257,7 @@ fn rptc_manifest_has_alternative(file_name: str, text: str) -> bool {
             let close = line.find("]") ?? line.len()
             section = line[1..close].trim().clone()
             if lower_name == "pyproject.toml" {
-                let lower_section = ascii_lower(section.clone())
+                let lower_section = ascii_lower(section)
                 for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
                     if lower_section == "tool.${name}" || lower_section.starts_with("tool.${name}.".clone()) {
                         return true
@@ -269,25 +269,25 @@ fn rptc_manifest_has_alternative(file_name: str, text: str) -> bool {
         if lower_name == "uv.lock" || lower_name == "poetry.lock" {
             for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
                 let needle = "name = \"${name}\"".clone()
-                if ascii_lower(line.clone()) == ascii_lower(needle) {
+                if ascii_lower(line) == ascii_lower(needle) {
                     return true
                 }
             }
         } else if lower_name == "pipfile" {
             if section == "packages" || section == "dev-packages" {
                 for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
-                    let lower = ascii_lower(line.clone())
+                    let lower = ascii_lower(line)
                     if lower.starts_with("${name} ") || lower.starts_with("${name}=") || lower.starts_with("\"${name}\"") || lower.starts_with("'${name}'") {
                         return true
                     }
                 }
             }
         } else if lower_name == "pyproject.toml" {
-            let lower_section = ascii_lower(section.clone());
+            let lower_section = ascii_lower(section);
             let dependency_context = lower_section == "dependency-groups"
                 || lower_section == "project.optional-dependencies"
                 || lower_section == "tool.uv.dev-dependencies"
-                || lower_section == "project" && ascii_lower(line.clone()).starts_with("dependencies")
+                || lower_section == "project" && ascii_lower(line).starts_with("dependencies")
                 || lower_section.ends_with(".dependencies") || lower_section.contains("dev-dependencies");
             if dependency_context {
                 for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
@@ -295,7 +295,7 @@ fn rptc_manifest_has_alternative(file_name: str, text: str) -> bool {
                     let quoted2 = "'${name}".clone()
                     if line.contains(quoted1) || line.contains(quoted2) {
                         // Verify boundary after name.
-                        if rptc_has_word_ci(line.clone(), name.clone()) {
+                        if rptc_has_word_ci(line, name) {
                             return true
                         }
                     }
@@ -303,7 +303,7 @@ fn rptc_manifest_has_alternative(file_name: str, text: str) -> bool {
             }
         } else {
             for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
-                if rptc_starts_alt_requirement(line.clone()) {
+                if rptc_starts_alt_requirement(line) {
                     return true
                 }
             }
@@ -341,7 +341,7 @@ fn rptc_has_blocker_with_cache(
                     if is_mypy_config && rptc_has_mypy_plugins(text) {
                         return true
                     }
-                    if is_manifest && rptc_manifest_has_alternative(base.clone(), text) {
+                    if is_manifest && rptc_manifest_has_alternative(base, text) {
                         return true
                     }
                 }
@@ -421,14 +421,14 @@ pub fn collect_consider_faster_python_type_checker_repository_with_cache(
             for step in job.steps.clone() {
                 let text = step.run ?? ""
                 if text.len() == 0 { continue }
-                let has_alt_tool = rptc_has_alternative_tool_invocation(text.clone());
-                if has_alt_tool || rptc_installs_alternative(text.clone()) {
+                let has_alt_tool = rptc_has_alternative_tool_invocation(text);
+                if has_alt_tool || rptc_installs_alternative(text) {
                     return findings
                 }
                 if workflow_has_unmodeled_shell(workflow, job, step) {
                     continue
                 }
-                let calls = rptc_python_type_checker_calls(text.clone())
+                let calls = rptc_python_type_checker_calls(text)
                 let mut_non_mypy = false
                 for call in calls.clone() {
                     if call.len() > 0 && call[0] != "mypy" {
@@ -439,14 +439,14 @@ pub fn collect_consider_faster_python_type_checker_repository_with_cache(
                     return findings
                 }
                 let has_cd = false
-                for words in shell_invocations(text.clone(), false) {
+                for words in shell_invocations(text, false) {
                     if words.len() > 0 && (words[0] == "cd" || words[0] == "pushd" || words[0] == "popd") {
                         // handled below via local
                     }
                 }
                 let has_directory_change = {
                     let found = false
-                    for words in shell_invocations(text.clone(), false) {
+                    for words in shell_invocations(text, false) {
                         if words.len() > 0 && (words[0] == "cd" || words[0] == "pushd" || words[0] == "popd") {
                             found = true
                         }
@@ -508,7 +508,7 @@ pub fn collect_consider_faster_python_type_checker_repository_with_cache(
     for candidate in candidates.clone() {
         let cwd = match candidate.step.working_directory {
             .Some(w) => w.clone(),
-            .None => ".".clone()
+            .None => "."
         }
         if cwd.contains("$") || cwd.contains("`") || cwd.contains("__shell_substitution__") {
             continue
@@ -518,7 +518,7 @@ pub fn collect_consider_faster_python_type_checker_repository_with_cache(
         }
         match candidate.config.clone() {
             .Some(cfg) => {
-                if rptc_custom_config_blocks_with_cache(scan, mut cache, cwd.clone(), cfg) {
+                if rptc_custom_config_blocks_with_cache(scan, mut cache, cwd, cfg) {
                     return findings
                 }
             }
@@ -535,15 +535,15 @@ pub fn collect_consider_faster_python_type_checker_repository_with_cache(
             .Medium,
             "docs/rules/consider-faster-python-type-checker.md",
         )
-        let message = "CI runs mypy without a detected mypy plugin or alternative Python type checker.".clone()
-        let why = "ty, Pyright and Pyrefly offer alternative type-checking engines with potential CI speed and memory benefits. Static evidence does not establish that this job is slow or that another checker is faster on this project.".clone()
-        let suggestion = "Evaluate ty (Astral), Pyright (Microsoft), or Pyrefly (Meta) alongside mypy. Keep the same checked files and review differences in inference, strictness, stubs, ignores and framework support before choosing a checker.".clone()
-        let measurement = "Compare wall-clock time and peak memory on the same runner, dependencies and checked files, including the current mypy cache/worker settings. Review added and missing diagnostics; do not compare reduced coverage.".clone()
+        let message = "CI runs mypy without a detected mypy plugin or alternative Python type checker."
+        let why = "ty, Pyright and Pyrefly offer alternative type-checking engines with potential CI speed and memory benefits. Static evidence does not establish that this job is slow or that another checker is faster on this project."
+        let suggestion = "Evaluate ty (Astral), Pyright (Microsoft), or Pyrefly (Meta) alongside mypy. Keep the same checked files and review differences in inference, strictness, stubs, ignores and framework support before choosing a checker."
+        let measurement = "Compare wall-clock time and peak memory on the same runner, dependencies and checked files, including the current mypy cache/worker settings. Review added and missing diagnostics; do not compare reduced coverage."
         let ai = "Review ${candidate.workflow.relative_path} and trial ty, Pyright or Pyrefly alongside mypy in a branch. Preserve the existing required check and checked-file coverage. Compare time, peak memory and diagnostic differences; mypy configuration and plugins are not drop-in compatible. Do not remove mypy, suppress errors in bulk, or change CI gates until compatibility is validated.".clone()
         let diagnostic = rd_build_diagnostic(
             context,
             meta,
-            loc.path.clone(),
+            loc.path,
             message,
             why,
             suggestion,

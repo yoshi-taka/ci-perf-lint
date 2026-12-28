@@ -89,7 +89,7 @@ pub fn git_count_submodule_entries(text: str) -> u64 {
         if line.len() == 0 || line.starts_with("#") || line.starts_with(";") {
             continue
         }
-        match gm_parse_submodule_section(line.clone()) {
+        match gm_parse_submodule_section(line) {
             .Some(name) => {
                 if in_submodule && current_name.len() > 0 && has_path {
                     let _ = names.insert(current_name.clone())
@@ -101,7 +101,7 @@ pub fn git_count_submodule_entries(text: str) -> u64 {
             }
             .None => {}
         }
-        if gm_other_section(line.clone()) {
+        if gm_other_section(line) {
             if in_submodule && current_name.len() > 0 && has_path {
                 let _ = names.insert(current_name.clone())
             }
@@ -113,7 +113,7 @@ pub fn git_count_submodule_entries(text: str) -> u64 {
         if !in_submodule {
             continue
         }
-        if gm_line_has_path_key(line.clone()) {
+        if gm_line_has_path_key(line) {
             has_path = true
         }
     }

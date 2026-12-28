@@ -9,8 +9,8 @@ test "source audit parser extracts static imports and wildcard exports" {
     assert audit.imports[0].source == "./b"
     assert audit.imports[0].line == 1
     assert audit.imports[0].column == 1
-    assert audit.imports[0].names.contains("foo".clone())
-    assert audit.imports[0].names.contains("bar".clone())
+    assert audit.imports[0].names.contains("foo")
+    assert audit.imports[0].names.contains("bar")
     assert audit.imports[0].extensions
     assert audit.imports[1].source == "pkg"
     assert audit.imports[1].is_namespace
@@ -36,16 +36,16 @@ fn sa_test_barrel_text(prefix: str, count: u64) -> str {
 test "source audit detects large wildcard barrel files" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let scan = RepositoryScanContext.new(".")
-        let _ = scan.known_paths.insert("src/index.ts".clone())
-        let _ = scan.text_cache.insert("src/index.ts".clone(), sa_test_barrel_text("", 101))
+        let _ = scan.known_paths.insert("src/index.ts")
+        let _ = scan.text_cache.insert("src/index.ts", sa_test_barrel_text("", 101))
         let audit = collect_source_audit(mut scan)
         assert audit.wildcard_exports.len() == 101
         assert audit.barrels.len() == 1
         assert audit.barrels[0].relative_path == "src/index.ts"
         assert audit.barrels[0].source_count == 101
         let small = RepositoryScanContext.new(".")
-        let _ = small.known_paths.insert("src/index.ts".clone())
-        let _ = small.text_cache.insert("src/index.ts".clone(), sa_test_barrel_text("", 100))
+        let _ = small.known_paths.insert("src/index.ts")
+        let _ = small.text_cache.insert("src/index.ts", sa_test_barrel_text("", 100))
         assert collect_source_audit(mut small).barrels.len() == 0
     }
 }
@@ -64,7 +64,7 @@ test "source audit marks named imports restricted and side-effect imports not" {
     )
     assert audit.imports.len() == 3
     assert audit.imports[0].restricted
-    assert audit.imports[0].names.contains("format".clone())
+    assert audit.imports[0].names.contains("format")
     assert !audit.imports[1].restricted
     assert audit.imports[2].restricted
     assert audit.imports[2].is_namespace
@@ -176,15 +176,15 @@ test "source audit imports cover defaults, re-exports, and type-only imports" {
     assert audit.imports.len() == 5
     assert audit.imports[0].source == "antd"
     assert audit.imports[0].restricted
-    assert audit.imports[0].names.contains("default".clone())
-    assert audit.imports[1].names.contains("default".clone())
-    assert audit.imports[1].names.contains("x".clone())
+    assert audit.imports[0].names.contains("default")
+    assert audit.imports[1].names.contains("default")
+    assert audit.imports[1].names.contains("x")
     assert audit.imports[2].source == "effect"
     assert !audit.imports[2].restricted
     assert audit.imports[2].names.len() == 0
     assert audit.imports[3].source == "./re"
     assert audit.imports[3].restricted
-    assert audit.imports[3].names.contains("y".clone())
+    assert audit.imports[3].names.contains("y")
     assert audit.imports[4].source == "./star"
     assert audit.imports[4].is_namespace
     assert audit.imports[4].restricted
@@ -266,16 +266,16 @@ test "source audit detects dynamic imports and skips them in barrel graphs" {
         assert audit.imports[0].restricted
 
         let scan = RepositoryScanContext.new(".")
-        let _ = scan.known_paths.insert("src/index.ts".clone())
-        let _ = scan.text_cache.insert("src/index.ts".clone(), "export * from \"./leaf.ts\";\n".clone())
+        let _ = scan.known_paths.insert("src/index.ts")
+        let _ = scan.text_cache.insert("src/index.ts", "export * from \"./leaf.ts\";\n")
         let leaf = "import \"./static\";\n"
         let i: u64 = 1
         while i <= 105 {
             leaf.push("import(\"./d$i\");\n")
             i += 1
         }
-        let _ = scan.known_paths.insert("src/leaf.ts".clone())
-        let _ = scan.text_cache.insert("src/leaf.ts".clone(), leaf)
+        let _ = scan.known_paths.insert("src/leaf.ts")
+        let _ = scan.text_cache.insert("src/leaf.ts", leaf)
         let result = collect_source_audit(mut scan)
         assert result.imports.len() == 107
         assert result.barrels.len() == 0
@@ -312,7 +312,7 @@ test "source audit extracts component script regions with original lines" {
         "<template>\nimport { Nope } from \"antd\";\n</template>\n<script>\nimport { Ok } from \"antd\";\n</script>\n",
     )
     assert masked.imports.len() == 1
-    assert masked.imports[0].names.contains("Ok".clone())
+    assert masked.imports[0].names.contains("Ok")
 }
 
 test "external snapshot extractor rejects non-generated assignment shapes" {
@@ -332,17 +332,17 @@ test "external snapshot extractor rejects non-generated assignment shapes" {
         "exports[`computed$${v}`] = `x`;",
     ]
     for source in prefixed {
-        let audit = source_audit_parse_external_snapshots("__snapshots__/a.snap", source.clone())
+        let audit = source_audit_parse_external_snapshots("__snapshots__/a.snap", source)
         assert audit.len() == 0
     }
     let nested = source_audit_parse_external_snapshots(
         "__snapshots__/a.snap",
-        "(other.exports)[`name`] = `x`;".clone(),
+        "(other.exports)[`name`] = `x`;",
     )
     assert nested.len() == 0
     let value = source_audit_parse_external_snapshots(
         "__snapshots__/a.snap",
-        "doSomething();\n\"mentioned\";\nexports[`name`] = \"not a generated template\";\nexports[`name`] = function() {};".clone(),
+        "doSomething();\n\"mentioned\";\nexports[`name`] = \"not a generated template\";\nexports[`name`] = function() {};",
     )
     assert value.len() == 0
     let inside = source_audit_parse_external_snapshots(
@@ -358,12 +358,12 @@ test "external snapshot parser reports parse failures and checked syntax" {
     provide { std.sys.SystemFs } {
         let broken = "exports[`bad`] = `unterminated"
         assert source_audit_parse_external_snapshots_checked(
-            "__snapshots__/bad.snap".clone(),
-            broken.clone(),
+            "__snapshots__/bad.snap",
+            broken,
         ).is_none()
         let scan = RepositoryScanContext.new(".")
-        let _ = scan.known_paths.insert("__snapshots__/bad.snap".clone())
-        let _ = scan.text_cache.insert("__snapshots__/bad.snap".clone(), broken.clone())
+        let _ = scan.known_paths.insert("__snapshots__/bad.snap")
+        let _ = scan.text_cache.insert("__snapshots__/bad.snap", broken.clone())
         let snaps = collect_external_jest_snapshots_with_warnings(mut scan)
         assert snaps.len() == 0
         let mut_found = false
@@ -382,9 +382,9 @@ test "external snapshot parser reports parse failures and checked syntax" {
 test "source audit read failures warn and keep scanning other files" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let scan = RepositoryScanContext.new(".")
-        let _ = scan.known_paths.insert("a.ts".clone())
-        let _ = scan.known_paths.insert("b.ts".clone())
-        let _ = scan.text_cache.insert("b.ts".clone(), "import { format } from \"date-fns\";".clone())
+        let _ = scan.known_paths.insert("a.ts")
+        let _ = scan.known_paths.insert("b.ts")
+        let _ = scan.text_cache.insert("b.ts", "import { format } from \"date-fns\";")
         let audit = collect_source_audit(mut scan)
         assert audit.imports.len() == 1
         assert audit.imports[0].source == "date-fns"
@@ -404,7 +404,7 @@ test "source audit read failures warn and keep scanning other files" {
 test "source audit keeps mixed static and dynamic import source order and ignores non-literal imports" {
     let mixed = source_audit_parse(
         "a.ts",
-        "import(\"ramda\"); import {format} from \"date-fns\"; import(\"./child\");".clone(),
+        "import(\"ramda\"); import {format} from \"date-fns\"; import(\"./child\");",
     )
     assert mixed.imports.len() == 3
     assert mixed.imports[0].source == "ramda"
@@ -418,13 +418,13 @@ test "source audit keeps mixed static and dynamic import source order and ignore
 
     let non_string = source_audit_parse(
         "a.ts",
-        "const holes = [,,]; import(1); import(null); import(true); import(/path/); import(undefined); import(\"ramda\");".clone(),
+        "const holes = [,,]; import(1); import(null); import(true); import(/path/); import(undefined); import(\"ramda\");",
     )
     assert non_string.imports.len() == 1
     assert non_string.imports[0].source == "ramda"
     assert non_string.imports[0].dynamic
 
-    let broken = source_audit_parse("a.ts", "import { broken".clone())
+    let broken = source_audit_parse("a.ts", "import { broken")
     assert broken.failed
 }
 
@@ -446,7 +446,7 @@ test "source audit scoped eslint and oxlint directives match families precisely"
 
     let per_rule = source_audit_parse(
         "a.ts",
-        "/* eslint-disable no-console */\nimport {a} from \"./one\";\n/* eslint-disable eslint/no-restricted-imports, import-x/extensions */\nimport {b} from \"./two\";\n/* eslint-enable import/extensions */\nimport {c} from \"./three\";".clone(),
+        "/* eslint-disable no-console */\nimport {a} from \"./one\";\n/* eslint-disable eslint/no-restricted-imports, import-x/extensions */\nimport {b} from \"./two\";\n/* eslint-enable import/extensions */\nimport {c} from \"./three\";",
     )
     assert per_rule.imports.len() == 3
     assert per_rule.imports[0].restricted && per_rule.imports[0].extensions
@@ -467,7 +467,7 @@ test "source audit preserves suppression and positions across ECMAScript line te
         assert audit.imports[1].column == 1
         assert audit.imports[1].restricted
     }
-    let crlf = source_audit_parse("src/a.ts", "// 日本語😀\r\nconst emoji = \"😀\"; import {x} from \"date-fns\";".clone())
+    let crlf = source_audit_parse("src/a.ts", "// 日本語😀\r\nconst emoji = \"😀\"; import {x} from \"date-fns\";")
     assert crlf.imports.len() == 1
     assert crlf.imports[0].line == 2
     assert crlf.imports[0].column == 21
@@ -477,20 +477,20 @@ test "source audit discovers dotted targets and preserves artifact suffix rules"
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let audit = source_audit_parse(
             "src/a.ts",
-            "import {x} from \"./app.controller\";\nimport(\"./app.controller\");\nimport \"./ambiguous.controller\";\nimport \"./logo.svg\";\n// eslint-disable-next-line import/extensions\nimport \"./app.controller\";\nimport \"./missing.controller\";\nimport \"./app.controller?raw\";".clone(),
+            "import {x} from \"./app.controller\";\nimport(\"./app.controller\");\nimport \"./ambiguous.controller\";\nimport \"./logo.svg\";\n// eslint-disable-next-line import/extensions\nimport \"./app.controller\";\nimport \"./missing.controller\";\nimport \"./app.controller?raw\";",
         )
         let files: Vec<str> = Vec.new()
-        files.push("src/app.controller.ts".clone())
-        files.push("src/ambiguous.controller.ts".clone())
-        files.push("src/ambiguous.controller.js".clone())
-        files.push("src/logo.svg".clone())
-        files.push("src/logo.svg.ts".clone())
+        files.push("src/app.controller.ts")
+        files.push("src/ambiguous.controller.ts")
+        files.push("src/ambiguous.controller.js")
+        files.push("src/logo.svg")
+        files.push("src/logo.svg.ts")
         let scan = RepositoryScanContext.new(".")
-        let _ = scan.known_paths.insert("src/a.ts".clone())
-        let _ = scan.text_cache.insert("src/a.ts".clone(), "import {x} from \"./app.controller\";\nimport(\"./app.controller\");\nimport \"./ambiguous.controller\";\nimport \"./logo.svg\";\n// eslint-disable-next-line import/extensions\nimport \"./app.controller\";\nimport \"./missing.controller\";\nimport \"./app.controller?raw\";".clone())
+        let _ = scan.known_paths.insert("src/a.ts")
+        let _ = scan.text_cache.insert("src/a.ts", "import {x} from \"./app.controller\";\nimport(\"./app.controller\");\nimport \"./ambiguous.controller\";\nimport \"./logo.svg\";\n// eslint-disable-next-line import/extensions\nimport \"./app.controller\";\nimport \"./missing.controller\";\nimport \"./app.controller?raw\";")
         for file in files {
             let _ = scan.known_paths.insert(file.clone())
-            let _ = scan.text_cache.insert(file.clone(), "export {};".clone())
+            let _ = scan.text_cache.insert(file.clone(), "export {};")
         }
         let collected = collect_source_audit(mut scan)
         let mut_lines: Vec<u64> = Vec.new()
@@ -504,7 +504,7 @@ test "source audit discovers dotted targets and preserves artifact suffix rules"
         assert mut_lines[1] == 2
 
         let discovery = RepositoryScanContext.new(".")
-        let source = "import {format} from \"date-fns\";".clone()
+        let source = "import {format} from \"date-fns\";"
         let paths: [str; 4] = ["panel.vue/actual.ts", "longname.snapshot/a.ts", "thing.fixture.ts", "wrong.qts"]
         for path in paths {
             let _ = discovery.known_paths.insert(path.clone())
@@ -535,20 +535,20 @@ test "barrel graph edge cases keep ambiguity exact paths and canonical deduplica
             i += 1
         }
         let amb1: Vec<(str, str)> = Vec.new()
-        amb1.push(("src/index.ts".clone(), "export * from \"./leaf\";".clone()))
-        amb1.push(("src/leaf.ts".clone(), imports.clone()))
-        amb1.push(("src/leaf.js".clone(), "export {};".clone()))
+        amb1.push(("src/index.ts", "export * from \"./leaf\";"))
+        amb1.push(("src/leaf.ts", imports.clone()))
+        amb1.push(("src/leaf.js", "export {};"))
         assert sa_test_collect_barrels(amb1).barrels.len() == 0
 
         let amb2: Vec<(str, str)> = Vec.new()
-        amb2.push(("src/index.ts".clone(), "export * from \"./leaf.js\";".clone()))
-        amb2.push(("src/leaf.ts".clone(), imports.clone()))
-        amb2.push(("src/leaf.js".clone(), "export {};".clone()))
+        amb2.push(("src/index.ts", "export * from \"./leaf.js\";"))
+        amb2.push(("src/leaf.ts", imports.clone()))
+        amb2.push(("src/leaf.js", "export {};"))
         assert sa_test_collect_barrels(amb2).barrels.len() == 0
 
         let dedup: Vec<(str, str)> = Vec.new()
-        dedup.push(("src/index.ts".clone(), "export * from \"./leaf.js\"; export * from \"./leaf.ts\"; export * from \"./dir/../leaf\";".clone()))
-        dedup.push(("src/leaf.ts".clone(), imports.clone()))
+        dedup.push(("src/index.ts", "export * from \"./leaf.js\"; export * from \"./leaf.ts\"; export * from \"./dir/../leaf\";"))
+        dedup.push(("src/leaf.ts", imports.clone()))
         assert sa_test_collect_barrels(dedup).barrels.len() == 0
 
         let self_loop: Vec<(str, str)> = Vec.new()
@@ -558,7 +558,7 @@ test "barrel graph edge cases keep ambiguity exact paths and canonical deduplica
             root.push("\nexport * from \"external-$j\";")
             j += 1
         }
-        self_loop.push(("src/index.ts".clone(), root))
+        self_loop.push(("src/index.ts", root))
         assert sa_test_collect_barrels(self_loop).barrels.len() == 0
 
         let cjs: Vec<(str, str)> = Vec.new()
@@ -568,15 +568,15 @@ test "barrel graph edge cases keep ambiguity exact paths and canonical deduplica
             cjs_root.push("\nexport * from \"external-$k\";")
             k += 1
         }
-        cjs.push(("src/index.ts".clone(), cjs_root))
-        cjs.push(("src/leaf.cjs".clone(), "module.exports={};".clone()))
+        cjs.push(("src/index.ts", cjs_root))
+        cjs.push(("src/leaf.cjs", "module.exports={};"))
         assert sa_test_collect_barrels(cjs).barrels.len() == 0
 
         let imports100 = imports.clone()
         imports100.push("\nimport \"external-99\";")
         let map_root: Vec<(str, str)> = Vec.new()
-        map_root.push(("src/index.ts".clone(), "export * from \"./leaf.mjs\";".clone()))
-        map_root.push(("src/leaf.mts".clone(), imports100))
+        map_root.push(("src/index.ts", "export * from \"./leaf.mjs\";"))
+        map_root.push(("src/leaf.mts", imports100))
         assert sa_test_collect_barrels(map_root).barrels.len() == 1
     }
 }
@@ -592,18 +592,18 @@ test "source audit size thresholds and snapshot suppression" {
             large.push("export * from \"./t$i\";")
             i += 1
         }
-        let parsed = source_audit_parse("src/index.d.ts", large.clone())
+        let parsed = source_audit_parse("src/index.d.ts", large)
         assert parsed.wildcard_exports.len() == 101
         let scan = RepositoryScanContext.new(".")
-        let _ = scan.known_paths.insert("src/index.d.ts".clone())
-        let _ = scan.text_cache.insert("src/index.d.ts".clone(), large)
+        let _ = scan.known_paths.insert("src/index.d.ts")
+        let _ = scan.text_cache.insert("src/index.d.ts", large)
         let result = collect_source_audit_with_warnings(mut scan)
         assert result.barrels.len() == 1
         assert result.barrels[0].source_count == 101
 
         let typed_only = source_audit_parse(
             "src/index.d.ts",
-            "export type * from \"./a\";\nexport type * from \"./b\";".clone(),
+            "export type * from \"./a\";\nexport type * from \"./b\";",
         )
         assert typed_only.wildcard_exports.len() == 2
 
@@ -614,10 +614,10 @@ test "source audit size thresholds and snapshot suppression" {
             j += 1
         }
         let dup_scan = RepositoryScanContext.new(".")
-        let _ = dup_scan.known_paths.insert("src/index.ts".clone())
-        let _ = dup_scan.text_cache.insert("src/index.ts".clone(), duplicates)
-        let _ = dup_scan.known_paths.insert("src/same.ts".clone())
-        let _ = dup_scan.text_cache.insert("src/same.ts".clone(), "export const x=1;".clone())
+        let _ = dup_scan.known_paths.insert("src/index.ts")
+        let _ = dup_scan.text_cache.insert("src/index.ts", duplicates)
+        let _ = dup_scan.known_paths.insert("src/same.ts")
+        let _ = dup_scan.text_cache.insert("src/same.ts", "export const x=1;")
         assert collect_source_audit_with_warnings(mut dup_scan).barrels.len() == 0
     }
 
@@ -657,18 +657,18 @@ test "source audit ignores generated snapshot source but keeps external snapshot
         for path in generated {
             let _ = scan.known_paths.insert(path.clone())
             let text = if path == "src/ordinary.snapshot.js" {
-                "import {addDays} from \"date-fns\";".clone()
+                "import {addDays} from \"date-fns\";"
             } else {
                 source.clone()
             }
             let _ = scan.text_cache.insert(path.clone(), text)
         }
-        let _ = scan.known_paths.insert("src/source.test.js".clone())
-        let _ = scan.text_cache.insert("src/source.test.js".clone(), source.clone())
-        let _ = scan.known_paths.insert("__snapshots__/source.test.js.snap".clone())
-        let _ = scan.text_cache.insert("__snapshots__/source.test.js.snap".clone(), external.clone())
-        let _ = scan.known_paths.insert("nested/test.js.snapshot/external.snap".clone())
-        let _ = scan.text_cache.insert("nested/test.js.snapshot/external.snap".clone(), external.clone())
+        let _ = scan.known_paths.insert("src/source.test.js")
+        let _ = scan.text_cache.insert("src/source.test.js", source.clone())
+        let _ = scan.known_paths.insert("__snapshots__/source.test.js.snap")
+        let _ = scan.text_cache.insert("__snapshots__/source.test.js.snap", external.clone())
+        let _ = scan.known_paths.insert("nested/test.js.snapshot/external.snap")
+        let _ = scan.text_cache.insert("nested/test.js.snapshot/external.snap", external.clone())
         let audit = collect_source_audit_with_warnings(mut scan)
         let mut_paths: Vec<str> = Vec.new()
         for imp in audit.imports {
@@ -695,14 +695,14 @@ test "source audit retains more than 2 MiB of import facts without truncation" {
             i += 1
         }
         let scan = RepositoryScanContext.new(".")
-        let _ = scan.known_paths.insert("src/large.ts".clone())
-        let _ = scan.text_cache.insert("src/large.ts".clone(), text)
+        let _ = scan.known_paths.insert("src/large.ts")
+        let _ = scan.text_cache.insert("src/large.ts", text)
         let audit = collect_source_audit_with_warnings(mut scan)
         assert audit.imports.len() == 17000
         let last = audit.imports[16999]
         assert last.line == 17000
         assert last.restricted
-        assert last.names.contains("format".clone())
+        assert last.names.contains("format")
         assert scan.warnings.len() == 0
     }
 }
@@ -711,16 +711,16 @@ test "source audit collection skips js JSX but keeps jsx imports with failure wa
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let source = "import { Button } from \"antd\";\nexport const A = () => <Button icon={<X />} />;\n"
         let scan = RepositoryScanContext.new(".")
-        let _ = scan.known_paths.insert("src/app.js".clone())
-        let _ = scan.text_cache.insert("src/app.js".clone(), source.clone())
-        let _ = scan.known_paths.insert("src/app.jsx".clone())
-        let _ = scan.text_cache.insert("src/app.jsx".clone(), source)
+        let _ = scan.known_paths.insert("src/app.js")
+        let _ = scan.text_cache.insert("src/app.js", source.clone())
+        let _ = scan.known_paths.insert("src/app.jsx")
+        let _ = scan.text_cache.insert("src/app.jsx", source)
         let audit = collect_source_audit_with_warnings(mut scan)
         assert audit.imports.len() == 1
         assert audit.imports[0].relative_path == "src/app.jsx"
         let warned = false
         for warning in scan.warnings {
-            if warning.message.contains("Source audit incomplete".clone()) {
+            if warning.message.contains("Source audit incomplete") {
                 warned = true
             }
         }

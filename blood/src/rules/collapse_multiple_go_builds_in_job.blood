@@ -22,8 +22,8 @@ fn collapse_step_has_multi_package_go_build(step: WorkflowStep) -> bool {
 
 fn collapse_value_text(value: YamlValue) -> str {
     match value {
-        .Null => "n".clone(),
-        .Bool(b) => if b { "b1".clone() } else { "b0".clone() },
+        .Null => "n",
+        .Bool(b) => if b { "b1" } else { "b0" },
         .Int(i) => "i$i",
         .Float(f) => "f$f",
         .Str(s) => "s${s.len()}:$s",

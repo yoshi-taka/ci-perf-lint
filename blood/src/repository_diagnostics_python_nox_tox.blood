@@ -29,12 +29,12 @@ fn pnt_join(dir: str, file: str) -> str {
 }
 
 fn pnt_contains_word_ci(text: str, word: str) -> bool {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     let wlen = word.len()
     let n = lower.len()
     let pos: u64 = 0
     while pos < n {
-        let rel = lower[pos..].find(word.clone()) ?? n
+        let rel = lower[pos..].find(word) ?? n
         if rel >= n { return false }
         let idx = pos + rel
         let before_ok = idx == 0 || !{
@@ -78,9 +78,9 @@ pub fn collect_nox_without_uv_backend_repository(
     let uses_nox = context.python.uses_nox || {
         let found = false
         for name in ["noxfile.py", "pyproject.toml", "requirements.txt", "tox.ini"] {
-            match pnt_cached(scan, name.clone()) {
+            match pnt_cached(scan, name) {
                 .Some(text) => {
-                    if pnt_contains_word_ci(text, "nox".clone()) {
+                    if pnt_contains_word_ci(text, "nox") {
                         found = true
                         break
                     }
@@ -95,7 +95,7 @@ pub fn collect_nox_without_uv_backend_repository(
     }
     let runs_nox = false
     let untuned = false
-    let untuned_file = "".clone()
+    let untuned_file = ""
     for workflow in workflows {
         for job in workflow.jobs.clone() {
             for step in job.steps.clone() {
@@ -109,10 +109,10 @@ pub fn collect_nox_without_uv_backend_repository(
                     runs_nox = true
                     if command.needs_uv {
                         let wd = workflow_working_directory(workflow, job, step)
-                        if !pnt_nox_has_backend_choice(scan, command.noxfile.clone(), wd.clone()) {
+                        if !pnt_nox_has_backend_choice(scan, command.noxfile, wd) {
                             untuned = true
                             if untuned_file.len() == 0 {
-                                untuned_file = pnt_join(wd, command.noxfile.clone())
+                                untuned_file = pnt_join(wd, command.noxfile)
                             }
                         }
                     }
@@ -124,23 +124,23 @@ pub fn collect_nox_without_uv_backend_repository(
         return findings
     }
     if !runs_nox {
-        if !pnt_has(scan, "noxfile.py".clone()) {
+        if !pnt_has(scan, "noxfile.py") {
             return findings
         }
-        let text = pnt_cached(scan, "noxfile.py".clone()) ?? ""
+        let text = pnt_cached(scan, "noxfile.py") ?? ""
         if nox_config_has_backend_choice(text) {
             return findings
         }
     }
     let reason = if runs_nox {
-        "CI workflows run nox without visible backend selection.".clone()
+        "CI workflows run nox without visible backend selection."
     } else {
-        "Repository uses nox.".clone()
+        "Repository uses nox."
     }
     let location_path = if untuned_file.len() > 0 {
         untuned_file.clone()
     } else {
-        "noxfile.py".clone()
+        "noxfile.py"
     }
     let meta = RuleMeta.new(
         "nox-without-uv-backend",
@@ -149,17 +149,17 @@ pub fn collect_nox_without_uv_backend_repository(
         "docs/rules/nox-without-uv-backend.md",
     )
     let message = "${reason} Select the uv backend in CI or in the applicable noxfile to reduce session setup time.".clone()
-    let dq = "\"".clone()
+    let dq = "\""
     let suggestion = "Use ${dq}--default-venv-backend=uv${dq} in untuned CI commands or set nox.options.default_venv_backend = ${dq}uv${dq} in the applicable noxfile. Preserve explicit backend choices.".clone()
     let diagnostic = rd_build_diagnostic(
         context,
         meta,
-        location_path.clone(),
+        location_path,
         message,
-        "The uv backend can reduce nox virtualenv creation and package installation time. Verify session requirements and pip compatibility when changing the backend.".clone(),
+        "The uv backend can reduce nox virtualenv creation and package installation time. Verify session requirements and pip compatibility when changing the backend.",
         suggestion,
-        "Compare nox session setup time before and after enabling uv backend.".clone(),
-        "Review untuned nox commands and their applicable noxfiles. Select uv only where session requirements permit it, preserving explicit backend choices and session arguments.".clone(),
+        "Compare nox session setup time before and after enabling uv backend.",
+        "Review untuned nox commands and their applicable noxfiles. Select uv only where session requirements permit it, preserving explicit backend choices and session arguments.",
         42,
         .None,
         .None,
@@ -171,24 +171,24 @@ pub fn collect_nox_without_uv_backend_repository(
 }
 
 fn pnt_tox_config_location(text: str) -> Option<(u64, u64)> {
-    let lower = ascii_lower(text.clone())
+    let lower = ascii_lower(text)
     // Priority: [tox] (case-insensitive), [tool.tox], requires = ... tox
     let tox_idx = lower.find("[tox]") ?? lower.len()
     if tox_idx < lower.len() {
-        return .Some(line_column_for_index(text.clone(), tox_idx))
+        return .Some(line_column_for_index(text, tox_idx))
     }
     let tool_idx = lower.find("[tool.tox]") ?? lower.len()
     if tool_idx < lower.len() {
-        return .Some(line_column_for_index(text.clone(), tool_idx))
+        return .Some(line_column_for_index(text, tool_idx))
     }
     let mut_offset: u64 = 0
     for line in text.split("\n") {
-        let line_lower = ascii_lower(line.clone())
+        let line_lower = ascii_lower(line)
         let req_idx = line_lower.find("requires") ?? line_lower.len()
         if req_idx < line_lower.len() {
             let after = line_lower[req_idx + 8..].clone()
-            if pnt_contains_word_ci(after, "tox".clone()) {
-                return .Some(line_column_for_index(text.clone(), mut_offset + req_idx))
+            if pnt_contains_word_ci(after, "tox") {
+                return .Some(line_column_for_index(text, mut_offset + req_idx))
             }
         }
         mut_offset += line.len() + 1
@@ -198,9 +198,9 @@ fn pnt_tox_config_location(text: str) -> Option<(u64, u64)> {
 
 fn pnt_uses_tox(scan: RepositoryScanContext) -> bool {
     for name in ["tox.ini", "tox.toml", "pyproject.toml", "setup.cfg"] {
-        match pnt_cached(scan, name.clone()) {
+        match pnt_cached(scan, name) {
             .Some(text) => {
-                if pnt_contains_word_ci(text, "tox".clone()) {
+                if pnt_contains_word_ci(text, "tox") {
                     return true
                 }
             }
@@ -225,7 +225,7 @@ pub fn collect_tox_without_tox_uv_repository(
         for job in workflow.jobs {
             for step in job.steps {
                 let run = step.run ?? ""
-                if step_is_tox_run(run.clone()) {
+                if step_is_tox_run(run) {
                     any_runs_tox = true
                 }
                 if !any_has_tox_uv && step_installs_tox_uv(run) {
@@ -237,14 +237,14 @@ pub fn collect_tox_without_tox_uv_repository(
     if any_runs_tox && any_has_tox_uv {
         return findings
     }
-    let location_path = "tox.ini".clone()
+    let location_path = "tox.ini"
     let mut_line: u64 = 1
     let mut_column: u64 = 1
     let mut_found = false
     for name in ["tox.ini", "pyproject.toml", "setup.cfg"] {
         if mut_found { break }
-        if !pnt_has(scan, name.clone()) { continue }
-        match pnt_cached(scan, name.clone()) {
+        if !pnt_has(scan, name) { continue }
+        match pnt_cached(scan, name) {
             .Some(text) => {
                 match pnt_tox_config_location(text) {
                     .Some(lc) => {
@@ -260,9 +260,9 @@ pub fn collect_tox_without_tox_uv_repository(
         }
     }
     let reason = if any_runs_tox {
-        "CI workflows run tox without tox-uv installed.".clone()
+        "CI workflows run tox without tox-uv installed."
     } else {
-        "Repository uses tox, but no CI workflow installs tox-uv.".clone()
+        "Repository uses tox, but no CI workflow installs tox-uv."
     }
     let meta = RuleMeta.new(
         "tox-without-tox-uv",
@@ -274,12 +274,12 @@ pub fn collect_tox_without_tox_uv_repository(
     let diagnostic = rd_build_diagnostic(
         context,
         meta,
-        location_path.clone(),
+        location_path,
         message,
-        "tox-uv is a plugin that replaces tox's default venv creation and package installation with uv's faster resolver and installer. It requires no config changes and is auto-discovered when installed alongside tox.".clone(),
-        "Add tox-uv to tox installation steps in CI workflows (e.g., replace `pip install tox` with `pip install tox tox-uv`).".clone(),
-        "Compare total CI job duration before and after adding tox-uv to tox installation steps.".clone(),
-        "Review CI workflows for tox usage and add tox-uv to tox installation steps. tox-uv is auto-discovered as a tox 4+ plugin and requires no configuration changes.".clone(),
+        "tox-uv is a plugin that replaces tox's default venv creation and package installation with uv's faster resolver and installer. It requires no config changes and is auto-discovered when installed alongside tox.",
+        "Add tox-uv to tox installation steps in CI workflows (e.g., replace `pip install tox` with `pip install tox tox-uv`).",
+        "Compare total CI job duration before and after adding tox-uv to tox installation steps.",
+        "Review CI workflows for tox usage and add tox-uv to tox installation steps. tox-uv is auto-discovered as a tox 4+ plugin and requires no configuration changes.",
         42,
         .None,
         .None,

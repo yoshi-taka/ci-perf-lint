@@ -18,7 +18,7 @@ fn tcm_test_scan_exact(files: Vec<(str, str)>) -> RepositoryScanContext {
         let _ = scan.known_paths.insert(pair.0.clone())
         let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
         if pair.0 == "package.json" || pair.0.ends_with("/package.json") {
-            match parse_package_json_object_text(pair.1.clone()) {
+            match parse_package_json_object_text(pair.1) {
                 .Some(v) => { let _ = scan.package_json_values.insert(pair.0.clone(), v) }
                 .None => {}
             }
@@ -34,9 +34,9 @@ fn tcm_test_scan_exact(files: Vec<(str, str)>) -> RepositoryScanContext {
 
 fn tcm_test_scan(extra_files: Vec<(str, str)>) -> RepositoryScanContext {
     let files: Vec<(str, str)> = [
-        ("package.json".clone(), "{\"workspaces\":[\"packages/*\"]}".clone()),
+        ("package.json", "{\"workspaces\":[\"packages/*\"]}"),
         (TCM_PACKAGE_PATH.clone(), TCM_COMPAT_MANIFEST.clone()),
-        ("packages/sibling/package.json".clone(), TCM_COMPAT_MANIFEST.clone())
+        ("packages/sibling/package.json", TCM_COMPAT_MANIFEST.clone())
     ]
     for pair in extra_files {
         let mut_replaced = false
@@ -57,7 +57,7 @@ fn tcm_test_scan(extra_files: Vec<(str, str)>) -> RepositoryScanContext {
 
 fn tcm_test_findings(source: str, extra_files: Vec<(str, str)>) -> Vec<Diagnostic> fails { WorkflowParseError } {
     let scan = tcm_test_scan(extra_files)
-    let wf = parse_workflow(TCM_WORKFLOW_PATH.clone(), "".clone(), source)?
+    let wf = parse_workflow(TCM_WORKFLOW_PATH.clone(), "", source)?
     let ctx = RuleContext.new()
     ctx.scan_context = .Some(scan.clone())
     ctx.primary_workflow_path = .Some(TCM_WORKFLOW_PATH.clone())
@@ -73,21 +73,21 @@ fn tcm_test_compat_findings(findings: Vec<Diagnostic>) -> Vec<Diagnostic> {
 test "compatibility matrix recognizes install to compiler flow without suppressing sibling" {
     let findings = tcm_test_findings(tcm_test_default_workflow(), Vec.new())?
     assert findings.len() == 2
-    let compat = tcm_test_compat_findings(findings.clone())
+    let compat = tcm_test_compat_findings(findings)
     assert compat.len() == 1
     let retained = compat[0].clone()
     assert retained.location.path == TCM_PACKAGE_PATH
     assert retained.severity == .Suggestion
     let evidence = retained.compatibility_test ?? CompatibilityTestEvidence {
-        tool: "".clone(),
-        workflow: "".clone(),
-        job: "".clone(),
+        tool: "",
+        workflow: "",
+        job: "",
         versions: Vec.new(),
     }
     assert evidence.tool == "typescript"
     assert evidence.workflow == TCM_WORKFLOW_PATH
     assert evidence.job == "compatibility"
-    assert evidence.versions == ["5.8.3".clone(), "5.9.3".clone()]
+    assert evidence.versions == ["5.8.3", "5.9.3"]
     assert retained.message.contains("packages/app/package.json retains TypeScript 5.8.3")
     assert retained.message.contains("5.8.3, 5.9.3")
     assert retained.suggestion.contains("Preserve")
@@ -102,7 +102,7 @@ test "compatibility matrix recognizes install to compiler flow without suppressi
 test "compatibility matrix include-only rows connect packages and versions" {
     let source = "name: compatibility\non: push\nconcurrency: compatibility\njobs:\n  compatibility:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    defaults:\n      run:\n        working-directory: $${{ matrix.package }}\n    strategy:\n      matrix:\n        include:\n          - package: packages/app\n            typescript: \"5.8.3\"\n          - package: packages/app\n            typescript: \"5.9.3\"\n          - package: packages/sibling\n            typescript: \"5.8.3\"\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}\n      - run: npm run typecheck\n"
     let findings = tcm_test_findings(source, Vec.new())?
-    let compat = tcm_test_compat_findings(findings.clone())
+    let compat = tcm_test_compat_findings(findings)
     assert compat.len() == 1
     assert compat[0].location.path == TCM_PACKAGE_PATH
     assert findings.len() == 2
@@ -110,7 +110,7 @@ test "compatibility matrix include-only rows connect packages and versions" {
 
 fn tcm_test_assert_uncertain(source: str, extra_files: Vec<(str, str)>) fails { WorkflowParseError } {
     let findings = tcm_test_findings(source, extra_files)?
-    assert tcm_test_compat_findings(findings.clone()).len() == 0
+    assert tcm_test_compat_findings(findings).len() == 0
     assert findings.len() == 2
 }
 
@@ -118,22 +118,22 @@ test "uncertain matrix execution retains ordinary upgrade warnings" {
     let base = tcm_test_default_workflow()
     let matrix_line = "        typescript: [\"5.8.3\", \"5.9.3\"]"
     let cases = [
-        base.replace(matrix_line.clone(), "        typescript: [\"5.8.3\"]".clone()),
-        base.replace(matrix_line.clone(), "        typescript: [\"5.8.3\", \"5.9.3\"]\n        exclude:\n          - typescript: \"5.8.3\"".clone()),
-        base.replace(matrix_line.clone(), "        typescript: [\"5.8.3\", \"5.9.3\"]\n        include:\n          - typescript: \"6.0.0\"".clone()),
-        base.replace("      matrix:\n        typescript: [\"5.8.3\", \"5.9.3\"]".clone(), "      matrix: $${{ fromJson(needs.versions.outputs.matrix) }}".clone()),
-        base.replace("    runs-on: ubuntu-latest".clone(), "    runs-on: windows-latest".clone()),
-        base.replace("    runs-on: ubuntu-latest".clone(), "    runs-on: $${{ matrix.os }}".clone()),
-        base.replace("    runs-on: ubuntu-latest\n".clone(), "    runs-on: ubuntu-latest\n    container: node:22\n".clone()),
-        base.replace("    timeout-minutes: 10\n".clone(), "    timeout-minutes: 10\n    env:\n      npm_config_dry_run: \"true\"\n".clone()),
-        base.replace("      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}".clone(), "      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}\n        if: false".clone()),
-        base.replace("npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}".clone(), "npm install --no-save --ignore-scripts typescript@5.8.3".clone()),
-        base.replace("--ignore-scripts ".clone(), "".clone()),
-        base.replace("      - run: npm run typecheck".clone(), "      - uses: example/unknown-action@v1\n      - run: npm run typecheck".clone()),
-        base.replace("      - uses: actions/checkout@v4".clone(), "      - uses: actions/checkout@v4\n        with:\n          ref: older-branch".clone()),
-        base.replace("      - uses: actions/checkout@v4\n".clone(), "".clone()),
-        base.replace("      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}\n      - run: npm run typecheck".clone(), "      - run: npm run typecheck\n      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}".clone()),
-        base.replace("      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}".clone(), "      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }} --dry-run".clone())
+        base.replace(matrix_line, "        typescript: [\"5.8.3\"]"),
+        base.replace(matrix_line, "        typescript: [\"5.8.3\", \"5.9.3\"]\n        exclude:\n          - typescript: \"5.8.3\""),
+        base.replace(matrix_line, "        typescript: [\"5.8.3\", \"5.9.3\"]\n        include:\n          - typescript: \"6.0.0\""),
+        base.replace("      matrix:\n        typescript: [\"5.8.3\", \"5.9.3\"]", "      matrix: $${{ fromJson(needs.versions.outputs.matrix) }}"),
+        base.replace("    runs-on: ubuntu-latest", "    runs-on: windows-latest"),
+        base.replace("    runs-on: ubuntu-latest", "    runs-on: $${{ matrix.os }}"),
+        base.replace("    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n    container: node:22\n"),
+        base.replace("    timeout-minutes: 10\n", "    timeout-minutes: 10\n    env:\n      npm_config_dry_run: \"true\"\n"),
+        base.replace("      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}", "      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}\n        if: false"),
+        base.replace("npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}", "npm install --no-save --ignore-scripts typescript@5.8.3"),
+        base.replace("--ignore-scripts ", ""),
+        base.replace("      - run: npm run typecheck", "      - uses: example/unknown-action@v1\n      - run: npm run typecheck"),
+        base.replace("      - uses: actions/checkout@v4", "      - uses: actions/checkout@v4\n        with:\n          ref: older-branch"),
+        base.replace("      - uses: actions/checkout@v4\n", ""),
+        base.replace("      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}\n      - run: npm run typecheck", "      - run: npm run typecheck\n      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}"),
+        base.replace("      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }}", "      - run: npm install --no-save --ignore-scripts typescript@$${{ matrix.typescript }} --dry-run")
     ]
     for source in cases {
         tcm_test_assert_uncertain(source, Vec.new())?
@@ -150,15 +150,15 @@ test "script name alone does not prove compiler execution" {
     ]
     for script in cases {
         let manifest = "{\"devDependencies\":{\"typescript\":\"5.8.3\"},\"scripts\":{\"typecheck\":\"$script\"}}"
-        let findings = tcm_test_findings(base.clone(), [("packages/app/package.json".clone(), manifest)])?
-        assert tcm_test_compat_findings(findings.clone()).len() == 0
+        let findings = tcm_test_findings(base, [("packages/app/package.json", manifest)])?
+        assert tcm_test_compat_findings(findings).len() == 0
         assert findings.filter({ f => f.location.path == TCM_PACKAGE_PATH }).len() == 1
     }
     let with_pre = "{\"devDependencies\":{\"typescript\":\"5.8.3\"},\"scripts\":{\"typecheck\":\"tsc --noEmit\",\"pretypecheck\":\"npm ci\"}}"
-    let findings_pre = tcm_test_findings(base.clone(), [("packages/app/package.json".clone(), with_pre)])?
+    let findings_pre = tcm_test_findings(base, [("packages/app/package.json", with_pre)])?
     assert tcm_test_compat_findings(findings_pre).len() == 0
     let with_cd = "{\"devDependencies\":{\"typescript\":\"5.8.3\"},\"scripts\":{\"typecheck\":\"cd ../sibling && tsc --noEmit\"}}"
-    let findings_cd = tcm_test_findings(base, [("packages/app/package.json".clone(), with_cd)])?
+    let findings_cd = tcm_test_findings(base, [("packages/app/package.json", with_cd)])?
     assert tcm_test_compat_findings(findings_cd).len() == 0
 }
 
@@ -166,7 +166,7 @@ test "unmodeled npmrc configuration stays unknown" {
     for file in [".npmrc", "packages/app/.npmrc"] {
         let findings = tcm_test_findings(
             tcm_test_default_workflow(),
-            [(file.clone(), "package-lock-only=true\n".clone())],
+            [(file.clone(), "package-lock-only=true\n")],
         )?
         assert tcm_test_compat_findings(findings).len() == 0
     }
@@ -178,9 +178,9 @@ test "unrelated later job cannot overwrite matching earlier evidence" {
     let compat = tcm_test_compat_findings(findings)
     assert compat.len() == 1
     let evidence = compat[0].compatibility_test ?? CompatibilityTestEvidence {
-        tool: "".clone(),
-        workflow: "".clone(),
-        job: "".clone(),
+        tool: "",
+        workflow: "",
+        job: "",
         versions: Vec.new(),
     }
     assert evidence.job == "compatibility"
@@ -188,18 +188,18 @@ test "unrelated later job cannot overwrite matching earlier evidence" {
 
 test "typescript 7 native compiler is suppressed for compatibility target" {
     let scan = tcm_test_scan(Vec.new())
-    let wf = parse_workflow(TCM_WORKFLOW_PATH.clone(), "".clone(), tcm_test_default_workflow())?
+    let wf = parse_workflow(TCM_WORKFLOW_PATH.clone(), "", tcm_test_default_workflow())?
     let workflows: Vec<WorkflowDocument> = [wf]
     let ctx = RuleContext.new()
     ctx.scan_context = .Some(scan.clone())
     ctx.primary_workflow_path = .Some(TCM_WORKFLOW_PATH.clone())
     ctx.all_workflows = workflows.clone()
-    ctx.typescript.version_spec = .Some("5.8.3".clone())
+    ctx.typescript.version_spec = .Some("5.8.3")
     ctx.typescript.major = .Some(5)
     ctx.typescript.manifest_path = .Some(TCM_PACKAGE_PATH.clone())
     let retained = collect_prefer_typescript_7_native_compiler(ctx)
     assert retained.len() == 0
-    ctx.typescript.version_spec = .Some("5.6.0".clone())
+    ctx.typescript.version_spec = .Some("5.6.0")
     ctx.typescript.major = .Some(5)
     let not_retained = collect_prefer_typescript_7_native_compiler(ctx)
     assert not_retained.len() == 1
@@ -207,15 +207,15 @@ test "typescript 7 native compiler is suppressed for compatibility target" {
 
 test "typescript milestones use each child version and declaration publishing exemption" {
     let files: Vec<(str, str)> = [
-        ("package.json".clone(), "{\"devDependencies\":{\"typescript\":\"5.1.6\"},\"workspaces\":[\"packages/*\"],\"types\":\"./index.d.ts\"}".clone()),
-        ("packages/early/package.json".clone(), "{\"devDependencies\":{\"typescript\":\"5.1.6\"}}".clone()),
-        ("packages/middle/package.json".clone(), "{\"devDependencies\":{\"typescript\":\"5.3.3\"}}".clone()),
-        ("packages/later/package.json".clone(), "{\"devDependencies\":{\"typescript\":\"5.8.3\"}}".clone()),
-        ("packages/current/package.json".clone(), "{\"devDependencies\":{\"typescript\":\"5.9.3\"}}".clone()),
-        ("packages/types/package.json".clone(), "{\"devDependencies\":{\"typescript\":\"5.1.6\"},\"types\":\"./index.d.ts\"}".clone()),
-        ("packages/typings/package.json".clone(), "{\"devDependencies\":{\"typescript\":\"5.1.6\"},\"typings\":\"./index.d.ts\"}".clone()),
-        ("packages/unknown/package.json".clone(), "{}".clone()),
-        ("packages/next/package.json".clone(), "{\"devDependencies\":{\"typescript\":\"6.0.0\"}}".clone())
+        ("package.json", "{\"devDependencies\":{\"typescript\":\"5.1.6\"},\"workspaces\":[\"packages/*\"],\"types\":\"./index.d.ts\"}"),
+        ("packages/early/package.json", "{\"devDependencies\":{\"typescript\":\"5.1.6\"}}"),
+        ("packages/middle/package.json", "{\"devDependencies\":{\"typescript\":\"5.3.3\"}}"),
+        ("packages/later/package.json", "{\"devDependencies\":{\"typescript\":\"5.8.3\"}}"),
+        ("packages/current/package.json", "{\"devDependencies\":{\"typescript\":\"5.9.3\"}}"),
+        ("packages/types/package.json", "{\"devDependencies\":{\"typescript\":\"5.1.6\"},\"types\":\"./index.d.ts\"}"),
+        ("packages/typings/package.json", "{\"devDependencies\":{\"typescript\":\"5.1.6\"},\"typings\":\"./index.d.ts\"}"),
+        ("packages/unknown/package.json", "{}"),
+        ("packages/next/package.json", "{\"devDependencies\":{\"typescript\":\"6.0.0\"}}")
     ]
     let scan = tcm_test_scan_exact(files)
     let ctx = RuleContext.new()
@@ -234,11 +234,11 @@ test "typescript milestones use each child version and declaration publishing ex
 
 test "pnpm importers resolve catalogs and ranges without borrowing root locked versions" {
     let files: Vec<(str, str)> = [
-        ("package.json".clone(), "{\"devDependencies\":{\"typescript\":\"5.9.3\",\"vitest\":\"5.0.0\"}}".clone()),
-        ("pnpm-workspace.yaml".clone(), "packages:\n  - packages/*\n".clone()),
-        ("packages/app/package.json".clone(), "{\"devDependencies\":{\"typescript\":\"^5.0.0\",\"vitest\":\"catalog:\"}}".clone()),
-        ("packages/missing/package.json".clone(), "{\"devDependencies\":{\"typescript\":\"^5.0.0\",\"vitest\":\"catalog:\"}}".clone()),
-        ("pnpm-lock.yaml".clone(), "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      typescript: {specifier: 5.9.3, version: 5.9.3}\n      vitest: {specifier: 5.0.0, version: 5.0.0}\n  packages/app:\n    devDependencies:\n      typescript: {specifier: ^5.0.0, version: 5.8.3}\n      vitest: {specifier: 'catalog:', version: 4.1.0(vite@7.0.0)}\n".clone())
+        ("package.json", "{\"devDependencies\":{\"typescript\":\"5.9.3\",\"vitest\":\"5.0.0\"}}"),
+        ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+        ("packages/app/package.json", "{\"devDependencies\":{\"typescript\":\"^5.0.0\",\"vitest\":\"catalog:\"}}"),
+        ("packages/missing/package.json", "{\"devDependencies\":{\"typescript\":\"^5.0.0\",\"vitest\":\"catalog:\"}}"),
+        ("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      typescript: {specifier: 5.9.3, version: 5.9.3}\n      vitest: {specifier: 5.0.0, version: 5.0.0}\n  packages/app:\n    devDependencies:\n      typescript: {specifier: ^5.0.0, version: 5.8.3}\n      vitest: {specifier: 'catalog:', version: 4.1.0(vite@7.0.0)}\n")
     ]
     let scan = tcm_test_scan_exact(files)
     let ctx = RuleContext.new()
@@ -259,9 +259,9 @@ test "compatibility findings separate from actionable report data" {
     let report = cli_build_report_data(
         TCM_WORKFLOW_PATH.clone(),
         1,
-        findings.clone(),
         findings,
-        "strict".clone(),
+        findings,
+        "strict",
         false,
     )
     assert report.findings.len() == 1
@@ -269,13 +269,13 @@ test "compatibility findings separate from actionable report data" {
     assert report.top_findings.len() == 1
     assert report.top_aggregated_findings.len() == 1
     let options = RenderOptions.new()
-    let markdown = render_markdown(report.clone(), options.clone())
+    let markdown = render_markdown(report, options)
     assert markdown.contains("Recognized 1 compatibility-test target")
     let only = RenderOptions.new()
     only.findings_only = true
-    let detail_markdown = render_findings_only_markdown(report.clone(), only.clone())
+    let detail_markdown = render_findings_only_markdown(report, only)
     assert detail_markdown.contains("packages/app/package.json retains TypeScript 5.8.3")
-    let handoff = render_handoff(report.clone(), RenderOptions.new())
+    let handoff = render_handoff(report, RenderOptions.new())
     assert handoff.contains("Recognized 1 compatibility-test target")
     let text = render_findings_only_text(report, only)
     assert text.contains("packages/app/package.json retains TypeScript 5.8.3")

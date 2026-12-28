@@ -38,7 +38,7 @@ fn fuzz_workflow_parse_trial(mut t: std.Tape) -> bool {
         text.push(fuzz_pick_part(mut t, parts))
         i += 1
     }
-    let parsed = try parse_workflow(".github/workflows/fuzz.yml", "", text.clone())
+    let parsed = try parse_workflow(".github/workflows/fuzz.yml", "", text)
     match parsed {
         .Ok(doc) => {
             let _ = doc.jobs.len()
@@ -82,13 +82,13 @@ fn fuzz_source_audit_trial(mut t: std.Tape) -> bool {
         i += 1
     }
     let name = if t.pick(3) == 0 {
-        "src/fuzz.vue".clone()
+        "src/fuzz.vue"
     } else if t.pick(3) == 0 {
-        "src/fuzz.svelte".clone()
+        "src/fuzz.svelte"
     } else {
-        "src/fuzz.tsx".clone()
+        "src/fuzz.tsx"
     }
-    let audit = source_audit_parse(name, text.clone())
+    let audit = source_audit_parse(name, text)
     let _ = audit.imports.len()
     let _ = audit.wildcard_exports.len()
     true
@@ -120,8 +120,8 @@ fn fuzz_shell_scanner_trial(mut t: std.Tape) -> bool {
         text.push(fuzz_pick_part(mut t, parts))
         i += 1
     }
-    let _ = static_shell_words(text.clone())
-    let _ = shell_words_with_wrapper_unwrap(text.clone())
+    let _ = static_shell_words(text)
+    let _ = shell_words_with_wrapper_unwrap(text)
     true
 }
 
@@ -216,7 +216,7 @@ fn fuzz_workflow_all_rules_yaml(mut t: std.Tape) -> str {
 
 fn fuzz_workflow_all_rules_trial(mut t: std.Tape) -> bool {
     let text = fuzz_workflow_all_rules_yaml(mut t)
-    let parsed = try parse_workflow(".github/workflows/fuzz.yml", "", text.clone())
+    let parsed = try parse_workflow(".github/workflows/fuzz.yml", "", text)
     match parsed {
         .Ok(w) => {
             let mut_w = w
@@ -248,7 +248,7 @@ fn fuzz_memfs_scan(mut scan: RepositoryScanContext, dir: str) needs { std.sys.Fs
             }
             _ => {
                 let _ = scan.known_paths.insert(path.clone())
-                let text = std.sys.Fs.read_text(path.clone()) catch { _ => "".clone() }
+                let text = std.sys.Fs.read_text(path) catch { _ => "" }
                 let _ = scan.text_cache.insert(path.clone(), text)
             }
         }
@@ -259,11 +259,11 @@ fn fuzz_repo_collector_yaml(mut t: std.Tape) -> str {
     let token = fuzz_utf8_token(mut t)
     let wf_parts: [str; 6] = [
         "      - run: |\n          # ${token}\n          echo \"日本語 ${token}\"\n          npm ci\n".clone(),
-        "      - run: echo \"完了 ✓ ©\"\n".clone(),
-        "      - run: ./scripts/デプロイ.sh\n".clone(),
+        "      - run: echo \"完了 ✓ ©\"\n",
+        "      - run: ./scripts/デプロイ.sh\n",
         "      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/${token}\n          key: k-${token}\n".clone(),
         "      - uses: docker/build-push-action@v6\n        with:\n          push: true\n          tags: repo:${token}\n          options: --opt=${token}\n          platforms: linux/amd64,linux/arm64-${token}\n".clone(),
-        "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.11'\n".clone(),
+        "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.11'\n",
     ]
     let step = wf_parts[t.pick(wf_parts.len())].clone()
     fuzz_repo_collector_workflow_yaml(token, step)
@@ -277,7 +277,7 @@ fn fuzz_repo_collector_trial(mut t: std.Tape) -> bool needs { std.sys.Fs, std.ta
     let token = fuzz_utf8_token(mut t)
     let token2 = fuzz_utf8_token(mut t)
     let workflow_yaml = fuzz_repo_collector_yaml(mut t)
-    let parsed = try parse_workflow(".github/workflows/ci.yml", "", workflow_yaml.clone())
+    let parsed = try parse_workflow(".github/workflows/ci.yml", "", workflow_yaml)
     let workflows: Vec<WorkflowDocument> = Vec.new()
     match parsed {
         .Ok(w) => {
@@ -355,7 +355,7 @@ fn fuzz_repo_collector_trial(mut t: std.Tape) -> bool needs { std.sys.Fs, std.ta
         workflows.len(),
         1,
         0,
-        .Some(".github/workflows/ci.yml".clone()),
+        .Some(".github/workflows/ci.yml"),
     )
     ctx.all_workflows = workflows.clone()
     let _ = collect_repository_diagnostics(mut ctx, workflows)

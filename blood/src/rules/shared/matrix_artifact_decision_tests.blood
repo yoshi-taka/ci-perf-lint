@@ -35,11 +35,11 @@ test "matrix artifact decision truth table" {
 
 fn macd_matrix() -> YamlValue {
     let axis = Vec.new()
-    axis.push(YamlValue.Str("ubuntu-latest".clone()))
-    axis.push(YamlValue.Str("windows-latest".clone()))
+    axis.push(YamlValue.Str("ubuntu-latest"))
+    axis.push(YamlValue.Str("windows-latest"))
     let pairs = Vec.new()
     pairs.push(YamlPair {
-        key: "os".clone(),
+        key: "os",
         value: YamlValue.Seq(axis),
     })
     YamlValue.Map(pairs)
@@ -61,22 +61,22 @@ test "matrix condition narrows only when every axis is pinned" {
 
 test "accepts an axis gate when include only augments existing legs" {
     let os_axis = Vec.new()
-    os_axis.push(YamlValue.Str("ubuntu-latest".clone()))
-    os_axis.push(YamlValue.Str("windows-latest".clone()))
+    os_axis.push(YamlValue.Str("ubuntu-latest"))
+    os_axis.push(YamlValue.Str("windows-latest"))
     let inc_pairs = Vec.new()
     inc_pairs.push(YamlPair {
-        key: "node".clone(),
+        key: "node",
         value: YamlValue.Int(20),
     })
     let include = Vec.new()
     include.push(YamlValue.Map(inc_pairs))
     let pairs = Vec.new()
     pairs.push(YamlPair {
-        key: "os".clone(),
+        key: "os",
         value: YamlValue.Seq(os_axis),
     })
     pairs.push(YamlPair {
-        key: "include".clone(),
+        key: "include",
         value: YamlValue.Seq(include),
     })
     let conditions: Vec<Option<str>> = Vec.new()

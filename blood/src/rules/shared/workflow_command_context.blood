@@ -38,7 +38,7 @@ pub fn workflow_working_directory(
             .Some(dir) => dir,
             .None => match default_directory_for_node(workflow.doc, workflow.root) {
                 .Some(dir) => dir,
-                .None => ".".clone()
+                .None => "."
             }
         }
     }

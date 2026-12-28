@@ -29,7 +29,7 @@ test "worker tuning accepts explicit flags, custom runners and tuned configs" {
         RuleContext.new(),
     ).len() == 0
     let ctx = RuleContext.new()
-    ctx.frameworks.test_worker_tuning_configured.insert("jest".clone(), "jest.config.js".split("|"))
+    ctx.frameworks.test_worker_tuning_configured.insert("jest", "jest.config.js".split("|"))
     assert check_missing_test_worker_tuning_for_standard_runner(
         mtw_test_wf("jest", "ubuntu-latest")?,
         ctx,
@@ -37,7 +37,7 @@ test "worker tuning accepts explicit flags, custom runners and tuned configs" {
     let playwright = mtw_test_wf("playwright test", "ubuntu-latest")?
     let pctx = RuleContext.new()
     let scan = RepositoryScanContext.new(".")
-    let _ = scan.text_cache.insert("playwright.config.ts".clone(), "export default { workers: 2 }".clone())
+    let _ = scan.text_cache.insert("playwright.config.ts", "export default { workers: 2 }")
     pctx.scan_context = .Some(scan)
     assert check_missing_test_worker_tuning_for_standard_runner(playwright, pctx).len() == 0
 }

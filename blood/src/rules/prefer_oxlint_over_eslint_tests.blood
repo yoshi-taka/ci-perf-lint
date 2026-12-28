@@ -18,7 +18,7 @@ test "oxlint over eslint uses repository plugin compatibility" {
 
     let repo = RuleContext.new()
     repo.eslint.uses_eslint = true
-    repo.eslint.plugin_names.push("react".clone())
+    repo.eslint.plugin_names.push("react")
     let repo_findings = check_prefer_oxlint_over_eslint(w, repo)
     assert repo_findings.len() == 1
     assert repo_findings[0].message.contains("Repository appears")
@@ -28,8 +28,8 @@ test "oxlint over eslint uses repository plugin compatibility" {
 
     let incompatible = RuleContext.new()
     incompatible.eslint.uses_eslint = true
-    incompatible.eslint.plugin_names.push("custom".clone())
-    incompatible.eslint.unsupported_plugin_names.push("custom".clone())
+    incompatible.eslint.plugin_names.push("custom")
+    incompatible.eslint.unsupported_plugin_names.push("custom")
     let bad = check_prefer_oxlint_over_eslint(w, incompatible)
     assert bad.len() == 1
     assert bad[0].severity == .Suggestion
