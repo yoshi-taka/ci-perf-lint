@@ -84,7 +84,11 @@ jobs:
 
       - name: Blood check
         working-directory: blood
-        run: blood check
+        run: blood check --all-errors
+
+      - name: Blood lint
+        working-directory: blood
+        run: blood lint
 
       - name: Blood test
         working-directory: blood
@@ -354,7 +358,11 @@ jobs:
 
       - name: Blood check
         working-directory: blood
-        run: blood check
+        run: blood check --all-errors
+
+      - name: Blood lint
+        working-directory: blood
+        run: blood lint
 
       - name: Blood test
         working-directory: blood

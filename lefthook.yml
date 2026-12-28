@@ -8,6 +8,9 @@ pre-commit:
       run: bun run lint
     audit-all:
       run: bun run audit:static
+    blood-check-lint:
+      glob: "blood/**"
+      run: bash scripts/check-blood.sh all
 
 pre-push:
   commands:
