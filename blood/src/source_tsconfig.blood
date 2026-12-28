@@ -150,24 +150,24 @@ fn SourceTsconfigBuilder.load(
     filename: str,
     ancestors: Vec<str>,
 ) -> SourceTsconfigConfig needs { std.sys.Fs } {
-    if builder.cache.contains(filename.clone()) {
-        return builder.cache.get(filename.clone()) ?? SourceTsconfigConfig.new()
+    if builder.cache.contains(filename) {
+        return builder.cache.get(filename) ?? SourceTsconfigConfig.new()
     }
-    if ancestors.contains(filename.clone()) || ancestors.len() >= 16 || builder.config_reads >= 512 {
+    if ancestors.contains(filename) || ancestors.len() >= 16 || builder.config_reads >= 512 {
         builder.loader.warn(
             "Source resolution incomplete: cyclic or over-budget tsconfig inheritance at $filename.",
         )
         return source_tsconfig_blocked()
     }
     builder.config_reads += 1
-    let raw_opt = builder.loader.read_config(scan, filename.clone(), true)
+    let raw_opt = builder.loader.read_config(scan, filename, true)
     match raw_opt.clone() {
         .Some(raw) => {
             let _ = builder.raw_configs.insert(filename.clone(), raw.clone())
         }
         .None => {}
     }
-    let directory = source_config_dirname(filename.clone())
+    let directory = source_config_dirname(filename)
     let config = SourceTsconfigConfig.new()
     match raw_opt {
         .None => {
@@ -261,7 +261,7 @@ fn SourceTsconfigBuilder.load(
                             let paths_value = source_config_obj_get(options.clone(), "paths") ?? .Null
                             let checked = source_tsconfig_validate_paths(
                                 mut builder,
-                                filename.clone(),
+                                filename,
                                 paths_value,
                             )
                             config.paths = checked.0
@@ -340,7 +340,7 @@ fn source_tsconfig_selection_matches(selection: SourceTsconfigSelection, filenam
                 if filename.starts_with("$target/") {
                     return true
                 }
-                if source_config_glob_match(target.clone(), filename.clone()) {
+                if source_config_glob_match(target.clone(), filename) {
                     return true
                 }
             }
@@ -353,7 +353,7 @@ fn source_tsconfig_selection_matches(selection: SourceTsconfigSelection, filenam
 fn source_tsconfig_owns(config: SourceTsconfigConfig, filename: str) -> bool {
     match config.exclude {
         .Some(exclude) => {
-            if source_tsconfig_selection_matches(exclude, filename.clone()) {
+            if source_tsconfig_selection_matches(exclude, filename) {
                 return false
             }
         }
@@ -489,11 +489,11 @@ pub fn source_tsconfig_references_new(
         }
         let filename = projects[idx].clone()
         idx += 1
-        let _ = mut_builder.load(scan, filename.clone(), Vec.new())
-        if !mut_builder.raw_configs.contains(filename.clone()) {
+        let _ = mut_builder.load(scan, filename, Vec.new())
+        if !mut_builder.raw_configs.contains(filename) {
             continue
         }
-        let raw = mut_builder.raw_configs.get(filename.clone()) ?? .Null
+        let raw = mut_builder.raw_configs.get(filename) ?? .Null
         if !source_config_obj_has(raw.clone(), "references") {
             continue
         }
@@ -517,7 +517,7 @@ pub fn source_tsconfig_references_new(
                         let base: Option<str> = match path_text {
                             .Some(text) => {
                                 source_config_path(
-                                    source_config_dirname(filename.clone()),
+                                    source_config_dirname(filename),
                                     text,
                                 )
                             }
@@ -563,9 +563,9 @@ pub fn source_tsconfig_references_new(
     }
     let by_directory: Map<str, Vec<SourceTsconfigConfig>> = Map.new()
     for filename in projects {
-        let directory = source_config_dirname(filename.clone())
-        if mut_builder.cache.contains(filename.clone()) {
-            let config = mut_builder.cache.get(filename.clone()) ?? SourceTsconfigConfig.new()
+        let directory = source_config_dirname(filename)
+        if mut_builder.cache.contains(filename) {
+            let config = mut_builder.cache.get(filename) ?? SourceTsconfigConfig.new()
             let list = by_directory.get(directory.clone()) ?? Vec.new()
             list.push(config)
             let _ = by_directory.insert(directory, list)
@@ -589,10 +589,10 @@ fn SourceTsconfigResolver.for_file(
     if resolver.disabled {
         return .None
     }
-    if resolver.file_cache.contains(filename.clone()) {
-        return resolver.file_cache.get(filename.clone()) ?? .None
+    if resolver.file_cache.contains(filename) {
+        return resolver.file_cache.get(filename) ?? .None
     }
-    let result = resolver.for_file_compute(mut scan, filename.clone())
+    let result = resolver.for_file_compute(mut scan, filename)
     let _ = resolver.file_cache.insert(filename.clone(), result.clone())
     result
 }
@@ -605,14 +605,14 @@ fn SourceTsconfigResolver.for_file_compute(
     if resolver.disabled {
         return .None
     }
-    let current = source_config_dirname(filename.clone())
+    let current = source_config_dirname(filename)
     let mut_current = current.clone()
     while true {
         if resolver.by_directory.contains(mut_current.clone()) {
             let entries = resolver.by_directory.get(mut_current.clone()) ?? Vec.new()
             let matching: Vec<SourceTsconfigConfig> = Vec.new()
             for config in entries {
-                if config.blocked || source_tsconfig_owns(config.clone(), filename.clone()) {
+                if config.blocked || source_tsconfig_owns(config.clone(), filename) {
                     matching.push(config.clone())
                 }
             }

@@ -485,7 +485,7 @@ pub fn source_config_glob_match(pattern: str, filename: str) -> bool {
         mut_pattern = mut_pattern[..mut_pattern.len() - 1].clone()
     }
     let parts = mut_pattern.split("/")
-    source_config_glob_match_from(parts, 0, filename.clone(), 0)
+    source_config_glob_match_from(parts, 0, filename, 0)
 }
 
 pub fn source_config_glob_matches_directory_itself(pattern: str) -> bool {

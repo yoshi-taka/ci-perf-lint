@@ -1823,7 +1823,7 @@ fn sal_parse_unit_core(
     let scope_snapshots: Vec<SourceSnapshot> = Vec.new()
     if parse_content.contains("InlineSnapshot") {
         let scanned = ssa_scan_snapshots(
-            filename.clone(),
+            filename,
             parse_content,
             lex.tokens,
             directives,
@@ -1874,7 +1874,7 @@ fn sal_parse_unit_core(
                                     wildcard: false,
                                 }
                                 audit.imports.push(sal_make_import(
-                                    filename.clone(),
+                                    filename,
                                     position_source,
                                     line_starts,
                                     directives,
@@ -1897,7 +1897,7 @@ fn sal_parse_unit_core(
                     match parsed.1 {
                         .Some(ref) => {
                             audit.imports.push(sal_make_import(
-                                filename.clone(),
+                                filename,
                                 position_source,
                                 line_starts,
                                 directives,
@@ -1920,7 +1920,7 @@ fn sal_parse_unit_core(
                         match parsed.1 {
                             .Some(ref) => {
                                 audit.imports.push(sal_make_import(
-                                    filename.clone(),
+                                    filename,
                                     position_source,
                                     line_starts,
                                     directives,
@@ -1947,7 +1947,7 @@ fn sal_parse_unit_core(
                         let wildcard = ref.wildcard
                         let wildcard_source = ref.source.clone()
                         audit.imports.push(sal_make_import(
-                            filename.clone(),
+                            filename,
                             position_source,
                             line_starts,
                             directives,
@@ -2012,7 +2012,7 @@ fn sal_parse_unit_core(
             wildcard: ref.wildcard,
         }
         audit.imports.push(sal_make_import(
-            filename.clone(),
+            filename,
             position_source,
             line_starts,
             directives,
@@ -2257,7 +2257,7 @@ fn sal_parse_component_audit(
         failed: false,
         notes: Vec.new(),
     }
-    let scripts = sfc_extract_scripts(filename.clone(), source_text)
+    let scripts = sfc_extract_scripts(filename, source_text)
     let source_line_starts = sal_build_line_starts(source_text)
     let import_start = audit.imports.len()
     for reference in scripts.references.clone() {
@@ -2288,7 +2288,7 @@ fn sal_parse_component_audit(
     for unit in scripts.units.clone() {
         let jsx = unit.extension == ".tsx" || unit.extension == ".jsx"
         let parsed = sal_parse_unit_core(
-            filename.clone(),
+            filename,
             unit.source.clone(),
             files,
             source_text,
@@ -2317,7 +2317,7 @@ fn sal_parse_component_audit(
     }
     if scripts.shared_scope && !mut_script_failure {
         let shared_snaps = sal_component_shared_snapshots(
-            filename.clone(),
+            filename,
             source_text,
             source_line_starts,
             units,
@@ -2390,7 +2390,7 @@ pub fn source_audit_parse_with_file_set(
     source_text: str,
     files: Set<str>,
 ) -> SourceFileAudit {
-    let lower = ascii_lower(filename.clone())
+    let lower = ascii_lower(filename)
     if lower.ends_with(".vue") || lower.ends_with(".svelte") || lower.ends_with(".astro") {
         return sal_parse_component_audit(filename, source_text, files)
     }

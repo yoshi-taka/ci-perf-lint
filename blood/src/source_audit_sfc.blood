@@ -462,7 +462,7 @@ pub fn sfc_extract_scripts(filename: str, source: str) -> SfcScripts {
             references: Vec.new(),
         }
     }
-    let lower = ascii_lower(filename.clone())
+    let lower = ascii_lower(filename)
     if lower.ends_with(".vue") || lower.ends_with(".svelte") {
         let svelte = lower.ends_with(".svelte")
         let result = sfc_component_extract(source, svelte)

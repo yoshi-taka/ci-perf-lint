@@ -21,7 +21,7 @@ fn source_package_read_text(
     scan: RepositoryScanContext,
     filename: str,
 ) -> Option<str> needs { std.sys.Fs } {
-    match scan.cached_text(filename.clone()) {
+    match scan.cached_text(filename) {
         .Some(cached) => .Some(cached),
         .None => {
             let abs = scan.resolve(filename)
@@ -509,7 +509,7 @@ fn source_package_nearest_manifest(
     resolver: SourcePackageResolver,
     filename: str,
 ) -> Option<SourcePackageManifest> {
-    let current = source_config_dirname(filename.clone())
+    let current = source_config_dirname(filename)
     let mut_current = current.clone()
     while true {
         if resolver.manifests.contains(mut_current.clone()) {
@@ -809,11 +809,11 @@ pub fn source_package_references_new(
     }
     let manifests: Map<str, SourcePackageManifest> = Map.new()
     for filename in filenames {
-        let value = match mut_loader.read_config(scan, filename.clone(), false) {
+        let value = match mut_loader.read_config(scan, filename, false) {
             .Some(found) => found,
             .None => source_config_empty_object()
         }
-        let directory = source_config_dirname(filename.clone())
+        let directory = source_config_dirname(filename)
         let _ = manifests.insert(directory.clone(), SourcePackageManifest {
             directory: directory.clone(),
             value,

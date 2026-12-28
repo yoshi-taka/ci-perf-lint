@@ -36,10 +36,10 @@ pub fn SourceConfigLoader.read_config(
     filename: str,
     jsonc: bool,
 ) -> Option<std.json.Value> needs { std.sys.Fs } {
-    let text = match scan.cached_text(filename.clone()) {
+    let text = match scan.cached_text(filename) {
         .Some(cached) => cached,
         .None => {
-            let abs = scan.resolve(filename.clone())
+            let abs = scan.resolve(filename)
             let read = std.sys.Fs.read_text(abs) catch {
                 _ => {
                     loader.warn("Source resolution incomplete: invalid, unreadable or oversized static config $filename.")
