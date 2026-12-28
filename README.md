@@ -18,7 +18,15 @@ https://github.com/user-attachments/assets/3d83ac05-d0c6-4d72-8f0b-7164ea37c687
 
 ## Quick start
 
-Download the archive for your platform from
+Run it with bunx or npx:
+
+```sh
+bunx ci-perf-lint
+# or
+npx ci-perf-lint
+```
+
+Or download the archive for your platform from
 [GitHub Releases](https://github.com/yoshi-taka/ci-perf-lint/releases), unpack it, and run
 from your repository. No configuration required.
 
@@ -26,7 +34,9 @@ from your repository. No configuration required.
 ci-perf-lint
 ```
 
-The release binary is built from Blood; see [PACKAGING.md](PACKAGING.md).
+The release binary is written in Blood; the npm package bundles the native binaries for
+Linux x64/arm64, macOS arm64, and Windows x64/arm64. See
+[PACKAGING.md](https://github.com/yoshi-taka/ci-perf-lint/blob/main/PACKAGING.md).
 
 ## Example
 
@@ -163,7 +173,8 @@ Blood-native formal checks live in `src/formal_models_tests.blood` and run
 with `blood test` (no Lean/Z3/Java required).
 
 Release packaging: `BLOOD_BIN=/path/to/blood scripts/package-release.sh` (release,
-LTO, and `--strip-blame`). See [PACKAGING.md](PACKAGING.md).
+LTO, and `--strip-blame`). npm package staging: `scripts/package-npm.sh`. See
+[PACKAGING.md](https://github.com/yoshi-taka/ci-perf-lint/blob/main/PACKAGING.md).
 Docs site: `cd site && bun run build && bun run test`.
 
-[Blood port conventions](CONVENTIONS.md)
+[Blood port conventions](https://github.com/yoshi-taka/ci-perf-lint/blob/main/CONVENTIONS.md)

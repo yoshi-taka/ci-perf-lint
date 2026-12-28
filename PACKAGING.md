@@ -1,6 +1,7 @@
 # Packaging and distribution
 
-The Blood package produces a standalone executable rather than an npm package.
+The Blood package produces standalone native executables. Release archives and
+the `ci-perf-lint` npm package are built from the same binaries.
 The release build is self-contained (`ci-perf-lint --version`).
 
 ## Build an archive
@@ -22,6 +23,40 @@ The script builds with `blood build --release --lto full --strip-blame`, verifie
 checksums, and runs a version smoke check. Release already uses `-O3`; no
 `--opt` override is needed. Optional local PGO can be passed through Blood's
 `BLOOD_PGO_GENERATE=DIR` / `BLOOD_PGO_USE=merged.profdata` environment knobs.
+
+## npm package
+
+The published `ci-perf-lint` npm package bundles native release binaries for:
+
+- `darwin-arm64`
+- `linux-arm64`
+- `linux-x64`
+- `win32-arm64`
+- `win32-x64`
+
+`npm/bin/ci-perf-lint.js` selects the binary for the current platform and forwards
+all arguments and the exit status, so `npx ci-perf-lint` and `bunx ci-perf-lint`
+invoke the same native CLI without extra flags. The ESM launcher resolves its
+directory with Bun's `import.meta.dir` and uses `Bun.spawnSync` directly when
+running under Bun; the Node fallback lazily imports `node:url`, `node:path`, and
+`node:child_process` and resolves via `fileURLToPath(import.meta.url)`. The
+launcher is smoke-tested under both Node and Bun.
+
+Stage the package with the binaries arranged under `dist/npm-bins/<platform>/`:
+
+```sh
+scripts/package-npm.sh
+```
+
+Outputs `dist/npm/ci-perf-lint/`. For the lowest startup overhead, invoke the
+bundled native binary directly; the JS launcher avoids loading Node modules
+when it runs under Bun. The package version comes from `src/cli.blood`
+(use `node scripts/release-version.mjs set <version>` to keep the CLI, SARIF
+version, and SARIF test in sync). The script packs the staged package and runs
+`scripts/check-package-contents.ts` to verify the file list, manifest, launcher
+shebang, native binaries, and README link/examples constraints. Publishing is
+handled by `.github/workflows/publish.yml`; see
+[docs/publishing.md](docs/publishing.md).
 
 ### Cross-compilation targets
 
@@ -86,9 +121,8 @@ queue wait. Run the macOS verification locally or enable that input when a
 runner is available. The Linux toolchain is cached under `~/.blood`, the
 Windows toolchain under `D:\blood-toolchain`.
 
-Supported release matrix is native Linux x86_64/arm64 and Windows x86_64
-(plus opt-in local/CI macOS arm64 verification). Cross-compilation is not
-required for CI: each supported platform builds its own binary on its runner.
-Optional `TARGET` cross-compilation still requires a target linker and sysroot
-(e.g. `lld`/mold and glibc/musl or `xwin`); experimental Zig/xwin CI jobs are
-intentionally not part of the supported matrix.
+Supported release matrix is native Linux x86_64/arm64, macOS arm64, and Windows
+x86_64, plus Windows arm64 cross-built on Linux with Clang + `xwin` and checked
+as a PE32+ AArch64 binary (not executed in CI; Blood marks Windows arm64
+cross-compile as experimental). Optional `TARGET` cross-compilation still
+requires a target linker and sysroot (e.g. `lld`/mold and glibc/musl or `xwin`).

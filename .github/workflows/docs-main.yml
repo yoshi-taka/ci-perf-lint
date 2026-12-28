@@ -1,9 +1,6 @@
-name: Advance docs-main
+name: Advance docs-main (manual)
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 concurrency:
@@ -15,7 +12,6 @@ permissions:
 
 jobs:
   docs:
-    if: github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:

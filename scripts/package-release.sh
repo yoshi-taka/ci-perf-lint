@@ -64,7 +64,7 @@ elif [[ -z "$target" ]]; then
 else
   # Cross-compiled binaries may not be runnable on the build host; read the
   # pinned CLI version from source unless VERSION is provided.
-  version="$(sed -n 's/^[[:space:]]*"\([0-9][0-9.]*\)"$/\1/p' "$root_dir/src/cli.blood" | head -n 1)"
+  version="$(sed -n '/^fn cli_version()/,/}/ s/^[[:space:]]*"\([^"]*\)".*/\1/p' "$root_dir/src/cli.blood" | head -n 1)"
 fi
 if [[ -z "$version" ]]; then
   echo "[package] failed to determine binary version" >&2
