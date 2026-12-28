@@ -185,6 +185,215 @@ test "prefer cargo shear repository diagnostic: multi-segment member globs resol
     assert !f[0].ai_handoff.contains("crates/a/fuzz/Cargo.toml")
 }
 
+fn cs_test_naive_candidate_dirs(scan: RepositoryScanContext) -> Vec<str> {
+    let dirs: Vec<str> = Vec.new()
+    for path in scan.cached_paths() {
+        let trimmed = path.trim().clone()
+        let slash = trimmed.rfind("/") ?? trimmed.len()
+        let mut_dir = if slash < trimmed.len() { trimmed[..slash].clone() } else { ".".clone() }
+        while mut_dir.len() > 0 && mut_dir != "." {
+            if !dirs.contains(mut_dir.clone()) {
+                dirs.push(mut_dir.clone())
+            }
+            if !mut_dir.contains("/") {
+                break
+            }
+            let parent_slash = mut_dir.rfind("/") ?? mut_dir.len()
+            mut_dir = mut_dir[..parent_slash].clone()
+        }
+    }
+    scan.known_dirs.for_each { d =>
+        let mut_dir = d.trim().clone()
+        while mut_dir.len() > 0 && mut_dir != "." {
+            if !dirs.contains(mut_dir.clone()) {
+                dirs.push(mut_dir.clone())
+            }
+            if !mut_dir.contains("/") {
+                break
+            }
+            let parent_slash = mut_dir.rfind("/") ?? mut_dir.len()
+            mut_dir = mut_dir[..parent_slash].clone()
+        }
+    }
+    dirs.sort()
+    dirs
+}
+
+fn cs_prop_candidate_trial(mut t: std.Tape) -> bool {
+    let scan = RepositoryScanContext.new(".")
+    let parts: [str; 6] = [
+        "a".clone(),
+        "b".clone(),
+        "crates".clone(),
+        "src".clone(),
+        "pkg".clone(),
+        "deep".clone(),
+    ]
+    let count = t.pick(32) + 1
+    let i: u64 = 0
+    while i < count {
+        let dir = ""
+        let depth = t.pick(4) + 1
+        let j: u64 = 0
+        while j < depth {
+            if dir.len() > 0 {
+                dir.push("/")
+            }
+            dir.push(parts[t.pick(6)].clone())
+            j += 1
+        }
+        let kind = t.pick(6)
+        if kind == 0 {
+            let _ = scan.known_dirs.insert(dir.clone())
+        } else if kind <= 2 {
+            let path = "${dir}/Cargo.toml"
+            let _ = scan.known_paths.insert(path.clone())
+            if kind == 1 {
+                let _ = scan.text_cache.insert(
+                    path,
+                    "[package]\nname = \"x\"\nversion = \"0.1.0\"\n".clone(),
+                )
+            }
+        } else {
+            let _ = scan.known_paths.insert("${dir}/file${i}.txt")
+        }
+        i += 1
+    }
+    let cache = CsCache.new()
+    cs_ensure_candidate_dirs(scan.clone(), mut cache)
+    let expected = cs_test_naive_candidate_dirs(scan.clone())
+    assert cache.candidate_manifest_dirs.len() + cache.candidate_non_manifest_dirs.len()
+        == expected.len()
+    let seen: Set<str> = Set.new()
+    for dir in cache.candidate_manifest_dirs.clone() {
+        assert !seen.contains(dir.clone())
+        let _ = seen.insert(dir.clone())
+        let manifest = cs_manifest_path(dir.clone())
+        assert scan.cached_has(manifest.clone()) || scan.cached_has_text(manifest)
+    }
+    for dir in cache.candidate_non_manifest_dirs.clone() {
+        assert !seen.contains(dir.clone())
+        let _ = seen.insert(dir.clone())
+        let manifest = cs_manifest_path(dir.clone())
+        assert !(scan.cached_has(manifest.clone()) || scan.cached_has_text(manifest))
+    }
+    for dir in expected {
+        assert seen.contains(dir.clone())
+    }
+    true
+}
+
+test "seeded property: cargo shear candidate cache matches linear manifest classification" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let i: u64 = 0
+    while i < 16 {
+        assert cs_prop_candidate_trial(mut t)
+        i += 1
+    }
+}
+
+test "prefer cargo shear repository diagnostic: candidate and workspace caches memoize scan work" {
+    let scan = RepositoryScanContext.new(".")
+    let i: u64 = 0
+    while i < 400 {
+        let dir = "packages/p${i % 30}/s${i % 12}/sub${i % 5}"
+        let path = "${dir}/file${i}.txt"
+        let _ = scan.known_paths.insert(path.clone())
+        let _ = scan.text_cache.insert(path, "x\n".clone())
+        i += 1
+    }
+    let _ = scan.known_paths.insert("Cargo.toml".clone())
+    let _ = scan.text_cache.insert(
+        "Cargo.toml".clone(),
+        "[workspace]\nmembers = [\"crates/*\"]\n".clone(),
+    )
+    let _ = scan.known_paths.insert("crates/a/Cargo.toml".clone())
+    let _ = scan.text_cache.insert(
+        "crates/a/Cargo.toml".clone(),
+        "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone(),
+    )
+    let _ = scan.known_dirs.insert("empty-dir".clone())
+    let mut_cache = CsCache.new()
+    cs_ensure_candidate_dirs(scan.clone(), mut mut_cache)
+    assert mut_cache.candidate_dirs_ready
+    assert mut_cache.candidate_manifest_dirs.len() == 1
+    assert mut_cache.candidate_manifest_dirs[0] == "crates/a"
+    assert mut_cache.candidate_non_manifest_dirs.contains("empty-dir".clone())
+    assert mut_cache.candidate_non_manifest_dirs.contains("packages".clone())
+    let non_manifest_count = mut_cache.candidate_non_manifest_dirs.len()
+    let _ = scan.known_paths.insert("late/Cargo.toml".clone())
+    let _ = scan.text_cache.insert(
+        "late/Cargo.toml".clone(),
+        "[package]\nname = \"late\"\nversion = \"0.1.0\"\n".clone(),
+    )
+    cs_ensure_candidate_dirs(scan.clone(), mut mut_cache)
+    assert mut_cache.candidate_manifest_dirs.len() == 1
+    assert mut_cache.candidate_non_manifest_dirs.len() == non_manifest_count
+
+    let ctx = cs_test_ctx([
+        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"crates/*\"]\n".clone()),
+        ("crates/a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("packages/p1/s1/.keep".clone(), "".clone()),
+    ])
+    let yaml = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n"
+    let step: u64 = 0
+    while step < 80 {
+        yaml.push("      - run: cargo check --manifest-path Cargo.toml\n")
+        step += 1
+    }
+    let wf = cs_test_workflow("cache.yml", yaml)?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    let cache = CsCache.new()
+    let findings = collect_prefer_cargo_shear_in_ci_repository_with_cache(ctx, wfs, mut cache)
+    assert findings.len() == 1
+    assert cache.candidate_dirs_ready
+    assert cache.candidate_manifest_dirs.len() == 1
+    assert cache.candidate_manifest_dirs[0] == "crates/a"
+    assert cache.resolved.len() == 1
+    assert cache.workspaces.len() == 1
+}
+
+@timeout(ms: 5000)
+test "prefer cargo shear repository diagnostic: scaled path landscape stays bounded" {
+    let files: Vec<(str, str)> = Vec.new()
+    files.push(("Cargo.toml".clone(), "[workspace]\nmembers = [\"crates/*\"]\n".clone()))
+    files.push(("crates/a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()))
+    let i: u64 = 0
+    while i < 800 {
+        files.push(("packages/p${i % 40}/s${i % 20}/f${i}.txt".clone(), "x\n".clone()))
+        i += 1
+    }
+    let yaml = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n"
+    let step: u64 = 0
+    while step < 120 {
+        yaml.push("      - run: cargo check --manifest-path Cargo.toml\n")
+        step += 1
+    }
+    let wf = cs_test_workflow("scaled.yml", yaml)?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    let findings = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(files), wfs)
+    assert findings.len() == 1
+    assert findings[0].location.path == "Cargo.toml"
+}
+
+test "prefer cargo shear repository diagnostic: glob member with missing manifest abstains" {
+    let files = [
+        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"crates/*\"]\n".clone()),
+        ("crates/a/Cargo.toml".clone(), "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n".clone()),
+        ("crates/missing/.keep".clone(), "".clone()),
+    ].to_vec()
+    let wf = cs_test_workflow(
+        "missing-glob.yml",
+        "on: push\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo test --workspace\n        working-directory: crates/a\n",
+    )?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    let findings = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(files), wfs)
+    assert findings.len() == 0
+}
+
 test "prefer cargo shear repository diagnostic: member array-of-tables keep workspace metadata" {
     let files = [
         ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n".clone()),

@@ -41,6 +41,32 @@ struct CsCoverage {
     unknown: bool
 }
 
+struct CsCache {
+    pub candidate_dirs_ready: bool
+    pub candidate_manifest_dirs: Vec<str>
+    pub candidate_non_manifest_dirs: Vec<str>
+    pub manifests: Map<str, CsProject>
+    pub manifest_missing: Set<str>
+    pub workspaces: Map<str, CsWorkspace>
+    pub workspace_missing: Set<str>
+    pub resolved: Map<str, CsWorkspace>
+    pub resolved_missing: Set<str>
+}
+
+fn CsCache.new() -> CsCache {
+    CsCache {
+        candidate_dirs_ready: false,
+        candidate_manifest_dirs: Vec.new(),
+        candidate_non_manifest_dirs: Vec.new(),
+        manifests: Map.new(),
+        manifest_missing: Set.new(),
+        workspaces: Map.new(),
+        workspace_missing: Set.new(),
+        resolved: Map.new(),
+        resolved_missing: Set.new(),
+    }
+}
+
 fn cs_strip_comment(line: str) -> str {
     let out = "".clone()
     let quote: u8 = 0
@@ -510,6 +536,31 @@ fn cs_manifest(scan: RepositoryScanContext, directory: str) -> Option<CsProject>
     .Some(CsProject { directory: directory.clone(), meta: meta.clone() })
 }
 
+fn cs_cached_manifest(
+    scan: RepositoryScanContext,
+    mut cache: CsCache,
+    directory: str,
+) -> Option<CsProject> {
+    let key = cs_manifest_path(directory.clone())
+    match cache.manifests.get_cloned(key.clone()) {
+        .Some(project) => return .Some(project),
+        .None => {}
+    }
+    if cache.manifest_missing.contains(key.clone()) {
+        return .None
+    }
+    match cs_manifest(scan, directory) {
+        .Some(project) => {
+            let _ = cache.manifests.insert(key, project.clone())
+            .Some(project)
+        }
+        .None => {
+            let _ = cache.manifest_missing.insert(key)
+            .None
+        }
+    }
+}
+
 fn cs_dirname(path: str) -> str {
     let slash = path.rfind("/") ?? path.len()
     if slash < path.len() {
@@ -610,36 +661,47 @@ fn cs_target_excluded(negatives: Vec<str>, target: str) -> bool {
     false
 }
 
-fn cs_workspace_candidate_dirs(scan: RepositoryScanContext) -> Vec<str> {
-    let dirs: Vec<str> = Vec.new()
-    for path in scan.cached_paths() {
-        let cur = cs_dirname(path.trim().clone())
-        while cur.len() > 0 && cur != "." {
-            if !dirs.contains(cur.clone()) {
-                dirs.push(cur.clone())
-            }
-            if !cur.contains("/") {
-                break
-            }
-            let slash = cur.rfind("/") ?? cur.len()
-            cur = cur[..slash].clone()
+fn cs_add_ancestor_dirs(mut dirs: Set<str>, start_dir: str) {
+    let mut_dir = start_dir.trim().clone()
+    while mut_dir.len() > 0 && mut_dir != "." {
+        let _ = dirs.insert(mut_dir.clone())
+        if !mut_dir.contains("/") {
+            break
         }
+        let slash = mut_dir.rfind("/") ?? mut_dir.len()
+        mut_dir = mut_dir[..slash].clone()
+    }
+}
+
+fn cs_ensure_candidate_dirs(scan: RepositoryScanContext, mut cache: CsCache) {
+    if cache.candidate_dirs_ready {
+        return
+    }
+    let all: Set<str> = Set.new()
+    for path in scan.cached_paths() {
+        cs_add_ancestor_dirs(mut all, cs_dirname(path.trim().clone()))
     }
     scan.known_dirs.for_each { d =>
-        let cur = d.trim().clone()
-        while cur.len() > 0 && cur != "." {
-            if !dirs.contains(cur.clone()) {
-                dirs.push(cur.clone())
-            }
-            if !cur.contains("/") {
-                break
-            }
-            let slash = cur.rfind("/") ?? cur.len()
-            cur = cur[..slash].clone()
-        }
+        cs_add_ancestor_dirs(mut all, d.clone())
+    }
+    let dirs: Vec<str> = Vec.new()
+    for d in all.items_view() {
+        dirs.push(d.clone())
     }
     dirs.sort()
-    dirs
+    let manifest_dirs: Vec<str> = Vec.new()
+    let non_manifest_dirs: Vec<str> = Vec.new()
+    for dir in dirs {
+        let manifest_path = cs_manifest_path(dir.clone())
+        if scan.cached_has(manifest_path.clone()) || scan.cached_has_text(manifest_path) {
+            manifest_dirs.push(dir.clone())
+        } else {
+            non_manifest_dirs.push(dir.clone())
+        }
+    }
+    cache.candidate_manifest_dirs = manifest_dirs
+    cache.candidate_non_manifest_dirs = non_manifest_dirs
+    cache.candidate_dirs_ready = true
 }
 
 fn cs_workspace_dependency_has(meta: CsMeta, alias: str) -> Option<Option<str>> {
@@ -651,8 +713,9 @@ fn cs_workspace_dependency_has(meta: CsMeta, alias: str) -> Option<Option<str>> 
     .None
 }
 
-fn cs_workspace_build(
+fn cs_workspace_build_compute(
     scan: RepositoryScanContext,
+    mut cache: CsCache,
     directory: str,
     root_meta: CsMeta,
 ) -> Option<CsWorkspace> {
@@ -660,7 +723,7 @@ fn cs_workspace_build(
         if !root_meta.has_package {
             return .None
         }
-        let root = cs_manifest(scan, directory.clone())?;
+        let root = cs_cached_manifest(scan, mut cache, directory.clone())?;
         let packages: Vec<CsProject> = Vec.new()
         packages.push(root.clone())
         return .Some(CsWorkspace { directory: directory.clone(), meta: root_meta.clone(), packages })
@@ -682,7 +745,9 @@ fn cs_workspace_build(
         if positives.len() + negatives.len() + 1 > 512 {
             return .None
         }
-        if !relative.contains("*") && cs_manifest(scan.clone(), relative.clone()).is_none() {
+        if !relative.contains("*")
+            && cs_cached_manifest(scan, mut cache, relative.clone()).is_none()
+        {
             return .None
         }
         positives.push(relative)
@@ -697,7 +762,23 @@ fn cs_workspace_build(
         }
         negatives.push(relative)
     }
-    let candidate_dirs = cs_workspace_candidate_dirs(scan.clone())
+    let has_glob = false
+    for pattern in positives.clone() {
+        if pattern.contains("*") {
+            has_glob = true
+        }
+    }
+    let candidate_dirs: Vec<str> = if has_glob {
+        cs_ensure_candidate_dirs(scan, mut cache)
+        cache.candidate_manifest_dirs.clone()
+    } else {
+        Vec.new()
+    }
+    let non_manifest_dirs: Vec<str> = if has_glob {
+        cache.candidate_non_manifest_dirs.clone()
+    } else {
+        Vec.new()
+    }
     for pattern in positives {
         if !pattern.contains("*") {
             if cs_target_excluded(negatives.clone(), pattern.clone()) {
@@ -706,7 +787,10 @@ fn cs_workspace_build(
             cs_add_pending(mut pending, pattern)
             continue
         }
-        for dir in candidate_dirs.clone() {
+        let di: u64 = 0
+        while di < candidate_dirs.len() {
+            let dir = candidate_dirs[di].clone()
+            di += 1
             if cs_member_dir_ignored(dir.clone()) {
                 continue
             }
@@ -716,16 +800,25 @@ fn cs_workspace_build(
             if cs_target_excluded(negatives.clone(), dir.clone()) {
                 continue
             }
-            let manifest_path = cs_manifest_path(dir.clone())
-            if !scan.cached_has(manifest_path.clone())
-                && !scan.cached_has_text(manifest_path)
-            {
-                return .None
-            }
             if dir == "." {
                 continue
             }
             cs_add_pending(mut pending, dir)
+        }
+        let ni: u64 = 0
+        while ni < non_manifest_dirs.len() {
+            let dir = non_manifest_dirs[ni].clone()
+            ni += 1
+            if cs_member_dir_ignored(dir.clone()) {
+                continue
+            }
+            if !source_config_glob_match(pattern.clone(), dir.clone()) {
+                continue
+            }
+            if cs_target_excluded(negatives.clone(), dir.clone()) {
+                continue
+            }
+            return .None
         }
     }
     if pending.len() == 0 {
@@ -740,7 +833,7 @@ fn cs_workspace_build(
             idx += 1
             continue
         }
-        let member = cs_manifest(scan, current.clone())?;
+        let member = cs_cached_manifest(scan, mut cache, current.clone())?;
         if !member.meta.has_package {
             return .None
         }
@@ -786,7 +879,7 @@ fn cs_workspace_build(
             if excluded {
                 continue
             }
-            let candidate = cs_manifest(scan, target.clone())?;
+            let candidate = cs_cached_manifest(scan, mut cache, target.clone())?;
             if candidate.meta.has_workspace && target != directory {
                 continue
             }
@@ -807,6 +900,32 @@ fn cs_workspace_build(
     })
 }
 
+fn cs_workspace_build(
+    scan: RepositoryScanContext,
+    mut cache: CsCache,
+    directory: str,
+    root_meta: CsMeta,
+) -> Option<CsWorkspace> {
+    let key = directory.clone()
+    match cache.workspaces.get_cloned(key.clone()) {
+        .Some(workspace) => return .Some(workspace),
+        .None => {}
+    }
+    if cache.workspace_missing.contains(key.clone()) {
+        return .None
+    }
+    match cs_workspace_build_compute(scan, mut cache, directory, root_meta) {
+        .Some(workspace) => {
+            let _ = cache.workspaces.insert(key, workspace.clone())
+            .Some(workspace)
+        }
+        .None => {
+            let _ = cache.workspace_missing.insert(key)
+            .None
+        }
+    }
+}
+
 fn cs_find_package(workspace: CsWorkspace, directory: str) -> bool {
     for p in workspace.packages {
         if p.directory == directory {
@@ -816,7 +935,12 @@ fn cs_find_package(workspace: CsWorkspace, directory: str) -> bool {
     false
 }
 
-fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option<CsWorkspace> {
+fn cs_resolve_compute(
+    scan: RepositoryScanContext,
+    mut cache: CsCache,
+    start: str,
+    explicit: bool,
+) -> Option<CsWorkspace> {
     if start.starts_with("/") || !cs_owned_dir(scan, start.clone()) {
         return .None
     }
@@ -825,14 +949,14 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
     while mut_depth < 128 {
         let manifest_path = cs_manifest_path(mut_directory.clone())
         if scan.cached_has_text(manifest_path) {
-            let project = cs_manifest(scan, mut_directory.clone())?;
+            let project = cs_cached_manifest(scan, mut cache, mut_directory.clone())?;
             if project.meta.has_workspace {
-                return cs_workspace_build(scan, mut_directory, project.meta)
+                return cs_workspace_build(scan, mut cache, mut_directory, project.meta)
             }
             match project.meta.package_workspace.clone() {
                 .Some(pw) => {
                     let selected = cs_cargo_relative(mut_directory.clone(), pw)?;
-                    let root = cs_manifest(scan, selected.clone())?;
+                    let root = cs_cached_manifest(scan, mut cache, selected.clone())?;
                     if !root.meta.has_workspace {
                         return .None
                     }
@@ -840,7 +964,7 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
                         .Some(false) => {}
                         _ => return .None
                     }
-                    let workspace = cs_workspace_build(scan, root.directory.clone(), root.meta)?;
+                    let workspace = cs_workspace_build(scan, mut cache, root.directory.clone(), root.meta)?;
                     if cs_find_package(workspace.clone(), mut_directory.clone()) {
                         return .Some(workspace)
                     }
@@ -858,7 +982,7 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
                         }
                         ancestor = next_ancestor
                         if scan.cached_has_text(cs_manifest_path(ancestor.clone())) {
-                            let root = cs_manifest(scan, ancestor.clone())?;
+                            let root = cs_cached_manifest(scan, mut cache, ancestor.clone())?;
                             if !root.meta.has_workspace {
                                 mut_search += 1
                                 continue
@@ -868,6 +992,7 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
                                 .Some(true) => {
                                     return cs_workspace_build(
                                         scan,
+                                        mut cache,
                                         mut_directory.clone(),
                                         project.meta.clone(),
                                     )
@@ -875,6 +1000,7 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
                                 .Some(false) => {
                                     let workspace = cs_workspace_build(
                                         scan,
+                                        mut cache,
                                         ancestor.clone(),
                                         root.meta.clone(),
                                     )?;
@@ -887,7 +1013,7 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
                         }
                         mut_search += 1
                     }
-                    return cs_workspace_build(scan, mut_directory.clone(), project.meta)
+                    return cs_workspace_build(scan, mut cache, mut_directory.clone(), project.meta)
                 }
             }
         }
@@ -900,8 +1026,35 @@ fn cs_resolve(scan: RepositoryScanContext, start: str, explicit: bool) -> Option
     .None
 }
 
+fn cs_resolve(
+    scan: RepositoryScanContext,
+    mut cache: CsCache,
+    start: str,
+    explicit: bool,
+) -> Option<CsWorkspace> {
+    let key = if explicit { "1:${start}" } else { "0:${start}" }
+    match cache.resolved.get_cloned(key.clone()) {
+        .Some(workspace) => return .Some(workspace),
+        .None => {}
+    }
+    if cache.resolved_missing.contains(key.clone()) {
+        return .None
+    }
+    match cs_resolve_compute(scan, mut cache, start, explicit) {
+        .Some(workspace) => {
+            let _ = cache.resolved.insert(key, workspace.clone())
+            .Some(workspace)
+        }
+        .None => {
+            let _ = cache.resolved_missing.insert(key)
+            .None
+        }
+    }
+}
+
 fn cs_read_project(
     scan: RepositoryScanContext,
+    mut cache: CsCache,
     workflow: WorkflowDocument,
     job: WorkflowJob,
     step: WorkflowStep,
@@ -945,7 +1098,7 @@ fn cs_read_project(
     } else {
         target.clone()
     }
-    let workspace = cs_resolve(scan, start_dir, has_manifest)?;
+    let workspace = cs_resolve(scan, mut cache, start_dir, has_manifest)?;
     .Some(CsProjectRead {
         directory: workspace.directory.clone(),
         workspace,
@@ -980,13 +1133,17 @@ fn cs_with_nonempty(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
     }
 }
 
-fn cs_compute_coverage(scan: RepositoryScanContext, workflows: Vec<WorkflowDocument>) -> CsCoverage {
+fn cs_compute_coverage(
+    scan: RepositoryScanContext,
+    mut cache: CsCache,
+    workflows: Vec<WorkflowDocument>,
+) -> CsCoverage {
     let workspaces: Vec<CsWorkspace> = Vec.new()
     let checked: Vec<str> = Vec.new()
     let uncertain: Vec<str> = Vec.new()
     let recursive: Vec<str> = Vec.new()
     let mut_unknown = false
-    match cs_resolve(scan, ".".clone(), true) {
+    match cs_resolve(scan, mut cache, ".".clone(), true) {
         .Some(root) => cs_add_workspace(mut workspaces, root),
         .None => {}
     }
@@ -1127,6 +1284,7 @@ fn cs_compute_coverage(scan: RepositoryScanContext, workflows: Vec<WorkflowDocum
                         }
                         match cs_read_project(
                             scan,
+                            mut cache,
                             workflow,
                             job,
                             step,
@@ -1139,6 +1297,7 @@ fn cs_compute_coverage(scan: RepositoryScanContext, workflows: Vec<WorkflowDocum
                     }
                     match cs_read_project(
                         scan,
+                        mut cache,
                         workflow,
                         job,
                         step,
@@ -1252,12 +1411,21 @@ pub fn collect_prefer_cargo_shear_in_ci_repository(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
+    let cache = CsCache.new()
+    collect_prefer_cargo_shear_in_ci_repository_with_cache(context, workflows, mut cache)
+}
+
+pub fn collect_prefer_cargo_shear_in_ci_repository_with_cache(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+    mut cache: CsCache,
+) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let scan = match context.scan_context {
     .Some(scan) => scan,
     .None => return findings
     }
-    let coverage = cs_compute_coverage(scan, workflows)
+    let coverage = cs_compute_coverage(scan, mut cache, workflows)
     let meta = cs_meta()
     for workspace in coverage.workspaces.clone() {
         let directory = workspace.directory.clone()
