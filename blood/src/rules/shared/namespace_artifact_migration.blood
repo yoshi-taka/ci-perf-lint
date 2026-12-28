@@ -48,7 +48,7 @@ fn nam_is_release_run(run: str) -> bool {
         if before_ok {
             let rest_start = idx + 11
             for keyword in "upload create edit".split(" ") {
-                if run[rest_start..].starts_with(keyword) {
+                if starts_with_at(run, rest_start, keyword) {
                     let end = rest_start + keyword.len()
                     let after_ok = end >= run.len() || !nam_word_byte(run.byte(end))
                     if after_ok {

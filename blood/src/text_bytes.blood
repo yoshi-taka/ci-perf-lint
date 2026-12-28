@@ -1,0 +1,112 @@
+namespace actions_performance_lint
+
+/// Case-sensitive byte comparison without slicing the source.
+pub fn starts_with_at(s: str, at: u64, needle: str) -> bool {
+    if at > s.len() || needle.len() > s.len() - at {
+        return false
+    }
+    let i: u64 = 0
+    while i < needle.len() {
+        if s.byte(at + i) != needle.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// ASCII-case-insensitive byte comparison without slicing the source.
+pub fn starts_with_at_ci(s: str, at: u64, needle: str) -> bool {
+    if at > s.len() || needle.len() > s.len() - at {
+        return false
+    }
+    let i: u64 = 0
+    while i < needle.len() {
+        let a = s.byte(at + i)
+        let b = needle.byte(i)
+        let al = if a >= 65 && a <= 90 { a + 32 } else { a }
+        let bl = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if al != bl {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Compare s[from..to] to a literal without creating a slice that could land
+/// inside a multibyte character.
+pub fn slice_equals_at(s: str, from: u64, to: u64, expected: str) -> bool {
+    if from > to || to > s.len() || to - from != expected.len() {
+        return false
+    }
+    starts_with_at(s, from, expected)
+}
+
+/// UTF-8 sequence length from a leading byte (matching the existing helpers).
+pub fn utf8_width(b: u8) -> u64 {
+    if b >= 240 {
+        4
+    } else if b >= 224 {
+        3
+    } else if b >= 192 {
+        2
+    } else {
+        1
+    }
+}
+
+pub fn utf8_width_at(s: str, at: u64) -> u64 {
+    if at >= s.len() {
+        return 1
+    }
+    utf8_width(s.byte(at))
+}
+
+/// Copy the full UTF-8 character starting at `at`. Continuation bytes are
+/// skipped so loops that advance one byte at a time can call this per byte.
+pub fn push_char_at(mut out: str, s: str, at: u64) {
+    if at >= s.len() {
+        return
+    }
+    let b = s.byte(at)
+    if b >= 128 && b < 192 {
+        return
+    }
+    let mut_end = at + utf8_width(b)
+    if mut_end > s.len() {
+        mut_end = s.len()
+    }
+    out.push(s[at..mut_end])
+}
+
+/// Owned form of the same character read; empty at continuation bytes.
+pub fn char_at(s: str, at: u64) -> str {
+    if at >= s.len() {
+        return "".clone()
+    }
+    let b = s.byte(at)
+    if b >= 128 && b < 192 {
+        return "".clone()
+    }
+    let mut_end = at + utf8_width(b)
+    if mut_end > s.len() {
+        mut_end = s.len()
+    }
+    s[at..mut_end].clone()
+}
+
+pub fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+pub fn contains_byte(s: str, b: u8) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == b {
+            return true
+        }
+        i += 1
+    }
+    false
+}

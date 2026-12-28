@@ -23,7 +23,7 @@ fn literal_at(text: str, i: u64) -> Option<str> {
     if starts_at(text, i, "\"false\"") {
         return .Some("\"false\"".clone())
     }
-    if starts_with_ci(text[i..], "false") {
+    if starts_with_at_ci(text, i, "false") {
         let after = i + 5
         if after >= text.len() || !is_word_byte(text.byte(after)) {
             return .Some("false".clone())

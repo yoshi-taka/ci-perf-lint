@@ -631,7 +631,7 @@ fn cc_has_unresolved_parameter_placeholder(text: str) -> bool {
         while mut_j < text.len() && (text.byte(mut_j) == 32 || text.byte(mut_j) == 9) {
             mut_j += 1
         }
-        if mut_j + 11 <= text.len() && text[mut_j..mut_j + 11] == "parameters." {
+        if mut_j + 11 <= text.len() && starts_with_at(text, mut_j, "parameters.") {
             return true
         }
         i = open + 2
@@ -2813,13 +2813,13 @@ fn cc_strip_os_suffix(tag: str) -> str {
     let i: u64 = 0
     let n = lower.len()
     while i < n {
-        let matched: Option<u64> = if i + 8 <= n && lower[i..i + 8] == "-stretch" {
+        let matched: Option<u64> = if i + 8 <= n && starts_with_at(lower, i, "-stretch") {
             .Some(8)
-        } else if i + 7 <= n && lower[i..i + 7] == "-buster" {
+        } else if i + 7 <= n && starts_with_at(lower, i, "-buster") {
             .Some(7)
-        } else if i + 8 <= n && lower[i..i + 8] == "-bullseye" {
+        } else if i + 8 <= n && starts_with_at(lower, i, "-bullseye") {
             .Some(9)
-        } else if i + 7 <= n && lower[i..i + 7] == "-jessie" {
+        } else if i + 7 <= n && starts_with_at(lower, i, "-jessie") {
             .Some(7)
         } else {
             .None
@@ -2830,12 +2830,12 @@ fn cc_strip_os_suffix(tag: str) -> str {
                 if end == n || lower.byte(end) == 45 {
                     i = end
                 } else {
-                    out.push(tag[i..i + 1].clone())
+                    push_char_at(mut out, tag, i)
                     i += 1
                 }
             }
             .None => {
-                out.push(tag[i..i + 1].clone())
+                push_char_at(mut out, tag, i)
                 i += 1
             }
         }
@@ -2912,7 +2912,7 @@ fn cc_legacy_replacement(image: CcLegacyImage) -> str {
         let t = stripped.clone()
         if t.ends_with("-browsers") {
             t[..t.len() - 9].clone()
-        } else if t.ends_with("-legacy") && t.len() > 13 && t[t.len() - 20..t.len() - 7] == "-node-browsers" {
+        } else if t.ends_with("-legacy") && t.len() > 20 && slice_equals_at(t, t.len() - 20, t.len() - 7, "-node-browsers") {
             t[..t.len() - 20].clone()
         } else if t.ends_with("-node-browsers") {
             t[..t.len() - 14].clone()

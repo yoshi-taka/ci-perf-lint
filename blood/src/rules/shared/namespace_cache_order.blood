@@ -52,7 +52,7 @@ fn nco_as_strings(value: Option<YamlValue>) -> Vec<str> {
                     }
                     token = ""
                 } else {
-                    token.push(s[i..i + 1])
+                    push_char_at(mut token, s, i)
                 }
                 i += 1
             }
@@ -126,7 +126,7 @@ fn nco_strip_workspace_expression(path: str) -> (str, bool) {
     while mut_k < path.len() && wa_is_space(path.byte(mut_k)) {
         mut_k += 1
     }
-    if !starts_with_ci(path[mut_k..], "github.workspace") {
+    if !starts_with_at_ci(path, mut_k, "github.workspace") {
         return (path.clone(), false)
     }
     mut_k += 16

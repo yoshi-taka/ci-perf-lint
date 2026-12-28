@@ -140,7 +140,7 @@ fn drs_expand_env(value: str, env: Vec<(str, str)>) -> str {
                 continue
             }
         }
-        out.push(value[i..i + 1].clone())
+        push_char_at(mut out, value, i)
         i += 1
     }
     out
@@ -1265,7 +1265,7 @@ fn drs_go_main_module(
                     {
                         mut_i += 1
                     }
-                    if stripped[mut_i..].starts_with("main") {
+                    if starts_with_at(stripped, mut_i, "main") {
                         let end = mut_i + 4
                         if end >= stripped.len() || !drs_is_var_char(stripped.byte(end)) {
                             return .Some(module_name)

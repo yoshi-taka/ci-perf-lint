@@ -208,7 +208,7 @@ fn dfa_tokenize_apt(command: str) -> Vec<str> {
             continue
         }
         if b == 59 || b == 38 || b == 124 || b == 40 || b == 41 || b == 60 || b == 62 {
-            out.push(command[i..i + 1].clone())
+            out.push(char_at(command, i))
             i += 1
             continue
         }
@@ -987,7 +987,11 @@ fn dfa_risky_useradd_uid(tokens: Vec<str>) -> Option<str> {
             let chars = arg[1..].clone()
             let pos: u64 = 0
             while pos < chars.len() {
-                let option = chars[pos..pos + 1].clone()
+                let option = char_at(chars, pos)
+                if option.is_empty() {
+                    pos += 1
+                    continue
+                }
                 if option == "l" || option == "h" || option == "D" || option == "R"
                     || option == "P"
                 {
@@ -1010,7 +1014,7 @@ fn dfa_risky_useradd_uid(tokens: Vec<str>) -> Option<str> {
                     }
                     break
                 }
-                pos += 1
+                pos += option.len()
             }
         } else if dfa_useradd_value_option(arg.clone()) {
             index += 1

@@ -69,13 +69,13 @@ fn sarif_uri_component(segment: str) -> str {
             || b == 40
             || b == 41
         if safe {
-            out.push(segment[i..i + 1])
+            push_char_at(mut out, segment, i)
         } else {
             let hi = (b >> 4).to_u64()
             let lo = (b & 15).to_u64()
             out.push("%")
-            out.push(hex[hi..hi + 1])
-            out.push(hex[lo..lo + 1])
+            push_char_at(mut out, hex, hi)
+            push_char_at(mut out, hex, lo)
         }
         i += 1
     }

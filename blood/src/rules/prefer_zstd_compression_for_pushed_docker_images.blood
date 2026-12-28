@@ -69,7 +69,7 @@ fn zstd_find_ci(text: str, needle: str, from: u64) -> Option<u64> {
         let matched = true
         let i: u64 = 0
         while i < needle.len() {
-            if ascii_lower(text[start + i..start + i + 1]) != ascii_lower(needle[i..i + 1]) {
+            if ascii_lower_byte(text.byte(start + i)) != ascii_lower_byte(needle.byte(i)) {
                 matched = false
             }
             i += 1

@@ -2012,7 +2012,7 @@ fn rsc_collect_prettier(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: s
                                 while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9) {
                                     mut_j += 1
                                 }
-                                if lower[mut_j..].starts_with("fmt") {
+                                if starts_with_at(lower, mut_j, "fmt") {
                                     let end = mut_j + 3
                                     let end_ok = end >= lower.len() || {
                                         let b = lower.byte(end)
@@ -2890,7 +2890,7 @@ fn rsc_tw_has_config_plugins(text: str) -> bool {
             }
             if mut_j < lower.len() && (lower.byte(mut_j) == 34 || lower.byte(mut_j) == 39) {
                 mut_j += 1
-                if lower[mut_j..].starts_with("@tailwindcss/") {
+                if starts_with_at(lower, mut_j, "@tailwindcss/") {
                     return true
                 }
             }

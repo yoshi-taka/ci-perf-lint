@@ -1420,7 +1420,7 @@ fn rdcx_strip_comments(source: str) -> str {
             i = stop
             continue
         }
-        no_block.push(source[i..i + 1].clone())
+        push_char_at(mut no_block, source, i)
         i += 1
     }
     let out = "".clone()
@@ -1586,7 +1586,7 @@ fn rdcx_printable(text: str) -> str {
             }
             mut_space = true
         } else {
-            mut_out.push(text[i..i + 1].clone())
+            push_char_at(mut mut_out, text, i)
             mut_space = false
         }
         i += 1

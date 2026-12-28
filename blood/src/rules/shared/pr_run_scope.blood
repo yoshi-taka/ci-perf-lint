@@ -15,7 +15,7 @@ fn compact(text: str) -> str {
     while i < text.len() {
         let b = text.byte(i)
         if b != 32 && b != 9 {
-            out.push(text[i..i + 1])
+            push_char_at(mut out, text, i)
         }
         i += 1
     }

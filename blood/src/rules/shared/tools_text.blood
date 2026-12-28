@@ -15,7 +15,7 @@ fn tt_word_at(s: str, index: u64, word: str) -> Option<u64> {
     if index > s.len() || s.len() - index < word.len() {
         return .None
     }
-    if !s[index..].starts_with(word.clone()) {
+    if !starts_with_at(s, index, word.clone()) {
         return .None
     }
     if index > 0 && tt_is_word_byte(s.byte(index - 1)) {
@@ -68,7 +68,7 @@ fn tt_contains_word_from(s: str, word: str, from: u64) -> bool {
     let start = from
     let mut_i = start
     while mut_i + wlen <= s.len() {
-        if s[mut_i..mut_i + wlen].clone() == word {
+        if starts_with_at(s, mut_i, word) {
             let before_ok = mut_i == 0 || !tt_is_word_byte(s.byte(mut_i - 1))
             let after = mut_i + wlen
             let after_ok = after >= s.len() || !tt_is_word_byte(s.byte(after))

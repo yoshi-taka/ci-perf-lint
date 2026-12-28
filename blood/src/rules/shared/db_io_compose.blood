@@ -177,7 +177,7 @@ fn dbio_compose_text_has_db_hint(text: str) -> bool {
     let i: u64 = 0
     while i < lower.len() {
         for word in "mysql postgres mongo mongodb".split(" ") {
-            if lower[i..].starts_with(word) {
+            if starts_with_at(lower, i, word) {
                 let before_ok = i == 0 || !dbio_is_word_byte(lower.byte(i - 1))
                 let end = i + word.len()
                 let after_ok = end >= lower.len() || !dbio_is_word_byte(lower.byte(end))

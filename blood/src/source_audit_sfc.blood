@@ -202,7 +202,7 @@ fn sfc_blank_range(source: str, start: u64, end: u64) -> str {
     while i < stop {
         let b = source.byte(i)
         if b == 10 || b == 13 {
-            out.push(source[i..i + 1].clone())
+            push_char_at(mut out, source, i)
             i += 1
             continue
         }

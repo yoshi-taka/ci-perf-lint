@@ -121,7 +121,7 @@ fn wng_has_id_token_write(text: str) -> bool {
                     mut_i += 1
                 }
             }
-            if mut_i < text.len() && starts_with_ci(text[mut_i..], "write") {
+            if mut_i < text.len() && starts_with_at_ci(text, mut_i, "write") {
                 return true
             }
         }
@@ -134,7 +134,7 @@ fn wng_has_provenance_flag(text: str) -> bool {
     let needle = "--provenance"
     let i: u64 = 0
     while i < text.len() {
-        if text[i..].starts_with(needle) {
+        if starts_with_at(text, i, needle) {
             let end = i + needle.len()
             if end >= text.len() || !wng_is_word_byte(text.byte(end)) {
                 return true

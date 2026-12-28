@@ -203,7 +203,7 @@ fn pv_requires_below_311(spec: str) -> bool {
     let alt_start: u64 = 0
     let alt_i: u64 = 0
     while alt_i <= cleaned.len() {
-        if alt_i == cleaned.len() || (alt_i + 1 < cleaned.len() && cleaned[alt_i..alt_i + 2] == "||") {
+        if alt_i == cleaned.len() || (alt_i + 1 < cleaned.len() && starts_with_at(cleaned, alt_i, "||")) {
             let alt = cleaned[alt_start..alt_i].clone()
             if pv_python311_satisfies(alt) {
                 return false

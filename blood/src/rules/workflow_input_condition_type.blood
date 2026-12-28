@@ -138,9 +138,9 @@ fn wict_find_input_refs(text: str) -> Vec<WictInputRef> {
     while mut_i < text.len() {
         let before_ok = mut_i == 0 || !wict_is_word_byte(text.byte(mut_i - 1))
         if before_ok {
-            let prefix: Option<(u64, bool)> = if text[mut_i..].starts_with("github.event.inputs.") {
+            let prefix: Option<(u64, bool)> = if starts_with_at(text, mut_i, "github.event.inputs.") {
                 .Some((mut_i + 20, true))
-            } else if text[mut_i..].starts_with("inputs.") {
+            } else if starts_with_at(text, mut_i, "inputs.") {
                 .Some((mut_i + 7, false))
             } else {
                 .None
@@ -235,8 +235,8 @@ fn wict_classify_usage(condition: str, reference_end: u64) -> InputUsage {
     while mut_i < after.len() && wict_is_space(after.byte(mut_i)) {
         mut_i += 1
     }
-    let op_len: u64 = if after[mut_i..].starts_with("==")
-        || after[mut_i..].starts_with("!=")
+    let op_len: u64 = if starts_with_at(after, mut_i, "==")
+        || starts_with_at(after, mut_i, "!=")
     {
         2
     } else {

@@ -18,7 +18,7 @@ fn pcli_is_word_byte(b: u8) -> bool {
 fn pcli_has_word_case(text: str, word: str) -> bool {
     let i: u64 = 0
     while i + word.len() <= text.len() {
-        if text[i..].starts_with(word) {
+        if starts_with_at(text, i, word) {
             let before_ok = i == 0 || !pcli_is_word_byte(text.byte(i - 1))
             let after = i + word.len()
             let after_ok = after >= text.len() || !pcli_is_word_byte(text.byte(after))
@@ -100,7 +100,7 @@ fn pcli_tool_matches(tool: str, cli_name: str) -> bool {
     }
     let segment = tool[mut_i..].clone()
     if segment.len() >= 4
-        && starts_with_ci(segment[segment.len() - 4..], ".exe")
+        && starts_with_at_ci(segment, segment.len() - 4, ".exe")
     {
         segment = segment[..segment.len() - 4].clone()
     }

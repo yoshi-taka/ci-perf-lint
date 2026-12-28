@@ -24,25 +24,6 @@ fn p311_is_key_char(b: u8) -> bool {
     p311_is_key_start(b) || p311_is_digit(b) || b == 45
 }
 
-fn p311_starts_with_ci(text: str, prefix: str) -> bool {
-    if text.len() < prefix.len() {
-        return false
-    }
-    let i: u64 = 0
-    while i < prefix.len() {
-        let a = text.byte(i)
-        let b = prefix.byte(i)
-        let al = if a >= 65 && a <= 90 { a + 32 } else { a }
-        let bl = if b >= 65 && b <= 90 { b + 32 } else { b }
-        if al != bl {
-            return false
-        }
-        i += 1
-    }
-    true
-}
-
-/// Matrix key from a matrix dot or bracket expression.
 fn p311_matrix_key(expr: str) -> Option<str> {
     if !expr.starts_with("$${{") {
         return .None
@@ -51,7 +32,7 @@ fn p311_matrix_key(expr: str) -> Option<str> {
     while i < expr.len() && p311_is_space(expr.byte(i)) {
         i += 1
     }
-    if p311_starts_with_ci(expr[i..], "matrix.") {
+    if starts_with_at_ci(expr, i, "matrix.") {
         i += 7
         if i >= expr.len() || !p311_is_key_start(expr.byte(i)) {
             return .None
@@ -69,7 +50,7 @@ fn p311_matrix_key(expr: str) -> Option<str> {
         }
         return .None
     }
-    if p311_starts_with_ci(expr[i..], "matrix[") {
+    if starts_with_at_ci(expr, i, "matrix[") {
         i += 7
         while i < expr.len() && p311_is_space(expr.byte(i)) {
             i += 1

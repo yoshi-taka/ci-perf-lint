@@ -23,9 +23,9 @@ fn pdorny_has_output_gate(text: str) -> bool {
     let lower = ascii_lower(text)
     let i: u64 = 0
     while i < lower.len() {
-        let word_len: u64 = if lower[i..].starts_with("needs") {
+        let word_len: u64 = if starts_with_at(lower, i, "needs") {
             5
-        } else if lower[i..].starts_with("steps") {
+        } else if starts_with_at(lower, i, "steps") {
             5
         } else {
             0
@@ -38,7 +38,7 @@ fn pdorny_has_output_gate(text: str) -> bool {
                 while mut_k < lower.len() && lower.byte(mut_k) != 46 && lower.byte(mut_k) != 10 {
                     mut_k += 1
                 }
-                if mut_k > name_start && lower[mut_k..].starts_with(".outputs.") {
+                if mut_k > name_start && starts_with_at(lower, mut_k, ".outputs.") {
                     return true
                 }
             }

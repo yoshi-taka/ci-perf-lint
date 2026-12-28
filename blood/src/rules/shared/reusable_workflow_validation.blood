@@ -250,7 +250,7 @@ fn rwv_has_task_word(value: Option<str>) -> bool {
             }
             token = "".clone()
         } else if b >= 97 && b <= 122 {
-            token.push(lower[index..index + 1].clone())
+            push_char_at(mut token, lower, index)
         }
         index += 1
     }

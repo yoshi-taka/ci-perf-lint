@@ -25,7 +25,7 @@ pub fn active_worker_config_text(text: str, python: bool) -> str {
         }
         if c == 39 || c == 34 || c == 96 {
             quote = c
-            out.push(text[i..i + 1].clone())
+            push_char_at(mut out, text, i)
             i += 1
             continue
         }

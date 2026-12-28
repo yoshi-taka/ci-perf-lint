@@ -366,7 +366,7 @@ fn il_followed_sub(text: str, tool: str, sub: str) -> bool {
     while mut_i < text.len() && il_is_ws(text.byte(mut_i)) {
         mut_i += 1
     }
-    if !text[mut_i..].starts_with(sub.clone()) {
+    if !starts_with_at(text, mut_i, sub.clone()) {
         return false
     }
     let end = mut_i + sub.len()

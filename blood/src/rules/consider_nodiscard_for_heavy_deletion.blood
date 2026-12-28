@@ -37,7 +37,7 @@ fn nod_path_looks_heavy(argument: str) -> bool {
                 current = ""
             }
         } else {
-            current.push(argument[i..i + 1])
+            push_char_at(mut current, argument, i)
         }
         i += 1
     }

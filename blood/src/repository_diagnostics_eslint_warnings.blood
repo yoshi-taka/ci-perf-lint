@@ -420,7 +420,7 @@ fn erw_flat_warning_names(text: str) -> Vec<str> {
                 mut_bpos += 1
             }
             if mut_bpos >= bn { break }
-            if block[mut_bpos..].starts_with("...") {
+            if starts_with_at(block, mut_bpos, "...") {
                 warnings.clear()
                 mut_bpos += 3
                 continue

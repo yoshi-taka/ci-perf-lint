@@ -312,7 +312,7 @@ fn nxc_mask_segment(segment: str, force_mask: bool) -> str {
         while i < segment.len() {
             let b = segment.byte(i)
             if b == 13 || b == 10 {
-                out.push(segment[i..i + 1])
+                push_char_at(mut out, segment, i)
             } else {
                 out.push(" ")
             }
@@ -327,7 +327,7 @@ fn nxc_mask_segment(segment: str, force_mask: bool) -> str {
 fn nxc_find_sequence(text: str, start: u64, needle: str) -> Option<u64> {
     let i = start
     while i + needle.len() <= text.len() {
-        if text[i..].starts_with(needle) {
+        if starts_with_at(text, i, needle) {
             return .Some(i)
         }
         i += 1
@@ -341,7 +341,7 @@ fn nxc_mask_config_text(text: str) -> str {
     while i < text.len() {
         let c = text.byte(i)
         if c == 39 {
-            if text[i..].starts_with("'''") {
+            if starts_with_at(text, i, "'''") {
                 match nxc_find_sequence(text, i + 3, "'''") {
                     .Some(end) => {
                         out.push(nxc_mask_segment(text[i..end + 3].clone(), true))
@@ -374,12 +374,12 @@ fn nxc_mask_config_text(text: str) -> str {
                 i = end
                 continue
             }
-            out.push(text[i..i + 1])
+            push_char_at(mut out, text, i)
             i += 1
             continue
         }
         if c == 34 {
-            if text[i..].starts_with("\"\"\"") {
+            if starts_with_at(text, i, "\"\"\"") {
                 match nxc_find_sequence(text, i + 3, "\"\"\"") {
                     .Some(end) => {
                         out.push(nxc_mask_segment(text[i..end + 3].clone(), true))
@@ -409,7 +409,7 @@ fn nxc_mask_config_text(text: str) -> str {
                 i = end
                 continue
             }
-            out.push(text[i..i + 1])
+            push_char_at(mut out, text, i)
             i += 1
             continue
         }
@@ -422,7 +422,7 @@ fn nxc_mask_config_text(text: str) -> str {
             i = mut_j
             continue
         }
-        out.push(text[i..i + 1])
+        push_char_at(mut out, text, i)
         i += 1
     }
     out
@@ -450,7 +450,7 @@ fn nxc_parse_assignment_line(line: str, names: Vec<str>) -> Option<(str, str)> {
         return .None
     }
     let i2 = nxc_skip_ws(line, i + 1)
-    if !line[i2..].starts_with("options") {
+    if !starts_with_at(line, i2, "options") {
         return .None
     }
     let i3 = nxc_skip_ws(line, i2 + 7)
@@ -459,7 +459,7 @@ fn nxc_parse_assignment_line(line: str, names: Vec<str>) -> Option<(str, str)> {
     }
     let i4 = nxc_skip_ws(line, i3 + 1)
     for name in names {
-        if line[i4..].starts_with(name) {
+        if starts_with_at(line, i4, name) {
             let after = nxc_skip_ws(line, i4 + name.len())
             if after < line.len() && line.byte(after) == 61 {
                 if after + 1 >= line.len() {

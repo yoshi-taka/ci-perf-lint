@@ -94,7 +94,7 @@ fn wpp_option_allowed(tool: str, arg: str) -> bool {
     let i: u64 = 1
     while i < arg.len() {
         let b = arg.byte(i)
-        if !chars.contains(arg[i..i + 1]) {
+        if !contains_byte(chars, b) {
             return false
         }
         i += 1

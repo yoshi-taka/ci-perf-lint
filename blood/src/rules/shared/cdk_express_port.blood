@@ -324,8 +324,8 @@ fn pcdk_json_escape(s: str) -> str {
             out.push("\\u00")
             let hi = (b >> 4).to_u64()
             let lo = (b & 15).to_u64()
-            out.push(hex[hi..hi + 1].clone())
-            out.push(hex[lo..lo + 1].clone())
+            push_char_at(mut out, hex, hi)
+            push_char_at(mut out, hex, lo)
         } else {
             let end = utf8_char_end(s, i)
             out.push(s[i..end].clone())

@@ -268,7 +268,7 @@ fn wd_run_list_endpoint(command: str) -> bool {
             return false
         }
         let mut_k = idx + 9
-        if command[mut_k..].starts_with("workflows/") {
+        if starts_with_at(command, mut_k, "workflows/") {
             mut_k += 10
             while mut_k < command.len() {
                 let b = command.byte(mut_k)
@@ -282,7 +282,7 @@ fn wd_run_list_endpoint(command: str) -> bool {
                 mut_k += 1
             }
         }
-        if command[mut_k..].starts_with("runs") {
+        if starts_with_at(command, mut_k, "runs") {
             let after = mut_k + 4
             if after >= command.len() {
                 return true
@@ -349,13 +349,13 @@ fn wd_requests_details(command: str) -> bool {
             while mut_k < command.len() && wd_is_space(command.byte(mut_k)) {
                 mut_k += 1
             }
-            if command[mut_k..].starts_with("true") {
+            if starts_with_at(command, mut_k, "true") {
                 return true
             }
             if mut_k < command.len() && (command.byte(mut_k) == 39 || command.byte(mut_k) == 34) {
                 let quote = command.byte(mut_k)
                 mut_k += 1
-                if command[mut_k..].starts_with("true")
+                if starts_with_at(command, mut_k, "true")
                     && mut_k + 4 < command.len()
                     && command.byte(mut_k + 4) == quote
                 {

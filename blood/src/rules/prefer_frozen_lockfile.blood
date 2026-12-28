@@ -81,7 +81,7 @@ fn pfl_temp_dir_vars(text: str) -> Vec<str> {
         while k < rest.len() && (rest.byte(k) == 32 || rest.byte(k) == 9) {
             k += 1
         }
-        if rest[k..].starts_with("export") {
+        if starts_with_at(rest, k, "export") {
             let after = k + 6
             if after < rest.len() && (rest.byte(after) == 32 || rest.byte(after) == 9) {
                 k = after
@@ -120,7 +120,7 @@ fn pfl_var_reference(text: str, name: str) -> bool {
             let k = i + 1
             let brace = k < text.len() && text.byte(k) == 123
             let name_start = if brace { k + 1 } else { k }
-            if text[name_start..].starts_with(name) {
+            if starts_with_at(text, name_start, name) {
                 let after = name_start + name.len()
                 let after_brace = if brace && after < text.len() && text.byte(after) == 125 {
                     after + 1

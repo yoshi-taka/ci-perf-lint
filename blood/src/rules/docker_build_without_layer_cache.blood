@@ -71,7 +71,7 @@ fn dbl_cache_from_is_gha(text: str) -> bool {
             }
             part = ""
         } else {
-            part.push(text[i..i + 1])
+            push_char_at(mut part, text, i)
         }
         i += 1
     }

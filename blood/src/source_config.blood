@@ -24,7 +24,7 @@ fn source_config_strip_comments(text: str) -> Option<str> {
                     out.push(text[i..end])
                     i = end
                 } else {
-                    out.push(text[i..i + 1])
+                    push_char_at(mut out, text, i)
                     i += 1
                 }
                 continue
@@ -89,7 +89,7 @@ fn source_config_strip_trailing_commas(clean: str) -> str {
                     out.push(clean[i..end])
                     i = end
                 } else {
-                    out.push(clean[i..i + 1])
+                    push_char_at(mut out, clean, i)
                     i += 1
                 }
                 continue

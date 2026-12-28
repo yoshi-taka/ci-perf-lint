@@ -36,10 +36,10 @@ fn nrs_parse_machine_label(label: str) -> Option<(str, u64, u64)> {
         return .None
     }
     let mut_pos: u64 = 8
-    let os = if label[mut_pos..].starts_with("ubuntu") {
+    let os = if starts_with_at(label, mut_pos, "ubuntu") {
         mut_pos += 6
         "ubuntu".clone()
-    } else if label[mut_pos..].starts_with("windows") {
+    } else if starts_with_at(label, mut_pos, "windows") {
         mut_pos += 7
         "windows".clone()
     } else {
@@ -69,9 +69,9 @@ fn nrs_parse_machine_label(label: str) -> Option<(str, u64, u64)> {
         return .None
     }
     mut_pos += 1
-    if label[mut_pos..].starts_with("amd64") {
+    if starts_with_at(label, mut_pos, "amd64") {
         mut_pos += 5
-    } else if label[mut_pos..].starts_with("arm64") {
+    } else if starts_with_at(label, mut_pos, "arm64") {
         mut_pos += 5
     } else {
         return .None
@@ -97,13 +97,13 @@ fn nrs_parse_machine_label(label: str) -> Option<(str, u64, u64)> {
 
     let looping = true
     while looping {
-        if label[mut_pos..].starts_with("-with-") {
+        if starts_with_at(label, mut_pos, "-with-") {
             let after = mut_pos + 6
-            if label[after..].starts_with("cache") {
+            if starts_with_at(label, after, "cache") {
                 mut_pos = after + 5
-            } else if label[after..].starts_with("features") {
+            } else if starts_with_at(label, after, "features") {
                 mut_pos = after + 8
-            } else if label[after..].starts_with("builders") {
+            } else if starts_with_at(label, after, "builders") {
                 mut_pos = after + 8
             } else {
                 return .None

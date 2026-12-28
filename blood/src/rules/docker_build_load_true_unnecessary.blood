@@ -53,7 +53,7 @@ fn split_tags(s: str) -> Vec<str> {
             }
             cur = "".clone()
         } else {
-            cur.push(s[i..i + 1])
+            push_char_at(mut cur, s, i)
         }
         i += 1
     }
@@ -203,7 +203,7 @@ fn output_loads_docker(value: str) -> bool {
             entries.push(cur.clone())
             cur = "".clone()
         } else {
-            cur.push(value[i..i + 1])
+            push_char_at(mut cur, value, i)
         }
         i += 1
     }

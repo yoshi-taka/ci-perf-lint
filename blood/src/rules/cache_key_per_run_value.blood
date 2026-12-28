@@ -110,7 +110,7 @@ fn prc_normalize_slashes(text: str) -> str {
         if text.byte(i) == 92 {
             out.push("/")
         } else {
-            out.push(text[i..i + 1])
+            push_char_at(mut out, text, i)
         }
         i += 1
     }

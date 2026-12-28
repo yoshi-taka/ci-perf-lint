@@ -22,7 +22,7 @@ fn crt_make_targets(command: str) -> Vec<str> {
     let n = command.len()
     let i: u64 = 0
     while i + 4 <= n {
-        if command[i..i + 4] == "make" {
+        if starts_with_at(command, i, "make") {
             let before_ok = i == 0 || !crt_is_word_byte(command.byte(i - 1))
             let mut_j = i + 4
             let ws_start = mut_j

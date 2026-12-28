@@ -76,8 +76,8 @@ fn rdrt_parse_json_string_array(raw: str) -> Option<Vec<str>> {
                 if i + 1 >= n {
                     return .None
                 }
-                value.push(inner[i + 1..i + 2].clone())
-                i += 2
+                push_char_at(mut value, inner, i + 1)
+                i += 1 + utf8_width(inner.byte(i + 1))
                 continue
             }
             if b == 34 {
@@ -85,7 +85,7 @@ fn rdrt_parse_json_string_array(raw: str) -> Option<Vec<str>> {
                 i += 1
                 break
             }
-            value.push(inner[i..i + 1].clone())
+            push_char_at(mut value, inner, i)
             i += 1
         }
         if !closed {
@@ -149,7 +149,7 @@ fn rdrt_heredoc_markers(header: str) -> Option<Vec<(str, bool)>> {
                     if c == mut_quote {
                         break
                     }
-                    mut_delim.push(header[mut_j..mut_j + 1].clone())
+                    push_char_at(mut mut_delim, header, mut_j)
                     mut_j += 1
                     continue
                 }
@@ -161,7 +161,7 @@ fn rdrt_heredoc_markers(header: str) -> Option<Vec<(str, bool)>> {
                 if c == 32 || c == 9 || c == 10 || c == 13 || c == 59 || c == 38 || c == 124 {
                     break
                 }
-                mut_delim.push(header[mut_j..mut_j + 1].clone())
+                push_char_at(mut mut_delim, header, mut_j)
                 mut_j += 1
             }
             if mut_delim.len() == 0 {
@@ -363,7 +363,7 @@ fn rdrt_tokens(text: str) -> Vec<str> {
             continue
         }
         if b == 59 || b == 124 {
-            out.push(text[i..i + 1].clone())
+            out.push(char_at(text, i))
             i += 1
             continue
         }

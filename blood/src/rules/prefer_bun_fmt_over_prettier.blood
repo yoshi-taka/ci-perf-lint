@@ -63,7 +63,7 @@ fn contains_bun_fmt(blob: str) -> bool {
         while after < blob.len() && (blob.byte(after) == 32 || blob.byte(after) == 9) {
             after += 1
         }
-        if prev_ok && after > idx + 3 && starts_with_ci(blob[after..], "fmt") {
+        if prev_ok && after > idx + 3 && starts_with_at_ci(blob, after, "fmt") {
             let end = after + 3
             if end >= blob.len() || !is_word_byte(blob.byte(end)) {
                 return true

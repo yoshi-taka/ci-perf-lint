@@ -55,11 +55,11 @@ fn step_output_comparisons(text: str) -> Vec<StepOutputComparison> {
                         while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
                             mut_i += 1
                         }
-                        let literal: Option<str> = if starts_with_ci(text[mut_i..], "true")
+                        let literal: Option<str> = if starts_with_at_ci(text, mut_i, "true")
                             && word_boundary_after(text, mut_i + 4)
                         {
                             .Some("true".clone())
-                        } else if starts_with_ci(text[mut_i..], "false")
+                        } else if starts_with_at_ci(text, mut_i, "false")
                             && word_boundary_after(text, mut_i + 5)
                         {
                             .Some("false".clone())

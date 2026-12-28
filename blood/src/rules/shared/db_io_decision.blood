@@ -148,7 +148,7 @@ fn dbio_postgres_major(image: str) -> Option<u64> {
     let lower = ascii_lower(tag)
     let i: u64 = 0
     while i + 2 <= lower.len() {
-        if lower[i..].starts_with("pg") {
+        if starts_with_at(lower, i, "pg") {
             let before_ok = i == 0 || !dbio_is_word_byte(lower.byte(i - 1))
             if before_ok && i + 4 <= lower.len() {
                 let after = i + 4
@@ -438,7 +438,7 @@ pub fn dbio_tmpfs_mount_paths(text: str) -> Vec<str> {
     let paths: Vec<str> = Vec.new()
     let i: u64 = 0
     while i < text.len() {
-        if text[i..].starts_with("--tmpfs") {
+        if starts_with_at(text, i, "--tmpfs") {
             let mut_j = i + 7
             if mut_j < text.len() && text.byte(mut_j) == 61 {
                 mut_j += 1
@@ -470,7 +470,7 @@ pub fn dbio_tmpfs_mount_paths(text: str) -> Vec<str> {
                 }
             }
         }
-        if text[i..].starts_with("--mount") {
+        if starts_with_at(text, i, "--mount") {
             let mut_j = i + 7
             if mut_j < text.len() && text.byte(mut_j) == 61 {
                 mut_j += 1
@@ -573,7 +573,7 @@ fn dbio_mysql_has_config(text: str) -> bool {
     let lower = ascii_lower(text)
     let i: u64 = 0
     while i < lower.len() {
-        if lower[i..].starts_with("innodb") {
+        if starts_with_at(lower, i, "innodb") {
             let mut_k = i + 6
             let mut_ok = true
             let words = ["flush", "log", "at", "trx", "commit"]
@@ -588,7 +588,7 @@ fn dbio_mysql_has_config(text: str) -> bool {
                     break
                 }
                 mut_k += 1
-                if !lower[mut_k..].starts_with(word) {
+                if !starts_with_at(lower, mut_k, word) {
                     mut_ok = false
                     break
                 }
@@ -654,7 +654,7 @@ fn dbio_postgres_has_config(text: str) -> bool {
             while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9) {
                 mut_j += 1
             }
-            if lower[mut_j..].starts_with("off") {
+            if starts_with_at(lower, mut_j, "off") {
                 let after = mut_j + 3
                 if after >= lower.len() || !dbio_is_word_byte(lower.byte(after)) {
                     let before_ok = dbio_is_config_before(lower, idx)

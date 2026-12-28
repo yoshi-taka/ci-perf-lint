@@ -56,7 +56,7 @@ fn ung_split_top_level(text: str, separator: u8) -> Vec<str> {
     while index < text.len() {
         let char = text.byte(index)
         if quote != 0 {
-            current.push(text[index..index + 1])
+            push_char_at(mut current, text, index)
             if char == quote {
                 quote = 0
             }
@@ -65,17 +65,17 @@ fn ung_split_top_level(text: str, separator: u8) -> Vec<str> {
         }
         if char == 39 || char == 34 {
             quote = char
-            current.push(text[index..index + 1])
+            push_char_at(mut current, text, index)
             index += 1
             continue
         }
-        if text[index..].starts_with("$${{") {
+        if starts_with_at(text, index, "$${{") {
             depth += 1
             current.push("$${{")
             index += 3
             continue
         }
-        if depth > 0 && text[index..].starts_with("}}") {
+        if depth > 0 && starts_with_at(text, index, "}}") {
             depth -= 1
             current.push("}}")
             index += 2
@@ -87,7 +87,7 @@ fn ung_split_top_level(text: str, separator: u8) -> Vec<str> {
             index += 1
             continue
         }
-        current.push(text[index..index + 1])
+        push_char_at(mut current, text, index)
         index += 1
     }
     parts.push(current)

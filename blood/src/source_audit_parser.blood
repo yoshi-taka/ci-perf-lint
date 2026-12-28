@@ -119,18 +119,6 @@ fn sal_line_at(line_starts: Vec<u64>, offset: u64) -> u64 {
     sal_line_index(line_starts, offset) + 1
 }
 
-fn sal_utf8_width(b: u8) -> u64 {
-    if b >= 240 {
-        4
-    } else if b >= 224 {
-        3
-    } else if b >= 192 {
-        2
-    } else {
-        1
-    }
-}
-
 fn sal_position(source: str, line_starts: Vec<u64>, offset: u64) -> (u64, u64) {
     let idx = sal_line_index(line_starts, offset)
     let start = if idx < line_starts.len() { line_starts[idx] } else { 0 }
@@ -139,7 +127,7 @@ fn sal_position(source: str, line_starts: Vec<u64>, offset: u64) -> (u64, u64) {
     let i = start
     while i < end {
         let b = source.byte(i)
-        let w = sal_utf8_width(b)
+        let w = utf8_width(b)
         let cp_units = if w == 4 { 2 } else { 1 }
         col += cp_units
         i += w
@@ -1646,22 +1634,6 @@ fn sal_is_type_alias_import(source: str, tokens: Vec<SalToken>, idx: u64) -> boo
         }
     }
     false
-}
-
-fn sal_utf8_width_at(source: str, i: u64) -> u64 {
-    if i >= source.len() {
-        return 1
-    }
-    let b = source.byte(i)
-    if b >= 240 {
-        4
-    } else if b >= 224 {
-        3
-    } else if b >= 192 {
-        2
-    } else {
-        1
-    }
 }
 
 fn sal_tokens_plausible(source: str, tokens: Vec<SalToken>) -> bool {

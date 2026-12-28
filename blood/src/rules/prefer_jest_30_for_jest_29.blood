@@ -280,7 +280,11 @@ fn pj30_parse_option_token(
                     } else if short.kind == "flag" {
                         let k: u64 = 1
                         while k < word.len() {
-                            let ch = word[k..k + 1].clone()
+                            let ch = char_at(word, k)
+                            if ch.is_empty() {
+                                k += 1
+                                continue
+                            }
                             let flag_name = "-$ch"
                             match pj30_option_rule(manager, flag_name) {
                                 .Some(rule) => {
@@ -291,7 +295,7 @@ fn pj30_parse_option_token(
                                 }
                                 .None => return .None
                             }
-                            k += 1
+                            k += ch.len()
                         }
                         return .Some(index + 1)
                     }

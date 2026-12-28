@@ -184,7 +184,7 @@ fn ctc_matrix_runs_on_axis(text: str) -> Option<str> {
     while mut_i < t.len() && ctc_is_space(t.byte(mut_i)) {
         mut_i += 1
     }
-    if !starts_with_ci(t[mut_i..], "matrix.") {
+    if !starts_with_at_ci(t, mut_i, "matrix.") {
         return .None
     }
     mut_i += 7
@@ -208,7 +208,7 @@ fn ctc_matrix_runs_on_axis(text: str) -> Option<str> {
     while mut_i < t.len() && ctc_is_space(t.byte(mut_i)) {
         mut_i += 1
     }
-    if !t[mut_i..].starts_with("}}") {
+    if !starts_with_at(t, mut_i, "}}") {
         return .None
     }
     if mut_i + 2 != t.len() {
@@ -339,13 +339,13 @@ fn ctc_torch_package_name(token: str) -> Option<str> {
         return .None
     }
     if token.len() >= 11
-        && starts_with_ci(token[5..], "vision")
+        && starts_with_at_ci(token, 5, "vision")
         && ctc_valid_package_boundary(token, 11)
     {
         return .Some("torchvision".clone())
     }
     if token.len() >= 10
-        && starts_with_ci(token[5..], "audio")
+        && starts_with_at_ci(token, 5, "audio")
         && ctc_valid_package_boundary(token, 10)
     {
         return .Some("torchaudio".clone())

@@ -333,7 +333,7 @@ fn rww_has_heavy_task_word(value: Option<str>) -> bool {
                 } else {
                     let lower_byte = b
                     if lower_byte >= 97 && lower_byte <= 122 {
-                        word.push(lower[index..index + 1].clone())
+                        push_char_at(mut word, lower, index)
                     }
                 }
                 index += 1

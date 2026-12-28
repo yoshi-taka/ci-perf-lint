@@ -650,7 +650,7 @@ fn see_shell_pipeline_statements(text: str) -> Vec<Vec<str>> {
         }
         if c == 39 || c == 34 || c == 96 {
             quote = c
-            segment.push(text[i..i + 1].clone())
+            push_char_at(mut segment, text, i)
             i += 1
             continue
         }

@@ -61,11 +61,11 @@ fn msd_parse_number(text: str, start: u64) -> Option<(u64, u64)> {
 
 /// Parse `${{ matrix.<axis> }}` at `start`, returning axis and end offset.
 fn msd_parse_matrix_expr(text: str, start: u64) -> Option<(str, u64)> {
-    if start >= text.len() || !text[start..].starts_with("$${{") {
+    if start >= text.len() || !starts_with_at(text, start, "$${{") {
         return .None
     }
     let i = msd_skip_spaces(text, start + 3)
-    if !starts_with_ci(text[i..], "matrix.") {
+    if !starts_with_at_ci(text, i, "matrix.") {
         return .None
     }
     let axis_start = i + 7
@@ -90,7 +90,7 @@ fn msd_parse_matrix_expr(text: str, start: u64) -> Option<(str, u64)> {
     }
     let axis = text[axis_start..mut_i].clone()
     let after = msd_skip_spaces(text, mut_i)
-    if after >= text.len() || !text[after..].starts_with("}}") {
+    if after >= text.len() || !starts_with_at(text, after, "}}") {
         return .None
     }
     .Some((axis, after + 2))

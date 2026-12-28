@@ -88,7 +88,7 @@ fn rsrb_phrase_follows_whitespace(low: str, start: u64, word: str) -> bool {
     if i == start {
         return false
     }
-    low[i..].starts_with(word)
+    starts_with_at(low, i, word)
 }
 
 fn rsrb_step_has_no_cache_name(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
@@ -162,17 +162,17 @@ fn rsrb_has_runner_temp_expression(text: str) -> bool {
     let low = ascii_lower(text)
     let i: u64 = 0
     while i < low.len() {
-        if low[i..].starts_with("$${{") {
+        if starts_with_at(low, i, "$${{") {
             let mut_j = i + 3
             while mut_j < low.len() && rsrb_is_space(low.byte(mut_j)) {
                 mut_j += 1
             }
-            if low[mut_j..].starts_with("runner.temp") {
+            if starts_with_at(low, mut_j, "runner.temp") {
                 let mut_k = mut_j + 11
                 while mut_k < low.len() && rsrb_is_space(low.byte(mut_k)) {
                     mut_k += 1
                 }
-                if low[mut_k..].starts_with("}}") {
+                if starts_with_at(low, mut_k, "}}") {
                     return true
                 }
             }

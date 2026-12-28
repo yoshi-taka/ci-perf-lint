@@ -442,7 +442,7 @@ fn rdp_has_uv_installer(text: str) -> bool {
             if mut_i < n && (lower.byte(mut_i) == 34 || lower.byte(mut_i) == 39) {
                 let quote = lower.byte(mut_i)
                 mut_i += 1
-                if mut_i + 2 <= n && lower[mut_i..mut_i + 2] == "uv" {
+                if mut_i + 2 <= n && starts_with_at(lower, mut_i, "uv") {
                     let after = mut_i + 2
                     if after < n && lower.byte(after) == quote {
                         return true

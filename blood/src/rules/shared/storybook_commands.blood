@@ -182,7 +182,7 @@ fn sbc_quote_word(word: str) -> str {
         if b == 34 || b == 92 {
             out.push("\\")
         }
-        out.push(word[i..i + 1])
+        push_char_at(mut out, word, i)
         i += 1
     }
     out.push("\"")

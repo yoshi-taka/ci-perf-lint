@@ -47,13 +47,13 @@ fn cr_has_npm_ci_command(text: str) -> bool {
             while mut_i < n && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
                 mut_i += 1
             }
-            if mut_i + 2 <= n && lower[mut_i..mut_i + 2] == "ci" {
+            if mut_i + 2 <= n && starts_with_at(lower, mut_i, "ci") {
                 let after = mut_i + 2
                 if after >= n || !cr_is_word_byte(lower.byte(after)) {
                     return true
                 }
             }
-            if mut_i + 13 <= n && lower[mut_i..mut_i + 13] == "clean-install" {
+            if mut_i + 13 <= n && starts_with_at(lower, mut_i, "clean-install") {
                 let after = mut_i + 13
                 if after >= n || !cr_is_word_byte(lower.byte(after)) {
                     return true
@@ -72,7 +72,7 @@ fn cr_normalize_slashes(text: str) -> str {
         if text.byte(i) == 92 {
             out.push("/")
         } else {
-            out.push(text[i..i + 1].clone())
+            push_char_at(mut out, text, i)
         }
         i += 1
     }
@@ -343,7 +343,7 @@ fn cr_collapse_spaces(text: str) -> str {
                 mut_last_space = true
             }
         } else {
-            out.push(lower[i..i + 1].clone())
+            push_char_at(mut out, lower, i)
             mut_last_space = false
         }
         i += 1

@@ -27,7 +27,7 @@ fn depot_path_ok(relative_path: str) -> bool {
     }
     let i: u64 = 0
     while i + needle.len() <= relative_path.len() {
-        if relative_path[i..].starts_with(needle) {
+        if starts_with_at(relative_path, i, needle) {
             return true
         }
         i += 1

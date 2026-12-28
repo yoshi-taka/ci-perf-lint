@@ -61,10 +61,10 @@ fn rdd_extension_key_version(line: str) -> Option<u64> {
         }
         let idx = mut_from + rel
         let mut_i = idx + 9
-        if lower[mut_i..].starts_with("layer") {
+        if starts_with_at(lower, mut_i, "layer") {
             mut_i += 5
         }
-        if !lower[mut_i..].starts_with("version") {
+        if !starts_with_at(lower, mut_i, "version") {
             mut_from = idx + 9
             continue
         }

@@ -31,24 +31,6 @@ fn trim_end_index(text: str, end: u64) -> u64 {
     e
 }
 
-fn starts_with_at(text: str, at: u64, needle: str) -> bool {
-    if at + needle.len() > text.len() {
-        return false
-    }
-    let k: u64 = 0
-    while k < needle.len() {
-        let a = text.byte(at + k)
-        let b = needle.byte(k)
-        let al = if a >= 65 && a <= 90 { a + 32 } else { a }
-        let bl = if b >= 65 && b <= 90 { b + 32 } else { b }
-        if al != bl {
-            return false
-        }
-        k += 1
-    }
-    true
-}
-
 /// Case-insensitive index of `needle` in `text`, searching from `from`.
 fn find_ci(text: str, needle: str, from: u64) -> Option<u64> {
     if needle.len() == 0 || from + needle.len() > text.len() {
@@ -56,7 +38,7 @@ fn find_ci(text: str, needle: str, from: u64) -> Option<u64> {
     }
     let i = from
     while i + needle.len() <= text.len() {
-        if starts_with_at(text, i, needle) {
+        if starts_with_at_ci(text, i, needle) {
             return .Some(i)
         }
         i += 1
@@ -68,7 +50,7 @@ fn find_ci(text: str, needle: str, from: u64) -> Option<u64> {
 /// optional spaces around `==`, word boundary after `false`.
 fn cache_hit_comparison_at(condition: str, match_at: u64) -> bool {
     let prefix = ".outputs.cache-hit"
-    if !starts_with_at(condition, match_at, prefix) {
+    if !starts_with_at_ci(condition, match_at, prefix) {
         return false
     }
     let i = match_at + prefix.len()
@@ -76,14 +58,14 @@ fn cache_hit_comparison_at(condition: str, match_at: u64) -> bool {
     while i < condition.len() && (condition.byte(i) == 32 || condition.byte(i) == 9) {
         i += 1
     }
-    if !starts_with_at(condition, i, "==") {
+    if !starts_with_at_ci(condition, i, "==") {
         return false
     }
     i += 2
     while i < condition.len() && (condition.byte(i) == 32 || condition.byte(i) == 9) {
         i += 1
     }
-    if !starts_with_at(condition, i, "false") {
+    if !starts_with_at_ci(condition, i, "false") {
         return false
     }
     let after = i + 5

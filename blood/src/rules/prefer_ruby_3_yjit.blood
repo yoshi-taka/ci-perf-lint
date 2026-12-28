@@ -87,7 +87,7 @@ fn ruby_int_text(n: i64) -> str {
     let i = digits.len()
     while i > 0 {
         i -= 1
-        out.push(digits[i..i + 1].clone())
+        push_char_at(mut out, digits, i)
     }
     out
 }

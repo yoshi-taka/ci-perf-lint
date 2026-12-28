@@ -149,7 +149,7 @@ fn br_collapse_spaces(text: str) -> str {
                 mut_last = true
             }
         } else {
-            out.push(lower[i..i + 1].clone())
+            push_char_at(mut out, lower, i)
             mut_last = false
         }
         i += 1
@@ -179,7 +179,7 @@ fn br_has_split_signal(text: str) -> bool {
         }
         let abs = from + idx
         let after = abs + 7
-        if after < collapsed.len() && collapsed[abs..after] == "--split" {
+        if after < collapsed.len() && slice_equals_at(collapsed, abs, after, "--split") {
             let next = if after < collapsed.len() {
                 collapsed.byte(after)
             } else {
@@ -1435,7 +1435,7 @@ fn bk_step_pinned_to_branches(step: BuildkiteStep) -> bool {
         while mut_i < lower_if.len() && (lower_if.byte(mut_i) == 32 || lower_if.byte(mut_i) == 9) {
             mut_i += 1
         }
-        if lower_if[mut_i..].starts_with("==") {
+        if starts_with_at(lower_if, mut_i, "==") {
             return true
         }
         mut_pos = idx

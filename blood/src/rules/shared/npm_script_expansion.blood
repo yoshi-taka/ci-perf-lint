@@ -18,10 +18,10 @@ fn match_script_invocation(segment: str) -> Option<ScriptInvocation> {
     if starts_with_ci(s, "npm") {
         let j = skip_spaces(s, 3)
         if j > 3 {
-            if starts_with_ci(s[j..], "run-script") {
+            if starts_with_at_ci(s, j, "run-script") {
                 manager = .Some("npm run-script".clone())
                 i = j + 10
-            } else if starts_with_ci(s[j..], "run") {
+            } else if starts_with_at_ci(s, j, "run") {
                 manager = .Some("npm run".clone())
                 i = j + 3
             }
@@ -40,7 +40,7 @@ fn match_script_invocation(segment: str) -> Option<ScriptInvocation> {
     }
     if manager.is_none() && starts_with_ci(s, "node") {
         let j = skip_spaces(s, 4)
-        if j > 4 && starts_with_ci(s[j..], "--run") {
+        if j > 4 && starts_with_at_ci(s, j, "--run") {
             manager = .Some("node --run".clone())
             i = j + 5
         }
@@ -51,13 +51,13 @@ fn match_script_invocation(segment: str) -> Option<ScriptInvocation> {
     i = k
 
     let mode: Option<str> = .None
-    if starts_with_ci(s[i..], "run") {
+    if starts_with_at_ci(s, i, "run") {
         let j = skip_spaces(s, i + 3)
         if j > i + 3 {
             mode = .Some("run".clone())
             i = j
         }
-    } else if starts_with_ci(s[i..], "exec") {
+    } else if starts_with_at_ci(s, i, "exec") {
         let j = skip_spaces(s, i + 4)
         if j > i + 4 {
             mode = .Some("exec".clone())

@@ -226,7 +226,7 @@ fn rdpc_resolve_cache(value: str, env: Map<str, str>, workdir: str) -> str {
                 continue
             }
         }
-        expanded.push(value[i..i + 1].clone())
+        push_char_at(mut expanded, value, i)
         i += 1
     }
     let mut_expanded = expanded

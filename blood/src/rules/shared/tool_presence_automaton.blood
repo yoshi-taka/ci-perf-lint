@@ -92,7 +92,7 @@ fn tp_words(text: str) -> Vec<str> {
                 current = ""
             }
         } else if b < 128 {
-            current.push(text[i..i + 1])
+            push_char_at(mut current, text, i)
         } else {
             let width: u64 = if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
             let end = if i + width <= text.len() { i + width } else { text.len() }
@@ -199,7 +199,7 @@ fn tp_has_elixir(text: str) -> bool {
                 break
             }
         }
-        if k < text.len() && text[k..].starts_with("elixir:") {
+        if k < text.len() && starts_with_at(text, k, "elixir:") {
             return true
         }
         from = idx + 1

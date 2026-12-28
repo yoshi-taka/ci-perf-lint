@@ -826,7 +826,7 @@ fn da_await_import_arg(script: str) -> Option<str> {
     while mut_i < script.len() && (script.byte(mut_i) == 32 || script.byte(mut_i) == 9) {
         mut_i += 1
     }
-    if !script[mut_i..].starts_with("import") {
+    if !starts_with_at(script, mut_i, "import") {
         return .None
     }
     mut_i += 6

@@ -119,7 +119,7 @@ fn arc_has_actions_runs_env(text: str) -> bool {
         }
         let k = idx + 14
         for needle in "$${github_run_id} $$github_run_id".split(" ") {
-            if lowered[k..].starts_with(needle) {
+            if starts_with_at(lowered, k, needle) {
                 let after = k + needle.len()
                 if after >= lowered.len() || !wa_is_word_byte(lowered.byte(after)) {
                     return true

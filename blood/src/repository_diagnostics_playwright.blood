@@ -23,7 +23,7 @@ fn pw_has_route_call_pattern(source: str) -> bool {
             while mut_k < source.len() && (source.byte(mut_k) == 32 || source.byte(mut_k) == 9) {
                 mut_k += 1
             }
-            if source[mut_k..].starts_with("route") {
+            if starts_with_at(source, mut_k, "route") {
                 let after = mut_k + 5
                 let mut_p = after
                 while mut_p < source.len() && (source.byte(mut_p) == 32 || source.byte(mut_p) == 9) {
@@ -376,16 +376,16 @@ fn pw_scan_module_facts(source: str) -> PwModuleFacts {
                 while mut_k < source.len() && (source.byte(mut_k) == 32 || source.byte(mut_k) == 9) {
                     mut_k += 1
                 }
-                if source[mut_k..].starts_with("const test") {
+                if starts_with_at(source, mut_k, "const test") {
                     mut_found = true
                 }
-                if source[mut_k..].starts_with("let test") || source[mut_k..].starts_with("var test") {
+                if starts_with_at(source, mut_k, "let test") || starts_with_at(source, mut_k, "var test") {
                     mut_found = true
                 }
-                if source[mut_k..].starts_with("default test") {
+                if starts_with_at(source, mut_k, "default test") {
                     mut_found = true
                 }
-                if source[mut_k..].starts_with("{") {
+                if starts_with_at(source, mut_k, "{") {
                     let close = source[mut_k..].find("}") ?? 0
                     if close > 0 {
                         let body = source[mut_k + 1..mut_k + close].clone()
@@ -558,8 +558,8 @@ fn pw_masked_has_fake_binding(masked: str, name: str) -> bool {
                         if rhs == 123 || rhs == 91 {
                             return true
                         }
-                        if masked[eq..].starts_with("function")
-                            || masked[eq..].starts_with("class")
+                        if starts_with_at(masked, eq, "function")
+                            || starts_with_at(masked, eq, "class")
                         {
                             return true
                         }
@@ -608,7 +608,7 @@ fn pw_analyze_route_calls(masked: str, source: str) -> Vec<u64> {
             while mut_k < masked.len() && (masked.byte(mut_k) == 32 || masked.byte(mut_k) == 9) {
                 mut_k += 1
             }
-            if masked[mut_k..].starts_with("route") {
+            if starts_with_at(masked, mut_k, "route") {
                 let after = mut_k + 5
                 let after_ok = after >= masked.len() || !pw_is_word(masked.byte(after))
                 let mut_p = after
@@ -653,7 +653,7 @@ fn pw_analyze_route_calls(masked: str, source: str) -> Vec<u64> {
                     }
                     mut_e += 1
                 }
-                if mut_e < source.len() && source[start..mut_e] == "route" {
+                if mut_e < source.len() && slice_equals_at(source, start, mut_e, "route") {
                     let mut_b = mut_e + 1
                     while mut_b < masked.len() && pw_is_space_byte(masked.byte(mut_b)) {
                         mut_b += 1

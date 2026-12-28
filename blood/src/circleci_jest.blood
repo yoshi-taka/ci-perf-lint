@@ -157,14 +157,14 @@ fn cj_replace_npm_test(command: str) -> str {
     let i: u64 = 0
     let n = lower.len()
     while i < n {
-        if i + 3 <= n && lower[i..i + 3] == "npm" {
+        if i + 3 <= n && starts_with_at(lower, i, "npm") {
             let before_ok = i == 0 || !cj_is_word_byte(lower.byte(i - 1))
             if before_ok {
                 let mut_j = i + 3
                 while mut_j < n && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9) {
                     mut_j += 1
                 }
-                if mut_j + 4 <= n && lower[mut_j..mut_j + 4] == "test" {
+                if mut_j + 4 <= n && starts_with_at(lower, mut_j, "test") {
                     let after = mut_j + 4
                     let after_ok = after >= n || !cj_is_word_byte(lower.byte(after))
                     if after_ok {
@@ -177,7 +177,7 @@ fn cj_replace_npm_test(command: str) -> str {
                 }
             }
         }
-        out.push(command[i..i + 1].clone())
+        push_char_at(mut out, command, i)
         i += 1
     }
     out

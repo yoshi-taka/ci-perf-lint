@@ -36,7 +36,7 @@ fn slp_count_word(line: str, words: Vec<str>) -> u64 {
     while mut_i < line.len() {
         let matched_len: u64 = 0
         for word in words {
-            if matched_len == 0 && line[mut_i..].starts_with(word) {
+            if matched_len == 0 && starts_with_at(line, mut_i, word) {
                 let before_ok = mut_i == 0 || !slp_is_word_byte(line.byte(mut_i - 1))
                 let after = mut_i + word.len()
                 let after_ok = after >= line.len() || !slp_is_word_byte(line.byte(after))
@@ -81,7 +81,7 @@ fn slp_find_sleep_matches(line: str) -> Vec<(f64, str)> {
     let i: u64 = 0
     let mut_i = i
     while mut_i < line.len() {
-        if line[mut_i..].starts_with("sleep") {
+        if starts_with_at(line, mut_i, "sleep") {
             let before_ok = mut_i == 0 || !slp_is_word_byte(line.byte(mut_i - 1))
             let after_sleep = mut_i + 5
             if before_ok && after_sleep < line.len() && slp_is_space(line.byte(after_sleep)) {

@@ -23,7 +23,7 @@ fn nbgh_has_gha_backend(value: str) -> bool {
             }
             part = ""
         } else {
-            part.push(value[i..i + 1])
+            push_char_at(mut part, value, i)
         }
         i += 1
     }

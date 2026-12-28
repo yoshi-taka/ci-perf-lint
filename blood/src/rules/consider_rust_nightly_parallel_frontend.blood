@@ -73,7 +73,7 @@ fn crn_arch_suffix(toolchain: str, start: u64) -> bool {
     let i = start
     let matched_arch = ""
     for arch in arches {
-        if toolchain[i..].starts_with(arch) {
+        if starts_with_at(toolchain, i, arch) {
             matched_arch = arch.clone()
         }
     }
@@ -156,7 +156,7 @@ fn crn_replace_unit_sep(text: str) -> str {
         if text.byte(i) == 31 {
             out.push(" ")
         } else {
-            out.push(text[i..i + 1])
+            push_char_at(mut out, text, i)
         }
         i += 1
     }
@@ -192,7 +192,7 @@ fn crn_has_frontend_setting(text: str) -> bool {
             while k < normalized.len() && wa_is_space(normalized.byte(k)) {
                 k += 1
             }
-            if normalized[k..].starts_with("threads") {
+            if starts_with_at(normalized, k, "threads") {
                 let after = k + 7
                 if after >= normalized.len() || !wa_is_word_byte(normalized.byte(after)) {
                     return true
@@ -200,9 +200,9 @@ fn crn_has_frontend_setting(text: str) -> bool {
             }
         }
         if i + 1 < normalized.len() && normalized.byte(i) == 45 && normalized.byte(i + 1) == 45 {
-            if normalized[i..].starts_with("--jobs") {
+            if starts_with_at(normalized, i, "--jobs") {
                 let after = i + 6
-                if normalized[after..].starts_with("-frontend") {
+                if starts_with_at(normalized, after, "-frontend") {
                     let end = after + 9
                     if end >= normalized.len() || !wa_is_word_byte(normalized.byte(end)) {
                         return true

@@ -112,7 +112,7 @@ fn amg_resolve_env_reference(value: Option<YamlValue>, env: Map<str, YamlValue>)
     let out = ""
     let i: u64 = 0
     while i < text.len() {
-        if text[i..].starts_with("$${{") {
+        if starts_with_at(text, i, "$${{") {
             let rest = text[i + 3..]
             if rest.contains("}}") {
                 let close = i + 3 + (rest.find("}}") ?? 0)
@@ -131,7 +131,7 @@ fn amg_resolve_env_reference(value: Option<YamlValue>, env: Map<str, YamlValue>)
                 continue
             }
         }
-        out.push(text[i..i + 1])
+        push_char_at(mut out, text, i)
         i += 1
     }
     out

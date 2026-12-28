@@ -8,8 +8,8 @@ fn hex_lower(data: [u8]) -> str {
     for b in data {
         let hi = (b >> 4).to_u64()
         let lo = (b & 15).to_u64()
-        out.push(hex[hi..hi + 1])
-        out.push(hex[lo..lo + 1])
+        push_char_at(mut out, hex, hi)
+        push_char_at(mut out, hex, lo)
     }
     out
 }

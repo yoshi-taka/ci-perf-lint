@@ -88,7 +88,7 @@ fn rrw_has_spaced_pattern(text: str, a: str, b: str) -> bool {
     if i >= lower.len() {
         return false
     }
-    lower[i..].starts_with(b.clone())
+    starts_with_at(lower, i, b.clone())
 }
 
 fn rrw_has_plugins_config(content: str) -> bool {
@@ -125,7 +125,7 @@ fn rrw_has_plugins_config(content: str) -> bool {
             if !ok { break }
             j += 1
         }
-        if j > idx && content[j..].starts_with("Plugin") {
+        if j > idx && starts_with_at(content, j, "Plugin") {
             let k = j + 6
             while k < content.len() && (content.byte(k) == 32 || content.byte(k) == 9) {
                 k += 1
@@ -155,7 +155,7 @@ fn rrw_has_plugins_config(content: str) -> bool {
             while m < content.len() && (content.byte(m) == 32 || content.byte(m) == 9) {
                 m += 1
             }
-            if content[m..].starts_with("compiler") {
+            if starts_with_at(content, m, "compiler") {
                 return true
             }
         }

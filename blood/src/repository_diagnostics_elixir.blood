@@ -461,7 +461,7 @@ fn rde_contains_mix_compile(text: str) -> bool {
             }
             if mut_i > after {
                 for command in ["deps.compile", "compile", "test", "release"] {
-                    if lower[mut_i..].starts_with(command.clone()) {
+                    if starts_with_at(lower, mut_i, command.clone()) {
                         let end = mut_i + command.len()
                         if end >= lower.len() || !rde_has_word_char(lower.byte(end)) {
                             return true

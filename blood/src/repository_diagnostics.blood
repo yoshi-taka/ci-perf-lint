@@ -89,7 +89,7 @@ fn rd_strip_gradle_comments(text: str) -> str {
         }
         if c == 39 || c == 34 {
             quote = c
-            out.push(text[i..i + 1].clone())
+            push_char_at(mut out, text, i)
             i += 1
             continue
         }
@@ -3898,7 +3898,7 @@ pub fn collect_prefer_moto_5_1_21(context: RuleContext) -> Vec<Diagnostic> {
             while mut_pos < line.len() && (line.byte(mut_pos) == 32 || line.byte(mut_pos) == 9) {
                 mut_pos += 1
             }
-            if !line[mut_pos..].starts_with("==") {
+            if !starts_with_at(line, mut_pos, "==") {
                 continue
             }
             mut_pos += 2
@@ -3972,7 +3972,7 @@ fn rd_mypy_extract_version(line: str) -> Option<str> {
             while mut_i < line.len() && (line.byte(mut_i) == 32 || line.byte(mut_i) == 9) {
                 mut_i += 1
             }
-            if line[mut_i..].starts_with("==") {
+            if starts_with_at(line, mut_i, "==") {
                 mut_i += 2
                 while mut_i < line.len() && (line.byte(mut_i) == 32 || line.byte(mut_i) == 9) {
                     mut_i += 1
@@ -4309,17 +4309,17 @@ fn rd_uv_spec_below_modern(spec: str) -> bool {
         let op = "".clone()
         let save = i
         if i < text.len() {
-            if i + 1 < text.len() {
-                let pair = text[i..i + 2].clone()
-                if pair == "!=" || pair == ">=" || pair == "<=" || pair == "==" || pair == "~=" {
-                    op = pair
-                    i += 2
-                }
+            if starts_with_at(text, i, "!=") || starts_with_at(text, i, ">=")
+                || starts_with_at(text, i, "<=") || starts_with_at(text, i, "==")
+                || starts_with_at(text, i, "~=")
+            {
+                op = "${char_at(text, i)}${char_at(text, i + 1)}"
+                i += 2
             }
             if op.len() == 0 {
                 let b = text.byte(i)
                 if b == 60 || b == 62 || b == 61 || b == 126 || b == 94 {
-                    op = text[i..i + 1].clone()
+                    op = char_at(text, i)
                     i += 1
                 }
             }
@@ -4433,7 +4433,7 @@ pub fn collect_prefer_uv_0_12(context: RuleContext) -> Vec<Diagnostic> {
             for i in 0..trimmed.len() {
                 let b = trimmed.byte(i)
                 if (b >= 48 && b <= 57) || b == 46 {
-                    digits.push(trimmed[i..i + 1].clone())
+                    push_char_at(mut digits, trimmed, i)
                 } else if digits.len() > 0 {
                     break
                 }
@@ -4568,7 +4568,7 @@ fn rd_pyright_extract_pin_from_quoted(text: str) -> Option<(str, u64)> {
     while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
         mut_i += 1
     }
-    if !text[mut_i..].starts_with("==") {
+    if !starts_with_at(text, mut_i, "==") {
         return .None
     }
     mut_i += 2
@@ -4590,7 +4590,7 @@ fn rd_pyright_extract_pin_from_quoted(text: str) -> Option<(str, u64)> {
     }
     let mut_v = "${major}.${minor}.${patch}"
     mut_i = after_patch
-    if text[mut_i..].starts_with(".post") {
+    if starts_with_at(text, mut_i, ".post") {
         let rest = text[mut_i + 5..].clone()
         let (post, after_post, any_post) = rd_parse_digits_at(rest, 0)
         if any_post {
@@ -6029,7 +6029,7 @@ fn rd_tf_body_has_true_assignment(body: str, key: str) -> bool {
                 while mut_i < body.len() && (body.byte(mut_i) == 32 || body.byte(mut_i) == 9 || body.byte(mut_i) == 10) {
                     mut_i += 1
                 }
-                if mut_i + 4 <= body.len() && body[mut_i..mut_i + 4] == "true" {
+                if mut_i + 4 <= body.len() && starts_with_at(body, mut_i, "true") {
                     let end = mut_i + 4
                     if end >= body.len() || {
                         let b = body.byte(end)
@@ -7030,7 +7030,7 @@ fn rd_tc_extract_sleep_after_start(text: str, start: u64) -> Option<(u64, u64)> 
             break
         }
     }
-    if !text[mut_i..].starts_with("await") {
+    if !starts_with_at(text, mut_i, "await") {
         return .None
     }
     let await_idx = mut_i
@@ -7038,7 +7038,7 @@ fn rd_tc_extract_sleep_after_start(text: str, start: u64) -> Option<(u64, u64)> 
     while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9 || text.byte(mut_i) == 10) {
         mut_i += 1
     }
-    if text[mut_i..].starts_with("new") {
+    if starts_with_at(text, mut_i, "new") {
         let window_end = if mut_i + 300 < text.len() { mut_i + 300 } else { text.len() }
         let rel = text[mut_i..window_end].find("setTimeout(") ?? return .None
         let st = mut_i + rel + "setTimeout(".len()
@@ -7058,7 +7058,7 @@ fn rd_tc_extract_sleep_after_start(text: str, start: u64) -> Option<(u64, u64)> 
         }
         return .None
     }
-    if text[mut_i..].starts_with("setTimeout(") {
+    if starts_with_at(text, mut_i, "setTimeout(") {
         let st = mut_i + "setTimeout(".len()
         let mut_j = st
         while mut_j < text.len() && (text.byte(mut_j) == 32 || text.byte(mut_j) == 9 || text.byte(mut_j) == 10) {
@@ -7306,7 +7306,7 @@ fn rd_java_thread_shadowed(code: str) -> bool {
             let b = code.byte(idx - 1)
             !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
         }
-        if before_ok && code[..idx].contains("import") && code[idx..].starts_with("Thread;") {
+        if before_ok && code[..idx].contains("import") && starts_with_at(code, idx, "Thread;") {
             // imports are checked elsewhere; ignore simple import lines
         }
         // Check preceding token on same declaration style: identifier before Thread followed by = ; , (
@@ -8952,7 +8952,11 @@ fn rd_docker_useradd_offsets(args: str) -> Vec<str> {
                 let mut_k: u64 = 0
                 let mut_stop = false
                 while mut_k < chars.len() {
-                    let ch = chars[mut_k..mut_k + 1].clone()
+                    let ch = char_at(chars, mut_k)
+                    if ch.is_empty() {
+                        mut_k += 1
+                        continue
+                    }
                     if ch == "l" || ch == "D" || ch == "R" || ch == "P" {
                         skip = true
                         break
@@ -8971,7 +8975,7 @@ fn rd_docker_useradd_offsets(args: str) -> Vec<str> {
                         mut_stop = true
                         break
                     }
-                    mut_k += 1
+                    mut_k += ch.len()
                 }
                 if skip { break }
                 let _ = mut_stop
@@ -11232,7 +11236,7 @@ fn rd_bool_property_true(text: str, key: str) -> bool {
             while mut_i < lower.len() && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
                 mut_i += 1
             }
-            if mut_i + 4 <= lower.len() && lower[mut_i..mut_i + 4] == "true" {
+            if mut_i + 4 <= lower.len() && starts_with_at(lower, mut_i, "true") {
                 return true
             }
         }

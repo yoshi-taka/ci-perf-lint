@@ -108,7 +108,7 @@ fn split_runs_on_entry(entry: str) -> Vec<str> {
 }
 
 fn starts_at(s: str, at: u64, needle: str) -> bool {
-    at + needle.len() <= s.len() && s[at..at + needle.len()] == needle
+    starts_with_at(s, at, needle)
 }
 
 fn parse_runs_on_tokens(labels: Vec<str>) -> Vec<RunsOnLabelToken> {
@@ -351,7 +351,7 @@ fn is_os_label(label: str, os: str) -> bool {
         while i < r.len() && r.byte(i) >= 48 && r.byte(i) <= 57 {
             i += 1
         }
-        if i > 0 && starts_with_ci(r[i..], "vcpu-") {
+        if i > 0 && starts_with_at_ci(r, i, "vcpu-") {
             r[i + 5..].clone()
         } else {
             r.clone()

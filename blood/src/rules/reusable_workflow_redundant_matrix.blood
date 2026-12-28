@@ -64,7 +64,7 @@ fn rwrm_has_matrix_word(text: str) -> bool {
         let before_ok = idx == 0 || !rwrm_is_word_byte(text.byte(idx - 1))
         let end = idx + 6
         let after_ok = end >= text.len() || !rwrm_is_word_byte(text.byte(end))
-        if before_ok && after_ok && text[idx..end] == "matrix" {
+        if before_ok && after_ok && slice_equals_at(text, idx, end, "matrix") {
             return true
         }
         from = idx + 1

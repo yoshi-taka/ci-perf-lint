@@ -26,8 +26,8 @@ fn rcp_find_npm_invocations(text: str) -> Vec<str> {
         }
         // npm run <name> / npm run-script <name>
         let matched = false
-        if lower[mut_i..].starts_with("run-script") || lower[mut_i..].starts_with("run") {
-            let is_long = lower[mut_i..].starts_with("run-script")
+        if starts_with_at(lower, mut_i, "run-script") || starts_with_at(lower, mut_i, "run") {
+            let is_long = starts_with_at(lower, mut_i, "run-script")
             let word_len = if is_long { 10 } else { 3 }
             let after_word = mut_i + word_len
             let after_ok = after_word < n && (lower.byte(after_word) == 32 || lower.byte(after_word) == 9)
@@ -56,7 +56,7 @@ fn rcp_find_npm_invocations(text: str) -> Vec<str> {
             continue
         }
         for builtin in ["start", "stop", "test", "restart"] {
-            if lower[mut_i..].starts_with(builtin.clone()) {
+            if starts_with_at(lower, mut_i, builtin.clone()) {
                 let after = mut_i + builtin.len()
                 let after_ok = after >= n || {
                     let b = lower.byte(after)
@@ -325,7 +325,7 @@ fn rcw_find_property_value(text: str, key: str, start: u64) -> Option<u64> {
                 mut_i = end
                 continue
             }
-        } else if text[mut_i..].starts_with(key.clone()) {
+        } else if starts_with_at(text, mut_i, key.clone()) {
             let before_ok = mut_i == 0 || !rcw_is_word_byte(text.byte(mut_i - 1))
             let after = mut_i + key.len()
             let after_ok = after >= text.len() || !rcw_is_word_byte(text.byte(after))

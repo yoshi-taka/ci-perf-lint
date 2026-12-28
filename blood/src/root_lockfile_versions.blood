@@ -221,7 +221,7 @@ fn rlf_yarn_marker_line(line: str) -> bool {
     if mut_i == ws_start || mut_i >= n {
         return false
     }
-    if !lower[mut_i..].starts_with("yarn") {
+    if !starts_with_at(lower, mut_i, "yarn") {
         return false
     }
     mut_i += 4
@@ -232,7 +232,7 @@ fn rlf_yarn_marker_line(line: str) -> bool {
     if mut_i == ws2 || mut_i >= n {
         return false
     }
-    if !lower[mut_i..].starts_with("lockfile") {
+    if !starts_with_at(lower, mut_i, "lockfile") {
         return false
     }
     mut_i += 8

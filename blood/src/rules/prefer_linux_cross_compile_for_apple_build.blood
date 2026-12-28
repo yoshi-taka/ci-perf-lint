@@ -139,7 +139,7 @@ fn apc_shell_assignment_raw_values(run: str, name: str) -> Vec<str> {
         let prev_ok = i == 0 || !apc_is_word_byte(run.byte(i - 1))
         if prev_ok
             && i + name_len + 1 <= lower_run.len()
-            && lower_run[i..i + name_len] == lower_name
+            && starts_with_at(lower_run, i, lower_name)
             && lower_run.byte(i + name_len) == 61
         {
             let after_eq = i + name_len + 1

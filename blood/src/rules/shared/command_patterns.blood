@@ -8,18 +8,6 @@ pub struct ShellToken {
     pub index: u64
 }
 
-fn cp_utf8_width(b: u8) -> u64 {
-    if b >= 240 {
-        4
-    } else if b >= 224 {
-        3
-    } else if b >= 192 {
-        2
-    } else {
-        1
-    }
-}
-
 fn is_space_byte(b: u8) -> bool {
     b == 32 || b == 9 || b == 13 || b == 10
 }
@@ -182,7 +170,7 @@ fn strip_quotes(t: str) -> str {
             out.push(t[i + 1..j].clone())
             i = j + 1
         } else {
-            out.push(t[i..i + 1].clone())
+            push_char_at(mut out, t, i)
             i += 1
         }
     }
@@ -320,10 +308,10 @@ pub fn static_shell_words(text: str) -> Option<Vec<str>> {
             if text.byte(i) != 10 {
                 let c = text.byte(i)
                 if c < 128 {
-                    word.push(text[i..i + 1])
+                    push_char_at(mut word, text, i)
                     i += 1
                 } else {
-                    let width = cp_utf8_width(c)
+                    let width = utf8_width(c)
                     let end = if i + width <= text.len() { i + width } else { text.len() }
                     word.push(text[i..end].clone())
                     i = end
@@ -338,10 +326,10 @@ pub fn static_shell_words(text: str) -> Option<Vec<str>> {
                 quote = "".clone()
                 i += 1
             } else if b < 128 {
-                word.push(text[i..i + 1])
+                push_char_at(mut word, text, i)
                 i += 1
             } else {
-                let width = cp_utf8_width(b)
+                let width = utf8_width(b)
                 let end = if i + width <= text.len() { i + width } else { text.len() }
                 word.push(text[i..end].clone())
                 i = end
@@ -369,10 +357,10 @@ pub fn static_shell_words(text: str) -> Option<Vec<str>> {
             word = "".clone()
             started = false
         } else if b < 128 {
-            word.push(text[i..i + 1])
+            push_char_at(mut word, text, i)
             started = true
         } else {
-            let width = cp_utf8_width(b)
+            let width = utf8_width(b)
             let end = if i + width <= text.len() { i + width } else { text.len() }
             word.push(text[i..end].clone())
             started = true
@@ -444,7 +432,7 @@ pub fn ascii_lower(s: str) -> str {
             out.push(lower[(b - 65).to_u64()..(b - 64).to_u64()].clone())
             i += 1
         } else if b < 128 {
-            out.push(s[i..i + 1])
+            push_char_at(mut out, s, i)
             i += 1
         } else {
             let width: u64 = if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
@@ -673,7 +661,7 @@ pub fn shell_command_segments(text: str) -> Vec<str> {
                     index += 1
                 }
             } else {
-                command.push(text[start..start + 1].clone())
+                push_char_at(mut command, text, start)
             }
             continue
         }
@@ -688,7 +676,7 @@ pub fn shell_command_segments(text: str) -> Vec<str> {
         }
         if b == 39 || b == 34 || b == 96 {
             quote = text[index..index + 1].clone()
-            command.push(text[index..index + 1])
+            push_char_at(mut command, text, index)
             index += 1
         } else if b == 35 && (command.is_empty() || command.ends_with(" ") || command.ends_with("\t")) {
             while index + 1 < text.len() && text.byte(index + 1) != 10 {

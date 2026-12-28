@@ -127,7 +127,9 @@ fn ics_glob_from(pattern: str, pi: u64, value: str, vi: u64) -> bool {
     if pb == 63 {
         return ics_glob_from(pattern, pi + 1, value, vi + 1)
     }
-    if pattern[pi..pi + 1] != value[vi..vi + 1] && ascii_lower(pattern[pi..pi + 1]) != ascii_lower(value[vi..vi + 1]) {
+    let pb = pattern.byte(pi)
+    let vb = value.byte(vi)
+    if pb != vb && ascii_lower_byte(pb) != ascii_lower_byte(vb) {
         return false
     }
     ics_glob_from(pattern, pi + 1, value, vi + 1)
@@ -336,7 +338,7 @@ fn ics_collapse_ws(text: str) -> str {
                 out.push(" ")
             }
             in_space = false
-            out.push(text[i..i + 1])
+            push_char_at(mut out, text, i)
         }
         i += 1
     }

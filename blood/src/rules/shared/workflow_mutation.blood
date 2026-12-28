@@ -33,8 +33,7 @@ fn ascii_contains_write_or_admin(s: str) -> bool {
     let lower = ascii_lower(s)
     let i: u64 = 0
     while i < lower.len() {
-        let rest = lower[i..]
-        if rest.starts_with("write") || rest.starts_with("admin") {
+        if starts_with_at(lower, i, "write") || starts_with_at(lower, i, "admin") {
             return true
         }
         i += 1

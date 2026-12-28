@@ -74,20 +74,20 @@ fn cs_strip_comment(line: str) -> str {
     while i < line.len() {
         let b = line.byte(i)
         if quote != 0 {
-            out.push(line[i..i + 1].clone())
+            push_char_at(mut out, line, i)
             if b == 92 && quote == 34 && i + 1 < line.len() {
                 i += 1
-                out.push(line[i..i + 1].clone())
+                push_char_at(mut out, line, i)
             } else if b == quote {
                 quote = 0
             }
         } else if b == 34 || b == 39 {
             quote = b
-            out.push(line[i..i + 1].clone())
+            push_char_at(mut out, line, i)
         } else if b == 35 {
             break
         } else {
-            out.push(line[i..i + 1].clone())
+            push_char_at(mut out, line, i)
         }
         i += 1
     }

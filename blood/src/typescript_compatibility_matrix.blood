@@ -152,7 +152,7 @@ fn tcm_substitute(text: str, row: Map<str, str>) -> str {
                 break
             }
         }
-        if mut_i < n && text[mut_i..].starts_with("matrix.") {
+        if mut_i < n && starts_with_at(text, mut_i, "matrix.") {
             mut_i += 7
             let key_start = mut_i
             while mut_i < n && (tcm_is_word_byte(text.byte(mut_i)) || text.byte(mut_i) == 45) {
@@ -412,7 +412,7 @@ fn tcm_run_matches_axis(run: str, row: Map<str, str>, version: str) -> bool {
                 break
             }
         }
-        if mut_i < run.len() && run[mut_i..].starts_with("matrix.") {
+        if mut_i < run.len() && starts_with_at(run, mut_i, "matrix.") {
             mut_i += 7
             let key_start = mut_i
             while mut_i < run.len()
@@ -433,7 +433,7 @@ fn tcm_run_matches_axis(run: str, row: Map<str, str>, version: str) -> bool {
                 && run.byte(mut_i + 1) == 125
             {
                 let prefix_start = if start >= 11 { start - 11 } else { 0 }
-                if start >= 11 && run[prefix_start..start] == "typescript@" {
+                if start >= 11 && slice_equals_at(run, prefix_start, start, "typescript@") {
                     if row.lookup(key.clone()) == .Some(version.clone()) {
                         return true
                     }

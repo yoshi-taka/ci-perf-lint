@@ -239,7 +239,7 @@ fn jsp_prettier_setting_disabled(text: str, after_colon: u64) -> bool {
     if value_start + 3 > mut_end {
         return false
     }
-    if ascii_lower(text[value_start..value_start + 3].clone()) != "off" {
+    if !starts_with_at_ci(text, value_start, "off") {
         return false
     }
     let mut_after = value_start + 3

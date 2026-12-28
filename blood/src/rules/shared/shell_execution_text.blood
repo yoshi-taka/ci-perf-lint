@@ -33,7 +33,7 @@ fn compute_shell_execution_texts(text: str, depth: u64) -> Vec<str> {
     while i < text.len() {
         let c = text.byte(i)
         if c == 92 && quote != 39 {
-            outer.push(text[i..i + 1])
+            push_char_at(mut outer, text, i)
             i += 1
             if i < text.len() {
                 let end = set_char_end(text, i)
@@ -325,7 +325,7 @@ pub fn strip_display_commands(text: str) -> str {
     while i < text.len() {
         let c = text.byte(i)
         if c == 92 && quote != 39 {
-            segment.push(text[i..i + 1])
+            push_char_at(mut segment, text, i)
             i += 1
             if i < text.len() {
                 let end = set_char_end(text, i)
@@ -345,7 +345,7 @@ pub fn strip_display_commands(text: str) -> str {
         }
         if c == 39 || c == 34 {
             quote = c
-            segment.push(text[i..i + 1])
+            push_char_at(mut segment, text, i)
             i += 1
             continue
         }

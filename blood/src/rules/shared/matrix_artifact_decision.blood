@@ -68,7 +68,7 @@ fn mac_matrix_reference_count(text: str) -> u64 {
     let mut_i = i
     while mut_i < text.len() {
         let before_ok = mut_i == 0 || !mac_is_word_byte(text.byte(mut_i - 1))
-        if before_ok && starts_with_ci(text[mut_i..], "matrix.") {
+        if before_ok && starts_with_at_ci(text, mut_i, "matrix.") {
             let axis_start = mut_i + 7
             if axis_start < text.len() && mac_is_ident_start(text.byte(axis_start)) {
                 let mut_end = axis_start + 1
@@ -118,9 +118,9 @@ fn mac_parse_constraint_at(text: str, start: u64) -> Option<(u64, MacMatrixConst
     }
     let axis = ascii_lower(text[axis_start..mut_i].clone())
     mut_i = mac_skip_spaces(text, mut_i)
-    let operator = if text[mut_i..].starts_with("==") {
+    let operator = if starts_with_at(text, mut_i, "==") {
         "==".clone()
-    } else if text[mut_i..].starts_with("!=") {
+    } else if starts_with_at(text, mut_i, "!=") {
         "!=".clone()
     } else {
         return .None
@@ -166,7 +166,7 @@ fn mac_parse_constraint_at(text: str, start: u64) -> Option<(u64, MacMatrixConst
         let value = ascii_lower(text[value_start..mut_i].clone())
         return .Some((mut_i, MacMatrixConstraint { axis, operator, value }))
     }
-    if starts_with_ci(text[mut_i..], "true") {
+    if starts_with_at_ci(text, mut_i, "true") {
         let end = mut_i + 4
         if !mac_bare_terminator_ok(text, end) {
             return .None
@@ -175,7 +175,7 @@ fn mac_parse_constraint_at(text: str, start: u64) -> Option<(u64, MacMatrixConst
         mut_i = end
         return .Some((mut_i, MacMatrixConstraint { axis, operator, value }))
     }
-    if starts_with_ci(text[mut_i..], "false") {
+    if starts_with_at_ci(text, mut_i, "false") {
         let end = mut_i + 5
         if !mac_bare_terminator_ok(text, end) {
             return .None
@@ -193,7 +193,7 @@ fn mac_parse_matrix_constraints(condition: str) -> Option<Vec<MacMatrixConstrain
     while mut_start < condition.len() && mac_is_space(condition.byte(mut_start)) {
         mut_start += 1
     }
-    if condition[mut_start..].starts_with("$${{") {
+    if starts_with_at(condition, mut_start, "$${{") {
         mut_start += 3
     }
     let mut_end: u64 = condition.len()
@@ -230,7 +230,7 @@ fn mac_parse_matrix_constraints(condition: str) -> Option<Vec<MacMatrixConstrain
     let mut_j = j
     while mut_j < text.len() {
         let before_ok = mut_j == 0 || !mac_is_word_byte(text.byte(mut_j - 1))
-        if before_ok && starts_with_ci(text[mut_j..], "matrix.") {
+        if before_ok && starts_with_at_ci(text, mut_j, "matrix.") {
             match mac_parse_constraint_at(text, mut_j) {
                 .Some((end, constraint)) => {
                     constraints.push(constraint)

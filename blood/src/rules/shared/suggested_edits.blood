@@ -40,7 +40,7 @@ pub fn se_line_indent(text: str, offset: u64) -> str {
     while i < end {
         let b = text.byte(i)
         if b == 32 || b == 9 {
-            out.push(text[i..i + 1])
+            push_char_at(mut out, text, i)
             i += 1
         } else {
             break

@@ -114,7 +114,7 @@ fn crc_os_from_label(label: str) -> Option<str> {
         }
         if before_ok {
             for token in "ubuntu macos windows".split(" ") {
-                if starts_with_ci(label[mut_i..], token) {
+                if starts_with_at_ci(label, mut_i, token) {
                     let after = mut_i + token.len()
                     let after_ok = after >= label.len() || {
                         let next = label.byte(after)
@@ -243,7 +243,7 @@ fn crc_replace_newlines(text: str) -> str {
         if text.byte(i) == 10 {
             out.push(", ")
         } else {
-            out.push(text[i..i + 1])
+            push_char_at(mut out, text, i)
         }
         i += 1
     }
@@ -332,7 +332,7 @@ fn crc_extract_step_output_ids(key: str) -> Vec<str> {
             match crc_parse_identifier(key, id_start) {
                 .Some(id_end) => {
                     if key.len() >= id_end + 9
-                        && starts_with_ci(key[id_end..], ".outputs.")
+                        && starts_with_at_ci(key, id_end, ".outputs.")
                     {
                         let out_start = id_end + 9
                         match crc_parse_identifier(key, out_start) {
@@ -367,7 +367,7 @@ fn crc_has_step_output_reference(key: str) -> bool {
             match crc_parse_identifier(key, id_start) {
                 .Some(id_end) => {
                     if key.len() >= id_end + 9
-                        && starts_with_ci(key[id_end..], ".outputs.")
+                        && starts_with_at_ci(key, id_end, ".outputs.")
                     {
                         return true
                     }

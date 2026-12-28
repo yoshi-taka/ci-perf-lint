@@ -105,21 +105,21 @@ fn rbd_parse_array_body(body: str) -> Option<Vec<str>> {
                     if c > i + 1 {
                         entries.push(body[i + 1..c].clone())
                     } else {
-                        residual.push(body[i..i + 1].clone())
+                        push_char_at(mut residual, body, i)
                     }
                     i = c + 1
                     continue
                 }
                 .None => {
                     let _ = mut_bad;
-                    residual.push(body[i..i + 1].clone())
+                    push_char_at(mut residual, body, i)
                     i += 1
                     continue
                 }
             }
         }
         if b != 44 && b != 32 && b != 9 && b != 10 && b != 13 {
-            residual.push(body[i..i + 1].clone())
+            push_char_at(mut residual, body, i)
         }
         i += 1
     }
@@ -228,7 +228,7 @@ fn rbd_parse_object_body(body: str) -> Option<Vec<str>> {
             .None => {
                 let b = body.byte(mut_pos)
                 if b != 44 && b != 32 && b != 9 && b != 10 && b != 13 {
-                    residual.push(body[mut_pos..mut_pos + 1].clone())
+                    push_char_at(mut residual, body, mut_pos)
                 }
                 mut_pos += 1
             }
@@ -317,7 +317,7 @@ fn rbd_match_import_at(text: str, pos: u64) -> Option<(str, u64)> {
         return .None
     }
     // from "x"
-    if text[pos..].starts_with("from") {
+    if starts_with_at(text, pos, "from") {
         let after = pos + 4
         let after_ok = after >= n || !rbd_is_word(text.byte(after))
         if after_ok {
@@ -340,9 +340,9 @@ fn rbd_match_import_at(text: str, pos: u64) -> Option<(str, u64)> {
             }
         }
     }
-    let token_len: u64 = if text[pos..].starts_with("require") {
+    let token_len: u64 = if starts_with_at(text, pos, "require") {
         7
-    } else if text[pos..].starts_with("import") {
+    } else if starts_with_at(text, pos, "import") {
         6
     } else {
         0

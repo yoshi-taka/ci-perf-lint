@@ -264,7 +264,7 @@ fn pna_extract_platforms(raw: str) -> Vec<str> {
             }
             token = ""
         } else {
-            token.push(raw[i..i + 1])
+            push_char_at(mut token, raw, i)
         }
         i += 1
     }
@@ -328,16 +328,16 @@ fn pna_collect_from_run(step: WorkflowStep) -> Vec<str> {
             }
             let mut_matched = false
             let mut_end = mut_k
-            if run[mut_k..].starts_with("buildx") {
+            if starts_with_at(run, mut_k, "buildx") {
                 mut_k += 6
                 while mut_k < run.len() && wa_is_space(run.byte(mut_k)) {
                     mut_k += 1
                 }
-                if run[mut_k..].starts_with("build") {
+                if starts_with_at(run, mut_k, "build") {
                     mut_end = mut_k + 5
                     mut_matched = true
                 }
-            } else if run[mut_k..].starts_with("build") {
+            } else if starts_with_at(run, mut_k, "build") {
                 mut_end = mut_k + 5
                 let after = mut_k + 5
                 if after >= run.len() || !wa_is_word_byte(run.byte(after)) {

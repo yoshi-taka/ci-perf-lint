@@ -22,7 +22,11 @@ fn vcpkg_is_tool(word: str) -> bool {
     let i: u64 = 0
     while i < word.len() {
         let b = word.byte(i)
-        normalized.push(if b == 92 { "/".clone() } else { word[i..i + 1].clone() })
+        if b == 92 {
+            normalized.push("/")
+        } else {
+            push_char_at(mut normalized, word, i)
+        }
         i += 1
     }
     let base = if normalized.contains("/") {

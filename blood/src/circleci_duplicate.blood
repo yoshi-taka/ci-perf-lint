@@ -31,7 +31,7 @@ fn cd_replace_backslashes(text: str) -> str {
         if text.byte(i) == 92 {
             out.push("/")
         } else {
-            out.push(text[i..i + 1].clone())
+            push_char_at(mut out, text, i)
         }
         i += 1
     }
@@ -239,7 +239,7 @@ fn cd_has_split_signal(text: str) -> bool {
                 mut_prev_space = true
             }
         } else {
-            collapsed.push(lower[i..i + 1].clone())
+            push_char_at(mut collapsed, lower, i)
             mut_prev_space = false
         }
         i += 1

@@ -26,7 +26,7 @@ fn mtc_is_dry_flag(word: str) -> bool {
     if word.byte(after) == 61 {
         return true
     }
-    if word.len() >= after + 4 && word[after..].starts_with("-run") {
+    if word.len() >= after + 4 && starts_with_at(word, after, "-run") {
         let after2 = after + 4
         if after2 == word.len() {
             return true

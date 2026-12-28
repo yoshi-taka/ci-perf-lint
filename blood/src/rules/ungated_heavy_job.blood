@@ -31,7 +31,7 @@ fn uhj_condition(workflow: WorkflowDocument, job: WorkflowJob) -> str {
             while i < lowered.len() {
                 let b = lowered.byte(i)
                 if b != 32 && b != 9 && b != 10 && b != 13 {
-                    out.push(lowered[i..i + 1].clone())
+                    push_char_at(mut out, lowered, i)
                 }
                 i += 1
             }

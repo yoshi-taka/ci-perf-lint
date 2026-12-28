@@ -89,7 +89,7 @@ fn ncov_as_strings(value: Option<YamlValue>) -> Vec<str> {
                     }
                     token = "".clone()
                 } else {
-                    token.push(s[i..i + 1].clone())
+                    push_char_at(mut token, s, i)
                 }
                 i += 1
             }
@@ -213,7 +213,7 @@ fn ncov_strip_quotes(value: str) -> str {
     while i < value.len() {
         let b = value.byte(i)
         if b != 34 && b != 39 {
-            out.push(value[i..i + 1].clone())
+            push_char_at(mut out, value, i)
         }
         i += 1
     }
