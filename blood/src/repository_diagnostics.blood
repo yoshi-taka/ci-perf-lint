@@ -11176,6 +11176,9 @@ fn rd_gradle_block_has_content_filter(block: str) -> bool {
 
 pub fn collect_gradle_repositories_without_content_filter(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
+    if !context.frameworks.uses_gradle {
+        return findings
+    }
     let scan = match context.scan_context {
     .Some(scan) => scan,
     .None => return findings

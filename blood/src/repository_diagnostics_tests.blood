@@ -2307,7 +2307,9 @@ test "Gradle formatter compile and mavenLocal diagnostics" {
         "settings.gradle".clone(),
         "dependencyResolutionManagement { repositories { mavenLocal() } }\n".clone(),
     )
-    ctx.scan_context = .Some(repo)
+    ctx.scan_context = .Some(repo.clone())
+    assert collect_gradle_repositories_without_content_filter(ctx.clone()).len() == 0
+    ctx.frameworks.uses_gradle = true
     let rf = collect_gradle_repositories_without_content_filter(ctx.clone())
     assert rf.len() == 1
     assert rf[0].rule_id == "gradle-repositories-without-content-filter"
