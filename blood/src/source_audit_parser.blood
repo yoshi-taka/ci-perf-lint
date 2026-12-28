@@ -281,7 +281,7 @@ fn sal_scan_regex(source: str, start: u64) -> (u64, bool) {
     (source.len(), false)
 }
 
-fn sal_scan_template(source: str, start: u64, depth: u64) -> (u64, bool, bool) {
+fn sal_scan_template(source: str, start: u64, depth: u64, jsx: bool) -> (u64, bool, bool) {
     if depth > 64 {
         return (source.len(), false, true)
     }
@@ -301,7 +301,7 @@ fn sal_scan_template(source: str, start: u64, depth: u64) -> (u64, bool, bool) {
         }
         if b == 36 && i + 1 < source.len() && source.byte(i + 1) == 123 {
             has_expr = true
-            let expr = sal_skip_braced(source, i + 2, depth + 1)
+            let expr = sal_skip_braced(source, i + 2, depth + 1, jsx)
             if !expr.1 {
                 return (source.len(), false, true)
             }
@@ -313,17 +313,25 @@ fn sal_scan_template(source: str, start: u64, depth: u64) -> (u64, bool, bool) {
     (source.len(), false, has_expr)
 }
 
-fn sal_skip_braced(source: str, start: u64, depth: u64) -> (u64, bool) {
+fn sal_skip_braced(source: str, start: u64, depth: u64, jsx: bool) -> (u64, bool) {
     if depth > 96 {
         return (source.len(), false)
     }
     let i = start
     let brace_depth: u64 = 1
-    let can_regex = true
+    let has_prev = false
+    let prev_kind = SalKind.Punct
+    let prev_start: u64 = 0
+    let prev_end: u64 = 0
     while i < source.len() {
         let b = source.byte(i)
         if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
             i += 1
+            continue
+        }
+        let lf = sal_is_lf_at(source, i)
+        if lf > 0 {
+            i += lf
             continue
         }
         if b == 47 && i + 1 < source.len() {
@@ -351,13 +359,21 @@ fn sal_skip_braced(source: str, start: u64, depth: u64) -> (u64, bool) {
                 }
                 continue
             }
-            if can_regex && nb != 61 {
+            if nb != 61 && sal_regex_allowed(source, has_prev, prev_kind, prev_start, prev_end) {
                 let re = sal_scan_regex(source, i)
                 if re.1 {
+                    prev_kind = .Regex
+                    prev_start = i
+                    prev_end = re.0
+                    has_prev = true
                     i = re.0
                     continue
                 }
             }
+            prev_kind = .Punct
+            prev_start = i
+            prev_end = i + 1
+            has_prev = true
             i += 1
             continue
         }
@@ -366,24 +382,55 @@ fn sal_skip_braced(source: str, start: u64, depth: u64) -> (u64, bool) {
             if !s.1 {
                 return (source.len(), false)
             }
+            prev_kind = .String
+            prev_start = i
+            prev_end = s.0
+            has_prev = true
             i = s.0
             continue
         }
         if b == 96 {
-            let t = sal_scan_template(source, i, depth + 1)
+            let t = sal_scan_template(source, i, depth + 1, jsx)
             if !t.1 {
                 return (source.len(), false)
             }
+            prev_kind = .Template
+            prev_start = i
+            prev_end = t.0
+            has_prev = true
             i = t.0
             continue
         }
+        if b == 60 && jsx
+            && sal_expr_allowed(source, has_prev, prev_kind, prev_start, prev_end)
+        {
+            match sal_skip_jsx(source, i, depth + 1, jsx) {
+                .Some(end) => {
+                    prev_kind = .Jsx
+                    prev_start = i
+                    prev_end = end
+                    has_prev = true
+                    i = end
+                    continue
+                }
+                .None => {}
+            }
+        }
         if b == 123 {
             brace_depth += 1
+            prev_kind = .Punct
+            prev_start = i
+            prev_end = i + 1
+            has_prev = true
             i += 1
             continue
         }
         if b == 125 {
             brace_depth -= 1
+            prev_kind = .Punct
+            prev_start = i
+            prev_end = i + 1
+            has_prev = true
             i += 1
             if brace_depth == 0 {
                 return (i, true)
@@ -396,15 +443,35 @@ fn sal_skip_braced(source: str, start: u64, depth: u64) -> (u64, bool) {
             while i < source.len() && sal_is_ident_continue(source.byte(i)) {
                 i = utf8_char_end(source, i)
             }
-            let word = source[word_start..i].clone()
-            let _ = sal_regex_allowed_word(word)
+            prev_kind = .Ident
+            prev_start = word_start
+            prev_end = i
+            has_prev = true
             continue
         }
-        if sal_is_lf_at(source, i) > 0 {
-            i += sal_is_lf_at(source, i)
+        if b >= 48 && b <= 57 {
+            let num_start = i
+            i += 1
+            while i < source.len() {
+                let nb = source.byte(i)
+                if sal_is_ident_continue(nb) || nb == 46 {
+                    i = utf8_char_end(source, i)
+                } else {
+                    break
+                }
+            }
+            prev_kind = .Number
+            prev_start = num_start
+            prev_end = i
+            has_prev = true
             continue
         }
-        i = utf8_char_end(source, i)
+        let w = utf8_char_end(source, i)
+        prev_kind = .Punct
+        prev_start = i
+        prev_end = w
+        has_prev = true
+        i = w
     }
     (source.len(), false)
 }
@@ -413,7 +480,7 @@ fn sal_jsx_name_char(b: u8) -> bool {
     sal_is_ident_continue(b) || b == 46 || b == 58 || b == 45
 }
 
-fn sal_skip_jsx_open(source: str, start: u64, depth: u64) -> Option<(u64, str, bool)> {
+fn sal_skip_jsx_open(source: str, start: u64, depth: u64, jsx: bool) -> Option<(u64, str, bool)> {
     let i = start + 1
     if i >= source.len() {
         return .None
@@ -457,7 +524,7 @@ fn sal_skip_jsx_open(source: str, start: u64, depth: u64) -> Option<(u64, str, b
             return .Some((i + 2, mut_name, true))
         }
         if b == 123 {
-            let expr = sal_skip_braced(source, i + 1, depth + 1)
+            let expr = sal_skip_braced(source, i + 1, depth + 1, jsx)
             if !expr.1 {
                 return .None
             }
@@ -511,11 +578,11 @@ fn sal_skip_jsx_close(source: str, start: u64, depth: u64) -> Option<(u64, str)>
     .Some((i + 1, name))
 }
 
-fn sal_skip_jsx(source: str, start: u64, depth: u64) -> Option<u64> {
+fn sal_skip_jsx(source: str, start: u64, depth: u64, jsx: bool) -> Option<u64> {
     if depth > 64 {
         return .None
     }
-    let open = sal_skip_jsx_open(source, start, depth)
+    let open = sal_skip_jsx_open(source, start, depth, jsx)
     let mut_i = match open {
         .Some(v) => v
         .None => return .None
@@ -530,7 +597,7 @@ fn sal_skip_jsx(source: str, start: u64, depth: u64) -> Option<u64> {
     while i < source.len() {
         let b = source.byte(i)
         if b == 123 {
-            let expr = sal_skip_braced(source, i + 1, depth + 1)
+            let expr = sal_skip_braced(source, i + 1, depth + 1, jsx)
             if !expr.1 {
                 return .None
             }
@@ -551,7 +618,7 @@ fn sal_skip_jsx(source: str, start: u64, depth: u64) -> Option<u64> {
                 }
             }
             if i + 1 < source.len() && (source.byte(i + 1) == 62 || sal_is_ident_start(source.byte(i + 1))) {
-                let child = sal_skip_jsx(source, i, depth + 1)
+                let child = sal_skip_jsx(source, i, depth + 1, jsx)
                 match child {
                     .Some(end) => {
                         i = end
@@ -689,7 +756,7 @@ pub fn sal_lex(source: str, jsx: bool) -> SalLexResult {
             continue
         }
         if b == 96 {
-            let t = sal_scan_template(source, i, 0)
+            let t = sal_scan_template(source, i, 0, jsx)
             if !t.1 {
                 error = true
                 i = source.len()
@@ -710,7 +777,7 @@ pub fn sal_lex(source: str, jsx: bool) -> SalLexResult {
             continue
         }
         if b == 60 && jsx && sal_expr_allowed(source, has_prev, prev_kind, prev_start, prev_end) {
-            let jsx_end = sal_skip_jsx(source, i, 0)
+            let jsx_end = sal_skip_jsx(source, i, 0, jsx)
             match jsx_end {
                 .Some(end) => {
                     tokens.push(SalToken {
@@ -1631,6 +1698,7 @@ fn sal_collect_template_token_imports(
     start: u64,
     end: u64,
     depth: u64,
+    jsx: bool,
     mut refs: Vec<SaaRef>,
 ) {
     if depth > 64 {
@@ -1649,7 +1717,7 @@ fn sal_collect_template_token_imports(
             continue
         }
         if b == 36 && p + 1 < stop && source.byte(p + 1) == 123 {
-            let br = sal_skip_braced(source.clone(), p + 2, depth + 1)
+            let br = sal_skip_braced(source.clone(), p + 2, depth + 1, jsx)
             if !br.1 {
                 break
             }
@@ -1659,6 +1727,7 @@ fn sal_collect_template_token_imports(
                 p + 2,
                 expr_end,
                 depth + 1,
+                jsx,
                 mut refs,
             )
             p = br.0
@@ -1673,13 +1742,14 @@ fn sal_collect_template_expr_imports(
     start: u64,
     end: u64,
     depth: u64,
+    jsx: bool,
     mut refs: Vec<SaaRef>,
 ) {
     if depth > 64 || start >= end || end > source.len() {
         return
     }
     let sub = source[start..end].clone()
-    let lex = sal_lex(sub.clone(), false)
+    let lex = sal_lex(sub.clone(), jsx)
     if lex.error {
         return
     }
@@ -1716,11 +1786,30 @@ fn sal_collect_template_expr_imports(
                 start + tok.start + 1,
                 start + tok.end - 1,
                 depth + 1,
+                jsx,
                 mut refs,
             )
         }
         i += 1
     }
+}
+
+fn sal_has_jsx_syntax(source: str) -> bool {
+    // Oxc rejects JSX syntax outside .tsx/.jsx; mirror that by checking
+    // non-JSX units only when the source can contain a JSX tag.
+    if !source.contains("/>") && !source.contains("</") {
+        return false
+    }
+    let lex = sal_lex(source, true)
+    if lex.error {
+        return false
+    }
+    for tok in lex.tokens {
+        if tok.kind == .Jsx {
+            return true
+        }
+    }
+    false
 }
 
 fn sal_parse_unit_core(
@@ -1741,6 +1830,10 @@ fn sal_parse_unit_core(
     }
     let lex = sal_lex(parse_content.clone(), jsx)
     if lex.error || !sal_tokens_plausible(parse_content.clone(), lex.tokens.clone()) {
+        audit.failed = true
+        return audit
+    }
+    if !jsx && sal_has_jsx_syntax(parse_content.clone()) {
         audit.failed = true
         return audit
     }
@@ -1927,6 +2020,7 @@ fn sal_parse_unit_core(
                 tok.start + 1,
                 tok.end - 1,
                 0,
+                jsx,
                 mut template_refs,
             )
         }
@@ -2315,26 +2409,34 @@ fn sal_parse_component_audit(
     audit
 }
 
-pub fn source_audit_parse_with_files(filename: str, source_text: str, files: Vec<str>) -> SourceFileAudit {
-    let file_set: Set<str> = Set.new()
-    for file in files {
-        let _ = file_set.insert(file.clone())
-    }
+pub fn source_audit_parse_with_file_set(
+    filename: str,
+    source_text: str,
+    files: Set<str>,
+) -> SourceFileAudit {
     let lower = ascii_lower(filename.clone())
     if lower.ends_with(".vue") || lower.ends_with(".svelte") || lower.ends_with(".astro") {
-        return sal_parse_component_audit(filename, source_text, file_set)
+        return sal_parse_component_audit(filename, source_text, files)
     }
     let line_starts = sal_build_line_starts(source_text.clone())
     let jsx = lower.ends_with(".tsx") || lower.ends_with(".jsx")
     sal_parse_unit_core(
         filename,
         source_text.clone(),
-        file_set,
+        files,
         source_text,
         0,
         line_starts,
         jsx,
     )
+}
+
+pub fn source_audit_parse_with_files(filename: str, source_text: str, files: Vec<str>) -> SourceFileAudit {
+    let file_set: Set<str> = Set.new()
+    for file in files {
+        let _ = file_set.insert(file.clone())
+    }
+    source_audit_parse_with_file_set(filename, source_text, file_set)
 }
 
 fn sal_external_line_count(body: str) -> u64 {

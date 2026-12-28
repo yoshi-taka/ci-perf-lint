@@ -481,7 +481,7 @@ fn source_package_agreed_target(
             alternative,
             star.clone(),
             depth + 1,
-            sources.clone(),
+            sources,
         ))
     }
     let first_opt = resolved[0].clone()
@@ -549,7 +549,7 @@ fn source_package_resolve_request(
                     value,
                     found.star,
                     0,
-                    resolver.sources.clone(),
+                    resolver.sources,
                 ),
                 .None => .None
             },
@@ -615,7 +615,7 @@ fn source_package_resolve_request(
                         exports,
                         .None,
                         0,
-                        resolver.sources.clone(),
+                        resolver.sources,
                     )
                 }
                 .List { .. } => {
@@ -627,7 +627,7 @@ fn source_package_resolve_request(
                         exports,
                         .None,
                         0,
-                        resolver.sources.clone(),
+                        resolver.sources,
                     )
                 }
                 .Object { keys, .. } => {
@@ -646,7 +646,7 @@ fn source_package_resolve_request(
                             exports,
                             .None,
                             0,
-                            resolver.sources.clone(),
+                            resolver.sources,
                         )
                     }
                     for key in std.buf.view_of(keys) {
@@ -664,7 +664,7 @@ fn source_package_resolve_request(
                                     value,
                                     found.star,
                                     0,
-                                    resolver.sources.clone(),
+                                    resolver.sources,
                                 )
                             }
                             .None => return .None
@@ -681,7 +681,7 @@ fn source_package_resolve_request(
                 manifest,
                 value,
                 .None,
-                resolver.sources.clone(),
+                resolver.sources,
             )
         }
         let entries: Vec<Option<std.json.Value>> = Vec.new()
@@ -714,7 +714,7 @@ fn source_package_resolve_request(
                             manifest.clone(),
                             target_value,
                             .None,
-                            resolver.sources.clone(),
+                            resolver.sources,
                         ))
                     }
                     .None => resolved.push(.None)
@@ -761,7 +761,7 @@ pub fn SourcePackageResolver.resolve(
     if resolver.disabled {
         return .None
     }
-    let own = source_package_nearest_manifest(resolver.clone(), from.clone())
+    let own = source_package_nearest_manifest(resolver, from.clone())
     source_package_resolve_request(resolver, own, request)
 }
 

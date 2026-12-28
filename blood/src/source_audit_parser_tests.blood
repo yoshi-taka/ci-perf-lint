@@ -220,3 +220,70 @@ test "source audit marks SVG component imports used with JSX props" {
     assert spread.imports.len() == 1
     assert spread.imports[0].jsx_props_used
 }
+
+test "source audit parses JSX inside braced expressions and nested delimiters" {
+    let source = "import { Button } from \"antd\";\nexport const A = () => <Button icon={<X />} title=\"/\">Don't</Button>;\nexport const B = () => <><Outer><Inner icon={<X data={\"/\"} />} /></Outer></>;\nexport const C = () => <div>{/a/.test(\"a\") ? <X /> : null}</div>;\nexport const D = () => <Wrap icon={<X a={/[a/]/.test(\"/\") ? <Y /> : null} />} />;\nexport const E = () => <Outer {...props} icon={<Inner><X /></Inner>}>can't</Outer>;\nexport const F = () => `$${<Z />}`;\nexport const G = () => <svg:path xlink:href=\"#a\" data-id=\"x\" />;\nexport const H = () => <Foo.Bar hidden={<X />} />;\nexport const I = () => <X attr='a/b' />;\nexport const J = () => <div>{/* <Broken /> */}{value / 2}<X /></div>;\n"
+    let tsx = source_audit_parse("src/Icon.tsx", source.clone())
+    assert !tsx.failed
+    assert tsx.imports.len() == 1
+    assert tsx.imports[0].source == "antd"
+    let jsx = source_audit_parse("src/Icon.jsx", source)
+    assert !jsx.failed
+    assert jsx.imports.len() == 1
+    assert jsx.imports[0].source == "antd"
+}
+
+test "source audit rejects JSX in js and ts like oxc while parsing jsx and tsx" {
+    let source = "import { Button } from \"antd\";\nexport const A = () => <Button icon={<X />} />;\n"
+    let js = source_audit_parse("src/app.js", source.clone())
+    assert js.failed
+    assert js.imports.len() == 0
+    let mjs = source_audit_parse("src/app.mjs", source.clone())
+    assert mjs.failed
+    let ts = source_audit_parse("src/app.ts", source.clone())
+    assert ts.failed
+    let jsx = source_audit_parse("src/app.jsx", source.clone())
+    assert !jsx.failed
+    assert jsx.imports.len() == 1
+    let tsx = source_audit_parse("src/app.tsx", source)
+    assert !tsx.failed
+    assert tsx.imports.len() == 1
+    let plain = source_audit_parse(
+        "src/plain.js",
+        "import x from \"pkg\";\n// <X />\nconst s = \"</div>\";\nconst re = /</;\nconst ok = a < b && b > c;\n",
+    )
+    assert !plain.failed
+    assert plain.imports.len() == 1
+}
+
+test "source audit file-set parser keeps omitted extension and component resolution" {
+    let files: Set<str> = Set.new()
+    let _ = files.insert("src/exact.controller.ts".clone())
+    let _ = files.insert("src/exact.controller.js".clone())
+    let _ = files.insert("src/only.controller.ts".clone())
+    let audit = source_audit_parse_with_file_set(
+        "src/main.ts",
+        "import \"./exact.controller\";\nimport \"./only.controller\";\nimport \"./absent.controller\";",
+        files,
+    )
+    assert audit.imports.len() == 3
+    assert !audit.imports[0].extensions
+    assert audit.imports[1].extensions
+    assert !audit.imports[2].extensions
+    let component = source_audit_parse_with_file_set(
+        "src/View.vue",
+        "<script setup lang=\"ts\">\nimport { a } from \"./only.controller\";\nimport { b } from \"./exact.controller\";\n</script>",
+        files,
+    )
+    assert component.imports.len() == 2
+    assert component.imports[0].extensions
+    assert !component.imports[1].extensions
+    let tsx = source_audit_parse_with_file_set(
+        "src/App.tsx",
+        "import { a } from \"./only.controller\";\nexport const A = () => <X icon={<Y />} />;",
+        files,
+    )
+    assert !tsx.failed
+    assert tsx.imports.len() == 1
+    assert tsx.imports[0].extensions
+}

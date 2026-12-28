@@ -24,10 +24,22 @@ file. `blood check` and `blood test` must stay green after every slice.
   versions, Babel safe plugin prefixes, multiline ESLint prettier configs,
   make `$`, pushd/working-directory scoping, pnpm step ids, and Cargo member
   globs.
-- `blood check` ok; `blood test` 1631 passed / 0 failed; `blood build --release`
-  ok; parity `--cli` 728 matched / 0 mismatched / 0 errors (695 targets);
-  corpus 13 matched / 0 mismatched; `bun run lint`, `bun run audit:static` and
-  TS full tests pass.
+- Third review pass: source-audit file path `Set` is built once per scan and
+  passed into parsing by borrow (public Vec API retained); resolver `sources`
+  clones removed from per-import loops across relative, tsconfig and package
+  resolution; JSX lexer handles nested/braced/template JSX with expression-state
+  regex tracking; `.js`/`.ts` JSX is rejected/skipped like oxc while `.jsx`/`.tsx`
+  still parse.
+- Verification (third pass): `blood check` ok; `blood test` 1636 passed /
+  0 failed; `blood build --release` ok. Synthetic repo (1400 source files,
+  ~28k imports, 12 wildcard barrels, 24 workspace packages): median release
+  wall time 1323ms -> 250ms (5.3x; 5 interleaved runs) with byte-identical
+  findings JSON (12 findings). Minimal TS parity reproduction: old Blood
+  dropped `icon={<X />}` TSX (now matches TS findings); `.js` JSX is skipped
+  like oxc while `.jsx` still reports imports. Earlier parity baseline:
+  `--cli` 728 matched / 0 mismatched / 0 errors (695 targets); corpus 13
+  matched / 0 mismatched; `bun run lint`, `bun run audit:static` and TS full
+  tests pass.
 
 ## Ported
 

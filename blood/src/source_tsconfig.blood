@@ -688,7 +688,7 @@ pub fn SourceTsconfigResolver.resolve(
                     let resolved = source_audit_resolve_reference_in(
                         "__root__.ts".clone(),
                         "./$target",
-                        resolver.sources.clone(),
+                        resolver.sources,
                     )
                     if resolved.starts_with("file:") {
                         let _ = candidates.insert(resolved)
@@ -711,7 +711,7 @@ pub fn SourceTsconfigResolver.resolve(
                     let resolved = source_audit_resolve_reference_in(
                         "__root__.ts".clone(),
                         "./$target",
-                        resolver.sources.clone(),
+                        resolver.sources,
                     )
                     if resolved.starts_with("file:") {
                         return .Some(resolved)

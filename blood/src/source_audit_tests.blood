@@ -702,3 +702,24 @@ test "source audit retains more than 2 MiB of import facts without truncation" {
         assert scan.warnings.len() == 0
     }
 }
+
+test "source audit collection skips js JSX but keeps jsx imports with failure warning" {
+    provide { std.sys.SystemFs } {
+        let source = "import { Button } from \"antd\";\nexport const A = () => <Button icon={<X />} />;\n"
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("src/app.js".clone())
+        let _ = scan.text_cache.insert("src/app.js".clone(), source.clone())
+        let _ = scan.known_paths.insert("src/app.jsx".clone())
+        let _ = scan.text_cache.insert("src/app.jsx".clone(), source)
+        let audit = collect_source_audit_with_warnings(mut scan)
+        assert audit.imports.len() == 1
+        assert audit.imports[0].relative_path == "src/app.jsx"
+        let warned = false
+        for warning in scan.warnings {
+            if warning.message.contains("Source audit incomplete".clone()) {
+                warned = true
+            }
+        }
+        assert warned
+    }
+}

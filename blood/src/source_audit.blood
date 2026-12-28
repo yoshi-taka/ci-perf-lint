@@ -262,7 +262,7 @@ pub fn source_audit_resolver_resolve(
         || source_config_has_uri_scheme(request.clone())
         || source_audit_has_query_or_fragment(request.clone())
     {
-        return source_audit_resolve_reference_in(from, request, resolver.sources.clone())
+        return source_audit_resolve_reference_in(from, request, resolver.sources)
     }
     if !resolver.tsconfig.disabled {
         match resolver.tsconfig.resolve(mut scan, from.clone(), request.clone()) {
@@ -276,7 +276,7 @@ pub fn source_audit_resolver_resolve(
             .None => {}
         }
     }
-    source_audit_resolve_reference_in(from, request, resolver.sources.clone())
+    source_audit_resolve_reference_in(from, request, resolver.sources)
 }
 
 pub fn source_audit_find_large_barrels_with_resolver(
@@ -429,7 +429,7 @@ pub fn collect_source_audit_with_warnings(mut scan: RepositoryScanContext) -> So
             continue
         }
         let text = scan.cached_text(path.clone()) ?? ""
-        let audit = source_audit_parse_with_files(path.clone(), text, known_list.clone())
+        let audit = source_audit_parse_with_file_set(path.clone(), text, known_files)
         if audit.notes.len() > 0 {
             let msg = "SFC audit partial in $path: "
             let ni: u64 = 0

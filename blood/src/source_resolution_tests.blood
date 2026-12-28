@@ -1421,3 +1421,63 @@ test "source resolution workspace package and tsconfig paths feed barrel detecti
         assert fx.scan.warnings.len() == 0
     }
 }
+
+test "source resolution borrowed sources resolve relative alias package and fallback repeatedly" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("package.json", "{\"workspaces\":[\"packages/*\"],\"name\":\"root\"}".clone())
+        fx.add("tsconfig.json", "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@alias/*\":[\"src/*\"]}}}".clone())
+        fx.add(
+            "packages/lib/package.json",
+            "{\"name\":\"@bench/lib\",\"exports\":{\".\":\"./src/index.ts\",\"./sub\":\"./src/sub.ts\"}}".clone(),
+        )
+        fx.add("packages/lib/src/index.ts", "".clone())
+        fx.add("packages/lib/src/sub.ts", "".clone())
+        fx.add("src/leaf.ts", "".clone())
+        fx.add("src/leaf.js", "".clone())
+        fx.add("src/alias-target.ts", "".clone())
+        let ts = fx.ts_new()
+        let packages = fx.packages_new()
+        let resolver = SourceAuditResolver {
+            sources: fx.sources.clone(),
+            tsconfig: ts,
+            packages,
+        }
+        let i: u64 = 0
+        while i < 50 {
+            assert source_audit_resolver_resolve(
+                mut resolver,
+                mut fx.scan,
+                "src/from.ts",
+                "./leaf.js",
+            ) == "file:src/leaf.js".clone()
+            assert source_audit_resolver_resolve(
+                mut resolver,
+                mut fx.scan,
+                "src/from.ts",
+                "./missing.js",
+            ) == "relative:src/missing.js".clone()
+            assert source_audit_resolver_resolve(
+                mut resolver,
+                mut fx.scan,
+                "src/from.ts",
+                "@alias/alias-target",
+            ) == "file:src/alias-target.ts".clone()
+            assert source_audit_resolver_resolve(
+                mut resolver,
+                mut fx.scan,
+                "src/from.ts",
+                "@bench/lib/sub",
+            ) == "file:packages/lib/src/sub.ts".clone()
+            assert source_audit_resolver_resolve(
+                mut resolver,
+                mut fx.scan,
+                "src/from.ts",
+                "unknown-package",
+            ) == "package:unknown-package".clone()
+            i += 1
+        }
+        assert resolver.sources.len() == fx.sources.len()
+        assert fx.scan.warnings.len() == 0
+    }
+}
