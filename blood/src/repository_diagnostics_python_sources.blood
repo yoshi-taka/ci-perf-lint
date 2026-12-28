@@ -616,9 +616,9 @@ pub fn collect_python_top_level_heavy_client_init_repository_with_cache(
         if lambda_hints && rds_path_has_segment(relative_path.clone(), "lambda|lambdas|function|functions|handler|handlers") {
             continue
         }
-        let text = scan.lazy_text_read_cached(mut cache, relative_path.clone()) ?? continue
+        let text = scan.lazy_text_read_cached_view(mut cache, relative_path.clone()) ?? continue
         if lambda_hints {
-            let lower = ascii_lower(text.clone())
+            let lower = ascii_lower(text)
             if lower.contains("lambda_handler") || lower.contains("mangum")
                 || lower.contains("aws_lambda_powertools") || lower.contains("awslambdaric")
                 || lower.contains("chalice") || lower.contains("aws::lambda::function")
@@ -772,7 +772,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
         if !lower_path.ends_with(".py") {
             continue
         }
-        let text = scan.lazy_text_read_cached(mut cache, relative_path.clone()) ?? continue
+        let text = scan.lazy_text_read_cached_view(mut cache, relative_path.clone()) ?? continue
         let mut_pos: u64 = 0
         while mut_pos < text.len() {
             let rel = text[mut_pos..].find("config.scan") ?? text.len()
@@ -791,7 +791,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
                 mut_pos = call_start + 11
                 continue
             }
-            let body_opt = rds_pyramid_extract_call_body(text.clone(), mut_after)
+            let body_opt = rds_pyramid_extract_call_body(text, mut_after)
             let body = match body_opt {
                 .Some(b) => b,
                 .None => {
@@ -800,7 +800,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
                 }
             };
             // Skip when ignore= is present.
-            let body_lower = ascii_lower(body.clone())
+            let body_lower = ascii_lower(body)
             let ignore_idx = body_lower.find("ignore") ?? body_lower.len()
             let mut_has_ignore = false
             if ignore_idx < body_lower.len() {
@@ -844,7 +844,7 @@ pub fn collect_pyramid_config_scan_unrestricted_repository_with_cache(
                 mut_pos = call_start + 11
                 continue
             }
-            let lc = line_column_for_index(text.clone(), call_start)
+            let lc = line_column_for_index(text, call_start)
             let unwanted_text = {
                 let out = "".clone()
                 let ui: u64 = 0

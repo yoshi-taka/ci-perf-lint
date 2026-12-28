@@ -90,6 +90,17 @@ test "walk_files uses git inventory for gitignore hidden and untracked parity" {
         std.sys.write_text("$root/ignored_dir/file.txt", "ignored-dir\n")?
         std.sys.Fs.make_dir_all("$root/src")?
         std.sys.write_text("$root/src/a.ts", "a\n")?
+        std.sys.Fs.make_dir_all("$root/node_modules/pkg")?
+        std.sys.write_text("$root/node_modules/pkg/index.js", "ignored-dir\n")?
+        std.sys.Fs.make_dir_all("$root/vendor")?
+        std.sys.write_text("$root/vendor/lib.txt", "vendored\n")?
+        let ln_cmd = std.sys.argv_command([
+            "ln".clone(),
+            "-s".clone(),
+            "tracked.txt".clone(),
+            "$root/link.txt".clone(),
+        ])
+        let _ = std.sys.Process.run(ln_cmd)?
 
         let init_cmd = std.sys.argv_command([
             "git".clone(),
@@ -107,6 +118,8 @@ test "walk_files uses git inventory for gitignore hidden and untracked parity" {
             "tracked.txt".clone(),
             "tracked.bin".clone(),
             ".gitignore".clone(),
+            "link.txt".clone(),
+            "vendor/lib.txt".clone(),
         ])
         let _ = std.sys.Process.run(add_cmd)?
 
@@ -122,7 +135,19 @@ test "walk_files uses git inventory for gitignore hidden and untracked parity" {
         assert !files.contains("ignored.txt".clone())
         assert !files.contains("ignored.bin".clone())
         assert !files.contains("ignored_dir/file.txt".clone())
+        assert !files.contains("node_modules/pkg/index.js".clone())
+        assert !files.contains("vendor/lib.txt".clone())
+        assert !files.contains("link.txt".clone())
         assert !files.contains(".git/HEAD".clone())
+        assert files == [
+            ".gitignore".clone(),
+            ".hidden".clone(),
+            "src/a.ts".clone(),
+            "tracked.bin".clone(),
+            "tracked.txt".clone(),
+            "untracked.bin".clone(),
+            "untracked.txt".clone(),
+        ]
 
         let tracked = scan.tracked_files()
         let .Some(tracked_files) = tracked else { assert false; return }
@@ -133,6 +158,10 @@ test "walk_files uses git inventory for gitignore hidden and untracked parity" {
         assert !tracked_files.contains("untracked.bin".clone())
         assert !tracked_files.contains("ignored.bin".clone())
         assert !tracked_files.contains(".hidden".clone())
+        let combined = scan.inventory_and_tracked()
+        assert combined.0 == files
+        let .Some(combined_tracked) = combined.1 else { assert false; return }
+        assert combined_tracked == tracked_files
 
         scan.tracked_paths = .Some(tracked_files)
         let _ = scan.known_paths.insert("tracked.bin".clone())
@@ -275,6 +304,36 @@ test "walk_files reuses precomputed inventory and filters subdirectories" {
         assert src_files.contains("src/b.ts".clone())
         assert src_files.contains("src/nested/c.ts".clone())
         assert scan.cached_paths() == scan.sorted_paths
+        assert scan.estimate_visible_file_count() == .Some(3)
+    }
+}
+
+test "walk_files falls back to filesystem inventory outside git" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-fs-scan")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.write_text("$root/.hidden", "hidden\n")?
+        std.sys.write_text("$root/a.txt", "a\n")?
+        std.sys.Fs.make_dir_all("$root/a")?
+        std.sys.write_text("$root/a/b.ts", "b\n")?
+        std.sys.write_text("$root/z.txt", "z\n")?
+        std.sys.Fs.make_dir_all("$root/node_modules/pkg")?
+        std.sys.write_text("$root/node_modules/pkg/index.js", "ignored\n")?
+        std.sys.Fs.make_dir_all("$root/dist")?
+        std.sys.write_text("$root/dist/out.js", "ignored\n")?
+        std.sys.Fs.make_dir_all("$root/.next")?
+        std.sys.write_text("$root/.next/cache.js", "ignored\n")?
+        let scan = RepositoryScanContext.new(root.clone())
+        let files = scan.walk_files(".")
+        assert files == [
+            ".hidden".clone(),
+            "a.txt".clone(),
+            "a/b.ts".clone(),
+            "z.txt".clone(),
+        ]
+        assert scan.walk_files("a") == ["a/b.ts".clone()]
+        assert scan.estimate_visible_file_count() == .Some(4)
     }
 }
 
@@ -404,6 +463,39 @@ test "shared text cache reads each file once and preserves synthetic caches" {
         let _ = synthetic.known_paths.insert("src/cached.ts".clone())
         let _ = synthetic.text_cache.insert("src/cached.ts".clone(), "from cache".clone())
         assert synthetic.lazy_text_read_cached(mut cache, "src/cached.ts".clone()) == .Some("from cache".clone())
+    }
+}
+
+test "shared text cache views preserve snapshot and synthetic priority" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-read-cache-view")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.write_text("$root/src/a.ts", "first")?
+        let scan = RepositoryScanContext.new(root.clone())
+        let _ = scan.known_paths.insert("src/a.ts".clone())
+        let _ = scan.known_paths.insert("src/missing.ts".clone())
+        let _ = scan.text_cache.insert("src/synthetic.ts".clone(), "from cache".clone())
+        let cache = RepositoryTextCache.new()
+        let first = scan.lazy_text_read_cached_view(mut cache, "src/a.ts".clone()) ?? ""
+        assert first == "first"
+        std.sys.write_text("$root/src/a.ts", "changed")?
+        let second = scan.lazy_text_read_cached_view(mut cache, "src/a.ts".clone()) ?? ""
+        assert second == "first"
+        assert cache.texts.len() == 1
+        assert !scan.cached_has_text("src/a.ts".clone())
+        let synthetic = scan.lazy_text_read_cached_view(mut cache, "src/synthetic.ts".clone()) ?? ""
+        assert synthetic == "from cache"
+        assert cache.texts.len() == 1
+        let synthetic_view = scan.cached_text_view("src/synthetic.ts".clone()) ?? ""
+        assert synthetic_view == "from cache"
+        assert scan.lazy_text_read_cached_view(mut cache, "src/missing.ts".clone()).is_none()
+        std.sys.write_text("$root/src/missing.ts", "late")?
+        assert scan.lazy_text_read_cached_view(mut cache, "src/missing.ts".clone()).is_none()
+        assert cache.missing.len() == 1
+        let owned = scan.lazy_text_read_cached(mut cache, "src/a.ts".clone()) ?? ""
+        assert owned == "first"
     }
 }
 

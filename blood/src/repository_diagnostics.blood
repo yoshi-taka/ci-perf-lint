@@ -382,12 +382,12 @@ pub fn collect_gradle_build_cache_not_configured_with_cache(
                     if !scan.cached_has(candidate.clone()) {
                         continue
                     }
-                    let script = scan.lazy_text_read_cached(mut cache, candidate) ?? ""
+                    let script = scan.lazy_text_read_cached_view(mut cache, candidate) ?? ""
                     if script.len() == 0 {
                         continue
                     }
-                    let commands = collect_gradle_commands(script.clone(), Map.new(), .Some(".".clone()))
-                    if commands.len() == 0 && ascii_lower(script.clone()).contains("gradlew") {
+                    let commands = collect_gradle_commands(script, Map.new(), .Some(".".clone()))
+                    if commands.len() == 0 && ascii_lower(script).contains("gradlew") {
                         if !roots.contains(".".clone()) {
                             roots.push(".".clone())
                         }
@@ -781,7 +781,7 @@ fn collect_detected_large_barrel_file_with_audit(
         return findings
     }
     for barrel in audit.barrels {
-        let content = scan.lazy_text_read_cached(mut cache, barrel.relative_path.clone()) ?? ""
+        let content = scan.lazy_text_read_cached_view(mut cache, barrel.relative_path.clone()) ?? ""
         let generated = rd_large_barrel_generated(content)
         let advisory = generated || barrel.relative_path.ends_with(".d.ts")
         let meta = RuleMeta.new(
@@ -5064,7 +5064,7 @@ pub fn collect_prefer_msw_2_memory_fixes_with_cache(
             break
         }
         mut_count += 1
-        let text = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
+        let text = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? continue
         if text.len() > 500000 || !text.contains("msw/node") {
             continue
         }
@@ -6160,7 +6160,7 @@ fn rd_tf_github_provider_blocks(content: str) -> Vec<(u64, str)> {
         let start = idx + needle.len()
         match rd_tf_find_block_body_after(content, start) {
             .Some(body) => {
-                let line = line_column_for_index(content.clone(), idx).0
+                let line = line_column_for_index(content, idx).0
                 out.push((line, body))
             }
             .None => {}
@@ -6191,7 +6191,7 @@ pub fn collect_terraform_github_app_auth_with_cache(
         "docs/rules/terraform-github-app-auth.md",
     )
     for tf_path in rd_tf_files(scan) {
-        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached_view(mut cache, tf_path.clone()) ?? continue
         for entry in rd_tf_github_provider_blocks(content) {
             if entry.1.contains("app_auth") {
                 continue
@@ -6238,7 +6238,7 @@ pub fn collect_terraform_github_parallel_requests_with_cache(
         "docs/rules/terraform-github-parallel-requests.md",
     )
     for tf_path in rd_tf_files(scan) {
-        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached_view(mut cache, tf_path.clone()) ?? continue
         for entry in rd_tf_github_provider_blocks(content) {
             let body = entry.1
             if !body.contains("base_url") {
@@ -6291,7 +6291,7 @@ pub fn collect_terraform_github_slow_resources_with_cache(
     let files = rd_tf_files(scan)
     let mut_uses_provider = false
     for tf_path in files.clone() {
-        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached_view(mut cache, tf_path.clone()) ?? continue
         if rd_tf_uses_github_provider(content) {
             mut_uses_provider = true
         }
@@ -6306,7 +6306,7 @@ pub fn collect_terraform_github_slow_resources_with_cache(
         "docs/rules/terraform-github-slow-resources.md",
     )
     for tf_path in files {
-        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached_view(mut cache, tf_path.clone()) ?? continue
         for resource_type in ["github_branch_protection", "github_repository_environment", "github_actions_secret"] {
             let needle = "resource \"${resource_type}\""
             let pos: u64 = 0
@@ -6320,7 +6320,7 @@ pub fn collect_terraform_github_slow_resources_with_cache(
                 match rd_tf_find_block_body_after(content, start) {
                     .Some(body) => {
                         if body.contains("data.github_repository.") {
-                            let line = line_column_for_index(content.clone(), idx).0
+                            let line = line_column_for_index(content, idx).0
                             let diagnostic = rd_build_diagnostic(
                                 context,
                                 meta.clone(),
@@ -6486,7 +6486,7 @@ fn rd_tf_pagerduty_provider_blocks(content: str) -> Vec<(u64, str)> {
         let idx = pos + rel
         match rd_tf_find_block_body_after(content, idx + needle.len()) {
             .Some(body) => {
-                let line = line_column_for_index(content.clone(), idx).0
+                let line = line_column_for_index(content, idx).0
                 out.push((line, body))
             }
             .None => {}
@@ -6515,7 +6515,7 @@ pub fn collect_terraform_pagerduty_team_membership_version_with_cache(
     let uses_membership = false
     let version_ok = false
     for tf_path in files.clone() {
-        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached_view(mut cache, tf_path.clone()) ?? continue
         if content.contains("provider \"pagerduty\"") || content.contains("resource \"pagerduty_")
             || content.contains("data \"pagerduty_")
             || (content.contains("required_providers") && content.contains("pagerduty"))
@@ -6541,7 +6541,7 @@ pub fn collect_terraform_pagerduty_team_membership_version_with_cache(
         "docs/rules/terraform-pagerduty-team-membership-version.md",
     )
     for tf_path in files {
-        let content = scan.lazy_text_read_cached(mut cache, tf_path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached_view(mut cache, tf_path.clone()) ?? continue
         let needle = "resource \"pagerduty_team_membership\""
         let pos: u64 = 0
         while pos < content.len() {
@@ -6550,7 +6550,7 @@ pub fn collect_terraform_pagerduty_team_membership_version_with_cache(
                 break
             }
             let idx = pos + rel
-            let line = line_column_for_index(content.clone(), idx).0
+            let line = line_column_for_index(content, idx).0
             let diagnostic = rd_build_diagnostic(
                 context,
                 meta.clone(),
@@ -7098,9 +7098,9 @@ pub fn collect_prefer_cdk_asset_build_concurrency_with_cache(
         if mut_ignored {
             continue
         }
-        let text = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
-        asset_count += rd_count_substring(text.clone(), ".fromImageAsset(")
-        asset_count += rd_count_substring(text.clone(), "new DockerImageAsset(")
+        let text = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? continue
+        asset_count += rd_count_substring(text, ".fromImageAsset(")
+        asset_count += rd_count_substring(text, "new DockerImageAsset(")
     }
     if asset_count < 2 {
         return findings
@@ -7282,12 +7282,12 @@ pub fn collect_testcontainers_node_fixed_sleep_after_start_with_cache(
             break
         }
         mut_count += 1
-        let source = scan.lazy_text_read_cached(mut cache, file.clone()) ?? continue
+        let source = scan.lazy_text_read_cached_view(mut cache, file.clone()) ?? continue
         if source.len() > 500000 || !source.contains("testcontainers") || !source.contains("start") {
             continue
         }
-        for hit in rd_tc_find_awaited_sleeps(source.clone()) {
-            let (line, col) = line_column_for_index(source.clone(), hit.0)
+        for hit in rd_tc_find_awaited_sleeps(source) {
+            let (line, col) = line_column_for_index(source, hit.0)
             let millis = hit.1
             let diagnostic = rd_build_diagnostic(
                 context,
@@ -7485,19 +7485,19 @@ pub fn collect_testcontainers_fixed_sleep_with_cache(
         "docs/rules/testcontainers-fixed-sleep-after-start.md",
     )
     for file in rd_java_test_files(scan) {
-        let text = scan.lazy_text_read_cached(mut cache, file.clone()) ?? continue
+        let text = scan.lazy_text_read_cached_view(mut cache, file.clone()) ?? continue
         if text.len() > 500000 || !text.contains("org.testcontainers.") {
             continue
         }
-        let code = text.clone()
-        let types = rd_java_imported_container_types(code.clone())
+        let code = text
+        let types = rd_java_imported_container_types(code)
         if types.len() == 0 {
             continue
         }
-        if rd_java_thread_shadowed(code.clone()) {
+        if rd_java_thread_shadowed(code) {
             continue
         }
-        for container in rd_java_initialized_containers(code.clone(), types) {
+        for container in rd_java_initialized_containers(code, types) {
             let needle = "${container.name}.start("
             let pos: u64 = 0
             while pos < code.len() {
@@ -7522,10 +7522,10 @@ pub fn collect_testcontainers_fixed_sleep_with_cache(
                     while mut_j < code.len() && (code.byte(mut_j) == 32 || code.byte(mut_j) == 9) {
                         mut_j += 1
                     }
-                    match rd_tc_parse_number(code.clone(), mut_j) {
+                    match rd_tc_parse_number(code, mut_j) {
                         .Some(pair) => {
                             if pair.0 > 0 {
-                                let (line, col) = line_column_for_index(code.clone(), sc)
+                                let (line, col) = line_column_for_index(code, sc)
                                 let millis = pair.0
                                 let diagnostic = rd_build_diagnostic(
                                     context,
@@ -7643,11 +7643,11 @@ pub fn collect_consider_testcontainers_shared_lifecycle_with_cache(
         "docs/rules/consider-testcontainers-shared-lifecycle.md",
     )
     for file in rd_java_test_files(scan) {
-        let text = scan.lazy_text_read_cached(mut cache, file.clone()) ?? continue
+        let text = scan.lazy_text_read_cached_view(mut cache, file.clone()) ?? continue
         if text.len() > 500000 || !text.contains("org.testcontainers.") {
             continue
         }
-        let code = text.clone()
+        let code = text
         if !code.contains("import org.testcontainers.junit.jupiter.Container;")
             || !code.contains("import org.testcontainers.junit.jupiter.Testcontainers;")
             || !code.contains("import org.junit.jupiter.api.Test;")
@@ -7657,22 +7657,22 @@ pub fn collect_consider_testcontainers_shared_lifecycle_with_cache(
         {
             continue
         }
-        let class_count = rd_count_token_occurrences(code.clone(), "class".clone());
+        let class_count = rd_count_token_occurrences(code, "class".clone());
         if class_count != 1 {
             continue
         }
-        if rd_count_token_occurrences(code.clone(), "@Test".clone()) < 2 {
+        if rd_count_token_occurrences(code, "@Test".clone()) < 2 {
             continue
         }
-        let types = rd_java_imported_container_types(code.clone())
+        let types = rd_java_imported_container_types(code)
         if types.len() == 0 {
             continue
         }
-        for container in rd_java_initialized_containers(code.clone(), types) {
-            if !rd_java_prefix_has_container_annotation(code.clone(), container.offset) {
+        for container in rd_java_initialized_containers(code, types) {
+            if !rd_java_prefix_has_container_annotation(code, container.offset) {
                 continue
             }
-            let (line, col) = line_column_for_index(code.clone(), container.offset)
+            let (line, col) = line_column_for_index(code, container.offset)
             let diagnostic = rd_build_diagnostic(
                 context,
                 meta.clone(),

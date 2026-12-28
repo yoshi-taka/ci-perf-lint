@@ -473,7 +473,7 @@ fn pw_module_facts_for(
     mut cache: RepositoryTextCache,
     path: str,
 ) -> Option<PwModuleFacts> needs { std.sys.Fs } {
-    let text = scan.lazy_text_read_cached(mut cache, path.clone()) ?? return .None
+    let text = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? return .None
     .Some(pw_scan_module_facts(text))
 }
 

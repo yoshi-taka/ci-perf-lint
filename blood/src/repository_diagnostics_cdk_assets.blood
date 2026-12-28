@@ -493,23 +493,23 @@ pub fn collect_cdk_bucket_deployment_memory_repository_with_cache(
         if !rdc2_source_file(path.clone()) || rdc2_ignored_source_path(path.clone()) {
             continue
         }
-        let content = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? continue
         if !content.contains("BucketDeployment") {
             continue
         }
         let mut_pos: u64 = 0
         while mut_pos < content.len() {
-            match rdc2_find_bucket_match(content.clone(), mut_pos) {
+            match rdc2_find_bucket_match(content, mut_pos) {
                 .Some(hit) => {
                     let match_start = hit.0
                     let open_paren = hit.1
                     mut_pos = open_paren
-                    let body_opt = rdc2_extract_call_body(content.clone(), open_paren)
+                    let body_opt = rdc2_extract_call_body(content, open_paren)
                     let .Some(body) = body_opt else { continue }
                     if body.contains("memoryLimit") {
                         continue
                     }
-                    let lc = line_column_for_index(content.clone(), match_start)
+                    let lc = line_column_for_index(content, match_start)
                     let line = lc.0
                     let column = lc.1
                     let rel_path = path.clone()

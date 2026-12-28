@@ -336,9 +336,9 @@ fn rptc_has_blocker_with_cache(
             || base == "requirements.txt" || base == "requirements-dev.txt" || base == "dev-requirements.txt"
             || base == "requirements-test.txt"
         if is_mypy_config || is_manifest {
-            match scan.lazy_text_read_cached(mut cache, path.clone()) {
+            match scan.lazy_text_read_cached_view(mut cache, path.clone()) {
                 .Some(text) => {
-                    if is_mypy_config && rptc_has_mypy_plugins(text.clone()) {
+                    if is_mypy_config && rptc_has_mypy_plugins(text) {
                         return true
                     }
                     if is_manifest && rptc_manifest_has_alternative(base.clone(), text) {
@@ -384,7 +384,7 @@ fn rptc_custom_config_blocks_with_cache(
     } else {
         "${cwd}/${config}".clone()
     }
-    match scan.lazy_text_read_cached(mut cache, path) {
+    match scan.lazy_text_read_cached_view(mut cache, path) {
         .Some(text) => {
             if rptc_has_mypy_plugins(text) {
                 return true

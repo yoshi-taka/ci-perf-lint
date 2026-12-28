@@ -461,10 +461,10 @@ pub fn collect_bundler_external_subpath_leak_repository_with_cache(
         if !rbd_source_file(path.clone()) {
             continue
         }
-        let text = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
+        let text = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? continue
         let pos: u64 = 0
         while pos < text.len() {
-            match rbd_match_import_at(text.clone(), pos) {
+            match rbd_match_import_at(text, pos) {
                 .Some(hit) => {
                     let specifier = hit.0
                     let end = hit.1

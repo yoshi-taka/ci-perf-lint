@@ -389,7 +389,7 @@ fn cli_scan_circleci_docs(
     has_bake_file: bool,
     repo_ctx: RuleContext,
     parse_ms: u64,
-) -> CliCircleCiScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+) -> CliCircleCiScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
     let count = docs.len()
     let eval_timer = std.time.Timer.start()
     let scan = match repo_ctx.scan_context.clone() {

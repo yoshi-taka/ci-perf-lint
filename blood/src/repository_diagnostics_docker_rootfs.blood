@@ -1250,7 +1250,7 @@ fn drs_go_main_module(
         if mut_count >= 32 {
             break
         }
-        let content = scan.lazy_text_read_cached(mut cache, path.clone()) ?? continue
+        let content = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? continue
         mut_count += 1
         let stripped = drs_strip_leading_comments(content)
         if stripped.starts_with("package") {

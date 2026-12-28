@@ -429,7 +429,7 @@ pub fn collect_source_audit_with_cache(
     let unsupported: u64 = 0
     let first_failure = ""
     for path in files.clone() {
-        let text_opt = scan.lazy_text_read_cached(mut cache, path.clone())
+        let text_opt = scan.lazy_text_read_cached_view(mut cache, path.clone())
         let .Some(text) = text_opt else {
             failed += 1
             if first_failure.is_empty() {
@@ -527,7 +527,7 @@ pub fn collect_external_jest_snapshots_with_cache(
         if !sa_is_snapshot_file(path.clone()) || sa_external_ignored(path.clone()) {
             continue
         }
-        let text_opt = scan.lazy_text_read_cached(mut cache, path.clone())
+        let text_opt = scan.lazy_text_read_cached_view(mut cache, path.clone())
         let .Some(text) = text_opt else {
             scan.warnings.push(AnalysisWarning.new(
                 .ScanWarning,
