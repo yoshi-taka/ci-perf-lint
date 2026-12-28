@@ -2327,7 +2327,36 @@ test "Gradle formatter compile and mavenLocal diagnostics" {
     let _ = sub.known_paths.insert("sub/build.gradle".clone())
     let _ = sub.text_cache.insert("sub/build.gradle".clone(), "repositories { mavenLocal() }\n".clone())
     ctx.scan_context = .Some(sub)
-    assert collect_gradle_repositories_without_content_filter(ctx).len() == 0
+    assert collect_gradle_repositories_without_content_filter(ctx.clone()).len() == 0
+
+    let later_content = RepositoryScanContext.new(".")
+    let _ = later_content.known_paths.insert("settings.gradle".clone())
+    let _ = later_content.text_cache.insert(
+        "settings.gradle".clone(),
+        "repositories { mavenLocal() }\nrepositories { content { includeGroup(\"com.example\") } }\n".clone(),
+    )
+    ctx.scan_context = .Some(later_content)
+    let later = collect_gradle_repositories_without_content_filter(ctx.clone())
+    assert later.len() == 1
+    assert later[0].location.line == 1
+
+    let nested_filtered = RepositoryScanContext.new(".")
+    let _ = nested_filtered.known_paths.insert("settings.gradle.kts".clone())
+    let _ = nested_filtered.text_cache.insert(
+        "settings.gradle.kts".clone(),
+        "repositories {\n  mavenLocal() {\n    content {\n      includeGroup(\"com.example\")\n    }\n  }\n}\n".clone(),
+    )
+    ctx.scan_context = .Some(nested_filtered)
+    assert collect_gradle_repositories_without_content_filter(ctx.clone()).len() == 0
+
+    let wrong_content_identifier = RepositoryScanContext.new(".")
+    let _ = wrong_content_identifier.known_paths.insert("settings.gradle".clone())
+    let _ = wrong_content_identifier.text_cache.insert(
+        "settings.gradle".clone(),
+        "repositories { mavenLocal { contentFilter { includeGroup(\"com.example\") } } }\n".clone(),
+    )
+    ctx.scan_context = .Some(wrong_content_identifier)
+    assert collect_gradle_repositories_without_content_filter(ctx).len() == 1
 }
 
 test "modern test runner recommendation diagnostic" {

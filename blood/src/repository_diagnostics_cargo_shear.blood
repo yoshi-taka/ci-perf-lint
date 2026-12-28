@@ -248,6 +248,7 @@ fn cs_meta_parse(text: str) -> Option<CsMeta> {
     let mut_workspace_audit = false
     let tables: Vec<str> = Vec.new()
     let mut_table = "".clone()
+    let mut_array_table = false
     let li: u64 = 0
     while li < raw_lines.len() {
         let line = cs_strip_comment(raw_lines[li].clone()).trim().clone()
@@ -256,7 +257,29 @@ fn cs_meta_parse(text: str) -> Option<CsMeta> {
             continue
         }
         if line.starts_with("[[") {
-            return .None
+            if !line.ends_with("]]") || line.len() < 4 {
+                return .None
+            }
+            let name = line[2..line.len() - 2].trim().clone()
+            if name.len() == 0 || name.contains("[") || name.contains("]") {
+                return .None
+            }
+            let parts = name.split(".")
+            if parts.len() > 0 && (parts[0] == "workspace"
+                || (parts[0] == "package" && parts.len() == 1))
+            {
+                return .None
+            }
+            if parts.len() >= 3 && (parts[0] == "package" || parts[0] == "workspace")
+                && parts[1] == "metadata"
+                && (parts[2] == "cargo-shear" || parts[2] == "shear"
+                    || parts[2] == "cargo-machete" || parts[2] == "machete")
+            {
+                return .None
+            }
+            mut_table = name.clone()
+            mut_array_table = true
+            continue
         }
         if line.starts_with("[") && line.ends_with("]") {
             let name = line[1..line.len() - 1].trim().clone()
@@ -265,6 +288,7 @@ fn cs_meta_parse(text: str) -> Option<CsMeta> {
             }
             tables.push(name.clone())
             mut_table = name.clone()
+            mut_array_table = false
             let parts = name.split(".")
             if parts.len() > 0 && parts[0] == "workspace" {
                 mut_has_workspace = true
@@ -299,6 +323,9 @@ fn cs_meta_parse(text: str) -> Option<CsMeta> {
             }
             mut_value.push(" ")
             mut_value.push(next)
+        }
+        if mut_array_table {
+            continue
         }
         if mut_table == "workspace" {
             if key == "members" {

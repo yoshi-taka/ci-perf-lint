@@ -17,6 +17,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { BLOOD_ONLY_RULES } from "./blood_only_rules.ts";
 
 const scriptDir = import.meta.dir;
 const repoRoot = path.resolve(scriptDir, "..", "..");
@@ -147,19 +148,48 @@ interface Finding {
   [key: string]: unknown;
 }
 
-// Blood-only rules intentionally have no TypeScript implementation and are
-// excluded from legacy TS/Blood parity comparisons.
-const BLOOD_ONLY_RULES = new Set([
-  "prefer-reftable-checkout-for-many-refs",
-  "prefer-submodule-filter-propagation",
-  "missing-blood-cache",
-]);
-
 function excludeBloodOnlyRules(findings: Finding[]): Finding[] {
   return findings.filter((finding) => {
     const id = finding.ruleId;
     return typeof id !== "string" || !BLOOD_ONLY_RULES.has(id);
   });
+}
+
+function assertBloodOnlyRulesExclusive(): void {
+  const source = readFileSync(path.join(repoRoot, "src", "rule-engine", "rule-id.ts"), "utf8");
+  const typescriptRuleIds = new Set<string>();
+  const re = /"([^"]+)": \{ kind: "(workflow|repository)" \}/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source))) {
+    typescriptRuleIds.add(match[1]!);
+  }
+  const shared = [...BLOOD_ONLY_RULES].filter((id) => typescriptRuleIds.has(id));
+  if (shared.length) {
+    throw new Error(
+      `BLOOD_ONLY_RULES must not include rules implemented by TypeScript: ${shared.join(", ")}`,
+    );
+  }
+}
+
+function filterBloodOnlyJsonOutput(output: string): string {
+  try {
+    const parsed = JSON.parse(output) as unknown;
+    if (!Array.isArray(parsed)) return output;
+    const filtered = excludeBloodOnlyRules(parsed as Finding[]);
+    return filtered.length === parsed.length ? output : JSON.stringify(filtered);
+  } catch {
+    return output;
+  }
+}
+
+function normalizeFindingJsonOutput(output: string): string {
+  try {
+    const parsed = JSON.parse(output) as unknown;
+    const value = Array.isArray(parsed) ? excludeBloodOnlyRules(parsed as Finding[]) : parsed;
+    return canonicalJson(value);
+  } catch {
+    return output.trim();
+  }
 }
 
 const NORMALIZED_FIELDS = [
@@ -326,8 +356,12 @@ async function compareTarget(
         durationMs,
       };
     }
-    const tsOut = tsRun.stdout.trimEnd();
-    const bloodOut = bloodRun.stdout.trimEnd();
+    let tsOut = tsRun.stdout.trimEnd();
+    let bloodOut = bloodRun.stdout.trimEnd();
+    if (target.format === "json") {
+      tsOut = filterBloodOnlyJsonOutput(tsOut);
+      bloodOut = filterBloodOnlyJsonOutput(bloodOut);
+    }
     const equal =
       target.format === "json"
         ? deepJsonEqual(tsOut, bloodOut)
@@ -362,10 +396,18 @@ async function compareTarget(
   if (typeof bloodFindings === "string") {
     return { target, ok: false, error: bloodFindings, durationMs };
   }
-  const tsNorm = normalizeFindings(excludeBloodOnlyRules(tsFindings));
-  const bloodNorm = normalizeFindings(excludeBloodOnlyRules(bloodFindings));
+  const sharedTsFindings = excludeBloodOnlyRules(tsFindings);
+  const sharedBloodFindings = excludeBloodOnlyRules(bloodFindings);
+  const tsNorm = normalizeFindings(sharedTsFindings);
+  const bloodNorm = normalizeFindings(sharedBloodFindings);
   if (tsNorm === bloodNorm) {
-    return { target, ok: true, tsCount: tsFindings.length, bloodCount: bloodFindings.length, durationMs };
+    return {
+      target,
+      ok: true,
+      tsCount: sharedTsFindings.length,
+      bloodCount: sharedBloodFindings.length,
+      durationMs,
+    };
   }
   const tsSorted = JSON.parse(tsNorm) as Record<string, unknown>[];
   const bloodSorted = JSON.parse(bloodNorm) as Record<string, unknown>[];
@@ -376,8 +418,8 @@ async function compareTarget(
   return {
     target,
     ok: false,
-    tsCount: tsFindings.length,
-    bloodCount: bloodFindings.length,
+    tsCount: sharedTsFindings.length,
+    bloodCount: sharedBloodFindings.length,
     detail: JSON.stringify({ missingInBlood: missing.slice(0, 3), extraInBlood: extra.slice(0, 3) }, null, 2),
     durationMs,
   };
@@ -425,13 +467,7 @@ async function compareCli(args: Args, bloodBin: string): Promise<TargetOutcome[]
     {
       name: "cli option prefixes and resolved aliases",
       argv: [sample, "--repo", "--find", "--form", "json"],
-      normalizeStdout: (output) => {
-        try {
-          return canonicalJson(JSON.parse(output));
-        } catch {
-          return output.trim();
-        }
-      },
+      normalizeStdout: normalizeFindingJsonOutput,
     },
     {
       name: "cli --findings-only --format json --mode exploratory",
@@ -445,46 +481,22 @@ async function compareCli(args: Args, bloodBin: string): Promise<TargetOutcome[]
         "--top",
         "100",
       ],
-      normalizeStdout: (output) => {
-        try {
-          return canonicalJson(JSON.parse(output));
-        } catch {
-          return output.trim();
-        }
-      },
+      normalizeStdout: normalizeFindingJsonOutput,
     },
     {
       name: "cli --fail-on error exit code",
       argv: [sample, "--findings-only", "--format", "json", "--fail-on", "error"],
-      normalizeStdout: (output) => {
-        try {
-          return canonicalJson(JSON.parse(output));
-        } catch {
-          return output.trim();
-        }
-      },
+      normalizeStdout: normalizeFindingJsonOutput,
     },
     {
       name: "cli --fail-on suggestion exit code",
       argv: [sample, "--findings-only", "--format", "json", "--fail-on", "suggestion"],
-      normalizeStdout: (output) => {
-        try {
-          return canonicalJson(JSON.parse(output));
-        } catch {
-          return output.trim();
-        }
-      },
+      normalizeStdout: normalizeFindingJsonOutput,
     },
     {
       name: "cli --exit-zero takes precedence",
       argv: [sample, "--findings-only", "--format", "json", "--fail-on", "error", "--exit-zero"],
-      normalizeStdout: (output) => {
-        try {
-          return canonicalJson(JSON.parse(output));
-        } catch {
-          return output.trim();
-        }
-      },
+      normalizeStdout: normalizeFindingJsonOutput,
     },
     {
       name: "cli --show-workflows",
@@ -664,6 +676,7 @@ function collectTargets(args: Args): { targets: Target[]; errors: string[] } {
 async function main(): Promise<number> {
   const startedAt = performance.now();
   const args = parseArgs(process.argv.slice(2));
+  assertBloodOnlyRulesExclusive();
   const bloodBin = findBloodExecutable(args);
   const { targets, errors } = collectTargets(args);
   const outcomes: TargetOutcome[] = [];

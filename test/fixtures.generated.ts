@@ -267,6 +267,7 @@ export const fixtureNames = {
   gradleCacheLike: "gradle-cache-like",
   gradleCacheOk: "gradle-cache-ok",
   gradleCachePropertiesOk: "gradle-cache-properties-ok",
+  gradleMavenLocalLaterContentLike: "gradle-maven-local-later-content-like",
   hatchWithoutUvInstallerLike: "hatch-without-uv-installer-like",
   hatchWithoutUvInstallerOk: "hatch-without-uv-installer-ok",
   hatchWithoutUvInstallerRepoLike: "hatch-without-uv-installer-repo-like",

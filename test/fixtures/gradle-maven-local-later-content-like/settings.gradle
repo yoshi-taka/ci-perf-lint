@@ -1,0 +1,8 @@
+rootProject.name = "sample"
+include("lib")
+repositories {
+  mavenLocal()
+}
+repositories {
+  content { includeGroup("com.example") }
+}

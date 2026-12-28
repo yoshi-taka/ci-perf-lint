@@ -7,8 +7,10 @@ let match: RegExpExecArray | null
 while ((match = re.exec(ts))) {
   ids.push(match[1]!)
 }
+import { BLOOD_ONLY_RULE_IDS } from "./blood_only_rules.ts"
+
 // Blood-only rules that are intentionally not ported back to TS.
-for (const id of ["prefer-reftable-checkout-for-many-refs", "prefer-submodule-filter-propagation", "missing-blood-cache"]) {
+for (const id of BLOOD_ONLY_RULE_IDS) {
   if (!ids.includes(id)) ids.push(id)
 }
 

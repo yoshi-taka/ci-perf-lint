@@ -184,3 +184,27 @@ test "prefer cargo shear repository diagnostic: multi-segment member globs resol
     assert f[0].ai_handoff.contains("crates/b/fuzz/Cargo.toml")
     assert !f[0].ai_handoff.contains("crates/a/fuzz/Cargo.toml")
 }
+
+test "prefer cargo shear repository diagnostic: member array-of-tables keep workspace metadata" {
+    let files = [
+        ("Cargo.toml".clone(), "[workspace]\nmembers = [\"a\", \"b\"]\n".clone()),
+        (
+            "a/Cargo.toml".clone(),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"a\"\npath = \"src/main.rs\"\n\n[dependencies]\nserde = \"1\"\n".clone(),
+        ),
+        (
+            "b/Cargo.toml".clone(),
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\n\n[[bench]]\nname = \"b-bench\"\nharness = false\n\n[dependencies]\nserde = \"1\"\n".clone(),
+        ),
+    ].to_vec()
+    let machete_wf = cs_test_workflow(
+        "machete.yml",
+        "on: push\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo machete\n        working-directory: a\n",
+    )?
+    let machete_wfs = Vec.new()
+    machete_wfs.push(machete_wf)
+    let f = collect_prefer_cargo_shear_in_ci_repository(cs_test_ctx(files), machete_wfs)
+    assert f.len() == 1
+    assert f[0].ai_handoff.contains("b/Cargo.toml")
+    assert !f[0].ai_handoff.contains("a/Cargo.toml")
+}
