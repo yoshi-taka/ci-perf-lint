@@ -2675,7 +2675,7 @@ fn rsc_read_quoted_token(text: str, start: u64) -> Option<(str, u64)> {
 fn rsc_extract_gem_version(text: str, gem_name: str) -> Option<str> {
     for raw_line in text.split("\n") {
         let line = raw_line.trim().clone()
-        if !line.starts_with("gem") {
+        if !line.starts_with("gem") || line.len() <= 3 {
             continue
         }
         let first = line.byte(3)
@@ -2711,7 +2711,7 @@ fn rsc_extract_gem_version(text: str, gem_name: str) -> Option<str> {
 fn rsc_extract_gem_ruby_version(text: str) -> Option<str> {
     for raw_line in text.split("\n") {
         let line = raw_line.trim().clone()
-        if !line.starts_with("ruby") {
+        if !line.starts_with("ruby") || line.len() <= 4 {
             continue
         }
         let first = line.byte(4)
