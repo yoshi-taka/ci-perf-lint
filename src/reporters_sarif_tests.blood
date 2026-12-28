@@ -8,7 +8,7 @@ test "sarif renders results with linked rules and relative locations" {
     assert text.contains("\"$$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\"")
     assert text.contains("\"version\": \"2.1.0\"")
     assert text.contains("\"name\": \"ci-perf-lint\"")
-    assert text.contains("\"version\": \"1.7.0\"")
+    assert text.contains("\"version\": \"1.8.0\"")
     assert text.contains("\"informationUri\": \"https://ci-perf-lint.veritycost.com\"")
     assert text.contains("\"id\": \"missing-concurrency\"")
     assert text.contains("\"name\": \"missing-concurrency\"")

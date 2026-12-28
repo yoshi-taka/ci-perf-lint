@@ -8,7 +8,7 @@ pub fn cli_usage() -> str {
 }
 
 fn cli_version() -> str {
-    "1.7.0"
+    "1.8.0"
 }
 
 fn cli_is_workflow_yaml(name: str) -> bool {
