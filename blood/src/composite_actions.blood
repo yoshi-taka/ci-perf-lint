@@ -59,8 +59,8 @@ fn ca_load_action(repo_root: str, action_path: str) -> Option<CaActionDoc> needs
             "$action_path/$file_name"
         }
         let full = ca_join_repo(repo_root, relative)
-        let source = std.sys.Fs.read_text(full) catch { _ => continue }
-        let parsed = YamlDoc.parse(source) catch { _ => continue }
+        let source = std.sys.Fs.read_text(full) ?? { continue }
+        let parsed = YamlDoc.parse(source) ?? { continue }
         let .Some(root) = parsed.root() else { continue }
         if parsed.kind(root) != .Map {
             continue

@@ -464,7 +464,7 @@ test "sfc extraction limits expression count and nesting" {
     let vue_result = sfc_extract_scripts("Component.vue", src_vue)
     assert vue_result.units.len() == 128
     assert vue_result.incomplete.contains("more than 128 template expressions")
-    let nested = "(x)"
+    let _nested = "(x)"
     let deep_inner = "x"
     i = 0
     while i < 70 {
@@ -553,7 +553,7 @@ test "sfc compact scripts map suppression snapshots across eols" {
             pi += 1
         }
         let scripts = sfc_extract_scripts("Component.vue", src)
-        let unit = scripts.units[0].clone()
+        let _unit = scripts.units[0].clone()
         let facts = source_audit_parse("Component.vue", src)
         assert facts.imports.len() == 2
         assert facts.imports[0].line == 4

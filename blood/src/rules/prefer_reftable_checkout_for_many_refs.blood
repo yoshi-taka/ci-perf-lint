@@ -38,7 +38,7 @@ fn rrc_parse_major_version(text: str) -> Option<u64> {
     if mut_i == 0 {
         return .None
     }
-    let major = std.num.parse_u64(rest[..mut_i].clone()) catch { _ => return .None }
+    let major = std.num.parse_u64(rest[..mut_i].clone()) ?? { return .None }
     if major < 2 || major > 7 {
         return .None
     }

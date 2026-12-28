@@ -556,7 +556,7 @@ fn br_step_execution_count(step: BuildkiteStep) -> u64 {
 }
 
 fn br_compose_declares_build(text: str, service: str) -> bool {
-    let doc = YamlDoc.parse(text) catch { _ => return false }
+    let doc = YamlDoc.parse(text) ?? { return false }
     let .Some(root) = doc.root() else { return false }
     if doc.kind(root) != .Map { return false }
     let services_opt = doc.get(root, "services")

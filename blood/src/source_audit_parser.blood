@@ -1651,7 +1651,7 @@ fn sal_tokens_plausible(source: str, tokens: Vec<SalToken>) -> bool {
                 if opens.len() == 0 {
                     return false
                 }
-                let popped = opens.pop() catch { _ => 0u8 }
+                let popped = opens.pop() ?? { 0u8 }
                 if popped != want {
                     return false
                 }

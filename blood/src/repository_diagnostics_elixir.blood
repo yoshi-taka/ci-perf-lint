@@ -428,7 +428,7 @@ fn rde_circleci_configure_parallel(source: str) -> bool {
                 mut_i += 1
             }
             if mut_i > start {
-                let value = std.num.parse_u64(lower[start..mut_i].clone()) catch { _ => 0 }
+                let value = std.num.parse_u64(lower[start..mut_i].clone()) ?? { 0 }
                 if value >= 2 {
                     return true
                 }

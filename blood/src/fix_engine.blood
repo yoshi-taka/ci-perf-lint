@@ -309,7 +309,7 @@ pub fn apply_suggested_edits(
             continue
         }
         let full_path = fe_join_path(repo_root, relative_path)
-        let before = std.sys.Fs.read_text(full_path) catch { _ => continue }
+        let before = std.sys.Fs.read_text(full_path) ?? { continue }
         let after = fe_apply_edits(before, accepted)
         if after == before {
             continue
@@ -318,7 +318,7 @@ pub fn apply_suggested_edits(
         mut_applied += accepted.len()
         diffs.push(fe_render_diff(relative_path, before, after, accepted))
         if write {
-            let _ = std.sys.write_text(full_path, after) catch { _ => {} }
+            let _ = std.sys.write_text(full_path, after) ?? {}
         }
     }
     FixOutcome {

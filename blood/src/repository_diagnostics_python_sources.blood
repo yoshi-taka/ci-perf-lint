@@ -22,7 +22,7 @@ fn rds_has_file(scan: RepositoryScanContext, relative: str) -> bool {
 }
 
 fn rds_parse_u64(text: str) -> Option<u64> {
-    let v = std.num.parse_u64(text) catch { _ => return .None }
+    let v = std.num.parse_u64(text) ?? { return .None }
     .Some(v)
 }
 

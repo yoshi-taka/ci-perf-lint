@@ -1301,9 +1301,9 @@ test "source resolution packed barrel graph handles root target counts and dynam
 fn sr_write_disk(root: str, rel: str, text: str) needs { std.sys.Fs } {
     let dir = source_config_dirname(rel)
     if dir != "." {
-        let _ = std.sys.Fs.make_dir_all("$root/$dir") catch { _ => () }
+        let _ = std.sys.Fs.make_dir_all("$root/$dir") ?? { () }
     }
-    let _ = std.sys.write_text("$root/$rel", text) catch { _ => () }
+    let _ = std.sys.write_text("$root/$rel", text) ?? { () }
 }
 
 test "source resolution installed extends reads disk JSON without executing target code" {
@@ -1339,7 +1339,7 @@ test "source resolution external config symlinks cannot escape repository" {
         sr_write_disk(outside_root, "config.json", "{\"compilerOptions\":{\"paths\":{\"alias\":[\"leaf\"]}}}")
         sr_write_disk(setup_root, "tsconfig.json", "{\"extends\":\"./linked.json\"}")
         sr_write_disk(setup_root, "leaf.ts", "")
-        let _ = std.sys.Fs.symlink("$outside_root/config.json", "$setup_root/linked.json") catch { _ => () }
+        let _ = std.sys.Fs.symlink("$outside_root/config.json", "$setup_root/linked.json") ?? { () }
         let scan = RepositoryScanContext.new(setup_root)
         let inventory: Set<str> = Set.new()
         let _ = inventory.insert("tsconfig.json")

@@ -754,11 +754,11 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
                 inv.parameters,
                 scan_opt,
             )
-            let mut_found = false
+            let _mut_found = false
             let si: u64 = 0
             while si < signatures_by_job.len() {
                 if signatures_by_job[si].0 == signature_scope {
-                    mut_found = true
+                    _mut_found = true
                 }
                 si += 1
             }

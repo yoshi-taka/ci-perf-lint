@@ -748,7 +748,7 @@ pub fn rlf_parse_snapshot(text: str, file_name: str) -> Option<RootLockfileSnaps
         })
     }
     if file_name == "yarn.lock" {
-        let doc = YamlDoc.parse_strict(text) catch { _ => return .None }
+        let doc = YamlDoc.parse_strict(text) ?? { return .None }
         let .Some(root_id) = doc.root() else {
             return .Some(RootLockfileSnapshot {
                 data: .Map(Vec.new()),
@@ -769,7 +769,7 @@ pub fn rlf_parse_snapshot(text: str, file_name: str) -> Option<RootLockfileSnaps
     }
     if file_name == "pnpm-lock.yaml" {
         let normalized = rsc_pnpm_project_text(text)
-        let doc = YamlDoc.parse_strict(normalized) catch { _ => return .None }
+        let doc = YamlDoc.parse_strict(normalized) ?? { return .None }
         let .Some(root_id) = doc.root() else {
             return .Some(RootLockfileSnapshot {
                 data: .Map(Vec.new()),

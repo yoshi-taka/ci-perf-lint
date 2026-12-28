@@ -169,6 +169,7 @@ test "negation preserves evaluator semantics" {
         pred_not(pred_or([dupe_predicate(a), pred_not(dupe_predicate(a))])),
         pred_not(pred_and([dupe_predicate(a), pred_not(dupe_predicate(a))])),
     ]
+    assert predicates.len() == 12
     for pred in predicates {
         let dnf = to_dnf(pred)
         let mask: u64 = 0

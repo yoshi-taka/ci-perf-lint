@@ -17,7 +17,7 @@ const RR_PACKAGE_DETAILS_HINT: str =
 fn rr_esc() -> str {
     let bytes = std.bytes.Bytes.new()
     bytes.push_byte(27)
-    bytes.to_str() catch { _ => "" }
+    bytes.to_str() ?? { "" }
 }
 
 fn rr_ansi(param: str) -> str {

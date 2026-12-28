@@ -207,9 +207,7 @@ pub fn parse_workflow(
         fail WorkflowParseError.new("Workflow source too large: $full_path")
     }
     let relative_path = relative_workflow_path(full_path, repo_root)
-    let doc = YamlDoc.parse(source) catch {
-        _ => fail WorkflowParseError.new("Failed to parse workflow $relative_path")
-    }
+    let doc = YamlDoc.parse(source) ?? { fail WorkflowParseError.new("Failed to parse workflow $relative_path") }
     let .Some(root) = doc.root() else {
         fail WorkflowParseError.new("Expected workflow mapping in $full_path")
     }

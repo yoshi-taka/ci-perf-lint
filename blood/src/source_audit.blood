@@ -365,7 +365,7 @@ pub fn source_audit_find_large_barrels_with_resolver(
         }
         let count: u64 = 0
         while stack.len() > 0 {
-            let popped = stack.pop() catch { _ => "" }
+            let popped = stack.pop() ?? { "" }
             let target = popped
             if target.len() == 0 {
                 break
@@ -545,9 +545,7 @@ fn sa_parse_disk_source(
     known_files: Set<str>,
     needles: Vec<str>,
 ) -> SaDiskResult needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(disk_path) catch {
-        _ => return SaDiskResult { audit: .None, retained: .None }
-    }
+    let text = std.sys.Fs.read_text(disk_path) ?? { return SaDiskResult { audit: .None, retained: .None } }
     let has_needle = false
     for needle in needles {
         if text.contains(needle) {

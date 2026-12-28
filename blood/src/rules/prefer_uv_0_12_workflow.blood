@@ -86,7 +86,7 @@ fn uv012_prefix_at(lower: str, pos: u64, words: Vec<str>) -> Option<u64> {
 
 fn uv012_extract_install_spec(run: str) -> Option<str> {
     let lower = ascii_lower(run)
-    let segment_starts: Vec<u64> = Vec.new()
+    let _segment_starts: Vec<u64> = Vec.new()
     // Scan segment by segment splitting at newline, ;, &, |.
     let mut_start: u64 = 0
     let mut_i: u64 = 0

@@ -111,7 +111,7 @@ fn rdy_push_finding(
 }
 
 fn rdy_json_field_location(text: str, field_name: str) -> (u64, u64) {
-    let doc = YamlDoc.parse(text) catch { _ => return (1, 1) }
+    let doc = YamlDoc.parse(text) ?? { return (1, 1) }
     let .Some(root) = doc.root() else { return (1, 1) }
     let mut_node = root
     let parts = field_name.split(".")

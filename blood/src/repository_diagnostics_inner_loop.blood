@@ -514,7 +514,7 @@ fn il_package_scripts(scan: RepositoryScanContext) -> Map<str, str> {
 
 fn il_process_out(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.argv_command(argv)
-    let out = std.sys.Process.run(cmd) catch { _ => return .None }
+    let out = std.sys.Process.run(cmd) ?? { return .None }
     .Some(out.stdout)
 }
 
@@ -533,7 +533,7 @@ fn il_curl_json(token: str, url: str) -> Option<YamlValue> needs { std.sys.Proce
         "Accept: application/vnd.github+json",
         url.clone(),
     ])
-    let out = std.sys.Process.run(cmd) catch { _ => return .None }
+    let out = std.sys.Process.run(cmd) ?? { return .None }
     parse_package_json_object_text(out.stdout)
 }
 
@@ -646,7 +646,7 @@ fn il_current_utc_date() -> str needs { std.sys.Clock } {
 }
 
 fn il_completed_weekdays(now_date: str) -> Vec<str> {
-    let start_date = std.time.parse_date(now_date) catch { _ => return Vec.new() }
+    let start_date = std.time.parse_date(now_date) ?? { return Vec.new() }
     let reversed: Vec<str> = Vec.new()
     let cursor = start_date
     while reversed.len() < 5 {
@@ -668,7 +668,7 @@ fn il_completed_weekdays(now_date: str) -> Vec<str> {
 }
 
 fn il_date_key_from_rfc3339(text: str) -> Option<str> {
-    let ts = std.time.parse_rfc3339(text.trim().clone()) catch { _ => return .None }
+    let ts = std.time.parse_rfc3339(text.trim().clone()) ?? { return .None }
     let formatted = std.time.format_rfc3339(ts)
     if formatted.len() < 10 {
         return .None
@@ -677,7 +677,7 @@ fn il_date_key_from_rfc3339(text: str) -> Option<str> {
 }
 
 fn il_timestamp_ns(text: str) -> Option<i64> {
-    let ts = std.time.parse_rfc3339(text.trim().clone()) catch { _ => return .None }
+    let ts = std.time.parse_rfc3339(text.trim().clone()) ?? { return .None }
     .Some(ts.ns)
 }
 
@@ -851,7 +851,7 @@ fn il_fetch_activity(
     if days.len() != 5 {
         return out
     }
-    let first_day = std.time.parse_date(days[0].clone()) catch { _ => return out }
+    let first_day = std.time.parse_date(days[0].clone()) ?? { return out }
     let previous = std.time.add_days(first_day, -1)
     let since = "${std.time.format_date(previous)}T00:00:00.000Z"
     let repo_path = "/repos/${repository}"

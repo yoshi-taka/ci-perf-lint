@@ -169,7 +169,7 @@ pub fn RepositoryScanContext.read_text_file_or_warn(
     scan: RepositoryScanContext,
     target: str,
 ) -> Option<str> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(target) catch { _ => return .None }
+    let text = std.sys.Fs.read_text(target) ?? { return .None }
     .Some(text)
 }
 
@@ -190,7 +190,7 @@ pub fn RepositoryScanContext.read_text_file_lines_or_warn(
 }
 
 pub fn parse_package_json_object_text(text: str) -> Option<YamlValue> {
-    let doc = YamlDoc.parse(text) catch { _ => return .None }
+    let doc = YamlDoc.parse(text) ?? { return .None }
     let .Some(root) = doc.root() else { return .None }
     let value = doc.value(root)
     match value {
@@ -257,7 +257,7 @@ pub fn RepositoryScanContext.dependency_index(
 }
 
 fn rsc_collect_files(absolute_dir: str, relative_prefix: str, mut out: Vec<str>) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(absolute_dir) catch { _ => return }
+    let entries = std.sys.Fs.list(absolute_dir) ?? { return }
     for entry in entries {
         match entry.kind {
             .Dir => {
@@ -329,7 +329,7 @@ fn rsc_git_ls_files_raw(
     for arg in extra_args {
         std.sys.arg(mut cmd, arg)
     }
-    let out = std.sys.Process.run(cmd) catch { _ => return .None }
+    let out = std.sys.Process.run(cmd) ?? { return .None }
     let records: Vec<str> = Vec.new()
     for part in out.stdout.split("\0") {
         if !part.is_empty() {
@@ -693,7 +693,7 @@ fn rsc_collect_workspace_manifests_under(
     } else {
         scan.resolve(relative_dir)
     }
-    let entries = std.sys.Fs.list(abs) catch { _ => return }
+    let entries = std.sys.Fs.list(abs) ?? { return }
     for entry in entries {
         if entry.kind != .Dir || rsc_is_ignored_dir(entry.name) {
             continue
@@ -742,7 +742,7 @@ fn rsc_workspace_dirs(scan: RepositoryScanContext, pattern: str) -> Vec<str> nee
     if cleaned.ends_with("/*") {
         let base = cleaned[..cleaned.len() - 2].clone()
         let dir = scan.resolve(base)
-        let entries = std.sys.Fs.list(dir) catch { _ => return out }
+        let entries = std.sys.Fs.list(dir) ?? { return out }
         for entry in entries {
             if entry.kind == .Dir && !rsc_is_ignored_dir(entry.name) {
                 let manifest = "${base}/${entry.name}/package.json"
@@ -765,7 +765,7 @@ fn rsc_pnpm_workspace_patterns(scan: RepositoryScanContext) -> Vec<str> needs { 
     let patterns: Vec<str> = Vec.new()
     let text = match scan.cached_text("pnpm-workspace.yaml") {
         .Some(t) => t,
-        .None => std.sys.Fs.read_text(scan.resolve("pnpm-workspace.yaml")) catch { _ => return patterns }
+        .None => std.sys.Fs.read_text(scan.resolve("pnpm-workspace.yaml")) ?? { return patterns }
     }
     let in_packages = false
     for raw in text.split("\n") {
@@ -1097,7 +1097,7 @@ pub fn RepositoryScanContext.ensure_text(
     if !rsc_text_preload_matches(key) {
         return false
     }
-    let text = std.sys.Fs.read_text(scan.resolve(key)) catch { _ => return false }
+    let text = std.sys.Fs.read_text(scan.resolve(key)) ?? { return false }
     let _ = scan.text_cache.insert(key, text)
     true
 }
@@ -1127,7 +1127,7 @@ pub fn RepositoryScanContext.lazy_text_read(
     if !rsc_text_preload_matches(key) {
         return .None
     }
-    let text = std.sys.Fs.read_text(scan.resolve(key)) catch { _ => return .None }
+    let text = std.sys.Fs.read_text(scan.resolve(key)) ?? { return .None }
     .Some(text)
 }
 
@@ -1163,12 +1163,10 @@ pub fn RepositoryScanContext.lazy_text_read_cached_view(
     if !rsc_text_preload_matches(key) {
         return .None
     }
-    let read = std.sys.Fs.read_text(scan.resolve(key)) catch {
-        _ => {
+    let read = std.sys.Fs.read_text(scan.resolve(key)) ?? {
             let _ = cache.missing.insert(key)
             return .None
         }
-    }
     let _ = cache.texts.insert(key.clone(), move read)
     let inserted = match cache.texts.index_of_str_opt(key) {
         .Some(i) => i,
@@ -1200,9 +1198,7 @@ struct RscFilteredRead {
 }
 
 fn rsc_filtered_read_one(path: str, needle: str) -> RscFilteredRead needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(path) catch {
-        _ => return RscFilteredRead { failed: true, text: .None }
-    }
+    let text = std.sys.Fs.read_text(path) ?? { return RscFilteredRead { failed: true, text: .None } }
     if text.contains(needle) {
         RscFilteredRead { failed: false, text: .Some(text) }
     } else {
@@ -1414,10 +1410,10 @@ pub fn RepositoryScanContext.estimate_visible_file_count(
 pub fn RepositoryScanContext.estimate_ref_count(
     scan: RepositoryScanContext,
 ) -> Option<u64> needs { std.sys.Fs } {
-    let repo = git.open(scan.repo_root) catch { _ => return .None }
-    let heads = git.refs.list_refs(repo, "refs/heads") catch { _ => return .None }
-    let remotes = git.refs.list_refs(repo, "refs/remotes") catch { _ => return .None }
-    let tags = git.refs.list_refs(repo, "refs/tags") catch { _ => return .None }
+    let repo = git.open(scan.repo_root) ?? { return .None }
+    let heads = git.refs.list_refs(repo, "refs/heads") ?? { return .None }
+    let remotes = git.refs.list_refs(repo, "refs/remotes") ?? { return .None }
+    let tags = git.refs.list_refs(repo, "refs/tags") ?? { return .None }
     .Some(heads.len() + remotes.len() + tags.len())
 }
 

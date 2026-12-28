@@ -301,9 +301,7 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
         if run.stack.len() == 0 {
             return false
         }
-        let frame = run.stack.pop() catch {
-            _ => SfcCompFrame { name: "", block: false, literal: false }
-        }
+        let frame = run.stack.pop() ?? { SfcCompFrame { name: "", block: false, literal: false } }
         if !frame.block {
             return false
         }
@@ -618,9 +616,7 @@ pub fn sfc_component_extract(source: str, svelte: bool) -> SfcExtractResult {
             if run.stack.len() == 0 {
                 return sfc_comp_syntax(svelte)
             }
-            let frame = run.stack.pop() catch {
-                _ => SfcCompFrame { name: "", block: false, literal: false }
-            }
+            let frame = run.stack.pop() ?? { SfcCompFrame { name: "", block: false, literal: false } }
             if frame.block || frame.name != tag.name {
                 return sfc_comp_syntax(svelte)
             }

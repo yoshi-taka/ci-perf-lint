@@ -12,9 +12,9 @@ fn parse_semver3(version: str) -> Option<(u64, u64, u64)> {
     if parts.len() != 3 {
         return .None
     }
-    let major = std.num.parse_u64(parts[0]) catch { _ => return .None }
-    let minor = std.num.parse_u64(parts[1]) catch { _ => return .None }
-    let patch = std.num.parse_u64(parts[2]) catch { _ => return .None }
+    let major = std.num.parse_u64(parts[0]) ?? { return .None }
+    let minor = std.num.parse_u64(parts[1]) ?? { return .None }
+    let patch = std.num.parse_u64(parts[2]) ?? { return .None }
     // Reject signs or spaces that parse_u64 might accept.
     for p in parts {
         let i: u64 = 0

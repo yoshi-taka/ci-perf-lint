@@ -233,14 +233,14 @@ fn ccd_local_path(
             return .None
         }
     }
-    let resolved = std.path.resolve(target) catch { _ => {
+    let resolved = std.path.resolve(target) ?? {
         ccd_push_warning(
             mut warnings,
             source_rel,
             "configuration is missing or generated at runtime: ${value}",
         )
         return .None
-    } }
+    }
     if !ccd_path_inside(root_abs, resolved) {
         ccd_push_warning(
             mut warnings,
@@ -471,7 +471,7 @@ fn ccd_walk_steps(
 
 fn ccd_collect_references(source: str) -> CcdRefs {
     let refs = CcdRefs.new()
-    let doc = YamlDoc.parse(source) catch { _ => return refs }
+    let doc = YamlDoc.parse(source) ?? { return refs }
     let .Some(root) = doc.root() else { return refs }
     if doc.kind(root) != .Map {
         return refs
@@ -616,7 +616,7 @@ fn ccd_packed_jobs(
     source_abs: str,
 ) needs { std.sys.Fs } {
     let source_rel = ccd_rel_from_root(state.root_abs, source_abs)
-    let pack_root = match ccd_local_path(
+    let _pack_root = match ccd_local_path(
         directory,
         source_rel,
         state.root_abs.clone(),
@@ -643,8 +643,8 @@ fn ccd_packed_jobs(
         .None => return
     }
     let jobs_abs = jobs_dir.0.clone()
-    let jobs_rel = jobs_dir.1.clone()
-    let entries = std.sys.Fs.list(jobs_abs) catch { _ => return }
+    let _jobs_rel = jobs_dir.1.clone()
+    let entries = std.sys.Fs.list(jobs_abs) ?? { return }
     let names: Vec<str> = Vec.new()
     let counts: Map<str, u64> = Map.new()
     for entry in entries {
@@ -728,16 +728,16 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
         .Err(_) => 0
     }
     if size > 5_000_000 {
-        let _ = state.active.pop() catch { _ => "" }
+        let _ = state.active.pop() ?? { "" }
         return
     }
-    let source = std.sys.Fs.read_text(file_abs) catch { _ => {
-        let _ = state.active.pop() catch { _ => "" }
+    let source = std.sys.Fs.read_text(file_abs) ?? {
+        let _ = state.active.pop() ?? ""
         return
-    } }
+    }
     let refs = ccd_collect_references(source)
     if !refs.setup {
-        let _ = state.active.pop() catch { _ => "" }
+        let _ = state.active.pop() ?? { "" }
         return
     }
     for msg in refs.warnings.clone() {
@@ -821,7 +821,7 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
                 continue
             }
             if producer.append {
-                if std.sys.Fs.exists(candidate) catch { _ => false } {
+                if std.sys.Fs.exists(candidate) ?? { false } {
                     ccd_push_warning(
                         mut state.warnings,
                         file_rel,
@@ -853,7 +853,7 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
         }
         ccd_visit(mut state, target, depth + 1)
     }
-    let _ = state.active.pop() catch { _ => "" }
+    let _ = state.active.pop() ?? { "" }
 }
 
 /// Discover local static CircleCI configuration continuations and pack jobs.
@@ -878,12 +878,8 @@ pub fn circleci_discover_configs(
     entry_path: str,
     repo_root: str,
 ) -> CircleciDiscoveryResult needs { std.sys.Fs } {
-    let root_abs = std.path.resolve(repo_root) catch {
-        _ => mbc_posix_normalize(repo_root)
-    }
-    let entry_abs = std.path.resolve(entry_path) catch {
-        _ => mbc_posix_normalize(entry_path)
-    }
+    let root_abs = std.path.resolve(repo_root) ?? { mbc_posix_normalize(repo_root) }
+    let entry_abs = std.path.resolve(entry_path) ?? { mbc_posix_normalize(entry_path) }
     let state = CcdState {
         repo_root: repo_root.clone(),
         root_abs,

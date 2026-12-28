@@ -245,7 +245,7 @@ pub fn sfc_astro_jsx_end(
                 if stack.len() == 0 {
                     return .None
                 }
-                let popped = stack.pop() catch { _ => "" }
+                let popped = stack.pop() ?? { "" }
                 if popped != tag.name {
                     return .None
                 }
@@ -512,7 +512,7 @@ pub fn sfc_astro_extract(source: str) -> SfcExtractResult {
             if stack.len() == 0 {
                 return sfc_astro_syntax(mut ast)
             }
-            let popped = stack.pop() catch { _ => "" }
+            let popped = stack.pop() ?? { "" }
             if popped != tag.name {
                 return sfc_astro_syntax(mut ast)
             }

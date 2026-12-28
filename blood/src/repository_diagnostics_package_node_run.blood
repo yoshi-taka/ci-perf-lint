@@ -57,7 +57,7 @@ fn pnr_requires_node22(spec: str) -> bool {
             if major_text == "*" || major_text == "x" || major_text == "X" {
                 return false
             }
-            let major = std.num.parse_i64(major_text) catch { _ => return false }
+            let major = std.num.parse_i64(major_text) ?? { return false }
             if op == "<" || op == "<=" {
                 if major <= 22 {
                     mut_upper_below_22 = true
@@ -220,7 +220,7 @@ fn pnr_package_allows_node_run(
 fn pnr_script_locations(scan: RepositoryScanContext, manifest_path: str) -> Map<str, (u64, u64)> {
     let out: Map<str, (u64, u64)> = Map.new()
     let .Some(text) = scan.cached_text(manifest_path) else { return out }
-    let doc = YamlDoc.parse(text) catch { _ => return out }
+    let doc = YamlDoc.parse(text) ?? { return out }
     let .Some(root) = doc.root() else { return out }
     let .Some(scripts_node) = doc.get(root, "scripts") else { return out }
     if doc.kind(scripts_node) != .Map {

@@ -240,7 +240,7 @@ fn wd_has_dispatch_endpoint(command: str) -> bool {
         }
         let k = idx + 19
         let mut_end = k
-        let bad = false
+        let _bad = false
         while mut_end < command.len() {
             let b = command.byte(mut_end)
             if wd_is_space(b) || b == 34 || b == 39 {

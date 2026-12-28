@@ -160,7 +160,7 @@ fn rdcx_compose_file_exists(scan: RepositoryScanContext, directory: str, name: s
 fn rdcx_compose_services(scan: RepositoryScanContext, path: str) -> Option<YamlValue> {
     let text_opt = scan.cached_text(path)
     let .Some(text) = text_opt else { return .None }
-    let doc = YamlDoc.parse(text) catch { _ => return .None }
+    let doc = YamlDoc.parse(text) ?? { return .None }
     let .Some(root) = doc.root() else { return .None }
     let value = doc.value(root)
     let services_opt = value.get("services")

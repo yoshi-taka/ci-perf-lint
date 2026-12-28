@@ -409,7 +409,7 @@ fn cx_parse_node_major(version: str) -> Option<u64> {
             return .None
         }
     }
-    let value = std.num.parse_u64(trimmed[start..mut_i].clone()) catch { _ => return .None }
+    let value = std.num.parse_u64(trimmed[start..mut_i].clone()) ?? { return .None }
     .Some(value)
 }
 
@@ -428,7 +428,7 @@ fn cx_extract_node_major(text: str) -> Option<u64> {
             while mut_i < trimmed.len() && trimmed.byte(mut_i) >= 48 && trimmed.byte(mut_i) <= 57 {
                 mut_i += 1
             }
-            let value = std.num.parse_u64(trimmed[start..mut_i].clone()) catch { _ => return .None }
+            let value = std.num.parse_u64(trimmed[start..mut_i].clone()) ?? { return .None }
             return .Some(value)
         }
         i += 1
@@ -512,7 +512,7 @@ fn cx_node_version_from_image(image: str) -> Option<u64> {
                     mut_i += 1
                 }
                 if mut_i > start {
-                    let value = std.num.parse_u64(lower[start..mut_i].clone()) catch { _ => 0 }
+                    let value = std.num.parse_u64(lower[start..mut_i].clone()) ?? { 0 }
                     return .Some(value)
                 }
             }

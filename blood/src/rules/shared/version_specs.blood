@@ -33,7 +33,7 @@ fn vs_parse_digits(text: str, start: u64) -> Option<(u64, u64)> {
     if i == start {
         return .None
     }
-    let value = std.num.parse_u64(text[start..i].clone()) catch { _ => return .None }
+    let value = std.num.parse_u64(text[start..i].clone()) ?? { return .None }
     .Some((value, i))
 }
 
@@ -255,9 +255,9 @@ pub fn version_spec_allows_locked(spec: str, locked: str) -> bool {
     if parts.len() != 3 {
         return false
     }
-    let major = std.num.parse_u64(parts[0].clone()) catch { _ => return false }
-    let minor = std.num.parse_u64(parts[1].clone()) catch { _ => return false }
-    let patch = std.num.parse_u64(parts[2].clone()) catch { _ => return false }
+    let major = std.num.parse_u64(parts[0].clone()) ?? { return false }
+    let minor = std.num.parse_u64(parts[1].clone()) ?? { return false }
+    let patch = std.num.parse_u64(parts[2].clone()) ?? { return false }
     let version = (major, minor, patch)
     let lower_order = vs_cmp(version, bounds.lower)
     if lower_order < 0 || (lower_order == 0 && bounds.lower_exclusive) {
@@ -441,9 +441,9 @@ pub fn version_range_allows_version(spec: str, version: str) -> Option<bool> {
     if parts.len() != 3 {
         return .None
     }
-    let major = std.num.parse_u64(parts[0].clone()) catch { _ => return .None }
-    let minor = std.num.parse_u64(parts[1].clone()) catch { _ => return .None }
-    let patch = std.num.parse_u64(parts[2].clone()) catch { _ => return .None }
+    let major = std.num.parse_u64(parts[0].clone()) ?? { return .None }
+    let minor = std.num.parse_u64(parts[1].clone()) ?? { return .None }
+    let patch = std.num.parse_u64(parts[2].clone()) ?? { return .None }
     for bounds in ranges {
         if vsr_bounds_contain(bounds, (major, minor, patch)) {
             return .Some(true)

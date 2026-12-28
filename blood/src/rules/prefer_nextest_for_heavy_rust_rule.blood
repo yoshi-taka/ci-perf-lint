@@ -493,7 +493,7 @@ fn pnx_count_workspace_members(text: str) -> Option<u64> {
 
 fn pnx_resolve_project(scan: RepositoryScanContext, directory: str, has_nextest_hint: bool) -> Option<RustProject> {
     let mut_current = directory.clone()
-    let default_workspace = ""
+    let _default_workspace = ""
     let fallback_dir = ""
     let found = false
     let depth: u64 = 0

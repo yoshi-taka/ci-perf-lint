@@ -28,7 +28,7 @@ fn cli_join(base: str, leaf: str) -> str {
 }
 
 fn cli_walk_workflows(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(dir) catch { _ => return }
+    let entries = std.sys.Fs.list(dir) ?? { return }
     for entry in entries {
         match entry.kind {
             .Dir => {
@@ -107,7 +107,7 @@ fn cli_scan_gitlab_docs(
             cli_join(repo_root, rel)
         }
         if cli_target_exists(candidate) {
-            let text = std.sys.Fs.read_text(candidate) catch { _ => continue }
+            let text = std.sys.Fs.read_text(candidate) ?? { continue }
             let _ = scan.text_cache.insert(rel.clone(), text)
         }
     }
@@ -188,7 +188,7 @@ fn cli_scan_gitlab_docs(
 }
 
 fn cli_walk_buildkite(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(dir) catch { _ => return }
+    let entries = std.sys.Fs.list(dir) ?? { return }
     for entry in entries {
         match entry.kind {
             .Dir => {
@@ -298,7 +298,7 @@ fn cli_parse_circleci_inputs(
     let docs: Vec<CircleCiDocument> = Vec.new()
     let parse_ms: u64 = 0
     for input in inputs {
-        let source = std.sys.Fs.read_text(input.path) catch { _ => continue }
+        let source = std.sys.Fs.read_text(input.path) ?? { continue }
         let timer = std.time.Timer.start()
         let parsed = if input.job_name.len() > 0 {
             try parse_circleci_fragment(
@@ -348,7 +348,7 @@ fn cli_parse_gitlab_docs(
     let docs: Vec<GitlabCiDocument> = Vec.new()
     let parse_ms: u64 = 0
     for path in paths {
-        let source = std.sys.Fs.read_text(path) catch { _ => continue }
+        let source = std.sys.Fs.read_text(path) ?? { continue }
         let timer = std.time.Timer.start()
         let parsed = try parse_gitlab_ci(path, repo_root, source)
         parse_ms += timer.elapsed_ms()
@@ -367,7 +367,7 @@ fn cli_parse_buildkite_docs(
     let docs: Vec<BuildkitePipeline> = Vec.new()
     let parse_ms: u64 = 0
     for path in paths {
-        let source = std.sys.Fs.read_text(path) catch { _ => continue }
+        let source = std.sys.Fs.read_text(path) ?? { continue }
         let timer = std.time.Timer.start()
         let parsed = try parse_buildkite_pipeline(path, repo_root, source)
         parse_ms += timer.elapsed_ms()
@@ -409,7 +409,7 @@ fn cli_scan_circleci_docs(
             cli_join(repo_root, rel)
         }
         if cli_target_exists(candidate) {
-            let text = std.sys.Fs.read_text(candidate) catch { _ => continue }
+            let text = std.sys.Fs.read_text(candidate) ?? { continue }
             let _ = scan.text_cache.insert(rel.clone(), text)
         }
     }
@@ -420,7 +420,7 @@ fn cli_scan_circleci_docs(
             } else {
                 cli_join(repo_root, rel)
             }
-            let text = std.sys.Fs.read_text(candidate) catch { _ => continue }
+            let text = std.sys.Fs.read_text(candidate) ?? { continue }
             let _ = scan.text_cache.insert(rel.clone(), text)
         }
     }
@@ -573,7 +573,7 @@ fn cli_scan_buildkite_docs(
             cli_join(repo_root, rel)
         }
         if cli_target_exists(candidate) {
-            let text = std.sys.Fs.read_text(candidate) catch { _ => continue }
+            let text = std.sys.Fs.read_text(candidate) ?? { continue }
             let _ = scan.text_cache.insert(rel.clone(), text)
         }
     }
@@ -584,7 +584,7 @@ fn cli_scan_buildkite_docs(
             } else {
                 cli_join(repo_root, rel)
             }
-            let text = std.sys.Fs.read_text(candidate) catch { _ => continue }
+            let text = std.sys.Fs.read_text(candidate) ?? { continue }
             let _ = scan.text_cache.insert(rel.clone(), text)
         }
     }
@@ -736,9 +736,7 @@ fn cli_scan_paths(
     let eval_ms: u64 = 0
     let total_timer = std.time.Timer.start()
     for wf_path in paths {
-        let source = std.sys.Fs.read_text(wf_path) catch {
-            _ => continue
-        }
+        let source = std.sys.Fs.read_text(wf_path) ?? { continue }
         let parse_timer = std.time.Timer.start()
         let parsed = try parse_workflow(wf_path, repo_root, source)
         parse_ms += parse_timer.elapsed_ms()
@@ -946,9 +944,7 @@ fn cli_render_report(
 
 fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
     if options.version {
-        std.sys.Stdio.write_out("${cli_version()}\n") catch {
-            _ => return 2
-        }
+        std.sys.Stdio.write_out("${cli_version()}\n") ?? { return 2 }
         return 0
     }
     for alias in options.resolved_aliases.clone() {
@@ -1011,9 +1007,7 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     }
     if options.show_workflows {
         let selection = cli_render_workflow_selection_with_root(paths, repo_root)
-        std.sys.Stdio.write_out(selection) catch {
-            _ => return 2
-        }
+        std.sys.Stdio.write_out(selection) ?? { return 2 }
         return 0
     }
 
@@ -1108,9 +1102,7 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             } else {
                 outcome.diff.clone()
             }
-            std.sys.Stdio.write_out("$diff_text\n") catch {
-                _ => return 2
-            }
+            std.sys.Stdio.write_out("$diff_text\n") ?? { return 2 }
             let diff_should_fail = cli_fails_on_findings(filtered, options.fail_on)
             return if diff_should_fail { 1 } else { 0 }
         }
@@ -1123,9 +1115,7 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     }
     let should_fail = cli_fails_on_findings(filtered, options.fail_on)
     let output = cli_render_report(options, combined_count, filtered)
-    std.sys.Stdio.write_out(output) catch {
-        _ => return 2
-    }
+    std.sys.Stdio.write_out(output) ?? { return 2 }
     if should_fail { 1 } else { 0 }
 }
 
@@ -1150,9 +1140,7 @@ fn cli_display_target_path(target: str) -> str needs { std.sys.Env } {
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     match parse_cli_args(args) {
         .Help => {
-            std.sys.Stdio.write_out("${cli_usage()}\n") catch {
-                _ => return 2
-            }
+            std.sys.Stdio.write_out("${cli_usage()}\n") ?? { return 2 }
             0
         }
         .Error(message) => {

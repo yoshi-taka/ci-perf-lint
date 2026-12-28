@@ -684,7 +684,7 @@ fn cx_wasteful_npm_for_steps(
     steps: Vec<CxStep>,
 ) {
     let groups = cx_group_steps(steps)
-    groups.for_each { job_name, job_steps =>
+    groups.for_each { _job_name, job_steps =>
         let commands: Vec<Vec<str>> = Vec.new()
         for step in job_steps.clone() {
             for inv in shell_invocations(step.text, false) {
@@ -1474,7 +1474,7 @@ fn cx_docker_load_for_steps(
     steps: Vec<CxStep>,
 ) {
     let groups = cx_group_steps_by_identity(steps)
-    groups.for_each { identity, entries =>
+    groups.for_each { _identity, entries =>
         if entries.len() == 0 {
             return
         }
@@ -1674,7 +1674,7 @@ fn cx_frozen_lockfile_for_steps(
             if entered_throwaway_dir {
                 continue
             }
-            let ci_enabled = pfl_ci_enabled(command_env)
+            let _ci_enabled = pfl_ci_enabled(command_env)
             if manager == "yarn" && frozen is .None && immutable is .None {
                 let major: Option<str> = .None
                 let yarnrc_present = false

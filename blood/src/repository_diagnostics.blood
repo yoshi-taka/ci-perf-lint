@@ -3783,9 +3783,9 @@ fn rd_moto_version_below_5121(version: str) -> bool {
     if parts.len() != 3 {
         return false
     }
-    let major = std.num.parse_u64(parts[0].clone()) catch { _ => return false }
-    let minor = std.num.parse_u64(parts[1].clone()) catch { _ => return false }
-    let patch = std.num.parse_u64(parts[2].clone()) catch { _ => return false }
+    let major = std.num.parse_u64(parts[0].clone()) ?? { return false }
+    let minor = std.num.parse_u64(parts[1].clone()) ?? { return false }
+    let patch = std.num.parse_u64(parts[2].clone()) ?? { return false }
     rd_triple_cmp((major, minor, patch), (5, 1, 21)) == .Less
 }
 
@@ -3980,7 +3980,7 @@ fn rd_mypy_extract_version(line: str) -> Option<str> {
                 if mut_i < line.len() && (line.byte(mut_i) == 34 || line.byte(mut_i) == 39) {
                     mut_i += 1
                 }
-                let start = mut_i
+                let _start = mut_i
                 let (major, after_major, any_major) = rd_parse_digits_at(line, mut_i)
                 if any_major {
                     let mut_v = "$major"
@@ -4528,11 +4528,11 @@ fn rd_pyright_version_below(v: str) -> bool {
     if parts.len() < 3 {
         return false
     }
-    let major = std.num.parse_u64(parts[0].clone()) catch { _ => return false }
-    let minor = std.num.parse_u64(parts[1].clone()) catch { _ => return false }
+    let major = std.num.parse_u64(parts[0].clone()) ?? { return false }
+    let minor = std.num.parse_u64(parts[1].clone()) ?? { return false }
     let patch_part = parts[2].clone()
     let dot = patch_part.find(".") ?? patch_part.len()
-    let patch = std.num.parse_u64(patch_part[..dot].clone()) catch { _ => return false }
+    let patch = std.num.parse_u64(patch_part[..dot].clone()) ?? { return false }
     // Optional .postN tail only allowed after third component.
     if dot < patch_part.len() {
         let tail = patch_part[dot..].clone()
@@ -4649,7 +4649,7 @@ fn rd_pyright_pins_for(file_name: str, text: str) -> Vec<(str, u64)> {
     }
     if base == "pyproject.toml" {
         let section = ""
-        let dependency_array = false
+        let _dependency_array = false
         let line_no: u64 = 0
         for raw in text.split("\n") {
             line_no += 1
@@ -4660,7 +4660,7 @@ fn rd_pyright_pins_for(file_name: str, text: str) -> Vec<(str, u64)> {
             if line.starts_with("[") {
                 let close = line.find("]") ?? line.len()
                 section = if close > 1 { line[1..close].trim().clone() } else { "" }
-                dependency_array = false
+                _dependency_array = false
                 continue
             }
             let poetry_table = (section.starts_with("tool.poetry") && section.ends_with("dependencies"))
@@ -5284,7 +5284,7 @@ pub fn collect_prefer_vitest_performance_milestone(context: RuleContext) -> Vec<
             .None => continue
         }
         let target = milestone.0
-        let target_num = std.num.parse_u64(target) catch { _ => continue }
+        let target_num = std.num.parse_u64(target) ?? { continue }
         if rd_triple_cmp(parsed, (target_num, 0, 0)) != .Less {
             continue
         }
@@ -7926,7 +7926,7 @@ pub fn collect_dockerfile_run_cd_instead_of_workdir(context: RuleContext) -> Vec
                             diagnostic.location.line = ins.start_line
                             findings.push(diagnostic)
                         } else {
-                            let diag = findings.pop() catch { _ => continue }
+                            let diag = findings.pop() ?? { continue }
                             let detail = ""
                             for i in 0..offender_lines.len() {
                                 if i > 0 { detail.push("; ") }
@@ -8728,7 +8728,7 @@ fn rd_docker_lightweight_alternative(image: str) -> Option<str> {
         return .None
     }
     let slash = mut_normalized.find("/") ?? mut_normalized.len()
-    let name_part = mut_normalized[..slash].clone()
+    let _name_part = mut_normalized[..slash].clone()
     if slash < mut_normalized.len() {
         return .None
     }
@@ -9000,7 +9000,7 @@ fn rd_docker_useradd_offsets(args: str) -> Vec<str> {
         if !mut_numeric {
             continue
         }
-        let parsed_uid = std.num.parse_u64(uid) catch { _ => continue }
+        let parsed_uid = std.num.parse_u64(uid) ?? { continue }
         if parsed_uid >= 100000 {
             out.push(uid.clone())
         }
@@ -10830,7 +10830,7 @@ pub fn collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(context: Ru
                                 pending[ei].1 = remaining.clone()
                             } else {
                                 let fallback_pair: (str, Vec<str>) = ("", Vec.new())
-                                let _ = pending.remove(ei) catch { _ => fallback_pair }
+                                let _ = pending.remove(ei) ?? { fallback_pair }
                             }
                             break
                         }
@@ -11421,12 +11421,12 @@ pub fn collect_recommend_swc_over_babel(context: RuleContext) -> Vec<Diagnostic>
     }
     let config_names = "babel.config.js|babel.config.cjs|babel.config.mjs|babel.config.ts|babel.config.cts|babel.config.mts|babel.config.json|.babelrc|.babelrc.json|.babelrc.js|.babelrc.cjs|.babelrc.mjs".split("|")
     let mut_config_name = ""
-    let mut_config_text = ""
+    let _mut_config_text = ""
     for name in config_names {
         match scan.cached_text(name) {
             .Some(text) => {
                 mut_config_name = name.clone()
-                mut_config_text = text.clone()
+                _mut_config_text = text.clone()
                 mut_uses_babel = true
                 let lower = ascii_lower(text);
                 for content in rd_babel_quoted_contents(text) {

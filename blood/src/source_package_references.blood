@@ -25,7 +25,7 @@ fn source_package_read_text(
         .Some(cached) => .Some(cached),
         .None => {
             let abs = scan.resolve(filename)
-            let text = std.sys.Fs.read_text(abs) catch { _ => return .None }
+            let text = std.sys.Fs.read_text(abs) ?? { return .None }
             .Some(text)
         }
     }
@@ -36,7 +36,7 @@ fn source_package_expand_braces(pattern: str) -> Option<Vec<str>> {
     pending.push(pattern.clone())
     let result: Vec<str> = Vec.new()
     while pending.len() > 0 {
-        let value = pending.pop() catch { _ => return .None }
+        let value = pending.pop() ?? { return .None }
         let open_opt: Option<u64> = if value.contains("{") {
             .Some(value.find("{") ?? 0)
         } else {

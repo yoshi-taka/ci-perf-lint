@@ -90,7 +90,7 @@ fn mbc_posix_normalize(raw: str) -> str {
         }
         if part == ".." {
             if stack.len() > 0 && stack[stack.len() - 1] != ".." {
-                let popped = stack.pop() catch { _ => "" }
+                let popped = stack.pop() ?? { "" }
                 let _ = popped
             } else if !absolute {
                 stack.push("..")

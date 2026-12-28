@@ -475,7 +475,7 @@ test "source audit preserves suppression and positions across ECMAScript line te
 
 test "source audit discovers dotted targets and preserves artifact suffix rules" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
-        let audit = source_audit_parse(
+        let _audit = source_audit_parse(
             "src/a.ts",
             "import {x} from \"./app.controller\";\nimport(\"./app.controller\");\nimport \"./ambiguous.controller\";\nimport \"./logo.svg\";\n// eslint-disable-next-line import/extensions\nimport \"./app.controller\";\nimport \"./missing.controller\";\nimport \"./app.controller?raw\";",
         )

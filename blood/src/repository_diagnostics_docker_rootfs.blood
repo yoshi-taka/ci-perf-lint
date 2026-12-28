@@ -1756,7 +1756,7 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository_with_cache(
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let repo_root = scan.repo_root.clone()
+    let _repo_root = scan.repo_root.clone()
     let targets = drs_collect_scan_targets(workflows, scan)
     if targets.len() == 0 {
         return findings

@@ -119,7 +119,7 @@ pub struct CircleCiDocument {
 }
 
 fn cc_parse_u64(text: str) -> Option<u64> {
-    let v = std.num.parse_u64(text) catch { _ => return .None }
+    let v = std.num.parse_u64(text) ?? { return .None }
     .Some(v)
 }
 
@@ -2565,9 +2565,7 @@ fn cc_parse_document(
         fail WorkflowParseError.new("CircleCI source too large: $full_path")
     }
     let relative_path = relative_workflow_path(full_path, repo_root)
-    let doc = YamlDoc.parse(source) catch {
-        _ => fail WorkflowParseError.new("Failed to parse CircleCI config $relative_path")
-    }
+    let doc = YamlDoc.parse(source) ?? { fail WorkflowParseError.new("Failed to parse CircleCI config $relative_path") }
     let .Some(root) = doc.root() else {
         fail WorkflowParseError.new("Expected mapping in $full_path")
     }
@@ -2808,7 +2806,7 @@ fn cc_is_digit(ch: u8) -> bool {
 
 fn cc_strip_os_suffix(tag: str) -> str {
     let lower = ascii_lower(tag)
-    let suffixes = "-stretch|-buster|-jessie|-bullseye".split("|")
+    let _suffixes = "-stretch|-buster|-jessie|-bullseye".split("|")
     let out = ""
     let i: u64 = 0
     let n = lower.len()

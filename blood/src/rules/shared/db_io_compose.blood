@@ -350,7 +350,7 @@ fn dbio_compose_read_services(
             .None => continue
         }
         readable += 1
-        let doc = YamlDoc.parse(text) catch { _ => return .None }
+        let doc = YamlDoc.parse(text) ?? { return .None }
         let root = match doc.root() {
             .Some(r) => r,
             .None => return .None

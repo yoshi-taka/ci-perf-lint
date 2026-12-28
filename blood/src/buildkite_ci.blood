@@ -101,7 +101,7 @@ fn bk_parse_int_prefix(text: str) -> Option<u64> {
         return .None
     }
     let digits = text[start..i].clone()
-    let v = std.num.parse_u64(digits) catch { _ => return .None }
+    let v = std.num.parse_u64(digits) ?? { return .None }
     .Some(v)
 }
 
@@ -836,9 +836,7 @@ pub fn parse_buildkite_pipeline(
         fail WorkflowParseError.new("Pipeline source too large: $full_path")
     }
     let relative_path = relative_workflow_path(full_path, repo_root)
-    let doc = YamlDoc.parse(source) catch {
-        _ => fail WorkflowParseError.new("Failed to parse Buildkite pipeline $relative_path")
-    }
+    let doc = YamlDoc.parse(source) ?? { fail WorkflowParseError.new("Failed to parse Buildkite pipeline $relative_path") }
     let .Some(root) = doc.root() else {
         fail WorkflowParseError.new("Expected Buildkite pipeline in $full_path")
     }

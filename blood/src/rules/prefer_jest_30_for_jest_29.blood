@@ -479,9 +479,9 @@ pub fn parse_package_manager_command(words: Vec<str>) -> Option<Pj30ParsedComman
     let action = words[index]
     index += 1
     let script_opt: Option<str> = .None
-    let explicit_run = false
+    let _explicit_run = false
     if action == "run" || action == "run-script" {
-        explicit_run = true
+        _explicit_run = true
         while index < words.len() && words[index].starts_with("-") {
             match pj30_parse_option_token(manager, words, index, mut state) {
                 .Some(next) => index = next,

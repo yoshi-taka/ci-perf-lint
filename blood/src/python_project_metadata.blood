@@ -213,7 +213,7 @@ pub fn read_python_project_metadata(
         }
         if line.starts_with("[") {
             let is_array = line.starts_with("[[")
-            let close = if is_array { "]]" } else { "]" }
+            let _close = if is_array { "]]" } else { "]" }
             let end = if is_array {
                 line.find("]]") ?? line.len()
             } else {

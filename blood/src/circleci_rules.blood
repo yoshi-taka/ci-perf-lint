@@ -570,7 +570,7 @@ fn cr_normalize_posix_path(value: str, base: str) -> str {
         }
         if seg == ".." {
             if parts.len() > 0 {
-                let _ = parts.pop() catch { _ => "" }
+                let _ = parts.pop() ?? { "" }
             }
             continue
         }

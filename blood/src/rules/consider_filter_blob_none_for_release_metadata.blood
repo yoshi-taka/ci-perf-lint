@@ -340,7 +340,7 @@ fn cfb_job_has_unmodeled_work(workflow: WorkflowDocument, job: WorkflowJob) -> b
         match step.uses {
             .Some(u) => {
                 let lower = ascii_lower(u)
-                let allowed_use = false
+                let _allowed_use = false
                 for p in allowed {
                     if lower.starts_with(p) {
                         let found = true

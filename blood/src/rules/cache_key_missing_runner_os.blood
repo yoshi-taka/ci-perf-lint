@@ -107,7 +107,7 @@ fn crc_os_from_label(label: str) -> Option<str> {
     let i: u64 = 0
     let mut_i = i
     while mut_i < label.len() {
-        let b = label.byte(mut_i)
+        let _b = label.byte(mut_i)
         let before_ok = mut_i == 0 || {
             let prev = label.byte(mut_i - 1)
             prev == 45 || prev == 95

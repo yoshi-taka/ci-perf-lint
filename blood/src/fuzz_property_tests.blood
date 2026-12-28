@@ -232,13 +232,13 @@ fn fuzz_memfs_write(path: str, text: str) needs { std.sys.Fs } {
     let slash = path.rfind("/") ?? path.len()
     if slash < path.len() {
         let dir = path[..slash].clone()
-        std.sys.Fs.make_dir_all(dir) catch { _ => {} }
+        std.sys.Fs.make_dir_all(dir) ?? {}
     }
-    std.sys.write_text(path, text) catch { _ => {} }
+    std.sys.write_text(path, text) ?? {}
 }
 
 fn fuzz_memfs_scan(mut scan: RepositoryScanContext, dir: str) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(dir) catch { _ => return }
+    let entries = std.sys.Fs.list(dir) ?? { return }
     for entry in entries {
         let path = if dir == "." { entry.name.clone() } else { "${dir}/${entry.name}" }
         match entry.kind {
@@ -248,7 +248,7 @@ fn fuzz_memfs_scan(mut scan: RepositoryScanContext, dir: str) needs { std.sys.Fs
             }
             _ => {
                 let _ = scan.known_paths.insert(path.clone())
-                let text = std.sys.Fs.read_text(path) catch { _ => "" }
+                let text = std.sys.Fs.read_text(path) ?? { "" }
                 let _ = scan.text_cache.insert(path.clone(), text)
             }
         }

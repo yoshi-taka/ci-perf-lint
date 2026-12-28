@@ -617,7 +617,7 @@ pub fn collect_consider_eslint_warning_rules_off_in_ci_repository(
         erw_legacy_warning_names(pkg.get("eslintConfig") ?? .Null)
     } else if file.ends_with(".js") || file.ends_with(".cjs") {
         // Legacy JS config heuristic is limited to module.exports object with rules.
-        let mut_js_ok = false
+        let _mut_js_ok = false
         let warnings_js: Vec<str> = Vec.new()
         let _ = warnings_js
         if text.contains("module.exports") && text.contains("rules") {

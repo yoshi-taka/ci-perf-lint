@@ -79,7 +79,7 @@ fn rsc_parse_spec(spec: str) -> (Option<u64>, Option<u64>) {
         mut_index += 1
     }
     let major_str = text[major_start..mut_index].clone()
-    let major = std.num.parse_u64(major_str) catch { _ => return (.None, .None) }
+    let major = std.num.parse_u64(major_str) ?? { return (.None, .None) }
     if mut_index >= text.len() || text.byte(mut_index) != 46 {
         return (.Some(major), .None)
     }
@@ -96,7 +96,7 @@ fn rsc_parse_spec(spec: str) -> (Option<u64>, Option<u64>) {
         return (.Some(major), .None)
     }
     let minor_str = text[minor_start..mut_index].clone()
-    let minor = std.num.parse_u64(minor_str) catch { _ => return (.Some(major), .None) }
+    let minor = std.num.parse_u64(minor_str) ?? { return (.Some(major), .None) }
     (.Some(major), .Some(minor))
 }
 
@@ -1048,7 +1048,7 @@ fn rsc_yarn_lock_version(scan: RepositoryScanContext, name: str, spec: str) -> O
         }
         return .None
     }
-    let doc = YamlDoc.parse(text) catch { _ => return .None }
+    let doc = YamlDoc.parse(text) ?? { return .None }
     let root_id = doc.root() ?? return .None
     let root = doc.value(root_id)
     match root {
@@ -1339,7 +1339,7 @@ fn rsc_pnpm_versions_from_text(text: str) -> Map<str, str> {
     }
     let out: Map<str, str> = Map.new()
     let normalized = rsc_pnpm_project_text(text)
-    let doc = YamlDoc.parse(normalized) catch { _ => return out }
+    let doc = YamlDoc.parse(normalized) ?? { return out }
     let root_id = doc.root() ?? return out
     let root = doc.value(root_id)
     let projects_opt: Option<YamlValue> = match root.get("projects") {
@@ -1392,7 +1392,7 @@ fn rsc_yarn_versions_from_text(text: str) -> Map<str, str> {
         }
         return out
     }
-    let doc = YamlDoc.parse(text) catch { _ => return out }
+    let doc = YamlDoc.parse(text) ?? { return out }
     let root_id = doc.root() ?? return out
     let root = doc.value(root_id)
     match root {
@@ -2078,7 +2078,7 @@ fn rsc_parse_u64_slice(text: str, start: u64, end: u64) -> Option<u64> {
     if start >= end {
         return .None
     }
-    let value = std.num.parse_u64(text[start..end].clone()) catch { _ => return .None }
+    let value = std.num.parse_u64(text[start..end].clone()) ?? { return .None }
     .Some(value)
 }
 
@@ -2230,7 +2230,7 @@ fn rsc_collect_husky(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: str)
         }
     }
     if scan.path_exists(scan.resolve(".husky")) {
-        let entries = std.sys.Fs.list(scan.resolve(".husky")) catch { _ => Vec.new() }
+        let entries = std.sys.Fs.list(scan.resolve(".husky")) ?? { Vec.new() }
         for entry in entries {
             if entry.kind == .File && entry.name != ".gitignore" {
                 h.hook_file_count += 1
@@ -3131,15 +3131,13 @@ fn rsc_probe_disk_path(repo_root: str, rel: str) -> str {
 }
 
 fn rsc_probe_read_text(path: str) -> Option<str> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(path) catch { _ => return .None }
+    let text = std.sys.Fs.read_text(path) ?? { return .None }
     .Some(text)
 }
 
 fn rsc_probe_one(repo_root: str, rel: str) -> RscProbeResult needs { std.sys.Fs } {
     let disk = rsc_probe_disk_path(repo_root, rel)
-    let stat_res = std.sys.Fs.stat(disk) catch {
-        _ => std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 }
-    }
+    let stat_res = std.sys.Fs.stat(disk) ?? { std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 } }
     let len = stat_res.len
     let base = rsc_text_basename(rel)
     let text: Option<str> = .None
@@ -3203,7 +3201,7 @@ pub fn build_repository_context_prefix(
             .None => scan.estimated_files = .Some(all_files.len())
         }
     }
-    let root_entries = std.sys.Fs.list(scan.repo_root) catch { _ => Vec.new() }
+    let root_entries = std.sys.Fs.list(scan.repo_root) ?? { Vec.new() }
     for entry in root_entries {
         match entry.kind {
             .Dir => {
@@ -3272,7 +3270,7 @@ pub fn finish_repository_context(
         idx += 1
     }
     for ignored_dir in [".git", ".hg", ".svn", "CVS", "_darcs", "{arch}", "node_modules"] {
-        let st = std.sys.Fs.stat(scan.resolve(ignored_dir)) catch { _ => continue }
+        let st = std.sys.Fs.stat(scan.resolve(ignored_dir)) ?? { continue }
         if st.kind == .Dir {
             let _ = scan.known_dirs.insert(ignored_dir.clone())
         }

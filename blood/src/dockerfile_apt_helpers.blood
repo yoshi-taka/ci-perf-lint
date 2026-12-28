@@ -1041,7 +1041,7 @@ fn dfa_risky_useradd_uid(tokens: Vec<str>) -> Option<str> {
         }
         vi += 1
     }
-    let parsed = std.num.parse_u64(value) catch { _ => return .None }
+    let parsed = std.num.parse_u64(value) ?? { return .None }
     if parsed >= 100000 && parsed <= 9007199254740991 {
         .Some(value)
     } else {

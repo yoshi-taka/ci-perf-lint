@@ -137,7 +137,7 @@ fn source_config_strip_trailing_commas(clean: str) -> str {
 pub fn source_config_parse(text: str) -> Option<std.json.Value> {
     let clean = source_config_strip_comments(text) ?? return .None
     let json = source_config_strip_trailing_commas(clean)
-    let value = std.json.Value.parse(json) catch { _ => return .None }
+    let value = std.json.Value.parse(json) ?? { return .None }
     if !value.is_object() {
         return .None
     }
@@ -146,7 +146,7 @@ pub fn source_config_parse(text: str) -> Option<std.json.Value> {
 
 /// Strict JSON object parse (package.json uses JSON.parse semantics).
 pub fn source_config_parse_strict(text: str) -> Option<std.json.Value> {
-    let value = std.json.Value.parse(text) catch { _ => return .None }
+    let value = std.json.Value.parse(text) ?? { return .None }
     if !value.is_object() {
         return .None
     }

@@ -155,7 +155,7 @@ fn rdpc_load_settings(scan: RepositoryScanContext) -> RdpcSettings {
         let rest = manager[5..].clone()
         let dot = rest.find(".") ?? rest.len()
         let major_text = rest[..dot].clone()
-        let major = std.num.parse_u64(major_text) catch { _ => 0 }
+        let major = std.num.parse_u64(major_text) ?? { 0 }
         if major >= 2 {
             settings.modern_yarn = true
         }
@@ -467,7 +467,7 @@ fn rdpc_package_cache_command(
         let yv = rdpc_env_get(env, "YARN_VERSION") ?? ""
         let y_major_modern = {
             let dot = yv.find(".") ?? yv.len()
-            let major = std.num.parse_u64(yv[..dot].clone()) catch { _ => 0 }
+            let major = std.num.parse_u64(yv[..dot].clone()) ?? { 0 }
             major >= 2
         }
         if settings.modern_yarn || state.modern_yarn || y_major_modern

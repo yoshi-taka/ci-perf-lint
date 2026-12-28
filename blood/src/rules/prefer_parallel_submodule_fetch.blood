@@ -97,7 +97,7 @@ fn psf_jobs_value_state(raw_value: str) -> PsfParallelState {
     if value.len() == 0 || !all_digits(value) {
         return PsfParallelState.Unknown
     }
-    let jobs = std.num.parse_u64(value) catch { _ => return PsfParallelState.Unknown }
+    let jobs = std.num.parse_u64(value) ?? { return PsfParallelState.Unknown }
     psf_jobs_number_state_u64(jobs)
 }
 
@@ -150,7 +150,7 @@ fn psf_count_state(raw: YamlValue) -> PsfCountState {
             if trimmed.len() == 0 || !all_digits(trimmed) {
                 return PsfCountState.Unknown
             }
-            let n = std.num.parse_u64(trimmed) catch { _ => return PsfCountState.Unknown }
+            let n = std.num.parse_u64(trimmed) ?? { return PsfCountState.Unknown }
             PsfCountState.Value(n)
         }
         _ => PsfCountState.Unknown
@@ -179,7 +179,7 @@ fn psf_git_config_env_state(env: Map<str, YamlValue>) -> PsfParallelState {
         if suffix.len() == 0 || !all_digits(suffix) {
             continue
         }
-        let index = std.num.parse_u64(suffix) catch { _ => continue }
+        let index = std.num.parse_u64(suffix) ?? { continue }
         let include = match count {
             .Default => false,
             .Unknown => true,

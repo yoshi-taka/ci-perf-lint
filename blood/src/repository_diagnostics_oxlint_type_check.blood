@@ -38,7 +38,7 @@ fn otc_parse_spec(spec: str) -> (Option<u64>, Option<u64>) {
             while mut_i < n && spec.byte(mut_i) >= 48 && spec.byte(mut_i) <= 57 {
                 mut_i += 1
             }
-            let major = std.num.parse_u64(spec[start..mut_i].clone()) catch { _ => return (.None, .None) }
+            let major = std.num.parse_u64(spec[start..mut_i].clone()) ?? { return (.None, .None) }
             if mut_i < n && spec.byte(mut_i) == 46 {
                 let ms = mut_i + 1
                 let mut_j = ms
@@ -46,7 +46,7 @@ fn otc_parse_spec(spec: str) -> (Option<u64>, Option<u64>) {
                     mut_j += 1
                 }
                 if mut_j > ms {
-                    let minor = std.num.parse_u64(spec[ms..mut_j].clone()) catch { _ => return (.Some(major), .None) }
+                    let minor = std.num.parse_u64(spec[ms..mut_j].clone()) ?? { return (.Some(major), .None) }
                     return (.Some(major), .Some(minor))
                 }
             }

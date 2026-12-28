@@ -1521,7 +1521,7 @@ fn ssa_remove_vec_u64(mut v: Vec<u64>, x: u64) {
     let i = 0
     while i < v.len() {
         if v[i] == x {
-            let _ = v.remove(i) catch { _ => 0u64 }
+            let _ = v.remove(i) ?? { 0u64 }
             return
         }
         i += 1
@@ -1530,7 +1530,7 @@ fn ssa_remove_vec_u64(mut v: Vec<u64>, x: u64) {
 
 fn ssa_pop_scope(mut scope_stack: Vec<i64>) {
     if scope_stack.len() > 1 {
-        let _ = scope_stack.pop() catch { _ => 0i64 }
+        let _ = scope_stack.pop() ?? { 0i64 }
     }
 }
 
@@ -1645,7 +1645,7 @@ pub fn ssa_scan_snapshots(
                 mut_k -= 1
                 if arrow_pops[mut_k] == i {
                     ssa_pop_scope(mut scope_stack)
-                    let _ = arrow_pops.remove(mut_k) catch { _ => 0u64 }
+                    let _ = arrow_pops.remove(mut_k) ?? { 0u64 }
                     mut_found_pop = true
                     break
                 }
@@ -2077,7 +2077,7 @@ pub fn ssa_scan_snapshots(
 
 fn ssa_pop_scope_new(mut scope_stack: Vec<i64>) {
     if scope_stack.len() > 1 {
-        let _ = scope_stack.pop() catch { _ => 0i64 }
+        let _ = scope_stack.pop() ?? { 0i64 }
     }
 }
 

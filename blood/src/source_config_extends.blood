@@ -15,7 +15,7 @@ pub fn source_config_loader_new(
     scan: RepositoryScanContext,
     inventory: Set<str>,
 ) -> SourceConfigLoader needs { std.sys.Fs } {
-    let canonical = std.path.resolve(scan.repo_root) catch { _ => "" }
+    let canonical = std.path.resolve(scan.repo_root) ?? { "" }
     let root_opt: Option<str> = if canonical.len() > 0 { .Some(canonical) } else { .None }
     SourceConfigLoader {
         inventory: inventory.clone(),
@@ -40,12 +40,10 @@ pub fn SourceConfigLoader.read_config(
         .Some(cached) => cached,
         .None => {
             let abs = scan.resolve(filename)
-            let read = std.sys.Fs.read_text(abs) catch {
-                _ => {
+            let read = std.sys.Fs.read_text(abs) ?? {
                     loader.warn("Source resolution incomplete: invalid, unreadable or oversized static config $filename.")
                     return .None
                 }
-            }
             read
         }
     }
@@ -76,11 +74,11 @@ pub fn SourceConfigLoader.safe_file(
         return .None
     }
     let abs = scan.resolve(candidate)
-    let stat_result = std.sys.Fs.stat(abs) catch { _ => return source_config_loader_virtual_file(loader, scan, candidate) }
+    let stat_result = std.sys.Fs.stat(abs) ?? { return source_config_loader_virtual_file(loader, scan, candidate) }
     if stat_result.kind != .File {
         return .None
     }
-    let canonical = std.path.resolve(abs) catch { _ => return .None }
+    let canonical = std.path.resolve(abs) ?? { return .None }
     let root = match loader.root_canonical {
         .Some(value) => value,
         .None => return .None
