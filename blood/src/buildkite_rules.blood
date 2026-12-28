@@ -700,7 +700,7 @@ pub fn collect_buildkite_docker_compose_run_without_prebuild(
             let has_build = false
             let ci: u64 = 0
             while ci < max_len {
-                match br_scan_cached_text(scan_opt.clone(), candidates[ci].clone()) {
+                match br_scan_cached_text(scan_opt, candidates[ci].clone()) {
                     .Some(text) => {
                         if br_compose_declares_build(text, group.service.clone()) {
                             has_build = true
@@ -1195,7 +1195,7 @@ pub fn collect_buildkite_missing_cancel_on_build_failing(
                 si += 1
                 continue
             }
-            let evidence = bk_step_deploy_evidence(pipeline.clone(), step.clone(), scan_opt.clone())
+            let evidence = bk_step_deploy_evidence(pipeline.clone(), step.clone(), scan_opt)
             let deploys = evidence != "no-evidence"
             if step.parallelism >= 2 && !deploys {
                 concurrent_step = .Some(si)
@@ -1503,7 +1503,7 @@ pub fn collect_buildkite_missing_if_changed(
                 let evidence = bk_step_deploy_evidence(
                     pipeline.clone(),
                     step.clone(),
-                    scan_opt.clone(),
+                    scan_opt,
                 )
                 if evidence != "no-evidence" {
                     any = true
@@ -1529,7 +1529,7 @@ pub fn collect_buildkite_missing_if_changed(
             if bk_only_annotates_or_sets_metadata(step.clone()) {
                 continue
             }
-            if bk_step_only_untraceable_script(step.clone(), scan_opt.clone()) {
+            if bk_step_only_untraceable_script(step.clone(), scan_opt) {
                 continue
             }
             if !bk_step_commands_heavy(step.clone()) {

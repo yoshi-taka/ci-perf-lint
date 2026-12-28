@@ -449,7 +449,7 @@ pub fn collect_circleci_parallelism_without_test_splitting_with_scan(
                 if step.step_type != "run" {
                     continue
                 }
-                let trace = trace_command_references(step.command.clone(), scan_opt.clone())
+                let trace = trace_command_references(step.command.clone(), scan_opt)
                 mut_traced_text.push("\n")
                 mut_traced_text.push(trace.text.clone())
                 if trace.delegates || trace.unresolved {

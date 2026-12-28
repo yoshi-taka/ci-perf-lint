@@ -343,7 +343,7 @@ fn cj_worker_evidence(
             }
         }
         for candidate in candidates {
-            match cj_read_text(scan_opt.clone(), candidate) {
+            match cj_read_text(scan_opt, candidate) {
                 .Some(text) => {
                     let ev = cj_config_worker_evidence(text)
                     if ev.0 { absolute = true }
@@ -553,11 +553,11 @@ pub fn collect_circleci_jest_without_max_workers(
                     continue
                 }
                 let work_dir = cj_step_working_directory(job.clone(), step.clone())
-                let indirect = cj_is_indirect(scan_opt.clone(), step.command.clone(), work_dir.clone())
+                let indirect = cj_is_indirect(scan_opt, step.command.clone(), work_dir.clone())
                 if !cj_is_direct_jest(step.command.clone()) && !indirect {
                     continue
                 }
-                let evidence = cj_worker_evidence(scan_opt.clone(), step.command.clone(), work_dir)
+                let evidence = cj_worker_evidence(scan_opt, step.command.clone(), work_dir)
                 if evidence.0 {
                     continue
                 }

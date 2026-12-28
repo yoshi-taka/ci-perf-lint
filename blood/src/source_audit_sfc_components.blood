@@ -351,7 +351,7 @@ fn sfc_comp_svelte_expression(mut run: SfcCompRun, source: str, start: u64, end:
             }
             let words: Vec<str> = Vec.new()
             words.push("as".clone())
-            let split_opt = sfc_separator(source, tokens.clone(), words)
+            let split_opt = sfc_separator(source, tokens, words)
             let split = match split_opt {
                 .Some(v) => v,
                 .None => return false,

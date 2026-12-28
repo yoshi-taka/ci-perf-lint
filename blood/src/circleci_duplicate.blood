@@ -503,7 +503,7 @@ fn cd_job_signatures(
             .Some(raw) => cd_resolve_expression(raw, params.clone()),
             .None => .None
         }
-        let trace = trace_command_references(step.command.clone(), scan_opt.clone())
+        let trace = trace_command_references(step.command.clone(), scan_opt)
         for segment in shell_command_segments(trace.text.clone()) {
             let commands = shell_commands(segment)
             let tokens = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
@@ -752,7 +752,7 @@ pub fn collect_circleci_duplicate_test_across_jobs_with_scan(
                 effective,
                 job.clone(),
                 inv.parameters.clone(),
-                scan_opt.clone(),
+                scan_opt,
             )
             let mut_found = false
             let si: u64 = 0

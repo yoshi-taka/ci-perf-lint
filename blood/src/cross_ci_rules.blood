@@ -682,7 +682,7 @@ pub fn collect_prefer_node_run_over_npm_run_buildkite(
     scan_opt: Option<RepositoryScanContext>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let repo_node = cx_repo_node_version_opt(scan_opt.clone())
+    let repo_node = cx_repo_node_version_opt(scan_opt)
     match repo_node {
         .Some(version) => {
             if version < 22 {
@@ -707,7 +707,7 @@ pub fn collect_prefer_node_run_over_npm_run_buildkite(
                 let npm_run_opt = detect_simple_npm_run_from_text(command)
                 let .Some(npm_run) = npm_run_opt else { continue }
                 if cx_has_known_hooks_in_scan(
-                    scan_opt.clone(),
+                    scan_opt,
                     npm_run.script.clone(),
                     ".".clone(),
                 ) {
@@ -720,7 +720,7 @@ pub fn collect_prefer_node_run_over_npm_run_buildkite(
                 } else {
                     "(unnamed)".clone()
                 }
-                let evidence = cx_compatibility_evidence(scan_opt.clone(), npm_run.script.clone())
+                let evidence = cx_compatibility_evidence(scan_opt, npm_run.script.clone())
                 let message = "Step \"${label}\" runs package script \"${npm_run.script}\" through npm run.".clone()
                 let ai = "Review ${doc.relative_path} step \"${label}\" running `npm run ${npm_run.script}`. Only replace it with `${npm_run.replacement}` after checking the collected compatibility evidence: ${evidence}".clone()
                 let line = if step.command_line > 0 { step.command_line } else { step.line }
@@ -744,7 +744,7 @@ pub fn collect_prefer_node_run_over_npm_run_circleci(
     scan_opt: Option<RepositoryScanContext>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let repo_node = cx_repo_node_version_opt(scan_opt.clone())
+    let repo_node = cx_repo_node_version_opt(scan_opt)
     for doc in docs {
         for job in doc.jobs.clone() {
             let image_node: Option<u64> = {
@@ -778,7 +778,7 @@ pub fn collect_prefer_node_run_over_npm_run_circleci(
                     ".".clone()
                 }
                 if cx_has_known_hooks_in_scan(
-                    scan_opt.clone(),
+                    scan_opt,
                     npm_run.script.clone(),
                     directory,
                 ) {
@@ -791,7 +791,7 @@ pub fn collect_prefer_node_run_over_npm_run_circleci(
                 } else {
                     "(unnamed)".clone()
                 }
-                let evidence = cx_compatibility_evidence(scan_opt.clone(), npm_run.script.clone())
+                let evidence = cx_compatibility_evidence(scan_opt, npm_run.script.clone())
                 let message = "Job \"${job.name}\" step \"${step_label}\" runs package script \"${npm_run.script}\" through npm run.".clone()
                 let ai = "Review ${doc.relative_path} job \"${job.name}\" step running `npm run ${npm_run.script}`. Only replace it with `${npm_run.replacement}` after checking the collected compatibility evidence: ${evidence}".clone()
                 let line = if step.command_line > 0 { step.command_line } else { step.line }
@@ -815,7 +815,7 @@ pub fn collect_prefer_node_run_over_npm_run_gitlab(
     scan_opt: Option<RepositoryScanContext>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
-    let repo_node = cx_repo_node_version_opt(scan_opt.clone())
+    let repo_node = cx_repo_node_version_opt(scan_opt)
     for doc in docs {
         for job in doc.jobs.clone() {
             let image_node: Option<u64> = if job.image.len() > 0 {
@@ -832,13 +832,13 @@ pub fn collect_prefer_node_run_over_npm_run_gitlab(
                 let npm_run_opt = detect_simple_npm_run_from_text(entry.text.clone())
                 let .Some(npm_run) = npm_run_opt else { continue }
                 if cx_has_known_hooks_in_scan(
-                    scan_opt.clone(),
+                    scan_opt,
                     npm_run.script.clone(),
                     ".".clone(),
                 ) {
                     continue
                 }
-                let evidence = cx_compatibility_evidence(scan_opt.clone(), npm_run.script.clone())
+                let evidence = cx_compatibility_evidence(scan_opt, npm_run.script.clone())
                 let message = "Job \"${job.name}\" runs package script \"${npm_run.script}\" through npm run.".clone()
                 let ai = "Review ${doc.relative_path} job \"${job.name}\" running `npm run ${npm_run.script}`. Only replace it with `${npm_run.replacement}` after checking the collected compatibility evidence: ${evidence}".clone()
                 let line = if job.script_line > 0 { job.script_line } else { entry.line }

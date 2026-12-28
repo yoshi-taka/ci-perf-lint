@@ -1194,28 +1194,40 @@ pub fn RepositoryScanContext.lazy_text_read_cached(
     }
 }
 
-fn rsc_read_text_optional(path: str) -> Option<str> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(path) catch { _ => return .None }
-    .Some(text)
+struct RscFilteredRead {
+    failed: bool
+    text: Option<str>
 }
 
-fn rsc_read_texts_parallel(
+fn rsc_filtered_read_one(path: str, needle: str) -> RscFilteredRead needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        _ => return RscFilteredRead { failed: true, text: .None }
+    }
+    if text.contains(needle) {
+        RscFilteredRead { failed: false, text: .Some(text) }
+    } else {
+        RscFilteredRead { failed: false, text: .None }
+    }
+}
+
+fn rsc_filtered_reads_parallel(
     disk_paths: Vec<str>,
-) -> Vec<Option<str>> needs { std.sys.Fs, std.tasks.Tasks } {
+    needle: str,
+) -> Vec<RscFilteredRead> needs { std.sys.Fs, std.tasks.Tasks } {
     let n = disk_paths.len()
     if n == 0 {
         return Vec.new()
     }
     let next = std.sync.Atomic.new<u64>(0)
     let parts = std.tasks.run_workers(parallel_index_workers(n), |_wi| {
-        let claimed: Vec<ParallelIndexed<Option<str>>> = Vec.new()
+        let claimed: Vec<ParallelIndexed<RscFilteredRead>> = Vec.new()
         loop {
             let i = next.fetch_add(1u64, std.sync.Ordering.AcqRel)
             if i >= n {
                 break
             }
-            let text = rsc_read_text_optional(disk_paths[i].clone())
-            claimed.push(ParallelIndexed { index: i, value: text })
+            let result = rsc_filtered_read_one(disk_paths[i].clone(), needle)
+            claimed.push(ParallelIndexed { index: i, value: result })
         }
         claimed
     })
@@ -1272,21 +1284,24 @@ pub fn RepositoryScanContext.texts_containing(
         }
         i += 1
     }
-    let read_results = rsc_read_texts_parallel(pending_disks)
+    let read_results = rsc_filtered_reads_parallel(pending_disks, needle)
     let pi: u64 = 0
     while pi < pending_indices.len() {
         let idx = pending_indices[pi]
         let key = keys[idx].clone()
-        let read_opt = std.mem.replace<Option<str>>(mut read_results[pi], .None)
-        match read_opt {
-            .Some(text) => {
-                if text.contains(needle) {
+        let read_res = std.mem.replace<RscFilteredRead>(
+            mut read_results[pi],
+            RscFilteredRead { failed: false, text: .None },
+        )
+        if read_res.failed {
+            let _ = cache.missing.insert(key)
+        } else {
+            match read_res.text {
+                .Some(text) => {
                     let _ = cache.texts.insert(key, text)
                     matched[idx] = true
                 }
-            }
-            .None => {
-                let _ = cache.missing.insert(key)
+                .None => {}
             }
         }
         pi += 1

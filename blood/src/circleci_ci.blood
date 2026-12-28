@@ -2753,7 +2753,7 @@ pub fn collect_circleci_unnecessary_setup_remote_docker_with_scan(
                     possible_docker = true
                     break
                 }
-                let trace = trace_command_references(command.clone(), scan_opt.clone())
+                let trace = trace_command_references(command.clone(), scan_opt)
                 if trace.unresolved || cc_command_mentions_docker(trace.text.clone()) {
                     possible_docker = true
                     break
