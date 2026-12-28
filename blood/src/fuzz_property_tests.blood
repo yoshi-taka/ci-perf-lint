@@ -151,3 +151,233 @@ test "seeded property: shell scanner survives mixed syntax and Unicode tokens" (
         i += 1
     }
 }
+
+fn fuzz_utf8_token(mut t: std.Tape) -> str {
+    let tokens: [str; 12] = [
+        "日本語",
+        "✓",
+        "©",
+        "José",
+        "😀",
+        "🚀",
+        "こんにちは",
+        "é",
+        "漢字",
+        "αβγ",
+        "🎉",
+        "ß",
+    ]
+    tokens[t.pick(tokens.len())].clone()
+}
+
+fn fuzz_workflow_all_rules_yaml(mut t: std.Tape) -> str {
+    let token = fuzz_utf8_token(mut t)
+    let token2 = fuzz_utf8_token(mut t)
+    let runs_on = if t.pick(4) == 0 {
+        "[self-hosted, ${token}]".clone()
+    } else if t.pick(4) == 0 {
+        "ubuntu-latest-${token}".clone()
+    } else if t.pick(4) == 0 {
+        "macos-14-${token2}".clone()
+    } else {
+        "ubuntu-24.04-arm-${token}".clone()
+    }
+    let job_if = if t.pick(3) == 0 {
+        "github.ref == 'refs/heads/${token}'".clone()
+    } else if t.pick(3) == 0 {
+        "contains(github.event.head_commit.message, '${token2}') && github.event_name != 'pull_request'".clone()
+    } else {
+        "github.event_name == 'push' && contains(github.ref, '${token}')".clone()
+    }
+    let image = if t.pick(3) == 0 {
+        "node:22-${token}".clone()
+    } else if t.pick(3) == 0 {
+        "ghcr.io/example/${token}:latest".clone()
+    } else {
+        "ubuntu:24.04-${token}".clone()
+    }
+    let cache_path = "~/.cache/${token}\n            node_modules/${token2}".clone()
+    let options = "--opt=${token} --mount=type=cache,id=${token2}".clone()
+    let platforms = "linux/amd64,linux/arm64-${token}".clone()
+    let run_step = if t.pick(3) == 0 {
+        "run: echo \"完了 ${token}\"".clone()
+    } else if t.pick(3) == 0 {
+        "run: |\n          # ${token}\n          echo \"${token2}\"\n          npm ci".clone()
+    } else {
+        "run: ./scripts/${token}.sh".clone()
+    }
+    let extra_run = if t.pick(2) == 0 {
+        "      - run: |\n          # ${token2}\n          echo \"${token}\"\n          npm run build\n".clone()
+    } else {
+        "      - run: echo \"José ✓ © ${token}\"\n".clone()
+    }
+    "name: CI ${token}\non: push\njobs:\n  build-${token}:\n    runs-on: ${runs_on}\n    if: ${job_if}\n    container:\n      image: ${image}\n    services:\n      cache:\n        image: redis:7-${token2}\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n          cache: npm\n      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.11'\n      - uses: actions/cache@v4\n        with:\n          path: |\n            ${cache_path}\n          key: key-${token}\n      - uses: docker/build-push-action@v6\n        with:\n          push: true\n          tags: example:${token}\n          options: ${options}\n          platforms: ${platforms}\n      - ${run_step}\n${extra_run}      - run: echo \"完了\"\n"
+}
+
+fn fuzz_workflow_all_rules_trial(mut t: std.Tape) -> bool {
+    let text = fuzz_workflow_all_rules_yaml(mut t)
+    let parsed = try parse_workflow(".github/workflows/fuzz.yml", "", text.clone())
+    match parsed {
+        .Ok(w) => {
+            let mut_w = w
+            fill_workflow_fact_caches(mut mut_w)
+            let _ = evaluate_all_workflow_rules(mut mut_w)
+        }
+        .Err(_) => {}
+    }
+    true
+}
+
+fn fuzz_memfs_write(path: str, text: str) needs { std.sys.Fs } {
+    let slash = path.rfind("/") ?? path.len()
+    if slash < path.len() {
+        let dir = path[..slash].clone()
+        std.sys.Fs.make_dir_all(dir) catch { _ => {} }
+    }
+    std.sys.write_text(path, text) catch { _ => {} }
+}
+
+fn fuzz_memfs_scan(mut scan: RepositoryScanContext, dir: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { _ => return }
+    for entry in entries {
+        let path = if dir == "." { entry.name.clone() } else { "${dir}/${entry.name}" }
+        match entry.kind {
+            .Dir => {
+                let _ = scan.known_dirs.insert(path.clone())
+                fuzz_memfs_scan(mut scan, path)
+            }
+            _ => {
+                let _ = scan.known_paths.insert(path.clone())
+                let text = std.sys.Fs.read_text(path.clone()) catch { _ => "".clone() }
+                let _ = scan.text_cache.insert(path.clone(), text)
+            }
+        }
+    }
+}
+
+fn fuzz_repo_collector_yaml(mut t: std.Tape) -> str {
+    let token = fuzz_utf8_token(mut t)
+    let wf_parts: [str; 6] = [
+        "      - run: |\n          # ${token}\n          echo \"日本語 ${token}\"\n          npm ci\n".clone(),
+        "      - run: echo \"完了 ✓ ©\"\n".clone(),
+        "      - run: ./scripts/デプロイ.sh\n".clone(),
+        "      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/${token}\n          key: k-${token}\n".clone(),
+        "      - uses: docker/build-push-action@v6\n        with:\n          push: true\n          tags: repo:${token}\n          options: --opt=${token}\n          platforms: linux/amd64,linux/arm64-${token}\n".clone(),
+        "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.11'\n".clone(),
+    ]
+    let step = wf_parts[t.pick(wf_parts.len())].clone()
+    fuzz_repo_collector_workflow_yaml(token, step)
+}
+
+fn fuzz_repo_collector_workflow_yaml(token: str, step: str) -> str {
+    "name: CI ${token}\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n${step}      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n          cache: npm\n"
+}
+
+fn fuzz_repo_collector_trial(mut t: std.Tape) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    let token = fuzz_utf8_token(mut t)
+    let token2 = fuzz_utf8_token(mut t)
+    let workflow_yaml = fuzz_repo_collector_yaml(mut t)
+    let parsed = try parse_workflow(".github/workflows/ci.yml", "", workflow_yaml.clone())
+    let workflows: Vec<WorkflowDocument> = Vec.new()
+    match parsed {
+        .Ok(w) => {
+            let mut_w = w
+            fill_workflow_fact_caches(mut mut_w)
+            workflows.push(mut_w)
+        }
+        .Err(_) => {}
+    }
+    fuzz_memfs_write(".github/workflows/ci.yml", workflow_yaml)
+    fuzz_memfs_write(
+        "package.json",
+        "{\"name\":\"demo-${token}\",\"scripts\":{\"build\":\"echo ${token}\",\"test\":\"echo ${token2}\",\"lint\":\"eslint .\"},\"devDependencies\":{\"typescript\":\"^5.0.0\",\"eslint\":\"^9.0.0\",\"prettier\":\"^3.0.0\",\"vitest\":\"^1.0.0\",\"@playwright/test\":\"^1.50.0\",\"vite\":\"^5.0.0\",\"jest\":\"^29.0.0\"},\"dependencies\":{\"react\":\"^18.0.0\",\"react-dom\":\"^18.0.0\",\"aws-cdk-lib\":\"2.260.0\",\"cdk\":\"^2.0.0\",\"pydantic\":\"2.0.0\"}}",
+    )
+    fuzz_memfs_write("package-lock.json", "{\"lockfileVersion\":3,\"packages\":{}}")
+    fuzz_memfs_write(
+        "tsconfig.json",
+        "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@/*\":[\"src/*\"]}}}",
+    )
+    fuzz_memfs_write(
+        "vite.config.js",
+        "// ${token}\nexport default { build: { rollupOptions: { external: [\"react\", \"react-dom\"] } } }\n",
+    )
+    fuzz_memfs_write("src/a.ts", "// 日本語 ${token}\nimport { x } from \"./b\";\nexport const a = x;\n")
+    fuzz_memfs_write("src/b.ts", "// José ✓ ${token2}\nexport const x = 1;\n")
+    fuzz_memfs_write(
+        ".circleci/config.yml",
+        "version: 2.1\njobs:\n  build:\n    docker:\n      - image: cimg/node:22-${token}\n    steps:\n      - run:\n          name: テスト ${token}\n          command: |\n            # 日本語コメント ${token2}\n            echo \"完了\"\n            npm ci\n",
+    )
+    fuzz_memfs_write(
+        ".gitlab-ci.yml",
+        "stages: [test]\ntest:\n  image: node:22-${token}\n  script:\n    - echo \"完了 ${token2}\"\n    - npm ci\n",
+    )
+    fuzz_memfs_write(
+        "Cargo.toml",
+        "[package]\nname = \"demo-${token}\"\nversion = \"0.1.0\"\ndescription = \"日本語の説明 ${token2}\"\n[dependencies]\nserde = \"1\"\n",
+    )
+    fuzz_memfs_write("src/lib.rs", "// 日本語 ${token}\npub fn demo() {}\n")
+    fuzz_memfs_write("Gemfile", "source \"https://rubygems.org\"\nruby\ngem \"rails\"\n")
+    fuzz_memfs_write(
+        "Dockerfile",
+        "FROM node:22-${token}\nLABEL description=\"日本語ラベル ${token2}\"\nWORKDIR /app/${token}\nCOPY . .\nRUN apt-get update && apt-get install -y curl\nCMD [\"echo\", \"こんにちは ${token}\"]\n",
+    )
+    fuzz_memfs_write(
+        "docker-compose.yml",
+        "services:\n  app:\n    image: node:22-${token}\n    command: echo \"完了 ${token2}\"\n",
+    )
+    fuzz_memfs_write(
+        "pyproject.toml",
+        "[project]\nname = \"demo-${token}\"\ndescription = \"日本語の説明 ${token2}\"\ndependencies = [\"pydantic>=2.0,<2.13\", \"pytest\", \"numpy>=1.0\", \"pandas>=1.0\", \"scipy>=1.0\", \"moto>=1.0\"]\n[tool.hatch.envs.default]\ndescription = \"日本語 ${token2}\"\n",
+    )
+    fuzz_memfs_write("noxfile.py", "\"\"\"日本語のdocstring ${token}\"\"\"\nimport nox\n@nox.session\ndef tests(session):\n    session.run(\"pytest\")\n")
+    fuzz_memfs_write("mypy.ini", "[mypy]\nplugins = pydantic.mypy\nstrict = true\n")
+    fuzz_memfs_write("hatch.toml", "description = \"日本語 ${token2}\"\n")
+    fuzz_memfs_write("go.mod", "module example.com/${token}\n\ngo 1.22\n")
+    fuzz_memfs_write("pom.xml", "<project><modelVersion>4.0.0</modelVersion><name>日本語 ${token}</name></project>\n")
+    fuzz_memfs_write("build.gradle", "// 日本語 ${token}\nplugins { id 'java' }\n")
+    fuzz_memfs_write("gradle.properties", "org.gradle.jvmargs=-Xmx2g\n")
+    fuzz_memfs_write("Makefile", "all:\n\techo \"完了 ${token}\"\n")
+    fuzz_memfs_write("README.md", "# 日本語 ${token}\n")
+    fuzz_memfs_write(".eslintrc.json", "{\"extends\":\"eslint:recommended\"}")
+    fuzz_memfs_write(".prettierrc", "{\"semi\":false}")
+    fuzz_memfs_write("jest.config.js", "module.exports = { testEnvironment: 'jsdom' };\n")
+    fuzz_memfs_write("playwright.config.ts", "// 日本語 ${token}\nexport default { testDir: './e2e' };\n")
+    fuzz_memfs_write("renovate.json", "{\"extends\":[\"config:recommended\"]}")
+    fuzz_memfs_write("cdk.json", "{\"app\":\"npx ts-node bin/app.ts\",\"context\":{\"日本語\":\"${token}\"}}")
+    fuzz_memfs_write("bunfig.toml", "# 日本語 ${token}\n[install]\noptional = true\n")
+    let scan = RepositoryScanContext.new(".")
+    fuzz_memfs_scan(mut scan, ".")
+    let files = scan.cached_paths()
+    rsc_prime_inventory(mut scan, files)
+    let ctx = finish_repository_context(
+        RuleContext.new(),
+        move scan,
+        workflows.len(),
+        1,
+        0,
+        .Some(".github/workflows/ci.yml".clone()),
+    )
+    ctx.all_workflows = workflows.clone()
+    let _ = collect_repository_diagnostics(mut ctx, workflows)
+    true
+}
+
+test "seeded property: workflow all rules survive mixed executable YAML tokens" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let i: u64 = 0
+    while i < 4 {
+        assert fuzz_workflow_all_rules_trial(mut t)
+        i += 1
+    }
+}
+
+test "seeded property: repository diagnostics survive MemFs fixtures with Unicode" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+        let i: u64 = 0
+        while i < 8 {
+            assert fuzz_repo_collector_trial(mut t)
+            i += 1
+        }
+    }
+}
