@@ -151,6 +151,7 @@ See `ci-perf-lint --help` for all options.
 Requires Blood 0.0.25.
 
 ```sh
+bun install && bun run setup-hooks
 cd blood
 blood check --all-errors
 blood lint

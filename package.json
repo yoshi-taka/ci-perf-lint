@@ -1,0 +1,10 @@
+{
+  "name": "ci-perf-lint-workspace",
+  "private": true,
+  "scripts": {
+    "setup-hooks": "lefthook install"
+  },
+  "devDependencies": {
+    "lefthook": "^2.3.3"
+  }
+}

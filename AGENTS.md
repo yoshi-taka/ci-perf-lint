@@ -6,7 +6,7 @@ This repository is a Blood-only project: the CLI lives in `blood/` and ships as 
 
 - Before commit: `bash scripts/check-blood.sh all` (`blood check --all-errors` + advice-gated `blood lint`).
 - Tests: `cd blood && blood test`.
-- lefthook pre-commit runs the Blood check/lint gate; pre-push checks release tag versions.
+- Hooks: `bun install && bun run setup-hooks`; lefthook pre-commit runs the Blood check/lint gate; pre-push checks release tag versions.
 - Release packaging: `blood/scripts/package-release.sh` (release + LTO + `--strip-blame`); verify with `blood/scripts/verify-release.sh`. See `blood/PACKAGING.md`.
 - Docs site: `cd site && bun run build && bun run test`.
 
