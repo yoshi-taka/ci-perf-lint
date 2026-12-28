@@ -1,7 +1,7 @@
 /** Optional Bun + Z3/WASM check for the Blood-only submodule filter propagation rule.
  * Model scope: post-parse Boolean job/checkout gates. Input parsing, checkout
  * version parsing and runner resolution are outside this model and covered by
- * blood/src/rules/prefer_submodule_filter_propagation_tests.blood.
+ * src/rules/prefer_submodule_filter_propagation_tests.blood.
  */
 import assert from "node:assert/strict";
 import { init, killThreads, type Bool as Z3Bool } from "z3-solver";

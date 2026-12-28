@@ -195,7 +195,7 @@ actions-performance-lint の Blood port で実際に踏んだものだけ。現�
 
 ## この port での回避策まとめ
 
-- yaml は vendored source (`blood/src/vendor_yaml/`) + スパン accessor 追加。
+- yaml は vendored source (`src/vendor_yaml/`) + スパン accessor 追加。
 - fn フィールドは registry (id → match) に分離。
 - `Set<NodeId>` は `Set<u32>` (idx)。
 - Map アクセスは `get(k) ?? fallback`、存在確認は `contains`。

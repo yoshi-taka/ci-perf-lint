@@ -2,6 +2,7 @@ Package {
     name: "actions_performance_lint"
     version: "0.1.0"
     entry: "actions_performance_lint.main"
+    unloaded: ["video/ci_perf_lint.blood"]
     deps: [
         Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true },
         Dep { name: "git", source: .Blood, caps: [.Env, .Fs] }

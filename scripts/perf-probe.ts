@@ -2,7 +2,7 @@
 // Median wall-time probe for the Blood CLI against repository targets.
 //
 // Usage (from anywhere):
-//   bun blood/scripts/perf-probe.ts --blood /tmp/apl-blood --repo /path/to/repo --runs 5
+//   bun scripts/perf-probe.ts --blood /tmp/apl-blood --repo /path/to/repo --runs 5
 
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -14,7 +14,7 @@ interface Options {
 }
 
 function usage(): string {
-  return "Usage: bun blood/scripts/perf-probe.ts [--blood PATH] --repo PATH [--repo PATH...] [--runs N]";
+  return "Usage: bun scripts/perf-probe.ts [--blood PATH] --repo PATH [--repo PATH...] [--runs N]";
 }
 
 function parseArgs(argv: string[]): Options {
@@ -70,7 +70,7 @@ function median(values: number[]): number {
 }
 
 const options = parseArgs(process.argv.slice(2));
-const repoRoot = path.resolve(import.meta.dir, "..", "..");
+const repoRoot = path.resolve(import.meta.dir, "..");
 const blood = path.resolve(options.blood ?? process.env.BLOOD_BIN ?? path.join(process.env.HOME ?? "", ".blood/bin/blood"));
 const argsFor = (repo: string) => [repo, "--format", "json", "--findings-only"];
 

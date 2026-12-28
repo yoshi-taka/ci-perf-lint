@@ -24,9 +24,9 @@ Linux/macOS:
     path: |
       ~/.cache/blood/objs
       ~/.cache/blood/v1/pkgs
-    key: blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-${{ github.sha }}
+    key: blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
     restore-keys: |
-      blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+      blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-
       blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
 ```
 

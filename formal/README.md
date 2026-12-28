@@ -1,4 +1,17 @@
-# Lean pilot: evidence, gates, and finding retention
+# Formal models
+
+## Blood-native checks
+
+Finite Boolean decision models, evidence ordering/combining, CircleCI filter
+rules, and the SourceCache publication reachability model now run in Blood with
+plain `blood test` (`src/formal_models_tests.blood`). They need no Lean,
+Z3, Java, or external solver and run in the normal test suite/CI.
+
+The Lean/Alloy/TLA+/Z3 material below is retained as reference specifications
+and for models not yet ported to Blood. The old TypeScript/Bun harness scripts
+referenced below were removed with the TypeScript implementation.
+
+## Lean pilot: evidence, gates, and finding retention
 
 Run `bun run verify:formal` with Lean **4.35.0** installed (elan reads
 `formal/lean-toolchain`), or set `LEAN_BIN=/absolute/path/to/lean`.

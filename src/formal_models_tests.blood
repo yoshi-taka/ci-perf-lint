@@ -1,0 +1,527 @@
+namespace actions_performance_lint
+
+// Blood-native finite model checks replacing the Lean/Z3/Alloy/TLA harnesses
+// for the parts that are pure Boolean or tiny-state reachability models.
+// Lean proofs remain reference specifications in formal/.
+
+priv fn formal_allowed_strength(strength: EvidenceStrength, minimum: EvidenceStrength) -> bool {
+    match strength {
+        .Strong => true
+        .Medium => minimum != .Strong
+        .Weak => minimum == .Weak
+    }
+}
+
+test "formal: evidence minimum and combine match their independent specifications" {
+    let strengths: [EvidenceStrength; 3] = [
+        EvidenceStrength.Strong,
+        EvidenceStrength.Medium,
+        EvidenceStrength.Weak,
+    ]
+    assert strengths.len() == 3
+    let value_bits: u64 = 0
+    while value_bits < 2 {
+        let value = value_bits == 1
+        for strength in strengths {
+            for minimum in strengths {
+                let signals: Vec<str> = Vec.new()
+                signals.push("cache")
+                let input = GradedEvidence<bool> {
+                    value,
+                    strength,
+                    signals,
+                }
+                let result = meets_minimum(move input, minimum)
+                assert result.value == (value && formal_allowed_strength(strength, minimum))
+                assert result.strength == strength
+                assert result.signals.len() == 1 && result.signals[0] == "cache"
+            }
+        }
+        value_bits += 1
+    }
+    let length: u64 = 0
+    while length <= 4 {
+        let total: u64 = if length == 0 { 1 } else if length == 1 { 3 } else if length == 2 { 9 } else if length == 3 { 27 } else { 81 }
+        let code: u64 = 0
+        while code < total {
+            let rest = code
+            let xs: Vec<EvidenceStrength> = Vec.new()
+            let position: u64 = 0
+            while position < length {
+                let digit = rest % 3
+                rest /= 3
+                xs.push(if digit == 0 { EvidenceStrength.Weak } else if digit == 1 { EvidenceStrength.Medium } else { EvidenceStrength.Strong })
+                position += 1
+            }
+            let has_medium = false
+            let has_strong = false
+            for item in xs {
+                if item == .Medium { has_medium = true }
+                if item == .Strong { has_strong = true }
+            }
+            let expected = if has_strong { EvidenceStrength.Strong } else if has_medium { EvidenceStrength.Medium } else { EvidenceStrength.Weak }
+            assert combine_strength(xs) == expected
+            code += 1
+        }
+        length += 1
+    }
+}
+
+test "formal: cache key missing runner OS is exhaustive over Boolean inputs and resolutions" {
+    let resolutions: [OutputKeyResolution; 3] = [
+        OutputKeyResolution.OsDiscriminating,
+        OutputKeyResolution.MissingOs,
+        OutputKeyResolution.Unknown,
+    ]
+    let accepted: u64 = 0
+    let bits: u64 = 0
+    while bits < 32 {
+        let multi_os = (bits & 1) != 0
+        let cache_allowed = (bits & 2) != 0
+        let gated = (bits & 4) != 0
+        let os_discriminating = (bits & 8) != 0
+        let has_step_output_reference = (bits & 16) != 0
+        for resolution in resolutions {
+            let input = CacheKeyDecisionInput {
+                multi_os,
+                cache_allowed,
+                gated,
+                os_discriminating,
+                has_step_output_reference,
+                output_resolution: resolution,
+            }
+            let expected = multi_os && cache_allowed && !gated && !os_discriminating && (!has_step_output_reference || resolution == .MissingOs)
+            let got = should_flag_cache_key(input)
+            assert got == expected
+            if got { accepted += 1 }
+        }
+        bits += 1
+    }
+    assert accepted > 0
+}
+
+test "formal: Docker load decision is exhaustive" {
+    let accepted: u64 = 0
+    let bits: u64 = 0
+    while bits < 8 {
+        let loads_image = (bits & 1) != 0
+        let resolved_tags = (bits & 2) != 0
+        let used_later = (bits & 4) != 0
+        let got = should_flag_unused_loaded_image(DockerLoadDecisionInput { loads_image, resolved_tags, used_later })
+        assert got == (loads_image && resolved_tags && !used_later)
+        if got { accepted += 1 }
+        bits += 1
+    }
+    assert accepted == 1
+}
+
+test "formal: Fast Cache Action and node_modules cache decisions are exhaustive" {
+    let fast: u64 = 0
+    let npm: u64 = 0
+    let bits: u64 = 0
+    while bits < 8 {
+        let a = (bits & 1) != 0
+        let b = (bits & 2) != 0
+        let c = (bits & 4) != 0
+        let got_fast = should_prefer_fast_cache_action(FastCacheActionDecisionInput {
+            uses_cache_action: a,
+            cache_action_runs_under_mode: b,
+            uses_fast_cache_action: c,
+        })
+        assert got_fast == (a && b && !c)
+        if got_fast { fast += 1 }
+        let got_npm = should_flag_node_modules_cache(NodeModulesCacheDecisionInput {
+            restores_node_modules: a,
+            runs_npm_ci: b,
+            npm_ci_guarded: c,
+        })
+        assert got_npm == (a && b && !c)
+        if got_npm { npm += 1 }
+        bits += 1
+    }
+    assert fast == 1 && npm == 1
+}
+
+test "formal: matrix artifact and reusable matrix decisions are exhaustive" {
+    let bits: u64 = 0
+    let artifact_found: u64 = 0
+    let reusable_found: u64 = 0
+    while bits < 32 {
+        let a = (bits & 1) != 0
+        let b = (bits & 2) != 0
+        let c = (bits & 4) != 0
+        let d = (bits & 8) != 0
+        let e = (bits & 16) != 0
+        let artifact = should_flag_matrix_artifact_name(MatrixArtifactDecisionInput {
+            has_matrix: a,
+            may_have_multiple_legs: b,
+            uploads_artifact: c,
+            name_is_static: d,
+            gated_by_matrix: e,
+        })
+        assert artifact == (a && b && c && d && !e)
+        if artifact { artifact_found += 1 }
+        let reusable = should_flag_reusable_matrix(ReusableMatrixDecisionInput {
+            matrix_present: a,
+            multi_leg: b,
+            matrix_referenced: c,
+        })
+        assert reusable == (a && b && !c)
+        if reusable { reusable_found += 1 }
+        bits += 1
+    }
+    assert artifact_found == 1 && reusable_found == 4
+}
+
+test "formal: npm audit and parallel checkout decisions are exhaustive" {
+    let audit_found: u64 = 0
+    let checkout_found: u64 = 0
+    let bits: u64 = 0
+    while bits < 32 {
+        let a = (bits & 1) != 0
+        let b = (bits & 2) != 0
+        let c = (bits & 4) != 0
+        let d = (bits & 8) != 0
+        let e = (bits & 16) != 0
+        let audit = should_flag_npm_audit(NpmAuditDecisionInput {
+            is_github: a,
+            has_github_push_or_pull_request: b,
+            workflow_is_security_named: c,
+            entry_is_security_named: d,
+            has_audit_command: e,
+        })
+        let expected_audit = if !e || d {
+            false
+        } else if !a {
+            true
+        } else {
+            b && !c
+        }
+        assert audit == expected_audit
+        if audit { audit_found += 1 }
+        let checkout = should_recommend_parallel_checkout(ParallelCheckoutDecisionInput {
+            large_checkout: a,
+            hosted_linux_or_macos: b,
+            has_checkout: c,
+            parallel_checkout_configured: d,
+            sparse_checkout_configured: e,
+        })
+        assert checkout == (a && b && c && !d && !e)
+        if checkout { checkout_found += 1 }
+        bits += 1
+    }
+    assert audit_found > 0 && checkout_found == 1
+}
+
+test "formal: parallel submodule fetch and apple cross-compile decisions are exhaustive" {
+    let submodule_found: u64 = 0
+    let apple_found: u64 = 0
+    let bits: u64 = 0
+    while bits < 32 {
+        let a = (bits & 1) != 0
+        let b = (bits & 2) != 0
+        let c = (bits & 4) != 0
+        let d = (bits & 8) != 0
+        let e = (bits & 16) != 0
+        let submodule = should_recommend_parallel_submodule_fetch(ParallelSubmoduleFetchDecisionInput {
+            multiple_submodules: a,
+            job_enabled: b,
+            supported_hosted_runner: c,
+            checkout_fetches_submodules: d,
+            parallel_fetch_configured: e,
+        })
+        assert submodule == (a && b && c && d && !e)
+        if submodule { submodule_found += 1 }
+        let apple = should_flag_apple_cross_compile_on_macos(AppleCrossCompileDecisionInput {
+            hosted_macos: a,
+            build_only: b,
+            explicit_apple_cross_target: c,
+            no_mac_specific_work: d,
+            no_opaque_execution: e,
+        })
+        assert apple == (a && b && c && d && e)
+        if apple { apple_found += 1 }
+        bits += 1
+    }
+    assert submodule_found == 1 && apple_found == 1
+}
+
+test "formal: service sleep and per-run cache key severities are exhaustive" {
+    let service_none: u64 = 0
+    let service_warning: u64 = 0
+    let service_suggestion: u64 = 0
+    let key_none: u64 = 0
+    let key_warning: u64 = 0
+    let key_suggestion: u64 = 0
+    let bits: u64 = 0
+    while bits < 8 {
+        let a = (bits & 1) != 0
+        let b = (bits & 2) != 0
+        let c = (bits & 4) != 0
+        let service = service_sleep_severity(ServiceSleepDecisionInput {
+            has_services: a,
+            has_fixed_sleep: b,
+            long_sleep: c,
+        })
+        if !a || !b {
+            assert service == .None
+            service_none += 1
+        } else if c {
+            assert service == .Warning
+            service_warning += 1
+        } else {
+            assert service == .Suggestion
+            service_suggestion += 1
+        }
+        let key = per_run_cache_key_severity(PerRunCacheKeyDecisionInput {
+            dependency_cache: a,
+            per_run_key: b,
+            has_restore_keys: c,
+        })
+        if !a || !b {
+            assert key == .None
+            key_none += 1
+        } else if c {
+            assert key == .Suggestion
+            key_suggestion += 1
+        } else {
+            assert key == .Warning
+            key_warning += 1
+        }
+        bits += 1
+    }
+    assert service_none == 6 && service_warning == 1 && service_suggestion == 1
+    assert key_none == 6 && key_warning == 1 && key_suggestion == 1
+}
+
+test "formal: prek, Docker GHA cache, and shard matrix decisions are exhaustive" {
+    let prek_found: u64 = 0
+    let cache_found: u64 = 0
+    let bits: u64 = 0
+    while bits < 16 {
+        let a = (bits & 1) != 0
+        let b = (bits & 2) != 0
+        let c = (bits & 4) != 0
+        let d = (bits & 8) != 0
+        let prek = should_prefer_prek(PrekDecisionInput {
+            uses_pre_commit_action: a,
+            runs_pre_commit: b,
+            uses_prek_action: c,
+            runs_prek: d,
+        })
+        assert prek == ((a || b) && !(c || d))
+        if prek { prek_found += 1 }
+        let cache = should_flag_unmatched_cache_export(CacheExportImportInput {
+            exported: a,
+            imported: b,
+        })
+        assert cache == (a && !b)
+        if cache { cache_found += 1 }
+        bits += 1
+    }
+    assert prek_found == 3 && cache_found == 4
+    let known: [Option<u64>; 6] = [
+        .None,
+        .Some(1),
+        .Some(2),
+        .Some(3),
+        .Some(4),
+        .Some(6),
+    ]
+    let mismatch_found: u64 = 0
+    for denominator in known {
+        for count in known {
+            let got = shard_denominator_mismatches(denominator, count)
+            let expected = match denominator {
+                .Some(d) => match count {
+                    .Some(c) => d != c,
+                    .None => false
+                },
+                .None => false
+            }
+            assert got == expected
+            if got { mismatch_found += 1 }
+        }
+    }
+    assert mismatch_found == 20
+}
+
+test "formal: workflow input condition decision is exhaustive" {
+    let types: [DeclaredInputType; 4] = [
+        DeclaredInputType.Boolean,
+        DeclaredInputType.Number,
+        DeclaredInputType.String,
+        DeclaredInputType.Unknown,
+    ]
+    let usages: [InputUsage; 5] = [
+        InputUsage.Bare,
+        InputUsage.StringLiteral,
+        InputUsage.BooleanLiteral,
+        InputUsage.NumberLiteral,
+        InputUsage.Other,
+    ]
+    let broken: u64 = 0
+    for kind in types {
+        for usage in usages {
+            let via_bits: u64 = 0
+            while via_bits < 2 {
+                let via_event_inputs = via_bits == 1
+                let got = workflow_input_condition_is_broken(WorkflowInputConditionDecisionInput {
+                    declared_type: kind,
+                    usage,
+                    via_event_inputs,
+                })
+                let expected = if kind == .Boolean {
+                    if via_event_inputs {
+                        usage == .Bare || usage == .BooleanLiteral
+                    } else {
+                        usage == .StringLiteral
+                    }
+                } else if kind == .String {
+                    usage == .BooleanLiteral
+                } else {
+                    false
+                }
+                assert got == expected
+                if got { broken += 1 }
+                via_bits += 1
+            }
+        }
+    }
+    assert broken == 5
+}
+
+priv fn formal_vec(items: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn formal_empty_vec() -> Vec<str> {
+    Vec.new()
+}
+
+test "formal: CircleCI filter rules preserve ignore precedence and symmetry" {
+    let empty = formal_empty_vec()
+    let main_only = formal_vec(["main"])
+    let main_ignore = formal_vec(["main"])
+    let develop_only = formal_vec(["develop"])
+    let all_ignore = formal_vec(["/.*/"])
+    let v_range = formal_vec(["/^v.*/"])
+    let feature_range = formal_vec(["/feature-.*/"])
+    let feature_foo = formal_vec(["feature-foo"])
+
+    assert !cd_trigger_overlap(empty, main_ignore, true, main_only, empty, true, true)
+    assert !cd_trigger_overlap(main_only, empty, true, empty, main_ignore, true, true)
+    assert cd_trigger_overlap(main_only, empty, true, main_only, empty, true, true)
+    assert !cd_trigger_overlap(main_only, empty, true, develop_only, empty, true, true)
+    assert cd_trigger_overlap(empty, main_ignore, true, develop_only, empty, true, true)
+    assert !cd_trigger_overlap(empty, all_ignore, true, main_only, empty, true, true)
+    assert !cd_trigger_overlap(main_only, empty, true, empty, all_ignore, true, true)
+    assert cd_trigger_overlap(feature_range, empty, true, feature_foo, empty, true, true)
+    assert !cd_trigger_overlap(feature_range, empty, true, main_only, empty, true, true)
+    assert cd_trigger_overlap(v_range, empty, true, v_range, empty, true, false)
+    assert !cd_trigger_overlap(v_range, empty, true, empty, empty, false, false)
+    assert cd_trigger_overlap(empty, main_ignore, true, develop_only, empty, true, true) == cd_trigger_overlap(develop_only, empty, true, empty, main_ignore, true, true)
+}
+
+priv fn formal_sc_id(cache: u64, starts: u64, calls: u64) -> u64 {
+    cache + starts * 3 + calls * 6
+}
+
+priv fn formal_sc_cache(id: u64) -> u64 {
+    id % 3
+}
+
+priv fn formal_sc_starts(id: u64) -> u64 {
+    (id / 3) % 2
+}
+
+priv fn formal_sc_calls(id: u64) -> u64 {
+    id / 6
+}
+
+priv fn formal_sc_client(calls: u64, index: u64) -> u64 {
+    let value = calls
+    let i: u64 = 0
+    while i < index {
+        value /= 3
+        i += 1
+    }
+    value % 3
+}
+
+priv fn formal_sc_set_client(calls: u64, index: u64, next: u64) -> u64 {
+    let power: u64 = 1
+    let i: u64 = 0
+    while i < index {
+        power *= 3
+        i += 1
+    }
+    let current = (calls / power) % 3
+    calls + (next - current) * power
+}
+
+test "formal: SourceCache publication model is exhaustively checked" {
+    let seen: Set<u64> = Set.new()
+    let stack: Vec<u64> = Vec.new()
+    let initial = formal_sc_id(0, 0, 0)
+    stack.push(initial)
+    let _ = seen.insert(initial)
+    while stack.len() > 0 {
+        let id = stack.pop() ?? 0u64
+        let cache = formal_sc_cache(id)
+        let starts = formal_sc_starts(id)
+        let calls = formal_sc_calls(id)
+        assert starts <= 1
+        let any_waiting = false
+        let any_done = false
+        let client: u64 = 0
+        while client < 3 {
+            let status = formal_sc_client(calls, client)
+            if status == 1 { any_waiting = true }
+            if status == 2 { any_done = true }
+            if status == 2 { assert cache == 2 }
+            client += 1
+        }
+        if any_done {
+            assert cache == 2
+        }
+        if any_waiting {
+            assert starts > 0 && cache == 1
+        }
+        let c: u64 = 0
+        while c < 3 {
+            if formal_sc_client(calls, c) == 0 {
+                let next_client = if cache == 2 { 2u64 } else { 1u64 }
+                let next_calls = formal_sc_set_client(calls, c, next_client)
+                let next_starts = if cache == 0 { starts + 1 } else { starts }
+                let next_cache = if cache == 0 { 1u64 } else { cache }
+                let next_id = formal_sc_id(next_cache, next_starts, next_calls)
+                if !seen.contains(next_id) {
+                    let _ = seen.insert(next_id)
+                    stack.push(next_id)
+                }
+            }
+            c += 1
+        }
+        if starts > 0 && cache != 2 {
+            let mut_calls = calls
+            let k: u64 = 0
+            while k < 3 {
+                if formal_sc_client(mut_calls, k) == 1 {
+                    mut_calls = formal_sc_set_client(mut_calls, k, 2)
+                }
+                k += 1
+            }
+            let next_id = formal_sc_id(2, starts, mut_calls)
+            if !seen.contains(next_id) {
+                let _ = seen.insert(next_id)
+                stack.push(next_id)
+            }
+        }
+    }
+    assert seen.len() > 1
+}

@@ -60,9 +60,9 @@ jobs:
           path: |
             ~/.cache/blood/objs
             ~/.cache/blood/v1/pkgs
-          key: blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-${{ github.sha }}
+          key: blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
           restore-keys: |
-            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-
             blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
 
       - name: Install Blood
@@ -79,22 +79,18 @@ jobs:
           "$HOME/.blood/bin/blood" --version
 
       - name: Fetch Blood packages
-        working-directory: blood
         run: blood pkg fetch
 
       - name: Blood check
-        working-directory: blood
         run: blood check --all-errors
 
       - name: Blood lint
         run: bash scripts/check-blood.sh lint
 
       - name: Blood test
-        working-directory: blood
         run: blood test
 
       - name: Blood release build
-        working-directory: blood
         run: blood build --release --lto full --strip-blame -o "$RUNNER_TEMP/ci-perf-lint"
 
       - name: Smoke test release binary
@@ -132,11 +128,11 @@ jobs:
           path: |
             ~/.cache/blood/objs
             ~/.cache/blood/v1/pkgs
-          key: blood-profile-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-${{ github.sha }}
+          key: blood-profile-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
           restore-keys: |
-            blood-profile-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+            blood-profile-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-
             blood-profile-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
-            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-
             blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
 
       - name: Install Blood
@@ -164,11 +160,10 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/profile-base" "$base"
 
       - name: Fetch Blood packages (head)
-        working-directory: blood
         run: blood pkg fetch
 
       - name: Fetch Blood packages (base)
-        working-directory: ${{ runner.temp }}/profile-base/blood
+        working-directory: ${{ runner.temp }}/profile-base
         run: blood pkg fetch
 
       - name: Clone pinned profile corpora
@@ -180,7 +175,7 @@ jobs:
           git clone --quiet --depth 1 --branch v1.7.0 https://github.com/yoshi-taka/ci-perf-lint.git "$RUNNER_TEMP/profile-corpora/actions-performance-lint"
 
       - name: Save base performance baselines
-        working-directory: ${{ runner.temp }}/profile-base/blood
+        working-directory: ${{ runner.temp }}/profile-base
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/profile-receipts"
@@ -191,7 +186,6 @@ jobs:
           done
 
       - name: Compare head performance against base
-        working-directory: blood
         run: |
           set -euo pipefail
           for repo in moment2 fast-cache-action actions-performance-lint; do
@@ -229,9 +223,9 @@ jobs:
           path: |
             ~/.cache/blood/objs
             ~/.cache/blood/v1/pkgs
-          key: blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-${{ github.sha }}
+          key: blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
           restore-keys: |
-            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-
             blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
 
       - name: Install Blood
@@ -248,11 +242,9 @@ jobs:
           "$HOME/.blood/bin/blood" --version
 
       - name: Fetch Blood packages
-        working-directory: blood
         run: blood pkg fetch
 
       - name: Blood release build
-        working-directory: blood
         run: blood build --release --lto full --strip-blame -o "$RUNNER_TEMP/ci-perf-lint"
 
       - name: Smoke test release binary
@@ -325,9 +317,9 @@ jobs:
           path: |
             D:\blood-cache\objs
             D:\blood-cache\v1\pkgs
-          key: blood-cache-win-x64-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-${{ github.sha }}
+          key: blood-cache-win-x64-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
           restore-keys: |
-            blood-cache-win-x64-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+            blood-cache-win-x64-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-
             blood-cache-win-x64-${{ env.BLOOD_VERSION }}-
 
       - name: Install Blood
@@ -344,22 +336,18 @@ jobs:
           & (Join-Path $bin "blood.exe") --version
 
       - name: Fetch Blood packages
-        working-directory: blood
         run: blood pkg fetch
 
       - name: Blood check
-        working-directory: blood
         run: blood check --all-errors
 
       - name: Blood lint
         run: bash scripts/check-blood.sh lint
 
       - name: Blood test
-        working-directory: blood
         run: blood test
 
       - name: Blood release build
-        working-directory: blood
         run: blood build --release --lto full --strip-blame -o "$env:RUNNER_TEMP\ci-perf-lint.exe"
 
       - name: Smoke test release binary

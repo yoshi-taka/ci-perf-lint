@@ -1,7 +1,7 @@
 /** Optional Bun + Z3/WASM check for the Blood-only missing-blood-cache rule.
  * Model scope: post-parse Boolean job/cache gates. Workflow YAML parsing,
  * command parsing, cache path classification and Windows guidance are outside
- * this model and covered by blood/src/rules/missing_blood_cache_tests.blood.
+ * this model and covered by src/rules/missing_blood_cache_tests.blood.
  */
 import assert from "node:assert/strict";
 import { init, killThreads, type Bool as Z3Bool } from "z3-solver";

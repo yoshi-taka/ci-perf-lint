@@ -24,7 +24,7 @@ from your repository. No configuration required.
 ci-perf-lint
 ```
 
-The release binary is built from Blood; see [blood/PACKAGING.md](blood/PACKAGING.md).
+The release binary is built from Blood; see [PACKAGING.md](PACKAGING.md).
 
 ## Example
 
@@ -152,14 +152,16 @@ Requires Blood 0.0.25.
 
 ```sh
 bun install && bun run setup-hooks
-cd blood
 blood check --all-errors
 blood lint
 blood test
 ```
 
-Release packaging: `BLOOD_BIN=/path/to/blood blood/scripts/package-release.sh` (release,
-LTO, and `--strip-blame`). See [blood/PACKAGING.md](blood/PACKAGING.md).
+Blood-native formal checks live in `src/formal_models_tests.blood` and run
+with `blood test` (no Lean/Z3/Java required).
+
+Release packaging: `BLOOD_BIN=/path/to/blood scripts/package-release.sh` (release,
+LTO, and `--strip-blame`). See [PACKAGING.md](PACKAGING.md).
 Docs site: `cd site && bun run build && bun run test`.
 
-[Blood port conventions](blood/CONVENTIONS.md)
+[Blood port conventions](CONVENTIONS.md)

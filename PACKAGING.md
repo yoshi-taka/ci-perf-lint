@@ -9,7 +9,7 @@ The release build is self-contained (`ci-perf-lint --version`).
 BLOOD_BIN=/path/to/blood scripts/package-release.sh
 ```
 
-Outputs under `blood/dist/` (override with `OUT_DIR`):
+Outputs under `dist/` (override with `OUT_DIR`):
 
 - `ci-perf-lint` — release executable
 - `ci-perf-lint-<version>-<os>-<arch>.tar.gz` — distributable archive
@@ -66,7 +66,7 @@ blood build --release --lto full --strip-blame -o /tmp/ci-perf-lint
 /tmp/ci-perf-lint --version
 ```
 
-Distribution builds release archives under `blood/dist/`; do not commit
+Distribution builds release archives under `dist/`; do not commit
 generated `dist/` artifacts.
 
 ## CI build verification

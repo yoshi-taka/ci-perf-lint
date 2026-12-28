@@ -1,6 +1,6 @@
 # Blood port conventions
 
-Port of `src/*.ts` into `blood/src/*.blood`, one TS module per Blood file, same
+Port of the original TypeScript modules into `src/*.blood`, one TS module per Blood file, same
 relative path. Keep the TS file open beside you; behavior and comments follow
 the original.
 
@@ -112,4 +112,4 @@ the original.
 - YAML plain scalars containing colon tokens such as `:all:` can fail to parse
   as intended in test workflows; use a block scalar (`run: |`) around the
   command instead.
-- Run `blood test` (and `blood check`) from `blood/` after each module.
+- Run `blood test` and `blood check` from the repository root after each module.

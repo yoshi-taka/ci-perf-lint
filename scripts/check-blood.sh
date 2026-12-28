@@ -34,7 +34,7 @@ if ! blood_bin="$(find_blood)"; then
 fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$root/blood"
+cd "$root"
 
 if [ "$mode" = "check" ] || [ "$mode" = "all" ]; then
   "$blood_bin" check --all-errors

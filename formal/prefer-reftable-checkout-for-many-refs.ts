@@ -1,7 +1,7 @@
 /** Optional Bun + Z3/WASM check for the Blood-only reftable checkout rule.
  * Model scope: post-parse Boolean gates and score threshold. Repo ref/file
  * counting, git config parsing, checkout version parsing and runner resolution
- * are outside this model and covered by blood/src/rules/prefer_reftable_checkout_for_many_refs_tests.blood.
+ * are outside this model and covered by src/rules/prefer_reftable_checkout_for_many_refs_tests.blood.
  */
 import assert from "node:assert/strict";
 import { init, killThreads, type Bool as Z3Bool } from "z3-solver";
