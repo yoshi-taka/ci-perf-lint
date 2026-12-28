@@ -112,7 +112,7 @@ fn mac_resolve_label(label: str, combo: Map<str, YamlValue>) -> str {
             }
             .None => {
                 push_char_at(mut out, label, i)
-                i += 1
+                i += utf8_width_at(label, i)
             }
         }
     }
