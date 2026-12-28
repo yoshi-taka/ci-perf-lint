@@ -17,12 +17,13 @@ pub struct SourcePackageResolver {
 
 fn source_package_read_text(
     loader: SourceConfigLoader,
+    scan: RepositoryScanContext,
     filename: str,
 ) -> Option<str> needs { std.sys.Fs } {
-    match loader.scan.cached_text(filename.clone()) {
+    match scan.cached_text(filename.clone()) {
         .Some(cached) => .Some(cached),
         .None => {
-            let abs = loader.scan.resolve(filename)
+            let abs = scan.resolve(filename)
             let text = std.sys.Fs.read_text(abs) catch { _ => return .None }
             .Some(text)
         }
@@ -172,6 +173,7 @@ fn source_package_always_ignored_segment(segment: str) -> bool {
 
 fn source_package_discover_workspace_paths(
     mut loader: SourceConfigLoader,
+    scan: RepositoryScanContext,
     manifests: Map<str, SourcePackageManifest>,
 ) -> Vec<str> needs { std.sys.Fs } {
     let result: Vec<str> = Vec.new()
@@ -236,7 +238,7 @@ fn source_package_discover_workspace_paths(
             }
         }
     }
-    match source_package_read_text(loader, "pnpm-workspace.yaml".clone()) {
+    match source_package_read_text(loader, scan, "pnpm-workspace.yaml".clone()) {
         .Some(text) => {
             if text.len() > 262144 {
                 loader.warn(
@@ -776,7 +778,7 @@ pub fn source_package_references_new(
     inventory: Set<str>,
     sources: Set<str>,
 ) -> SourcePackageResolver needs { std.sys.Fs } {
-    let mut_loader = source_config_loader_new(scan.clone(), inventory.clone())
+    let mut_loader = source_config_loader_new(scan, inventory.clone())
     let filenames: Vec<str> = Vec.new()
     for file in inventory.items_view() {
         if source_config_basename(file.clone()) == "package.json" {
@@ -798,7 +800,7 @@ pub fn source_package_references_new(
     }
     let manifests: Map<str, SourcePackageManifest> = Map.new()
     for filename in filenames {
-        let value = match mut_loader.read_config(filename.clone(), false) {
+        let value = match mut_loader.read_config(scan, filename.clone(), false) {
             .Some(found) => found,
             .None => source_config_empty_object()
         }
@@ -808,7 +810,7 @@ pub fn source_package_references_new(
             value,
         })
     }
-    let mut_workspace_paths = source_package_discover_workspace_paths(mut mut_loader, manifests.clone())
+    let mut_workspace_paths = source_package_discover_workspace_paths(mut mut_loader, scan, manifests.clone())
     if mut_workspace_paths.len() <= 1 && scan.workspace_manifests.len() > 0 {
         mut_workspace_paths = scan.workspace_manifests.clone()
     }

@@ -1134,12 +1134,37 @@ pub fn rlf_snapshot_version(
     .None
 }
 
+/// Read-only lockfile lookup after every snapshot has been attempted once
+/// (for example after rsc_populate_scan_caches). Avoids cloning the scan.
+pub fn rlf_read_locked_version_loaded(
+    scan: RepositoryScanContext,
+    manifest: YamlValue,
+    directory: str,
+    name: str,
+) -> Option<str> {
+    for file_name in "package-lock.json|pnpm-lock.yaml|yarn.lock|bun.lock".split("|") {
+        match scan.lock_snapshots.lookup(file_name.clone()) {
+            .Some(snapshot) => {
+                match rlf_snapshot_version(snapshot, file_name.clone(), manifest.clone(), directory.clone(), name.clone()) {
+                    .Some(version) => return .Some(version),
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
 pub fn rlf_read_locked_version(
     scan: RepositoryScanContext,
     manifest: YamlValue,
     directory: str,
     name: str,
 ) -> Option<str> {
+    if scan.lock_versions_ready {
+        return rlf_read_locked_version_loaded(scan, manifest, directory, name)
+    }
     let work = scan.clone()
     rlf_read_locked_version_mut(mut work, manifest, directory, name)
 }
@@ -1185,6 +1210,18 @@ pub fn rlf_read_versions_for_directory(
     manifest: YamlValue,
     directory: str,
 ) -> Map<str, str> {
+    if scan.lock_versions_ready {
+        let out: Map<str, str> = Map.new()
+        let snapshot_opt = scan.lock_snapshots.lookup(file_name.clone())
+        let .Some(snapshot) = snapshot_opt else { return out }
+        for name in rlf_manifest_dependency_names(manifest.clone()) {
+            match rlf_snapshot_version(snapshot, file_name.clone(), manifest.clone(), directory.clone(), name.clone()) {
+                .Some(version) => { let _ = out.insert(name.clone(), version.clone()) }
+                .None => {}
+            }
+        }
+        return out
+    }
     let work = scan.clone()
     rlf_read_versions_for_directory_mut(mut work, file_name, manifest, directory)
 }

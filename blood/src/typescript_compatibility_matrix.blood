@@ -521,11 +521,11 @@ fn tcm_tested_versions(
             installed = Map.new()
             continue
         }
-        let root_npmrc = tcm_file_present(scan.clone(), ".npmrc".clone())
+        let root_npmrc = tcm_file_present(scan, ".npmrc".clone())
         let dir_npmrc = if directory == "." {
-            tcm_file_present(scan.clone(), ".npmrc".clone())
+            tcm_file_present(scan, ".npmrc".clone())
         } else {
-            tcm_file_present(scan.clone(), "$directory/.npmrc")
+            tcm_file_present(scan, "$directory/.npmrc")
         }
         if root_npmrc || dir_npmrc {
             return empty
@@ -557,7 +557,7 @@ fn tcm_tested_versions(
             installed = Map.new()
             continue
         }
-        let pkg_opt = tcm_manifest_pkg(scan.clone(), manifest_path.clone())
+        let pkg_opt = tcm_manifest_pkg(scan, manifest_path.clone())
         let .Some(pkg) = pkg_opt else {
             installed = Map.new()
             continue
@@ -612,7 +612,7 @@ pub fn collect_typescript_compatibility_tests(
     let manifests: Set<str> = Set.new()
     let manifest_paths = scan.cached_workspace_package_json_paths()
     for manifest in manifest_paths.clone() {
-        let _ = manifests.insert(tcm_normalize_manifest_path(scan.clone(), manifest))
+        let _ = manifests.insert(tcm_normalize_manifest_path(scan, manifest))
     }
     if manifests.len() == 0 && scan.cached_has("package.json".clone()) {
         let _ = manifests.insert("package.json".clone())
@@ -633,7 +633,7 @@ pub fn collect_typescript_compatibility_tests(
                     workflow.clone(),
                     job.clone(),
                     row,
-                    scan.clone(),
+                    scan,
                     manifests.clone(),
                 )
                 tested.for_each { manifest_path, version =>

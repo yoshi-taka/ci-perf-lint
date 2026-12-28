@@ -784,7 +784,8 @@ fn cli_scan_paths(
         primary_path,
     )
     context.repository_visibility = visibility.clone()
-    match context.scan_context.clone() {
+    let scan_opt: Option<RepositoryScanContext> = std.mem.replace<Option<RepositoryScanContext>>(mut context.scan_context, .None)
+    match scan_opt {
         .Some(scan) => {
             scan.circleci_docs = circleci_docs.clone()
             scan.gitlab_docs = gitlab_docs.clone()
@@ -792,8 +793,8 @@ fn cli_scan_paths(
             if !workflow_only {
                 let target_warnings: Vec<AnalysisWarning> = Vec.new()
                 let targets = rdcx_collect_scan_targets(
-                    scan.clone(),
-                    workflows.clone(),
+                    scan,
+                    workflows,
                     mut target_warnings,
                 )
                 scan.docker_build_targets = .Some(targets)

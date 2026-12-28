@@ -64,6 +64,10 @@ pub struct RepositoryScanContext {
     /// Parsed pnpm importers: importer key (`.` or workspace dir) -> versions.
     pub pnpm_lock_importers: Map<str, Map<str, str>>
     pub pnpm_lock_importers_ready: Set<str>
+    /// Memoized union of dependency names across root/workspace/nested manifests.
+    pub dependency_names_all: Option<Set<str>>
+    /// Sorted root + workspace package.json paths shared by manifest rules.
+    pub package_manifest_paths_sorted: Option<Vec<str>>
 }
 
 fn rsc_is_ignored_dir(name: str) -> bool {
@@ -124,6 +128,8 @@ pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
         lock_snapshot_attempted: Set.new(),
         pnpm_lock_importers: Map.new(),
         pnpm_lock_importers_ready: Set.new(),
+        dependency_names_all: .None,
+        package_manifest_paths_sorted: .None,
     }
 }
 

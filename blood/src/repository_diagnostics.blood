@@ -496,7 +496,7 @@ pub fn collect_prefer_typescript_7_native_compiler_with_workflows(
     .Some(scan) => scan,
     .None => return Vec.new()
     }
-    let compatibility = collect_typescript_compatibility_tests(workflows, scan.clone())
+    let compatibility = collect_typescript_compatibility_tests(workflows, scan)
     let mut_retained = false
     compatibility.for_each { _manifest, entries =>
         for entry in entries.clone() {
@@ -572,12 +572,11 @@ pub fn collect_prefer_typescript_5_performance_milestone_with_workflows(
     .Some(scan) => scan,
     .None => return Vec.new()
     }
-    let mut_scan = scan.clone()
-    let compatibility = collect_typescript_compatibility_tests(workflows, scan.clone())
+    let compatibility = collect_typescript_compatibility_tests(workflows, scan)
     let findings = Vec.new()
     let manifests = scan.cached_workspace_package_json_paths()
     for manifest in manifests {
-        let text = mut_scan.cached_text(manifest.clone()) ?? ""
+        let text = scan.cached_text(manifest.clone()) ?? ""
         let pkg = match parse_package_json_object_text(text.clone()) {
             .Some(v) => v,
             .None => continue
@@ -593,8 +592,8 @@ pub fn collect_prefer_typescript_5_performance_milestone_with_workflows(
         if has_types || has_typings {
             continue
         }
-        let spec_opt = effective_dependency_version_spec_for_manifest_mut(
-            mut mut_scan,
+        let spec_opt = effective_dependency_version_spec_for_manifest(
+            scan,
             pkg.clone(),
             "typescript".split("|"),
             manifest.clone(),
@@ -653,8 +652,8 @@ pub fn collect_prefer_typescript_5_performance_milestone_with_workflows(
             findings.push(diagnostic)
             continue
         }
-        let blockers = collect_peer_upgrade_blockers_mut(
-            mut mut_scan,
+        let blockers = collect_peer_upgrade_blockers(
+            scan,
             manifest.clone(),
             "typescript".clone(),
             spec.clone(),
@@ -1373,7 +1372,7 @@ fn rd_add_package_dependency_names(mut names: Set<str>, pkg: YamlValue) {
 
 /// Dependency names union across the root manifest and nested/workspace
 /// manifests, matching the TS restricted-import dependency index.
-fn rd_package_dependency_names_all(scan: RepositoryScanContext) -> Set<str> {
+fn rd_package_dependency_names_all_compute(scan: RepositoryScanContext) -> Set<str> {
     let names: Set<str> = Set.new()
     if scan.package_dep_specs_ready {
         scan.package_dep_specs.for_each { key, _spec =>
@@ -1405,18 +1404,46 @@ fn rd_package_dependency_names_all(scan: RepositoryScanContext) -> Set<str> {
         let path = sorted[mut_index].clone()
         mut_index += 1
         if path == "package.json" {
-            match rd_cached_package_value(scan.clone(), path) {
+            match rd_cached_package_value(scan, path) {
                 .Some(pkg) => rd_add_package_dependency_names(mut names, pkg),
                 .None => {}
             }
             continue
         }
-        match rd_cached_package_value(scan.clone(), path) {
+        match rd_cached_package_value(scan, path) {
             .Some(pkg) => rd_add_package_dependency_names(mut names, pkg),
             .None => {}
         }
     }
     names
+}
+
+fn rd_package_dependency_names_all(scan: RepositoryScanContext) -> Set<str> {
+    match scan.dependency_names_all {
+        .Some(names) => names.clone(),
+        .None => rd_package_dependency_names_all_compute(scan)
+    }
+}
+
+fn rd_sorted_package_manifest_paths_compute(scan: RepositoryScanContext) -> Vec<str> {
+    let manifest_list: Vec<str> = Vec.new()
+    if scan.cached_has("package.json".clone()) || scan.package_json_values.contains("package.json".clone()) {
+        manifest_list.push("package.json".clone())
+    }
+    for m in scan.cached_workspace_package_json_paths() {
+        if !manifest_list.contains(m.clone()) {
+            manifest_list.push(m.clone())
+        }
+    }
+    manifest_list.sort()
+    manifest_list
+}
+
+fn rd_sorted_package_manifest_paths(scan: RepositoryScanContext) -> Vec<str> {
+    match scan.package_manifest_paths_sorted {
+        .Some(list) => list.clone(),
+        .None => rd_sorted_package_manifest_paths_compute(scan)
+    }
 }
 
 fn rd_dependency_names_has(names: Set<str>, dep: str) -> bool {
@@ -1459,7 +1486,7 @@ fn collect_direct_import_repository_diagnostics_with_audit(
     if !rd_source_context_present(scan) {
         return findings
     }
-    let dependency_names = rd_package_dependency_names_all(scan.clone())
+    let dependency_names = rd_package_dependency_names_all(scan)
     for rule in rd_direct_import_rules() {
         if !rd_dependency_names_has(dependency_names.clone(), rule.dep.clone()) {
             continue
@@ -1545,8 +1572,8 @@ pub fn collect_large_jest_snapshot(context: RuleContext) -> Vec<Diagnostic> need
     if !rd_source_context_present(scan) {
         return findings
     }
-    if !(rd_root_dependency_has(scan.clone(), "jest".clone())
-        || rd_root_dependency_has(scan.clone(), "@jest/globals".clone()))
+    if !(rd_root_dependency_has(scan, "jest".clone())
+        || rd_root_dependency_has(scan, "@jest/globals".clone()))
     {
         return findings
     }
@@ -1568,8 +1595,8 @@ fn collect_large_jest_snapshot_with_audit(
     if !rd_source_context_present(scan) {
         return findings
     }
-    if !(rd_root_dependency_has(scan.clone(), "jest".clone())
-        || rd_root_dependency_has(scan.clone(), "@jest/globals".clone()))
+    if !(rd_root_dependency_has(scan, "jest".clone())
+        || rd_root_dependency_has(scan, "@jest/globals".clone()))
     {
         return findings
     }
@@ -2599,7 +2626,7 @@ fn rd_extra_rule_enabled(
     if rule.rule_id == "avoid-mui-barrel-imports" {
         // TS gates the MUI barrel rule on repositoryUsesMui (root manifest only).
         for dep in rule.deps.clone() {
-            if rd_root_dependency_has(scan.clone(), dep) {
+            if rd_root_dependency_has(scan, dep) {
                 return true
             }
         }
@@ -2710,9 +2737,9 @@ fn collect_extra_direct_import_repository_diagnostics_with_audit(
         }
         .None => false
     }
-    let dependency_names = rd_package_dependency_names_all(scan.clone())
+    let dependency_names = rd_package_dependency_names_all(scan)
     for rule in rd_extra_direct_import_rules() {
-        if !rd_extra_rule_enabled(scan.clone(), dependency_names.clone(), rule.clone()) {
+        if !rd_extra_rule_enabled(scan, dependency_names.clone(), rule.clone()) {
             continue
         }
         let is_suggestion_rule = rule.rule_id == "avoid-mui-barrel-imports"
@@ -5308,16 +5335,7 @@ pub fn collect_prefer_vitest_performance_milestone(context: RuleContext) -> Vec<
     .Some(scan) => scan,
     .None => return findings
     }
-    let manifest_list: Vec<str> = Vec.new()
-    if scan.cached_has("package.json".clone()) || scan.package_json_values.contains("package.json".clone()) {
-        manifest_list.push("package.json".clone())
-    }
-    for m in scan.cached_workspace_package_json_paths() {
-        if !manifest_list.contains(m.clone()) {
-            manifest_list.push(m.clone())
-        }
-    }
-    manifest_list.sort()
+    let manifest_list = rd_sorted_package_manifest_paths(scan)
     let meta = RuleMeta.new(
         "prefer-vitest-performance-milestone",
         .Warning,
@@ -5911,23 +5929,14 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
         .Medium,
         "docs/rules/prefer-tsrs-over-tsgolint.md",
     )
-    let manifests: Vec<str> = Vec.new()
-    if scan.cached_has("package.json".clone()) || scan.package_json_values.contains("package.json".clone()) {
-        manifests.push("package.json".clone())
-    }
-    for m in scan.cached_workspace_package_json_paths() {
-        if !manifests.contains(m.clone()) {
-            manifests.push(m.clone())
-        }
-    }
-    manifests.sort()
+    let manifests = rd_sorted_package_manifest_paths(scan)
     for manifest in manifests {
         let pkg = match rd_manifest_package_json(scan, manifest.clone()) {
             .Some(v) => v,
             .None => continue
         }
         let tsgolint = match effective_dependency_version_spec(
-            scan.clone(),
+            scan,
             pkg.clone(),
             "oxlint-tsgolint".split("|"),
         ) {
@@ -5980,7 +5989,7 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
             continue
         }
         let typescript_spec = effective_dependency_version_spec(
-            scan.clone(),
+            scan,
             pkg.clone(),
             "typescript".split("|"),
         )
@@ -7771,7 +7780,7 @@ fn rd_metadata_targets(scan: RepositoryScanContext) -> Vec<DcxTarget> {
         .Some(targets) => targets,
         .None => {
             let out: Vec<DcxTarget> = Vec.new()
-            for path in rd_dockerfile_paths(scan.clone()) {
+            for path in rd_dockerfile_paths(scan) {
                 out.push(DcxTarget {
                     workflow: "".clone(),
                     job_id: "".clone(),
@@ -7896,7 +7905,7 @@ pub fn collect_dockerfile_consecutive_run_instructions(context: RuleContext) -> 
         .Medium,
         "docs/rules/dockerfile-consecutive-run-instructions.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rdrt_parse_instructions(text)
         let groups: Vec<Vec<u64>> = Vec.new()
@@ -8729,7 +8738,7 @@ pub fn collect_dockerfile_apt_install_without_version_pin(context: RuleContext) 
         .Medium,
         "docs/rules/dockerfile-apt-install-without-version-pin.md",
     )
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rdrt_parse_instructions(text)
         let offender_lines: Vec<u64> = Vec.new()
@@ -9174,7 +9183,7 @@ pub fn collect_dockerfile_useradd_high_uid_without_no_log_init(context: RuleCont
     )
     let logs_paths: Vec<str> = ["/var/log/lastlog".clone(), "/var/log/faillog".clone()].to_vec()
     let emitted: Vec<str> = Vec.new()
-    for target in rd_metadata_targets(scan.clone()) {
+    for target in rd_metadata_targets(scan) {
         let path = target.dockerfile.clone()
         if emitted.contains(path.clone()) {
             continue
@@ -9388,7 +9397,7 @@ pub fn collect_dockerfile_apt_install_without_cleanup_or_cache_mount(context: Ru
     let affected: Vec<str> = Vec.new()
     affected.push(lists_path.clone())
     let emitted: Vec<str> = Vec.new()
-    for target in rd_metadata_targets(scan.clone()) {
+    for target in rd_metadata_targets(scan) {
         let path = target.dockerfile.clone()
         if emitted.contains(path.clone()) {
             continue
@@ -10018,20 +10027,20 @@ fn rd_probe_file(scan: RepositoryScanContext, context: str, name: str) -> bool {
 }
 
 fn rd_install_probes(scan: RepositoryScanContext, context: str) -> RdInstallProbes {
-    let node_lockfile = rd_probe_file(scan.clone(), context.clone(), "package-lock.json".clone())
-        || rd_probe_file(scan.clone(), context.clone(), "pnpm-lock.yaml".clone())
-        || rd_probe_file(scan.clone(), context.clone(), "yarn.lock".clone())
-        || rd_probe_file(scan.clone(), context.clone(), "bun.lock".clone())
-        || rd_probe_file(scan.clone(), context.clone(), "bun.lockb".clone())
-        || rd_probe_file(scan.clone(), context.clone(), "uv.lock".clone())
-    let cargo = rd_probe_file(scan.clone(), context.clone(), "Cargo.toml".clone())
-    let go_mod = rd_probe_file(scan.clone(), context.clone(), "go.mod".clone())
-    let maven = rd_probe_file(scan.clone(), context.clone(), "pom.xml".clone())
-    let gradle = rd_probe_file(scan.clone(), context.clone(), "build.gradle".clone())
-        || rd_probe_file(scan.clone(), context.clone(), "build.gradle.kts".clone())
-        || rd_probe_file(scan.clone(), context.clone(), "settings.gradle".clone())
-        || rd_probe_file(scan.clone(), context.clone(), "settings.gradle.kts".clone())
-    let gemfile = rd_probe_file(scan.clone(), context.clone(), "Gemfile".clone())
+    let node_lockfile = rd_probe_file(scan, context, "package-lock.json".clone())
+        || rd_probe_file(scan, context, "pnpm-lock.yaml".clone())
+        || rd_probe_file(scan, context, "yarn.lock".clone())
+        || rd_probe_file(scan, context, "bun.lock".clone())
+        || rd_probe_file(scan, context, "bun.lockb".clone())
+        || rd_probe_file(scan, context, "uv.lock".clone())
+    let cargo = rd_probe_file(scan, context, "Cargo.toml".clone())
+    let go_mod = rd_probe_file(scan, context, "go.mod".clone())
+    let maven = rd_probe_file(scan, context, "pom.xml".clone())
+    let gradle = rd_probe_file(scan, context, "build.gradle".clone())
+        || rd_probe_file(scan, context, "build.gradle.kts".clone())
+        || rd_probe_file(scan, context, "settings.gradle".clone())
+        || rd_probe_file(scan, context, "settings.gradle.kts".clone())
+    let gemfile = rd_probe_file(scan, context, "Gemfile".clone())
     RdInstallProbes { node_lockfile, cargo, go_mod, maven, gradle, gemfile }
 }
 
@@ -10042,7 +10051,7 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
     .None => return findings
     }
     let entries: Vec<(str, bool, bool, bool, bool, bool)> = Vec.new()
-    let target_list = rd_metadata_targets(scan.clone())
+    let target_list = rd_metadata_targets(scan)
     let has_targets = scan.docker_build_targets.is_some()
     if has_targets {
         let ordered: Vec<DcxTarget> = Vec.new()
@@ -10069,7 +10078,7 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
             if target.cache_mount_persistence.is_none() {
                 continue
             }
-            let probes = rd_install_probes(scan.clone(), target.context.clone())
+            let probes = rd_install_probes(scan, target.context.clone())
             if !probes.node_lockfile && !probes.cargo && !probes.go_mod && !probes.maven
                 && !probes.gradle && !probes.gemfile
             {
@@ -10078,12 +10087,12 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
             entries.push((path, probes.cargo, probes.go_mod, probes.maven, probes.gradle, probes.gemfile))
         }
     } else {
-        let has_cargo = rd_docker_has_manifest(scan.clone(), "Cargo.toml".split("|"))
-        let has_go = rd_docker_has_manifest(scan.clone(), "go.mod".split("|"))
-        let has_maven = rd_docker_has_manifest(scan.clone(), "pom.xml".split("|"))
-        let has_gradle = rd_docker_has_manifest(scan.clone(), "build.gradle|build.gradle.kts|settings.gradle|settings.gradle.kts".split("|"))
-        let has_gem = rd_docker_has_manifest(scan.clone(), "Gemfile".split("|"))
-        for path in rd_dockerfile_paths(scan.clone()) {
+        let has_cargo = rd_docker_has_manifest(scan, "Cargo.toml".split("|"))
+        let has_go = rd_docker_has_manifest(scan, "go.mod".split("|"))
+        let has_maven = rd_docker_has_manifest(scan, "pom.xml".split("|"))
+        let has_gradle = rd_docker_has_manifest(scan, "build.gradle|build.gradle.kts|settings.gradle|settings.gradle.kts".split("|"))
+        let has_gem = rd_docker_has_manifest(scan, "Gemfile".split("|"))
+        for path in rd_dockerfile_paths(scan) {
             entries.push((path.clone(), has_cargo, has_go, has_maven, has_gradle, has_gem))
         }
     }
@@ -10665,7 +10674,7 @@ pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<
     .Some(scan) => scan,
     .None => return findings
     }
-    for path in rd_dockerfile_paths(scan.clone()) {
+    for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path.clone()) ?? continue
         let instructions = rdrt_parse_instructions(text)
         let aliases: Vec<str> = Vec.new()
@@ -10916,7 +10925,7 @@ pub fn collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(context: Ru
     )
     let rpm_paths: Vec<str> = ["/var/cache/yum".clone(), "/var/cache/dnf".clone(), "/var/cache/libdnf5".clone(), "/var/cache/zypp".clone()].to_vec()
     let emitted: Vec<str> = Vec.new()
-    for target in rd_metadata_targets(scan.clone()) {
+    for target in rd_metadata_targets(scan) {
         let path = target.dockerfile.clone()
         if emitted.contains(path.clone()) {
             continue
@@ -11696,7 +11705,7 @@ pub fn collect_docker_cache_copy_path_mismatch(context: RuleContext) -> Vec<Diag
         "docs/rules/docker-cache-copy-path-mismatch.md",
     )
     let seen: Vec<str> = Vec.new()
-    for target in rd_metadata_targets(scan.clone()) {
+    for target in rd_metadata_targets(scan) {
         let path = target.dockerfile.clone()
         if target.build_context_inferred {
             continue
@@ -12058,7 +12067,7 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
         .Medium,
         "docs/rules/dockerfile-unused-build-stage.md",
     )
-    let targets = rd_metadata_targets(scan.clone())
+    let targets = rd_metadata_targets(scan)
     let grouped_paths: Vec<str> = Vec.new()
     let grouped_stages: Vec<Vec<Option<str>>> = Vec.new()
     for target in targets {
@@ -12275,12 +12284,12 @@ pub fn collect_repository_diagnostics(
     match context.scan_context {
         .Some(scan_value) => {
             let scan = scan_value.clone()
-            if rd_source_context_present(scan.clone()) {
+            if rd_source_context_present(scan) {
                 let audit = collect_source_audit_with_cache(mut scan, mut cache)
-                findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan.clone(), mut cache, audit.clone()))
-                findings.append_move(collect_prefer_explicit_import_extensions_with_audit(context, scan.clone(), audit.clone()))
-                findings.append_move(collect_direct_import_repository_diagnostics_with_audit(context, scan.clone(), audit.clone()))
-                findings.append_move(collect_extra_direct_import_repository_diagnostics_with_audit(context, scan.clone(), audit.clone()))
+                findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan, mut cache, audit.clone()))
+                findings.append_move(collect_prefer_explicit_import_extensions_with_audit(context, scan, audit.clone()))
+                findings.append_move(collect_direct_import_repository_diagnostics_with_audit(context, scan, audit.clone()))
+                findings.append_move(collect_extra_direct_import_repository_diagnostics_with_audit(context, scan, audit.clone()))
                 findings.append_move(collect_large_jest_snapshot_with_audit(context, mut scan, mut cache, audit))
             }
         }

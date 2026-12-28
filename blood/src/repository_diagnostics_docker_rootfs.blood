@@ -1376,7 +1376,7 @@ fn drs_collect_scan_targets(
         .None => {
             let mut_dummy: Vec<AnalysisWarning> = Vec.new()
             let mut_targets: Vec<DrsTarget> = Vec.new()
-            for target in rdcx_collect_scan_targets(scan.clone(), workflows, mut mut_dummy) {
+            for target in rdcx_collect_scan_targets(scan, workflows, mut mut_dummy) {
                 mut_targets.push(DrsTarget {
                     workflow: target.workflow.clone(),
                     context: target.context.clone(),
@@ -1760,7 +1760,7 @@ pub fn collect_dockerfile_runtime_copies_builder_rootfs_repository_with_cache(
     .None => return findings
     }
     let repo_root = scan.repo_root.clone()
-    let targets = drs_collect_scan_targets(workflows, scan.clone())
+    let targets = drs_collect_scan_targets(workflows, scan)
     if targets.len() == 0 {
         return findings
     }

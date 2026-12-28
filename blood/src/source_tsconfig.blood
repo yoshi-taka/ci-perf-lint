@@ -146,6 +146,7 @@ fn source_tsconfig_validate_paths(
 
 fn SourceTsconfigBuilder.load(
     mut builder: SourceTsconfigBuilder,
+    scan: RepositoryScanContext,
     filename: str,
     ancestors: Vec<str>,
 ) -> SourceTsconfigConfig needs { std.sys.Fs } {
@@ -159,7 +160,7 @@ fn SourceTsconfigBuilder.load(
         return source_tsconfig_blocked()
     }
     builder.config_reads += 1
-    let raw_opt = builder.loader.read_config(filename.clone(), true)
+    let raw_opt = builder.loader.read_config(scan, filename.clone(), true)
     match raw_opt.clone() {
         .Some(raw) => {
             let _ = builder.raw_configs.insert(filename.clone(), raw.clone())
@@ -206,12 +207,12 @@ fn SourceTsconfigBuilder.load(
                     )
                 } else {
                     for base in bases {
-                        let target = builder.loader.base_resolve(directory.clone(), base.clone())
+                        let target = builder.loader.base_resolve(scan, directory.clone(), base.clone())
                         match target {
                             .Some(base_file) => {
                                 let mut_anc = ancestors.clone()
                                 mut_anc.push(filename.clone())
-                                let inherited = builder.load(base_file, mut_anc)
+                                let inherited = builder.load(scan, base_file, mut_anc)
                                 config = source_tsconfig_merge(inherited, config.clone())
                             }
                             .None => {
@@ -451,7 +452,7 @@ pub fn source_tsconfig_references_new(
     inventory: Set<str>,
     sources: Set<str>,
 ) -> SourceTsconfigResolver needs { std.sys.Fs } {
-    let loader = source_config_loader_new(scan.clone(), inventory.clone())
+    let loader = source_config_loader_new(scan, inventory.clone())
     let mut_builder = SourceTsconfigBuilder {
         loader,
         sources: sources.clone(),
@@ -486,7 +487,7 @@ pub fn source_tsconfig_references_new(
         }
         let filename = projects[idx].clone()
         idx += 1
-        let _ = mut_builder.load(filename.clone(), Vec.new())
+        let _ = mut_builder.load(scan, filename.clone(), Vec.new())
         if !mut_builder.raw_configs.contains(filename.clone()) {
             continue
         }

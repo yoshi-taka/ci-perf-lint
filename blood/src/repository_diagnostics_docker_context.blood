@@ -527,7 +527,7 @@ fn rdcx_collect_run_targets(
                 job.clone(),
                 step.clone(),
                 inv.clone(),
-                scan.clone(),
+                scan,
             )
             for target in nested_targets {
                 out.push(target.clone())
@@ -920,7 +920,7 @@ fn rdcx_collect_doc_command_targets(
                     ".".clone(),
                     doc.relative_path.clone(),
                     job.name.clone(),
-                    scan.clone(),
+                    scan,
                 ) {
                     out.push(target.clone())
                 }
@@ -956,7 +956,7 @@ fn rdcx_collect_doc_command_targets(
                     ".".clone(),
                     pipeline.relative_path.clone(),
                     job_id.clone(),
-                    scan.clone(),
+                    scan,
                 ) {
                     out.push(target.clone())
                 }
@@ -979,7 +979,7 @@ fn rdcx_collect_doc_command_targets(
                     dir,
                     doc.relative_path.clone(),
                     job.name.clone(),
-                    scan.clone(),
+                    scan,
                 ) {
                     out.push(target.clone())
                 }
@@ -1080,12 +1080,12 @@ fn rdcx_collect_circleci_targets(
                 continue
             }
             let dockerfile_rel = rdcx_circleci_evidence_dockerfile(
-                scan.clone(),
+                scan,
                 dockerfile_raw,
                 context_rel.clone(),
             )
             if dockerfile_rel.len() == 0 || dockerfile_rel.starts_with("..")
-                || !rdcx_file_exists(scan.clone(), dockerfile_rel.clone())
+                || !rdcx_file_exists(scan, dockerfile_rel.clone())
                 || seen.contains(dockerfile_rel.clone())
             {
                 continue
@@ -1116,7 +1116,7 @@ fn rdcx_collect_circleci_targets(
         return explicit
     }
     let workflow_path = docs[0].relative_path.clone()
-    let candidates = rdcx_repo_dockerfile_candidates(scan.clone())
+    let candidates = rdcx_repo_dockerfile_candidates(scan)
     if candidates.len() > 20 {
         warnings.push(AnalysisWarning.new(
             .ScanWarning,
@@ -1219,17 +1219,17 @@ pub fn rdcx_collect_scan_targets(
                     workflow.clone(),
                     job.clone(),
                     step.clone(),
-                    scan.clone(),
+                    scan,
                 ) {
                     all.push(target.clone())
                 }
             }
         }
     }
-    for target in rdcx_collect_doc_command_targets(scan.clone(), workflows.clone()) {
+    for target in rdcx_collect_doc_command_targets(scan, workflows.clone()) {
         all.push(target.clone())
     }
-    for target in rdcx_collect_circleci_targets(scan.clone(), mut warnings) {
+    for target in rdcx_collect_circleci_targets(scan, mut warnings) {
         all.push(target.clone())
     }
     for workflow in workflows.clone() {
@@ -1237,7 +1237,7 @@ pub fn rdcx_collect_scan_targets(
             all.push(target.clone())
         }
     }
-    for target in rdcx_collect_persistent_buildkite_targets(scan.clone()) {
+    for target in rdcx_collect_persistent_buildkite_targets(scan) {
         all.push(target.clone())
     }
     rdcx_dedupe_targets(all)

@@ -429,3 +429,54 @@ test "repository context preloads configs and defers source file reads" {
         assert scan.cached_has_text("src/app.ts".clone())
     }
 }
+
+test "repository context memoizes dependency names and sorted manifests" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-dep-memo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/packages/a")?
+        std.sys.Fs.make_dir_all("$root/packages/b")?
+        std.sys.write_text(
+            "$root/package.json",
+            "{\"workspaces\":[\"packages/*\"],\"devDependencies\":{\"typescript\":\"5.8.5\",\"next\":\"14.2.0\"}}",
+        )?
+        std.sys.write_text(
+            "$root/packages/a/package.json",
+            "{\"name\":\"a\",\"devDependencies\":{\"vitest\":\"2.1.0\"}}",
+        )?
+        std.sys.write_text(
+            "$root/packages/b/package.json",
+            "{\"name\":\"b\",\"dependencies\":{\"@aws-cdk/core\":\"2.100.0\"}}",
+        )?
+        let ctx = build_repository_context(root.clone(), 1, 0, 0, .None)
+        let scan = ctx.scan_context ?? RepositoryScanContext.new(".")
+        assert scan.dependency_names_all is .Some(_)
+        let names = match scan.dependency_names_all {
+            .Some(v) => v,
+            .None => Set.new()
+        }
+        assert names.contains("typescript".clone())
+        assert names.contains("next".clone())
+        assert names.contains("vitest".clone())
+        assert names.contains("@aws-cdk/core".clone())
+        let expected_manifests = ["package.json".clone(), "packages/a/package.json".clone(), "packages/b/package.json".clone()]
+        assert scan.package_manifest_paths_sorted is .Some(_)
+        assert rd_sorted_package_manifest_paths(scan) == expected_manifests
+        let computed = rd_package_dependency_names_all_compute(scan)
+        for name in ["typescript".clone(), "next".clone(), "vitest".clone(), "@aws-cdk/core".clone()] {
+            assert computed.contains(name)
+        }
+        let overridden = scan.clone()
+        let sentinel: Set<str> = Set.new()
+        let _ = sentinel.insert("memo-only".clone())
+        overridden.dependency_names_all = .Some(sentinel)
+        assert rd_package_dependency_names_all(overridden).contains("memo-only".clone())
+        assert !rd_package_dependency_names_all(overridden).contains("typescript".clone())
+        let override_manifests = scan.clone()
+        let manifests: Vec<str> = Vec.new()
+        manifests.push("memo/package.json".clone())
+        override_manifests.package_manifest_paths_sorted = .Some(manifests)
+        assert rd_sorted_package_manifest_paths(override_manifests) == ["memo/package.json".clone()]
+    }
+}

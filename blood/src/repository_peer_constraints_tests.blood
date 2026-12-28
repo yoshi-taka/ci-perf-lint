@@ -302,3 +302,34 @@ test "pnpm v13 exact specifier with peer bindings and no version constrains upgr
     assert findings[0].suggestion.contains("Do not upgrade TypeScript alone")
     assert findings[0].suggestion.contains(">=5.8 <5.9")
 }
+
+test "peer constraints use loaded lockfile fast path on built repository context" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-peer-loaded")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/packages/app")?
+        std.sys.write_text("$root/package.json", "{\"workspaces\":[\"packages/*\"]}")?
+        let child = "{\"devDependencies\":{\"typescript\":\"5.8.3\",\"@angular/compiler-cli\":\"20.0.0\"}}"
+        std.sys.write_text("$root/packages/app/package.json", child)?
+        let lock = "{\"lockfileVersion\":3,\"packages\":{\"\":{},\"packages/app\":$child,\"node_modules/typescript\":{\"version\":\"5.8.3\"},\"node_modules/@angular/compiler-cli\":{\"version\":\"20.0.0\",\"peerDependencies\":{\"typescript\":\">=5.8 <5.9\"}}}}"
+        std.sys.write_text("$root/package-lock.json", lock)?
+        let ctx = build_repository_context(root.clone(), 1, 0, 0, .Some(".github/workflows/ci.yml".clone()))
+        let scan = ctx.scan_context ?? RepositoryScanContext.new(".")
+        assert scan.lock_versions_ready
+        assert scan.lock_snapshot_attempted.contains("package-lock.json".clone())
+        let findings = collect_prefer_typescript_5_performance_milestone(ctx)
+        assert findings.len() == 1
+        assert findings[0].suggestion.contains("Do not upgrade TypeScript alone")
+        assert findings[0].suggestion.contains("@angular/compiler-cli@20.0.0")
+        let blockers = collect_peer_upgrade_blockers(
+            scan,
+            "packages/app/package.json".clone(),
+            "typescript".clone(),
+            "5.8.3".clone(),
+            (5, 9),
+        )
+        assert blockers.len() == 1
+        assert blockers[0].dependency == "@angular/compiler-cli".clone()
+    }
+}

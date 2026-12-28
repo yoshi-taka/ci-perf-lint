@@ -171,7 +171,7 @@ fn pc_collect_blockers_impl(
     target: (u64, u64),
 ) -> Vec<PeerUpgradeBlocker> {
     let blockers: Vec<PeerUpgradeBlocker> = Vec.new()
-    let pkg_opt = pc_manifest_value(scan.clone(), manifest_path.clone())
+    let pkg_opt = pc_manifest_value(scan, manifest_path.clone())
     let .Some(pkg) = pkg_opt else { return blockers }
     let manifest = rlf_package_without_peers(pkg)
     let names = pc_dependency_names(manifest.clone())
@@ -179,7 +179,7 @@ fn pc_collect_blockers_impl(
     let chosen = ""
     let snapshot_opt: Option<RootLockfileSnapshot> = .None
     for file_name in "package-lock.json|pnpm-lock.yaml".split("|") {
-        if pc_lockfile_present(scan.clone(), file_name.clone()) {
+        if pc_lockfile_present(scan, file_name.clone()) {
             chosen = file_name.clone()
             snapshot_opt = rlf_load_snapshot_mut(mut scan, file_name.clone())
             break
@@ -239,6 +239,83 @@ fn pc_collect_blockers_impl(
     blockers
 }
 
+fn pc_collect_blockers_impl_loaded(
+    scan: RepositoryScanContext,
+    manifest_path: str,
+    tool: str,
+    current: str,
+    target: (u64, u64),
+) -> Vec<PeerUpgradeBlocker> {
+    let blockers: Vec<PeerUpgradeBlocker> = Vec.new()
+    let pkg_opt = pc_manifest_value(scan, manifest_path.clone())
+    let .Some(pkg) = pkg_opt else { return blockers }
+    let manifest = rlf_package_without_peers(pkg)
+    let names = pc_dependency_names(manifest.clone())
+    let directory = rlf_manifest_directory(manifest_path)
+    let chosen = ""
+    let snapshot_opt: Option<RootLockfileSnapshot> = .None
+    for file_name in "package-lock.json|pnpm-lock.yaml".split("|") {
+        if pc_lockfile_present(scan, file_name.clone()) {
+            chosen = file_name.clone()
+            snapshot_opt = rlf_load_snapshot_copy(scan, file_name.clone())
+            break
+        }
+    }
+    if chosen.len() == 0 {
+        return blockers
+    }
+    let .Some(snapshot) = snapshot_opt else { return blockers }
+    if !pc_peer_reader_supported(snapshot.clone(), chosen.clone()) {
+        return blockers
+    }
+    for dependency in names {
+        if dependency == tool {
+            continue
+        }
+        let spec_opt = rlf_package_dep_spec(manifest.clone(), dependency.clone())
+        let .Some(spec_raw) = spec_opt else { continue }
+        let spec = spec_raw.trim().clone()
+        if spec.len() == 0 {
+            continue
+        }
+        let version_opt = effective_dependency_version_spec_impl_loaded(
+            scan,
+            manifest.clone(),
+            dependency.clone().split("|"),
+            directory.clone(),
+            true,
+        )
+        let .Some(version) = version_opt else { continue }
+        let alias_prefix = "npm:$dependency@"
+        let adjusted_spec = if spec.starts_with(alias_prefix.clone()) {
+            spec[alias_prefix.len()..].clone()
+        } else {
+            spec.clone()
+        }
+        if version_range_allows_version(adjusted_spec, version.clone()) != .Some(true) {
+            continue
+        }
+        let range_opt = pc_peer_range_for(
+            snapshot.clone(),
+            chosen.clone(),
+            manifest.clone(),
+            directory.clone(),
+            dependency.clone(),
+            version.clone(),
+            tool.clone(),
+        )
+        let .Some(range) = range_opt else { continue }
+        if peer_range_blocks_minor(range.clone(), current.clone(), target) == .Some(true) {
+            blockers.push(PeerUpgradeBlocker {
+                dependency: dependency.clone(),
+                version: version.clone(),
+                range: range.clone(),
+            })
+        }
+    }
+    blockers
+}
+
 pub fn collect_peer_upgrade_blockers(
     scan: RepositoryScanContext,
     manifest_path: str,
@@ -246,6 +323,9 @@ pub fn collect_peer_upgrade_blockers(
     current: str,
     target: (u64, u64),
 ) -> Vec<PeerUpgradeBlocker> {
+    if scan.lock_versions_ready {
+        return pc_collect_blockers_impl_loaded(scan, manifest_path, tool, current, target)
+    }
     let work = scan.clone()
     pc_collect_blockers_impl(mut work, manifest_path, tool, current, target)
 }
