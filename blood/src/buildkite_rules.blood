@@ -54,6 +54,16 @@ fn br_step_location(step: BuildkiteStep) -> (u64, u64) {
     (step.line, step.column)
 }
 
+fn br_step_buildkite_rule_location(step: BuildkiteStep) -> (u64, u64) {
+    if step.has_command_key && step.command_line > 0 {
+        return (step.command_line, step.command_column)
+    }
+    if step.label_line > 0 {
+        return (step.label_line, step.label_column)
+    }
+    (step.line, step.column)
+}
+
 fn br_is_word_byte(b: u8) -> bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
 }
@@ -105,7 +115,7 @@ pub fn collect_buildkite_node_modules_cache_with_npm_ci(pipelines: Vec<Buildkite
             }
             let label = br_step_label(step.clone(), "unnamed".clone())
             let paths = br_join(br_unique(cached_paths), ", ".clone())
-            let loc = br_step_location(step.clone())
+            let loc = br_step_buildkite_rule_location(step.clone())
             let diagnostic = Diagnostic.new(
                 "buildkite-node-modules-cache-with-npm-ci",
                 .Warning,
@@ -1539,7 +1549,7 @@ pub fn collect_buildkite_missing_if_changed(
                 continue
             }
             let label = br_step_label(step.clone(), "unnamed".clone())
-            let loc = br_step_location(step.clone())
+            let loc = br_step_buildkite_rule_location(step.clone())
             let diagnostic = Diagnostic.new(
                 "missing-if-changed",
                 .Warning,

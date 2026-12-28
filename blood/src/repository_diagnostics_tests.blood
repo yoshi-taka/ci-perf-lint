@@ -1006,6 +1006,11 @@ test "webpack latest patch and MSW 2 memory-fix diagnostics" {
         "src/type-only.ts".clone(),
         "import type { setupServer } from \"msw/node\";\n".clone(),
     )
+    let _ = msw.known_paths.insert("src/reexport.ts".clone())
+    let _ = msw.text_cache.insert(
+        "src/reexport.ts".clone(),
+        "export { setupServer } from \"msw/node\";\n".clone(),
+    )
     ctx.scan_context = .Some(msw)
     let mf = collect_prefer_msw_2_memory_fixes(ctx)
     assert mf.len() == 1
@@ -1030,6 +1035,22 @@ test "webpack latest patch and MSW 2 memory-fix diagnostics" {
     )
     ctx.scan_context = .Some(msw_modern)
     assert collect_prefer_msw_2_memory_fixes(ctx).len() == 0
+
+    let reexport = RuleContext.new()
+    reexport.primary_workflow_path = .Some(".github/workflows/ci.yml".clone())
+    let msw_reexport = RepositoryScanContext.new(".")
+    let _ = msw_reexport.known_paths.insert("package.json".clone())
+    let _ = msw_reexport.text_cache.insert(
+        "package.json".clone(),
+        "{\"devDependencies\":{\"msw\":\"^2.11.0\"}}".clone(),
+    )
+    let _ = msw_reexport.known_paths.insert("src/reexport.ts".clone())
+    let _ = msw_reexport.text_cache.insert(
+        "src/reexport.ts".clone(),
+        "export { setupServer } from \"msw/node\";\n".clone(),
+    )
+    reexport.scan_context = .Some(msw_reexport)
+    assert collect_prefer_msw_2_memory_fixes(reexport).len() == 0
     }
 }
 
@@ -2702,6 +2723,45 @@ test "Dockerfile unused build stage diagnostic" {
     )
     ctx.scan_context = .Some(numeric)
     assert collect_dockerfile_unused_build_stage(ctx).len() == 0
+}
+
+test "python diagnostics keep ruff and type-checker rules ungated" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+    let ctx = rd_test_ctx([
+        ("pyproject.toml".clone(), "[tool.black]\nline-length = 88\n[tool.isort]\nprofile = \"black\"\n".clone()),
+    ])
+    ctx.python.uses_black = true
+    ctx.python.uses_isort = true
+    let wf = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "on: push\njobs:\n  typecheck:\n    runs-on: ubuntu-latest\n    steps:\n      - run: mypy src\n",
+    )?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    let findings = collect_repository_diagnostics(mut ctx, wfs)
+    let ids: Set<str> = Set.new()
+    for f in findings {
+        let _ = ids.insert(f.rule_id.clone())
+    }
+    assert ids.contains("prefer-ruff-format-over-black".clone())
+    assert ids.contains("prefer-ruff-import-sorting-over-isort".clone())
+    assert ids.contains("consider-faster-python-type-checker".clone())
+    }
+}
+
+test "dockerfile Unicode base image names avoid floating tag traps" {
+    let tagged = rd_test_ctx([
+        ("Dockerfile".clone(), "FROM 日python:3.13\n".clone()),
+    ])
+    assert collect_dockerfile_single_instruction_rules(tagged).len() == 0
+
+    let floating = rd_test_ctx([
+        ("Dockerfile".clone(), "FROM 日python\n".clone()),
+    ])
+    let f = collect_dockerfile_single_instruction_rules(floating)
+    assert f.len() == 1
+    assert f[0].rule_id == "dockerfile-base-image-uses-floating-tag"
 }
 
 test "Python Ruff migration repository diagnostics" {

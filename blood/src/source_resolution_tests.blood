@@ -1284,6 +1284,7 @@ test "source resolution packed barrel graph handles root target counts and dynam
             locals: Vec.new(),
             jsx_props_used: false,
             dynamic: true,
+            reexport: false,
         })
         i += 1
     }

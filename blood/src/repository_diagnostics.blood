@@ -4987,7 +4987,7 @@ pub fn collect_prefer_msw_2_memory_fixes_with_cache(
         let audit = source_audit_parse(path.clone(), text)
         let mut_found = false
         for imp in audit.imports {
-            if imp.source == "msw/node" && imp.restricted
+            if !imp.reexport && imp.source == "msw/node" && imp.restricted
                 && (imp.is_namespace || imp.names.contains("setupServer".clone()))
             {
                 mut_found = true
@@ -10320,8 +10320,12 @@ fn rd_docker_floating_tag(image: str) -> bool {
     if lower == "scratch" || image.contains("@") || image.contains("$") || image.contains("{") {
         return false
     }
-    let slash = image.rfind("/") ?? 0
-    let last = if slash < image.len() { image[slash + 1..].clone() } else { image.clone() }
+    let last = if image.contains("/") {
+        let slash = image.rfind("/") ?? 0
+        image[slash + 1..].clone()
+    } else {
+        image.clone()
+    }
     if !last.contains(":") {
         return true
     }
@@ -12161,13 +12165,15 @@ pub fn collect_repository_diagnostics(
             findings.append_move(collect_prefer_mypy_performance_milestone(context))
             findings.append_move(collect_prefer_uv_0_12(context))
             findings.append_move(collect_prefer_pyright_performance_milestone(context))
-            findings.append_move(collect_prefer_ruff_format_over_black_repository(context))
-            findings.append_move(collect_prefer_ruff_import_sorting_over_isort_repository(context))
-            findings.append_move(collect_consider_faster_python_type_checker_repository_with_cache(
+    }
+    findings.append_move(collect_prefer_ruff_format_over_black_repository(context))
+    findings.append_move(collect_prefer_ruff_import_sorting_over_isort_repository(context))
+    findings.append_move(collect_consider_faster_python_type_checker_repository_with_cache(
         context,
         workflows,
         mut cache,
     ))
+    if has_python_ecosystem {
         findings.append_move(collect_prefer_mypy_num_workers_repository(
             context,
             workflows,

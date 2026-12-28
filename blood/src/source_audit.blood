@@ -16,6 +16,7 @@ pub struct SourceImport {
     pub locals: Vec<str>
     pub jsx_props_used: bool
     pub dynamic: bool
+    pub reexport: bool
 }
 
 pub struct SourceWildcardExport {

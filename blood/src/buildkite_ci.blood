@@ -35,6 +35,7 @@ pub struct BuildkiteStep {
     pub parallelism_column: u64
     pub command_line: u64
     pub command_column: u64
+    pub has_command_key: bool
     pub command_locations: Vec<(u64, u64)>
     pub label_line: u64
     pub label_column: u64
@@ -703,6 +704,7 @@ fn bk_parse_step(
                 parallelism_column: mut_parallelism_column,
                 command_line: mut_command_line,
                 command_column: mut_command_column,
+                has_command_key: command_node.is_some(),
                 command_locations,
                 label_line: mut_label_line,
                 label_column: mut_label_column,
@@ -762,6 +764,7 @@ fn bk_parse_step(
                 parallelism_column: pos.1,
                 command_line: 0,
                 command_column: 0,
+                has_command_key: false,
                 command_locations: Vec.new(),
                 label_line: 0,
                 label_column: 0,

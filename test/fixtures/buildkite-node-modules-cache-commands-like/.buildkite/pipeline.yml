@@ -1,0 +1,8 @@
+steps:
+  - label: Install and test
+    commands:
+      - npm ci
+      - npm test
+    plugins:
+      - cache#v1.0.0:
+          path: node_modules

@@ -1597,6 +1597,7 @@ fn sal_make_import(
         locals: ref.locals,
         jsx_props_used: false,
         dynamic: dynamic,
+        reexport: false,
     }
 }
 
@@ -1946,7 +1947,7 @@ fn sal_parse_unit_core(
                         let start = ref.start
                         let wildcard = ref.wildcard
                         let wildcard_source = ref.source.clone()
-                        audit.imports.push(sal_make_import(
+                        let exported = sal_make_import(
                             filename,
                             position_source,
                             line_starts,
@@ -1955,7 +1956,9 @@ fn sal_parse_unit_core(
                             move ref,
                             false,
                             position_offset,
-                        ))
+                        )
+                        exported.reexport = true
+                        audit.imports.push(exported)
                         if wildcard {
                             let suppressed = sal_suppressed(
                                 parse_content,
@@ -2278,6 +2281,7 @@ fn sal_parse_component_audit(
             locals: Vec.new(),
             jsx_props_used: false,
             dynamic: false,
+            reexport: false,
         })
     }
     for note in scripts.incomplete.clone() {

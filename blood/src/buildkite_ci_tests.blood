@@ -67,6 +67,14 @@ test "Buildkite node_modules cache with npm ci diagnostic" {
     let dgs = Vec.new()
     dgs.push(dg)
     assert collect_buildkite_node_modules_cache_with_npm_ci(dgs).len() == 0
+
+    let commands_source = "steps:\n  - label: Build\n    commands:\n      - npm ci\n    plugins:\n      - cache#v1.0.0:\n          path: node_modules\n"
+    let dc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", commands_source)?
+    let dcs = Vec.new()
+    dcs.push(dc)
+    let command_findings = collect_buildkite_node_modules_cache_with_npm_ci(dcs)
+    assert command_findings.len() == 1
+    assert command_findings[0].location.line == 2
 }
 
 test "Buildkite parallelism without test splitting diagnostic" {
@@ -240,6 +248,14 @@ test "Buildkite missing if_changed diagnostic" {
     assert findings[0].message == "Step \":golang: Tests\" runs heavy work on every build and has no if_changed."
     assert findings[0].ai_handoff.contains("add if_changed globs for its input files.")
     assert findings[0].docs_path == "docs/rules/missing-if-changed.md"
+
+    let commands_source = "steps:\n  - label: Tests\n    commands:\n      - go test ./...\n"
+    let dc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", commands_source)?
+    let dcs = Vec.new()
+    dcs.push(dc)
+    let command_findings = collect_buildkite_missing_if_changed(dcs, .None)
+    assert command_findings.len() == 1
+    assert command_findings[0].location.line == 2
 
     let set = "steps:\n  - label: ':golang: Tests'\n    command: go test ./...\n    if_changed: \"{**.go,go.mod,go.sum}\"\n"
     let ds = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", set)?
