@@ -14,7 +14,7 @@ mkdir -p "$out_dir"
 bin_path="$out_dir/ci-perf-lint"
 rm -f "$bin_path"
 
-build_args=(build --release -o "$bin_path")
+build_args=(build --release --lto full -o "$bin_path")
 if [[ -n "$target" ]]; then
   build_args+=(--target "$target")
 fi

@@ -18,9 +18,10 @@ Outputs under `blood/dist/` (override with `OUT_DIR`):
 - `SHA256SUMS` — checksum manifest
 - `release-manifest.json` — version/platform/archive/hash/signature metadata
 
-The script builds with `blood build --release`, verifies the host `--version`
+The script builds with `blood build --release --lto full`, verifies the host `--version`
 (or reads the pinned version for cross targets), creates the archive and
-checksums, and runs a version smoke check.
+checksums, and runs a version smoke check. Optional local PGO can be layered on
+with `BLOOD_PGO_GENERATE=DIR` / `BLOOD_PGO_USE=merged.profdata`.
 
 ### Cross-compilation targets
 
