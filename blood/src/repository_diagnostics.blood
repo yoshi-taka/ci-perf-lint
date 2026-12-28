@@ -12063,7 +12063,6 @@ pub fn collect_repository_diagnostics(
     }
     findings.append_move(collect_recommend_modern_test_runner(context, workflows))
     findings.append_move(collect_ts_loader_fork_ts_checker(context))
-    findings.append_move(collect_avoid_mypy_production_bundle(context))
     findings.append_move(collect_async_test_uses_sync_testclient_with_cache(context, mut cache))
     findings.append_move(collect_recommend_swc_over_babel(context))
     findings.append_move(collect_gradle_build_cache_not_configured_with_cache(context, workflows, mut cache))
@@ -12090,25 +12089,12 @@ pub fn collect_repository_diagnostics(
     }
     findings.append_move(collect_outdated_husky_version(context))
     findings.append_move(collect_redundant_bootstrap_in_husky_hook(context))
-    findings.append_move(collect_prefer_pydantic_v2(context))
-    findings.append_move(collect_outdated_pydantic_v2(context))
-    findings.append_move(collect_prefer_numpy_2_5(context))
-    findings.append_move(collect_prefer_polars_2_1(context))
-    findings.append_move(collect_prefer_scipy_1_18(context))
-    findings.append_move(collect_prefer_pandas_v2_or_polars(context))
-    findings.append_move(collect_prefer_pandas_3_1(context))
     findings.append_move(collect_prefer_azurite_3_36(context))
     findings.append_move(collect_consider_msw_3_upgrade(context))
     findings.append_move(collect_prefer_nock_memory_fixes(context))
-    findings.append_move(collect_prefer_moto_5_1_21(context))
     findings.append_move(collect_prefer_msw_2_memory_fixes_with_cache(context, mut cache))
     findings.append_move(collect_recommend_webpack_4_latest_patch(context))
     findings.append_move(collect_recommend_webpack_5_latest_patch(context))
-    findings.append_move(collect_consider_mypy_2_upgrade(context))
-    findings.append_move(collect_prefer_mypy_2_performance_milestone(context))
-    findings.append_move(collect_prefer_mypy_performance_milestone(context))
-    findings.append_move(collect_prefer_uv_0_12(context))
-    findings.append_move(collect_prefer_pyright_performance_milestone(context))
     findings.append_move(collect_prefer_vitest_performance_milestone(context))
     findings.append_move(collect_prefer_pnpm_12_10(context))
     findings.append_move(collect_prefer_turborepo_over_npm_workspaces(context))
@@ -12156,8 +12142,6 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_prefer_prisma_5_minor_performance_milestone(context))
     findings.append_move(collect_prefer_prisma_6_minor_performance_milestone(context))
     findings.append_move(collect_prefer_prisma_7_minor_performance_milestone(context))
-    findings.append_move(collect_prefer_ruff_format_over_black_repository(context))
-    findings.append_move(collect_prefer_ruff_import_sorting_over_isort_repository(context))
     findings.append_move(collect_hatch_without_uv_installer_repository(context))
     findings.append_move(collect_pdm_without_use_uv_repository(context))
     let has_python_ecosystem = {
@@ -12172,6 +12156,27 @@ pub fn collect_repository_diagnostics(
         found
     }
     if has_python_ecosystem {
+            findings.append_move(collect_avoid_mypy_production_bundle(context))
+            findings.append_move(collect_prefer_pydantic_v2(context))
+            findings.append_move(collect_outdated_pydantic_v2(context))
+            findings.append_move(collect_prefer_numpy_2_5(context))
+            findings.append_move(collect_prefer_polars_2_1(context))
+            findings.append_move(collect_prefer_scipy_1_18(context))
+            findings.append_move(collect_prefer_pandas_v2_or_polars(context))
+            findings.append_move(collect_prefer_pandas_3_1(context))
+            findings.append_move(collect_prefer_moto_5_1_21(context))
+            findings.append_move(collect_consider_mypy_2_upgrade(context))
+            findings.append_move(collect_prefer_mypy_2_performance_milestone(context))
+            findings.append_move(collect_prefer_mypy_performance_milestone(context))
+            findings.append_move(collect_prefer_uv_0_12(context))
+            findings.append_move(collect_prefer_pyright_performance_milestone(context))
+            findings.append_move(collect_prefer_ruff_format_over_black_repository(context))
+            findings.append_move(collect_prefer_ruff_import_sorting_over_isort_repository(context))
+            findings.append_move(collect_consider_faster_python_type_checker_repository_with_cache(
+        context,
+        workflows,
+        mut cache,
+    ))
         findings.append_move(collect_prefer_mypy_num_workers_repository(
             context,
             workflows,
@@ -12268,11 +12273,6 @@ pub fn collect_repository_diagnostics(
     }
     findings.append_move(collect_prefer_lefthook_for_complex_git_hooks_repository(context))
     findings.append_move(collect_cdk_duplicate_asset_hash_repository(context))
-    findings.append_move(collect_consider_faster_python_type_checker_repository_with_cache(
-        context,
-        workflows,
-        mut cache,
-    ))
     findings.append_move(collect_prefer_oxlint_type_check_over_tsc_repository(context))
     findings.append_move(collect_renovate_repository_diagnostics(context))
     if rd_elixir_diagnostics_gate(context, workflows) {
