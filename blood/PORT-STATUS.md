@@ -45,8 +45,11 @@ file. `blood check` and `blood test` must stay green after every slice.
 - Verification (fourth pass): `blood check` ok; `blood test` 1651 passed /
   0 failed; `blood build --release` ok; parity `--cli` 729 matched /
   0 mismatched / 0 errors (696 targets); corpus 13 matched / 0 mismatched;
-  `bun run lint`, `bun run audit:static` pass. Local `--lto full` release
-  build output matched corpus; recommended for CI build flags once approved.
+  `bun run lint`, `bun run audit:static` pass. CI release builds now pass
+  `--lto full`, and the `blood-profile` job compares base vs head profiles
+  across pinned public corpora (`moment2`, `fast-cache-action`,
+  `actions-performance-lint` tag v1.7.0); local `--lto full` output matched
+  corpus.
 - Earlier third-pass verification: `blood check` ok; `blood test` 1643 passed /
   0 failed; `blood build --release` ok. Synthetic repo (1400 source files,
   ~28k imports, 12 wildcard barrels, 24 workspace packages): median release

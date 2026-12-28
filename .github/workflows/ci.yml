@@ -92,12 +92,110 @@ jobs:
 
       - name: Blood release build
         working-directory: blood
-        run: blood build --release -o "$RUNNER_TEMP/ci-perf-lint"
+        run: blood build --release --lto full -o "$RUNNER_TEMP/ci-perf-lint"
 
       - name: Smoke test release binary
         run: |
           "$RUNNER_TEMP/ci-perf-lint" --version
           "$RUNNER_TEMP/ci-perf-lint" . --workflow-only --format text > /dev/null
+
+  blood-profile:
+    name: Blood performance regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BLOOD_VERSION: "0.0.25"
+
+    steps:
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Cache Blood toolchain
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: ~/.blood
+          key: blood-profile-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+          restore-keys: |
+            blood-profile-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+            blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+
+      - name: Cache Blood compiler cache
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: |
+            ~/.cache/blood/objs
+            ~/.cache/blood/v1/pkgs
+          key: blood-profile-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-${{ github.sha }}
+          restore-keys: |
+            blood-profile-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+            blood-profile-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('blood/package.lock') }}-
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
+
+      - name: Install Blood
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl --fail --location --silent --show-error \
+              --retry 4 --retry-delay 2 --retry-max-time 120 \
+              --connect-timeout 15 --max-time 120 \
+              "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
+              --output "$RUNNER_TEMP/install-blood.sh"
+            sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Resolve base revision
+        id: base
+        run: |
+          set -euo pipefail
+          base="${{ github.event.pull_request.base.sha || github.event.before || '' }}"
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            base="$(git rev-parse HEAD^)"
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          git worktree add --detach "$RUNNER_TEMP/profile-base" "$base"
+
+      - name: Fetch Blood packages (head)
+        working-directory: blood
+        run: blood pkg fetch
+
+      - name: Fetch Blood packages (base)
+        working-directory: ${{ runner.temp }}/profile-base/blood
+        run: blood pkg fetch
+
+      - name: Clone pinned profile corpora
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/profile-corpora"
+          git clone --quiet --depth 1 --branch release-v1.1.0 https://github.com/yoshi-taka/mmntjs.git "$RUNNER_TEMP/profile-corpora/moment2"
+          git clone --quiet --depth 1 --branch v0.4.1 https://github.com/yoshi-taka/fast-cache-action.git "$RUNNER_TEMP/profile-corpora/fast-cache-action"
+          git clone --quiet --depth 1 --branch v1.7.0 https://github.com/yoshi-taka/ci-perf-lint.git "$RUNNER_TEMP/profile-corpora/actions-performance-lint"
+
+      - name: Save base performance baselines
+        working-directory: ${{ runner.temp }}/profile-base/blood
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/profile-receipts"
+          for repo in moment2 fast-cache-action actions-performance-lint; do
+            blood profile actions_performance_lint.main --release --no-checksum --allow-exit 0,1 \
+              --save "$RUNNER_TEMP/profile-receipts/$repo.json" \
+              -- "$RUNNER_TEMP/profile-corpora/$repo" --findings-only --format json > /dev/null
+          done
+
+      - name: Compare head performance against base
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          for repo in moment2 fast-cache-action actions-performance-lint; do
+            blood profile actions_performance_lint.main --release --no-checksum --allow-exit 0,1 \
+              --compare "$RUNNER_TEMP/profile-receipts/$repo.json" \
+              -- "$RUNNER_TEMP/profile-corpora/$repo" --findings-only --format json > /dev/null
+          done
 
   blood-macos:
     name: Blood (macos-arm64, opt-in)
@@ -152,7 +250,7 @@ jobs:
 
       - name: Blood release build
         working-directory: blood
-        run: blood build --release -o "$RUNNER_TEMP/ci-perf-lint"
+        run: blood build --release --lto full -o "$RUNNER_TEMP/ci-perf-lint"
 
       - name: Smoke test release binary
         run: |
@@ -264,7 +362,7 @@ jobs:
 
       - name: Blood release build
         working-directory: blood
-        run: blood build --release -o "$env:RUNNER_TEMP\ci-perf-lint.exe"
+        run: blood build --release --lto full -o "$env:RUNNER_TEMP\ci-perf-lint.exe"
 
       - name: Smoke test release binary
         run: |
