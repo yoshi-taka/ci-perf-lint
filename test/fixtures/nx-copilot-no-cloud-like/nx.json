@@ -1,7 +1,0 @@
-{
-  "targetDefaults": {
-    "compile": {
-      "cache": true
-    }
-  }
-}

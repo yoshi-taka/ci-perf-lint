@@ -10,11 +10,15 @@ minisign_key="${MINISIGN_KEY:-}"
 signing_command="${SIGNING_COMMAND:-}"
 require_signing="${REQUIRE_SIGNING:-0}"
 
+if [[ "$out_dir" != /* ]]; then
+  out_dir="$(pwd)/$out_dir"
+fi
 mkdir -p "$out_dir"
+cd "$root_dir"
 bin_path="$out_dir/ci-perf-lint"
 rm -f "$bin_path"
 
-build_args=(build --release --lto full -o "$bin_path")
+build_args=(build --release --lto full --strip-blame -o "$bin_path")
 if [[ -n "$target" ]]; then
   build_args+=(--target "$target")
 fi

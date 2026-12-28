@@ -7,14 +7,6 @@ on:
       - "docs/docker-cache-mount-persistence.md"
       - "docs/source-import-audit.md"
       - "site/**"
-      - "test/site-*.test.ts"
-      - "test/temp-root.ts"
-      - "test/setup.ts"
-      - "bunfig.toml"
-      - "README.md"
-      - "scripts/run-bounded.ts"
-      - "package.json"
-      - "bun.lock"
       - ".github/workflows/docs-site.yml"
   push:
     branches: [main]
@@ -23,14 +15,6 @@ on:
       - "docs/docker-cache-mount-persistence.md"
       - "docs/source-import-audit.md"
       - "site/**"
-      - "test/site-*.test.ts"
-      - "test/temp-root.ts"
-      - "test/setup.ts"
-      - "bunfig.toml"
-      - "README.md"
-      - "scripts/run-bounded.ts"
-      - "package.json"
-      - "bun.lock"
       - ".github/workflows/docs-site.yml"
   workflow_dispatch:
 
@@ -54,6 +38,8 @@ jobs:
           bun-version: 1.5
       # Intentionally no dependency install: the site uses only Bun and Node APIs.
       - name: Build and validate all public pages
-        run: bun run docs:build
+        working-directory: site
+        run: bun run build
       - name: Test source updates, rendering, preview, and watch rebuilds
-        run: bun run docs:test
+        working-directory: site
+        run: bun run test

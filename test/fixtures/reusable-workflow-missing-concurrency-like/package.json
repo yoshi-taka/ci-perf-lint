@@ -1,8 +1,0 @@
-{
-  "name": "validation-example",
-  "private": true,
-  "scripts": {
-    "build": "tsup src/index.ts",
-    "test": "vitest run"
-  }
-}

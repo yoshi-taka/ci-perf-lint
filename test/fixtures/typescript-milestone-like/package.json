@@ -1,7 +1,0 @@
-{
-  "name": "typescript-milestone-like",
-  "private": true,
-  "devDependencies": {
-    "typescript": "5.4.5"
-  }
-}

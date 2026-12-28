@@ -1,7 +1,0 @@
-{
-  "name": "nx-cache-ok",
-  "private": true,
-  "devDependencies": {
-    "nx": "20.0.0"
-  }
-}

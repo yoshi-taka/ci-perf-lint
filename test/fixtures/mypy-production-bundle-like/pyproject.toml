@@ -1,7 +1,0 @@
-[project]
-name = "example"
-version = "0.1.0"
-dependencies = [
-    "requests",
-    "mypy>=1.0.0",
-]

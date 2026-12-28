@@ -1,8 +1,0 @@
-{
-  "name": "ts-tooling-like",
-  "private": true,
-  "devDependencies": {
-    "eslint": "^9.0.0",
-    "eslint-plugin-react": "^7.0.0"
-  }
-}

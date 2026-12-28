@@ -1,6 +1,0 @@
-name: Pull request checks
-on:
-  pull_request:
-jobs:
-  client:
-    uses: ./.github/workflows/client.yml

@@ -1,8 +1,7 @@
 # Packaging and distribution
 
-The Blood port produces a standalone executable rather than an npm package.
-The release build is self-contained and keeps the same CLI version as the
-TypeScript package (`ci-perf-lint --version`).
+The Blood package produces a standalone executable rather than an npm package.
+The release build is self-contained (`ci-perf-lint --version`).
 
 ## Build an archive
 
@@ -18,7 +17,7 @@ Outputs under `blood/dist/` (override with `OUT_DIR`):
 - `SHA256SUMS` — checksum manifest
 - `release-manifest.json` — version/platform/archive/hash/signature metadata
 
-The script builds with `blood build --release --lto full`, verifies the host `--version`
+The script builds with `blood build --release --lto full --strip-blame`, verifies the host `--version`
 (or reads the pinned version for cross targets), creates the archive and
 checksums, and runs a version smoke check. Optional local PGO can be layered on
 with `BLOOD_PGO_GENERATE=DIR` / `BLOOD_PGO_USE=merged.profdata`.
@@ -62,12 +61,12 @@ present signature without the corresponding verification key.
 ```sh
 blood check
 blood test
-blood build --release -o /tmp/ci-perf-lint
+blood build --release --strip-blame -o /tmp/ci-perf-lint
 /tmp/ci-perf-lint --version
 ```
 
-Distribution does not publish to npm; the existing npm package remains the
-TypeScript CLI. Do not commit generated `dist/` artifacts.
+Distribution builds release archives under `blood/dist/`; do not commit
+generated `dist/` artifacts.
 
 ## CI build verification
 
@@ -77,16 +76,14 @@ Blood `0.0.25` toolchain and runs native checks on Linux x86_64
 job on `windows-2025` (pinned LLVM 21.1.8, PowerShell installer). All jobs run
 `blood pkg fetch` (to verify and materialize locked dependencies into the
 compiler cache), then `blood check`, `blood test` (Linux/Windows),
-`blood build --release`, and a `--version` + workflow-only self-audit smoke run.
+`blood build --release --strip-blame`, and a `--version` + workflow-only self-audit smoke run. `--strip-blame` removes the `__blood_loc` and `__blood_blame` sections (source paths/line metadata), trimming the release binary by about 0.82 MB on macOS arm64.
 
 The macOS arm64 job (`macos-latest`) is build-test only and opt-in via
 `workflow_dispatch` input `macos=true`: GitHub-hosted macOS arm64 standard
 runners are capacity-constrained and repeatedly cancel after the 15-minute
 queue wait. Run the macOS verification locally or enable that input when a
 runner is available. The Linux toolchain is cached under `~/.blood`, the
-Windows toolchain under `D:\blood-toolchain`. The Windows checkout is
-sparse-scoped to `blood/` because the repository contains Windows-reserved
-paths (`src/repository-signals/aux.ts`).
+Windows toolchain under `D:\blood-toolchain`.
 
 Supported release matrix is native Linux x86_64/arm64 and Windows x86_64
 (plus opt-in local/CI macOS arm64 verification). Cross-compilation is not

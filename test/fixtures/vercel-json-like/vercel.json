@@ -1,4 +1,0 @@
-{
-  "installCommand": "npm install",
-  "buildCommand": "npx eslint src/"
-}

@@ -1,4 +1,0 @@
-steps:
-  - label: tests
-    command: npm test
-    parallelism: 4

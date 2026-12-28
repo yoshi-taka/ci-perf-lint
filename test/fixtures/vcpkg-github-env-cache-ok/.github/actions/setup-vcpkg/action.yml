@@ -1,6 +1,0 @@
-name: setup-vcpkg
-runs:
-  using: composite
-  steps:
-    - shell: bash
-      run: echo "VCPKG_BINARY_SOURCES=clear;filesystem,vcpkg-cache,readwrite" >> "$GITHUB_ENV"

@@ -1,15 +1,6 @@
 pre-commit:
-  # Skip repository-wide checks when every staged file is Markdown.
-  exclude:
-    - "*.md"
-    - "**/*.md"
   commands:
-    lint-all:
-      run: bun run lint
-    audit-all:
-      run: bun run audit:static
     blood-check-lint:
-      glob: "blood/**"
       run: bash scripts/check-blood.sh all
 
 pre-push:
@@ -17,6 +8,3 @@ pre-push:
     tag-version-match:
       run: bash scripts/check-tag-version.sh
       priority: 1
-    lockfile-sync:
-      run: bash scripts/check-lockfile-sync.sh
-      priority: 2

@@ -1,7 +1,5 @@
 # CI Perf Lint
 
-[![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://codspeed.io/yoshi-taka/ci-perf-lint?utm_source=badge)
-
 <a href="https://ci-perf-lint.veritycost.com/">
   <img src="https://raw.githubusercontent.com/yoshi-taka/ci-perf-lint/main/docs/assets/home.png" alt="ci-perf-lint — Find CI waste. Know what to fix first." width="640">
 </a>
@@ -18,17 +16,15 @@ https://github.com/user-attachments/assets/3d83ac05-d0c6-4d72-8f0b-7164ea37c687
 
 ## Quick start
 
-Run from your repository. No configuration required.
+Download the archive for your platform from
+[GitHub Releases](https://github.com/yoshi-taka/ci-perf-lint/releases), unpack it, and run
+from your repository. No configuration required.
 
 ```sh
-bunx ci-perf-lint
-# or
-npx ci-perf-lint
+ci-perf-lint
 ```
 
-From 1.6, `ci-perf-lint` contains the CLI directly. If you previously installed
-`@yoshi-taka/ci-perf-lint`, replace that dependency with `ci-perf-lint`.
-The command name stays the same; existing published scoped versions remain available.
+The release binary is built from Blood; see [blood/PACKAGING.md](blood/PACKAGING.md).
 
 ## Example
 
@@ -72,7 +68,7 @@ CI Perf Lint encodes that specialized knowledge as repeatable static checks. It 
 Let the tool find the patterns. Let AI adapt the fixes to your repository.
 
 ```sh
-bunx ci-perf-lint |
+ci-perf-lint |
   claude -p "Review these findings and propose fixes"
 ```
 
@@ -98,36 +94,36 @@ CircleCI orb implementations are not fetched. When orb commands stay opaque, `se
 
 ```sh
 # Audit another repository
-bunx ci-perf-lint /path/to/repo
+ci-perf-lint /path/to/repo
 
 # Export a shareable report
-bunx ci-perf-lint --format markdown
+ci-perf-lint --format markdown
 
 # Export all findings as JSON
-bunx ci-perf-lint --findings-only --format json
+ci-perf-lint --findings-only --format json
 
 # Export SARIF for GitHub code scanning
-bunx ci-perf-lint --format sarif > ci-perf-lint.sarif
+ci-perf-lint --format sarif > ci-perf-lint.sarif
 
 # Print GitHub Actions annotations
-bunx ci-perf-lint --format github
+ci-perf-lint --format github
 
 # Emit a GitLab Code Quality report
-bunx ci-perf-lint --format gitlab > gl-code-quality-report.json
+ci-perf-lint --format gitlab > gl-code-quality-report.json
 
 # Focus on workflows or repository source/tooling
-bunx ci-perf-lint --workflow-only
-bunx ci-perf-lint --repository-only
+ci-perf-lint --workflow-only
+ci-perf-lint --repository-only
 
 # Include broader suggestions
-bunx ci-perf-lint --mode exploratory
+ci-perf-lint --mode exploratory
 
 # Only fail CI on warnings or errors
-bunx ci-perf-lint --fail-on warning
+ci-perf-lint --fail-on warning
 
 # Preview or apply safe fixes
-bunx ci-perf-lint --diff
-bunx ci-perf-lint --fix
+ci-perf-lint --diff
+ci-perf-lint --fix
 ```
 
 By default, the report shows the top five rule groups. Use `--top N` to change the limit, or `--findings-only` for the full, ungrouped list. With `--findings-only`, an explicit `--top N` limits individual findings instead.
@@ -148,15 +144,21 @@ Static analysis identifies opportunities, not guaranteed savings. Review changes
 
 Exit codes: `0` no findings at or above the `--fail-on` threshold · `1` findings at or above it · `2` CLI or target error. The default threshold is `suggestion`; `--fail-on warning` ignores suggestions, and `--exit-zero` always exits `0` for findings.
 
-See `bunx ci-perf-lint --help` for all options.
+See `ci-perf-lint --help` for all options.
 
 ## Development
 
+Requires Blood 0.0.25.
+
 ```sh
-bun install
-bun run lint
-bun run audit:static
-bun run test
+cd blood
+blood check --all-errors
+blood lint
+blood test
 ```
 
-[Adding a rule](https://github.com/yoshi-taka/ci-perf-lint/blob/main/docs/adding-a-rule.md)
+Release packaging: `BLOOD_BIN=/path/to/blood blood/scripts/package-release.sh` (release,
+LTO, and `--strip-blame`). See [blood/PACKAGING.md](blood/PACKAGING.md).
+Docs site: `cd site && bun run build && bun run test`.
+
+[Blood port conventions](blood/CONVENTIONS.md)

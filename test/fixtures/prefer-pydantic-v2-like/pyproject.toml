@@ -1,5 +1,0 @@
-[project]
-name = "example"
-dependencies = [
-  "pydantic>=1.10,<2",
-]

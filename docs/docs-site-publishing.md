@@ -103,7 +103,7 @@ For Cloudflare Workers Builds (configured in Cloudflare, not `wrangler.toml`):
 - Production branch: `docs-main`
 - Preview builds: disabled
 - Root directory: repository root
-- Build command: `bun run docs:build`
+- Build command: `cd site && bun run build`
 - Deploy command: `bunx wrangler deploy`
 - Build watch paths (include):
   - `site/**`
@@ -111,10 +111,9 @@ For Cloudflare Workers Builds (configured in Cloudflare, not `wrangler.toml`):
   - `docs/docker-cache-mount-persistence.md`
   - `docs/source-import-audit.md`
   - `wrangler.toml`
-- Do not watch all files: product-only and internal-docs changes do not require
-  a site build. Do not watch root `package.json` or `bun.lock`, so a version bump
-  alone does not rebuild the site. If the root docs scripts or build environment
-  change without a watched-file change, explicitly trigger a manual build.
+- Do not watch all files: product-only changes do not require a site build.
+  If the site build environment changes without a watched-file change,
+  explicitly trigger a manual build.
 - Build environment: `BUN_VERSION=1.5`, `SKIP_DEPENDENCY_INSTALL=1`
 - `SKIP_DEPENDENCY_INSTALL=1` skips automatic project dependency installation;
   the site builder has no package dependencies. `bunx wrangler deploy` still

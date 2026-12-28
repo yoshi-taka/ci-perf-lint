@@ -1,0 +1,32 @@
+name: Advance docs-main
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: docs-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  docs:
+    if: github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Advance docs branch to the released commit
+        env:
+          DOCS_COMMIT: ${{ github.sha }}
+        # Never force: stale reruns must not roll the docs branch back.
+        run: git push origin "${DOCS_COMMIT}:refs/heads/docs-main"
