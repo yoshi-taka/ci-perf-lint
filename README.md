@@ -6,6 +6,8 @@
 
 Find CI waste. Know what to fix first.
 
+Written in Blood 🧛
+
 CI Perf Lint scans CI workflows, source code, and tooling configuration for avoidable work—from redundant installs to expensive build patterns.
 
 Get a prioritized improvement plan, not just warnings: where the waste is, what to change, and how to verify the result.
